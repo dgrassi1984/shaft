@@ -166,6 +166,104 @@ struct WatchVoiceTurnTests {
         #expect(talk.turn.soundLost() == [])
         #expect(talk.turn.state == .waiting)             // its reply still comes
     }
+
+    /// The sound opens again by itself: the reply being read, and a turn already said, go on.
+    @Test func aMomentWithoutSoundKeepsTheReplyAndWhatWasSaid() {
+        var talk = Talk()
+        talk.speaking("Domani piove tutto il giorno.")
+        #expect(talk.turn.soundBroke() == [])
+        #expect(talk.turn.state == .speaking)
+        talk.turn.speechEnded()
+        _ = talk.sound(0.001, 1) + talk.sound(0.05, 1) + talk.sound(0.001, 2)
+        #expect(talk.turn.soundBroke() == [])
+        #expect(talk.turn.heard("E domani?") == [.send("E domani?")])
+        #expect(talk.turn.soundBroke() == [])
+        #expect(talk.turn.state == .waiting)
+    }
+
+    @Test func aMomentWithoutSoundLosesOnlyWhatIsBeingSaid() {
+        var talk = Talk()
+        _ = talk.sound(0.001, 1) + talk.sound(0.05, 1)
+        #expect(talk.turn.soundBroke() == [.drop])
+        #expect(talk.turn.state == .listening)
+        talk = Talk()
+        talk.speaking("Domani piove tutto il giorno.")
+        _ = talk.sound(0.05, 0.3)
+        #expect(talk.turn.soundBroke() == [.stopSpeech, .drop])
+        #expect(talk.turn.state == .listening)
+    }
+
+    /// Without echo cancellation the reply fills the microphone: it is never a turn, nor is its last echo.
+    @Test func withoutEchoCancellationTheReplyIsNotHeard() {
+        var talk = Talk()
+        talk.turn.hearsOverReply = false
+        talk.speaking("Domani piove tutto il giorno.")
+        #expect(talk.sound(0.3, 5) == [])
+        #expect(talk.turn.state == .speaking)
+        talk.turn.speechEnded()
+        #expect(talk.sound(0.3, 0.2) + talk.sound(0.001, 1) == [])
+        #expect(talk.say("E dopodomani?") == [.begin, .finish, .send("E dopodomani?")])
+    }
+}
+
+/// The Watch conversation that stopped a second after each Resume (2026-12-25): one stop of the engine, which the system
+/// makes whenever a format moves, was taken for the end when the first attempt to start it again failed.
+struct WatchSoundRecoveryTests {
+    @Test func aStopRightAfterOpeningOpensAgainAndDoesNotPause() {
+        var recovery = WatchSoundRecovery()
+        #expect(recovery.lost(.stopped, open: 0.8) == .open(after: 0))
+        #expect(recovery.lost(.failed) == .open(after: 0.3))
+        #expect(recovery.lost(.failed) == .open(after: 0.6))
+        #expect(recovery.echoCancelled)
+    }
+
+    /// Also when every opening succeeds and stops a second later: no endless loop, and no Resume before the other way
+    /// was tried.
+    @Test(arguments: [WatchSoundRecovery.Loss.stopped, .silent, .reset, .failed])
+    func whatDoesNotStayOpenGoesOnWithoutEchoCancellationThenPauses(loss: WatchSoundRecovery.Loss) {
+        var recovery = WatchSoundRecovery()
+        let tries = WatchSoundRecovery.waits.count
+        for _ in 0..<tries {
+            #expect(recovery.lost(loss, open: 0.5) != .pause)
+            #expect(recovery.echoCancelled)
+        }
+        for _ in 0..<tries {
+            #expect(recovery.lost(loss, open: 0.5) != .pause)
+            #expect(!recovery.echoCancelled)
+        }
+        #expect(recovery.lost(loss, open: 0.5) == .pause)
+        recovery.again()
+        #expect(recovery.lost(loss, open: 0.5) == .open(after: 0))
+        #expect(!recovery.echoCancelled)
+    }
+
+    @Test func soundThatStayedOpenStartsCountingAgain() {
+        var recovery = WatchSoundRecovery()
+        for _ in 0..<50 { #expect(recovery.lost(.stopped, open: 20) == .open(after: 0)) }
+        #expect(recovery.echoCancelled)
+    }
+
+    @Test func aCallPauses() {
+        var recovery = WatchSoundRecovery()
+        #expect(recovery.lost(.interrupted, open: 40) == .pause)
+        #expect(recovery.echoCancelled)
+    }
+
+    /// Taken at once each time it opens: once without echo cancellation, then it is another app.
+    @Test func takenAsSoonAsItOpensTriesTheOtherWayOnce() {
+        var recovery = WatchSoundRecovery()
+        #expect(recovery.lost(.interrupted, open: 0.8) == .open(after: 1))
+        #expect(!recovery.echoCancelled)
+        #expect(recovery.lost(.interrupted, open: 0.8) == .pause)
+    }
+
+    @Test func aReportCrossesToTheIPhone() {
+        let report = WatchSoundReport(loss: .failed, code: -10875, openMs: 800, tries: 2, echoCancelled: false, rate: 48_000,
+                                      paused: true)
+        #expect(WatchSoundReport(report.dictionary) == report)
+        #expect(WatchSoundReport(["op": "voice"]) == nil)
+        #expect(WatchVoicePart(report.dictionary) == nil)
+    }
 }
 
 struct TimeStretchTests {

@@ -196,15 +196,24 @@ private struct WatchConversationView: View {
             if voice.paused {
                 Label("Paused", systemImage: "pause.fill")
                 Button("Resume", systemImage: "mic.fill") {
-                    Task { await voice.resume(); model.speakDeferred(instance) }
+                    Task { await voice.resume() }
                 }
+                .disabled(voice.reopening)
+            } else if voice.reopening {
+                Label("Opening the microphone…", systemImage: "ellipsis")
             } else {
                 switch voice.state {
                 case .listening: Label("Listening…", systemImage: "mic.fill").foregroundStyle(.green)
                 case .hearing: Label("You're talking…", systemImage: "waveform").foregroundStyle(.green)
                 case .understanding: Label("Writing it down…", systemImage: "ellipsis")
                 case .waiting: Label("\(instance) is thinking…", systemImage: "ellipsis")
-                case .speaking: Label("\(instance) is speaking. Talk to interrupt.", systemImage: "speaker.wave.2.fill")
+                case .speaking:
+                    if voice.hearsOverReply {
+                        Label("\(instance) is speaking. Talk to interrupt.", systemImage: "speaker.wave.2.fill")
+                    } else {
+                        Label("\(instance) is speaking…", systemImage: "speaker.wave.2.fill")
+                        Button("Interrupt", systemImage: "hand.raised.fill") { voice.interrupt() }
+                    }
                 }
             }
             if let said = voice.said {
