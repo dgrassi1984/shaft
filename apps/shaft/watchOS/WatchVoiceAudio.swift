@@ -233,10 +233,8 @@ final class WatchVoiceAudio {
         }
         try session.setActive(true)
         let engine = try self.engine ?? makeEngine(cancelsEcho: cancel)
-        let format = engine.inputNode.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0, let tap = MicrophoneTap(rate: format.sampleRate) else {
-            throw CocoaError(.featureUnsupported)
-        }
+        var format = engine.inputNode.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else { throw CocoaError(.featureUnsupported) }
         if cancel {
             // Both sides must have one rate, or the engine does not start (-10875); left to itself the mixer takes one
             // of its own. The same on every start, as the route may have moved it (VoiceAudioGraph does so too).
@@ -244,6 +242,10 @@ final class WatchVoiceAudio {
             engine.connect(engine.mainMixerNode, to: engine.outputNode,
                            format: AVAudioFormat(standardFormatWithSampleRate: format.sampleRate,
                                                  channels: channels > 0 ? channels : 1))
+            format = engine.inputNode.outputFormat(forBus: 0)            // connecting may have moved it
+        }
+        guard format.channelCount > 0, let tap = MicrophoneTap(rate: format.sampleRate) else {
+            throw CocoaError(.featureUnsupported)
         }
         let sound = tap.sound
         engine.inputNode.removeTap(onBus: 0)
