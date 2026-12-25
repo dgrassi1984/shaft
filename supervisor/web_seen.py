@@ -140,7 +140,7 @@ def _reply_items(name: str, model: dict):
     # "retried" (a failed answer's placeholder) counts toward the feed's read count as web_chat._instance_stamps does,
     # so equal-stamp ties line up with the mark; it has nothing to read, so unread_items never lists it.
     return (i for i in model["items"] if i["type"] in ("assistant", "sent", "retried") and i.get("ts")
-            and (not clear or web_chat._after(i, clear)))
+            and not web_chat.empty_stopped_reply(i) and (not clear or web_chat._after(i, clear)))
 
 
 def unread_items(device: str, name: str, feeds: dict[str, dict]) -> dict[str, list[dict]]:

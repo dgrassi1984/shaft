@@ -2599,6 +2599,8 @@ def _map_cards(rows):
 
 def _answer_item(name: str, cid: str, it: dict, archived: bool, seen: str | None = None, gid: str = "") -> Html:
     """`seen`: the feed it is marked seen under, when not its chat's id ("from": the From conversation)."""
+    from . import web_chat
+
     k = it["k"]
     # The last answer keeps Copy in view. Failed replies keep recovery actions without rating controls.
     written = any(it.get(key) for key in ("content", "maps", "docs", "artifacts", "attachments"))
@@ -2621,7 +2623,7 @@ def _answer_item(name: str, cid: str, it: dict, archived: bool, seen: str | None
                   _chat_attachments(it.get("attachments") or []),   # what it looked at on his screen
                   _comment_chips(it["answered"], "answered", current),
                   _comment_chips(it["opened"], "opened", current)])
-    seen = _seen_attrs(name, seen or cid, "seen-reply", it["ts"]) if not archived else Html("")
+    seen = Html("") if archived or web_chat.empty_stopped_reply(it) else _seen_attrs(name, seen or cid, "seen-reply", it["ts"])
     return h('<div class="turn it" data-k="{key}" data-raw="{raw}"{seen}{last}{receipt}><div class="who">{n} '
              '<span class="dim">{ts}</span>{mark}</div>{act}{spent}{body}{cards}{recovery}{model}{copy}</div>',
              key=it["key"], raw=it["content"], n=name, ts=_turn_time(it["ts"]), seen=seen,

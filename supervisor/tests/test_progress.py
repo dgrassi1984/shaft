@@ -107,6 +107,19 @@ Progress signals from the operator's SHAFT apps only. Shown does not mean read. 
         self.assertNotIn("Suggested edit c2", self.note())
         self.assertIn("Suggested edit c3", self.note())
 
+    def test_empty_stops_do_not_shift_the_same_second_progress_count(self):
+        """Empty stops made progress report already shown and nonexistent answers."""
+        stamp = "2026-11-03T14:01:00"
+        stopped = turn("assistant", stamp, note="stopped by you", note_kind="stopped")
+        self.chat_record = self.chat([
+            turn("user", "2026-11-03T14:00:00", "Aloud", via="voice"), stopped,
+            turn("user", stamp, "Typed"), turn("assistant", stamp, "Shown"),
+            stopped, turn("assistant", stamp, "New"),
+        ])
+        web_seen._advance(self.name, CID, {"last": stamp, "last_count": 1})
+        answers = [line for line in self.note().splitlines() if line.startswith("- Answer at ")]
+        self.assertEqual(answers, [f"- Answer at {stamp} (turn 5): no device has shown it yet."])
+
     def test_an_answer_heard_aloud_is_not_told_as_never_shown(self):
         """In the car no screen draws the answer: it was heard all the same."""
         self.chat_record = self.chat([

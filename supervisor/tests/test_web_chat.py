@@ -785,6 +785,19 @@ class ChatRoutesTest(ChatRoutesCase):
         self.assertIn("🔧 web_search &lt;i&gt;", body)
         self.assertIn('data-post="/action/chat-end"', body)
 
+    def test_empty_stopped_reply_is_rendered_without_seen_attributes(self):
+        """A rendered empty stop inflated the browser's visible reply count."""
+        c = self.chat_with([
+            {"role": "assistant", "ts": "2026-10-19T12:00:05", "content": "",
+             "note": "stopped by you", "note_kind": "stopped"},
+            {"role": "assistant", "ts": "2026-10-19T12:00:05", "content": "Answer"},
+        ])
+        body = self.req(f"/fragment/chat/wisp?id={c['id']}", cookie=self.cookie).body.decode()
+        stopped, answer = (body.split(f'data-k="a{k}"', 1)[1].split(">", 1)[0] for k in (0, 1))
+        self.assertNotIn("data-seen-", stopped)
+        self.assertIn("data-seen-reply", answer)
+        self.assertIn("You stopped this reply.", body)
+
     def test_a_running_reply_shows_its_activity_and_stop(self):
         chat = self.chat_with([{"role": "user", "content": "q", "ts": "2026-10-19T12:00:00"}], "replying")
         chat["reply"] = {"started": "2026-10-19T12:00:01", "activity": ["waiting: wisp is in a cycle"], "answer": ""}

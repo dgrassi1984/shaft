@@ -29,7 +29,7 @@ def _answer_lines(turns: list[dict], rows: list[dict], mark: dict | None, aloud)
     lines = []
     turns = [{**t, "aloud": aloud(t["k"])} for t in turns]
     for turn in web_chat.in_time(turns, rows, lambda item: item["ts"]):
-        if turn.get("role") == "user":
+        if turn.get("role") == "user" or (not turn.get("retried") and web_chat.empty_stopped_reply(turn)):
             continue
         if turn["ts"] == since:
             count += 1     # retried placeholders count toward the feed's mark too

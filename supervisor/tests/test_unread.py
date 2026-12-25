@@ -14,6 +14,11 @@ ROUTE = "/app/v1/unread"
 READ = "/app/v1/unread/read"
 
 
+def stopped(ts, content="", **extra):
+    return turn("assistant", ts, content, note="stopped by you", note_kind="stopped",
+                spoken={"text": "", "chars": 0, "exact": True, "why": "speech", "at": ts}, **extra)
+
+
 class UnreadTest(AppTest):
     def setUp(self):
         super().setUp()
@@ -24,6 +29,67 @@ class UnreadTest(AppTest):
 
     def target(self, cid, at=LAST, name=NAME):
         return {"instance": name, "cid": cid, "last": app_api.stamp(at)}
+
+    def test_voice_interruptions_leave_only_the_real_answer_unread(self):
+        """Empty replies stopped by voice barge-in made blank Unread rows."""
+        self.chat([
+            turn("user", PAIRED, "Start", via="voice"), stopped(FIRST),
+            turn("user", FIRST, "Keep going", via="voice"), stopped(LAST),
+            turn("user", LAST, "Finish", via="voice"), turn("assistant", LATER, "The answer"),
+        ])
+        result = self.get(ROUTE)
+        row, = result["conversations"]
+        self.assertEqual(result["replies"], 1)
+        self.assertEqual(row["replies"], [{"key": "a5", "ts": app_api.stamp(LATER), "text": "The answer", "attachments": []}])
+
+    def test_only_empty_stops_leave_main_and_thread_read(self):
+        """Empty stops made Main and threads unread with nothing to read."""
+        self.chat([stopped(FIRST)], cid="web-main", kind="from")
+        self.chat([turn("assistant", LAST, note="stopped by you")])
+        self.assertEqual(self.get(ROUTE), {"conversations": [], "count": 0, "replies": 0})
+        result = self.get("/app/v1/instances")
+        sidebar, = result["instances"]
+        self.assertEqual((sidebar["unread_main"], sidebar["unread_threads"], sidebar["unread"], result["badge"]),
+                         (False, 0, False, 0))
+        threads = self.get(f"/app/v1/threads/{NAME}")
+        thread, = threads["threads"]
+        self.assertFalse(thread["unread"])
+        self.assertFalse(threads["from"]["unread"])
+        self.assertIsNone(thread["last"])
+        self.assertIsNone(threads["from"]["last"])
+
+    def test_stopped_reply_keeps_partial_words(self):
+        """Blank stopped rows buried partial answers that should stay unread."""
+        self.chat([stopped(FIRST, "A partial answer"), stopped(LAST)])
+        row, = self.get(ROUTE)["conversations"]
+        self.assertEqual(row["replies"],
+                         [{"key": "a0", "ts": app_api.stamp(FIRST), "text": "A partial answer", "attachments": []}])
+
+    def test_empty_stop_does_not_count_toward_same_second_mark(self):
+        """An empty stopped reply inflated the same-second seen count."""
+        chat = self.chat([stopped(LAST), turn("assistant", LAST, "First answer")])
+        self.get(READ, method="POST", data={"conversations": [self.target(CID)]})
+        self.assertEqual(self.get(ROUTE)["count"], 0)
+        chat["turns"].append(turn("assistant", LAST, "Second answer"))
+        web_chat.save(chat)
+        row, = self.get(ROUTE)["conversations"]
+        self.assertEqual(row["replies"],
+                         [{"key": "a2", "ts": app_api.stamp(LAST), "text": "Second answer", "attachments": []}])
+        self.assertEqual(web_seen.shared_mark(NAME, CID)["last_count"], 1)
+
+    def test_failed_empty_reply_shows_why(self):
+        """Failures with no answer text appeared as blank Unread rows."""
+        self.chat([turn("assistant", FIRST, note="Timed out", note_kind="model")])
+        row, = self.get(ROUTE)["conversations"]
+        reply, = row["replies"]
+        self.assertEqual(reply["text"], "The model could not finish the reply.")
+
+    def test_stopped_reply_with_only_docs_shows_what_changed(self):
+        """A stopped reply that changed a document appeared blank in Unread."""
+        self.chat([stopped(FIRST, docs=[{"path": "ledger [draft].md"}])])
+        row, = self.get(ROUTE)["conversations"]
+        reply, = row["replies"]
+        self.assertEqual(reply["text"], r"[ledger \[draft\].md](notes/docs/ledger%20%5Bdraft%5D.md) — changed")
 
     def test_lists_main_and_thread_and_matches_sidebar(self):
         self.chat([

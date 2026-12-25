@@ -391,6 +391,24 @@ def _waiting(req: Request) -> Response:
     return _etagged(req, {"items": items, **waiting.count_items(items)})
 
 
+def _unread_text(item: dict) -> str:
+    text = item.get("text", item.get("content", ""))
+    if text.strip() or item.get("attachments") or item.get("maps"):
+        return text
+    failure = item.get("failure")
+    if failure and failure["kind"] != "stopped":
+        return failure["why"]
+    lines = []
+    for doc in item.get("docs") or []:
+        path = doc["path"]
+        label = path.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
+        url = urllib.parse.quote(path)
+        lines.append(f"[{label}](notes/docs/{url}) — {'created' if doc.get('created') else 'changed'}")
+    for artifact in item.get("artifacts") or []:
+        lines.append(f"{artifact['title']} — {'created' if artifact.get('created') else 'changed'}")
+    return "  \n".join(lines) or "(no answer)"
+
+
 def _unread(req: Request) -> Response:
     from . import reminder_threads, web_chat, web_seen
 
@@ -412,7 +430,7 @@ def _unread(req: Request) -> Response:
                 "instance": name, "cid": cid, "title": web_chat.title(chat) if chat else None,
                 "kind": _thread_kind(cid, bool(chat.get("event")), reminder_ids) if chat else "main",
                 "last": stamp(items[-1]["ts"] if items else feeds[cid]["last"]),
-                "replies": [{"key": i["key"], "ts": stamp(i["ts"]), "text": i.get("text", i.get("content", "")),
+                "replies": [{"key": i["key"], "ts": stamp(i["ts"]), "text": _unread_text(i),
                              "attachments": [_attachment_json(a) for a in i.get("attachments", [])],
                              **({"maps": i["maps"]} if i.get("maps") else {})}
                             for i in items[-20:]],

@@ -468,12 +468,24 @@ def reply_event(chat: dict) -> dict:
             "_receipt": {"cid": cid, "k": k}}
 
 
+def empty_stopped_reply(item: dict) -> bool:
+    """Whether an assistant turn or feed item was stopped with nothing to read."""
+    if item.get("type") == "assistant":
+        stopped = (item.get("failure") or {}).get("kind") == "stopped"
+    elif item.get("role") == "assistant":
+        stopped = item.get("note_kind", "stopped" if item.get("note") == "stopped by you" else None) == "stopped"
+    else:
+        return False
+    return stopped and not any(item.get(k) for k in ("content", "maps", "docs", "artifacts", "attachments"))
+
+
 def _instance_stamps(chat: dict | None, sent: list[dict]) -> list[str]:
     """The times of what the instance said in `chat` since its last clear (what came before is no longer on screen:
     an answer unread when the chat was cleared must not keep it unread with nothing to read)."""
     mark = _last_clear(chat)
     return ([t["ts"] for k, t in enumerate((chat or {}).get("turns") or [])
-             if t["role"] == "assistant" and not t.get("reaction_only") and not _turn_cleared(chat, k)]
+             if t["role"] == "assistant" and not t.get("reaction_only") and not _turn_cleared(chat, k)
+             and (t.get("retried") or not empty_stopped_reply(t))]
             + [m["ts"] for m in sent if m.get("to") == "operator" and (not mark or _after(m, mark))])
 
 
