@@ -156,10 +156,12 @@ def _granted(a: dict) -> list[str]:
         lines.append("their Shortcuts " + ", ".join(g["name"] for g in a["shortcuts"]) + ", which you may run on their "
                      "Mac with shortcut_run, as them")
     lists = a.get("apple_reminders") or {}
-    if a.get("ask_first", {}).get("on") and (a["shortcuts"] or lists.get("all")
-                                             or any(r.get("granted") for r in lists.get("lists", []))):
-        lines.append("shortcut_run and apple_reminders_delete put a card in front of the operator. "
-                     "After approval, call action_approved with the request id")
+    asked = ["shortcut_run"] if a["shortcuts"] else []
+    if lists.get("all") or any(r.get("granted") for r in lists.get("lists", [])):
+        asked.append("apple_reminders_delete")
+    if asked and a.get("ask_first", {}).get("on"):
+        lines.append(" and ".join(asked) + ", each on a card the operator answers first: once they approve, call "
+                     "action_approved with the request id")
     if a.get("ssh"):
         lines.append("SSH on their hosts " + ", ".join(g["label"] for g in a["ssh"]) + ", where you may run commands with "
                      "ssh_run" + (" (they approve each one on a card unless the host is set to run freely)"))

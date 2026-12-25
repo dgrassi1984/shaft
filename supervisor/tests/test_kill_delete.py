@@ -351,6 +351,9 @@ class DeleteTest(unittest.TestCase):
                  "web/comments/kdx.json", "tools/kdx.json",
                  "orders/kdx.jsonl", "orders/kdx-checks.jsonl", "orders/corrections/kdx.jsonl",
                  "urgent-alerts/kdx.jsonl", "urgent-alerts/kdx-notes.jsonl",
+                 # and these: an approval or an over-reach must not reach a new instance of the same name
+                 "actions/kdx.jsonl", "drafts/kdx.json", "drafts/kdx.lock", "drafts/kdx.cards.lock",
+                 "mail-drafts/kdx.json", "mail-drafts/kdx.lock",
                  # Delete once left these behind (anchoring, reply expectations, kill tests)
                  "judgments/kdx-anchoring.jsonl", "expectations/kdx.jsonl", "expectations/kdx-scored.jsonl",
                  "expectations/kdx-baselines.jsonl", "experiments/kdx.jsonl",

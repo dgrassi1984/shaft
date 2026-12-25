@@ -383,7 +383,10 @@ class ShortcutsTest(test_app_api.AppTest):
             other = self.broker.call("shortcut_run", {"shortcut": "Echo", "input": "other"})
             self.assertNotIn(ident, other["result"])
         with mock.patch.object(messages, "_unread", return_value=[]):    # closed unanswered: it may ask again
-            self.assertNotIn(ident, self.broker.call("shortcut_run", {"shortcut": "Echo"})["result"])
+            second, card = self.propose()
+            self.assertNotEqual(second, ident)
+        with mock.patch.object(messages, "_unread", return_value=[card["file"]]):    # the closed one hides no open one
+            self.assertIn(f"request {second} already", self.broker.call("shortcut_run", {"shortcut": "Echo"})["result"])
         self.assertEqual(self.runs(), [])
 
     def test_card_rejects_input_it_cannot_show_whole(self):

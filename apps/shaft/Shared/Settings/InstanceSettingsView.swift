@@ -867,7 +867,7 @@ private struct InstanceAccessSection: View {
                     }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    let message = String(localized: "\(instance) will run your Shortcuts and delete items from your Apple Reminders lists without asking you, including in its own autonomous cycles. It will send Google Chat messages as you when you ask it to in a conversation. Deleted reminders cannot be recovered from SHAFT.")
+                    let message = String(localized: "\(instance) will run the Shortcuts you allow and delete items from the Apple Reminders lists you allow without asking you, including in its own autonomous cycles. It will send Google Chat messages as you when you ask it to in a conversation. Deleted reminders cannot be recovered from SHAFT.")
                     let warning = String(localized: "This also lifts the block you set on actions that went too far.")
                     Text(verbatim: askFirst.overreach ? message + " " + warning : message)
                 }

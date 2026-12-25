@@ -1,6 +1,8 @@
 """One-use approvals for SSH and action cards, stored in the outbox. Stdlib only."""
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import re
 import unicodedata
 from datetime import datetime, timedelta
@@ -66,9 +68,18 @@ def _settle(app: str, name: str, draft_id: str, change) -> dict:
 def waiting(app: str, name: str, job: dict) -> dict | None:
     """The request for this same job whose card the operator still has open, or None."""
     from . import messages
-    found = next((d for d in outbox._load(name) if d["app"] == app and d["state"] == "pending" and d.get("card")
-                  and d["job"] == job and not _older(d["created"], CARD_HOURS)), None)
-    return found if found and found["card"] in messages._unread("operator") else None
+    open_cards = messages._unread("operator")    # one closed without an answer stays pending: it can no longer be pressed
+    return next((d for d in outbox._load(name) if d["app"] == app and d["state"] == "pending" and d.get("card") in open_cards
+                 and d["job"] == job and not _older(d["created"], CARD_HOURS)), None)
+
+
+@contextlib.contextmanager
+def one_card(name: str):
+    """Held from waiting() to the card shown: two runs of one instance asking at once show one card."""
+    outbox.store().mkdir(parents=True, exist_ok=True)
+    with (outbox.store() / f"{name}.cards.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
 
 
 def approve(app: str, name: str, draft_id: str, at: str) -> dict:

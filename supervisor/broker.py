@@ -1621,7 +1621,6 @@ class Broker:
         self.messenger_bytes = 0
         self.browser_reads: dict[str, dict] = {}
         self.browser_lock = threading.Lock()
-        self._action_card_lock = threading.Lock()
         self._action_cards = 0
         self.token = secrets.token_hex(16)
         self._project_charges = []
@@ -5487,7 +5486,7 @@ class Broker:
         from . import action_ticket as ticket
         if len(text) > MAX_MESSAGE_CHARS:
             raise ValueError("this is too long for one card: show less in one request")
-        with self._action_card_lock:
+        with ticket.one_card(self.name):
             if waiting := ticket.waiting("confirm", self.name, job):    # a later cycle asking again: one card is enough
                 return (f"request {waiting['id']} already has this on a card in front of the operator. Nothing has run. "
                         f"If approved, call action_approved(id='{waiting['id']}').")
