@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from supervisor import battery, broker, core, delete, egress, idle, outbox, ssh, ssh_card, waiting, web_alerts
+from supervisor import battery, broker, core, delete, egress, idle, outbox, ssh, ssh_card, waiting, web_alerts, web_chat
 from supervisor.tests import test_app_api
 
 SSHD = "/usr/sbin/sshd"
@@ -185,6 +185,15 @@ class HostsTest(SSHCase):
         self.assertFalse((ssh.keys_dir(NAME) / row["id"]).exists())
         self.refused("ssh_run", "no SSH host granted", host="Example box", command="true")
         self.assertEqual(ssh.runs(NAME)[0]["state"], "unknown")
+
+    def test_a_key_that_could_not_be_deleted_goes_when_asked_again(self):
+        row = self.add()
+        with mock.patch.object(ssh.shutil, "rmtree", side_effect=OSError("busy")), self.assertRaises(OSError):
+            ssh.remove(NAME, row["id"])
+        self.assertEqual(ssh.hosts(NAME), [])
+        with self.assertRaises(LookupError):
+            ssh.remove(NAME, row["id"])
+        self.assertFalse((ssh.keys_dir(NAME) / row["id"]).exists())
 
     def test_two_hosts_never_share_a_name_or_a_key(self):
         self.add()
@@ -358,6 +367,25 @@ class CardTest(SSHCase):
         self.error(self.answer(0, mid="a-2"), 409, "answered")
         self.refused("ssh_approved", "operator said no", id=ident)
 
+    def test_an_answer_that_was_not_delivered_approves_nothing(self):
+        """Run set the approval before its delivery failed: Don't run, pressed next, then told the instance to run it."""
+        self.add("ask")
+        ident = self.ask()
+        with mock.patch("supervisor.web_chat.background", side_effect=web_chat.Refused("the disk is full")):
+            self.error(self.answer(0), 409, "refused")
+        self.refused("ssh_approved", "not answered", id=ident)
+        with mock.patch("supervisor.web_chat.background", return_value=("m", "Sent")) as told:
+            self.assertEqual(self.answer(1, mid="a-2").status, 200)
+        self.assertIn("Not run.", told.call_args.args[2])
+        self.assertNotIn("ssh_approved", told.call_args.args[2])
+        self.refused("ssh_approved", "operator said no", id=ident)
+
+    def test_dont_run_takes_back_an_approval_not_used(self):
+        self.add("ask")
+        ident = self.ask()
+        ssh_card.approve(NAME, ident, "2026-12-25T10:00:00")
+        self.assertEqual(ssh_card.decline(NAME, ident, "2026-12-25T10:01:00")["state"], "discarded")
+
     def test_run_takes_no_extra_text(self):
         self.add("ask")
         self.ask()
@@ -391,7 +419,8 @@ class CardTest(SSHCase):
 
     def test_a_card_hides_nothing(self):
         self.add("ask")
-        for command in ("ls\u202e x", "ls\x1b[8m", "ls\r", "ls " + " " * 40 + "; rm x", "ls\u200b"):
+        for command in ("ls\u202e x", "ls\x1b[8m", "ls\r", "ls " + " " * 40 + "; rm x", "ls\u200b",
+                        "ls " + "\u00a0" * 40 + "; rm x", "ls " + "\u2003" * 40 + "; rm x", "ls \u2800; rm x", "ls \u3164"):
             with self.subTest(command=command):
                 self.refused("ssh_run", "does not show|long gap", host="Example box", command=command)
         self.refused("ssh_run", "too long for one card", host="Example box", command="cat", input="line\n" * 3000)

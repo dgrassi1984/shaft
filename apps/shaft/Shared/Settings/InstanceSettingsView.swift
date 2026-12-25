@@ -331,9 +331,9 @@ struct InstanceSettingsView: View {
             case .voice: VoiceSettingsSection(store: store, client: instances.client, settings: settings, model: voice)
             case .access:
                 InstanceAccessSection(client: instances.client, instance: store.instance,
+                                      sshStore: currentSSHStore, sshSheet: $sshSheet,
                                       access: $access, error: $accessError, saving: $accessSaving,
-                                      changeError: $accessChangeError, load: loadAccess,
-                                      sshStore: currentSSHStore, sshSheet: $sshSheet)
+                                      changeError: $accessChangeError, load: loadAccess)
             case .keys:
                 if let keysStore {
                     InstanceKeysSection(store: keysStore, sheet: $keySheet, confirmingDelete: $confirmingDeleteKey)
@@ -623,13 +623,13 @@ struct InstanceSettingsView: View {
 private struct InstanceAccessSection: View {
     let client: APIClient
     let instance: String
+    let sshStore: InstanceSSHStore?
+    @Binding var sshSheet: InstanceSSHSheetTarget?
     @Binding var access: AccessResponse?
     @Binding var error: String?
     @Binding var saving: Bool
     @Binding var changeError: String?
     let load: () async -> Void
-    let sshStore: InstanceSSHStore?
-    @Binding var sshSheet: InstanceSSHSheetTarget?
     @Environment(InstancesStore.self) private var instances
     /// This device's location sharing: switching an instance's "Your location" on turns it on here, which asks for
     /// the system's location permission. Absent where the app gives none (the demo).

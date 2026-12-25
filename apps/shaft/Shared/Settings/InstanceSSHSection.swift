@@ -90,7 +90,7 @@ private struct SSHHostRow: View {
             case .unknown:
                 Text("Unknown host state").foregroundStyle(Color.warning)
             }
-            if host.problem != nil || host.tested != nil {
+            if host.state != .hostKeyChanged, host.problem != nil || host.tested != nil {
                 SSHTestResult(host: host)
             }
             Picker("Commands", selection: Binding(
@@ -113,9 +113,12 @@ private struct SSHHostRow: View {
                 Button("Test") { perform { _ = try await store.test(id: host.id) } }
                 Button("Copy Public Key") { Clipboard.copy(host.publicKey) }
             }
+            .foregroundStyle(Color.brand)
             HStack(spacing: Design.Space.s16) {
                 Button("History") { sheet = InstanceSSHSheetTarget(store: store, destination: .history(host)) }
+                    .foregroundStyle(Color.brand)
                 Button("Remove", role: .destructive) { confirmation = .remove }
+                    .foregroundStyle(Color.danger)
             }
             if let error { Text(verbatim: error).foregroundStyle(Color.warning) }
         }
@@ -172,7 +175,7 @@ struct AddSSHHostSheet: View {
                 if let added {
                     Section {
                         Text("Add this line to ~/.ssh/authorized_keys of \(added.user) on \(added.host)")
-                        Text(verbatim: added.publicKey).font(.body.monospaced()).textSelection(.enabled)
+                        SSHVerbatim(added.publicKey)
                         Button("Copy") { Clipboard.copy(added.publicKey) }
                         Button("Test") {
                             perform {
@@ -340,7 +343,7 @@ private struct SSHHostHistorySheet: View {
                         if runs.isEmpty { Text("No runs yet.").foregroundStyle(Color.textSecondary) }
                         ForEach(runs) { run in
                             VStack(alignment: .leading, spacing: Design.Space.s4) {
-                                Text(verbatim: run.what).font(.body.monospaced()).textSelection(.enabled)
+                                SSHVerbatim(run.what)
                                 Text(run.at.formatted(date: .abbreviated, time: .shortened))
                                 Text(state(run.state))
                                 switch run.how {
@@ -403,6 +406,22 @@ private struct SSHTestResult: View {
     }
 }
 
+/// A value shown exactly as it is. A long one breaks at any character: left to itself the text system adds a hyphen
+/// where it breaks, which reads as part of a fingerprint or a key. Copied from its menu, without those break points.
+private struct SSHVerbatim: View {
+    let value: String
+
+    init(_ value: String) { self.value = value }
+
+    var body: some View {
+        Text(verbatim: value.map(String.init).joined(separator: "\u{200B}"))
+            .font(.body.monospaced())
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityLabel(Text(verbatim: value))
+            .contextMenu { Button("Copy") { Clipboard.copy(value) } }
+    }
+}
+
 private struct SSHFingerprint: View {
     let title: LocalizedStringKey
     let value: String
@@ -415,8 +434,7 @@ private struct SSHFingerprint: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s4) {
             Text(title).foregroundStyle(Color.textSecondary)
-            Text(verbatim: value).font(.body.monospaced()).textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
+            SSHVerbatim(value)
         }
     }
 }

@@ -24,13 +24,16 @@ RUN, DECLINE = "Run", "Don't run"
 CHOICES = {"options": [{"label": RUN}, {"label": DECLINE}]}
 NOTE_MAX = 300
 CARD_HOURS, TICKET_HOURS = 24, 6
-_GAP = re.compile(r"\S[ \t]{20,}\S")
+_GAP = re.compile(r"\S[^\S\n]{20,}\S")      # any kind of space: a no-break one pushes as far
+# Letters, marks and symbols that draw nothing: Hangul fillers, the blank Braille cell, joiners, variation selectors (but
+# the one emoji carry, U+FE0F).
+_BLANK = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0e\uffa0\U000e0100-\U000e01ef]")
 
 
 def visible(text: str, what: str) -> str:
     """`text` if a card shows all of it as it is: no control or invisible character, nothing pushed out of sight."""
     for c in text:
-        if c not in "\n\t" and unicodedata.category(c) in ("Cc", "Cf", "Co", "Cs", "Cn", "Zl", "Zp"):
+        if c not in "\n\t" and unicodedata.category(c) in ("Cc", "Cf", "Co", "Cs", "Cn", "Zl", "Zp") or _BLANK.match(c):
             raise ssh.Refused(f"{what} has a character that does not show (U+{ord(c):04X})")
     if _GAP.search(text):
         raise ssh.Refused(f"{what} has a long gap inside a line, which would push the rest out of sight on the card")
@@ -114,7 +117,14 @@ def approve(name: str, draft_id: str, at: str) -> dict:
 
 
 def decline(name: str, draft_id: str, at: str) -> dict:
-    return _settle(name, draft_id, lambda row: row["state"] == "pending" and row.update(state="discarded", discarded=at))
+    """Not run, an approval not used yet included."""
+    return _settle(name, draft_id, lambda row: row["state"] in ("pending", "approved")
+                   and row.update(state="discarded", discarded=at))
+
+
+def take_back(name: str, draft_id: str) -> dict:
+    """The answer did not reach the instance and the card is open again: so is its approval, unless it was used."""
+    return _settle(name, draft_id, lambda row: row["state"] == "approved" and row.update(state="pending", approved=None))
 
 
 def claim(name: str, draft_id) -> dict:

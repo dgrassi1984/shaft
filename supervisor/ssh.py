@@ -266,10 +266,17 @@ def add(name: str, label, host, port, user, host_key) -> dict:
 
 
 def remove(name: str, ident: str) -> dict:
-    """The grant first: whatever runs there now stops at its next look (execute). Then the key."""
-    row = get(name, ident)
+    """The grant first: whatever runs there now stops at its next look (execute). Then the key. Asked again after a
+    deletion that failed, it still deletes the key."""
+    folder = keys_dir(name) / ident
+    try:
+        row = get(name, ident)
+    except LookupError:
+        if ID_RE.fullmatch(ident) and folder.is_dir():
+            shutil.rmtree(folder)
+        raise
     _change(name, lambda rows: [g for g in rows if g["id"] != ident])
-    shutil.rmtree(keys_dir(name) / ident)
+    shutil.rmtree(folder)
     return row
 
 

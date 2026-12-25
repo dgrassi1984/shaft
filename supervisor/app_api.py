@@ -1255,6 +1255,9 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
             elif isinstance(e, web_chat.Refused) and draft and draft["app"] == "browser":
                 said = outbox.get(n, draft["id"])["outcome"] + f" The instance was not told: {e}"
             else:
+                if draft and draft["app"] == "ssh":
+                    from . import ssh_card
+                    ssh_card.take_back(n, draft["id"])
                 stored.pop(file)
                 questions.save_answers(stored)
                 if isinstance(e, web_chat.Refused):

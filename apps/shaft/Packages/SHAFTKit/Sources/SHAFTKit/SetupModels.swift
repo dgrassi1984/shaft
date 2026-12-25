@@ -209,6 +209,8 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     public var shortcutsProblem: String?
     /// Tailnet hosts it may call through http_request, nil on older servers.
     public var tailnet: Tailnet?
+    /// The hosts it may reach over SSH. The apps draw them from their own route (InstanceSSHStore).
+    public var ssh: [SSHHost]?
     public var googleAccounts: [GoogleAccount]
 
     public struct Messenger: Codable, Sendable, Equatable, Identifiable {
