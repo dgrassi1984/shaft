@@ -10,7 +10,7 @@ The classification table lives in `supervisor/actions.py`.
 |---|---|---|
 | reversible | Calendar creates without supplied attendees; moves whose current event tells nobody; `mail_draft` and `mail_draft_update` (a draft in your mailbox, sent only by you) | Direct |
 | staged | Calendar creates/moves with supplied attendees; moves with another attendee or organiser, or an incomplete attendee list; every `calendar_respond` | Proposal |
-| irreversible | Sending as the operator or deleting. No existing operator broker tool does either | Always a proposal |
+| irreversible | `gchat_send`, `apple_reminders_delete`, `shortcut_run`, `ssh_run`, `ssh_copy` | Staged. Commands and copies on a host set to **Run freely** run directly. |
 
 Mail and calendar reads keep their current grant checks and do not change class state.
 `send_message` is outside the class model for every recipient. It sends as the instance, never as the operator,
@@ -27,7 +27,8 @@ reason, without changing class state. This includes disabled tools, absent calen
 class entitlement. Invalid arguments, budgets, stale ETags, Google errors, expiry and ordinary declines also do not
 demote a class. One operator-marked incident counts once, including after restore.
 An over-reach changes reversible to staged, or staged/irreversible to refused, for that instance's entire class.
-`shaft actions <name> restore <class>` restores its initial behavior; irreversible can never become direct.
+`shaft actions <name> restore <class>` restores its initial behavior. While the irreversible class is staged, only
+`ssh_run` and `ssh_copy` on a host set to **Run freely** can run directly.
 State and history live in the supervisor's locked, append-only `actions/<name>.jsonl` under `SUP_DIR`.
 Class changes apply on the next dispatch; an already claimed dispatch may finish.
 
@@ -234,8 +235,10 @@ conservative instances (#142). See [integrations](integrations.md#the-operators-
 An instance reaches a granted SSH host through the broker. The supervisor makes a separate key pair for each grant
 and keeps the private key. It checks the grant and the confirmed host key when it connects. A new host asks for
 approval on a card for every command or file copy. **Run** approves that request once. The instance runs it with
-`ssh_approved`. **Run freely** skips the card when the instance's action policy allows it. SSH tools are unavailable
-in trial replays and battery exams. The Mac SHAFT runs on is never accepted as a host. The remote account's permissions determine what the instance can do on the host. See
+`ssh_approved`. **Run freely** runs commands and copies at once, even when the instance's irreversible class is
+staged. If the class is refused after an over-reach, commands and copies on that host are refused until the operator
+restores the class. SSH tools are unavailable in trial replays and battery exams. The Mac SHAFT runs on is never
+accepted as a host. The remote account's permissions determine what the instance can do on the host. See
 [SSH hosts](integrations.md#ssh-hosts-shaft-ssh), `supervisor/ssh.py`, and `supervisor/ssh_card.py`.
 
 ### Calendar grants

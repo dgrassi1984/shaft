@@ -3049,9 +3049,9 @@ has its own key pair for this instance; no answer ever carries the private half.
   "tested": "2026-12-25T10:00:00+01:00", "problem": null}]}
 ```
 
-- `mode`: `ask` (each command waits for Run on a card) or `free` (commands run at once, in autonomous
-  cycles too, unless the instance's action policy sends every such action to a card).
-  A new host is always `ask`.
+- `mode` is `ask` or `free`. A new host starts in `ask` mode. In `ask` mode, each command or copy waits for Run
+  on a card. In `free` mode, commands and copies run at once, including in autonomous cycles and when the
+  irreversible class is staged. If the class is refused after an over-reach, requests in `free` mode are refused.
 - `state`: `ok` or `host_key_changed`. In the second nothing connects until the operator trusts the new key.
 - `fingerprint`: of the host key the operator confirmed. `public_key` is the whole line for the user's
   `~/.ssh/authorized_keys` on the host.

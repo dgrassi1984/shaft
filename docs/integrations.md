@@ -1226,7 +1226,9 @@ Create a separate user on the host for SHAFT, without `sudo`.
 2. Compare the displayed fingerprint with the host's fingerprint from a source you trust. Confirm it only if they match.
 3. Copy the full public key line into `~/.ssh/authorized_keys` for that login user on the host. Then choose **Test**.
 4. Leave **Ask me each time** on to review every command and file copy on its own card. **Run** approves only that
-   request, once. Switch to **Run freely** to let the instance act without a card when its action policy allows it.
+   request, once. Switch to **Run freely** to run commands and copies at once, even when the instance's irreversible
+   class is staged. If an over-reach puts the class in the refused state, those requests are refused until the operator
+   restores the class.
 
 If the host key changes, SHAFT refuses the connection. In **SSH hosts**, compare the new fingerprint with the host's
 fingerprint before trusting it, then test again. To revoke access, remove the host from **SSH hosts**. SHAFT deletes

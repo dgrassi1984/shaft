@@ -16,7 +16,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from supervisor import battery, broker, core, delete, egress, idle, outbox, ssh, ssh_card, waiting, web_alerts, web_chat
+from supervisor import (actions, battery, broker, core, delete, egress, idle, outbox, ssh, ssh_card, waiting, web_alerts,
+                        web_chat)
 from supervisor.tests import test_app_api
 
 SSHD = "/usr/sbin/sshd"
@@ -437,11 +438,56 @@ class CardTest(SSHCase):
         with mock.patch.object(waiting, "_open_questions", return_value=[row]):
             self.assertIsNone(next(waiting._questions([NAME], [row]))["choices"])
 
-    def test_a_conservative_instance_asks_even_on_a_free_host(self):
+    def test_free_host_runs_without_a_card_despite_staged_irreversible_actions(self):
+        """Bug: Run freely says "without asking you", but an instance in SHAFT_ACTION_INSTANCES still got a card for
+        every command on that host."""
         self.add("free")
-        with mock.patch("supervisor.actions.ACTION_INSTANCES", (NAME,)):
-            said = self.run_ok("echo hi")
-        self.assertIn("on a card in front of the operator", said)
+        with mock.patch.object(actions, "ACTION_INSTANCES", (NAME,)):
+            self.assertIn("hello from SSH\n", self.run_ok("echo hello from SSH"))
+        self.assertEqual(self.cards, [])
+        self.assertEqual([row["how"] for row in ssh.runs(NAME)], ["free"])
+        action, = actions.status(NAME)["history"]
+        self.assertEqual((action["tool"], action["mode"]), ("ssh_run", "direct"))
+        log = (self.sup / "broker.log").read_text()
+        self.assertIn(f"class=irreversible action={action['id']} mode=direct -> ok", log)
+
+    def test_free_host_copies_without_a_card_despite_staged_irreversible_actions(self):
+        self.add("free")
+        (self.root / "notes" / "example.txt").write_text("copy contents")
+        remote = self.far / "example.txt"
+        with mock.patch.object(actions, "ACTION_INSTANCES", (NAME,)):
+            result = self.call("ssh_copy", host="Example box", direction="put", local="notes/example.txt",
+                               remote=str(remote))
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(remote.read_text(), "copy contents")
+        self.assertEqual(self.cards, [])
+        self.assertEqual([row["how"] for row in ssh.runs(NAME)], ["free"])
+        action, = actions.status(NAME)["history"]
+        self.assertEqual((action["tool"], action["mode"]), ("ssh_copy", "direct"))
+
+    def test_free_host_refuses_a_command_after_overreach_until_restore(self):
+        self.add("free")
+        with mock.patch.object(actions, "ACTION_INSTANCES", (NAME,)):
+            self.run_ok("true")
+            action, = actions.status(NAME)["history"]
+            actions.overreach(NAME, action["id"])
+            self.refused("ssh_run", "^PermissionError: irreversible actions refused after over-reach",
+                         host="Example box", command="true")
+            self.assertEqual([row["how"] for row in ssh.runs(NAME)], ["free"])
+            self.assertEqual(actions.status(NAME)["history"][-1]["mode"], "refused")
+            actions.restore(NAME, "irreversible")
+            self.run_ok("true")
+        self.assertEqual([row["how"] for row in ssh.runs(NAME)], ["free", "free"])
+        self.assertEqual(actions.status(NAME)["history"][-1]["mode"], "direct")
+        self.assertEqual(self.cards, [])
+
+    def test_ask_host_shows_a_card_without_routing_a_conservative_action(self):
+        self.add("ask")
+        with mock.patch.object(actions, "ACTION_INSTANCES", (NAME,)), \
+                mock.patch.object(self.b, "_action_route", wraps=self.b._action_route) as route:
+            self.assertIn("on a card in front of the operator", self.run_ok("echo hi"))
+        route.assert_not_called()
+        self.assertEqual(len(self.cards), 1)
         self.assertEqual(ssh.runs(NAME), [])
 
     def test_only_a_few_cards_in_one_run(self):
