@@ -59,6 +59,8 @@ Urgent alerts lists alerts in force with their event, watched phrases, what you 
 In iOS Settings → Notifications (`NotificationPermissionRow`), when notifications are allowed and Time Sensitive Notifications are off, **Allow Time Sensitive Notifications** opens SHAFT's notification settings with a line on Settings → Focus; the same offer appears once on iPhone/iPad right after notifications are allowed at first launch or pairing.
 
 In Access, add or stop sharing read-only folders on the server Mac. Each appears as `shared/<label>/` from the next run.
+Next to Tailnet hosts, SSH hosts lets the operator verify host keys, copy public keys, test connections, choose
+whether commands need approval, and view run history. The Mac setup wizard also offers Add Host.
 For each signed-in Google account, choose mail labels or the whole mailbox, drafts, calendars and event write access,
 Drive reach, and Google Chat. Under **Signal and WhatsApp**, grant every conversation or search for individual
 conversations. The operator gives any required reader permissions on the Mac that runs SHAFT. Messenger access is
