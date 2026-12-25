@@ -199,6 +199,7 @@ struct WatchVoiceTurnTests {
         talk.turn.hearsOverReply = false
         talk.speaking("Domani piove tutto il giorno.")
         #expect(talk.sound(0.3, 5) == [])
+        #expect(talk.turn.deaf)
         #expect(talk.turn.state == .speaking)
         talk.turn.speechEnded()
         #expect(talk.sound(0.3, 0.2) + talk.sound(0.001, 1) == [])
@@ -249,12 +250,18 @@ struct WatchSoundRecoveryTests {
         #expect(recovery.echoCancelled)
     }
 
-    /// Taken at once each time it opens: once without echo cancellation, then it is another app.
-    @Test func takenAsSoonAsItOpensTriesTheOtherWayOnce() {
+    /// It may be a call, so it is not taken back; but Resume must not end the same way.
+    @Test func takenAsSoonAsItOpensTheNextOpeningIsPlain() {
         var recovery = WatchSoundRecovery()
-        #expect(recovery.lost(.interrupted, open: 0.8) == .open(after: 1))
-        #expect(!recovery.echoCancelled)
         #expect(recovery.lost(.interrupted, open: 0.8) == .pause)
+        #expect(!recovery.echoCancelled)
+    }
+
+    /// Stopping every few seconds is not staying open.
+    @Test func stoppingEveryFourSecondsGivesUpEchoCancellation() {
+        var recovery = WatchSoundRecovery()
+        for _ in 0...WatchSoundRecovery.waits.count { _ = recovery.lost(.stopped, open: 4) }
+        #expect(!recovery.echoCancelled)
     }
 
     @Test func aReportCrossesToTheIPhone() {

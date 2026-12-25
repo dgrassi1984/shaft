@@ -41,6 +41,8 @@ final class WatchVoiceSession {
     @ObservationIgnored private var lastTurn: TimeInterval = 0
     /// The reply was last sounding then.
     @ObservationIgnored private var spokeAt = -TimeInterval.infinity
+    /// The reply that came and was not begun: a pause before its first sentence must not lose it.
+    @ObservationIgnored private var unread: WatchReplyPayload?
     @ObservationIgnored private var utterance: Utterance?
     @ObservationIgnored private var opening = 0
 
@@ -111,7 +113,9 @@ final class WatchVoiceSession {
             switch event {
             case .broke: soundBroke()
             case .back: goOn()
-            case .paused(let code): soundLost(code: code)
+            case .taken: soundLost("Another app or a call took the sound.")
+            // The number tells which error of the system's it was.
+            case .failed(let code): soundLost("The microphone did not stay on (error \(code)).")
             }
         }
         // The microphone's sound so far belongs to another conversation.
@@ -135,9 +139,10 @@ final class WatchVoiceSession {
         paused = false
         reopening = false
         if waited { problem = nil }
-        lastTurn = time
         show()
-        if waited { onResumed?(instance) }
+        guard waited else { return }
+        lastTurn = time
+        if let unread { speak(unread) } else { onResumed?(instance) }
     }
 
     func end() {
@@ -151,6 +156,7 @@ final class WatchVoiceSession {
         instance = nil
         paused = false
         reopening = false
+        unread = nil
         utterance = nil
         recent = Data()
         unmeasured = Data()
@@ -163,7 +169,9 @@ final class WatchVoiceSession {
     func speak(_ reply: WatchReplyPayload) {
         // One that comes while you talk stays on the screen.
         guard isOpen, !paused, turn.state == .waiting || turn.state == .listening else { return }
+        unread = reply
         speaker.speak(reply, sentence: { [weak self] in
+            self?.unread = nil
             self?.turn.speaks($0)
             self?.show()
         }, finished: { [weak self] in self?.speechEnded() })
@@ -180,6 +188,7 @@ final class WatchVoiceSession {
     func replyFailed() { if isOpen { speechEnded() } }
 
     private func speechEnded() {
+        unread = nil
         turn.speechEnded()
         show()
     }
@@ -196,7 +205,9 @@ final class WatchVoiceSession {
             if utterance?.ended == false {
                 utterance?.pcm += frame
             } else {
-                recent = Data((recent + frame).suffix(Int(WatchVoiceAudio.micRate * WatchVoiceTurn.preRoll) * 2))
+                // The reply's own voice is no beginning of yours.
+                recent = turn.deaf ? Data()
+                    : Data((recent + frame).suffix(Int(WatchVoiceAudio.micRate * WatchVoiceTurn.preRoll) * 2))
             }
             act(turn.level(Self.level(frame), at: time))
             if turn.state == .speaking { spokeAt = time }
@@ -260,7 +271,7 @@ final class WatchVoiceSession {
         if talking { problem = "The sound broke off. Say it again." }
     }
 
-    private func soundLost(code: Int) {
+    private func soundLost(_ why: String) {
         speaker.stop()
         act(turn.soundLost())
         utterance = nil
@@ -268,8 +279,7 @@ final class WatchVoiceSession {
         unmeasured = Data()
         speaker.output = nil
         reopening = false
-        // The number is for a report: it tells which error of the system's it was.
-        problem = code == 0 ? "Another app or a call took the sound." : "The microphone did not stay on (error \(code))."
+        problem = why
         paused = true
     }
 

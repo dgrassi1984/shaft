@@ -33,7 +33,9 @@ public struct WatchSoundRecovery: Equatable, Sendable {
     private(set) var tries = 0
 
     /// Open this long, it stays open: what breaks it later is something new.
-    static let settled: TimeInterval = 3
+    static let settled: TimeInterval = 10
+    /// Taken within this long of opening, it may be echo cancellation that was refused.
+    static let atOnce: TimeInterval = 3
     /// The wait before each opening after a loss. As many with echo cancellation as without.
     static let waits: [TimeInterval] = [0, 0.3, 0.6, 1]
     /// After an interruption the other sound has just let go.
@@ -43,11 +45,10 @@ public struct WatchSoundRecovery: Equatable, Sendable {
     mutating func lost(_ loss: Loss, open: TimeInterval = 0) -> Step {
         if open >= Self.settled { tries = 0 }
         if loss == .interrupted {
-            // Taken as soon as it opened: perhaps by echo cancellation itself, which no app has to take twice.
-            guard echoCancelled, open < Self.settled else { return .pause }
-            echoCancelled = false
-            tries = 1
-            return .open(after: 1)
+            // Never taken back from a call unasked. Taken as soon as it opened, the next opening is the plain one: were
+            // it echo cancellation that the system refuses, Resume would end the same way each time.
+            if open < Self.atOnce { echoCancelled = false }
+            return .pause
         }
         if tries >= Self.waits.count {
             guard echoCancelled else { return .pause }

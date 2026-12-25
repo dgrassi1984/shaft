@@ -10,8 +10,8 @@ final class WatchVoiceAudio {
         /// It broke off and is being opened again.
         case broke
         case back
-        /// It waits for Resume: `code` is the error's, 0 when another app or a call took it.
-        case paused(code: Int)
+        /// It waits for Resume: another app or a call took it, or (with the error's code) it does not stay open.
+        case taken, failed(code: Int)
     }
 
     /// The microphone's sound since the last call: 16 kHz mono PCM16.
@@ -149,7 +149,12 @@ final class WatchVoiceAudio {
         switch step {
         case .pause:
             phase = .paused
-            onEvent?(.paused(code: 0))
+            if loss == .interrupted {
+                onEvent?(.taken)
+            } else {
+                letGo()
+                onEvent?(.failed(code: code))
+            }
         case .open(let wait):
             phase = .opening
             onEvent?(.broke)
@@ -172,6 +177,12 @@ final class WatchVoiceAudio {
             echo cancelled \(report.echoCancelled), \(report.rate) Hz, paused \(paused)
             """)
         onReport?(report)
+    }
+
+    /// The sound is not ours while it waits for Resume.
+    private func letGo() {
+        dropEngine()
+        try? session.setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     // MARK: - Opening
@@ -202,8 +213,8 @@ final class WatchVoiceAudio {
                     case .open(let next): wait = next
                     case .pause:
                         self.phase = .paused
-                        try? self.session.setActive(false, options: .notifyOthersOnDeactivation)
-                        self.onEvent?(.paused(code: code))
+                        self.letGo()
+                        self.onEvent?(.failed(code: code))
                         return false
                     }
                 }
@@ -361,9 +372,9 @@ final class WatchVoiceAudio {
               let out = buffer.floatChannelData?[0] else { return false }
         for index in samples.indices { out[index] = samples[index] }
         buffer.frameLength = AVAudioFrameCount(samples.count)
-        // A sentence the sound broke off in is said again from its start, once it is back.
-        for _ in 0..<3 {
-            if phase == .opening { _ = await opening?.value }
+        // A sentence the sound broke off in is said again from its start, once it is back: as often as it comes back.
+        while true {
+            while phase == .opening, let opening { _ = await opening.value }
             guard !Task.isCancelled, running else { return false }
             switch await playOnce(buffer) {
             case .played: return true
@@ -371,7 +382,6 @@ final class WatchVoiceAudio {
             case .broke: continue
             }
         }
-        return false
     }
 
     private func playOnce(_ buffer: AVAudioPCMBuffer) async -> SentenceEnd {
@@ -379,7 +389,11 @@ final class WatchVoiceAudio {
         sentence += 1
         let id = sentence
         player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { @Sendable [weak self] _ in
-            Task { @MainActor in if self?.sentence == id { self?.endSentence(.played) } }
+            Task { @MainActor in
+                guard let self, self.sentence == id else { return }
+                // An engine that stops gives back what it had not played too, perhaps before it says that it stopped.
+                if self.running { self.endSentence(.played) } else { self.lost(.stopped) }
+            }
         }
         if !held { player.play() }
         return await withCheckedContinuation { sentenceDone = $0 }

@@ -52,6 +52,8 @@ struct WatchVoiceTurn: Sendable {
     /// False without echo cancellation: the microphone is then full of the reply's own voice, so nothing is taken
     /// while the reply is read, nor for a moment after it.
     var hearsOverReply = true
+    /// What the microphone gives now is the reply's own voice.
+    var deaf: Bool { !hearsOverReply && (state == .speaking || now < deafUntil) }
     private var now: TimeInterval = 0
     private var deafUntil = -TimeInterval.infinity
 
@@ -80,7 +82,7 @@ struct WatchVoiceTurn: Sendable {
             return []
         case .listening, .speaking:
             let over = state == .speaking
-            if !hearsOverReply, over || at < deafUntil { return [] }
+            if deaf { return [] }
             guard voice, !over || level > overSpeech else {
                 if began != nil, at - last > Self.gap { forget() }
                 return []
