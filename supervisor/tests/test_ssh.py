@@ -2,6 +2,8 @@
 a real sshd of this test's own on a loopback port: its host key, its authorized_keys, never the operator's ~/.ssh."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -16,8 +18,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from supervisor import (action_ticket, actions, battery, broker, core, delete, egress, idle, outbox, ssh, ssh_card, waiting, web_alerts,
-                        web_chat)
+from supervisor import (action_ticket, actions, allowances, battery, broker, core, delete, egress, idle, outbox, ssh, ssh_card,
+                        waiting, web_alerts, web_chat)
+from supervisor.__main__ import main
 from supervisor.tests import test_app_api
 
 SSHD = "/usr/sbin/sshd"
@@ -353,8 +356,10 @@ class CardTextTest(unittest.TestCase):
         ident = proposal.split()[1]
         args = b._draft_card.call_args.args
         self.assertEqual(args[1], "Command to run on **Example box** (example@box.example.com, port 22):"
-                                  "\n\n```\necho hi\n```\n\nWhy: To check\n\nRun it?")
-        self.assertEqual(args[2], {"options": [{"label": "Run"}, {"label": "Don't run"}]})
+                                  "\n\n```\necho hi\n```\n\nWhy: To check\n\n**Allow for 7 days** runs exactly this without asking, at most 20 times. You can stop it in "
+                                  "Settings, Access, Allowed without asking.\n\nRun it?")
+        self.assertEqual(args[2], {"options": [{"label": "Run"}, {"label": "Don't run"},
+                                               {"label": "Allow for 7 days"}]})
         with self.assertRaisesRegex(ssh.Refused, "the operator has not answered its card yet"):
             ssh_card.claim(NAME, ident)
         row = action_ticket.approve("ssh", NAME, ident, datetime.now().isoformat())
@@ -437,6 +442,57 @@ class CardTest(SSHCase):
         ssh.trust(NAME, row["id"], self.server.key)
         self.refused("ssh_approved", "key changed since", id=ident)
         self.assertEqual(ssh.runs(NAME), [])
+
+    def allow(self, command, mid="a-1") -> str:
+        ident = self.ask(command)
+        self.assertEqual(self.answer(2, mid=mid).status, 200)
+        return ident
+
+    def test_allow_runs_the_same_request_without_a_card_and_nothing_else(self):
+        """#427: only what the card showed, on that host; each run is counted and logged."""
+        self.add("ask")
+        ident = self.allow(f"echo x >> {self.far}/ran")
+        self.assertEqual(ssh.runs(NAME), [])                    # the press runs nothing
+        self.assertTrue(self.call("ssh_approved", id=ident)["ok"])
+        self.assertIn("exit 0", self.run_ok(f"echo x >> {self.far}/ran", timeout_s=5))
+        self.assertEqual((self.far / "ran").read_text(), "x\nx\n")
+        self.assertEqual([r["how"] for r in ssh.runs(NAME)], ["allowed", "allowed"])
+        self.assertEqual(len(self.cards), 1)
+        self.assertIn("on a card", self.run_ok(f"echo x >> {self.far}/ran ", input=""))
+        self.assertIn("on a card", self.run_ok(f"echo x >> {self.far}/ran", input="more"))
+        self.assertEqual(len(ssh.runs(NAME)), 2)
+        shown = allowances.shown(NAME)
+        self.assertEqual([(r["used"], r["uses"], r["app"]) for r in shown["active"]], [(2, 20, "ssh")])
+        self.assertEqual([r["allowed"] for r in shown["log"]], [True, True])
+
+    def test_an_allowance_ends_with_a_new_key_or_the_host(self):
+        row = self.add("ask")
+        self.allow("echo hi")
+        self.server.new_key()
+        ssh.trust(NAME, row["id"], self.server.key)
+        self.assertIn("on a card", self.run_ok("echo hi"))
+        self.answer(2, mid="a-2")
+        ssh.remove(NAME, row["id"])
+        self.assertEqual(allowances.shown(NAME)["active"], [])
+
+    def test_an_allowance_stopped_before_it_is_redeemed_runs_nothing(self):
+        self.add("ask")
+        ident = self.allow("echo hi")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["allowances", NAME, "stop", allowances.shown(NAME)["active"][0]["id"]]), 0)
+        self.refused("ssh_approved", "permission to repeat it is over", id=ident)
+        self.assertIn("on a card", self.run_ok("echo hi"))
+        self.assertEqual(ssh.runs(NAME), [])
+        self.assertEqual([(r["allowed"], r["why"]) for r in allowances.shown(NAME)["log"]],
+                         [(False, "you stopped it")] * 2)
+
+    def test_an_allowance_whose_answer_was_not_delivered_does_not_stand(self):
+        self.add("ask")
+        ident = self.ask()
+        with mock.patch("supervisor.web_chat.background", side_effect=web_chat.Refused("the disk is full")):
+            self.error(self.answer(2), 409, "refused")
+        self.assertEqual(allowances.shown(NAME)["active"], [])
+        self.refused("ssh_approved", "not answered", id=ident)
 
     def test_a_file_changed_after_the_approval_is_not_copied(self):
         self.add("ask")

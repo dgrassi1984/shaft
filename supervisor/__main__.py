@@ -1515,6 +1515,32 @@ def cmd_ask_first(target: str | None, action: str | None) -> int:
     return 0
 
 
+def cmd_allowances(target: str, action: str | None, ident: str | None) -> int:
+    """What the operator allowed an instance to repeat without a card (allowances.py), and stopping one."""
+    from . import allowances
+    instance_root(target)
+    if bool(action) != bool(ident):
+        print("usage: shaft allowances <name> [stop <id>]", file=sys.stderr)
+        return 1
+    if action:
+        row = allowances.stop(target, ident)
+        if row is None:
+            print(f"{target}: {ident} is not in force", file=sys.stderr)
+            return 1
+        log(f"{target}: allowance {ident} stopped by the operator")
+        print(f"{target}: stopped {row['label']}")
+        return 0
+    now = allowances.shown(target)
+    for r in now["active"]:
+        print(f"{r['id']}  {r['label']}: {' '.join(r['detail'].split())[:100]} ({r['used']} of {r['uses']} used, until "
+              f"{r['expires'][:16].replace('T', ' ')})")
+    if not now["active"]:
+        print(f"{target}: nothing may run again without a card")
+    for r in now["log"]:
+        print(f"  {r['ts'][:16].replace('T', ' ')}  {r['label']}: " + ("ran" if r["allowed"] else f"asked: {r['why']}"))
+    return 0
+
+
 def cmd_remarkable(target: str | None, action: str | None, as_json: bool = False) -> int:
     """The operator's reMarkable (remarkable.py): `setup`, `pair` (the code on stdin), `unpair`, `<name> on|off`;
     alone, the pairing and every instance's switch. --json: one object (the apps' Settings → reMarkable)."""
@@ -3164,6 +3190,11 @@ def main(argv: list[str]) -> int:
                                          "alone lists the switches")
     p.add_argument("target", nargs="?", help="an instance")
     p.add_argument("action", nargs="?", choices=("on", "off"))
+    p = sub.add_parser("allowances", help="what the operator let an instance repeat without a card for a while: '<name>' "
+                                          "lists it with the last attempts, '<name> stop <id>' ends one")
+    p.add_argument("target", help="an instance")
+    p.add_argument("action", nargs="?", choices=("stop",))
+    p.add_argument("ident", nargs="?", help="the allowance's id")
     p = sub.add_parser("remarkable", help="the operator's reMarkable through its cloud: 'setup', 'pair' (the one-time "
                                           "code on stdin), 'unpair', '<name> on|off'; alone shows the pairing and "
                                           "the switches")
@@ -3477,6 +3508,8 @@ def _dispatch(args, parser) -> int:
         return cmd_tabs(args.target, args.action, args.value)
     if args.cmd == "screen":
         return cmd_screen(args.target, args.action, args.value)
+    if args.cmd == "allowances":
+        return cmd_allowances(args.target, args.action, args.ident)
     if args.cmd == "ask-first":
         return cmd_ask_first(args.target, args.action)
     if args.cmd == "location":

@@ -639,6 +639,7 @@ private struct InstanceAccessSection: View {
     @State private var openMessengers: Set<String> = []
     @State private var appleRemindersGrantVersion = 0
     @State private var confirmingAskFirstOff = false
+    @State private var allowanceNow = Date()
     /// The server runs on this Mac (LocalServer): Add Folder… opens the picker; nil while that is being asked.
     @State private var serverIsThisMac: Bool?
 
@@ -649,6 +650,7 @@ private struct InstanceAccessSection: View {
     var body: some View {
         if let access {
             if let askFirst = access.askFirst { confirmationsSection(askFirst) }
+            if let allowances = access.allowances { allowancesSection(allowances) }
             accountsSection(access)
             ForEach(AccessChanges.accounts(current: access), id: \.alias) { account in
                 accountCard(account, access: access)
@@ -882,10 +884,59 @@ private struct InstanceAccessSection: View {
         } header: {
             Text("Confirmations")
         } footer: {
-            Text("On: the instance shows you a card and does it once, only if you approve. SSH hosts follow their own setting: a host set to Run freely never asks. Calendar invitations to other people always wait for your approval.")
+            Text("On: the instance shows you a card. You can approve one run, and some cards can allow the same request for a while. SSH hosts follow their own setting: a host set to Run freely never asks. Calendar invitations to other people always wait for your approval.")
                 .foregroundStyle(Color.textSecondary)
         }
         .listRowBackground(Color.elevated)
+    }
+
+    @ViewBuilder
+    private func allowancesSection(_ allowances: AccessResponse.Allowances) -> some View {
+        let now = max(allowanceNow, Date())
+        let active = allowances.active.filter { $0.expires > now }
+        if !active.isEmpty || !allowances.log.isEmpty {
+            Section {
+                ForEach(active) { allowance in
+                    AllowanceRow(allowance: allowance, saving: saving) {
+                        setGrants([AccessGrant(grant: "allowance", action: "revoke", what: allowance.id)],
+                                  reloadOnFailure: true)
+                    }
+                }
+                if !allowances.log.isEmpty {
+                    DisclosureGroup("History") {
+                        ForEach(allowances.log.indices, id: \.self) { index in
+                            let attempt = allowances.log[index]
+                            VStack(alignment: .leading, spacing: Design.Space.s4) {
+                                Text(verbatim: attempt.label)
+                                Text(attempt.ts.formatted(date: .abbreviated, time: .shortened))
+                                    .foregroundStyle(Color.textSecondary)
+                                if attempt.allowed {
+                                    AccessNote("Started without asking")
+                                } else if attempt.why.isEmpty {
+                                    AccessNote("Asked again")
+                                } else {
+                                    AccessNote("Asked again: \(attempt.why)")
+                                }
+                            }
+                        }
+                    }
+                }
+            } header: {
+                Text("Allowed without asking")
+            } footer: {
+                Text("You can make an allowance only from a card, and it covers exactly that request. It ends on its own or when you remove the access it needs.")
+                    .foregroundStyle(Color.textSecondary)
+            }
+            .listRowBackground(Color.elevated)
+            .task(id: allowances.active) {
+                // Hide expired rows even if the pane stays open without fetching access again.
+                for expiry in active.map(\.expires).sorted() {
+                    do { try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow))) }
+                    catch { return }
+                    allowanceNow = Date()
+                }
+            }
+        }
     }
 
     /// What is not tied to a Google account: the operator's day, devices and Claude.
@@ -1238,7 +1289,7 @@ private struct InstanceAccessSection: View {
         setGrants([grant], onSuccess: onSuccess)
     }
 
-    private func setGrants(_ grants: [AccessGrant], onSuccess: (() -> Void)? = nil) {
+    private func setGrants(_ grants: [AccessGrant], reloadOnFailure: Bool = false, onSuccess: (() -> Void)? = nil) {
         guard !saving, !grants.isEmpty else { return }
         let changesAppleReminders = grants.contains { $0.grant == "apple_reminders" }
         if changesAppleReminders { appleRemindersGrantVersion += 1 }
@@ -1256,7 +1307,54 @@ private struct InstanceAccessSection: View {
                 onSuccess?()
             } catch {
                 changeError = APIError.from(error)?.message ?? error.localizedDescription
+                if reloadOnFailure { await load() }
             }
+        }
+    }
+}
+
+private struct AllowanceRow: View {
+    let allowance: AccessResponse.Allowances.Active
+    let saving: Bool
+    let stop: () -> Void
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Design.Space.s8) {
+            Label {
+                Text(verbatim: allowance.label)
+            } icon: {
+                Image(systemName: symbol)
+            }
+            DisclosureGroup(isExpanded: $expanded) {
+                Text(verbatim: allowance.detail)
+                    .font(.body.monospaced())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            } label: {
+                if expanded {
+                    Text("Request details")
+                } else {
+                    Text(verbatim: allowance.detail)
+                        .font(.body.monospaced())
+                        .lineLimit(2)
+                }
+            }
+            let expiry = allowance.expires.formatted(date: .abbreviated, time: .shortened)
+            AccessNote("\(allowance.used) of \(allowance.uses) runs used · until \(expiry)")
+            Button("Stop", action: stop)
+                .buttonStyle(.borderless)
+                .foregroundStyle(Color.danger)
+                .accessibilityLabel("Stop allowing \(allowance.label)")
+                .disabled(saving)
+        }
+    }
+
+    private var symbol: String {
+        switch allowance.app {
+        case "shortcut": "square.stack"
+        case "ssh": "terminal"
+        default: "checkmark.circle"
         }
     }
 }

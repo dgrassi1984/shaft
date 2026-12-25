@@ -275,7 +275,9 @@ def remove(name: str, ident: str) -> dict:
         if ID_RE.fullmatch(ident) and folder.is_dir():
             shutil.rmtree(folder)
         raise
-    _change(name, lambda rows: [g for g in rows if g["id"] != ident])
+    left = _change(name, lambda rows: [g for g in rows if g["id"] != ident])
+    from . import allowances
+    allowances.keep_access(name, "ssh", {g["id"] for g in left})
     shutil.rmtree(folder)
     return row
 

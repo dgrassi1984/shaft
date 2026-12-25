@@ -16,7 +16,8 @@ Google Docs: a change the operator applies, on its card (docs_card.py); its row 
 and the paragraphs the card shows under `doc`.
 
 SSH: a command or a file copy the operator lets run once, on its card (ssh_card.py); its row here, with app "ssh", holds
-it under `job`. Shortcut and reminder confirmation cards use app "confirm" and also hold their request under `job`.
+it under `job`. Shortcut and reminder confirmation cards use app "confirm" and also hold their request under `job`. `allow`: the terms of
+the card's offer to repeat the request for a while (allowances.py).
 
   new(name, app, ...)          a pending draft, with its id
   get(name, id) / of_card(name, file)

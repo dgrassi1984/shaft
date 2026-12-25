@@ -1202,8 +1202,9 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
             raise Refusal(400, "bad_answer", "Do it cannot include extra text.")
         if draft and draft["app"] == "gdoc" and data.get("picked") == [0] and data.get("other"):
             raise Refusal(400, "bad_answer", "Apply cannot include extra text.")
-        if draft and draft["app"] in ("ssh", "confirm") and data.get("picked") == [0] and data.get("other"):
-            label = question["choices"]["options"][0]["label"]
+        if draft and draft["app"] in ("ssh", "confirm") and data.get("other") \
+                and action_ticket.choice(draft, data.get("picked")) != "decline":
+            label = question["choices"]["options"][data["picked"][0]]["label"]
             raise Refusal(400, "bad_answer", f"{label} cannot include extra text.")
         if old := stored.get(file):
             if old["mid"] == mid or draft and draft["app"] == "browser":
@@ -1410,15 +1411,19 @@ def _doc_answered(n: str, draft: dict, answer: dict) -> str:
 def _ticket_answered(n: str, draft: dict, answer: dict) -> str:
     """Approve or decline a ticket and tell the instance. Its next tool call can redeem the approval."""
     from . import action_ticket, ssh_card
-    settle = action_ticket.approve if answer["picked"] == [0] else action_ticket.decline
+    picked = action_ticket.choice(draft, answer["picked"])
+    settle = {"run": action_ticket.approve, "allow": action_ticket.allow, "decline": action_ticket.decline}[picked]
     app, id = draft["app"], draft["id"]
     settled = settle(app, n, id, answer["ts"])
-    if answer["picked"] == [0] and settled["state"] != "approved":
+    if picked != "decline" and settled["state"] != {"run": "approved", "allow": "allowed"}[picked]:
         raise Refusal(409, "not_run", action_ticket.said(settled))
     if app == "ssh":
         return "\n\n" + ssh_card.told(settled)
     if settled["state"] == "approved":
         return f"\n\n(Action request {id}: approved. Call action_approved(id='{id}') now to carry it out, once.)"
+    if settled["state"] == "allowed":
+        return (f"\n\n(Action request {id}: {action_ticket.said(settled)} Call action_approved(id='{id}') now to carry it "
+                "out. After that make the same call again whenever you need it: it runs at once.)")
     return f"\n\n(Action request {id}: {action_ticket.said(settled)})"
 
 
@@ -3733,7 +3738,7 @@ GRANT_FIELDS = {"folder": {"what"}, "browser": set(), "mail": {"alias", "what", 
                 "calendar": {"alias", "what", "writable"}, "drive": {"alias", "all"}, "docs": {"alias", "what"}, "chat": {"alias", "writable", "signed"},
                 "meetings": {"alias", "unfiled"}, "claude": set(), "shortcut": {"what"},
                 "messenger": {"app", "what", "all"}, "reminders": set(), "event_threads": set(),
-                "event_threads_quiet": set(), "location": set(), "ask_first": set(), "printing": set(), "printer": {"what"}, "apple_reminders": {"what", "all"}, "remarkable": set(), "browser_tabs": set(), "browser_tabs_alone": set(), "browser_act": set(),
+                "event_threads_quiet": set(), "location": set(), "ask_first": set(), "allowance": {"what"}, "printing": set(), "printer": {"what"}, "apple_reminders": {"what", "all"}, "remarkable": set(), "browser_tabs": set(), "browser_tabs_alone": set(), "browser_act": set(),
                 "browser_never": {"what"}, "screen": set(), "screen_alone": set(), "screen_never": {"what"}, "tailnet": {"what"}}
 GRANT_VERBS = {"mail": "mail", "mail_watch": "mail", "calendar": "calendar", "drive": "gdrive", "docs": "gdocs", "chat": "gchat", "meetings": "meetings"}
 
@@ -3788,6 +3793,10 @@ def _access_args(n: str, data: dict) -> list[list[str]]:
         return [["screen", n, "never" if action == "grant" else "allow", app]]
     if grant in ("location", "ask_first"):
         return [[grant.replace("_", "-"), n, "on" if action == "grant" else "off"]]
+    if grant == "allowance":   # made only by the operator's press on a card: here it is stopped
+        if action != "revoke":
+            raise Refusal(400, "bad_request", "allowance is made on a card: it can only be revoked here.")
+        return [["allowances", n, "stop", _text(data, "what", 40)]]
     if grant == "apple_reminders":
         every = data.get("all") is True
         if every == ("what" in data):

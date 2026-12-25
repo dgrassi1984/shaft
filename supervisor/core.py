@@ -1356,6 +1356,8 @@ def set_shortcut_grants(name: str, grants: list[dict]) -> list[dict]:
         keep[g["id"]] = {"id": g["id"], "name": str(g.get("name") or g["id"])}
     result = list(keep.values())
     _update_tool_settings(name, shortcuts=result or None)
+    from . import allowances
+    allowances.keep_access(name, "confirm", {g["id"] for g in result})
     return result
 
 

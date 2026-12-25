@@ -192,6 +192,8 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     public var location: Bool?
     /// The instance's confirmation setting, nil on older servers.
     public var askFirst: AskFirst?
+    /// Requests allowed to repeat from a card, nil on older servers.
+    public var allowances: Allowances?
     /// The instance's reMarkable grant and the tablet's pairing, nil on older servers.
     public var remarkable: RemarkableAccess?
     /// Whether it may print files of its folder on the server Mac's printers, nil on older servers.
@@ -218,6 +220,30 @@ public struct AccessResponse: Codable, Sendable, Equatable {
     public struct AskFirst: Codable, Sendable, Equatable {
         public var on: Bool
         public var overreach: Bool
+    }
+
+    public struct Allowances: Codable, Sendable, Equatable {
+        public var active: [Active]
+        public var log: [Attempt]
+
+        public struct Active: Codable, Sendable, Equatable, Identifiable {
+            public var id: String
+            public var app: String
+            public var label: String
+            public var detail: String
+            public var created: Date
+            public var expires: Date
+            public var uses: Int
+            public var used: Int
+        }
+
+        public struct Attempt: Codable, Sendable, Equatable {
+            public var ts: Date
+            public var id: String
+            public var label: String
+            public var allowed: Bool
+            public var why: String
+        }
     }
 
     public struct Messenger: Codable, Sendable, Equatable, Identifiable {

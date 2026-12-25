@@ -232,7 +232,7 @@ def setup(base: Path, port: int):
                             webpush, web_settings)
     from supervisor import __main__ as shaft_cli       # the real `first-reply` verb, on this folder (SUP_DIR below)
     from supervisor import setup as setup_access       # GET/POST /access answers (§18.6)
-    from supervisor import gdoc_edit
+    from supervisor import allowances, gdoc_edit
     from supervisor import calendar as calendar_mod, google as google_mod, mail as mail_mod   # never Google here
     from supervisor import telegram as telegram_mod    # the real pairing state, on this folder (SUP_DIR above)
     from supervisor import contacts, contacts_messages, redact
@@ -1204,6 +1204,12 @@ def setup(base: Path, port: int):
                 return False, f"no instance named {args[1]!r}"
             actions.set_asks_first(args[1], args[2] == "on")
             return True, f"{args[1]}: ask-first {args[2]}"
+        if verb == "allowances" and len(args) == 4 and args[2] == "stop":
+            name, ident = args[1], args[3]
+            if name not in names():
+                return False, f"no instance named {name!r}"
+            row = allowances.stop(name, ident)
+            return (True, f"{name}: stopped {row['label']}") if row else (False, f"{name}: {ident} is not in force")
         if verb == "remarkable" and len(args) == 3 and args[2] in ("on", "off"):
             name, op = args[1], args[2]
             if name not in names():
@@ -2053,7 +2059,8 @@ def _invite_approval(name: str, title: str) -> dict:
 
 
 def seed(base: Path, web, web_chat, messages) -> None:
-    from supervisor import calendar_proposals, core, doc_comments, event_threads, feedback, reminder_threads, reminders
+    from supervisor import (allowances, calendar_proposals, core, doc_comments, event_threads, feedback,
+                            reminder_threads, reminders)
     if (base / "seeded").exists():
         return
     inst = base / "instances"
@@ -2073,6 +2080,11 @@ def seed(base: Path, web, web_chat, messages) -> None:
 
     _seed_cycles(base, now)
     _seed_jobs(base, now)
+    # Seed a simulated use without contacting a host.
+    job = {"kind": "run", "command": "uptime", "input": ""}
+    allowances.create("tundra", {"id": "fixture-uptime", "app": "ssh", "conversation": "h-example",
+                                 "label": "Example box", "job": job, "allow": allowances.terms()})
+    allowances.take("tundra", "ssh", "h-example", job)
     # a tailnet grant with a key that names its host, and one with none (Access › Tailnet hosts)
     core.store_secret(inst / "tundra", "lab-readonly", "fixture-not-a-secret", ["lab.tail-net.ts.net"])
     (base / "sup" / "settings.env").write_text(

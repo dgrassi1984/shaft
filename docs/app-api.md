@@ -721,7 +721,7 @@ else `confirm` is set (ask first) and the failed try is kept.
 | `rating` | object or null | §4.5 |
 
 Shortcut and Apple Reminders confirmation cards use the standard question shape. Their full Markdown is in
-`text`. Shortcut options are **Run** and **Don't run**. Reminder options are **Delete** and **Don't delete**.
+`text`. Shortcut options are **Run**, **Don't run** and **Allow for 7 days**. Reminder options are **Delete** and **Don't delete**.
 Both have `multiple: false` and `detail: null` for every option. Answer with `picked: [0]` to approve or
 `picked: [1]` to decline. Approval with extra text returns `400 bad_answer` with
 "Run cannot include extra text." or "Delete cannot include extra text." Approval after expiry returns
@@ -2921,6 +2921,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `event_threads` | bool | its relevant calendar events open as threads it prepares (needs a calendar grant) |
 | `event_threads_quiet` | bool | new event threads stay hidden until the instance sends a message there, the operator writes there, or the operator pins them. Applies while `event_threads` is on |
 | `ask_first` | {`on`: bool, `overreach`: bool} | the instance asks before actions that are hard to undo. `overreach` is true if a class is currently demoted, even with the switch off. |
+| `allowances` | {`active`: [{`id`, `app`: "shortcut"\|"ssh", `label`, `detail`, `created`, `expires`, `uses`, `used`}], `log`: [{`ts`, `id`, `label`, `allowed`: bool, `why`}]} | the requests the operator let it repeat without a card, newest first, and its newest attempts. `allowed` false: an ended allowance no longer covered it, and `why` says so (else an empty string). |
 | `location` | bool | the instance sees the operator's location as the iPhone and Mac apps share it (§22) |
 | `printing` | bool | the instance may print on at least one of the server Mac's CUPS printers (`printer_list`, `print_file`, `shaft printing`) |
 | `printers` | [{`name`, `default`: bool, `state`: str, `description`: str or null, `granted`: bool, `present`: bool}] | this Mac's CUPS printers in `lpstat` order with `granted`, followed by any granted printer no longer on the Mac (`present`: false, `default`: false, `state`: `"gone"`); when listing failed (`printers_problem` non-null), only the granted printers appear (`present`: true, `state`: `"unknown"`) |
@@ -2957,6 +2958,7 @@ object:
 | `event_threads` | None | `event-threads <n> on` for grant and `event-threads <n> off` for revoke |
 | `event_threads_quiet` | None | `event-threads <n> quiet on` for grant and `event-threads <n> quiet off` for revoke |
 | `ask_first` | None | `ask-first <n> on` for grant and `ask-first <n> off` for revoke |
+| `allowance` | `what` (an id from `allowances.active`) | Revoke only: `allowances <n> stop <what>`. One is made only by the card's third choice, so grant is `400 bad_request` |
 | `location` | None | `location <n> on` for grant and `location <n> off` for revoke |
 | `printing` | None | `printing <n> on` (allows this Mac's current default printer; `409 refused` if none) for grant and `printing <n> off` (revokes every printer) for revoke |
 | `apple_reminders` | Either `what` (a list id) or `all` (`true`) | `apple-reminders <n> allow\|deny <id>` or `apple-reminders <n> on\|off`. Revoking one list while all are granted is refused. |
@@ -3078,13 +3080,14 @@ Requests:
 - `POST /ssh/<n>/<id>/remove {}` deletes the grant and the private key at once. The line on the host stays until the
   operator deletes it there; it opens nothing any more.
 - `GET /ssh/<n>/<id>/log` answers the newest 100 runs, newest first:
-  `{"id", "at", "what", "how": "approved"|"free", "state": "running"|"done"|"failed"|"unknown", "exit": int|null,
+  `{"id", "at", "what", "how": "approved"|"allowed"|"free", "state": "running"|"done"|"failed"|"unknown", "exit": int|null,
   "seconds": float|null}`. `what` is the command, or the file copied and where.
 
 Errors: `400 bad_request`, `404 not_found` for a host id that is gone, `409 refused` with the reason (a value it
 cannot use, the host does not answer, it is this Mac, the label is taken).
 
-A command's card is an ordinary question with the choices Run and Don't run.
+A command's card is an ordinary question with the choices Run, Don't run and Allow for 7 days. The third runs nothing itself:
+it lets the instance repeat exactly that request without a card, within the days and runs the card names.
 
 ### 18.7 `GET /google/<alias>/labels` and `/calendars`
 

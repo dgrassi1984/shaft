@@ -271,6 +271,53 @@ struct SetupAPITests {
         #expect(request.json as? [String: String] == ["grant": "ask_first", "action": action])
     }
 
+    @Test func allowancesAreOptionalAndDecodeWithKnownAndUnknownApps() throws {
+        let legacy = #"""
+            {"instance":"example","browser":{"run":false},"web_search":false,"telegram":false,
+             "mail":[],"calendar":[],"drive":[],"chat":[],"google_accounts":[]}
+            """#
+        let current = legacy.dropLast() + #"""
+            ,"allowances":{"active":[
+                {"id":"a-example","app":"ssh","label":"Example box","detail":"uptime",
+                 "created":"2026-12-25T10:00:00+01:00","expires":"2027-01-01T10:00:00+01:00","uses":20,"used":3},
+                {"id":"a-future","app":"future","label":"Example request","detail":"Example",
+                 "created":"2026-12-25T10:00:00+01:00","expires":"2027-01-01T10:00:00+01:00","uses":20,"used":0}
+             ],"log":[{"ts":"2026-12-25T10:30:00+01:00","id":"a-example","label":"Example box",
+                       "allowed":false,"why":"you stopped it"}]}}
+            """#
+        let decoder = SHAFTJSON.decoder()
+        #expect(try decoder.decode(AccessResponse.self, from: Data(legacy.utf8)).allowances == nil)
+        let allowances = try #require(decoder.decode(AccessResponse.self, from: Data(current.utf8)).allowances)
+        #expect(allowances.active.map(\.app) == ["ssh", "future"])
+        let active = try #require(allowances.active.first)
+        #expect(active.id == "a-example")
+        #expect(active.label == "Example box")
+        #expect(active.detail == "uptime")
+        #expect(active.created == SHAFTJSON.parseStamp("2026-12-25T09:00:00Z"))
+        #expect(active.expires == SHAFTJSON.parseStamp("2027-01-01T09:00:00Z"))
+        #expect(active.uses == 20 && active.used == 3)
+        let attempt = try #require(allowances.log.first)
+        #expect(attempt.ts == SHAFTJSON.parseStamp("2026-12-25T09:30:00Z"))
+        #expect(attempt.id == active.id && attempt.label == active.label)
+        #expect(!attempt.allowed && attempt.why == "you stopped it")
+    }
+
+    @Test func stoppingAnAllowanceSendsOnlyGrantActionAndID() async throws {
+        let server = StubServer { _ in
+            .json(200, #"""
+                {"instance":"example","browser":{"run":false},"web_search":false,"telegram":false,
+                 "mail":[],"calendar":[],"drive":[],"chat":[],"google_accounts":[],
+                 "allowances":{"active":[],"log":[]}}
+                """#)
+        }
+        let access = try await server.client.grantAccess("example", AccessGrant(grant: "allowance", action: "revoke",
+                                                                               what: "a-example"))
+        #expect(access.allowances?.active.isEmpty == true)
+        let request = try #require(server.requests.first)
+        #expect((request.method, request.path) == ("POST", "/app/v1/access/example"))
+        #expect(request.json as? [String: String] == ["grant": "allowance", "action": "revoke", "what": "a-example"])
+    }
+
     @Test func appleRemindersDecodeRequestsAndTolerateUnknownStatesAndOlderServers() async throws {
         let legacy = """
             {"instance":"example","browser":{"run":false},"web_search":false,"telegram":false,

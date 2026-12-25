@@ -37,6 +37,30 @@ struct DemoTests {
         #expect(try await client.access("tundra").askFirst == off)
     }
 
+    @Test func demoAllowanceCanBeStoppedAndRetainsHistory() async throws {
+        let (session, root) = try session()
+        defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
+        let client = try #require(session.store?.client)
+        let access = try await client.access("tundra")
+        let allowances = try #require(access.allowances)
+        let active = try #require(allowances.active.first)
+        #expect(allowances.log.first?.id == active.id)
+        #expect(allowances.log.first?.allowed == true)
+        #expect(try await client.access("wisp").allowances?.active.isEmpty == true)
+
+        let stop = AccessGrant(grant: "allowance", action: "revoke", what: active.id)
+        let stopped = try await client.grantAccess("tundra", stop)
+        #expect(stopped.allowances?.active.isEmpty == true)
+        #expect(stopped.allowances?.log == allowances.log)
+        #expect(try await client.access("tundra").allowances == stopped.allowances)
+        do {
+            _ = try await client.grantAccess("tundra", stop)
+            Issue.record("Expected a second stop to be refused")
+        } catch let error as APIError {
+            #expect(error.status == 409)
+        }
+    }
+
     @Test func demoPicksModelsAndReopensArchivedThreads() async throws {
         let (session, root) = try session()
         defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }

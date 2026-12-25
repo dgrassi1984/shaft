@@ -49,7 +49,7 @@ def _matching(folder: Path, pattern: str) -> list[Path]:
 
 def own_files(name: str) -> list[Path]:
     """Every file or folder that is the instance's alone, under .supervisor/ (and its battery items' backup)."""
-    from . import battery
+    from . import allowances, battery
     n, s = re.escape(name), SUP_DIR
     ts = r"\d{8}-\d{6}"
     exact = [s / f"{name}.sb", *s.glob(f"{name}-reply-*.sb"), s / f"core-changed-{name}", s / f"manual-wake-{name}.log", s / f"talk-history-{name}",
@@ -73,6 +73,7 @@ def own_files(name: str) -> list[Path]:
              s / "web" / "thread-pins" / f"{name}.json",
              s / "web" / "page-seen" / f"{name}.json",
              s / "actions" / f"{name}.jsonl", *(s / "drafts" / f"{name}{suffix}" for suffix in (".json", ".lock", ".cards.lock")),
+             *allowances.files(name),
              s / "mail-drafts" / f"{name}.json", s / "mail-drafts" / f"{name}.lock",
              *(s / "work" / f"{name}{suffix}" for suffix in (".json", ".lock", ".file.lock", ".draft.lock")),
              s / "web" / "thread-order" / f"{name}.json",
