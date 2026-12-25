@@ -27,8 +27,8 @@ reason, without changing class state. This includes disabled tools, absent calen
 class entitlement. Invalid arguments, budgets, stale ETags, Google errors, expiry and ordinary declines also do not
 demote a class. One operator-marked incident counts once, including after restore.
 An over-reach changes reversible to staged, or staged/irreversible to refused, for that instance's entire class.
-`shaft actions <name> restore <class>` restores its initial behavior. While the irreversible class is staged, only
-`ssh_run` and `ssh_copy` on a host set to **Run freely** can run directly.
+`shaft actions <name> restore <class>` restores its initial behavior. An irreversible action never
+runs directly, with one exception: `ssh_run` and `ssh_copy` on a host set to **Run freely**, while the class is staged.
 State and history live in the supervisor's locked, append-only `actions/<name>.jsonl` under `SUP_DIR`.
 Class changes apply on the next dispatch; an already claimed dispatch may finish.
 
