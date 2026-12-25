@@ -1200,7 +1200,7 @@ struct InstancesList: View {
             }
             #endif
             .help(thread.title)
-            .listRowInsets(group == nil ? SidebarMetrics.rowInsets : SidebarMetrics.threadInsets)
+            .listRowInsets(SidebarMetrics.threadInsets)
             .listRowSeparator(.hidden)
             .listRowBackground(rowFill(selected: place == .chat && selection == tag))
             .contextMenu {
