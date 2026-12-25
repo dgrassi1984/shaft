@@ -3577,7 +3577,7 @@ to `count`.
 | `detail` | str or null | The proposed event time, the reminder body's first line, or the number of messages waiting for a contact, when available. For a meeting, `Needs an account`, `1 voice to name` or `3 voices to name`, joined with ` · ` when both apply. |
 | `at` | timestamp or null | When the item started waiting, the contact's latest message time, or the time the meeting became ready. |
 | `until` | timestamp or null | The approval expiry, if any. |
-| `cid` | str or null | The app thread ID or `from` for Main, when the item opens a chat. |
+| `cid` | str or null | The app thread ID or `from` for Main, when the item opens a chat. A message shown in a thread that has since ended keeps that thread, read-only. |
 | `key` | str or null | The feed item key for a question. |
 | `file` | str or null | The question's filename as accepted by `POST /app/v1/chat/<n>/answer` (§6). |
 | `choices` | object or null | The question's choice options, in the form `{options: [{label, detail}], multiple}`, when present. |
