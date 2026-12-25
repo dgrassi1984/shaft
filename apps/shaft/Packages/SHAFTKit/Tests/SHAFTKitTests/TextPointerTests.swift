@@ -84,6 +84,11 @@ struct TextPointerTests {
             SharedWindowPolicy.isCovered(place, of: 1, in: above + [shared, .init(id: 9, pid: 30, layer: 0, frame: all)], except: 99)
         }
         #expect(!covered())   // a window behind it does not matter
+        // A transparent overlay over the whole screen (another tool's) must not stop every pointer; a second window still does.
+        let overlay = ScreenWindow(id: 7, pid: 70, layer: 0, frame: all), other = ScreenWindow(id: 8, pid: 80, layer: 0, frame: all)
+        #expect(SharedWindowPolicy.isCovered(place, of: 1, in: [overlay, shared], except: 99))
+        #expect(!SharedWindowPolicy.isCovered(place, of: 1, in: [overlay, shared], except: 99, seeThrough: [7]))
+        #expect(SharedWindowPolicy.isCovered(place, of: 1, in: [other, overlay, shared], except: 99, seeThrough: [7]))
         #expect(covered(.init(id: 2, pid: 20, layer: 0, frame: all)))
         #expect(covered(.init(id: 2, pid: 10, layer: 0, frame: all)))   // a dialog of the same app
         #expect(!covered(.init(id: 2, pid: 99, layer: 3, frame: all)))   // SHAFT's own panels
@@ -99,5 +104,6 @@ struct TextPointerTests {
         #expect(!SharedWindowPolicy.differs(base, cursor))
         #expect(SharedWindowPolicy.differs(base, [UInt8](repeating: 180, count: 100)))
         #expect(SharedWindowPolicy.differs(base, []))
+        #expect(SharedWindowPolicy.differs(base, cursor, by: 1))   // a changed cell must not be lost in its row's average
     }
 }

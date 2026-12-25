@@ -3886,7 +3886,8 @@ text read in the window, one string per row (at most 400). The host links again 
 `point` goes only to a host sharing with that instance: the app reads the window, looks for `text` (with `row`, another
 text on its row, and `column`, one above or below it, when given) and outlines it if it is there once. Its result is
 `{pointed, bundle, matches}`; `matches` lists the rows (at most 5) where it is when it is there more than once. More
-errors: `not-shared` and `paused` (the window is minimised, hidden, on another desktop, or the screen is locked).
+errors: `not-shared` and `paused` (the window is minimised, hidden, on another desktop, or the
+screen is locked; for a point, also when another window covers the text).
 
 ## 28. Calendar
 

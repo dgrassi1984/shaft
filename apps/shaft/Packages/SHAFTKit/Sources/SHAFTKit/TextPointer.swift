@@ -188,16 +188,25 @@ public struct ScreenWindow: Equatable, Sendable {
 public enum SharedWindowPolicy {
     /// Whether another window lies over `place`, so an outline there would be on the wrong window. SHAFT's own floating
     /// panels do not count: the outline is one of them.
-    public static func isCovered(_ place: CGRect, of id: UInt32, in windows: [ScreenWindow], except pid: Int32) -> Bool {
-        windows.prefix { $0.id != id }.contains {
+    /// `seeThrough` are windows known to be fully transparent there, as an overlay over the whole screen is.
+    public static func isCovered(_ place: CGRect, of id: UInt32, in windows: [ScreenWindow], except pid: Int32,
+                                 seeThrough: Set<UInt32> = []) -> Bool {
+        covering(place, of: id, in: windows, except: pid).contains { !seeThrough.contains($0.id) }
+    }
+
+    /// The windows in front of window `id` whose frame reaches `place`.
+    public static func covering(_ place: CGRect, of id: UInt32, in windows: [ScreenWindow],
+                                except pid: Int32) -> [ScreenWindow] {
+        windows.prefix { $0.id != id }.filter {
             ($0.pid != pid || $0.layer == 0) && $0.layer >= 0 && $0.layer < 20 && $0.frame.intersects(place)
         }
     }
 
-    /// Whether two samples of the same place show different content; a blinking cursor alone does not.
-    public static func differs(_ a: [UInt8], _ b: [UInt8]) -> Bool {
+    /// Whether two samples of the same place show different content; a blinking cursor alone does not. `by` is the mean
+    /// difference allowed: a lower one also notices one digit that changed.
+    public static func differs(_ a: [UInt8], _ b: [UInt8], by allowed: Double = 4) -> Bool {
         guard a.count == b.count, !a.isEmpty else { return true }
         let total = zip(a, b).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
-        return Double(total) / Double(a.count) > 4
+        return Double(total) / Double(a.count) > allowed
     }
 }

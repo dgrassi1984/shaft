@@ -243,6 +243,8 @@ final class ScreenHost: NSObject {
                 let scale = CGFloat(filter.pointPixelScale)
                 configuration.width = Int((display.frame.width * scale).rounded())
                 configuration.height = Int((display.frame.height * scale).rounded())
+            case .shared:
+                return failure(.notShared, "No window is shared with this instance.")  // `sharedAnswer` answers these
             }
 
             try Task.checkCancellation()
