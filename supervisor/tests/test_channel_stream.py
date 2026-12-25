@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest import mock
 
-from supervisor import codexcli, planchannel
+from supervisor import planchannel
 from supervisor.tests import test_codexcli as fixtures
 
 
@@ -15,6 +15,7 @@ def chunks(lines):
 class ChannelStreamTest(unittest.TestCase):
     setUp = fixtures.ChannelTest.setUp
     use = fixtures.ChannelTest.use
+    extend = fixtures.ChannelTest.extend
 
     def test_text_arrives_before_turn_completed_and_replays(self):
         """Guard M0: Tundra's first words were held until its step ended."""
@@ -36,16 +37,50 @@ class ChannelStreamTest(unittest.TestCase):
         self.record.assert_called_once_with('usage-label', 'codex/gpt-6-astra', 12, 2, None,
             self.channel._step.started, 'stop', None, cache={'cached_input_tokens': 3}, source=None)
 
-    def test_disagreement_after_forwarded_delta_fails(self):
-        """Guard against silently replacing text already sent to the instance."""
-        self.use([[{'text': 'different', 'deltas': ['hello'], 'gap': .15}]])
-        stream = self.channel.stream(fixtures.body())
-        self.assertEqual(chunks([next(stream)])[0]['choices'][0]['delta'], {'content': 'hello'})
-        with self.assertRaisesRegex(codexcli.CodexFailure, 'Codex agent text disagrees with deltas'):
-            list(stream)
-        with self.assertRaisesRegex(codexcli.CodexFailure, 'Codex agent text disagrees with deltas'):
-            self.channel.complete(fixtures.body())
-        self.assertEqual(self.record.call_args.args[7], 'CodexFailure')
+    def test_disagreement_after_forwarded_delta_keeps_streamed_text(self):
+        """A final text mismatch failed the reply after text had already been streamed."""
+        self.use([[{'id': 'a', 'delta': 'hello'}, {'wait': True},
+                   {'id': 'a', 'text': 'different', 'deltas': []},
+                   {'id': 'b', 'text': 'prefix friend!', 'deltas': ['friend']},
+                   {'finish': 'completed', 'items': [{'type': 'agentMessage', 'id': 'a', 'text': 'different'},
+                                                    {'type': 'agentMessage', 'id': 'b', 'text': 'prefix friend!'}]}]])
+        request = fixtures.body()
+        stream = self.channel.stream(request)
+        first = next(stream)
+        self.assertEqual(chunks([first])[0]['choices'][0]['delta'], {'content': 'hello'})
+        self.binary.with_suffix('.release').touch()
+        data = chunks([first, *stream])
+        self.assertEqual([c['delta']['content'] for row in data for c in row['choices'] if 'content' in c['delta']],
+                         ['hello', 'friend', '!'])
+        self.assertEqual(fixtures.assistant(self.channel.complete(request))['content'], 'hellofriend!')
+        self.assertEqual([line for line in self.logs if 'disagrees' in line], [
+            'Codex text disagrees with deltas: streamed=5 final=9',
+            'Codex text disagrees with deltas: streamed=6 final=14'])
+        self.assertIsNone(self.record.call_args.args[7])
+
+    def test_text_during_hold_is_streamed_by_the_next_step(self):
+        """Codex lost a first delta or a whole message received while a tool call was held."""
+        self.use([[{'call': 1}, {'usage': 10}, {'wait': True},
+                   {'text': 'A whole message. ', 'id': 'whole', 'deltas': []},
+                   {'delta': 'Do', 'id': 'split'}, {'usage': 20}],
+                  [{'text': 'Done', 'id': 'split', 'deltas': ['ne']},
+                   {'finish': 'completed', 'items': [
+                       {'type': 'agentMessage', 'id': 'whole', 'text': 'A whole message. '},
+                       {'type': 'agentMessage', 'id': 'split', 'text': 'Done'}]}]])
+        request = fixtures.body()
+        first = self.channel.complete(request)
+        held = self.channel._step
+        self.binary.with_suffix('.release').touch()
+        with self.channel._cv:
+            self.assertTrue(self.channel._cv.wait_for(lambda: held.usage['prompt_tokens'] == 30, timeout=fixtures.WAIT_S))
+        self.assertEqual(held.deltas, [])
+        self.assertEqual(fixtures.assistant(first)['content'], '')
+        self.assertEqual(self.channel.complete(request)['choices'], first['choices'])
+        delta = self.extend(request, first, [('call-1', 'result')])
+        data = chunks(list(self.channel.stream(delta)))
+        self.assertEqual([c['delta']['content'] for row in data for c in row['choices'] if 'content' in c['delta']],
+                         ['A whole message. Do', 'ne'])
+        self.assertEqual(fixtures.assistant(self.channel.complete(delta))['content'], 'A whole message. Done')
 
     def test_tool_text_suffix_calls_usage_and_complete_unchanged(self):
         """Guard against lost final suffixes, changed tool arguments, or counted held turns."""

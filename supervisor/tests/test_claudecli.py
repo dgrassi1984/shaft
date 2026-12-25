@@ -628,11 +628,19 @@ class MappingTest(unittest.TestCase):
                 self.response(ident, blocks[2:] if split else blocks)
         self.assertEqual(self.c._step.deltas, ['before', 'aft', 'er'] * 2)
 
-    def test_disagreeing_text_deltas_fail(self):
+    def test_disagreeing_text_deltas_keep_streamed_text(self):
+        """A final Claude text mismatch failed the reply after its deltas were sent."""
         self.start_message()
         self.text_delta(0, 'hello')
-        with self.assertRaisesRegex(planchannel.ChannelFailure, 'text disagrees with deltas'):
-            self.response(blocks=[{'type': 'text', 'text': 'goodbye'}])
+        self.response(blocks=[{'type': 'text', 'text': 'goodbye'}])
+        self.start_message('b')
+        self.text_delta(0, ' world')
+        self.response('b', [{'type': 'text', 'text': 'prefix world!'}])
+        self.assertEqual(self.c._step.deltas, ['hello', ' world', '!'])
+        self.assertEqual(self.c._step.text, 'hello world!')
+        self.assertEqual([call.args[0] for call in self.c.log.call_args_list], [
+            'Claude text disagrees with deltas: streamed=5 final=7',
+            'Claude text disagrees with deltas: streamed=6 final=13'])
 
     def test_late_text_deltas_are_ignored_and_usage_is_still_booked(self):
         self.start_message()
@@ -647,17 +655,29 @@ class MappingTest(unittest.TestCase):
         self.assertEqual(step.usage['completion_tokens'], 40)
 
     def test_text_reconciliation_survives_a_held_call(self):
+        """Claude lost text deltas received while a tool call was held."""
         self.start_message()
         self.text_delta(0, 'before')
         old = self.c._step
-        self.advance(self.call(1), 'ready')
+        answer = self.call(1)
+        with self.c._cv:
+            self.c._finish(old, 'tool_calls')
         self.response(blocks=[{'type': 'text', 'text': 'before'},
                               {'type': 'tool_use', 'name': 'mcp__shaft__echo'}])
         self.start_message('b')
-        self.text_delta(0, 'after')
+        self.text_delta(0, 'af')
+        request = body()
+        self.c._signature = json.dumps([request['model'], 'system', request['tools'], None], sort_keys=True)
+        request['messages'] += [self.c._completion(old)['choices'][0]['message'],
+                                {'role': 'tool', 'tool_call_id': old.calls[0]['id'], 'content': 'ready'}]
+        with mock.patch.object(self.c, '_start'):
+            step = self.c._select(request)
+        self.assertEqual(answer.get_nowait()['content'], [{'type': 'text', 'text': 'ready'}])
+        self.text_delta(0, 'ter')
         self.response('b', [{'type': 'text', 'text': 'after'}])
         self.assertEqual(old.deltas, ['before'])
-        self.assertEqual(self.c._step.deltas, ['after'])
+        self.assertEqual(step.deltas, ['af', 'ter'])
+        self.assertEqual(step.text, 'after')
 
     def test_other_parent_and_non_text_deltas_do_not_publish_text(self):
         self.start_message()

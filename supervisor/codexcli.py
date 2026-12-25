@@ -333,6 +333,8 @@ def _seatbelt(argv: list[str], folder: Path, home: Path, auth: Path, node: str |
 class Channel(planchannel.Channel):
     prefix = "codex"
     label = LABEL
+    _stream_text = True
+    _carry_items = True
     failure = CodexFailure
     closed_error = CodexClosed
     effort_in_session = False   # Codex accepts effort per turn; keep the retained thread.
@@ -491,18 +493,20 @@ class Channel(planchannel.Channel):
             step.usage["prompt_tokens"] += last["inputTokens"]
             step.usage["completion_tokens"] += last["outputTokens"]
             step.cached += last["cachedInputTokens"]
-        elif method == "item/agentMessage/delta" and not step.event.is_set():
+        elif method == "item/agentMessage/delta" and self._accepts_text(step):
             key = params["itemId"]
             delta = params["delta"]
-            step.items[key] = step.items.get(key, "") + delta
+            previous, _ = step.items.get(key, ("", None))
+            step.items[key] = (previous + delta, None)
             self._append_text(step, delta)
-        elif method == "item/completed" and params["item"]["type"] == "agentMessage" and not step.event.is_set():
+        elif method == "item/completed" and params["item"]["type"] == "agentMessage" and self._accepts_text(step):
             item = params["item"]
-            previous = step.items.get(item["id"], "")
-            if not item["text"].startswith(previous):
-                raise self._failure("Codex agent text disagrees with deltas")
-            self._append_text(step, item["text"][len(previous):])
-            step.items[item["id"]] = item["text"]
+            previous, completed = step.items.get(item["id"], ("", None))
+            # The turn summary can repeat the final text, even when it disagrees.
+            if item["text"] != completed:
+                suffix = self._text_suffix(previous, item["text"])
+                self._append_text(step, suffix)
+                step.items[item["id"]] = (previous + suffix, item["text"])
         elif method == "turn/completed":
             step.turn_ended = True
             for item in params["turn"].get("items") or []:

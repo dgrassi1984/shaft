@@ -201,12 +201,15 @@ def actions():
                 if time.monotonic() > end or not Path(__file__).exists():   # the test is gone: never outlive it
                     sys.exit(1)
                 time.sleep(0.02)
+        elif 'delta' in action:
+            note('item/agentMessage/delta', tagged(itemId=action['id'], delta=action['delta']))
         elif 'text' in action:
             text = action['text']
+            ident = action.get('id', 'm'+str(stage))
             for delta in action.get('deltas', [text]):
-                note('item/agentMessage/delta', tagged(itemId='m'+str(stage), delta=delta))
+                note('item/agentMessage/delta', tagged(itemId=ident, delta=delta))
                 time.sleep(action.get('gap', 0))
-            note('item/completed', tagged(item=dict(type='agentMessage', id='m'+str(stage), text=text)))
+            note('item/completed', tagged(item=dict(type='agentMessage', id=ident, text=text)))
         elif 'call' in action:
             n = action['call']
             params = tagged(callId='call-'+str(n), tool=action.get('tool', 'echo'), arguments=action.get('arguments', {'n': n}))
@@ -282,6 +285,8 @@ for line in sys.stdin:
     elif method == 'turn/steer':
         if scenario.get('steer_turn_ended'):
             note('turn/completed', dict(threadId=thread, turn=dict(id=turn, status='completed')))
+        if scenario.get('actions_before_steer_error'):
+            actions()
         if 'steer_error' in scenario:
             send(dict(id=value['id'], error=scenario['steer_error']))
         else:
@@ -713,6 +718,24 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual(self.channel.complete(delta), reply)
         self.assertEqual(len(self.requests("thread/start")), 1)
         self.assertEqual(len([r for r in self.rows() if r.get("id") == 1001]), 1)
+
+    def test_steer_no_active_turn_keeps_text_received_before_and_during_steer(self):
+        """A no-active-turn steer discarded the text already received from the old turn."""
+        self.use([[{"call": 1}, {"usage": 10}, {"wait": True}, {"delta": "be", "id": "early"}, {"usage": 20}],
+                  [{"text": "before", "id": "early", "deltas": ["fore"]}],
+                  [{"text": "after", "id": "early"}]],
+                 wait_for_steer=True, actions_before_steer_error=True,
+                 steer_error={"code": -32600, "message": "no active turn to steer"})
+        request = body()
+        first = self.channel.complete(request)
+        held = self.channel._step
+        self.binary.with_suffix(".release").touch()
+        with self.channel._cv:
+            self.assertTrue(self.channel._cv.wait_for(lambda: held.usage["prompt_tokens"] == 30, timeout=WAIT_S))
+        delta = self.extend(request, first, [("call-1", "shown")], ["continue"])
+        self.assertEqual(assistant(self.channel.complete(delta))["content"], "before\n\nafter")
+        self.assertEqual(held.text, "")
+        self.assertEqual(len(self.requests("turn/start")), 2)
 
     def test_other_steer_error_marks_step_failed_and_repeat_fails(self):
         self.use([[{"call": 1}, {"usage": 10}]], wait_for_steer=True,

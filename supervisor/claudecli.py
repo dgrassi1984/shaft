@@ -220,6 +220,7 @@ class _Bridge:
 class Channel(planchannel.Channel):
     prefix, label = 'claudecode', LABEL
     calls_need_turn = True
+    _stream_text = True
 
     def __init__(self, broker_name, usage_name, log):
         super().__init__(broker_name, usage_name, log)
@@ -497,11 +498,9 @@ class Channel(planchannel.Channel):
             # their order, not by the deltas' index, which counts blocks (thinking) that a line may leave out.
             streamed = turn['text'].get(ident) or {}
             for block in blocks:
-                if block['type'] == 'text' and not step.event.is_set():
+                if block['type'] == 'text' and self._accepts_text(step):
                     previous = streamed.pop(min(streamed)) if streamed else ''
-                    if not block['text'].startswith(previous):
-                        raise self.failure('Claude assistant text disagrees with deltas')
-                    self._append_text(step, block['text'][len(previous):])
+                    self._append_text(step, self._text_suffix(previous, block['text']))
             return
         if kind == 'stream_event':
             event = message['event']
@@ -520,7 +519,7 @@ class Channel(planchannel.Channel):
             elif (ident := turn['current'].get(parent)) is not None:
                 if event['type'] == 'message_delta':
                     self._account(ident, event.get('usage') or {}, True)
-                elif parent is None and not turn['step'].event.is_set():
+                elif parent is None and self._accepts_text(turn['step']):
                     streamed, delta = turn['text'].setdefault(ident, {}), event['delta']['text']
                     streamed[event['index']] = streamed.get(event['index'], '') + delta
                     self._append_text(turn['step'], delta)
