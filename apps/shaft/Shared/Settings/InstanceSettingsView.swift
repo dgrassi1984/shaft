@@ -901,6 +901,12 @@ private struct InstanceAccessSection: View {
                         setGrants([AccessGrant(grant: "allowance", action: "revoke", what: allowance.id)],
                                   reloadOnFailure: true)
                     }
+                    .task(id: allowance.expires) {
+                        // It leaves the list when its time is over, also while the pane stays open.
+                        do { try await Task.sleep(for: .seconds(max(0, allowance.expires.timeIntervalSinceNow))) }
+                        catch { return }
+                        allowanceNow = Date()
+                    }
                 }
                 if !allowances.log.isEmpty {
                     DisclosureGroup("History") {
@@ -928,14 +934,6 @@ private struct InstanceAccessSection: View {
                     .foregroundStyle(Color.textSecondary)
             }
             .listRowBackground(Color.elevated)
-            .task(id: allowances.active) {
-                // Hide expired rows even if the pane stays open without fetching access again.
-                for expiry in active.map(\.expires).sorted() {
-                    do { try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow))) }
-                    catch { return }
-                    allowanceNow = Date()
-                }
-            }
         }
     }
 
