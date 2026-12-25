@@ -278,6 +278,8 @@ public struct ThreadRow: Codable, Sendable, Equatable, Identifiable {
     public var kindName: String? = nil
     /// The artifact slug of a dedicated artifact thread; nil otherwise or from an older server.
     public var artifact: String? = nil
+    /// The Co-work day (YYYY-MM-DD). Nil for other threads and on older servers.
+    public var cowork: String? = nil
     /// The custom group it belongs to (`group_id`); nil when it is in none, or from a server before groups. An id the
     /// list no longer has counts as none (ThreadGroups): the thread stays in its automatic section.
     public var groupID: String? = nil
@@ -314,7 +316,7 @@ public struct ThreadRow: Codable, Sendable, Equatable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, title, created, last, line, state, waiting, unread, failed, empty, pinned, updated, event, movable
         case kindName = "kind"
-        case artifact
+        case artifact, cowork
         /// JSON `group_id`. The shared decoder folds snake case before it matches keys, and that fold of `group_id`
         /// is `groupId` (a raw value of `group_id` never matches). Encoding still writes `group_id`.
         case groupID = "groupId"
@@ -339,6 +341,7 @@ public struct ThreadRow: Codable, Sendable, Equatable, Identifiable {
         movable = try container.decodeIfPresent(Bool.self, forKey: .movable)
         kindName = try container.decodeIfPresent(String.self, forKey: .kindName)
         artifact = try container.decodeIfPresent(String.self, forKey: .artifact)
+        cowork = try container.decodeIfPresent(String.self, forKey: .cowork)
         groupID = try container.decodeIfPresent(String.self, forKey: .groupID)
     }
 }

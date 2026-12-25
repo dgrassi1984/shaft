@@ -990,12 +990,24 @@ enum MacDevDriver {
                 .joined(separator: ", ") + " order \(list.order ?? "-")")
         case "sections":
             // The shown instance's threads by section, as the sidebar draws them: a folded section in brackets.
-            guard let name = state.selection?.instance, let list = state.store?.threads(name) else { return log("sections: none") }
-            log("sections: " + ThreadGroups.shown(list).sections.map { section in
-                let title = "\(section.group.title)(\(section.unreadCount))"
-                return (ThreadGroupFolding.folded(name, section.group) ? "[\(title)]" : title) + ": "
-                    + section.threads.map { $0.title + ($0.unread ? "!" : "") }.joined(separator: ", ")
-            }.joined(separator: " | "))
+            guard let store = state.store else { return log("sections: none") }
+            let cowork = SidebarCowork.today()
+            let top = SidebarCowork.rows(in: store, today: cowork).map { tag, thread in
+                "\(tag.instance): \(thread.title)" + (thread.unread ? "!" : "")
+            }
+            var sections = top.isEmpty ? [] : ["Co-work: " + top.joined(separator: ", ")]
+            if let name = state.shownSelection?.instance, let list = store.threads(name) {
+                let groups = ThreadGroups.shown(list, cowork: cowork)
+                sections += groups.sections.map { section in
+                    let title = "\(section.group.title)(\(section.unreadCount))"
+                    let folded = groups.showsHeaders && ThreadGroupFolding.folded(name, section.group)
+                    return (folded ? "[\(title)]" : title) + ": "
+                        + section.threads.map { $0.title + ($0.unread ? "!" : "") }.joined(separator: ", ")
+                }
+            } else if top.isEmpty {
+                return log("sections: none")
+            }
+            log("sections: " + sections.joined(separator: " | "))
         case "group":
             await group(rest, state: state)
         case "rows":

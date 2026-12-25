@@ -168,6 +168,18 @@ public struct ThreadGroups: Equatable, Sendable {
         self.movable = movable
     }
 
+    /// Leave a thread out of the sections while it has a row of its own above them.
+    public func excluding(_ id: String?) -> ThreadGroups {
+        guard let id else { return self }
+        let visible = sections.compactMap { section -> Section? in
+            let rows = section.threads.filter { $0.id != id }
+            guard !rows.isEmpty || section.group.custom != nil else { return nil }
+            return Section(group: section.group, threads: rows)
+        }
+        // A hidden movable row can still anchor a move in the server's order.
+        return ThreadGroups(sections: visible, movable: movable)
+    }
+
     /// Group headers are worth their room when the threads fall in more than one section, or when the operator has a
     /// group of their own (its name is the header, even while it is the only section).
     public var showsHeaders: Bool { sections.count > 1 || sections.contains { $0.group.custom != nil } }
@@ -207,7 +219,8 @@ public struct ThreadGroups: Equatable, Sendable {
         let target = min(max(0, destination > source ? destination - 1 : destination), rows.count)
         guard target != source else { return nil }
         if let last = rows[..<target].last(where: { $0.movable == true }) { return .init(id: row.id, after: last.id) }
-        return .init(id: row.id, after: rows.first { $0.movable == true }.flatMap { above($0.id, moving: row.id) })
+        guard let first = rows.first(where: { $0.movable == true }) else { return nil }
+        return .init(id: row.id, after: above(first.id, moving: row.id))
     }
 
     /// What a thread taken to the top of its section sits right below in the one order: what is above the section's
@@ -215,6 +228,38 @@ public struct ThreadGroups: Equatable, Sendable {
     private func above(_ first: String, moving id: String) -> String? {
         let others = movable.filter { $0 != id }
         return others.firstIndex(of: first).flatMap { $0 > 0 ? others[$0 - 1] : nil }
+    }
+}
+
+/// Today's Co-work thread per instance, using the device's Gregorian day.
+public struct CoworkToday {
+    private let day: String?
+
+    public init(enabled: Bool, now: Date = Date(), calendar: Calendar? = nil) {
+        guard enabled else {
+            day = nil
+            return
+        }
+        var local = Calendar(identifier: .gregorian)
+        local.timeZone = calendar?.timeZone ?? .autoupdatingCurrent
+        let date = local.dateComponents([.year, .month, .day], from: now)
+        if let year = date.year, let month = date.month, let day = date.day {
+            self.day = String(format: "%04d-%02d-%02d", year, month, day)
+        } else {
+            day = nil
+        }
+    }
+
+    public func thread(in list: ThreadsResponse) -> ThreadRow? {
+        guard let day else { return nil }
+        return list.threads.first { $0.cowork == day }
+    }
+
+    public func rows(in instances: [String], threads: (String) -> ThreadsResponse?) -> [(instance: String, thread: ThreadRow)] {
+        guard day != nil else { return [] }
+        return instances.compactMap { name in
+            threads(name).flatMap { thread(in: $0) }.map { (name, $0) }
+        }
     }
 }
 
