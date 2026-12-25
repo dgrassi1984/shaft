@@ -42,6 +42,38 @@ struct ScreenTests {
         }
     }
 
+    @Test func saysWhichWindowIsSharedAndHearsWhetherTheServerTakesIt() async throws {
+        let server = StubServer { request in
+            .json(200, request.json?["sharing"] == nil ? #"{"ok":true}"# : #"{"ok":true,"sharing":true}"#)
+        }
+        #expect(try await server.client.linkScreen(host: "h", device: "Mac", version: "1", permission: true) == false)
+        #expect(try await server.client.linkScreen(host: "h", device: "Mac", version: "1", permission: true,
+                                                   sharing: .init(instance: "example", app: "Sheets")))
+        #expect(server.requests.last?.json?["sharing"] as? [String: String] == ["instance": "example", "app": "Sheets"])
+    }
+
+    @Test func decodesAPointAndEncodesItsAnswers() throws {
+        let json = #"""
+        {"request":{"id":"r","op":"point","args":{"scope":"window","never":[],"instance":"example","shared":true,
+                                                  "text":"1,250","row":"March","column":"Rent","note":"this one"}}}
+        """#
+        let args = try #require(SHAFTJSON.decoder().decode(ScreenWork.self, from: Data(json.utf8)).request?.args)
+        #expect((args.instance, args.shared, args.text) == ("example", true, "1,250"))
+        #expect((args.row, args.column, args.note) == ("March", "Rent", "this one"))
+
+        func result(_ answer: ScreenAnswer) throws -> NSDictionary {
+            let body = try #require(JSONSerialization.jsonObject(with: answer.body()) as? [String: Any])
+            return NSDictionary(dictionary: try #require(body["result"] as? [String: Any]))
+        }
+        #expect(try result(.init(host: "h", id: "r", pointer: .init(pointed: false, bundle: "b", matches: ["a | 1"])))
+            == ["pointed": false, "bundle": "b", "matches": ["a | 1"]] as NSDictionary)
+        let seen = ScreenAnswer.Capture(jpeg: Data([1]), scope: .shared, app: "A", bundle: "b", title: "t", width: 1,
+                                        height: 1, lines: ["a | 1"])
+        let shared = try result(.init(host: "h", id: "r", result: seen))
+        #expect(shared["scope"] as? String == "shared")
+        #expect(shared["lines"] as? [String] == ["a | 1"])
+    }
+
     @Test func encodesSuccessAndFailureWithTheirOwnFields() throws {
         let capture = ScreenAnswer.Capture(jpeg: Data([1, 2, 3]), scope: .window, app: "Example",
                                            bundle: "example.app", title: "", width: 800, height: 600)

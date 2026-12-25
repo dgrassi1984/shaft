@@ -2708,10 +2708,11 @@ def _screen(req: Request) -> Response:
 def _screen_link(req: Request) -> Response:
     data = _body(req)
     try:
-        screen.link(_str(data, "host"), _str(data, "device"), _str(data, "version"), data.get("permission"))
+        screen.link(_str(data, "host"), _str(data, "device"), _str(data, "version"), data.get("permission"),
+                    data.get("sharing"))
     except screen.Refused as e:
         raise Refusal(400, "bad_request", str(e)) from None
-    return _json(200, {"ok": True})
+    return _json(200, {"ok": True, "sharing": True})   # sharing: this server knows about shared windows
 
 
 def _screen_work(req: Request) -> Response:

@@ -3,6 +3,10 @@
 The supervisor cannot capture anything itself: it queues a request in the host spool (hostspool.py), the macOS app,
 which holds the Screen Recording permission, long-polls for it through the app API, captures the front window or the
 screen with ScreenCaptureKit and answers with a JPEG. Nothing clicks, types or navigates.
+
+The operator can also share one window with one instance (the app's Share a Window…). While it lasts, that instance sees
+only that window, no capture of it is kept, and screen_point outlines a text in it: the app reads the window, finds the
+text and draws over it, so a pointer is never placed from a model's guess of coordinates.
 """
 from __future__ import annotations
 
@@ -15,6 +19,9 @@ from . import core, hostspool
 BODY_LIMIT = 30_000_000
 JPEG_MAX = 8_000_000
 SCOPES = ("window", "screen")
+POINT_CHARS = 300
+LINES_MAX = 400
+# A Mac loads its text recognition once per start, which took up to 30 s; the app does it when a window is shared.
 BUNDLE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.\-]{0,254}")
 
 OFF = "Looking at the operator's screen is off and the operator can turn it on in Access."
@@ -30,6 +37,10 @@ _ERRORS = {
     "never": "The operator has blocked the app in front from being seen.",
     "no-window": "No window is open in front on the operator's Mac.",
     "failed": "The SHAFT app on the operator's Mac could not capture the screen.",
+    "not-shared": "The operator is not sharing a window with you. He can start it with + → Share a Window… in this "
+                  "conversation, in the SHAFT app on his Mac.",
+    "paused": "The window the operator shares is out of sight now (minimised, hidden or on another desktop). Ask him to "
+              "bring it back.",
 }
 
 Refused = hostspool.Refused
@@ -69,11 +80,30 @@ def unavailable(grant: dict, talk_id: str | None) -> str:
     return "" if macs() else OFFLINE
 
 
-def link(host: str, device: str, version: str, permission: bool) -> None:
+def link(host: str, device: str, version: str, permission: bool, sharing: dict | None = None) -> None:
+    """`sharing`: {instance, app} while the operator shares a window of this Mac with an instance."""
     if not all(isinstance(s, str) and s.strip() and s.isprintable() and len(s) <= 100 for s in (device, version)) \
             or type(permission) is not bool:
         raise Refused("Link needs a device name, a version and a permission boolean.")
-    _SPOOL.link(host, dict(device=device, version=version, permission=permission))
+    if sharing is not None:
+        if not isinstance(sharing, dict) or not isinstance(sharing.get("instance"), str) or not sharing["instance"]:
+            raise Refused("A shared window names its instance.")
+        sharing = {"instance": sharing["instance"][:100], "app": _plain(sharing.get("app"), 200)}
+    _SPOOL.link(host, dict(device=device, version=version, permission=permission,
+                           **({"sharing": sharing} if sharing else {})))
+
+
+def _sharing(hosts: dict, name: str) -> str | None:
+    """The host sharing a window with `name`, the one used last if two do."""
+    found = [h for h, row in hosts.items() if row.get("sharing", {}).get("instance") == name]
+    return max(found, key=lambda h: _in_use(hosts[h])) if found else None
+
+
+def shared_app(name: str) -> str | None:
+    """The app of the window the operator shares with `name` now; None when he shares none."""
+    hosts = _SPOOL.live()
+    host = _sharing(hosts, name)
+    return None if host is None else hosts[host]["sharing"]["app"] or "an app"
 
 
 def _in_use(row: dict) -> float:
@@ -86,7 +116,8 @@ def macs() -> list[dict]:
 
 
 def access(name: str) -> dict:
-    return {**core.screen_settings(name), "linked": macs()}
+    shared = shared_app(name)
+    return {**core.screen_settings(name), "linked": macs(), **({"sharing": shared} if shared else {})}
 
 
 def work(host: str, wait: int, idle: float | None = None) -> dict | None:
@@ -99,30 +130,56 @@ def answer(host: str, id: str, payload: dict) -> None:
     _SPOOL.answer(host, id, payload)
 
 
-def look(scope: str, never: list[str], timeout: float = 20) -> dict:
-    """Ask the Mac the operator used last for its front window or screen. The result's jpeg is decoded and checked."""
+def _ask(host: str, hosts: dict, op: str, args: dict, timeout: float) -> dict:
+    row = _SPOOL.exchange({host: hosts[host]}, op, args, time.monotonic() + timeout)[host]
+    if not row.get("ok"):
+        raise Refused(_ERRORS.get(row.get("error"), _ERRORS["failed"]) if "error" in row else row["message"])
+    if row["result"].get("bundle") in args["never"]:   # the app decides what it sees; the never list is checked here too
+        raise Refused(_ERRORS["never"])
+    return row["result"]
+
+
+def look(scope: str, never: list[str], timeout: float = 45, name: str = "") -> dict:
+    """Ask the Mac sharing a window with `name`, else the one the operator used last, for that window, its front window
+    or its screen. The result's jpeg is decoded and checked; scope "shared" says it is the shared window."""
     if scope not in SCOPES:
         raise Refused("Use scope window or screen.")
     hosts = _SPOOL.live()
     if not hosts:
         raise Refused(OFFLINE)
-    host = max(hosts, key=lambda h: _in_use(hosts[h]))   # the Mac he touched last is the one in front of him
-    row = _SPOOL.exchange({host: hosts[host]}, "look", {"scope": scope, "never": never},
-                          time.monotonic() + timeout)[host]
-    if not row.get("ok"):
-        raise Refused(_ERRORS.get(row.get("error"), _ERRORS["failed"]) if "error" in row else row["message"])
-    result = row["result"]
-    if result.get("bundle") in never:   # the app decides what is in front; the never list is checked here as well
-        raise Refused(_ERRORS["never"])
+    host = sharing = _sharing(hosts, name)
+    if host is None:
+        host = max(hosts, key=lambda h: _in_use(hosts[h]))   # the Mac he touched last is the one in front of him
+    result = _ask(host, hosts, "look", {"scope": scope, "never": never, "instance": name, "shared": bool(sharing)}, timeout)
+    if sharing and result.get("scope") != "shared":   # he shares one window: nothing else may come back for it
+        raise Refused(_ERRORS["failed"])
     try:
         image = base64.b64decode(result.get("jpeg", ""), validate=True)
     except (ValueError, TypeError):
         raise Refused("The Mac returned an invalid JPEG.") from None
     if not image.startswith(b"\xff\xd8\xff") or len(image) > JPEG_MAX:
         raise Refused("The Mac returned an invalid JPEG.")
-    return {"jpeg": image, "scope": result.get("scope") if result.get("scope") in SCOPES else scope,
+    return {"jpeg": image, "scope": result.get("scope") if result.get("scope") in (*SCOPES, "shared") else scope,
             "app": _plain(result.get("app"), 200), "bundle": _plain(result.get("bundle"), 255),
-            "title": _plain(result.get("title"), 300), "device": hosts[host].get("device", "")}
+            "title": _plain(result.get("title"), 300), "device": hosts[host].get("device", ""),
+            "lines": [line for row in lines[:LINES_MAX] if (line := _plain(row, 300))]
+            if isinstance(lines := result.get("lines"), list) else []}
+
+
+def point(name: str, text: str, row: str, column: str, note: str, never: list[str], timeout: float = 45) -> dict:
+    """Outline `text` in the window shared with `name`: {pointed, matches}. `row` and `column` are other texts on its row
+    and above or below it. Not pointed: matches holds the lines where it was found more than once, or none."""
+    hosts = _SPOOL.live()
+    if not hosts:
+        raise Refused(OFFLINE)
+    host = _sharing(hosts, name)
+    if host is None:
+        raise Refused(_ERRORS["not-shared"])
+    result = _ask(host, hosts, "point", {"scope": "window", "never": never, "instance": name, "shared": True, "text": text,
+                                         "row": row, "column": column, "note": note}, timeout)
+    matches = result.get("matches")
+    return {"pointed": result.get("pointed") is True,
+            "matches": [_plain(m, 300) for m in matches[:5]] if isinstance(matches, list) else []}
 
 
 def _plain(value, limit: int) -> str:

@@ -39,6 +39,10 @@ struct ComposerView: View {
     @State private var cameraDenied = false
     #endif
     @State private var importing = false
+    #if os(macOS)
+    @Environment(\.sharedWindow) private var sharedWindow
+    @State private var choosingWindow = false
+    #endif
     /// Folder… where the server Mac's folders cannot be browsed from here (ShareFolderSheet).
     @State private var choosingFolder = false
     /// Folder… is asking whether the server is this Mac: a second click meanwhile opens no second panel.
@@ -263,6 +267,12 @@ struct ComposerView: View {
                 for url in urls { chat.attach(fileAt: url) }
             }
         }
+        #if os(macOS)
+        .sheet(isPresented: $choosingWindow) {
+            if let sharedWindow { ShareWindowSheet(shared: sharedWindow, instance: screen.instance, client: store.client) }
+        }
+        .onChange(of: choosingWindow) { screen.composerCovered = choosingWindow }
+        #endif
         .sheet(isPresented: $choosingFolder) { ShareFolderSheet(chat: chat, instance: screen.instance) }
         .popover(isPresented: Binding(get: { pickingModel && !compactModelPicker },
                                       set: { if !$0 && !compactModelPicker { pickingModel = false } })) {
@@ -366,6 +376,15 @@ struct ComposerView: View {
             #endif
             Button { importing = true } label: { Label("Files", systemImage: "doc") }
             Button(action: addFolder) { Label("Folder…", systemImage: "folder.badge.plus") }
+            #if os(macOS)
+            if let sharedWindow {
+                if sharedWindow.session?.instance == screen.instance {
+                    Button { sharedWindow.stop() } label: { Label("Stop Sharing the Window", systemImage: "eye.slash") }
+                } else {
+                    Button { choosingWindow = true } label: { Label("Share a Window…", systemImage: "macwindow.badge.plus") }
+                }
+            }
+            #endif
             PasteButton(supportedContentTypes: [.image, .data]) { providers in
                 paste(providers)
             }

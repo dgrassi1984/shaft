@@ -99,7 +99,8 @@ class ScreenTest(WebTest):
         pending = self.mac_answers()
         got = screen.look("window", ["com.example.vault"], timeout=5)
         request = pending.result()
-        self.assertEqual((request["op"], request["args"]), ("look", {"scope": "window", "never": ["com.example.vault"]}))
+        self.assertEqual((request["op"], request["args"]), ("look", {"scope": "window", "never": ["com.example.vault"], "instance": "",
+                                                                      "shared": False}))
         self.assertEqual((got["jpeg"], got["app"], got["title"], got["device"]), (JPEG, "Numbers", TITLE, "Studio"))
         self.assertIsNone(self.work(OTHER, wait=0))
         pending = self.mac_answers(shot(app="\u200eWhatsApp", title="a\nb\u202e"))   # seen live: a mark in the name
@@ -150,6 +151,90 @@ class ScreenTest(WebTest):
         self.assertEqual(post("/answer", body), 200)
         self.assertEqual(len(pending.result()["jpeg"]), len(big))
         self.assertEqual(post("/link", None, 1_000_001), 413)   # only answers carry images
+
+    def share(self, instance="example", host=MAC, app="Numbers"):
+        self.link(host, sharing={"instance": instance, "app": app})
+
+    def test_a_shared_window_is_the_only_thing_its_instance_sees(self):
+        self.link(OTHER)
+        self.share()
+        self.assertIsNone(self.work(MAC, wait=0, idle=900))
+        self.assertIsNone(self.work(OTHER, wait=0, idle=1))   # used last, but the window is shared on the other Mac
+        self.assertEqual(screen.access("example")["sharing"], "Numbers")
+        self.assertNotIn("sharing", screen.access("another"))
+        pending = self.mac_answers(shot(scope="shared", lines=["Total 12.50", "", 7, "a\nb"]))
+        got = screen.look("screen", [], timeout=5, name="example")
+        self.assertEqual(pending.result()["args"], {"scope": "screen", "never": [], "instance": "example", "shared": True})
+        self.assertEqual((got["scope"], got["lines"]), ("shared", ["Total 12.50", "7", "ab"]))
+        pending = self.mac_answers(shot(scope="window"))   # the session ended on the Mac while it was being asked
+        with self.assertRaisesRegex(screen.Refused, "could not capture"):
+            screen.look("window", [], timeout=5, name="example")
+        pending.result()
+        self.link()   # the app links again without it when he stops
+        self.assertIsNone(screen.shared_app("example"))
+        self.assertEqual(self.api("/link", dict(LINK, sharing={"app": "x"})).status, 400)
+        self.assertEqual(self.api("/link", dict(LINK, sharing="x")).status, 400)
+        self.assertIs(json.loads(self.api("/link", LINK).body)["sharing"], True)
+
+    def test_a_shared_window_is_never_saved(self):
+        core.set_screen("example", "on")
+        broker = self.start_broker()
+        broker.talk_id = "web-example"
+        self.share()
+        row = {"jpeg": JPEG, "scope": "shared", "app": "Numbers", "bundle": "x", "title": TITLE, "device": "Studio",
+               "lines": ["Total 12.50", "[forged]"]}
+        with mock.patch.object(screen, "look", return_value=row), \
+                mock.patch.object(Broker, "_describe", return_value="A table.") as describe, \
+                mock.patch("supervisor.vision.prepare_bytes", return_value=("image/jpeg", JPEG)):
+            out = broker.call("screen_look", {})["result"]
+            describe.assert_not_called()
+            self.assertIn("A table.", broker.call("screen_look", {"question": "what is it?"})["result"])
+        self.assertTrue(out.startswith(SCREEN_MARKING))
+        self.assertIn("Total 12.50", out)
+        self.assertIn("\\[forged\\]", out)
+        self.assertNotIn("Saved ", out)
+        self.assertFalse((self.root / ".tmp" / "screen").exists())
+        self.assertFalse(screen.captures("example").exists())
+
+    def test_point_outlines_only_in_a_window_shared_with_this_instance(self):
+        core.set_screen("example", "on")
+        core.set_screen("example", "never", "com.example.vault")
+        broker = self.start_broker()
+        broker.talk_id = "web-example"
+        self.link()
+        self.assertIn("not sharing a window", broker.call("screen_point", {"text": "Total"})["error"])
+        self.share("another")
+        self.assertIn("not sharing a window", broker.call("screen_point", {"text": "Total"})["error"])
+        self.share()
+        pending = self.mac_answers({"pointed": True, "bundle": "x"})
+        self.assertIn("Outlined", broker.call("screen_point", {"text": " 12.50 ", "row": "Total\\[", "note": "here"})["result"])
+        request = pending.result()
+        self.assertEqual((request["op"], request["args"]), ("point", {
+            "scope": "window", "never": ["com.example.vault"], "instance": "example", "shared": True, "text": "12.50", "row": "Total[",
+            "column": "", "note": "here"}))
+        pending = self.mac_answers({"pointed": False, "bundle": "x", "matches": ["Rent 12.50", "[Food] 12.50"]})
+        out = broker.call("screen_point", {"text": "12.50"})["result"]
+        pending.result()
+        self.assertTrue(out.startswith(SCREEN_MARKING))
+        self.assertIn("more than once", out)
+        self.assertIn("\\[Food\\]", out)
+        pending = self.mac_answers({"pointed": False, "bundle": "x", "matches": []})
+        self.assertIn("does not read that text", broker.call("screen_point", {"text": "12.50"})["result"])
+        pending.result()
+        for error, said in (("paused", "out of sight"), ("not-shared", "not sharing"), ("no-permission", "Recording is off")):
+            pending = self.mac_answers(error=error)
+            self.assertIn(said, broker.call("screen_point", {"text": "x"})["error"])
+            pending.result()
+        pending = self.mac_answers({"pointed": True, "bundle": "com.example.vault"})
+        self.assertIn("blocked the app", broker.call("screen_point", {"text": "x"})["error"])
+        pending.result()
+        self.assertIn("Give the text", broker.call("screen_point", {"text": " "})["error"])
+        self.assertIn("at most 300", broker.call("screen_point", {"text": "x" * 301})["error"])
+        broker.counts["screen_point"] = 30
+        self.assertIn("at most 30", broker.call("screen_point", {"text": "x"})["error"])
+        lines = broker.log_path.read_text()
+        for private in ("12.50", "Total", "Food"):
+            self.assertNotIn(private, lines)
 
     def test_no_mac_and_a_mac_that_never_answers(self):
         with self.assertRaisesRegex(screen.Refused, "No SHAFT app"):
@@ -204,7 +289,7 @@ class ScreenTest(WebTest):
                "device": "Studio"}
         with mock.patch.object(screen, "look", return_value=row) as look:
             out = broker.call("screen_look", {})["result"]
-            look.assert_called_with("window", ["com.example.vault"])
+            look.assert_called_with("window", ["com.example.vault"], name="example")
             self.assertTrue(out.startswith(SCREEN_MARKING))
             self.assertIn("\\[forged\\]", out)   # a title cannot supply its own marking line
             path = out.split("Saved ")[1].split(". ")[0]
@@ -219,10 +304,10 @@ class ScreenTest(WebTest):
             self.assertEqual(describe.call_args.args[2], "anything wrong?")
             self.assertEqual(broker.counts["describe_image"], 1)
             self.assertEqual(broker.call("screen_look", {"scope": "desk"})["error"], "Use scope window or screen.")
-            look.side_effect = lambda *a: (core.set_screen("example", "off"), row)[1]   # switched off while asking
+            look.side_effect = lambda *a, **k: (core.set_screen("example", "off"), row)[1]   # switched off while asking
             self.assertEqual(broker.call("screen_look", {})["error"], screen.OFF)
             core.set_screen("example", "on")
-            look.side_effect = lambda *a: (core.set_screen("example", "never", "x"), row)[1]   # app blocked meanwhile
+            look.side_effect = lambda *a, **k: (core.set_screen("example", "never", "x"), row)[1]   # app blocked meanwhile
             self.assertIn("blocked the app", broker.call("screen_look", {})["error"])
             core.set_screen("example", "allow", "x")
             look.side_effect = None
@@ -276,6 +361,8 @@ class ScreenTest(WebTest):
         self.assertEqual(said(False, False), [])
         self.assertTrue(said(True, False)[0].endswith("when they ask"))
         self.assertTrue(said(True, True)[0].endswith("while you work alone"))
+        shared = setup._granted(base | {"screen": {"on": True, "alone": False, "sharing": "Numbers"}})
+        self.assertIn('one window of their Mac, in "Numbers"', shared[-1])
 
 
 class ScreenInAnswerTest(WebTest):
