@@ -1,0 +1,32 @@
+{
+  "hosts": [
+    {
+      "id": "h-1a2b3c4d",
+      "label": "Example box",
+      "host": "box.example.com",
+      "port": 22,
+      "user": "wisp",
+      "mode": "ask",
+      "state": "ok",
+      "key_type": "ssh-ed25519",
+      "fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "public_key": "restrict ssh-ed25519 AAAAexample shaft-wisp-h-1a2b3c4d",
+      "tested": "2026-12-19T11:51:32+01:00",
+      "problem": null
+    },
+    {
+      "id": "h-5e6f7a8b",
+      "label": "Changed box",
+      "host": "box.example.com",
+      "port": 22,
+      "user": "wisp",
+      "mode": "free",
+      "state": "host_key_changed",
+      "key_type": "ssh-ed25519",
+      "fingerprint": "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "public_key": "restrict ssh-ed25519 AAAAexample shaft-wisp-h-1a2b3c4d",
+      "tested": null,
+      "problem": "it shows another host key"
+    }
+  ]
+}

@@ -419,7 +419,7 @@ def test(name: str, ident: str) -> dict:
         except Refused as e:
             problem = str(e)
     return _update(name, ident, problem=problem,
-                   **({} if problem else {"tested": datetime.now().isoformat(timespec="seconds")}))
+                   **({} if problem else {"tested": datetime.now().astimezone().isoformat(timespec="seconds")}))
 
 
 # -- file copies -------------------------------------------------------------------------------------------------------

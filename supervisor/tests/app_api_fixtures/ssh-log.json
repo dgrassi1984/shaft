@@ -1,0 +1,22 @@
+{
+  "runs": [
+    {
+      "id": "r1",
+      "at": "2026-12-19T11:52:00+01:00",
+      "what": "uptime",
+      "how": "approved",
+      "state": "done",
+      "exit": 0,
+      "seconds": 0.4
+    },
+    {
+      "id": "r2",
+      "at": "2026-12-19T11:52:00+01:00",
+      "what": "uptime",
+      "how": "free",
+      "state": "running",
+      "exit": null,
+      "seconds": null
+    }
+  ]
+}
