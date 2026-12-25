@@ -431,8 +431,7 @@ enum ThreadGroupFolding {
     /// The threads in the order the sidebar shows them: by group, a folded group's left out (its headers are shown
     /// only when there is more than one group), a thread listed in two places once, at the first. What the Mac's
     /// Next/Previous Chat walks: a thread met twice would send it back to the first each time.
-    static func visible(_ name: String, _ threads: ThreadsResponse, raw: String? = nil) -> [ThreadRow] {
-        let groups = ThreadGroups.shown(threads)
+    static func visible(_ name: String, _ groups: ThreadGroups, raw: String? = nil) -> [ThreadRow] {
         var met: Set<String> = []
         return groups.sections.flatMap { section in
             groups.showsHeaders && folded(name, section.group, raw: raw) ? [] : section.threads
@@ -485,6 +484,8 @@ struct InstancesList: View {
     @AppStorage(ThreadGroupFolding.key) private var foldedRaw = ""
     @AppStorage(SidebarSections.storageKey) private var hiddenRaw = ""
     @AppStorage(ThreadListStyle.storageKey) private var styleRaw = ThreadListStyle.groups.rawValue
+    @AppStorage(SidebarCowork.storageKey) private var coworkToday = false
+    @State private var sidebarNow = Date()
     /// The sidebar's search: thread titles and last lines of every instance, and its archived threads.
     @State private var query = ""
     @State private var archived: [String: [ChatSummary]] = [:]
@@ -523,6 +524,7 @@ struct InstancesList: View {
             }
         }
         .uxScreen("sidebar", visible: sidebarVisible)
+        .modifier(SidebarDayUpdates(now: $sidebarNow))
         .tint(Color.brand)
         #if os(iOS)
         .uxSearchable(text: $query, prompt: Text("Search threads"))
@@ -643,11 +645,17 @@ struct InstancesList: View {
 
     private var selectedPlace: SelectedPlace? {
         guard let selection, case .thread(let id) = selection.ref, let threads = store.threads(selection.instance),
-              let group = ThreadGroups.shown(threads, raw: hiddenRaw, styleRaw: styleRaw).home(of: id) else { return nil }
+              let group = shownGroups(threads).home(of: id) else { return nil }
         return SelectedPlace(instance: selection.instance, thread: id, group: group)
     }
 
     private var searching: Bool { !ThreadSearch.words(query).isEmpty }
+
+    private var todayCowork: CoworkToday { SidebarCowork.today(enabled: coworkToday, now: sidebarNow) }
+
+    private func shownGroups(_ threads: ThreadsResponse) -> ThreadGroups {
+        ThreadGroups.shown(threads, raw: hiddenRaw, styleRaw: styleRaw, cowork: todayCowork)
+    }
 
     /// The sidebar as it is browsed: destinations, pinned artifacts, then each instance with its threads in groups.
     @ViewBuilder private var browseRows: some View {
@@ -658,6 +666,10 @@ struct InstancesList: View {
                     .listRowBackground(rowFill(selected: place == .unread))
                     .accessibilityAddTraits(place == .unread ? .isSelected : [])
                     .modifier(PlaceRowMenu(place: .unread, openInTab: openPlaceInTab))
+            }
+            ForEach(SidebarCowork.rows(in: store, today: todayCowork), id: \.selection) { tag, thread in
+                threadRow(tag.instance, thread, in: nil, home: true, last: true)
+                    .moveDisabled(true)
             }
             if let work {
                 WorkSidebarRow(counts: store.waiting, open: work)
@@ -975,7 +987,7 @@ struct InstancesList: View {
     /// within it, or on the Mac onto the header of a group of his. A thread in two places (a meeting in a group, say)
     /// has its selectable row in its home (`ThreadGroups.home`): a List takes one row per selection.
     @ViewBuilder private func threadRows(_ name: String, _ threads: ThreadsResponse) -> some View {
-        let groups = ThreadGroups.shown(threads, raw: hiddenRaw, styleRaw: styleRaw)
+        let groups = shownGroups(threads)
         ForEach(groups.sections) { section in
             if let group = section.group.custom {
                 customHeader(name, group, section)
@@ -1171,23 +1183,24 @@ struct InstancesList: View {
         archived = found
     }
 
-    private func threadRow(_ name: String, _ thread: ThreadRow, in group: ThreadGroup, home: Bool,
+    private func threadRow(_ name: String, _ thread: ThreadRow, in group: ThreadGroup?, home: Bool,
                            last: Bool) -> some View {
         threadRowBody(name, thread, in: group, last: last)
             .modifier(ThreadRowRole(tag: ChatSelection(name, .thread(thread.id)), home: home, selection: $selection))
     }
 
-    private func threadRowBody(_ name: String, _ thread: ThreadRow, in group: ThreadGroup, last: Bool) -> some View {
+    private func threadRowBody(_ name: String, _ thread: ThreadRow, in group: ThreadGroup?, last: Bool) -> some View {
         let tag = ChatSelection(name, .thread(thread.id))
         return ThreadRowView(thread: thread, selected: place == .chat && selection == tag, last: last,
-                             marksReminder: group.custom != nil || group == .other || group == .latest)
+                             marksReminder: group == nil || group?.custom != nil || group == .other || group == .latest,
+                             instance: group == nil ? name : nil)
             #if os(macOS)
             .itemProvider {
-                group != .latest && store.supportsGroups(name) ? ThreadDrag.provider(name, thread.id) : nil
+                group != nil && group != .latest && store.supportsGroups(name) ? ThreadDrag.provider(name, thread.id) : nil
             }
             #endif
             .help(thread.title)
-            .listRowInsets(SidebarMetrics.threadInsets)
+            .listRowInsets(group == nil ? SidebarMetrics.rowInsets : SidebarMetrics.threadInsets)
             .listRowSeparator(.hidden)
             .listRowBackground(rowFill(selected: place == .chat && selection == tag))
             .contextMenu {
@@ -1235,14 +1248,18 @@ struct InstancesList: View {
 
     /// Move to Top / Up / Down for an unpinned thread (not one of an upcoming event), and Sort by Last Update once the
     /// threads are in hand order.
-    @ViewBuilder private func moveThreadMenu(_ name: String, _ thread: ThreadRow, in group: ThreadGroup) -> some View {
-        if group != .latest, let list = store.threads(name), !store.moving.contains(name) {
-            let groups = ThreadGroups.shown(list, raw: hiddenRaw, styleRaw: styleRaw)
-            if groups.move(thread.id, by: -1, in: group) != nil {
-                Button("Move to Top") { moveThread(name, groups.move(thread.id, by: nil, in: group)) }
-                Button("Move Up") { moveThread(name, groups.move(thread.id, by: -1, in: group)) }
+    @ViewBuilder private func moveThreadMenu(_ name: String, _ thread: ThreadRow, in group: ThreadGroup?) -> some View {
+        if ThreadListStyle.stored(styleRaw) == .groups, let list = store.threads(name), !store.moving.contains(name) {
+            if let group {
+                let groups = shownGroups(list)
+                if groups.move(thread.id, by: -1, in: group) != nil {
+                    Button("Move to Top") { moveThread(name, groups.move(thread.id, by: nil, in: group)) }
+                    Button("Move Up") { moveThread(name, groups.move(thread.id, by: -1, in: group)) }
+                }
+                if groups.move(thread.id, by: 1, in: group) != nil {
+                    Button("Move Down") { moveThread(name, groups.move(thread.id, by: 1, in: group)) }
+                }
             }
-            if groups.move(thread.id, by: 1, in: group) != nil { Button("Move Down") { moveThread(name, groups.move(thread.id, by: 1, in: group)) } }
             if list.isHandOrdered {
                 Button("Sort by Last Update") { Task { await store.sortThreadsByUpdate(name) } }
             }
@@ -1443,6 +1460,7 @@ struct ThreadRowView: View {
     var last = false
     /// Say a reminder's thread is one, where its section's name does not (in a group of the operator's).
     var marksReminder = false
+    var instance: String? = nil
 
     var body: some View {
         HStack(spacing: SidebarMetrics.stateGap) {
@@ -1467,6 +1485,9 @@ struct ThreadRowView: View {
                     .rotationEffect(.degrees(45)).accessibilityHidden(true)
             }
             Spacer(minLength: 4)
+            if let instance {
+                Text(instance).font(Design.Text.metadata).foregroundStyle(Color.textSecondary).lineLimit(1)
+            }
             #if os(macOS)
             if thread.unread { Circle().fill(Color.brand).frame(width: 6, height: 6) }
             #endif
@@ -1500,6 +1521,7 @@ struct ThreadRowView: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(SidebarRowLabels.thread(thread))
+        .accessibilityValue(instance ?? "")
     }
 }
 

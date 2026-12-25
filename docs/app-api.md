@@ -302,7 +302,7 @@ Returns `{"threads": [...], "from": {"line": str, "last": timestamp or null, "un
 "waiting": str or null, "failed": bool}}`. Main's `state` and `waiting` describe its own conversation, like a topic's (`idle` before its first message).
 The response also has `threads_rev`, the same string returned in the instance row. It changes on creation,
 rename, kind, close, state changes including waiting, failed outcomes, pins, a thread's `updated` (so its row's time and
-place), its calendar event (when it moves, is cancelled, or ends, which moves its row), and custom group changes
+place), its calendar event (when it moves, is cancelled, or ends, which moves its row), its Co-work day, and custom group changes
 (including empty groups). It stays stable otherwise.
 Threads are the open conversations, pinned first (the last pinned on top), then the threads of upcoming calendar
 events by start, then by `updated`, newest first, or in the operator's hand order once he moved one (§3.2). The list's
@@ -315,6 +315,7 @@ contains each visible open thread once. Each row has:
 | `id` | str | The chat id used by feed and action routes |
 | `title` | str | The chosen title, or first-message title |
 | `group_id` | str or null | The custom group the thread belongs to (§3.2); null when ungrouped or the group is gone |
+| `cowork` | str, optional | The Co-work day in `YYYY-MM-DD` form. Only present on Co-work threads. |
 | `kind` | str | `"meeting"` (a calendar event's thread, with `event`), `"reminder"` (a reminder's thread, `reminder_threads.thread_ids`), or `"topic"` (any other thread); absent from a server before thread kinds |
 | `created` | timestamp or null | When the thread opened |
 | `last` | timestamp or null | Newest instance item in this thread's feed |
@@ -429,12 +430,13 @@ previous list on refusal, show the error and fetch the list again.
 Even one custom group makes the app show section headers. Under Settings → Appearance → Sidebar sections,
 the operator can hide Topics, Meetings and Reminders on this device. Threads of a hidden section appear under
 Other threads if ungrouped, or only in their custom group if grouped. Pinned and Older keep their sections.
-The Thread list choice on the same device defaults to Groups. Latest message shows every open thread once in
+The Thread list choice on the same device defaults to Groups. Latest message combines the sections into
 one list, with pins in the server's order and the rest by `updated`, falling back to `last` then `created`,
 newest first. Ties keep the server's order. Group headers, folding, moving threads and group commands are
 absent in this view. The server's hand order and group membership stay intact. The instance row's menu also
 has Sort by Latest Message. The web list is unchanged: ungrouped threads appear under Other threads below
-the custom groups.
+the custom groups. In either app style, Keep today's Co-work under Unread moves matching `cowork` rows above
+the instance list for the device's local day.
 
 #### Group context
 
