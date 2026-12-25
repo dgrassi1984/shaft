@@ -468,6 +468,7 @@ public struct WorkChat: Codable, Sendable, Equatable, Identifiable {
     public var title: String
 
     public var id: String { cid }
+    public var ref: ChatRef { cid == ChatRef.fromID ? .from : .thread(cid) }
 
     public var displayTitle: String {
         if !title.isEmpty { return title }
@@ -501,6 +502,11 @@ public struct WorkDetail: Codable, Sendable, Equatable, Identifiable {
     public var stopped: Bool
 
     public var id: String { row.id }
+
+    public func chat(for fact: WorkFact) -> WorkChat? {
+        guard let cid = fact.cid, !cid.isEmpty else { return nil }
+        return chats.first { $0.cid == cid }
+    }
 
     public init(row: WorkRow, events: [WorkEvent] = [], results: [WorkFact] = [],
                 promises: [WorkPromise] = [], chats: [WorkChat] = [], stopped: Bool = false) {
@@ -665,20 +671,44 @@ public struct WorkEntry: Identifiable, Equatable, Sendable {
 }
 
 /// A live cycle shown separately when its work is absent or belongs in Waiting for you.
-public struct WorkLiveItem: Identifiable, Equatable, Sendable {
+public struct WorkLiveItem: Identifiable, Hashable, Sendable {
     public var instance: String
     public var goal: String
     public var since: Date?
     public var paused: Bool
+    public var work: String?
 
     public var id: String { "live:\(instance)" }
+    public var workKey: WorkKey? { work.map { WorkKey(instance: instance, id: $0) } }
 
-    public init(instance: String, goal: String, since: Date? = nil, paused: Bool = false) {
+    public init(instance: String, goal: String, since: Date? = nil, paused: Bool = false, work: String? = nil) {
         self.instance = instance
         self.goal = goal
         self.since = since
         self.paused = paused
+        self.work = work
     }
+
+    public func isSameCycle(as other: WorkLiveItem) -> Bool {
+        guard instance == other.instance else { return false }
+        if let since, let otherSince = other.since {
+            if since == otherSince { return true }
+            // While a cycle prepares, the server knows only the minute the run took the instance (HH:MM); the exact
+            // start, a little later, replaces it. Two exact starts are two cycles, however close.
+            func isMinute(_ date: Date) -> Bool { date.timeIntervalSince1970.truncatingRemainder(dividingBy: 60) == 0 }
+            guard isMinute(since) != isMinute(otherSince) else { return false }
+            let (minute, exact) = isMinute(since) ? (since, otherSince) : (otherSince, since)
+            return (0..<300).contains(exact.timeIntervalSince(minute))
+                && (goal == other.goal || goal.isEmpty || other.goal.isEmpty)
+        }
+        return goal == other.goal || goal.isEmpty || other.goal.isEmpty
+    }
+}
+
+public enum WorkCycleStatus: Equatable, Sendable {
+    case live(WorkLiveItem)
+    case filed(WorkLiveItem, WorkEntry)
+    case ended
 }
 
 /// A scheduled routine (job) paired with its instance.
@@ -794,6 +824,19 @@ public enum WorkPage {
     public static let sectionPreviewLimit = 8
     public static let deliveredWindowDays = 7
 
+    public static func cycle(_ item: WorkLiveItem, live: [WorkLiveItem], works: [WorkEntry]) -> WorkCycleStatus {
+        if let current = live.first(where: { item.isSameCycle(as: $0) }) {
+            return .live(current)
+        }
+        for entry in works where entry.isLive && entry.instance == item.instance {
+            guard let goal = entry.liveGoal else { continue }
+            let current = WorkLiveItem(instance: entry.instance, goal: goal, since: entry.liveSince,
+                                       paused: entry.paused, work: entry.row.id)
+            if item.isSameCycle(as: current) { return .filed(current, entry) }
+        }
+        return .ended
+    }
+
     public static func sections(
         works: [WorkEntry],
         waiting: [WaitingItem],
@@ -873,7 +916,8 @@ public enum WorkPage {
             if isLive && (covered || entry.row.knownState == .waiting),
                unfiledByInstance[entry.instance] == nil || entry.liveGoal != nil {
                 unfiledByInstance[entry.instance] = WorkLiveItem(instance: entry.instance,
-                    goal: entry.liveGoal ?? entry.row.displayTitle, since: entry.liveSince, paused: entry.paused)
+                    goal: entry.liveGoal ?? entry.row.displayTitle, since: entry.liveSince, paused: entry.paused,
+                    work: entry.row.id)
             }
             if covered { continue }
             switch entry.row.knownState {
@@ -1068,6 +1112,10 @@ public final class WorkStore {
             query: query,
             now: now
         )
+    }
+
+    public func cycle(_ item: WorkLiveItem) -> WorkCycleStatus {
+        WorkPage.cycle(item, live: live, works: works)
     }
 
     /// Other works of the same instance that `key` can merge into.
@@ -1282,7 +1330,8 @@ public final class WorkStore {
                     ))
                 }
                 if let now = page.now, !matchedLive {
-                    allLive.append(WorkLiveItem(instance: name, goal: now.goal, since: now.since, paused: now.paused))
+                    allLive.append(WorkLiveItem(instance: name, goal: now.goal, since: now.since, paused: now.paused,
+                                                work: now.work))
                 }
                 totalUpkeep += page.upkeep.count
                 totalUnfiled += page.unfiled

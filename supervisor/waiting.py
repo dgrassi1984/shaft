@@ -34,29 +34,32 @@ def _approvals(names):
                         detail=proposal["when"] or None, at=row["created_at"], until=row["expires_at"])
 
 
-def _open_chat(name, cid):
+def _owned_chat(name, cid):
     if not cid:
         return None
     chat = web_chat.from_chat(name) if cid == web_chat.FROM else web_chat.load(cid)
-    if chat and chat.get("instance") == name and chat.get("state") != "ended":
+    if chat and chat.get("instance") == name:
         return chat
     return None
 
 
 def _question_chat(name, row):
     if "talk" not in row and not row.get("thread"):
-        # A legacy row (no `talk` key): web_chat.sent_during shows it, by time span, in every open thread made before
-        # it, and From never does. The newest of those threads holds it; Main when none does.
-        spans = [c for c in web_chat.chats(name) if c.get("state") != "ended" and not web_chat.is_from(c)
-                 and c.get("created", "") <= row["ts"]]
-        return max(spans, key=lambda c: c.get("created", ""))["id"] if spans else web_chat.FROM
-    chat = _open_chat(name, row.get("thread"))
+        # A legacy row (no `talk` key): web_chat.sent_during shows it, by time span, in every thread that was open when
+        # it came, and From never does. The newest open one of those holds it, else the newest ended; Main when none does.
+        def holds(c):
+            end = c.get("first_ended") or (c.get("ended") if c.get("state") == "ended" else None) or "9999"
+            return not web_chat.is_from(c) and c.get("created", "") <= row["ts"] <= end
+        spans = [c for c in web_chat.chats(name) if holds(c)]
+        return max(spans, key=lambda c: (c.get("state") != "ended", c.get("created", "")))["id"] if spans else web_chat.FROM
+    if row.get("thread"):
+        chat = _owned_chat(name, row["thread"])
+    elif not row.get("re") and row.get("via") != messages.BACKGROUND:
+        chat = _owned_chat(name, web_chat.thread_of_talk(name, row.get("talk")))
+    else:
+        chat = None
     if chat and not web_chat.is_from(chat):
         return chat["id"]
-    if not row.get("re") and row.get("via") != messages.BACKGROUND:
-        chat = _open_chat(name, web_chat.thread_of_talk(name, row.get("talk")))
-        if chat and not web_chat.is_from(chat):
-            return chat["id"]
     return web_chat.FROM
 
 

@@ -60,8 +60,8 @@ struct WorkDetailView: View {
     @State private var confirmingStop = false
     @State private var expandedPromises: Set<String> = []
 
-    private var summaryRow: WorkRow? {
-        store.works.first { $0.key == key }?.row
+    private var entry: WorkEntry? {
+        store.works.first { $0.key == key }
     }
 
     private var detail: WorkDetail? {
@@ -69,7 +69,7 @@ struct WorkDetailView: View {
         return store.detail
     }
 
-    private var displayRow: WorkRow? { detail?.row ?? summaryRow }
+    private var displayRow: WorkRow? { detail?.row ?? entry?.row }
 
     private struct SeenSnapshot: Hashable {
         let at: Date
@@ -90,6 +90,9 @@ struct WorkDetailView: View {
                 if let row = displayRow {
                     header(row)
                 }
+                if let entry, entry.isLive {
+                    WorkLiveStatusView(instance: entry.instance, since: entry.liveSince, paused: entry.paused)
+                }
                 if !waitingItems.isEmpty {
                     waitingBanner
                 }
@@ -106,7 +109,7 @@ struct WorkDetailView: View {
                 }
                 if let detail {
                     if !detail.row.why.isEmpty {
-                        section("Why") {
+                        WorkDetailSection("Why") {
                             Text(detail.row.why)
                                 .font(.body)
                                 .foregroundStyle(Color.textPrimary)
@@ -114,7 +117,7 @@ struct WorkDetailView: View {
                         }
                     }
                     if !detail.events.isEmpty {
-                        section("What changed") {
+                        WorkDetailSection("What changed") {
                             VStack(alignment: .leading, spacing: Design.Space.s12) {
                                 ForEach(detail.events) { event in
                                     eventRow(event)
@@ -123,7 +126,7 @@ struct WorkDetailView: View {
                         }
                     }
                     if !detail.results.isEmpty {
-                        section("Results") {
+                        WorkDetailSection("Results") {
                             VStack(spacing: Design.Space.s8) {
                                 ForEach(detail.results) { fact in
                                     resultRow(fact)
@@ -132,7 +135,7 @@ struct WorkDetailView: View {
                         }
                     }
                     if let next = detail.row.next, !next.text.isEmpty {
-                        section("Next") {
+                        WorkDetailSection("Next") {
                             HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
                                 Image(systemName: "clock")
                                     .foregroundStyle(Color.textSecondary)
@@ -152,7 +155,7 @@ struct WorkDetailView: View {
                         }
                     }
                     if !detail.promises.isEmpty {
-                        section("Promises") {
+                        WorkDetailSection("Promises") {
                             VStack(spacing: 0) {
                                 ForEach(detail.promises) { promise in
                                     let expanded = expandedPromises.contains(promise.id)
@@ -175,8 +178,8 @@ struct WorkDetailView: View {
                         }
                     }
                     actionButtons(detail)
-                } else if let row = summaryRow, !row.why.isEmpty {
-                    section("Why") {
+                } else if let row = entry?.row, !row.why.isEmpty {
+                    WorkDetailSection("Why") {
                         Text(row.why)
                             .font(.body)
                             .foregroundStyle(Color.textPrimary)
@@ -305,16 +308,6 @@ struct WorkDetailView: View {
         }
     }
 
-    private func section<Content: View>(_ title: LocalizedStringKey, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: Design.Space.s8) {
-            Text(title)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(Color.textSecondary)
-                .accessibilityAddTraits(.isHeader)
-            content()
-        }
-    }
-
     private func eventRow(_ event: WorkEvent) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Design.Space.s12) {
             Text(event.at.map { WorkStamp.event($0) } ?? "—")
@@ -410,10 +403,10 @@ struct WorkDetailView: View {
                 openPage(SidebarPin(instance: key.instance, slug: slug, title: title, version: ""))
             }
         case .message, .chatDraft:
-            guard let cid = fact.cid, !cid.isEmpty else { return nil }
-            let ref: ChatRef = cid == ChatRef.fromID ? .from : .thread(cid)
-            return FactAction(label: String(localized: "Open chat"), hint: "Opens the chat") {
-                openThread(ChatSelection(key.instance, ref))
+            guard let chat = detail?.chat(for: fact) else { return nil }
+            let label = chat.ref.isFrom ? String(localized: "Open Main chat") : String(localized: "Open chat")
+            return FactAction(label: label, hint: "Opens the chat") {
+                openThread(ChatSelection(key.instance, chat.ref))
             }
         case .draft:
             return FactAction(label: String(localized: "Open in Gmail"), hint: "Opens Gmail drafts") {
@@ -470,17 +463,14 @@ struct WorkDetailView: View {
             Menu("Open Chat") {
                 ForEach(detail.chats) { chat in
                     Button(chat.displayTitle) {
-                        let ref: ChatRef = chat.cid == ChatRef.fromID ? .from : .thread(chat.cid)
-                        openThread(ChatSelection(key.instance, ref))
+                        openThread(ChatSelection(key.instance, chat.ref))
                     }
                 }
             }
             .buttonStyle(.bordered)
-        } else {
-            Button("Open Chat") {
-                let cid = detail.chats.first?.cid
-                let ref: ChatRef = (cid == nil || cid == ChatRef.fromID) ? .from : .thread(cid!)
-                openThread(ChatSelection(key.instance, ref))
+        } else if let chat = detail.chats.first {
+            Button(chat.ref.isFrom ? "Open Main Chat" : "Open Chat") {
+                openThread(ChatSelection(key.instance, chat.ref))
             }
             .buttonStyle(.bordered)
         }

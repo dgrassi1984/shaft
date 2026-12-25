@@ -112,7 +112,7 @@ import WebKit
 ///     contacts pane|invite|paste|accept <link>|detail [id]|topic [id]|compare [id]|share [id]
 ///                                   open Contacts and optionally a sheet, without pressing a write action
 ///     work                          open Work in the main window
-///     workdetail <id>|<inst> <id>|<n>|routines|upkeep
+///     workdetail <id>|<inst> <id>|<n>|routines|upkeep|cycle
 ///                                   open Work and show that work's detail (1-based index, work id, routines or upkeep)
 ///     settingsshot <pane> | <name>  the Settings window on that pane (general, appearance, notifications, instances,
 ///                                   server, supervisor, serverKeys, device), drawn off screen at 760×560 to <name>.png
@@ -1362,6 +1362,8 @@ enum MacDevDriver {
                 state.workDevRequest.show(.routines)
             } else if parts[0] == "upkeep" {
                 state.workDevRequest.show(.upkeep)
+            } else if parts == ["cycle"] {
+                state.workDevRequest.show(.cycle)
             } else if parts.count == 1, let index = Int(parts[0]), index > 0 {
                 state.workDevRequest.show(.index(index))
             } else if parts.count == 2 {

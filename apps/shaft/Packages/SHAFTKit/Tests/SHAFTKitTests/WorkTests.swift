@@ -208,7 +208,7 @@ struct WorkTests {
         #expect(openOnly.changedWorks.map(\.row.id) == ["missing"])
     }
 
-    @Test func liveCycleRemainsVisibleOnWaitingWork() {
+    @Test func liveRowUnderWaitingWorkKeepsItsWorkID() {
         let item = WaitingItem(kind: "ask", itemID: "q", instance: "example", title: "Question",
                                work: WorkRef(id: "w-1", title: "Project"))
         for (state, waiting) in [("waiting", [WaitingItem]()), ("open", [item])] {
@@ -225,7 +225,8 @@ struct WorkTests {
                 #expect(result.inProgress.isEmpty)
                 #expect(result.open.isEmpty)
                 #expect(result.liveUnfiled == [WorkLiveItem(instance: "example", goal: "Check figures",
-                                                            since: Self.now, paused: true)])
+                                                            since: Self.now, paused: true, work: "w-1")])
+                #expect(result.liveUnfiled.first?.workKey == entry.key)
             }
             #expect(sections(instance: "other", query: "").liveUnfiled.isEmpty)
             #expect(sections(instance: nil, query: "unrelated").liveUnfiled.isEmpty)
@@ -256,26 +257,81 @@ struct WorkTests {
         #expect(try decoder.decode(InstanceWork.self, from: SHAFTJSON.encoder().encode(older)) == older)
     }
 
-    @Test func unfiledCycleWithoutGoalAndLastCycleReachStore() async throws {
+    @Test func stoppedLiveWorkKeepsItsIDAndUnfiledCycleHasNone() async throws {
         let server = StubServer { request in
             if request.path == "/app/v1/work/example" {
-                return .json(200, #"{"now":{"goal":"","paused":true,"work":"absent"},"last_cycle":"2026-12-22T15:09:00+01:00"}"#)
+                return .json(200, #"{"now":{"goal":"","paused":true},"last_cycle":"2026-12-22T15:09:00+01:00"}"#)
             }
-            if request.path == "/app/v1/work/other" {
-                return .json(200, #"{"now":{"goal":"Check figures","paused":true,"work":"w-1"},"works":[{"id":"w-1","state":"waiting"}]}"#)
+            if request.path == "/app/v1/work/wisp" {
+                return .json(200, #"{"now":{"goal":"Check figures","paused":true,"work":"w-1"},"works":[]}"#)
             }
             return .json(200, "{}")
         }
         let store = WorkStore(client: server.client)
-        await store.refresh(instances: ["example", "other"])
+        await store.refresh(instances: ["example", "wisp"])
         #expect(store.lastCycles == ["example": SHAFTJSON.parseStamp("2026-12-22T15:09:00+01:00")!])
         let result = store.sections(instance: "example", query: "")
         #expect(result.liveUnfiled == [WorkLiveItem(instance: "example", goal: "", paused: true)])
+        #expect(result.liveUnfiled.first?.workKey == nil)
         #expect(store.sections(instance: "example", query: "Choosing").liveUnfiled == result.liveUnfiled)
-        let waiting = store.sections(instance: "other", query: "")
-        #expect(waiting.waiting.compactMap(\.linkedWork).map(\.paused) == [true])
-        #expect(waiting.liveUnfiled == [WorkLiveItem(instance: "other", goal: "Check figures", paused: true)])
+        let stopped = store.sections(instance: "wisp", query: "")
+        #expect(stopped.liveUnfiled == [WorkLiveItem(instance: "wisp", goal: "Check figures", paused: true, work: "w-1")])
+        #expect(stopped.liveUnfiled.first?.workKey == WorkKey(instance: "wisp", id: "w-1"))
         #expect(store.sections(instance: nil, query: "unrelated").liveUnfiled.isEmpty)
+    }
+
+    @Test func selectedCycleSurvivesFilingAndEndsWithoutFollowingTheNextCycle() {
+        let selected = WorkLiveItem(instance: "example", goal: "", since: Self.now)
+        let live = WorkLiveItem(instance: "example", goal: "Check figures", since: Self.now.addingTimeInterval(47))
+        #expect(WorkPage.cycle(selected, live: [live], works: []) == .live(live))
+
+        let row = WorkRow(id: "w-1", title: "Project")
+        let entry = WorkEntry(instance: live.instance, row: row, isLive: true, liveGoal: live.goal,
+                              liveSince: live.since, paused: true)
+        let filed = WorkLiveItem(instance: live.instance, goal: live.goal, since: live.since, paused: true, work: row.id)
+        #expect(WorkPage.cycle(selected, live: [], works: [entry]) == .filed(filed, entry))
+        #expect(WorkPage.cycle(selected, live: [], works: [WorkEntry(instance: live.instance, row: row)]) == .ended)
+        // The next cycle, seconds later and even with the same goal, is not the one that was opened.
+        for goal in [live.goal, "Write notes", ""] {
+            let next = WorkLiveItem(instance: live.instance, goal: goal, since: live.since!.addingTimeInterval(20))
+            #expect(WorkPage.cycle(live, live: [next], works: []) == .ended)
+        }
+        let known = WorkLiveItem(instance: live.instance, goal: live.goal, since: Self.now)
+        let other = WorkLiveItem(instance: live.instance, goal: "Write notes", since: live.since)
+        #expect(WorkPage.cycle(known, live: [other], works: []) == .ended)
+    }
+
+    @Test func cycleMatchingWithoutAStartRequiresTheSameInstanceAndCompatibleGoals() {
+        let live = WorkLiveItem(instance: "example", goal: "Check figures", since: Self.now)
+        #expect(live.isSameCycle(as: WorkLiveItem(instance: "example", goal: "")))
+        #expect(live.isSameCycle(as: WorkLiveItem(instance: "example", goal: "Check figures")))
+        #expect(!live.isSameCycle(as: WorkLiveItem(instance: "example", goal: "Review notes")))
+        #expect(!live.isSameCycle(as: WorkLiveItem(instance: "wisp", goal: "Check figures", since: Self.now)))
+    }
+
+    @Test func workDetailWithoutChatsHasNoMainChatFallback() {
+        let detail = WorkDetail(row: WorkRow(id: "w-1", title: "Project"))
+        #expect(detail.chats.isEmpty)
+        #expect(detail.chat(for: WorkFact(kind: "message", cid: "from")) == nil)
+    }
+
+    @Test func workFactsOnlyOpenTheirLinkedChatAndSkipDeletedChats() {
+        let main = WorkChat(cid: "from")
+        let thread = WorkChat(cid: "web-topic")
+        let detail = WorkDetail(row: WorkRow(id: "w-1", title: "Project"), chats: [main, thread])
+        #expect(detail.chat(for: WorkFact(kind: "message", cid: main.cid))?.ref == .from)
+        #expect(detail.chat(for: WorkFact(kind: "chat_draft", cid: thread.cid))?.ref == .thread(thread.cid))
+        #expect(detail.chat(for: WorkFact(kind: "message", cid: "web-deleted")) == nil)
+        #expect(detail.chat(for: WorkFact(kind: "chat_draft")) == nil)
+    }
+
+    @Test func focusMatchesAnEndedThreadByConversationID() {
+        #expect(ChatRef.thread("web-topic").isSameConversation(as: .earlier("web-topic")))
+        #expect(ChatRef.earlier("web-topic").isSameConversation(as: .thread("web-topic")))
+        #expect(!ChatRef.thread("web-topic").isSameConversation(as: .earlier("web-other")))
+        #expect(ChatRef.from.isSameConversation(as: .from))
+        #expect(!ChatRef.from.isSameConversation(as: .current))
+        #expect(!ChatRef.from.isSameConversation(as: .thread("web-topic")))
     }
 
     private struct LocalWorkNext: Decodable {
