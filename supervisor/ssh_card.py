@@ -1,8 +1,8 @@
 """A command, or a file copy, an instance wants to run on one of its SSH hosts, on a card. Stdlib only.
 
-Used for a host in `ask`, and for every host of an instance with conservative actions. The operator's Run is a ticket for
-exactly what the card shows, once, on that host with that host key: the instance then redeems it with ssh_approved
-(broker), so its output comes to the instance's own run. Nothing runs from the press itself.
+Used for a host in `ask`. The operator's Run is a ticket for exactly what the card shows, once, on that host with that
+host key: the instance then redeems it with ssh_approved (broker), so its output comes to the instance's own run.
+Nothing runs from the press itself.
 
   propose(broker, grant, job, note)   shows the card
   approve / decline(name, id, at)     the operator's answer (app_api)

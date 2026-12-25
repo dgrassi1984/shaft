@@ -79,6 +79,13 @@ class ActionTest(write.WriteCase):
     def last_action(self):
         return [r for r in actions.status('wisp')['history'] if r['kind'] == 'call'][-1]
 
+    def test_free_ssh_dispatch_keeps_the_irreversible_class_staged(self):
+        action = actions.begin('wisp', 'ssh_run', 'irreversible', granted=True)
+        self.assertEqual(action['mode'], 'direct')
+        status = actions.status('wisp')
+        self.assertEqual(status['history'], [action])
+        self.assertEqual(status['classes']['irreversible'], 'staged')
+
     def test_direct_staged_irreversible_and_restore(self):
         self.ok(self.broker(), 'calendar_move', self.move_args())
         self.assertEqual(self.cal.writes[-1][2], {'sendUpdates': 'none'})

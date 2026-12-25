@@ -66,7 +66,7 @@ OPERATOR_TOOLS = {
     'calendar_create': 'calendar', 'calendar_move': 'calendar', 'calendar_respond': 'staged',
     # a shortcut runs as the operator and may send or delete: what it does is not known here
     'shortcut_list': 'read', 'shortcut_run': 'irreversible',
-    # a command on a host the operator added may do anything its user can: direct only on a host set to run freely.
+    # Run freely lets SSH calls run directly while the irreversible class is staged. A refused class still blocks them.
     # ssh_approved runs what the operator's Run on the card already decided
     'ssh_hosts': 'read', 'ssh_run': 'irreversible', 'ssh_copy': 'irreversible', 'ssh_approved': 'read',
     # neither sends as the operator nor deletes; prints only on printers the operator granted, when asked;
@@ -173,14 +173,16 @@ def refuse(name, tool, args, reason):
         return row
 
 
-def begin(name, tool, action_class, *, calendar=False):
-    """#142: claim a dispatch under the class-state lock. Irreversible is never direct, even after restore.
-    A refused class call is logged with its reason and never demotes a class."""
+def begin(name, tool, action_class, *, calendar=False, granted=False):
+    """#142: claim a dispatch under the class-state lock. A free SSH host grant lets a staged call run directly.
+    A refused class call is logged with its reason. The dispatch leaves class state unchanged."""
     if action_class not in CLASSES:
         raise ValueError('unknown action class')
     now = datetime.now().astimezone()
     with _action_journal(name) as (stream, rows):
         mode = _states(rows)[action_class]
+        if granted and mode == 'staged':
+            mode = 'direct'
         row = dict(kind='call', id=uuid.uuid4().hex, tool=tool, **{'class': action_class}, mode=mode,
                    calendar=calendar, ts=now.isoformat())
         if mode == 'refused':

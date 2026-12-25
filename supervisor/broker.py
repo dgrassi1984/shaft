@@ -2456,7 +2456,7 @@ class Broker:
         except Exception:
             pass
 
-    def _action_route(self, tool, args, *, event=None, address=''):
+    def _action_route(self, tool, args, *, event=None, address='', granted=False):
         """#142: one class-policy dispatch for operator actions. Calendar calls arrive after their grant/event
         checks, because a move's recipients come from Google's event, never from instance-supplied arguments."""
         from . import actions
@@ -2466,7 +2466,7 @@ class Broker:
         if action_class is None:
             return None
         self._current_action = {'class': action_class, 'id': 'unclaimed', 'mode': 'refused'}
-        action = actions.begin(self.name, tool, action_class, calendar=tool in CALENDAR_WRITE_TOOLS)
+        action = actions.begin(self.name, tool, action_class, calendar=tool in CALENDAR_WRITE_TOOLS, granted=granted)
         self._current_action = action
         if tool in CALENDAR_WRITE_TOOLS:
             self._calendar_attempt.update(action_class=action_class, action=action['id'])
@@ -5495,11 +5495,8 @@ class Broker:
         if grant["changed"]:
             raise ssh.Refused(f"{grant['label']} shows another host key than the one the operator confirmed: he reviews "
                               "it in Access before anything connects")
-        free = grant["mode"] == "free"
-        if free:    # conservative actions (#142): never direct, the card instead
-            action = self._action_route(tool, {})
-            free = action is None or action["mode"] == "direct"
-        if free:
+        if grant["mode"] == "free":
+            self._action_route(tool, {}, granted=True)
             return self._ssh_execute(grant, job, "free")
         shown = getattr(self, "ssh_cards", 0)
         if shown >= SSH_CARDS_PER_RUN:
