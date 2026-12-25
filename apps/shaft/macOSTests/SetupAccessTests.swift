@@ -93,7 +93,7 @@ struct SetupAccessTests {
         #expect(!AccessRow.granted(in: legacy).contains(.askFirst))
         #expect(AccessRow.applied.first == .askFirst)
 
-        let off = Self.nothingGranted.dropLast() + #","ask_first":{"on":false,"overreach":false}}"#
+        let off = String(Self.nothingGranted.dropLast()) + #","ask_first":{"on":false,"overreach":false}}"#
         let on = off.replacingOccurrences(of: #""on":false"#, with: #""on":true"#)
         let f = try Fixture(step: .access) { state in
             state.createdInstance = "ledger"
@@ -122,7 +122,7 @@ struct SetupAccessTests {
     }
 
     @Test func googleApplySavesCheckedAskFirstBeforeGrantingChat() async throws {
-        let off = Self.nothingGranted.dropLast() + #","ask_first":{"on":false,"overreach":false}}"#
+        let off = String(Self.nothingGranted.dropLast()) + #","ask_first":{"on":false,"overreach":false}}"#
         let on = off.replacingOccurrences(of: #""on":false"#, with: #""on":true"#)
         let chat = on.replacingOccurrences(of: #""chat":[]"#, with: #""chat":[{"account":"google","send":false}]"#)
         let f = try Fixture(step: .access) { $0.createdInstance = "ledger" }
