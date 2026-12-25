@@ -104,6 +104,6 @@ struct TextPointerTests {
         #expect(!SharedWindowPolicy.differs(base, cursor))
         #expect(SharedWindowPolicy.differs(base, [UInt8](repeating: 180, count: 100)))
         #expect(SharedWindowPolicy.differs(base, []))
-        #expect(SharedWindowPolicy.differs(base, cursor, by: 1))   // a changed cell must not be lost in its row's average
+        #expect(SharedWindowPolicy.changed(base, cursor))   // a changed cell must not be lost in its row's average
     }
 }

@@ -42,6 +42,7 @@ final class SharedWindow {
 
     /// What screen_point outlined: where, and what it looked like there.
     private struct Pointer {
+        let id = UUID()
         let request: ScreenWork.Request.Arguments
         var place: CGRect          // in the window, points from its top left
         var size: CGSize           // of the window then
@@ -53,10 +54,12 @@ final class SharedWindow {
         var last: [UInt8] = []
         var read: [UInt8] = []
         var checked = ContinuousClock.now
+        var readAt = ContinuousClock.now
         /// How the text itself has looked while it was right: more than one when a cursor blinks in it.
         var looks: [[UInt8]] = []
-        /// The windows over the place that show nothing there.
+        /// The windows over the place that show nothing there, and the place on screen this was true of.
         var seeThrough: Set<CGWindowID> = []
+        var seenAt = CGRect.null
     }
 
     private static let pointerLasts: Duration = .seconds(25)
@@ -136,7 +139,8 @@ final class SharedWindow {
         var found = Pointer(request: args, place: place, size: frame.size, sample: Self.sample(image, place, of: frame.size),
                             ends: .now + Self.pointerLasts)
         found.looks = [Self.sample(image, place, of: frame.size, wholeRow: false)]
-        found.seeThrough = await seeThrough(over: place, in: frame, never: args.never)
+        found.seenAt = place.offsetBy(dx: frame.minX, dy: frame.minY)
+        found.seeThrough = await seeThrough(at: found.seenAt, never: args.never)
         guard self.session == session else { throw Trouble.notShared }
         pointer = found
         await check()                                       // drawn where the window is by now
@@ -188,7 +192,9 @@ final class SharedWindow {
             return draw(now, in: shown.frame, windows: windows)
         }
         now.checked = .now
-        guard let image = try? await capture() else { return outline.hide() }
+        let captured = try? await capture()
+        guard owns(was) else { return }
+        guard let image = captured else { return outline.hide() }
         if !now.isStale, SharedWindowPolicy.differs(Self.sample(image, now.place, of: now.size), now.sample) {
             now.isStale = true
             outline.hide()
@@ -196,9 +202,10 @@ final class SharedWindow {
         // One changed cell hardly shows in its row's average: any change in the text itself is read, and only the same text
         // in the same place keeps the outline.
         let look = Self.sample(image, now.place, of: now.size, wholeRow: false)
-        if !now.isStale, now.looks.allSatisfy({ SharedWindowPolicy.differs(look, $0, by: 1) }) {
-            if let place = try? await Self.place(of: now.request, in: image, size: now.size).place,
-               abs(place.minX - now.place.minX) < 6, abs(place.minY - now.place.minY) < 6 {
+        if !now.isStale, now.looks.allSatisfy({ SharedWindowPolicy.changed(look, $0) }) {
+            let place = try? await Self.place(of: now.request, in: image, size: now.size).place
+            guard owns(was) else { return }
+            if let place, abs(place.minX - now.place.minX) < 6, abs(place.minY - now.place.minY) < 6 {
                 now.looks = now.looks.suffix(3) + [look]
             } else {
                 now.isStale = true
@@ -210,8 +217,9 @@ final class SharedWindow {
             let whole = Self.sample(image, CGRect(origin: .zero, size: shown.frame.size), of: shown.frame.size)
             let still = !SharedWindowPolicy.differs(whole, now.last)
             now.last = whole
-            if still, whole != now.read {
+            if still, SharedWindowPolicy.changed(whole, now.read), now.read.isEmpty || .now - now.readAt >= .seconds(1) {
                 now.read = whole
+                now.readAt = .now
                 if let place = try? await Self.place(of: now.request, in: image, size: shown.frame.size).place {
                     now.place = place
                     now.size = shown.frame.size
@@ -222,12 +230,12 @@ final class SharedWindow {
             }
         }
         if !now.isStale {
-            now.seeThrough = await seeThrough(over: now.place, in: shown.frame, never: now.request.never)
+            now.seenAt = now.place.offsetBy(dx: shown.frame.minX, dy: shown.frame.minY)
+            now.seeThrough = await seeThrough(at: now.seenAt, never: now.request.never)
         }
-        // Stopped, or another pointer asked for, while this one was read.
-        guard self.session == session, pointer?.sample == was.sample, pointer?.ends == was.ends else { return }
+        guard owns(was) else { return }
         pointer = now
-        if now.isStale { return outline.hide() }
+        if now.isStale || isLocked() || ContinuousClock.now >= now.ends { return outline.hide() }
         let latest = Self.onScreen()
         guard let frame = self.frame(of: session), frame.size == now.size else {
             return outline.hide()
@@ -235,12 +243,15 @@ final class SharedWindow {
         draw(now, in: frame, windows: latest)
     }
 
+    /// False once sharing stopped or another pointer was asked for while this one was read: it must touch nothing then.
+    private func owns(_ was: Pointer) -> Bool { session != nil && pointer?.id == was.id }
+
     private func draw(_ pointer: Pointer, in frame: CGRect, windows: [ScreenWindow]) {
         guard let session else { return }
         let place = pointer.place.offsetBy(dx: frame.minX, dy: frame.minY)
         if SharedWindowPolicy.isCovered(place, of: session.window.id, in: windows,
                                         except: ProcessInfo.processInfo.processIdentifier,
-                                        seeThrough: pointer.seeThrough) {
+                                        seeThrough: place == pointer.seenAt ? pointer.seeThrough : []) {
             outline.hide()
         } else {
             outline.show(place.insetBy(dx: -4, dy: -3), note: pointer.request.note ?? "")
@@ -257,11 +268,10 @@ final class SharedWindow {
 
     // MARK: Reading the window
 
-    /// Which windows over `place` show nothing there: other tools keep a transparent window over the whole screen, and it
-    /// covers nothing. Only that spot of them is looked at, only for its transparency, and never in an app never seen.
-    private func seeThrough(over place: CGRect, in frame: CGRect, never: [String]) async -> Set<CGWindowID> {
+    /// Which windows over `spot` show nothing there: other tools keep a transparent window over the whole screen, and it
+    /// covers nothing. Only that spot of them is used, only for its transparency, and never in an app never seen.
+    private func seeThrough(at spot: CGRect, never: [String]) async -> Set<CGWindowID> {
         guard let session else { return [] }
-        let spot = place.offsetBy(dx: frame.minX, dy: frame.minY)
         let over = SharedWindowPolicy.covering(spot, of: session.window.id, in: Self.onScreen(),
                                                except: ProcessInfo.processInfo.processIdentifier)
         guard !over.isEmpty,
@@ -273,17 +283,17 @@ final class SharedWindow {
                   !ScreenCapturePolicy.isNever(app.bundleIdentifier, in: Set(never)) else { continue }
             let part = spot.intersection(window.frame).offsetBy(dx: -window.frame.minX, dy: -window.frame.minY)
             guard part.width >= 1, part.height >= 1 else { continue }
+            // The whole window, cut here: `sourceRect` is not meant for the capture of one window.
             let configuration = SCStreamConfiguration()
-            configuration.sourceRect = part
-            configuration.width = max(1, Int(part.width.rounded()))
-            configuration.height = max(1, Int(part.height.rounded()))
+            configuration.width = Int(window.frame.width.rounded())
+            configuration.height = Int(window.frame.height.rounded())
             configuration.pixelFormat = kCVPixelFormatType_32BGRA
             configuration.backgroundColor = .clear
             configuration.ignoreShadowsSingleWindow = true
             configuration.showsCursor = false
             let filter = SCContentFilter(desktopIndependentWindow: window)
             if let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration),
-               Self.isClear(image) { clear.insert(one.id) }
+               let cut = image.cropping(to: part.integral), Self.isClear(cut) { clear.insert(one.id) }
         }
         return clear
     }
@@ -372,7 +382,7 @@ final class SharedWindow {
         let crop = CGRect(x: wholeRow ? 0 : place.minX * x, y: place.minY * y,
                           width: (wholeRow ? size.width : place.width) * x, height: place.height * y).integral
         guard let part = image.cropping(to: crop) else { return [] }
-        let width = 256, height = place.height < size.height / 2 ? 16 : 128
+        let width = wholeRow ? 256 : 512, height = place.height < size.height / 2 ? 16 : 128
         var pixels = [UInt8](repeating: 0, count: width * height)
         let drawn = pixels.withUnsafeMutableBytes { bytes in
             guard let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,

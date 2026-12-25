@@ -202,11 +202,16 @@ public enum SharedWindowPolicy {
         }
     }
 
-    /// Whether two samples of the same place show different content; a blinking cursor alone does not. `by` is the mean
-    /// difference allowed: a lower one also notices one digit that changed.
-    public static func differs(_ a: [UInt8], _ b: [UInt8], by allowed: Double = 4) -> Bool {
+    /// Whether two samples of the same place show different content; a blinking cursor alone does not.
+    public static func differs(_ a: [UInt8], _ b: [UInt8]) -> Bool {
         guard a.count == b.count, !a.isEmpty else { return true }
         let total = zip(a, b).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
-        return Double(total) / Double(a.count) > allowed
+        return Double(total) / Double(a.count) > 4
+    }
+
+    /// Whether anything at all changed between two samples, even one narrow character of a long text: no average to hide in.
+    public static func changed(_ a: [UInt8], _ b: [UInt8]) -> Bool {
+        guard a.count == b.count, !a.isEmpty else { return true }
+        return zip(a, b).contains { abs(Int($0) - Int($1)) > 24 }
     }
 }

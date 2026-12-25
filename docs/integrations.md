@@ -1160,8 +1160,8 @@ needs the same switch. While it lasts:
 - `screen_point(text, row="", column="", note="")` outlines a text in it for about 25 seconds: a cell, a clause, a
   button. The Mac finds the text itself and outlines it only if it is there once, so a wrong guess points at nothing.
   In a table, `row` and `column` tell two equal cells apart. The outline follows the window, hides while another window
-  covers it and goes when the text under it changes. A window over that spot is looked at only there and only to see
-  whether it is transparent, as another tool's overlay over the whole screen is; nothing of it is kept or sent. There are
+  covers it and goes when the text under it changes. A window over that spot is read only to see whether it is
+  transparent there, as another tool's overlay over the whole screen is; nothing of it is kept or sent. There are
   30 pointers per run.
 
 A panel at the bottom of the screen names the instance and the window, with Stop. The menu bar item and the + menu stop it
