@@ -33,6 +33,10 @@ public enum ChatRef: Hashable, Sendable {
         }
     }
 
+    public func isSameConversation(as other: ChatRef) -> Bool {
+        self == other || (cid != nil && cid == other.cid)
+    }
+
     /// What `seen` and `away` send as `cid` (§7.5, §7.6): the thread's id or `"from"`; nil for the current chat, as a
     /// build before threads sent them.
     public var seenID: String? {

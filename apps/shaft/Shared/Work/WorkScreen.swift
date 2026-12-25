@@ -41,6 +41,7 @@ final class WorkDevRequest {
         case index(Int)
         case routines
         case upkeep
+        case cycle
     }
 
     private(set) var target: Target?
@@ -60,6 +61,7 @@ extension EnvironmentValues {
 /// What is selected in the Work detail pane (or pushed on iPhone).
 private enum WorkSelection: Hashable {
     case work(WorkKey)
+    case cycle(WorkLiveItem)
     case routines
     case upkeep
     case history
@@ -848,8 +850,13 @@ struct WorkScreen: View {
         let goal = live.goal.isEmpty ? String(localized: "Choosing what to do") : live.goal
         let stamp = live.paused ? String(localized: "paused") : String(localized: "now")
         let status = live.paused ? String(localized: "in progress, paused") : String(localized: "in progress now")
+        let isSelected = switch selection {
+        case .work(let key): live.workKey == key
+        case .cycle(let item): live.isSameCycle(as: item)
+        default: false
+        }
         return Button {
-            openThread(ChatSelection(live.instance, .from))
+            selectLive(live)
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
                 workGlyph(kind: .inProgress, paused: live.paused)
@@ -875,12 +882,17 @@ struct WorkScreen: View {
             }
             .padding(Design.Space.s8)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous)
+                    .fill(isSelected ? Color.rowSelected : Color.clear)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(goal), \(status)\(showInstance ? ", \(live.instance)" : "")")
-        .accessibilityHint("Opens the chat")
+        .accessibilityHint(live.workKey == nil ? "Shows cycle details" : "Shows work details")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func workRowView(_ entry: WorkEntry, kind: WorkSectionKind) -> some View {
@@ -896,7 +908,7 @@ struct WorkScreen: View {
         ].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: ", ")
 
         return Button {
-            selectWork(entry)
+            selectWork(entry.key)
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
                 workGlyph(kind: kind, paused: entry.paused)
@@ -1143,23 +1155,34 @@ struct WorkScreen: View {
                 isSelected: { selection == .work(key) && pageChrome != .hidden }
             )
             .id(key)
+        case .cycle(let item):
+            WorkCycleDetailView(item: item, store: store, showInstance: showInstance, showWork: selectWork)
+                .id(item)
         case .routines:
             WorkRoutinesView(store: store, routines: sections.routines, ownPromises: sections.ownPromises, notices: filteredNotices, showInstance: showInstance)
         case .upkeep:
             WorkUpkeepView(rows: sections.upkeep, totalCount: sections.upkeepCount, showInstance: showInstance)
         case .history:
             WorkHistoryView(store: store, instances: activeInstance.map { [$0] } ?? instanceNames,
-                            open: selectWork)
+                            open: { selectWork($0.key) })
 
         }
     }
 
     // MARK: - Actions
 
-    private func selectWork(_ entry: WorkEntry) {
-        if selection != .work(entry.key) {
+    private func selectLive(_ item: WorkLiveItem) {
+        if let key = item.workKey {
+            selectWork(key)
+        } else {
+            selection = .cycle(item)
+        }
+    }
+
+    private func selectWork(_ key: WorkKey) {
+        if selection != .work(key) {
             store.clearDetail()
-            selection = .work(entry.key)
+            selection = .work(key)
         }
     }
 
@@ -1174,7 +1197,7 @@ struct WorkScreen: View {
 
     private func waitingActions(for item: WaitingItem, linkedWork: WorkEntry? = nil) -> WaitingRowActions {
         let openWork: (() -> Void)? = linkedWork.map { entry in
-            { selectWork(entry) }
+            { selectWork(entry.key) }
         }
         let openDestination: (() -> Void)? = {
             switch item.knownKind {
@@ -1247,13 +1270,15 @@ struct WorkScreen: View {
             selection = .routines
         case .upkeep:
             selection = .upkeep
+        case .cycle:
+            if let item = sections.liveUnfiled.first(where: { $0.workKey == nil }) {
+                selectLive(item)
+            }
         case .id(let instance, let id):
             if let entry = store.works.first(where: { $0.row.id == id && (instance == nil || $0.instance == instance) }) {
-                selectWork(entry)
+                selectWork(entry.key)
             } else if let instance {
-                let key = WorkKey(instance: instance, id: id)
-                selection = .work(key)
-                store.clearDetail()
+                selectWork(WorkKey(instance: instance, id: id))
             }
         case .index(let oneBased):
             let ordered: [WorkEntry] =
@@ -1261,7 +1286,7 @@ struct WorkScreen: View {
                 + sections.inProgress + sections.stuckWorks + sections.open + sections.scheduled + sections.delivered
             let idx = oneBased - 1
             if ordered.indices.contains(idx) {
-                selectWork(ordered[idx])
+                selectWork(ordered[idx].key)
             }
         }
     }
