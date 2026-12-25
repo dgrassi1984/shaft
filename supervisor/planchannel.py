@@ -295,6 +295,8 @@ class Step:
     items: dict = field(default_factory=dict)
     recorded: bool = False
     deltas: list[str] = field(default_factory=list)
+    late: str = ""
+    text_separator: str = ""
 
 
 class Channel:
@@ -305,6 +307,8 @@ class Channel:
     closed_error = ChannelClosed
     effort_in_session = True
     calls_need_turn = False
+    _stream_text = False
+    _carry_items = False
     replies_to_operator = False  # Only conversation replies can use the operator's weekly reserve.
     source = None                # whom its steps serve, on their cloud_usage rows (Broker.usage_source)
 
@@ -434,7 +438,7 @@ class Channel:
 
     def _finish(self, step, finish=None):
         step.finish = finish
-        if not step.text and not step.calls and not step.error:
+        if (not step.text or step.text_separator) and not step.calls and not step.error:
             step.error = self._failure(f"{self.label} returned an empty step")
         # Held calls can still emit usage (S3); record that step when it is next extended or closed.
         if finish != "tool_calls":
@@ -522,6 +526,10 @@ class Channel:
                     users = "\n".join("[message]\n" + _text(m.get("content")) for m in delta if m["role"] == "user")
                     images = [url for m in delta if m["role"] == "user" for url in _split(m.get("content"))[1]]
                     step.turn = old.turn
+                    if self._carry_items:
+                        step.items.update(old.items)
+                    self._append_text(step, old.late)
+                    old.late = ""
                     try:
                         if not self._answer_calls(old.pending, results, users, images):
                             # A turn can end while answers/user delta are in flight.
@@ -544,8 +552,12 @@ class Channel:
                                           [url for m in messages for url in _split(m.get("content"))[1]])
                             else:
                                 self._record(step)
+                                prefix = "" if step.error else step.text + step.late
                                 step = Step(body["model"], anchor)
                                 self._step = step
+                                if prefix:
+                                    self._append_text(step, prefix)
+                                    step.text_separator = "\n\n"
                                 inputs = (users or "[message]", images)
                     except ChannelClosed:
                         raise
@@ -573,12 +585,31 @@ class Channel:
                 self._cv.notify_all()
                 return step
 
+    def _accepts_text(self, step):
+        return not step.event.is_set() or (bool(step.pending) and not step.turn_ended)
+
     def _append_text(self, step, text):
-        # Retain chunks so repeated/concurrent requests each replay the whole step.
+        if not text:
+            return
+        if step.event.is_set():
+            # The held reply has already been returned.
+            if self._accepts_text(step):
+                step.late += text
+            return
+        text = step.text_separator + text
+        step.text_separator = ""
         step.text += text
-        if text:
+        if self._stream_text:
+            # Retain chunks so repeated/concurrent requests each replay the whole step.
             step.deltas.append(text)
             self._cv.notify_all()
+
+    def _text_suffix(self, previous, final):
+        if final.startswith(previous):
+            return final[len(previous):]
+        self.log(f"{self.label} text disagrees with deltas: streamed={len(previous)} final={len(final)}")
+        offset = final.find(previous)
+        return final[offset + len(previous):] if offset >= 0 else ""
 
     def stream(self, body: dict):
         step = self._select(body)

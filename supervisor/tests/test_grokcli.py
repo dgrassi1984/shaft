@@ -496,6 +496,26 @@ class MappingTest(unittest.TestCase):
         self.assertFalse(self.channel._answer_calls(old.pending,{},'late',[]))
         self.assertTrue(answer.empty())
 
+    def test_text_during_hold_is_buffered_into_the_next_step(self):
+        """Grok dropped text received while a tool call was held."""
+        self.call(1)
+        old = self.channel._step
+        with self.channel._cv:
+            self.channel._finish(old, 'tool_calls')
+        self.update('agent_message_chunk', content={'type': 'text', 'text': 'early '})
+        request = body()
+        self.channel._signature = json.dumps([request['model'], 'system', request['tools'], None], sort_keys=True)
+        request['messages'] += [assistant(self.channel._completion(old)),
+                                {'role': 'tool', 'tool_call_id': old.calls[0]['id'], 'content': 'ready'}]
+        with mock.patch.object(self.channel, '_start'):
+            step = self.channel._select(request)
+            self.update('agent_message_chunk', content={'type': 'text', 'text': 'later'})
+            with self.channel._cv:
+                self.channel._finish(step, 'stop')
+            self.assertIn(b'"content": "early later"', b''.join(self.channel.stream(request)))
+        self.assertEqual(old.text, '')
+        self.assertEqual(step.deltas, [])
+
     def test_unknown_permission_kind_is_rejected_before_security_failure(self):
         with self.assertRaisesRegex(planchannel.ChannelSecurity,'tool=use_tool kind=unknown'):
             self.channel._dispatch({'id':5,'method':'session/request_permission','params':{'sessionId':'s','toolCall':{
