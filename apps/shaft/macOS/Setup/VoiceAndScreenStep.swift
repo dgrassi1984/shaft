@@ -2,6 +2,7 @@ import SHAFTKit
 import SwiftUI
 
 struct VoiceAndScreenStepView: View {
+    @AppStorage(SidebarCowork.storageKey) private var coworkToday = false
     @State private var microphone = VoicePermissions.microphone()
     @State private var speech = VoicePermissions.speechRecognition()
     @State private var askingMicrophone = false
@@ -24,6 +25,8 @@ struct VoiceAndScreenStepView: View {
                     }
                 }
                 .disabled(askingMicrophone || microphone != .notDetermined)
+                Toggle(SidebarCowork.title, isOn: $coworkToday)
+                AccessNote(SidebarCowork.detail)
             }
             VStack(alignment: .leading, spacing: Design.Space.s8) {
                 Text("Speech recognition").font(.headline)

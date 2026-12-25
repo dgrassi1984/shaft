@@ -107,6 +107,8 @@ struct ChatsLayout: View {
     @AppStorage("chat.last") private var last = ""
     @State private var selection: ChatSelection?
     @State private var path: [ArchivedRoute] = []
+    /// The page over a chat just opened, about to close (`open`): a newer choice cancels it.
+    @State private var uncovering: Task<Void, Never>?
     @State private var switching = false
     @Environment(\.openURL) private var openURL
     @State private var contactsVisit = 0
@@ -329,8 +331,7 @@ struct ChatsLayout: View {
                         // The stack's environment does not reach its pushed views (found on the Mac): an
                         // earlier chat's screen needs the shell for its own documents.
                         ArchivedChatView(route: route, openThread: { ref in
-                            path.removeAll()
-                            open(ChatSelection(route.instance, ref))
+                            open(ChatSelection(route.instance, ref), clearing: true)
                         }) { popToRoot() }
                             .modifier(RecordingInset(recorder: recorder, place: $place))
                             .environment(shell)
@@ -536,8 +537,7 @@ struct ChatsLayout: View {
         switch route {
         case .archived(let route):
             ArchivedChatView(route: route, openThread: { ref in
-                path.removeAll()
-                open(ChatSelection(route.instance, ref))
+                open(ChatSelection(route.instance, ref), clearing: true)
             }) { popToRoot() }
                 .modifier(RecordingInset(recorder: recorder, place: $place))
         case .place(.chat): EmptyView()     // the stack's root, never pushed
@@ -558,6 +558,7 @@ struct ChatsLayout: View {
         logPlace(shown)
         if shown == .work { workVisit = WorkVisit(revision: workVisit.revision + 1) }
         inspectorRestore?.cancel()
+        uncovering?.cancel()
         path.removeAll()
         contactOpen = shown.keeping(contact: contactOpen, chosen: true)
         place = shown
@@ -620,30 +621,48 @@ struct ChatsLayout: View {
         shell.screen?.dismissPresentations()
         switching = false
         settings = false
-        place = .chat
-        path.removeAll()
-        open(ChatSelection(target.instance, target.ref))
+        open(ChatSelection(target.instance, target.ref), clearing: true)
     }
 
     /// Show `chosen`. `showing: false` only chooses it (the chat restored at launch), leaving Meetings or Reminders on
     /// screen when a notification opened one.
-    private func open(_ chosen: ChatSelection, showing: Bool = true) {
+    /// `clearing`: whatever is pushed goes, an archived page over the very chat asked for too.
+    private func open(_ chosen: ChatSelection, showing: Bool = true, clearing: Bool = false) {
         inspectorRestore?.cancel()
-        path.removeAll { $0.shows(chosen) }          // reopened from the sidebar with its archived page still up
-        if selection != chosen || (showing && place != .chat) { path.removeAll() }
-        if showing { place = .chat }
+        uncovering?.cancel()
+        let settled = ChatSelection.settled(chosen.instance, store.resolve(chosen))
+        // A chat put in the place of another in the update that also closes the page over it is told it appeared, then
+        // at once that it disappeared, and in the session that paired nothing more: it never loaded (2026-12-25). So it
+        // changes while the page still covers it, and the page closes after.
+        let clearing = clearing || selection != chosen || (showing && place != .chat)
+        let covered = !path.isEmpty || (shell.sheetsDocuments && place != .chat)
+        if covered && settled != selection {
+            uncovering = Task {
+                guard !Task.isCancelled else { return }
+                uncover(chosen, clearing: clearing, showing: showing)
+            }
+        } else {
+            uncover(chosen, clearing: clearing, showing: showing)
+        }
         SidebarDisclosure.set(chosen.instance, expanded: true)
-        selection = ChatSelection.settled(chosen.instance, store.resolve(chosen))
+        selection = settled
         last = chosen.instance
         aimStart()
         compactColumn = .detail
         if documentsTakeSidebar { columns = .detailOnly }       // the sidebar laid over the chat goes with the choice
     }
 
+    /// Close what is over the chat just opened, its own archived page too (reopened from the sidebar with it still up).
+    private func uncover(_ chosen: ChatSelection, clearing: Bool, showing: Bool) {
+        path.removeAll { clearing || $0.shows(chosen) }
+        if showing { place = .chat }
+    }
+
     /// A closed thread from the sidebar (its Archive, a search result), read-only over the chat on screen, whatever
     /// its instance (Back returns to it). Opening its instance first dropped the push: the instance's chat settles on
     /// its default thread a moment later and takes the stack with it (iPad, 2026-12-15).
     private func openArchived(_ route: ArchivedRoute) {
+        uncovering?.cancel()
         if place != .chat { place = .chat }
         compactColumn = .detail
         path.append(route)

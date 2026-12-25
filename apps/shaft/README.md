@@ -282,7 +282,7 @@ drags one. `tabmiddle <n>` middle-clicks the nth tab (from 1, the chat's aside).
 section of the sidebar in a tab, `tab hover <n>` shows a tab's title and `tab icon` its icon picker. Each middle press is in the
 Mac's log: `log show --last 5m --predicate 'subsystem == "SHAFT" AND category == "Tabs"'`. `tab thread <n>` opens the nth thread
 of the instance in use in a tab, `siderow <n>` and `cmdsiderow <n>` choose a row of the sidebar as a click and a ⌘-click do.
-`work` opens Work and `workdetail <id>|<instance> <id>|<n>|routines|upkeep` opens a work's detail (or Routines / Own upkeep).
+`work` opens Work and `workdetail <id>|<instance> <id>|<n>|routines|upkeep|cycle` opens a work's detail, Routines, Own upkeep, or the first live cycle without a work ID.
 `docwindow <path>` opens a document of the open chat in a window of its own (the pop out); `SHAFT_DEV_DOC_EDIT=1` opens
 such a window straight into editing in place, `webjs` reaches its editor and `websnap <name>` draws a web view (a window's
 own snapshot leaves an out-of-process page blank).

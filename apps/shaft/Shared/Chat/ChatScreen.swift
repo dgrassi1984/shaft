@@ -310,7 +310,7 @@ struct ChatScreen: View {
         // A question opened from Waiting for you: once this chat's feed has loaded, it scrolls to it.
         .task(id: model.openQuestion) {
             guard let focus = model.openQuestion, focus.chat.instance == chat.instance,
-                  (focus.chat.ref ?? .from) == chat.ref else { return }
+                  (focus.chat.ref ?? .from).isSameConversation(as: chat.ref) else { return }
             for _ in 0..<50 where chat.feed == nil {
                 do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
             }
@@ -331,7 +331,7 @@ struct ChatScreen: View {
         // onAppear has run: it carries the side panel over from the chat shown before, which would undo the opening.
         .task(id: model.openDocument) {
             guard let focus = model.openDocument, focus.chat.instance == chat.instance,
-                  (focus.chat.ref ?? .from) == chat.ref else { return }
+                  (focus.chat.ref ?? .from).isSameConversation(as: chat.ref) else { return }
             await Task.yield()
             for _ in 0..<40 where !visible {
                 do { try await Task.sleep(for: .milliseconds(50)) } catch { return }

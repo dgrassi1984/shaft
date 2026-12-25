@@ -424,6 +424,8 @@ shaft judge pushback-outcome <name> [--since DATE] [--days 3] [--write]
 shaft battery run [names…]
 shaft battery run <name> --control-only
 shaft battery report|recall|backup [names…]
+shaft battery new <version>
+shaft battery check <version>
 shaft battery off|on <name>
 shaft battery perturbation <name> on|off
 shaft night-replay run [names…] [--until HH:MM] [--dry-run]
@@ -506,10 +508,19 @@ actual attention, including unreadable sources. `commitments` reports kept, brok
 
 `shaft battery run` runs the capability battery, normally scheduled at night. It accepts `--until HH:MM`,
 `--only <categories>`, `--limit N`, and `--no-control`. `--control-only` runs only the clean-template control on coding and research items, to check that the items discriminate.
-`report` shows results and judge spend. `recall` draws recall questions when none exist or a refresh is due (a new model, judge
+`report` shows results for the selected version and cumulative judge spend. `recall` draws recall questions when none exist or a refresh is due (a new model, judge
 rotation or item version since the last run, or a set 28 days old); `--force` draws new ones now. A new set starts an era. `backup` backs up items. `off` disables both scheduled and manual batteries for the instance.
 Perturbation is speculative and off by default. It requires local Bonsai and the night window. The paired
 blind temperature probe reports self and observer d-prime.
+
+#### Preparing a battery version
+
+`shaft battery new <version>` creates empty coding and research folders and copies the current set's self-knowledge
+items. It refuses to overwrite a version. The active version stays the same.
+
+`shaft battery check <version>` checks the files without running an exam, hidden tests or a model. It prints each
+problem with its path and exits with status 1 if it finds any. Use the same single folder name for both commands and
+`SHAFT_BATTERY_VERSION`. See [Writing a battery set](architecture.md#writing-a-battery-set) for the layout and install steps.
 
 ### Trials
 

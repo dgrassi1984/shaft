@@ -14,6 +14,7 @@ struct AppearancePane: View {
     @AppStorage(MessageSpacing.storageKey) private var rawSpacing = MessageSpacing.standard.rawValue
     @AppStorage(SidebarSections.storageKey) private var rawHidden = ""
     @AppStorage(ThreadListStyle.storageKey) private var rawListStyle = ThreadListStyle.groups.rawValue
+    @AppStorage(SidebarCowork.storageKey) private var coworkToday = false
 
     /// An iPhone's column is the screen, never as wide as even Narrow.
     private var showsWidth: Bool {
@@ -28,7 +29,7 @@ struct AppearancePane: View {
         AppTheme.stored(rawTheme) == .system && ChatTextSize.stored(rawSize) == .system
             && ReadingFont.stored(rawFont) == .standard && ReadingWidth.stored(rawWidth) == .standard
             && MessageSpacing.stored(rawSpacing) == .standard && SidebarSections.hidden(rawHidden).isEmpty
-            && ThreadListStyle.stored(rawListStyle) == .groups
+            && ThreadListStyle.stored(rawListStyle) == .groups && !coworkToday
     }
 
     var body: some View {
@@ -82,13 +83,17 @@ struct AppearancePane: View {
                         ))
                     }
                 }
+                Toggle(SidebarCowork.title, isOn: $coworkToday)
             } header: {
                 Text("Sidebar sections")
             } footer: {
-                Text(ThreadListStyle.stored(rawListStyle) == .latest
-                     ? "Pinned threads come first, followed by all other threads by latest message. Switching back to Groups keeps any hand order."
-                     : "Threads of a section you turn off are listed together under Other threads, or only in the group you put them in.")
-                    .foregroundStyle(Color.textSecondary)
+                VStack(alignment: .leading) {
+                    Text(ThreadListStyle.stored(rawListStyle) == .latest
+                         ? "Pinned threads come first, followed by all other threads by latest message. Switching back to Groups keeps any hand order."
+                         : "Threads of a section you turn off are listed together under Other threads, or only in the group you put them in.")
+                    Text(SidebarCowork.detail)
+                }
+                .foregroundStyle(Color.textSecondary)
             }
             .listRowBackground(Color.elevated)
 
@@ -102,6 +107,7 @@ struct AppearancePane: View {
                         rawSpacing = MessageSpacing.standard.rawValue
                         rawHidden = ""
                         rawListStyle = ThreadListStyle.groups.rawValue
+                        coworkToday = false
                     }
                     .foregroundStyle(Color.brand)
                     .rowTextButton()

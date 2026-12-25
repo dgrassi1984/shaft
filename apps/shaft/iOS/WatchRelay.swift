@@ -302,6 +302,15 @@ extension WatchRelay: WCSessionDelegate {
         Task { @MainActor in await self.uploadMeetings() }
     }
 
+    /// The watch's conversation lost its sound: kept in the interaction log, when that is on.
+    nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
+        guard let report = WatchSoundReport(userInfo) else { return }
+        UXLog.shared.record(.notice, "watch_sound", ms: report.openMs, surface: .iphone, [
+            "loss": .word(report.loss.word), "code": .int(report.code), "tries": .int(report.tries),
+            "echo_cancelled": .flag(report.echoCancelled), "rate": .int(report.rate), "paused": .flag(report.paused),
+        ])
+    }
+
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any],
                              replyHandler: @escaping ([String: Any]) -> Void) {
         let answer = ReplyHandler(replyHandler)
@@ -314,6 +323,18 @@ extension WatchRelay: WCSessionDelegate {
             return
         }
         Task { @MainActor in self.handle(request, answer: answer) }
+    }
+}
+
+private extension WatchSoundRecovery.Loss {
+    var word: UXWord {
+        switch self {
+        case .stopped: "stopped"
+        case .silent: "silent"
+        case .interrupted: "interrupted"
+        case .reset: "reset"
+        case .failed: "failed"
+        }
     }
 }
 

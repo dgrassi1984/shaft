@@ -27,14 +27,19 @@ class WaitingTest(AppTest):
 
     def test_questions_use_feed_keys_and_open_chat_placement(self):
         thread = self.chat([], cid="web-question", talks=["api-thread"])
-        self.chat([], cid="web-ended", state="ended", talks=["api-ended"])
+        ended = self.chat([], cid="web-ended", state="ended", talks=["api-ended"], ended="2026-11-03T14:30:00")
+        deleted = self.chat([], cid="web-deleted", talks=["api-deleted"])
+        (web_chat._dir() / f"{deleted['id']}.json").unlink()
         self.chat([], cid="web-foreign", instance="foreign")
         main = web_chat.from_chat(NAME, create=True)
         free = self.question("q 1#.md", "\n \n" + "x" * 121 + "\nSecond line")
         self.question("direct.md", thread=thread["id"])
         self.question("talk.md", talk="api-thread")
         self.question("main.md", thread=main["id"])
-        self.question("ended.md", talk="api-ended")
+        self.question("ended-talk.md", talk="api-ended")
+        self.question("ended-thread.md", thread=ended["id"])
+        self.question("deleted-talk.md", talk="api-deleted")
+        self.question("deleted-thread.md", thread=deleted["id"])
         self.question("rerouted.md", talk="api-thread", re="web-ended")
         self.question("foreign.md", thread="web-foreign")
         self.question("read.md", read=True)
@@ -52,8 +57,15 @@ class WaitingTest(AppTest):
         })
         self.assertEqual({k: r["cid"] for k, r in rows.items()}, {
             key: "from", "sdirect.md": thread["id"], "stalk.md": thread["id"], "smain.md": "from",
-            "sended.md": "from", "srerouted.md": "from", "sforeign.md": "from",
+            "sended-talk.md": ended["id"], "sended-thread.md": ended["id"],
+            "sdeleted-talk.md": "from", "sdeleted-thread.md": "from",
+            "srerouted.md": "from", "sforeign.md": "from",
         })
+        ended_files = {m["file"] for m in web_chat.sent_during(NAME, ended, archived=True)}
+        main_files = {m["file"] for m in web_chat.from_rows(NAME)}
+        self.assertEqual(ended_files, {"ended-talk.md", "ended-thread.md"})
+        self.assertTrue(ended_files.isdisjoint(main_files))
+        self.assertIn("rerouted.md", main_files)
 
     def test_ask_closes_on_later_turn_and_dismissal(self):
         thread = self.chat([], cid="web-ask")
@@ -94,6 +106,9 @@ class WaitingTest(AppTest):
              mock.patch.object(work, "refresh_later"), mock.patch("supervisor.mail.draft_message_id") as gmail:
             row, = self.get(ROUTE)["items"]
             self.assertEqual((row["kind"], row["id"], row["cid"]), ("draft", "r-1", thread["id"]))
+            thread.update(state="ended", ended="2026-11-03T14:30:00")
+            web_chat.save(thread)
+            self.assertEqual(self.get(ROUTE)["items"][0]["cid"], thread["id"])
             for state in ("sent", "discarded", "replaced", "gone"):
                 with self.subTest(state=state):
                     outbox.update(NAME, card["id"], state=state)
@@ -130,6 +145,17 @@ class WaitingTest(AppTest):
         rows = {r["id"]: r for r in waiting.items([NAME])}
         self.assertEqual(rows["slegacy.md"]["cid"], "web-newer")
         self.assertEqual(rows["slegacy.md"]["title"], "Keep the per-account lines?")
+
+    def test_a_legacy_question_whose_threads_have_ended_opens_the_newest_that_shows_it(self):
+        # Regression (2026-12-25): its tap in Work opened Main, which does not show it.
+        self.chat([], cid="web-before", state="ended", created="2026-11-03T12:00:00", ended="2026-11-03T12:30:00")
+        older = self.chat([], cid="web-older", state="ended", created="2026-11-03T13:00:00", ended="2026-11-03T18:00:00")
+        newer = self.chat([], cid="web-newer", state="ended", created="2026-11-03T13:30:00", ended="2026-11-03T18:00:00")
+        self.message(AT, "legacy.md", "Keep the lines?", kind="question", read=False)
+        row, = waiting.items([NAME])
+        self.assertEqual(row["cid"], "web-newer")
+        self.assertTrue(all(web_chat.sent_during(NAME, c, archived=True) for c in (older, newer)))
+        self.assertEqual(web_chat.from_rows(NAME), [])
 
     def test_pending_approval_and_due_reminders(self):
         with mock.patch.object(calendar_proposals, "_notify") as notify:

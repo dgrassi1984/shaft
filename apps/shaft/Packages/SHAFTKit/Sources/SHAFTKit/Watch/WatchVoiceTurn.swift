@@ -49,6 +49,13 @@ struct WatchVoiceTurn: Sendable {
     private var spoken: [String] = []
     /// A voice over the reply must be louder than this: raised past its own voice each time that was taken for yours.
     private(set) var overSpeech: Float = 0
+    /// False without echo cancellation: the microphone is then full of the reply's own voice, so nothing is taken
+    /// while the reply is read, nor for a moment after it.
+    var hearsOverReply = true
+    /// What the microphone gives now is the reply's own voice.
+    var deaf: Bool { !hearsOverReply && (state == .speaking || now < deafUntil) }
+    private var now: TimeInterval = 0
+    private var deafUntil = -TimeInterval.infinity
 
     static let frameS: TimeInterval = 0.02
     static let preRoll: TimeInterval = 0.5
@@ -60,12 +67,14 @@ struct WatchVoiceTurn: Sendable {
     static let endpoint: TimeInterval = 1.5
     static let doubtfulEnd: TimeInterval = 0.6
     /// The held reply still sounds this long (the way out, the room); a voice for this long after it is yours.
-    static let tail: TimeInterval = 0.25, yours: TimeInterval = 0.3
+    static let tail: TimeInterval = 0.25
+    static let yours: TimeInterval = 0.3
     /// The server transcribes up to two minutes: a longer turn is sent as it is here, and the rest is not taken.
     static let longest: TimeInterval = 100
 
     /// One frame of the microphone's sound (`frameS`), ending at `at`.
     mutating func level(_ level: Float, at: TimeInterval) -> [Action] {
+        now = at
         meter.hear(level: level, endingAt: at)
         let voice = meter.voicedUntil == at
         switch state {
@@ -73,6 +82,7 @@ struct WatchVoiceTurn: Sendable {
             return []
         case .listening, .speaking:
             let over = state == .speaking
+            if deaf { return [] }
             guard voice, !over || level > overSpeech else {
                 if began != nil, at - last > Self.gap { forget() }
                 return []
@@ -138,6 +148,7 @@ struct WatchVoiceTurn: Sendable {
     mutating func speechEnded() {
         switch state {
         case .waiting, .speaking:
+            if state == .speaking { deafUntil = now + Self.tail }
             forget()
             state = .listening
         case .hearing, .understanding: replyOver = true
@@ -145,7 +156,21 @@ struct WatchVoiceTurn: Sendable {
         }
     }
 
-    /// The sound broke off (another app, a new route): whatever was being said is lost.
+    /// The sound broke off for a moment and opens again by itself: what you were saying is lost, and the rest goes on.
+    mutating func soundBroke() -> [Action] {
+        meter = VoiceActivityMeter()
+        guard state == .hearing else {
+            // What was said is whole, or it is not your turn.
+            if state == .listening || state == .speaking { forget() }
+            return []
+        }
+        let stop: [Action] = overReply ? [.stopSpeech] : []
+        forget()
+        state = .listening
+        return stop + [.drop]
+    }
+
+    /// The sound was taken away (another app, a call): whatever was being said is lost.
     mutating func soundLost() -> [Action] {
         let wasHearing = state == .hearing
         if state != .waiting { state = .listening }

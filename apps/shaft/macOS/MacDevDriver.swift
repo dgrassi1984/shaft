@@ -112,7 +112,7 @@ import WebKit
 ///     contacts pane|invite|paste|accept <link>|detail [id]|topic [id]|compare [id]|share [id]
 ///                                   open Contacts and optionally a sheet, without pressing a write action
 ///     work                          open Work in the main window
-///     workdetail <id>|<inst> <id>|<n>|routines|upkeep
+///     workdetail <id>|<inst> <id>|<n>|routines|upkeep|cycle
 ///                                   open Work and show that work's detail (1-based index, work id, routines or upkeep)
 ///     settingsshot <pane> | <name>  the Settings window on that pane (general, appearance, notifications, instances,
 ///                                   server, supervisor, serverKeys, device), drawn off screen at 760×560 to <name>.png
@@ -990,12 +990,24 @@ enum MacDevDriver {
                 .joined(separator: ", ") + " order \(list.order ?? "-")")
         case "sections":
             // The shown instance's threads by section, as the sidebar draws them: a folded section in brackets.
-            guard let name = state.selection?.instance, let list = state.store?.threads(name) else { return log("sections: none") }
-            log("sections: " + ThreadGroups.shown(list).sections.map { section in
-                let title = "\(section.group.title)(\(section.unreadCount))"
-                return (ThreadGroupFolding.folded(name, section.group) ? "[\(title)]" : title) + ": "
-                    + section.threads.map { $0.title + ($0.unread ? "!" : "") }.joined(separator: ", ")
-            }.joined(separator: " | "))
+            guard let store = state.store else { return log("sections: none") }
+            let cowork = SidebarCowork.today()
+            let top = SidebarCowork.rows(in: store, today: cowork).map { tag, thread in
+                "\(tag.instance): \(thread.title)" + (thread.unread ? "!" : "")
+            }
+            var sections = top.isEmpty ? [] : ["Co-work: " + top.joined(separator: ", ")]
+            if let name = state.shownSelection?.instance, let list = store.threads(name) {
+                let groups = ThreadGroups.shown(list, cowork: cowork)
+                sections += groups.sections.map { section in
+                    let title = "\(section.group.title)(\(section.unreadCount))"
+                    let folded = groups.showsHeaders && ThreadGroupFolding.folded(name, section.group)
+                    return (folded ? "[\(title)]" : title) + ": "
+                        + section.threads.map { $0.title + ($0.unread ? "!" : "") }.joined(separator: ", ")
+                }
+            } else if top.isEmpty {
+                return log("sections: none")
+            }
+            log("sections: " + sections.joined(separator: " | "))
         case "group":
             await group(rest, state: state)
         case "rows":
@@ -1350,6 +1362,8 @@ enum MacDevDriver {
                 state.workDevRequest.show(.routines)
             } else if parts[0] == "upkeep" {
                 state.workDevRequest.show(.upkeep)
+            } else if parts == ["cycle"] {
+                state.workDevRequest.show(.cycle)
             } else if parts.count == 1, let index = Int(parts[0]), index > 0 {
                 state.workDevRequest.show(.index(index))
             } else if parts.count == 2 {

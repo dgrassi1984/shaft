@@ -12,8 +12,13 @@ final class WatchVoiceSession {
     private(set) var instance: String?
     private(set) var state = WatchVoiceTurn.State.listening
     private(set) var starting = false
-    /// The sound was taken away (a call): Resume opens it again.
+    /// The sound was taken away (a call), or does not stay open: Resume opens it again.
     private(set) var paused = false
+    /// The sound broke off and is opening again by itself.
+    private(set) var reopening = false
+    /// A voice over the reply interrupts it. False when this watch's sound does not stay open with echo cancellation:
+    /// it then listens only when the reply is over, and Interrupt stops it.
+    private(set) var hearsOverReply = true
     /// The last thing you said, as it was understood.
     private(set) var said: String?
     private(set) var problem: String?
@@ -21,9 +26,13 @@ final class WatchVoiceSession {
     var isOpen: Bool { instance != nil }
     /// Send what was said, by the way every message goes.
     @ObservationIgnored var onSend: ((String, String) -> Void)?
+    /// It goes on after a pause: read what came meanwhile.
+    @ObservationIgnored var onResumed: ((String) -> Void)?
 
     @ObservationIgnored private let speaker: WatchSpeaker
     @ObservationIgnored private var audio: WatchVoiceAudio?
+    /// What was learned about this watch's sound, kept from one conversation to the next.
+    @ObservationIgnored private var recovery = WatchSoundRecovery()
     @ObservationIgnored private var turn = WatchVoiceTurn()
     /// The microphone's sound: the last moment of it, the samples not yet measured, and the time so far.
     @ObservationIgnored private var recent = Data()
@@ -32,6 +41,8 @@ final class WatchVoiceSession {
     @ObservationIgnored private var lastTurn: TimeInterval = 0
     /// The reply was last sounding then.
     @ObservationIgnored private var spokeAt = -TimeInterval.infinity
+    /// The reply that came and was not begun: a pause before its first sentence must not lose it.
+    @ObservationIgnored private var unread: WatchReplyPayload?
     @ObservationIgnored private var utterance: Utterance?
     @ObservationIgnored private var opening = 0
 
@@ -76,31 +87,62 @@ final class WatchVoiceSession {
 
     /// Take the sound back after a call.
     func resume() async {
-        guard isOpen, paused else { return }
+        guard isOpen, paused, !reopening else { return }
         await openSound()
     }
 
+    /// The app is on the screen again. watchOS gives the microphone back only there.
+    func becameActive() { Task { await resume() } }
+
     private func openSound() async {
-        let audio = WatchVoiceAudio()
-        audio.onSound = { [weak self] in self?.hear($0) }
-        audio.onLost = { [weak self] in self?.soundLost(interrupted: $0) }
-        do {
-            try await audio.start()
-        } catch {
-            if paused { problem = "The microphone is still in use." } else { end(); problem = "The microphone did not start." }
-            return
-        }
+        let audio = self.audio ?? makeSound()
         self.audio = audio
-        speaker.output = audio
-        paused = false
-        problem = nil
-        if turn.state != .waiting { turn = WatchVoiceTurn() }
+        reopening = true
+        let open = await audio.start()
+        guard self.audio === audio else { return }            // ended meanwhile
+        reopening = false
+        if open { goOn() }                                   // or it said why not, and waits for Resume
+    }
+
+    private func makeSound() -> WatchVoiceAudio {
+        let audio = WatchVoiceAudio(recovery: recovery)
+        audio.onSound = { [weak self] in self?.hear($0) }
+        audio.onReport = { Self.tell($0) }
+        audio.onEvent = { [weak self, weak audio] event in
+            guard let self, let audio, self.audio === audio else { return }
+            switch event {
+            case .broke: soundBroke()
+            case .back: goOn()
+            case .taken: soundLost("Another app or a call took the sound.")
+            // The number tells which error of the system's it was.
+            case .failed(let code): soundLost("The microphone did not stay on (error \(code)).")
+            }
+        }
+        // The microphone's sound so far belongs to another conversation.
         recent = Data()
         unmeasured = Data()
         time = 0
         lastTurn = 0
         spokeAt = -.infinity
+        turn = WatchVoiceTurn()
+        return audio
+    }
+
+    /// The sound is open: for the first time, or again.
+    private func goOn() {
+        guard let audio, let instance else { return }
+        let waited = paused
+        recovery = audio.recovery
+        hearsOverReply = recovery.echoCancelled
+        turn.hearsOverReply = hearsOverReply
+        speaker.output = audio
+        paused = false
+        reopening = false
+        if waited { problem = nil }
         show()
+        guard waited else { return }
+        lastTurn = time
+        if let unread { speak(unread) } else { onResumed?(instance) }
     }
 
     func end() {
@@ -113,6 +155,8 @@ final class WatchVoiceSession {
         audio = nil
         instance = nil
         paused = false
+        reopening = false
+        unread = nil
         utterance = nil
         recent = Data()
         unmeasured = Data()
@@ -125,16 +169,26 @@ final class WatchVoiceSession {
     func speak(_ reply: WatchReplyPayload) {
         // One that comes while you talk stays on the screen.
         guard isOpen, !paused, turn.state == .waiting || turn.state == .listening else { return }
+        unread = reply
         speaker.speak(reply, sentence: { [weak self] in
+            self?.unread = nil
             self?.turn.speaks($0)
             self?.show()
         }, finished: { [weak self] in self?.speechEnded() })
+    }
+
+    /// Stop the reply by hand: it is your turn.
+    func interrupt() {
+        guard isOpen, turn.state == .speaking else { return }
+        speaker.stop()
+        speechEnded()
     }
 
     /// The turn has no reply to read: it could not be sent, or failed.
     func replyFailed() { if isOpen { speechEnded() } }
 
     private func speechEnded() {
+        unread = nil
         turn.speechEnded()
         show()
     }
@@ -151,7 +205,9 @@ final class WatchVoiceSession {
             if utterance?.ended == false {
                 utterance?.pcm += frame
             } else {
-                recent = Data((recent + frame).suffix(Int(WatchVoiceAudio.micRate * WatchVoiceTurn.preRoll) * 2))
+                // The reply's own voice is no beginning of yours.
+                recent = turn.deaf ? Data()
+                    : Data((recent + frame).suffix(Int(WatchVoiceAudio.micRate * WatchVoiceTurn.preRoll) * 2))
             }
             act(turn.level(Self.level(frame), at: time))
             if turn.state == .speaking { spokeAt = time }
@@ -205,18 +261,35 @@ final class WatchVoiceSession {
         }
     }
 
-    private func soundLost(interrupted: Bool) {
+    /// It opens again by itself. The reply goes on then, and what you were saying is lost.
+    private func soundBroke() {
+        reopening = true
+        recent = Data()
+        unmeasured = Data()
+        let talking = turn.state == .hearing
+        act(turn.soundBroke())
+        if talking { problem = "The sound broke off. Say it again." }
+    }
+
+    private func soundLost(_ why: String) {
         speaker.stop()
         act(turn.soundLost())
         utterance = nil
-        guard interrupted else { return }
+        recent = Data()
+        unmeasured = Data()
         speaker.output = nil
-        audio?.stop()
-        audio = nil
+        reopening = false
+        problem = why
         paused = true
     }
 
     // MARK: - To the iPhone
+
+    /// Why the sound broke off, for the iPhone's interaction log. Delivered when it can be; an older iPhone app ignores it.
+    private static func tell(_ report: WatchSoundReport) {
+        guard WCSession.default.activationState == .activated else { return }
+        WCSession.default.transferUserInfo(report.dictionary)
+    }
 
     /// The next part of the utterance, once the one before was taken: a full part while you talk, what is left at the end.
     private func send() {
