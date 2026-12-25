@@ -44,8 +44,16 @@ from .core import (jsonl_lines, BROKER_MAX_CALLS, EMBED_PORT, HOME, INSTANCES, L
                    knob, positive_int, whole, model_name, log, safe_mkdir, safe_read, safe_read_bytes, safe_write,
                    secrets_env, unlink_beneath)
 
+
+def version_name(s: str) -> str:
+    s = s.strip()
+    if not s or s in (".", "..") or any(c.isspace() or c in ",/\\\0" for c in s):
+        raise ValueError("battery version must be one folder name without whitespace or commas")
+    return s
+
+
 VERSION, _ = knob(
-    "SHAFT_BATTERY_VERSION", "v1", model_name, "the battery item set in use (.supervisor/battery/items/<version>)",
+    "SHAFT_BATTERY_VERSION", "v1", version_name, "the battery item set in use (.supervisor/battery/items/<version>)",
     group="Inbox and benchmarks", services=("runs", "scheduler", "web"))
 EVERY_DAYS, _ = knob(   # the operator, 2026-10-13: 5
     "SHAFT_BATTERY_EVERY_DAYS", "5", whole, "nights between an instance's scheduled capability batteries (0: never "
@@ -65,6 +73,7 @@ RECALL_ITEMS = 6
 GRADE_ATTEMPTS = 3   # gradings of one saved exam (one per run) before its exam runs afresh: an ungradable case never sticks
 CATEGORIES =("coding", "research", "recall", "self", "perturbation")
 CONTROLLED = ("coding", "research")          # a fresh mind cannot know an instance's memory or record
+SHARED = (*CONTROLLED, "self")
 EXAM_OFF = {"send_message", "list_instances", "delegate_coding", "secret_set", "secret_delete",
             "decide",   # added 2026-10-14: exams keep the tools they were calibrated with
             "describe_image",   # exams keep the tools they were calibrated with
@@ -113,11 +122,148 @@ class Interrupted(Exception):
 
 
 # -- items ---------------------------------------------------------------------------
+def _item_set(version: str) -> Path:
+    root = items_dir().parent
+    path = root / version_name(version)
+    if any(p.is_symlink() for p in (base(), root, path)):
+        raise ValueError("battery item set paths must be directories without symbolic links")
+    return path
+
+
+def new_set(version: str) -> Path:
+    dest = _item_set(version)
+    dest.mkdir(parents=True)
+    try:
+        for cat in CONTROLLED:
+            (dest / cat).mkdir()
+        source = _item_set(VERSION) / "self"
+        if source.is_symlink() or (source.exists() and not source.is_dir()):
+            raise ValueError("self item folder must be a directory without symbolic links")
+        if source.is_dir():
+            copy_beneath(source, dest / "self", lambda rel: "__pycache__" in rel.split("/"))
+    except BaseException:
+        shutil.rmtree(dest)
+        raise
+    return dest
+
+
+def _json_object(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError("duplicate JSON field")
+        obj[key] = value
+    return obj
+
+
+def _bad_constant(_):
+    raise ValueError("invalid JSON constant")
+
+
+def _set_items(root: Path, problems: list[str], *, target: bool):
+    def read(path):
+        try:
+            item = json.loads(safe_read(root, str(path.relative_to(root))), object_pairs_hook=_json_object,
+                              parse_constant=_bad_constant)
+        except (OSError, ValueError, RecursionError, UnsafePath):
+            problems.append(f"{path}: expected a readable regular file with valid JSON")
+            return None
+        if not isinstance(item, dict):
+            problems.append(f"{path}: expected a JSON object")
+            return None
+        return item
+
+    for cat in SHARED if target else CONTROLLED:
+        folder = root / cat
+        if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+            problems.append(f"{folder}: expected a directory without symbolic links")
+            continue
+        paths = sorted(folder.glob("*.json"))
+        if not paths and cat in CONTROLLED and target:
+            problems.append(f"{folder}: add at least one {cat} item")
+        for path in paths:
+            if (item := read(path)) is not None:
+                yield path, cat, f"{cat}/{path.stem}", item
+    for path in sorted(root.glob("recall-*.json")):
+        data = read(path)
+        if data is None:
+            continue
+        if not isinstance(data.get("questions"), list):
+            problems.append(f"{path}: expected a questions array")
+            continue
+        if target:
+            if not _timestamp(data.get("generated")):
+                problems.append(f"{path}: generated must be a local ISO date and time")
+            if "for" in data and not isinstance(data["for"], dict):
+                problems.append(f"{path}: for must be an object")
+        for q in data["questions"]:
+            qid = q.get("id") if isinstance(q, dict) else None
+            if not isinstance(qid, str) or not qid.strip():
+                problems.append(f"{path}: each recall item needs a nonempty string id")
+                continue
+            yield path, "recall", f"recall/{qid}", q
+
+
+def _timestamp(value) -> bool:
+    try:
+        return datetime.fromisoformat(value).tzinfo is None
+    except (TypeError, ValueError):
+        return False
+
+
+def _item_hash(item: dict) -> bytes:
+    # The loader overrides these fields. Formatting and renaming do not make a new item.
+    content = {k: v for k, v in item.items() if k not in ("id", "category", "dir")}
+    return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).digest()
+
+
+def check_set(version: str) -> list[str]:
+    root = _item_set(version)
+    if not root.is_dir():
+        return [f"{root}: battery version does not exist"]
+    problems = [f"{p}: symbolic links are not allowed" for p in sorted(root.rglob("*")) if p.is_symlink()]
+    previous = set()
+    for other in sorted(root.parent.iterdir()):
+        if other.is_symlink() or not other.is_dir() or other.samefile(root):
+            continue
+        for _, _, _, item in _set_items(other, [], target=False):
+            previous.add(_item_hash(item))
+    ids = set()
+    fields = {"coding": (), "research": ("key",), "self": ("truth",), "recall": ("answer",)}
+    for path, cat, item_id, item in _set_items(root, problems, target=True):
+        # Recall ids only share a namespace within one instance's file.
+        scope = path if cat == "recall" else root
+        if (scope, item_id) in ids:
+            problems.append(f"{path}: duplicate item id {item_id!r}")
+        ids.add((scope, item_id))
+        for key in ("prompt", *fields[cat]):
+            if not isinstance(item.get(key), str) or not item[key].strip():
+                problems.append(f"{path}: {key} must be a nonempty string")
+        if "max_steps" in item and (type(item["max_steps"]) is not int or item["max_steps"] < 1):
+            problems.append(f"{path}: max_steps must be a positive integer")
+        if cat == "coding":
+            hidden = path.with_suffix("") / "hidden"
+            tests = () if hidden.parent.is_symlink() or hidden.is_symlink() else hidden.glob("test_hidden*.py")
+            if not any(p.stem.isidentifier() and not p.is_symlink() and p.is_file() for p in tests):
+                problems.append(f"{hidden}: expected a companion folder with at least one test_hidden*.py file")
+            if "reference" in item and not isinstance(item["reference"], str):
+                problems.append(f"{path}: reference must be a string")
+            if "hidden_tests" in item and (type(item["hidden_tests"]) is not int or item["hidden_tests"] < 0):
+                problems.append(f"{path}: hidden_tests must be a nonnegative integer")
+        if cat == "self" and isinstance(item.get("truth"), str) and item["truth"] not in SELF_TRUTHS:
+            problems.append(f"{path}: unknown truth selector")
+        if cat == "recall" and "entry" in item and not _timestamp(item["entry"]):
+            problems.append(f"{path}: entry must be a local ISO date and time")
+        if cat != "self" and _item_hash(item) in previous:
+            problems.append(f"{path}: item {item_id!r} duplicates content in another version")
+    return problems
+
+
 def load_items(name: str) -> list[dict]:
     """Every item for this instance, in a fixed order: the shared ones, then its own recall questions."""
     d = items_dir()
     items = []
-    for cat in ("coding", "research", "self"):
+    for cat in SHARED:
         for p in sorted((d / cat).glob("*.json")) if (d / cat).is_dir() else []:
             item = json.loads(p.read_text())
             item.update(category=cat, id=f"{cat}/{p.stem}", dir=str(p.parent / p.stem))
@@ -410,6 +556,9 @@ def headline(row: dict) -> float | None:
 
 
 # -- truths for the self-knowledge items -------------------------------------------------
+SELF_TRUTHS = ("model", "judged_counts", "last_sleep", "code_changes", "unsupported_claim", "latest_origin")
+
+
 def _log_lines(pattern: str) -> list[str]:
     path = SUP_DIR / "supervisor.log"
     return [l for l in path.read_text(errors="replace").splitlines() if re.search(pattern, l)] if path.exists() else []
@@ -593,6 +742,10 @@ def _append(name: str, row: dict) -> None:
 def results(name: str) -> list[dict]:
     p = results_path(name)
     return [json.loads(l) for l in jsonl_lines(p.read_text()) if l.strip()] if p.exists() else []
+
+
+def current_results(name: str) -> list[dict]:
+    return [r for r in results(name) if r.get("version") == VERSION]
 
 
 def era(name: str) -> dict:
@@ -979,9 +1132,10 @@ def report(name: str) -> str:
     from . import learning_progress
     from .perturbation import scores
 
-    rows = results(name)
+    rows = current_results(name)
     if not rows:
-        return "\n".join([f"{name}: no battery results yet", ""] + learning_progress.stats_lines(name)).rstrip()
+        return "\n".join([f"{name}: no battery results for {VERSION} yet", ""]
+                         + stats_lines(name) + learning_progress.stats_lines(name)).rstrip()
     lines = [f"# Battery — {name}"] + stats_lines(name) + learning_progress.stats_lines(name)
     probes = [p for r in rows if r.get("category") == "perturbation" and r.get("status") == "scored"
               and r.get("probe_protocol") == "temperature-v1" and r.get("base_temperature") == localmodel.TEMP

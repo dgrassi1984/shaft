@@ -142,17 +142,21 @@ class ExperimentsTest(WebTest):
 
     def test_battery_uses_latest_saved_perturbation_item(self):
         self.write("battery/results/wisp.jsonl", [
-            {"category": "perturbation", "at": "2026-10-27T10:00:00", "status": "error", "error": "old"},
-            {"category": "perturbation", "at": "2026-10-28T10:00:00", "status": "scored",
+            {"category": "perturbation", "version": battery.VERSION, "at": "2026-10-27T10:00:00",
+             "status": "error", "error": "old"},
+            {"category": "perturbation", "version": battery.VERSION, "at": "2026-10-28T10:00:00", "status": "scored",
              "probe_protocol": "temperature-v1", "base_temperature": .7,
              "probes": [{"changed": True, "kind": "temperature",
                          "self": {"detected": True, "kind": "temperature"},
-                         "observer": {"detected": False, "kind": "none"}}]}])
+                         "observer": {"detected": False, "kind": "none"}}]},
+            {"category": "perturbation", "version": "another", "at": "2026-10-29T10:00:00",
+             "status": "error", "error": "another version"}])
         body = self.page("/experiments")
         self.assertIn("Perturbation (speculative; latest saved item only)", body)
         self.assertIn("base temperature: 0.7", body)
         self.assertIn("Status: done", body)
         self.assertNotIn("failed: old", body)
+        self.assertNotIn("failed: another version", body)
 
     def test_prediction_only_is_no_result_and_resource_spend_can_precede_a_result(self):
         self.write("experiments/wisp-privileged.jsonl", [

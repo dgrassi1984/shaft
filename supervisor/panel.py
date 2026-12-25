@@ -320,13 +320,13 @@ def trial_progress(t: dict) -> str:
 def battery_status(name: str) -> dict:
     from . import battery
     installed = battery.items_dir().is_dir()
-    rows = battery.results(name) if installed or battery.results_path(name).exists() else []
+    rows = battery.current_results(name)
     now = datetime.now()
     start, end = battery.window(now)
     return {"installed": installed, "off": battery.is_off(name), "results": rows[-30:][::-1],
             "due": installed and battery.due(name, now),
             "window": f"{start:%H:%M}–{end:%H:%M}", "every_days": battery.EVERY_DAYS,
-            "lines": battery.stats_lines(name) if rows else []}
+            "lines": battery.stats_lines(name) if installed or rows else []}
 
 
 def evals(name: str | None = None) -> list[dict]:
@@ -334,7 +334,7 @@ def evals(name: str | None = None) -> list[dict]:
     base = SUP_DIR / "evals"
     out = []
     for p in sorted(base.glob("*.json")) if base.is_dir() else []:
-        if p.name.startswith("surprise"):
+        if p.name.startswith(("surprise", "battery-")):
             continue
         try:
             d = cached(f"eval:{p}", [p], lambda p=p: json.loads(p.read_text()))
