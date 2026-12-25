@@ -566,6 +566,18 @@ private struct SharingView: View {
     }
 }
 
+/// Stop in the menu bar menu, while a window is shared.
+struct SharedWindowMenuItems: View {
+    let shared: SharedWindow
+
+    var body: some View {
+        if let session = shared.session {
+            Divider()
+            Button("Stop Sharing \(session.window.app) with \(session.instance)") { shared.stop() }
+        }
+    }
+}
+
 extension EnvironmentValues {
     @Entry var sharedWindow: SharedWindow? = nil
 }

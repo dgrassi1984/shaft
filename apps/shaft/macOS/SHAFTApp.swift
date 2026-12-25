@@ -132,10 +132,7 @@ struct SHAFTApp: App {
             meetingItems
             Divider()
             CoworkMenuItems(session: delegate.cowork, open: delegate.openCoworkThread)
-            if let sharing = delegate.screenHost.shared.session {
-                Divider()
-                Button("Stop Sharing \(sharing.window.app) with \(sharing.instance)") { delegate.screenHost.shared.stop() }
-            }
+            SharedWindowMenuItems(shared: delegate.screenHost.shared)
         } label: {
             MeetingMenuLabel(recorder: delegate.meetings, coworkListening: delegate.cowork.showsBadge,
                              coworkFlash: delegate.cowork.flash)
