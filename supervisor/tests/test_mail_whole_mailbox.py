@@ -158,7 +158,7 @@ class WholeMailboxAccessTest(unittest.TestCase):
                                                         {"account": "work", "label": "Assist"}],
                 "mail_watch": [], "calendar": [], "gdrive": [], "docs": [], "gchat": [], "meetings": [], "claude_notes": False, "reminders": False,
                 "event_threads": False, "event_threads_quiet": False, "location": False, "printing": False,
-                "ask_first": {"on": False, "overreach": False},
+                "ask_first": {"on": False, "overreach": False}, "allowances": {"active": [], "log": []},
                 "printers": [], "printers_problem": None, "remarkable": {"on": False, "paired": False},
                 "apple_reminders": {"state": "ready", "all": False, "lists": []}, "messengers": [],
                 "browser_tabs": {"on": False, "alone": False, "act": False, "never": [], "linked": []},
