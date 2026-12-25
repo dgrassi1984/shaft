@@ -344,7 +344,7 @@ Source: [Drive scope bundle](../supervisor/google.py).
 
 ## Calendar (`shaft calendar …`)
 
-For instances in `SHAFT_ACTION_INSTANCES` (default: none), the [action classes](safety.md#operator-action-classes)
+For instances with the ask-first switch on, the [action classes](safety.md#operator-action-classes)
 preserve the initial calendar behavior: changes that tell nobody run directly; supplied attendees, invitations,
 incomplete attendee lists and RSVPs require proposals. An over-reach can make direct changes require approval or
 make a staged class refused. `shaft actions <name>` shows class state, history and proposals; `restore <class>`
@@ -644,9 +644,8 @@ The 4,000-character draft limit excludes the added signature. In the CLI, use
 You can edit the text on the card before pressing **Send as me**. It sends at once, as you, and the instance is told
 the actual text sent if you changed it. If Google refuses, the card says why and stays, so you can try again. **Don't send** discards it. Each send checks the grant and the scope again, and uses the draft's id as Chat's
 `requestId`, so a retry never posts twice. The account allows no other Chat write: no edit, delete or reaction.
-`broker.log` keeps handles, ids and lengths, never the text. At most 5 drafts and sends per run. With conservative
-actions (`SHAFT_ACTION_INSTANCES`), `gchat_send` is an irreversible action and is refused: the card's Send as me
-still works. In a terminal talk (`shaft talk`) every message is one reply as far as drafts go: use the card there.
+`broker.log` keeps handles, ids and lengths, never the text. At most 5 drafts and sends per run. When the ask-first switch is on, the
+operator uses **Send as me** on the draft card. In a terminal talk (`shaft talk`) every message is one reply as far as drafts go: use the card there.
 Answering the card with Other… closes it and leaves the draft waiting: in a conversation, your words may ask the
 instance to send it; a draft from a cycle is then sent only through a new card.
 
@@ -1025,7 +1024,11 @@ Turn all-list access off before granting individual lists.
 | `apple_reminders_read` | Lists granted lists and open counts, or reads items by list or query. `done=true` shows items completed in the last 90 days. Each item has a short id. Long lines may span pages. Open items with a due date come first, and completed items are newest first. Follow the next call for more (up to 6,000 characters per page, offset counts lines or line pieces). |
 | `apple_reminders_add` | Adds up to 50 titles or objects with title, notes, url, due and priority. Skips duplicate open titles. With all lists granted, `new_list=true` creates a missing list. |
 | `apple_reminders_update` | Changes items identified by short ids or titles. Set `done=true` to complete an item or `done=false` to reopen it. Completing a repeating item completes this occurrence and the same id then refers to the next one. Use `move_to` to move to another granted list. An empty due, notes or url clears the field. |
-| `apple_reminders_delete` | Permanently removes items and returns their former contents for re-adding. Deleting a repeating item also deletes its future occurrences. |
+| `apple_reminders_delete` | Permanently removes items and returns their former contents for re-adding. Deleting a repeating item also deletes its future occurrences. When ask-first is on, the tool shows a card with the list name and every item title. |
+
+**Delete** approves the card. The instance then calls `action_approved(id)`. The broker checks that the list is
+still granted and writable and that every approved item still exists with the same contents.
+See [operator action classes](safety.md#operator-action-classes) for card limits and expiry.
 
 Titles match regardless of case or repeated spaces. Changes by title prefer open items, then the most recently
 completed item. Reopening prefers the most recently completed item, then open items. Two matching open items
@@ -1196,18 +1199,19 @@ The web Access page and the instance's **Settings → Access** in the Mac, iPhon
 - **Input and output**: text, or one file of the instance's folder (no link followed, nothing outside it). Text output
   up to 5,000 characters comes back in the answer; longer text and any file are saved under `.tmp/shortcuts/` (git
   ignores `.tmp/`).
-- **Limits**: 10 runs per run or conversation; a run is stopped after 90 seconds — a shortcut that shows a menu, asks
-  a question or waits for an Allow prompt is waiting for someone who is not there. Stopping the `shortcuts` command
+- **Limits**: 10 runs per run or conversation; a run stops after 90 seconds. A shortcut that shows a menu, asks
+  a question or waits for an Allow prompt needs interaction on the Mac. Stopping the `shortcuts` command
   may not stop an action already handed to the Shortcuts app.
 - **Log**: `broker.log` keeps the shortcut's name and the input's size, never the input or the output.
-- **Classes**: `shortcut_run` is an irreversible action (#142): an instance in `SHAFT_ACTION_INSTANCES` is refused.
+- **Confirmation**: with ask-first on, `shortcut_run` shows the shortcut name and the whole text input or the file
+  path and size. **Run** approves it. The instance calls `action_approved(id)` to run it once. The broker checks
+  the grant and the file digest again. See [operator action classes](safety.md#operator-action-classes).
 
 ### The Shortcuts risks you accept
 
 A granted shortcut runs with everything you gave the Shortcuts app: your contacts, messages, files, Home and accounts.
-SHAFT cannot tell what a shortcut does; the grant is your judgment that its effects are acceptable whenever the
-instance chooses to run it. Grant ones whose worst case you accept; a shortcut that sends messages or deletes files
-sends and deletes. What it returns reaches the instance as data, which may carry prompt injection.
+SHAFT cannot tell what a shortcut does. Grant ones whose worst case you accept. The card shows the input so
+the operator can decide whether to approve the run. What it returns reaches the instance as data, which may carry prompt injection.
 
 ### The other way: a Shortcut that talks to an instance
 
@@ -1278,7 +1282,7 @@ allow-list.
   refuses and names only the granted printers. Non-granted printers never appear in tool output or errors.
 - **Trials**: in a trial replay (`ReplayBroker`), `printer_list` reads the printer list and `print_file` runs every
   check without submitting a job to CUPS, returning a simulated job id and recording the call in the replay trace.
-- **Classes**: `print_file` is a reversible action (`supervisor/actions.py`): an instance in `SHAFT_ACTION_INSTANCES`
+- **Classes**: `print_file` is a reversible action (`supervisor/actions.py`): with ask-first on, the instance
   prints directly until an over-reach demotes `reversible` to `staged` (refused until restored).
 
 ## reMarkable (`shaft remarkable`)

@@ -72,10 +72,11 @@ restart the web service after changing them.
 
 ## Every supervisor knob
 
-`SHAFT_ACTION_INSTANCES` enables the conservative [operator action classes](safety.md#operator-action-classes)
-for a comma-separated list of instance names. Empty, the default, selects nobody.
-It does not add grants. Other instances retain their current behavior. The selection is read at process start;
-class demotion and restoration are read from supervisor-owned state on each dispatch.
+`SHAFT_ACTION_INSTANCES` supplies the starting value of **Ask me before actions that are hard to undo** for a
+comma-separated list of instance names. The default is empty. The knob is read at process start.
+An explicit `shaft ask-first <name> on|off` or change in **Settings → Access** overrides it in either direction.
+The broker reads the per-instance switch and class state on each dispatch.
+See [operator action classes](safety.md#operator-action-classes).
 Calendar proposals retain `SHAFT_CALENDAR_WRITES_PER_DAY` and `SHAFT_CALENDAR_PROPOSAL_HOURS`.
 
 `SHAFT_GATE_TIMEOUT_S` defaults to 300 seconds. The supervisor's tests run in `SHAFT_GATE_WORKERS` processes, and
@@ -89,7 +90,7 @@ Defaults below are source defaults, not values read from this checkout's private
 | Name | Default | Meaning | Declaration |
 |---|---|---|---|
 | `SHAFT_MAPS_HOURS` | `24` | hours to keep computed Apple Maps data | [maps.py](../supervisor/maps.py) |
-| `SHAFT_ACTION_INSTANCES` | empty | Instances using conservative operator action classes; comma-separated, empty disables | [actions.py](../supervisor/actions.py) |
+| `SHAFT_ACTION_INSTANCES` | empty | Comma-separated instances that ask first when their switch has never been set | [actions.py](../supervisor/actions.py) |
 | `SHAFT_APNS_KEY_ID` | empty | APNs signing key id; empty disables native push | [apns.py](../supervisor/apns.py) |
 | `SHAFT_APNS_TEAM_ID` | empty | Apple developer team id for native push | [apns.py](../supervisor/apns.py) |
 | `SHAFT_APNS_TOPIC` | empty | Native app bundle id used as the APNs topic | [apns.py](../supervisor/apns.py) |

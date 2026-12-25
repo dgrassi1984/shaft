@@ -720,6 +720,14 @@ else `confirm` is set (ask first) and the failed try is kept.
 | `attachments` | list | `{name, bytes, image, text, url}` |
 | `rating` | object or null | §4.5 |
 
+Shortcut and Apple Reminders confirmation cards use the standard question shape. Their full Markdown is in
+`text`. Shortcut options are **Run** and **Don't run**. Reminder options are **Delete** and **Don't delete**.
+Both have `multiple: false` and `detail: null` for every option. Answer with `picked: [0]` to approve or
+`picked: [1]` to decline. Approval with extra text returns `400 bad_answer` with
+"Run cannot include extra text." or "Delete cannot include extra text." Approval after expiry returns
+`409 not_run` with "Not run: this card was too old." The instance redeems an approval with `action_approved`.
+Waiting and push previews link to the full card for approval.
+
 `doc_edit` is `{state, account, title, note, url, changes: [{tab, before, after}], applied, said}`.
 `account` is the Google alias and `url` opens the document. `note` is the instance's reason and may be empty.
 Each change contains the full affected paragraphs before and after the edit. `tab` is the tab title, or an empty
@@ -2912,6 +2920,7 @@ yet: `409 refused`. An unknown instance: `404 not_found`.
 | `reminders` | bool | the instance may make and manage its reminders |
 | `event_threads` | bool | its relevant calendar events open as threads it prepares (needs a calendar grant) |
 | `event_threads_quiet` | bool | new event threads stay hidden until the instance sends a message there, the operator writes there, or the operator pins them. Applies while `event_threads` is on |
+| `ask_first` | {`on`: bool, `overreach`: bool} | the instance asks before actions that are hard to undo. `overreach` is true if a class is currently demoted, even with the switch off. |
 | `location` | bool | the instance sees the operator's location as the iPhone and Mac apps share it (§22) |
 | `printing` | bool | the instance may print on at least one of the server Mac's CUPS printers (`printer_list`, `print_file`, `shaft printing`) |
 | `printers` | [{`name`, `default`: bool, `state`: str, `description`: str or null, `granted`: bool, `present`: bool}] | this Mac's CUPS printers in `lpstat` order with `granted`, followed by any granted printer no longer on the Mac (`present`: false, `default`: false, `state`: `"gone"`); when listing failed (`printers_problem` non-null), only the granted printers appear (`present`: true, `state`: `"unknown"`) |
@@ -2947,6 +2956,7 @@ object:
 | `reminders` | None | `reminders <n> on` for grant and `reminders <n> off` for revoke |
 | `event_threads` | None | `event-threads <n> on` for grant and `event-threads <n> off` for revoke |
 | `event_threads_quiet` | None | `event-threads <n> quiet on` for grant and `event-threads <n> quiet off` for revoke |
+| `ask_first` | None | `ask-first <n> on` for grant and `ask-first <n> off` for revoke |
 | `location` | None | `location <n> on` for grant and `location <n> off` for revoke |
 | `printing` | None | `printing <n> on` (allows this Mac's current default printer; `409 refused` if none) for grant and `printing <n> off` (revokes every printer) for revoke |
 | `apple_reminders` | Either `what` (a list id) or `all` (`true`) | `apple-reminders <n> allow\|deny <id>` or `apple-reminders <n> on\|off`. Revoking one list while all are granted is refused. |

@@ -62,6 +62,9 @@ struct AccessStepView: View {
                 }
             }
             group("You") {
+                if AccessRow.askFirst.isAvailable(in: steps.access) {
+                    row(.askFirst, detail: String(localized: "It shows you a card before it runs one of your Shortcuts or deletes an item from your Apple Reminders lists. You can change this later in its Settings › Access.")) { EmptyView() }
+                }
                 if AccessRow.remarkable.isAvailable(in: steps.access), let tablet = steps.access?.remarkable {
                     row(.remarkable, detail: String(localized: "It sends documents to your reMarkable instead of printing them, reads back what you write on them, and can move, rename and delete what is there (deleted documents go to its trash).")) {
                         if !tablet.paired {

@@ -655,8 +655,8 @@ final class SetupSteps {
                     if current() { access = answer }
                 }
             }
-        case .location:
-            let answer = try await client.grantAccess(name, AccessGrant(grant: "location", action: "grant"))
+        case .askFirst, .location:
+            let answer = try await client.grantAccess(name, AccessGrant(grant: row.rawValue, action: "grant"))
             if current() { access = answer }
         case .remarkable:
             let code = remarkableCode.trimmingCharacters(in: .whitespacesAndNewlines)

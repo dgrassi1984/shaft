@@ -574,6 +574,8 @@ def cmd_status(names: list[str]) -> int:
         from .core import event_threads_enabled
         if event_threads_enabled(name):
             print(f"  events      prepares a thread for each relevant calendar event (shaft event-threads {name} off)")
+        if actions.asks_first(name):
+            print(f"  ask-first   asks before actions that are hard to undo (shaft ask-first {name} off)")
         from .core import location_enabled
         if location_enabled(name):
             print(f"  location    sees where you are, as your iPhone and Mac share it (shaft location {name} off)")
@@ -1498,6 +1500,18 @@ def cmd_location(target: str | None, action: str | None) -> int:
         set_location_enabled(target, action == "on")
         log(f"{target}: location {action} by the operator")
     show(target)
+    return 0
+
+
+def cmd_ask_first(target: str | None, action: str | None) -> int:
+    """Show or change the ask-first switch."""
+    if target:
+        instance_root(target)
+        if action:
+            actions.set_asks_first(target, action == "on")
+            log(f"{target}: ask-first {action} by the operator")
+    for name in [target] if target else instance_names():
+        print(f"{name}: ask-first " + ("on" if actions.asks_first(name) else "off"))
     return 0
 
 
@@ -3146,6 +3160,10 @@ def main(argv: list[str]) -> int:
                                         "switches and the last report")
     p.add_argument("target", nargs="?", help="an instance, or forget")
     p.add_argument("action", nargs="?", choices=("on", "off"))
+    p = sub.add_parser("ask-first", help="ask before actions that are hard to undo: '<name> on|off'; "
+                                         "alone lists the switches")
+    p.add_argument("target", nargs="?", help="an instance")
+    p.add_argument("action", nargs="?", choices=("on", "off"))
     p = sub.add_parser("remarkable", help="the operator's reMarkable through its cloud: 'setup', 'pair' (the one-time "
                                           "code on stdin), 'unpair', '<name> on|off'; alone shows the pairing and "
                                           "the switches")
@@ -3459,6 +3477,8 @@ def _dispatch(args, parser) -> int:
         return cmd_tabs(args.target, args.action, args.value)
     if args.cmd == "screen":
         return cmd_screen(args.target, args.action, args.value)
+    if args.cmd == "ask-first":
+        return cmd_ask_first(args.target, args.action)
     if args.cmd == "location":
         return cmd_location(args.target, args.action)
     if args.cmd == "remarkable":

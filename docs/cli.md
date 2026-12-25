@@ -313,6 +313,11 @@ default; alone it lists every instance). `shaft mcp install` registers SHAFT's l
 scope) and Claude Desktop (`claude_desktop_config.json`), `uninstall` removes both, `serve` is what they start. See
 [notes from your Claude sessions](integrations.md#notes-from-your-claude-sessions-shaft-mcp).
 
+`shaft ask-first [<name> [on|off]]` shows or changes whether an instance asks before actions that are hard to undo.
+Without arguments it lists all instances. An explicit setting overrides `SHAFT_ACTION_INSTANCES`. With it on,
+shortcut runs and Apple Reminders deletions ask for approval in chat.
+See [operator action classes](safety.md#operator-action-classes).
+
 `shaft shortcuts <name> grant <shortcut>` lets an instance run one of the operator's Shortcuts on this Mac
 (`shortcut_list`, `shortcut_run`), by name or identifier; the grant keeps the identifier, so a rename keeps it.
 `--available` lists this Mac's shortcuts, `revoke` takes one back from the next call, `off` takes all. See

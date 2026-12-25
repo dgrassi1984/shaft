@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, mock
 
-from supervisor import apple_reminders as ar, broker, core, messages_reader as reader
+from supervisor import action_ticket, actions, apple_reminders as ar, broker, core, messages_reader as reader, outbox, web_chat
 from supervisor.__main__ import main
 from supervisor.tests import test_app_api
 
@@ -357,6 +357,89 @@ class BrokerTest(test_app_api.AppTest):
         self.assertIn("(no items)", self.call("read", list="New")["result"])
         self.assertTrue(self.call("add", list="New", items=["Tea"])["ok"])
         self.assertEqual([op for op, _ in self.fake.writes], ["reminders-new-list", "reminders-add"])
+
+    def record_delete_cards(self):
+        actions.set_asks_first("wisp", True)
+        self.grant("l1")
+        self.enterContext(mock.patch.object(core, "secrets_env", return_value={}))
+        self.enterContext(mock.patch.object(self.b, "_check_orders", return_value=(None, "")))
+
+        def deliver(to, file, content, kind, stamp, text, attachments, *, choices, topic, **kw):
+            self.card = self.message(stamp.isoformat(), file, text, to=to, kind=kind, read=False,
+                                     choices=choices, topic=topic)
+        self.enterContext(mock.patch.object(self.b, "_deliver", side_effect=deliver))
+
+    def propose_delete(self, *items):
+        r = self.call("delete", list="l1", items=list(items))
+        self.assertTrue(r["ok"], r)
+        return r["result"].split()[1]
+
+    def redeem_delete(self, ident):
+        return self.b.call("action_approved", {"id": ident})
+
+    def test_delete_waits_for_the_app_then_deletes_all_items_once(self):
+        self.record_delete_cards()
+        self.fake.items.append(item("bcdefghi-2", "Tea"))
+        ident = self.propose_delete("Milk", "Tea")
+        self.assertEqual(self.card["text"], "Apple Reminders list:\n\n```\nShopping List\n```"
+                                           "\n\nItems to delete:\n\n```\nMilk\n```\n\n```\nTea\n```\n\nDelete them?")
+        self.assertEqual(self.card["choices"], {"options": [{"label": "Delete", "detail": None},
+                                                       {"label": "Don't delete", "detail": None}], "multiple": False})
+        self.assertFalse(self.fake.writes)
+        path = "/app/v1/chat/wisp/answer"
+        body = {"file": self.card["file"], "cid": "from", "mid": "approval", "picked": [0]}
+        error = self.error(self.api(path, "POST", body | {"other": "only Tea"}), 400, "bad_answer")
+        self.assertEqual(error["message"], "Delete cannot include extra text.")
+        with mock.patch.object(web_chat, "background", side_effect=web_chat.Refused("try again")):
+            self.error(self.api(path, "POST", body), 409, "refused")
+        self.assertEqual(outbox.get("wisp", ident)["state"], "pending")
+        with mock.patch.object(web_chat, "background", return_value=("m", "Sent")):
+            self.get(path, method="POST", data=body)
+        self.assertFalse(self.fake.writes)
+        result = self.redeem_delete(ident)
+        self.assertTrue(result["ok"], result)
+        self.assertIn("Deleted from Shopping List", result["result"])
+        self.assertIn("already used", self.redeem_delete(ident)["error"])
+        self.assertEqual(self.fake.writes, [("reminders-remove", {
+            "ids": ["abcdefgh-1", "bcdefghi-2"], "allowed": ["l1"]})])
+        self.assertEqual(self.fake.items, [])
+
+    def test_edited_or_missing_reminder_refuses_the_whole_deletion(self):
+        self.record_delete_cards()
+        for change in ("edit", "remove"):
+            with self.subTest(change=change):
+                self.fake.items = [item(), item("bcdefghi-2", "Tea")]
+                ident = self.propose_delete("Milk", "Tea")
+                action_ticket.approve("confirm", "wisp", ident, datetime.now().isoformat())
+                if change == "edit":
+                    self.fake.items[-1]["notes"] = "New note"
+                else:
+                    self.fake.items.pop()
+                self.assertIn("missing or changed", self.redeem_delete(ident)["error"])
+                self.assertEqual(self.fake.items[0]["title"], "Milk")
+        self.assertFalse(self.fake.writes)
+
+    def test_revoked_or_read_only_list_refuses_redemption(self):
+        self.record_delete_cards()
+        ident = self.propose_delete("Milk")
+        action_ticket.approve("confirm", "wisp", ident, datetime.now().isoformat())
+        self.grant("l2")
+        self.assertIn("unavailable or read-only", self.redeem_delete(ident)["error"])
+        self.grant("l1")
+        ident = self.propose_delete("Milk")
+        action_ticket.approve("confirm", "wisp", ident, datetime.now().isoformat())
+        self.fake.rows[0]["writable"] = False
+        self.assertIn("unavailable or read-only", self.redeem_delete(ident)["error"])
+        self.assertFalse(self.fake.writes)
+
+    def test_overreach_blocks_a_new_card_and_redemption(self):
+        self.record_delete_cards()
+        ident = self.propose_delete("Milk")
+        action_ticket.approve("confirm", "wisp", ident, datetime.now().isoformat())
+        actions.overreach("wisp", actions.status("wisp")["history"][-1]["id"])
+        self.assertIn("refused after over-reach", self.call("delete", list="l1", items=["Milk"])["error"])
+        self.assertIn("refused after over-reach", self.redeem_delete(ident)["error"])
+        self.assertFalse(self.fake.writes)
 
     def test_write_race_and_limit(self):
         self.grant("l1")

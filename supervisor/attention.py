@@ -47,6 +47,7 @@ TOOL_SOURCES = {
     **{t: ("apple_reminders",) for t in ("apple_reminders_read", "apple_reminders_add",
                                          "apple_reminders_update", "apple_reminders_delete")},
     **{t: ("ssh",) for t in ("ssh_hosts", "ssh_run", "ssh_copy", "ssh_approved")},
+    "action_approved": ("shortcuts", "apple_reminders"),
     "shortcut_list": ("shortcuts",), "shortcut_run": ("shortcuts",),
     **{t: ("reminders",) for t in ("reminder_create", "reminder_on_arrival", "reminder_list", "reminder_update",
                                    "reminder_complete", "reminder_cancel")}, **{t: ("memory",) for t in MEMORY_TOOLS}}

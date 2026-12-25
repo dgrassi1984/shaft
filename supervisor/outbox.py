@@ -16,7 +16,7 @@ Google Docs: a change the operator applies, on its card (docs_card.py); its row 
 and the paragraphs the card shows under `doc`.
 
 SSH: a command or a file copy the operator lets run once, on its card (ssh_card.py); its row here, with app "ssh", holds
-it under `job`.
+it under `job`. Shortcut and reminder confirmation cards use app "confirm" and also hold their request under `job`.
 
   new(name, app, ...)          a pending draft, with its id
   get(name, id) / of_card(name, file)
@@ -40,7 +40,7 @@ from urllib.parse import quote
 from . import core
 
 ID_RE = re.compile(r"d-[0-9a-f]{12}")
-APPS = ("gchat", "whatsapp", "gmail", "browser", "gdoc", "ssh")
+APPS = ("gchat", "whatsapp", "gmail", "browser", "gdoc", "ssh", "confirm")
 SEND, DISCARD = "Send as me", "Don't send"      # the card's options: a label is what the answer carries back
 TEXT_MAX = 4_000
 KEEP = 200                                # drafts kept per instance: the oldest settled ones go first
@@ -93,7 +93,7 @@ def new(name: str, app: str, *, conversation: str, label: str, text: str, accoun
     if app not in APPS:
         raise ValueError(f"app is one of {', '.join(APPS)}")
     text = text.strip()
-    if app in ("gmail", "gdoc", "ssh"):
+    if app in ("gmail", "gdoc", "ssh", "confirm"):
         text = ""   # its text is in `mail` (an email may have none), `doc` or `job`
     elif not text:
         raise Refused("a draft needs text")
@@ -104,7 +104,7 @@ def new(name: str, app: str, *, conversation: str, label: str, text: str, accoun
              "talk": talk, "turn": turn, **({"account": account, "space": space} if app == "gchat" else {}),
              **({"account": account, "mail": mail} if app == "gmail" else {}),
              **({"account": account, "doc": doc} if app == "gdoc" else {}),
-             **({"job": job} if app == "ssh" else {})}
+             **({"job": job} if app in ("ssh", "confirm") else {})}
     if app == "browser":
         draft["act"] = act
     with _locked(name):
@@ -169,6 +169,11 @@ def typed_of(name: str, message: dict, app: str) -> dict | None:
     m = re.fullmatch(r"draft (d-[0-9a-f]{12})", str(message.get("topic") or ""))
     return next((d for d in _load(name) if d["id"] == m[1] and d["app"] == app
                  and d.get("card") in (None, "", message["file"])), None) if m else None
+
+
+def ticket_of(name: str, message: dict) -> dict | None:
+    """The one-use approval associated with a question."""
+    return typed_of(name, message, "ssh") or typed_of(name, message, "confirm")
 
 
 def browser_of(name: str, message: dict) -> dict | None:

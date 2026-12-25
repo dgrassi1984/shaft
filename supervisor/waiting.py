@@ -108,7 +108,7 @@ def _open_questions(names, history=None):
 
 
 def _questions(names, history):
-    from . import docs_card, ssh_card
+    from . import docs_card, outbox
     now = _now().astimezone()
     latest_user: dict[tuple[str, str], datetime | None] = {}
     for row in _open_questions(names, history):
@@ -124,8 +124,8 @@ def _questions(names, history):
         text = row["text"].strip()
         if len(text) > 2000:
             text = text[:2000] + "…"
-        # A change to a Google Doc, or a command on a host, is approved only where all of it shows: this list cuts the text, so it opens the card.
-        choices = None if row.get("choices") and (docs_card.of_message(name, row) or ssh_card.of_message(name, row)) else row.get("choices")
+        # The list can cut proposals and tickets. Open their full card to approve.
+        choices = None if row.get("choices") and (docs_card.of_message(name, row) or outbox.ticket_of(name, row)) else row.get("choices")
         yield _item("question", key, name, title, at=row["ts"], cid=cid, key=key,
                     file=row["file"], choices=choices, text=text)
 

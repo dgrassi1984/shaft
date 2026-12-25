@@ -21,6 +21,22 @@ struct DemoTests {
         return feed
     }
 
+    @Test func demoAskFirstRoundTripIsPerInstance() async throws {
+        let (session, root) = try session()
+        defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
+        let client = try #require(session.store?.client)
+        let off = AccessResponse.AskFirst(on: false, overreach: false)
+        let on = AccessResponse.AskFirst(on: true, overreach: false)
+        #expect(try await client.access("tundra").askFirst == off)
+        let granted = try await client.grantAccess("tundra", AccessGrant(grant: "ask_first", action: "grant"))
+        #expect(granted.askFirst == on)
+        #expect(try await client.access("tundra").askFirst == on)
+        #expect(try await client.access("wisp").askFirst == off)
+        let revoked = try await client.grantAccess("tundra", AccessGrant(grant: "ask_first", action: "revoke"))
+        #expect(revoked.askFirst == off)
+        #expect(try await client.access("tundra").askFirst == off)
+    }
+
     @Test func demoPicksModelsAndReopensArchivedThreads() async throws {
         let (session, root) = try session()
         defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }

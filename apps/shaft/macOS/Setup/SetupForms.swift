@@ -271,18 +271,21 @@ enum CodexLogin {
 /// shows them. Continue applies the checked rows of `applied`, in that order; the Google rows are granted by the Google
 /// setup (Set up Google…), and a ticked one still off stops Continue there, saying so.
 enum AccessRow: String, CaseIterable, Identifiable, Sendable {
+    case askFirst = "ask_first"
     case folder, browser, messengers, reminders, appleReminders = "apple_reminders", location, printers, remarkable, mail, calendar, drive, chat, web, telegram
     var id: String { rawValue }
 
     /// The rows Continue goes through, in order: the Google rows last, each already on (granted in the Google setup)
     /// or the stop that asks for it.
     static let applied: [AccessRow] = [
+        .askFirst,
         .folder, .browser, .messengers, .web, .telegram, .reminders, .appleReminders, .location, .printers, .remarkable, .mail, .calendar, .drive, .chat,
     ]
     static let google: [AccessRow] = [.mail, .calendar, .drive, .chat]
 
     var title: String {
         switch self {
+        case .askFirst: String(localized: "Ask me before actions that are hard to undo")
         case .folder: "A folder you choose"
         case .browser: "A real browser"
         case .messengers: "Signal and WhatsApp"
@@ -302,6 +305,7 @@ enum AccessRow: String, CaseIterable, Identifiable, Sendable {
 
     func isAvailable(in access: AccessResponse?) -> Bool {
         switch self {
+        case .askFirst: access?.askFirst != nil
         case .remarkable: access?.remarkable != nil
         case .appleReminders: access?.appleReminders != nil
         default: true
@@ -310,7 +314,7 @@ enum AccessRow: String, CaseIterable, Identifiable, Sendable {
 
     /// The rows the chosen drive suggests: pre-checked when the step first opens.
     static func suggested(by preset: DrivePreset?) -> Set<AccessRow> {
-        Set((preset?.suggests ?? []).compactMap(AccessRow.init(rawValue:))).subtracting([.messengers])
+        Set((preset?.suggests ?? []).compactMap(AccessRow.init(rawValue:))).subtracting([.messengers, .askFirst])
     }
 
     /// What the server says is granted already (§18.6): such a row shows as on, and Continue does not send it again.
@@ -318,6 +322,7 @@ enum AccessRow: String, CaseIterable, Identifiable, Sendable {
     static func granted(in access: AccessResponse?, telegram: TelegramStatus? = nil) -> Set<AccessRow> {
         var on: Set<AccessRow> = telegram?.ready == true ? [.telegram] : []
         guard let access else { return on }
+        if access.askFirst?.on == true { on.insert(.askFirst) }
         if access.folders?.isEmpty == false || access.folder != nil { on.insert(.folder) }
         if access.browser.installed != nil, access.browser.run { on.insert(.browser) }
         if access.reminders == true { on.insert(.reminders) }

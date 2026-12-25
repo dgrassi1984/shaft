@@ -638,6 +638,7 @@ private struct InstanceAccessSection: View {
     @State private var tailnetHost = ""
     @State private var openMessengers: Set<String> = []
     @State private var appleRemindersGrantVersion = 0
+    @State private var confirmingAskFirstOff = false
     /// The server runs on this Mac (LocalServer): Add Folder… opens the picker; nil while that is being asked.
     @State private var serverIsThisMac: Bool?
 
@@ -647,6 +648,7 @@ private struct InstanceAccessSection: View {
 
     var body: some View {
         if let access {
+            if let askFirst = access.askFirst { confirmationsSection(askFirst) }
             accountsSection(access)
             ForEach(AccessChanges.accounts(current: access), id: \.alias) { account in
                 accountCard(account, access: access)
@@ -840,6 +842,50 @@ private struct InstanceAccessSection: View {
             access?.appleReminders = fresh
         }
         return fresh.state
+    }
+
+    private func confirmationsSection(_ askFirst: AccessResponse.AskFirst) -> some View {
+        Section {
+            VStack(alignment: .leading, spacing: Design.Space.s4) {
+                Toggle("Ask me before actions that are hard to undo", isOn: Binding(
+                    get: { self.access?.askFirst?.on == true },
+                    set: { on in
+                        guard on != (self.access?.askFirst?.on == true) else { return }
+                        if on {
+                            setGrant(AccessGrant(grant: "ask_first", action: "grant"))
+                        } else {
+                            confirmingAskFirstOff = true
+                        }
+                    }
+                ))
+                .disabled(saving)
+                .accessibilityHint(askFirst.on ? Text("Turning this off requires confirmation.") : Text(""))
+                .confirmationDialog("Stop asking you first?", isPresented: $confirmingAskFirstOff,
+                                    titleVisibility: .visible) {
+                    Button("Stop Asking", role: .destructive) {
+                        setGrant(AccessGrant(grant: "ask_first", action: "revoke"))
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    let message = String(localized: "\(instance) will run your Shortcuts and delete items from your Apple Reminders lists without asking you, including in its own autonomous cycles. It will send Google Chat messages as you when you ask it to in a conversation. Deleted reminders cannot be recovered from SHAFT.")
+                    let warning = String(localized: "This also lifts the block you set on actions that went too far.")
+                    Text(verbatim: askFirst.overreach ? message + " " + warning : message)
+                }
+                AccessNote("Running one of your Shortcuts")
+                AccessNote("Deleting items from your Apple Reminders lists")
+                AccessNote("Sending a Google Chat message as you: you press Send on the draft")
+                if askFirst.on, askFirst.overreach {
+                    Text("Some actions are blocked because you marked one as going too far. Turning this off lifts the block.")
+                        .font(.footnote).foregroundStyle(Color.warning)
+                }
+            }
+        } header: {
+            Text("Confirmations")
+        } footer: {
+            Text("On: the instance shows you a card and does it once, only if you approve. SSH hosts follow their own setting: a host set to Run freely never asks. Calendar invitations to other people always wait for your approval.")
+                .foregroundStyle(Color.textSecondary)
+        }
+        .listRowBackground(Color.elevated)
     }
 
     /// What is not tied to a Google account: the operator's day, devices and Claude.

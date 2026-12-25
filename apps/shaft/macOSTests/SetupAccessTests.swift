@@ -86,6 +86,66 @@ struct SetupAccessTests {
         #expect(f.setup.steps.accessChecked == [.telegram])
     }
 
+    @Test func askFirstIsOptionalAndAppliedBeforeOtherGrants() async throws {
+        let decoder = SHAFTJSON.decoder()
+        let legacy = try decoder.decode(AccessResponse.self, from: Data(Self.nothingGranted.utf8))
+        #expect(!AccessRow.askFirst.isAvailable(in: legacy))
+        #expect(!AccessRow.granted(in: legacy).contains(.askFirst))
+        #expect(AccessRow.applied.first == .askFirst)
+
+        let off = Self.nothingGranted.dropLast() + #","ask_first":{"on":false,"overreach":false}}"#
+        let on = off.replacingOccurrences(of: #""on":false"#, with: #""on":true"#)
+        let f = try Fixture(step: .access) { state in
+            state.createdInstance = "ledger"
+            state.drive = "improve"
+        }
+        f.server.answer { request in
+            if let read = Self.read(request, access: off) { return read }
+            switch request.json?["grant"] as? String {
+            case "ask_first": return .init(200, on)
+            case "reminders": return .init(200, on.dropLast() + #","reminders":true}"#)
+            default: return Self.notFound
+            }
+        }
+        await prepared(f)
+        let steps = f.setup.steps
+        #expect(AccessRow.askFirst.isAvailable(in: steps.access))
+        #expect(!steps.accessChecked.contains(.askFirst))
+        #expect(!AccessRow.granted(in: steps.access).contains(.askFirst))
+
+        steps.accessChecked = [.reminders, .askFirst]
+        steps.applyAccess(store: f.store, setup: f.setup)
+        await f.settle()
+        #expect(posts(f) == ["ask_first", "reminders"])
+        #expect(AccessRow.granted(in: steps.access).contains(.askFirst))
+        #expect(f.setup.state.step == .voiceAndScreen)
+    }
+
+    @Test func googleApplySavesCheckedAskFirstBeforeGrantingChat() async throws {
+        let off = Self.nothingGranted.dropLast() + #","ask_first":{"on":false,"overreach":false}}"#
+        let on = off.replacingOccurrences(of: #""on":false"#, with: #""on":true"#)
+        let chat = on.replacingOccurrences(of: #""chat":[]"#, with: #""chat":[{"account":"google","send":false}]"#)
+        let f = try Fixture(step: .access) { $0.createdInstance = "ledger" }
+        f.server.answer { request in
+            if let read = Self.read(request, access: off) { return read }
+            switch request.json?["grant"] as? String {
+            case "ask_first": return .init(200, on)
+            case "chat": return .init(200, chat)
+            default: return Self.notFound
+            }
+        }
+        await prepared(f)
+        let steps = f.setup.steps
+        steps.accessChecked = [.askFirst, .chat]
+        steps.google.chatOn = true
+        steps.google.apply(chosen: steps.googleChosen, store: f.store, setup: f.setup, steps: steps)
+        await until { !steps.google.applying.running }
+        #expect(steps.google.applying == .idle)
+        #expect(posts(f) == ["ask_first", "chat"])
+        #expect(steps.isOn(.askFirst))
+        #expect(steps.isOn(.chat))
+    }
+
     @Test func messengerSetupRequiresAChoiceAndGrantsOnlyTheChosenReadyApp() async throws {
         let f = try Fixture(step: .access) { state in
             state.createdInstance = "ledger"

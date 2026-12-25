@@ -50,6 +50,10 @@
   "reminders": false,
   "event_threads": false,
   "event_threads_quiet": false,
+  "ask_first": {
+    "on": false,
+    "overreach": false
+  },
   "location": false,
   "printing": false,
   "apple_reminders": {

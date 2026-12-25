@@ -39,9 +39,21 @@ def _names(raw):
 
 
 ACTION_INSTANCES, _ = core.knob(
-    "SHAFT_ACTION_INSTANCES", "", _names, 'instances using the conservative action classes (#142)',
+    "SHAFT_ACTION_INSTANCES", "", _names, 'instances that ask first unless their switch was set',
     group='Runs and conversations', services=('runs', 'api', 'web', 'scheduler'))
 CLASSES = ('reversible', 'staged', 'irreversible')
+
+
+def asks_first(name: str) -> bool:
+    """Read the explicit switch, falling back to the configured default for this instance."""
+    on = core._tool_settings(name).get('ask_first')
+    return on if isinstance(on, bool) else name in ACTION_INSTANCES
+
+
+def set_asks_first(name: str, on: bool) -> None:
+    core._update_tool_settings(name, ask_first=on)
+
+
 # #142: the complete operator-tool table. Reads retain their existing per-call grants. Mail writes only leave
 # drafts. There are no operator Notion writes or delete tools today; a granted shortcut may do
 # anything. http_request uses instance-owned keys, not
@@ -65,7 +77,7 @@ OPERATOR_TOOLS = {
     'calendar_events': 'read', 'calendar_event': 'read',
     'calendar_create': 'calendar', 'calendar_move': 'calendar', 'calendar_respond': 'staged',
     # a shortcut runs as the operator and may send or delete: what it does is not known here
-    'shortcut_list': 'read', 'shortcut_run': 'irreversible',
+    'shortcut_list': 'read', 'shortcut_run': 'irreversible', 'action_approved': 'read',
     # Run freely lets SSH calls run directly while the irreversible class is staged. A refused class still blocks them.
     # ssh_approved runs what the operator's Run on the card already decided
     'ssh_hosts': 'read', 'ssh_run': 'irreversible', 'ssh_copy': 'irreversible', 'ssh_approved': 'read',
@@ -129,7 +141,12 @@ def _states(rows):
 def status(name):
     """#142: supervisor-owned state and its full history, never an instance config file."""
     with _action_journal(name) as (_, rows):
-        return {'enabled': name in ACTION_INSTANCES, 'classes': _states(rows), 'history': rows}
+        return {'enabled': asks_first(name), 'classes': _states(rows), 'history': rows}
+
+
+def ask_first_access(name: str) -> dict:
+    state = status(name)
+    return {'on': state['enabled'], 'overreach': state['classes'] != _states([])}
 
 
 def _demote(stream, rows, action):
@@ -164,7 +181,7 @@ def restore(name, action_class):
 def refuse(name, tool, args, reason):
     """#142: record a refusal and its reason without changing class state. Only the operator can demote."""
     action_class = classify(tool, args)
-    if name not in ACTION_INSTANCES or action_class is None:
+    if action_class is None or not asks_first(name):
         return None
     with _action_journal(name) as (stream, _):
         row = dict(kind='call', id=uuid.uuid4().hex, tool=tool, **{'class': action_class}, mode='refused',

@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from supervisor import (actions, battery, broker, core, delete, egress, idle, outbox, ssh, ssh_card, waiting, web_alerts,
+from supervisor import (action_ticket, actions, battery, broker, core, delete, egress, idle, outbox, ssh, ssh_card, waiting, web_alerts,
                         web_chat)
 from supervisor.tests import test_app_api
 
@@ -336,6 +336,35 @@ class RunTest(SSHCase):
         names = subprocess.run(["tar", "-tzf", str(part)], capture_output=True, text=True).stdout
         self.assertIn(f"ssh/{NAME}.jsonl", names)
         self.assertNotIn("ssh-keys", names)
+
+
+class CardTextTest(unittest.TestCase):
+    def test_ssh_card_text_and_approval_stay_compatible(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.object(core, "SUP_DIR", Path(folder)))
+        b = mock.Mock()
+        b._outbox_new.side_effect = lambda app, **kw: outbox.new(NAME, app, **kw)
+        b._outbox_update.side_effect = lambda id, **kw: outbox.update(NAME, id, **kw)
+        b._draft_card.return_value = "card.md"
+        grant = {"id": "h-12345678", "label": "Example box", "user": "example", "host": "box.example.com",
+                 "port": 22, "host_key": "example"}
+        job = {"kind": "run", "command": "echo hi", "input": "", "timeout": 1}
+        proposal = ssh_card.propose(b, grant, job, "To check")
+        ident = proposal.split()[1]
+        args = b._draft_card.call_args.args
+        self.assertEqual(args[1], "Command to run on **Example box** (example@box.example.com, port 22):"
+                                  "\n\n```\necho hi\n```\n\nWhy: To check\n\nRun it?")
+        self.assertEqual(args[2], {"options": [{"label": "Run"}, {"label": "Don't run"}]})
+        with self.assertRaisesRegex(ssh.Refused, "the operator has not answered its card yet"):
+            ssh_card.claim(NAME, ident)
+        row = ssh_card.approve(NAME, ident, datetime.now().isoformat())
+        self.assertEqual(ssh_card.told(row), f"(SSH request {ident} on Example box: approved. "
+                         f"Call ssh_approved(id='{ident}') now to run it, once.)")
+        with self.assertRaisesRegex(outbox.Refused, "no request"):
+            action_ticket.claim("confirm", NAME, ident)
+        self.assertEqual(ssh_card.claim(NAME, ident)["job"], job | {"host_key": "example"})
+        with self.assertRaisesRegex(ssh.Refused, "it was run already"):
+            ssh_card.claim(NAME, ident)
 
 
 class CardTest(SSHCase):
