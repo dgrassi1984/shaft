@@ -240,6 +240,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_background_template.py` | `BackgroundCase`, `ConversationSideTest`, `CycleSideTest`, `SharedFilesTest`, `KeptPromptTest` | — |
 | `supervisor/tests/test_bakeoff.py` | `BakeoffTest`, `SubagentJudgeTest`, `ReviewFixesTest`, `DrawTest`, `ReviewFixesFollowUpTest`, `OperatorJudgeTest`, `OperatorJudgeReviewTest`, `OperatorEloTest`, `OperatorPendingTest`, `OperatorSetTest`, `InstanceRankingTest`, `RankingCostTest`, `OperatorNextTest` | — |
 | `supervisor/tests/test_battery_recall.py` | `RecallRefreshTest` | — |
+| `supervisor/tests/test_battery_sets.py` | `BatterySetsTest` | — |
 | `supervisor/tests/test_bonsai_budget.py` | `ThinkingBudgetTest`, `WrapUpTest`, `RequestBudgetTest`, `TemplateReasoningTest`, `BudgetWithoutSyncTest`, `Float16NormsTest`, `ToolProgressTest` | — |
 | `supervisor/tests/test_bonsai_buffers.py` | `DecodeBuffersTest` | `live_buffers`, `tiny_qwen35` |
 | `supervisor/tests/test_bonsai_liveness.py` | `GenerationThreadDiesTest`, `GuardTest` | `free_port`, `chat` |
