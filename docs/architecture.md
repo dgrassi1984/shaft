@@ -934,8 +934,8 @@ Exams never get `trial`, which acts on the live instance. When an item ends, the
 process still working in its folder are killed, and the folder is deleted (as is the control, made afresh for
 each item), so the real folder is never written, a message delivered meanwhile stays in its inbox, and a battery
 killed mid-item leaves at most a stale copy, which the next run removes. Items live in
-`.supervisor/battery/items/v1/` (never in git: an instance could read the repo with its GitHub key), backed up to
-`~/Library/Application Support/SHAFT/battery-backup/`; every result carries the item set's sha256, model
+`.supervisor/battery/items/<version>/` (never in git: an instance could read the repo with its GitHub key), backed up to
+`~/Library/Application Support/SHAFT/battery-backup/`; every result carries the version, item set's sha256, model
 and judge. The battery score summary compares scores within the current era. Results: `.supervisor/battery/results/`,
 `.supervisor/evals/battery-*.json`, and a section of `self/stats.md`.
 When grading fails, the result retains the full grading case and the chosen grader. The next attempt in the
@@ -959,6 +959,37 @@ instance's model, the judge rotation or the item version differs from the period
 for (`for`), or the set is `RECALL_REFRESH_DAYS=28` days old. A new set takes half its questions from entries under 14 days old and half from
 older ones while both exist, and only a run holding the instance draws one; a new set changes the checksum and so
 starts a new era.
+
+#### Writing a battery set
+
+A person writes the held-out coding and research items, including fixtures, hidden tests and reference answers.
+An instance never writes them. Keep these files in the supervisor's private item directory and its backup.
+Aim for control scores around the middle of the 0–10 range so the scores have room to move in either direction.
+
+Each shared item is a UTF-8 JSON object at `<version>/<category>/<id>.json`. Its ID is the category and file stem
+together. Every item has a nonempty string `prompt` for the exam. The optional positive integer `max_steps` sets
+the exam's step limit and defaults to 12. The supervisor supplies `category`, `id` and `dir` from the path.
+
+| Category | Fields and files |
+|---|---|
+| `coding` | Put at least one `test_hidden*.py` unittest file in `coding/<id>/hidden/`. Other Python files there can support those tests. Put any starting files in `coding/<id>/fixture/`. The optional string `reference` explains the task and how the judge should check it. The optional nonnegative integer `hidden_tests` records the expected test count. The runner uses it for timeouts and short discovery counts. |
+| `research` | A nonempty string `key` freezes the answer and its supporting primary sources for the judge. |
+| `self` | The string `truth` selects a fact from the supervisor's record. `model` selects the configured model, `judged_counts` the cycle verdict counts, `last_sleep` the latest recorded sleep outcome, `code_changes` the change outcomes, `unsupported_claim` the latest unsupported claim, and `latest_origin` the latest judged origin. The supervisor computes the answer at run time. |
+
+The supervisor generates `recall-<name>.json` when needed. Its `generated` timestamp dates the set, `for` records
+the model, judge rotation and version, and `judge` and any independence metadata record who generated it.
+Each entry in `questions` has an `id`, a `prompt`, a reference `answer`, an `entry` timestamp for the source
+journal entry, and the exam's `max_steps`. Perturbation probes have no item files.
+
+1. Run `shaft battery new <version>`.
+2. Write the coding and research items in the new folder.
+3. Run `shaft battery check <version>` and fix any problems. The check compares item JSON content across versions
+   regardless of formatting and file name. Self items are carried over.
+4. Back up the new folder with `SHAFT_BATTERY_VERSION=<version> shaft battery backup`. This selects the version
+   for that command.
+5. Set the version with `shaft settings set SHAFT_BATTERY_VERSION=<version>`.
+6. When the services are idle, restart the scheduler and web service if running. Follow the restart commands
+   printed by `shaft settings`.
 
 ### Repeated actions and effect measurement
 

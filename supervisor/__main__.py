@@ -2189,6 +2189,26 @@ def cmd_mind(args) -> int:
 
 def cmd_battery(args) -> int:
     from . import battery
+    if args.action in ("new", "check"):
+        if len(args.names) != 1:
+            sys.exit(f"shaft battery {args.action} <version>")
+        version = args.names[0]
+        try:
+            if args.action == "new":
+                path = battery.new_set(version)
+                print(f"Created {path}. Write the coding and research items, then run "
+                      f"`shaft battery check {shlex.quote(path.name)}`.")
+                return 0
+            problems = battery.check_set(version)
+        except FileExistsError:
+            sys.exit(f"Battery version {version!r} already exists.")
+        except (ValueError, OSError, battery.UnsafePath, battery.TreeTooBig) as err:
+            sys.exit(str(err))
+        if problems:
+            print("\n".join(problems), file=sys.stderr)
+            return 1
+        print(f"Battery version {version!r} passed validation.")
+        return 0
     if args.action == "perturbation":
         from .perturbation import enabled_path
         if len(args.names) != 2 or args.names[1] not in ("on", "off"):
@@ -2848,8 +2868,8 @@ def main(argv: list[str]) -> int:
     p.add_argument("--value-for", default="own_capability,own_record", help="value-regrade: comma-separated beneficiaries")
     p.add_argument("--since", default="", help="value-regrade/pushback-outcome: cycles since DATE (ISO format)")
     p.add_argument("--limit", type=int, default=None, help="value-regrade: newest N matching cycles")
-    p = sub.add_parser("battery", help="the capability battery: run, report, recall (questions), backup, off|on per instance")
-    p.add_argument("action", choices=["run", "report", "recall", "backup", "off", "on", "perturbation"])
+    p = sub.add_parser("battery", help="the capability battery: run, report, recall, backup, new, check, off|on per instance")
+    p.add_argument("action", choices=["run", "report", "recall", "backup", "new", "check", "off", "on", "perturbation"])
     p.add_argument("names", nargs="*")
     p.add_argument("--until", default="", help="run: stop at this time (HH:MM), like the night window")
     p.add_argument("--only", default="", help="run: only these categories (comma-separated)")

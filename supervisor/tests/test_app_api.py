@@ -7,7 +7,7 @@ from __future__ import annotations
 import base64
 import json
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 import os
 import re
 import shutil
@@ -1792,6 +1792,22 @@ class SendTest(AppTest):
         chat["state"] = "ended"
         web_chat.save(chat)
         self.error(self.api("/app/v1/chat/wisp/rename", "POST", {"cid": cid, "title": "x"}), 409, "refused")
+
+    def test_thread_list_cowork_day(self):
+        day = date(2026, 12, 25)
+        cowork = web_chat.cowork_thread("wisp", ME, today=day)
+        ordinary = web_chat.new_thread("wisp", ME, cowork["title"])
+        listed = self.get("/app/v1/threads/wisp")
+        instance = self.get("/app/v1/instances")["instances"][0]
+        rows = {row["id"]: row for row in listed["threads"]}
+        self.assertEqual(rows[cowork["id"]]["cowork"], day.isoformat())
+        self.assertNotIn("cowork", rows[ordinary["id"]])
+
+        cowork["cowork"] = (day + timedelta(days=1)).isoformat()
+        web_chat.save(cowork)
+        updated = self.get("/app/v1/threads/wisp")
+        self.assertNotEqual(updated["threads_rev"], listed["threads_rev"])
+        self.assertNotEqual(self.get("/app/v1/instances")["instances"][0]["threads_rev"], instance["threads_rev"])
 
     def test_send_queue_and_unqueue_target_the_named_thread(self):
         a = self.get("/app/v1/chat/wisp/new", method="POST", data={})["chat"]["id"]

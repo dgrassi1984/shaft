@@ -33,7 +33,7 @@ def has_results(name: str) -> bool:
              for suffix in ("", "-privileged", "-recognition")]
     try:
         return any(p.exists() and p.stat().st_size for p in paths) or any(
-            r.get("category") == "perturbation" for r in _read(SUP_DIR / "battery" / "results" / f"{name}.jsonl"))
+            r.get("category") == "perturbation" for r in battery.current_results(name))
     except (OSError, ValueError):
         return True   # let the selected card explain the unreadable saved data
 
@@ -101,7 +101,7 @@ def _card(name, item):
             report = lambda n: privileged.report(n, item)
             key = "run"
         elif item == "perturbation":
-            rows = [r for r in battery.results(name) if r.get("category") == item]
+            rows = [r for r in battery.current_results(name) if r.get("category") == item]
             report = None
             key = "at"
         else:

@@ -1,5 +1,7 @@
+import Combine
 import Foundation
 import SHAFTKit
+import SwiftUI
 
 /// Which of the sidebar's own sections (Topics, Meetings, Reminders) this device does without, from Settings →
 /// Appearance: their threads are listed together under Other threads, or only in the operator's group they are in.
@@ -36,11 +38,51 @@ enum ThreadListStyle: String, CaseIterable {
     }
 }
 
+enum SidebarCowork {
+    static let storageKey = "appearance.coworkToday"
+    static var title: LocalizedStringKey { "Keep today's Co-work under Unread" }
+    static var detail: LocalizedStringKey { "Shows one open Co-work thread per instance for your local day." }
+
+    static func today(enabled: Bool? = nil, now: Date = Date()) -> CoworkToday {
+        CoworkToday(enabled: enabled ?? UserDefaults.standard.bool(forKey: storageKey), now: now)
+    }
+
+    @MainActor static func rows(in store: InstancesStore, today: CoworkToday) -> [(selection: ChatSelection, thread: ThreadRow)] {
+        today.rows(in: store.instances.map(\.name), threads: store.threads).map { name, thread in
+            (ChatSelection(name, .thread(thread.id)), thread)
+        }
+    }
+}
+
+/// Refresh the local Co-work day even if no thread data changes.
+struct SidebarDayUpdates: ViewModifier {
+    @Binding var now: Date
+    @Environment(\.scenePhase) private var scenePhase
+
+    func body(content: Content) -> some View {
+        content
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
+                .merge(with: NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange))
+                .receive(on: DispatchQueue.main)) { _ in
+                    now = Date()
+                }
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                if phase == .active { now = Date() }
+            }
+    }
+}
+
 extension ThreadGroups {
     /// The sections as this device shows them. A view can pass the stored choices it already observes.
-    static func shown(_ answer: ThreadsResponse, raw: String? = nil, styleRaw: String? = nil) -> ThreadGroups {
-        if ThreadListStyle.stored(styleRaw) == .latest { return .latest(answer) }
-        return ThreadGroups(answer, hidden: SidebarSections.hidden(
-            raw ?? UserDefaults.standard.string(forKey: SidebarSections.storageKey) ?? ""))
+    static func shown(_ answer: ThreadsResponse, raw: String? = nil, styleRaw: String? = nil,
+                      cowork: CoworkToday? = nil) -> ThreadGroups {
+        let groups: ThreadGroups
+        if ThreadListStyle.stored(styleRaw) == .latest {
+            groups = .latest(answer)
+        } else {
+            groups = ThreadGroups(answer, hidden: SidebarSections.hidden(
+                raw ?? UserDefaults.standard.string(forKey: SidebarSections.storageKey) ?? ""))
+        }
+        return groups.excluding(cowork?.thread(in: answer)?.id)
     }
 }

@@ -83,6 +83,7 @@ final class WatchModel: NSObject {
         voice = WatchVoiceSession(speaker: speaker)
         super.init()
         voice.onSend = { [weak self] text, instance in self?.send(text, to: instance) }
+        voice.onResumed = { [weak self] in self?.speakDeferred($0) }
         if let data = UserDefaults.standard.data(forKey: Self.waitingKey),
            let saved = try? JSONDecoder().decode([String: WatchWaitingTurn].self, from: data) {
             for turn in saved.values where turn.isCurrent(at: Date()) {
@@ -141,6 +142,7 @@ final class WatchModel: NSObject {
             checkWaiting(immediately: true)
             retryReceipts()
         }
+        if becameActive { voice.becameActive() }
         if let openTalk { speakDeferred(openTalk) }
         startChecks()
     }

@@ -137,6 +137,106 @@ struct ThreadGroupsTests {
         #expect(!ThreadGroups([row("a"), row("b")], now: now).showsHeaders)
     }
 
+    @Test func coworkTodayAppearsOnceAboveBothListStyles() throws {
+        let custom = CustomThreadGroup(id: "grp-a", name: "Plan")
+        var cowork = row("cowork", pinned: true, unread: true, group: custom.id)
+        cowork.cowork = "2026-03-08"
+        var yesterday = row("yesterday")
+        yesterday.cowork = "2026-03-07"
+        var list = ThreadsResponse(threads: [cowork, yesterday], from: FromRow(line: "", last: nil, unread: false))
+        list.groups = [custom]
+        let at = try #require(ISO8601DateFormatter().date(from: "2026-03-08T12:00:00Z"))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+        let off = CoworkToday(enabled: false, now: at, calendar: calendar)
+        let on = CoworkToday(enabled: true, now: at, calendar: calendar)
+        let top = on.rows(in: ["example"]) { _ in list }.map(\.thread)
+        #expect(off.rows(in: ["example"]) { _ in list }.isEmpty)
+        #expect(top == [cowork])
+        #expect(top.first?.unread == true)
+
+        let grouped = ThreadGroups(list, now: at)
+        let latest = ThreadGroups.latest(list)
+        for groups in [grouped, latest] {
+            #expect(groups.excluding(off.thread(in: list)?.id) == groups)
+            let shown = groups.excluding(on.thread(in: list)?.id)
+            #expect((top + shown.sections.flatMap(\.threads)).map(\.id) == ["cowork", "yesterday"])
+            #expect(shown.sections.allSatisfy { !$0.unread && $0.unreadCount == 0 })
+        }
+        let sections = grouped.excluding(cowork.id).sections
+        #expect(sections.map(\.group) == [.custom(custom), .topics])
+        #expect(sections.first?.threads.isEmpty == true)
+        var onlyCowork = list
+        onlyCowork.threads = [cowork]
+        #expect(ThreadGroups.latest(onlyCowork).excluding(cowork.id).sections.isEmpty)
+        #expect(list.threads == [cowork, yesterday])
+    }
+
+    @Test func coworkTodayFollowsLocalMidnightAcrossDSTAndKeepsInstanceOrder() throws {
+        let iso = ISO8601DateFormatter()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        var before = row("before"), during = row("during"), after = row("after")
+        before.cowork = "2026-03-07"
+        during.cowork = "2026-03-08"
+        after.cowork = "2026-03-09"
+        let main = FromRow(line: "", last: nil, unread: false)
+        let list = ThreadsResponse(threads: [before, during, after], from: main)
+        let second = ThreadsResponse(threads: [during], from: main)
+
+        let cases = [("2026-03-08T07:59:59Z", "before"), ("2026-03-08T08:00:00Z", "during"),
+                     ("2026-03-09T06:59:59Z", "during"), ("2026-03-09T07:00:00Z", "after")]
+        for (stamp, id) in cases {
+            let at = try #require(iso.date(from: stamp))
+            let today = CoworkToday(enabled: true, now: at, calendar: calendar)
+            #expect(today.thread(in: list)?.id == id)
+            #expect(ThreadGroups(list, now: at).excluding(today.thread(in: list)?.id).home(of: id) == nil)
+        }
+        let at = try #require(iso.date(from: "2026-03-09T06:59:59Z"))
+        let today = CoworkToday(enabled: true, now: at, calendar: calendar)
+        let lists = ["b": second, "a": list]
+        let top = today.rows(in: ["b", "missing", "a"]) { lists[$0] }
+        #expect(top.map(\.instance) == ["b", "a"])
+        #expect(top.map(\.thread.id) == ["during", "during"])
+        calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+        let sameTimeInUTC = CoworkToday(enabled: true, now: at, calendar: calendar)
+        #expect(sameTimeInUTC.thread(in: list)?.id == "after")
+        #expect(ThreadGroups(list, now: at).excluding(sameTimeInUTC.thread(in: list)?.id).home(of: "during") != nil)
+    }
+
+    @Test func oldServerCoworkTitleAloneDoesNotPromoteAThread() throws {
+        let json = """
+            {"id":"legacy","title":"Co-work 8 Mar","created":"2026-03-08T12:00:00Z",
+             "line":"","state":"idle","unread":false}
+            """
+        let thread = try SHAFTJSON.decoder().decode(ThreadRow.self, from: Data(json.utf8))
+        let list = ThreadsResponse(threads: [thread], from: FromRow(line: "", last: nil, unread: false))
+        #expect(thread.cowork == nil)
+        #expect(CoworkToday(enabled: true, now: thread.created).thread(in: list) == nil)
+    }
+
+    @Test func coworkTodayIsStillAMoveAnchorButNotAVisibleNeighbour() {
+        let before = row("before"), a = row("a"), b = row("b")
+        var cowork = row("cowork")
+        cowork.cowork = "2026-03-08"
+        let first = ThreadGroups([before, cowork, a, b], now: now).excluding(cowork.id)
+        #expect(first.move("a", by: -1) == .init(id: "a", after: nil))
+        #expect(first.move("before", by: 1) == .init(id: "before", after: "a"))
+        #expect(first.drop(in: .topics, from: 0, to: 2) == .init(id: "before", after: "a"))
+        #expect(first.move("cowork", by: 1) == nil)
+
+        let anchored = ThreadGroups([cowork, a, b], now: now).excluding(cowork.id)
+        #expect(anchored.move("b", by: -1) == .init(id: "b", after: "cowork"))
+        #expect(anchored.drop(in: .topics, from: 1, to: 0) == .init(id: "b", after: "cowork"))
+
+        let group = CustomThreadGroup(id: "grp-a", name: "Plan")
+        cowork.groupID = group.id
+        let soon = row("soon", kind: "meeting", movable: false, group: group.id)
+        let only = row("only", group: group.id)
+        let single = ThreadGroups([soon, cowork, only], groups: [group], now: now).excluding(cowork.id)
+        #expect(single.drop(in: .custom(group), from: 1, to: 0) == nil)
+    }
+
     @Test func latestMixesAllThreadsOnceAndKeepsPinOrder() throws {
         let custom = CustomThreadGroup(id: "grp-a", name: "Plan")
         let event = ThreadEvent(start: now.addingTimeInterval(86400), end: now.addingTimeInterval(90000),

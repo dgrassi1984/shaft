@@ -2718,7 +2718,7 @@ def _act_crowd(name: str, web_chat) -> None:
     from supervisor import core, event_threads, order, reminder_threads
     now = datetime.now().astimezone().replace(microsecond=0)
 
-    def thread(title: str, days: float, said: str | None = None, ended: bool = False) -> dict:
+    def thread(title: str, days: float, said: str | None = None, ended: bool = False, cowork: str | None = None) -> dict:
         chat = web_chat.new_thread(name, ME, title)
         at = (now - timedelta(days=days)).isoformat()
         chat["created"] = at
@@ -2727,10 +2727,13 @@ def _act_crowd(name: str, web_chat) -> None:
                              {"role": "assistant", "ts": at, "content": f"Noted: {said.lower()}"}]
         if ended:
             chat["state"], chat["ended"] = "ended", at
+        if cowork:
+            chat["cowork"] = cowork
         web_chat.save(chat)
         return chat
 
-    for title, days in (("Co-work 15 Dec", 0.1), ("The Fracture", 0.3), ("Investments", 1), ("Bilancio Familiare", 2),
+    thread(f"Co-work {now.day} {now:%b}", 0.1, said="A Co-work exchange", cowork=now.date().isoformat())
+    for title, days in (("The Fracture", 0.3), ("Investments", 1), ("Bilancio Familiare", 2),
                         ("Argentina", 4), ("Derivix", 7), ("Regali", 9)):
         thread(title, days, said=f"About {title}")
     for title, days in (("Casa Montagna", 16), ("Airbnb", 19), ("Università", 25), ("Old fundraising notes", 40)):

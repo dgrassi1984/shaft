@@ -302,7 +302,7 @@ Returns `{"threads": [...], "from": {"line": str, "last": timestamp or null, "un
 "waiting": str or null, "failed": bool}}`. Main's `state` and `waiting` describe its own conversation, like a topic's (`idle` before its first message).
 The response also has `threads_rev`, the same string returned in the instance row. It changes on creation,
 rename, kind, close, state changes including waiting, failed outcomes, pins, a thread's `updated` (so its row's time and
-place), its calendar event (when it moves, is cancelled, or ends, which moves its row), and custom group changes
+place), its calendar event (when it moves, is cancelled, or ends, which moves its row), its Co-work day, and custom group changes
 (including empty groups). It stays stable otherwise.
 Threads are the open conversations, pinned first (the last pinned on top), then the threads of upcoming calendar
 events by start, then by `updated`, newest first, or in the operator's hand order once he moved one (§3.2). The list's
@@ -315,6 +315,7 @@ contains each visible open thread once. Each row has:
 | `id` | str | The chat id used by feed and action routes |
 | `title` | str | The chosen title, or first-message title |
 | `group_id` | str or null | The custom group the thread belongs to (§3.2); null when ungrouped or the group is gone |
+| `cowork` | str, optional | The Co-work day in `YYYY-MM-DD` form. Only present on Co-work threads. |
 | `kind` | str | `"meeting"` (a calendar event's thread, with `event`), `"reminder"` (a reminder's thread, `reminder_threads.thread_ids`), or `"topic"` (any other thread); absent from a server before thread kinds |
 | `created` | timestamp or null | When the thread opened |
 | `last` | timestamp or null | Newest instance item in this thread's feed |
@@ -429,12 +430,13 @@ previous list on refusal, show the error and fetch the list again.
 Even one custom group makes the app show section headers. Under Settings → Appearance → Sidebar sections,
 the operator can hide Topics, Meetings and Reminders on this device. Threads of a hidden section appear under
 Other threads if ungrouped, or only in their custom group if grouped. Pinned and Older keep their sections.
-The Thread list choice on the same device defaults to Groups. Latest message shows every open thread once in
+The Thread list choice on the same device defaults to Groups. Latest message combines the sections into
 one list, with pins in the server's order and the rest by `updated`, falling back to `last` then `created`,
 newest first. Ties keep the server's order. Group headers, folding, moving threads and group commands are
 absent in this view. The server's hand order and group membership stay intact. The instance row's menu also
 has Sort by Latest Message. The web list is unchanged: ungrouped threads appear under Other threads below
-the custom groups.
+the custom groups. In either app style, Keep today's Co-work under Unread moves matching `cowork` rows above
+the instance list for the device's local day.
 
 #### Group context
 
@@ -3577,7 +3579,7 @@ to `count`.
 | `detail` | str or null | The proposed event time, the reminder body's first line, or the number of messages waiting for a contact, when available. For a meeting, `Needs an account`, `1 voice to name` or `3 voices to name`, joined with ` · ` when both apply. |
 | `at` | timestamp or null | When the item started waiting, the contact's latest message time, or the time the meeting became ready. |
 | `until` | timestamp or null | The approval expiry, if any. |
-| `cid` | str or null | The app thread ID or `from` for Main, when the item opens a chat. |
+| `cid` | str or null | The app thread ID or `from` for Main, when the item opens a chat. A message shown in a thread that has since ended keeps that thread, read-only. |
 | `key` | str or null | The feed item key for a question. |
 | `file` | str or null | The question's filename as accepted by `POST /app/v1/chat/<n>/answer` (§6). |
 | `choices` | object or null | The question's choice options, in the form `{options: [{label, detail}], multiple}`, when present. |
@@ -3992,6 +3994,8 @@ variable path parts. Catalog keys use format placeholders for arguments.
 The app records requests that change something or fail, and reads of 250 ms or more. A periodic read is recorded when
 it fails or takes over a second; one the server holds open is recorded only when it fails. An outage is one failed read,
 then a `wait` named `offline` with its length. Main-thread stalls are recorded while the app is in front.
+The iPhone also records a `notice` named `watch_sound` each time the Apple Watch's conversation loses its sound: why
+(`loss`), the system's error (`code`), how long it had been open (`ms`) and whether it now waits for Resume (`paused`).
 
 The server adds the platform, version and build as `p`, `v` and `b`. Reports read daily files by local arrival
 date and deduplicate by `(s, q)`. See [interaction log safety](safety.md#native-app-interaction-log).

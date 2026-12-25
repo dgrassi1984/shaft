@@ -728,7 +728,7 @@ def _thread_kind(cid: str, is_meeting: bool, reminder_ids: set[str]) -> str:
 
 def _threads_rev(n: str, chats: list[dict], context=None) -> str:
     """Refetch rows when titles, kinds, lifecycle, waiting state, pins, a thread's last update (its time and place) or
-    its calendar event (and whether it is still upcoming, which moves it), or custom groups change."""
+    its calendar event (and whether it is still upcoming, which moves it), Co-work day or custom groups change."""
     from . import event_threads, reminder_threads, web_chat
     reminder_ids = reminder_threads.thread_ids(n)
     rows = [(c["id"], web_chat.title(c), _thread_kind(c["id"], bool(c.get("event")), reminder_ids),
@@ -739,6 +739,8 @@ def _threads_rev(n: str, chats: list[dict], context=None) -> str:
     state = [order.thread_pins_rev(n), order.thread_order_rev(n), thread_groups.rev(n), rows,
              web_chat.failed(web_chat.from_chat(n))]
     state.append(group_context.snapshot(n) if context is None else context)
+    if cowork := [(c["id"], c["cowork"]) for c in chats if c.get("cowork")]:
+        state.append(cowork)
     return hashlib.sha256(json.dumps(state).encode()).hexdigest()[:16]
 
 
@@ -909,6 +911,7 @@ def _threads(req: Request, n: str, group: dict | None = None) -> Response:
         {"id": c["id"], "title": web_chat.title(c),
          "kind": _thread_kind(c["id"], bool(c.get("event")), reminder_ids),
          "artifact": c.get("artifact"), "group_id": c["group_id"],
+         **({"cowork": c["cowork"]} if c.get("cowork") else {}),
          "created": stamp(c.get("created")), "pinned": c["pinned"],
          "movable": c["movable"],
          "updated": stamp(c["updated"]),

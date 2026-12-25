@@ -79,17 +79,20 @@ final class MacState {
     /// Walk the same visible order the sidebar draws.
     func step(_ by: Int) {
         guard let store else { return }
-        var rows: [ChatSelection] = []
+        let cowork = SidebarCowork.today()
+        let top = SidebarCowork.rows(in: store, today: cowork).map(\.selection)
+        var rows = top
         for row in store.instances {
             rows.append(ChatSelection(row.name, store.defaultRef(row.name)))
-            if SidebarDisclosure.expanded(row.name) {
-                rows += store.threads(row.name).map { ThreadGroupFolding.visible(row.name, $0) }?
-                    .map { ChatSelection(row.name, .thread($0.id)) } ?? []
+            if SidebarDisclosure.expanded(row.name), let list = store.threads(row.name) {
+                rows += ThreadGroupFolding.visible(row.name, ThreadGroups.shown(list, cowork: cowork))
+                    .map { ChatSelection(row.name, .thread($0.id)) }
             }
         }
         guard !rows.isEmpty else { return }
-        let index = shownSelection.flatMap { chosen in
-            rows.firstIndex(of: chosen) ?? rows.firstIndex { $0.instance == chosen.instance }
+        let current = sidebarPlace == .chat || top.isEmpty ? shownSelection : nil
+        let index = current.flatMap { chosen in
+            rows.firstIndex(of: chosen) ?? rows.firstIndex(of: ChatSelection(chosen.instance, store.defaultRef(chosen.instance)))
         } ?? (by > 0 ? -1 : 0)
         open(rows[(index + by + rows.count) % rows.count])
     }
@@ -111,7 +114,8 @@ final class MacState {
     /// Move Thread Up / Down (⌥⌘↑/↓) / to Top: the thread on screen among its instance's unpinned threads.
     func moveThread(_ offset: Int?) {
         guard let store, let chosen = shownSelection, case .thread(let id) = chosen.ref,
-              let move = store.threads(chosen.instance).flatMap({ ThreadGroups.shown($0).move(id, by: offset) }) else { return }
+              let list = store.threads(chosen.instance),
+              let move = ThreadGroups.shown(list, cowork: SidebarCowork.today()).move(id, by: offset) else { return }
         Task { await store.moveThread(chosen.instance, id: move.id, after: move.after) }
     }
 
@@ -313,6 +317,9 @@ struct MacChats: View {
     @Environment(ContactsStore.self) private var contactsStore
     @Environment(MeetingPrompter.self) private var meetingPrompts
     @AppStorage(ThreadListStyle.storageKey) private var styleRaw = ThreadListStyle.groups.rawValue
+    @AppStorage(SidebarSections.storageKey) private var hiddenRaw = ""
+    @AppStorage(SidebarCowork.storageKey) private var coworkToday = false
+    @State private var sidebarNow = Date()
     @State private var contactsVisit = 0
     @State private var presence = MacPresence()
     @State private var closing: PageCloseDelegate?
@@ -482,7 +489,10 @@ struct MacChats: View {
             state.contactOpen = nil                          // a contact of this pairing, not of the next one
             state.menu.publish(MacMenu.Snapshot())
         }
-        .onChange(of: MacMenu.snapshot(state, hasContacts: contactsStore.hasConversations, styleRaw: styleRaw), initial: true) {
+        .modifier(SidebarDayUpdates(now: $sidebarNow))
+        .onChange(of: MacMenu.snapshot(state, hasContacts: contactsStore.hasConversations, styleRaw: styleRaw,
+                                      hiddenRaw: hiddenRaw, cowork: SidebarCowork.today(enabled: coworkToday, now: sidebarNow)),
+                  initial: true) {
             _, now in state.menu.publish(now)
         }
         .onChange(of: styleRaw) { MacMenu.refreshItems() }
