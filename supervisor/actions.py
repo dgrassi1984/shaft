@@ -63,7 +63,7 @@ OPERATOR_TOOLS = {
     'map_show': 'reversible', 'map_usual': 'reversible',
     'drive_search': 'read', 'drive_read': 'read', 'drive_download': 'read',
     'gchat_search': 'read', 'gchat_read': 'read', 'gchat_download': 'read',
-    'browser_tabs': 'read', 'browser_read': 'read', 'browser_image': 'read', 'screen_look': 'read',
+    'browser_tabs': 'read', 'browser_read': 'read', 'browser_image': 'read', 'screen_look': 'read', 'screen_point': 'read',
     # opens a public page in a background tab with the operator's session: a page load, never a click, form or post
     'browser_open': 'read', 'browser_look': 'read',
     'browser_act': 'reversible',  # Consequential clicks only put a card in front of the operator.

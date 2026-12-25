@@ -3874,8 +3874,8 @@ on an unlinked host and 120-second sweep.
 
 | Route under `/app/v1` | Request | Response |
 |---|---|---|
-| `POST /screen/link` | `{host, device, version, permission}`. The host is 32 hexadecimal digits. `device` is the Mac's name, `permission` whether SHAFT has Screen Recording. | `{ok: true}` |
-| `GET /screen/work` | Query `host`, `wait` (0 to 25 seconds, default 0) and `idle`: whole seconds since the operator last used this Mac's keyboard or mouse. | `{request: null}` or `{request: {id, op: "look", args: {scope, never}}}` |
+| `POST /screen/link` | `{host, device, version, permission, sharing?}`. The host is 32 hexadecimal digits. `device` is the Mac's name, `permission` whether SHAFT has Screen Recording, `sharing` `{instance, app}` while the operator shares one window of this Mac with an instance. | `{ok: true, sharing: true}`: the server takes shared windows |
+| `GET /screen/work` | Query `host`, `wait` (0 to 25 seconds, default 0) and `idle`: whole seconds since the operator last used this Mac's keyboard or mouse. | `{request: null}` or `{request: {id, op, args}}`: `look` with `{scope, never, instance, shared}`, or `point` with these and `{text, row, column, note}` |
 | `POST /screen/answer` | `{host, id, ok: true, result: {jpeg, scope, app, bundle, title, width, height}}` or `{host, id, ok: false, error, message}`. The body limit is 30 MB. | `{ok: true}`; `409 conflict` as for the browser |
 | `GET /screen` | No fields. | `{macs: [{device, version, permission, seen}]}` for live hosts |
 
@@ -3884,6 +3884,15 @@ of that window, SHAFT and the never apps left out). `never` lists bundle ids the
 the answer's `bundle` against it again. Errors are `no-permission`, `locked`, `never`, `no-window` and `failed`. The
 request goes to the Mac the operator used last, as each Mac said on its latest work call (`now − idle` when the call
 arrived; a call waits up to 25 seconds, so after a switch between two Macs the first look can still go to the other).
+
+**A shared window.** While a host's link names an instance in `sharing`, that instance's looks go to that host with
+`shared: true`, and the answer's `scope` must be `shared`: the server refuses any other. The result adds `lines`, the
+text read in the window, one string per row (at most 400). The host links again at once when sharing starts or stops.
+`point` goes only to a host sharing with that instance: the app reads the window, looks for `text` (with `row`, another
+text on its row, and `column`, one above or below it, when given) and outlines it if it is there once. Its result is
+`{pointed, bundle, matches}`; `matches` lists the rows (at most 5) where it is when it is there more than once. More
+errors: `not-shared` and `paused` (the window is minimised, hidden, on another desktop, or the
+screen is locked; for a point, also when another window covers the text).
 
 ## 28. Calendar
 

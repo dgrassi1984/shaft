@@ -35,6 +35,7 @@ struct SHAFTApp: App {
         Window("SHAFT", id: MacRoot.windowID) {
             MacRoot(model: delegate.model, state: delegate.state, setup: delegate.setup, recorder: delegate.meetings)
                 .environment(\.appUpdates, delegate.updates)
+                .environment(\.sharedWindow, delegate.screenHost.shared)
                 .environment(delegate.meetingPrompts)
                 .environment(delegate.meetingEnd)
                 .environment(delegate.locationSharing)
@@ -131,6 +132,7 @@ struct SHAFTApp: App {
             meetingItems
             Divider()
             CoworkMenuItems(session: delegate.cowork, open: delegate.openCoworkThread)
+            SharedWindowMenuItems(shared: delegate.screenHost.shared)
         } label: {
             MeetingMenuLabel(recorder: delegate.meetings, coworkListening: delegate.cowork.showsBadge,
                              coworkFlash: delegate.cowork.flash)

@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+import json
+
 from . import core
 
 
@@ -140,6 +142,9 @@ def _granted(a: dict) -> list[str]:
     if (a.get("screen") or {}).get("on"):
         lines.append("their Mac's screen: the window in front or the whole screen, which you may look at with "
                      "screen_look when they ask" + (" or while you work alone" if a["screen"]["alone"] else ""))
+        if app := a["screen"].get("sharing"):
+            lines.append(f"one window of their Mac, in {json.dumps(app, ensure_ascii=False)}, which they share with you now: "
+                         "screen_look sees only that window, and screen_point outlines a text in it for them")
     granted_printers = [p["name"] for p in a.get("printers", []) if p.get("granted")]
     if granted_printers:
         lines.append(f"the operator's printers {', '.join(granted_printers)}: you may print a file of your folder on "

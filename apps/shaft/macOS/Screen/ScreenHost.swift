@@ -9,6 +9,10 @@ import UniformTypeIdentifiers
 @MainActor @Observable
 final class ScreenHost: NSObject {
     private(set) var isLinked = false
+    /// The window the operator shares with an instance, when he shares one.
+    let shared = SharedWindow()
+    @ObservationIgnored private var mustLink = false
+    @ObservationIgnored private var linkedSharing: SharedWindow.Session?
     private var client: APIClient?
     private var polling: Task<Void, Never>?
     private var previousApp: NSRunningApplication?
@@ -24,6 +28,13 @@ final class ScreenHost: NSObject {
     }()
 
     func trackWorkspace() {
+        shared.isLocked = { [weak self] in self?.isLocked ?? true }
+        shared.changed = { [weak self] in
+            // At once, not at the next poll: the instance may answer his next message within a second.
+            guard let self, let client else { return }
+            mustLink = true
+            Task { try? await self.link(client) }   // failed, the relay does it before it asks for work again
+        }
         let workspace = NSWorkspace.shared
         remember(workspace.frontmostApplication)
         workspace.notificationCenter.addObserver(self, selector: #selector(appActivated(_:)),
@@ -68,27 +79,46 @@ final class ScreenHost: NSObject {
         polling = nil
         self.client = client
         isLinked = false
+        shared.stop()   // it was shared through the server left
+        shared.isSupported = false
         if let client {
             polling = Task { [weak self] in await self?.relay(client) }
         }
     }
 
-    private func relay(_ client: APIClient) async {
+    private func link(_ client: APIClient) async throws {
         let device = String((Host.current().localizedName ?? "Mac").unicodeScalars.prefix(100))
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        let sharing = shared.session
+        mustLink = false
+        defer { if shared.session != sharing { mustLink = true } }
+        let supported = try await client.linkScreen(
+            host: host, device: device, version: String(version.unicodeScalars.prefix(100)),
+            permission: CGPreflightScreenCaptureAccess(),
+            sharing: sharing.map { .init(instance: $0.instance, app: $0.window.app) })
+        linkedSharing = sharing
+        guard self.client === client else { return }
+        shared.isSupported = supported
+        if shared.session != sharing { try await link(client) }   // changed meanwhile: the last word is the current one
+    }
+
+    private func relay(_ client: APIClient) async {
         var linkedPermission: Bool?
         var pendingAnswer: ScreenAnswer?
+        var answersSession: SharedWindow.Session?
         var delay = 1
 
         while !Task.isCancelled {
             do {
                 let permission = CGPreflightScreenCaptureAccess()
-                if linkedPermission != permission {
-                    try await client.linkScreen(host: host, device: device, version: String(version.unicodeScalars.prefix(100)),
-                                                permission: permission)
+                if linkedPermission != permission || mustLink || linkedSharing != shared.session {
+                    try await link(client)
                     try Task.checkCancellation()
                     linkedPermission = permission
                     isLinked = true
+                }
+                if let session = answersSession, session != shared.session, let answer = pendingAnswer {
+                    pendingAnswer = answer.withdrawn()   // he stopped sharing before it was sent
                 }
                 if let answer = pendingAnswer {
                     do {
@@ -102,7 +132,14 @@ final class ScreenHost: NSObject {
                     let idle = ScreenCapturePolicy.localIdleTime()
                     if let work = try await client.screenWork(host: host, idleSeconds: idle) {
                         try Task.checkCancellation()
-                        pendingAnswer = await capture(work)
+                        // The Mac decides: an instance he shares a window with sees that window, also when the server had
+                        // not heard of it yet.
+                        let session = shared.session.flatMap { $0.instance == work.args.instance ? $0 : nil }
+                        answersSession = session
+                        pendingAnswer = session != nil || work.args.shared == true ? await sharedAnswer(work) : await capture(work)
+                        if session == nil, shared.session?.instance == work.args.instance {   // shared while it was captured
+                            pendingAnswer = pendingAnswer?.withdrawn()
+                        }
                     }
                     delay = 1
                 } catch let error as APIError where error.status == 409 {
@@ -124,6 +161,37 @@ final class ScreenHost: NSObject {
         guard let session = CGSessionCopyCurrentDictionary() as? [String: Any] else { return true }
         return screenSaverRunning || session["CGSSessionScreenIsLocked"] as? Bool == true
             || session["kCGSSessionOnConsoleKey"] as? Bool == false
+    }
+
+    /// A request for the window the operator shares: that window, or a refusal; never another.
+    private func sharedAnswer(_ request: ScreenWork.Request) async -> ScreenAnswer {
+        func failure(_ code: ScreenAnswer.Failure, _ message: String) -> ScreenAnswer {
+            ScreenAnswer(host: host, id: request.id, error: code, message: message)
+        }
+        if ScreenCapturePolicy.isNever(shared.session?.window.bundle, in: Set(request.args.never)) {
+            return failure(.never, "The shared window's app is on the never list.")
+        }
+        do {
+            switch request.op {
+            case .point:
+                return ScreenAnswer(host: host, id: request.id, pointer: try await shared.point(request.args))
+            case .look:
+                let seen = try await shared.look(request.args)
+                let (image, jpeg) = try Self.encoded(seen.image)
+                return ScreenAnswer(host: host, id: request.id,
+                                    result: .init(jpeg: jpeg, scope: .shared, app: seen.window.app, bundle: seen.window.bundle,
+                                                  title: seen.window.title, width: image.width, height: image.height,
+                                                  lines: seen.lines))
+            }
+        } catch SharedWindow.Trouble.notShared {
+            return failure(.notShared, "No window is shared with this instance.")
+        } catch SharedWindow.Trouble.paused {
+            return failure(.paused, "The shared window is out of sight.")
+        } catch SharedWindow.Trouble.noPermission {
+            return failure(.noPermission, "Screen Recording is off for SHAFT.")
+        } catch {
+            return failure(.failed, "SHAFT could not read the shared window.")
+        }
     }
 
     private func capture(_ request: ScreenWork.Request) async -> ScreenAnswer {
@@ -175,17 +243,15 @@ final class ScreenHost: NSObject {
                 let scale = CGFloat(filter.pointPixelScale)
                 configuration.width = Int((display.frame.width * scale).rounded())
                 configuration.height = Int((display.frame.height * scale).rounded())
+            case .shared:
+                return failure(.notShared, "No window is shared with this instance.")  // `sharedAnswer` answers these
             }
 
             try Task.checkCancellation()
             if let problem = unavailable() { return problem }
             let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
             if let problem = unavailable() { return problem }
-            let resized = try Self.resizeForJPEG(image)
-            var jpeg = try Self.jpeg(resized, quality: 0.7)
-            if let quality = ScreenCapturePolicy.jpegRetryQuality(bytes: jpeg.count) {
-                jpeg = try Self.jpeg(resized, quality: quality)
-            }
+            let (resized, jpeg) = try Self.encoded(image)
             return ScreenAnswer(host: host, id: request.id,
                                 result: .init(jpeg: jpeg, scope: scope,
                                               app: blocked ? "" : front?.localizedName ?? "",
@@ -195,6 +261,13 @@ final class ScreenHost: NSObject {
         } catch {
             return unavailable() ?? failure(.failed, "SHAFT could not capture the screen.")
         }
+    }
+
+    private static func encoded(_ image: CGImage) throws -> (image: CGImage, jpeg: Data) {
+        let resized = try resizeForJPEG(image)
+        let data = try jpeg(resized, quality: 0.7)
+        guard let quality = ScreenCapturePolicy.jpegRetryQuality(bytes: data.count) else { return (resized, data) }
+        return (resized, try jpeg(resized, quality: quality))
     }
 
     private static func resizeForJPEG(_ image: CGImage) throws -> CGImage {

@@ -1151,6 +1151,25 @@ app offers it during setup and in Access. macOS asks again from time to time whe
 There are 10 looks per run. The image reaches the model provider and can show anything on screen, including other
 people's messages; SHAFT labels it as not written by the operator. Nothing clicks, types or navigates.
 
+**Share one window.** In the Mac app, + → Share a Window… in a conversation shares one window with that instance. It
+needs the same switch. While it lasts:
+
+- `screen_look` shows the instance only that window, with the text the Mac reads in it. SHAFT keeps no
+  copy of the image: it passes through temporary files that are deleted once read. The question goes to the vision model
+  at once.
+- `screen_point(text, row="", column="", note="")` outlines a text in it for about 25 seconds: a cell, a clause, a
+  button. The Mac finds the text itself and outlines it only if it is there once, so a wrong guess points at nothing.
+  In a table, `row` and `column` tell two equal cells apart. The outline follows the window, hides while another window
+  covers it and goes when the text under it changes. A window over that spot is read only to see whether it is
+  transparent there, as another tool's overlay over the whole screen is; nothing of it is kept or sent. There are
+  30 pointers per run.
+
+A panel at the bottom of the screen names the instance and the window, with Stop. The menu bar item and the + menu stop it
+too. It pauses while the window is minimised, hidden or on another desktop or the screen is locked, and ends when the
+window closes, SHAFT quits or Screen Recording is turned off. When it ends, the instance is back to looking at the front
+window or the screen when asked. Text recognition runs on the Mac. It can miss small text or misread a character: then
+nothing is outlined.
+
 ## Contacts
 
 The paired app can link an operator's instance with an instance on another SHAFT server. Run `shaft contacts setup`

@@ -179,7 +179,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/reply_links.py` | — | `records`, `record` |
 | `supervisor/runner.py` | `Busy`, `Presence`, `RunRefused`, `Turn`, `Warm` | `settling`, `sharing`, `run_lock`, `busy_with`, `judge_ok`, `spawn_recover`, `model_server`, `sharing_model`, `request_yield`, `replying`, `waiting_replies`, `reply_running`, `Reply`, `api_talks`, `open_conversations`, `is_busy`, `enforce_journal`, `enforce_core`, `run_agent`, `rebuild_env`, `agent_command`, `stage_docs`, `end_all_runs`, `stop_runs_on_signal`, `regate_held`, `regate_all`, `run_conversation`, `warm_pids`, `end_warm` |
 | `supervisor/sandbox.py` | — | `user_folder`, `profile`, `protected_code`, `run_profile`, `job_profile`, `agent_env`, `wrap` |
-| `supervisor/screen.py` | — | `captures`, `keep`, `bundle_id`, `unavailable`, `link`, `macs`, `access`, `work`, `answer`, `look` |
+| `supervisor/screen.py` | — | `captures`, `keep`, `bundle_id`, `unavailable`, `link`, `shared_app`, `macs`, `access`, `work`, `answer`, `look`, `point` |
 | `supervisor/selfhosted.py` | — | `serves`, `server`, `host_port`, `think_budget`, `open_reply`, `complete`, `stream` |
 | `supervisor/served.py` | `Record` | `canonical_args`, `args_digest`, `episode_args`, `fingerprint`, `matches`, `begin`, `run_event`, `keep` |
 | `supervisor/server_restart.py` | `Refused` | `status`, `stale_services`, `open_work`, `command`, `start` |
