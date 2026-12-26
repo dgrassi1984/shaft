@@ -114,7 +114,7 @@ import WebKit
 ///     work                          open Work in the main window
 ///     workdetail <id>|<inst> <id>|<n>|routines|upkeep|cycle
 ///                                   open Work and show that work's detail (1-based index, work id, routines or upkeep)
-///     settingsshot <pane> | <name>  the Settings window on that pane (general, appearance, notifications, instances,
+///     settingsshot <pane> | <name>  the Settings window on that pane (general, appearance, notifications, permissions, instances,
 ///                                   server, supervisor, serverKeys, device), drawn off screen at 760×560 to <name>.png
 ///                                   (SHAFT_DEV_SETTINGS_HEIGHT sets a taller window); instancesettingsshot <instance>
 ///                                   <pane> | <name> the same for an instance's settings

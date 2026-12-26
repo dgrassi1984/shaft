@@ -362,7 +362,8 @@ extension CarVoiceState {
     static func problemTitles(_ problem: VoiceStartProblem) -> [String] {
         let short = switch problem.fix {
         case .downloadModel: "Speech model needed"
-        case .openSettings: "Microphone not allowed"
+        case .openSettings(.microphone): "Microphone not allowed"
+        case .openSettings(.speechRecognition): "Speech recognition not allowed"
         case nil: "Voice mode did not start"
         }
         return [problem.message, short]

@@ -4,7 +4,7 @@ import SwiftUI
 /// The setup wizard (first launch with no SHAFT installed): the steps in a sidebar, each done, current or still to
 /// come, the step on screen beside it, and Back and Continue at the bottom right. Where it is persists in `setup.state`
 /// (MacSetup), so reopening the app resumes there. After Install, on the pairing it made: Model, Your instance (created
-/// as Continue leaves it), Access, Voice and screen, How it works alone, and Say hello. The last step opens the
+/// as Continue leaves it), Access, Permissions and voice, How it works alone, and Say hello. The last step opens the
 /// instance's chat and ends the wizard. The steps' work is SetupSteps'; what Continue waits for is SetupContinue's.
 struct SetupWizard: View {
     let setup: MacSetup
@@ -79,7 +79,7 @@ struct SetupWizard: View {
             case .access:
                 page { AccessStepView(setup: setup, session: session, steps: setup.steps) }
             case .voiceAndScreen:
-                page { VoiceAndScreenStepView() }
+                page { VoiceAndScreenStepView(instance: setup.state.createdInstance, isPaired: session.isPaired && !session.isDemo) }
             case .alone:
                 page { AloneStepView(setup: setup, session: session, steps: setup.steps) }
             case .hello:
@@ -253,7 +253,7 @@ struct SetupSidebar: View {
         case .model: "Model"
         case .instance: "Your instance"
         case .access: "Access"
-        case .voiceAndScreen: "Voice and screen"
+        case .voiceAndScreen: "Permissions and voice"
         case .alone: "How it works alone"
         case .hello: "Say hello"
         }

@@ -202,8 +202,8 @@ struct CoworkSettingsPane: View {
     @ViewBuilder
     private func startFix(_ problem: VoiceStartProblem) -> some View {
         switch problem.fix {
-        case .openSettings:
-            Button("Open Settings") { if let url = VoiceSystemSettings.url { openURL(url) } }
+        case .openSettings(let settings):
+            Button("Open Settings") { if let url = settings.url { openURL(url) } }
             Button("Try again") { session.prepareDictation() }
         case .downloadModel(let language):
             let download = VoiceModelDownload.shared

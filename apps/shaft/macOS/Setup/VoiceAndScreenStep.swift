@@ -2,73 +2,50 @@ import SHAFTKit
 import SwiftUI
 
 struct VoiceAndScreenStepView: View {
+    let instance: String?
+    let isPaired: Bool
+    @Environment(AppModel.self) private var model
+    @Environment(\.coworkSession) private var cowork
     @AppStorage(SidebarCowork.storageKey) private var coworkToday = false
-    @State private var microphone = VoicePermissions.microphone()
-    @State private var speech = VoicePermissions.speechRecognition()
-    @State private var askingMicrophone = false
-    @State private var askingSpeech = false
+    @AppStorage(MeetingPrompter.calendarKey) private var suggestCalendar = false
+    @AppStorage(MeetingPrompter.callsKey) private var suggestCalls = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s16) {
-            Text("Voice and screen").font(.largeTitle.bold()).foregroundStyle(Color.textPrimary)
-            AccessNote("Optional: each one can be allowed now or later, when you first use it.")
+            Text("Permissions and voice").font(.largeTitle.bold()).foregroundStyle(Color.textPrimary)
+            AccessNote("Everything here is optional. You can change these choices later in Settings.")
+            MacPermissionRows(permissions: [.notifications, .microphone, .speech, .screen, .systemAudio], app: model)
+            AccessNote("To let an instance look at your screen when you ask, turn it on in that instance’s Settings → Access.")
             VStack(alignment: .leading, spacing: Design.Space.s8) {
-                Text("Microphone").font(.headline)
-                AccessNote("To talk with your instance, use Co-work and dictate messages.")
-                Text(status(microphone)).font(.callout)
-                Button("Allow microphone") {
-                    askingMicrophone = true
-                    Task {
-                        _ = await VoicePermissions.requestMicrophone()
-                        microphone = VoicePermissions.microphone()
-                        askingMicrophone = false
-                    }
-                }
-                .disabled(askingMicrophone || microphone != .notDetermined)
-                Toggle(SidebarCowork.title, isOn: $coworkToday)
-                AccessNote(SidebarCowork.detail)
-            }
-            VStack(alignment: .leading, spacing: Design.Space.s8) {
-                Text("Speech recognition").font(.headline)
-                AccessNote("Turn what you say into text on this Mac.")
-                Text(status(speech)).font(.callout)
-                Button("Allow speech recognition") {
-                    askingSpeech = true
-                    Task {
-                        speech = await VoicePermissions.requestSpeechRecognition()
-                        askingSpeech = false
-                    }
-                }
-                .disabled(askingSpeech || speech != .notDetermined)
+                Text("Speech models").font(.headline)
                 SpeechModelRow(language: .en)
                 SpeechModelRow(language: .it)
             }
             VStack(alignment: .leading, spacing: Design.Space.s8) {
-                Text("Screen Recording").font(.headline)
-                AccessNote("So your instance can look at the window in front or your screen when you ask, as in \"do you see anything wrong here?\". Turn it on per instance in Access.")
-                ScreenRecordingPermissionRows()
+                Text("Co-work").font(.headline)
+                if isPaired, let cowork, let instance {
+                    Toggle("Enable Co-work", isOn: Binding(get: { cowork.enabled }, set: { on in
+                        if on { cowork.instance = instance }
+                        cowork.setEnabled(on)
+                    }))
+                    AccessNote("While Co-work is on, SHAFT listens on this Mac for your instance’s name or the talk shortcut.")
+                } else {
+                    AccessNote("After setup, you can turn on listening in Settings → Co-work.")
+                }
+                Toggle(SidebarCowork.title, isOn: $coworkToday)
+                AccessNote(SidebarCowork.detail)
+            }
+            VStack(alignment: .leading, spacing: Design.Space.s8) {
+                Text("Suggest recording").font(.headline)
+                Toggle("Before calendar meetings", isOn: $suggestCalendar)
+                Toggle("When a call starts", isOn: $suggestCalls)
+                AccessNote("SHAFT offers to record. Recording starts when you click Record.")
             }
             VStack(alignment: .leading, spacing: Design.Space.s8) {
                 Text("Share menu", tableName: "ShareMenu").font(.headline)
                 ShareMenuToggle.explanation.font(.footnote).foregroundStyle(Color.textSecondary)
                 ShareMenuToggle()
             }
-        }
-        .task {
-            while !Task.isCancelled {
-                microphone = VoicePermissions.microphone()
-                speech = VoicePermissions.speechRecognition()
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
-            }
-        }
-    }
-
-    private func status(_ status: VoicePermissions.Status) -> LocalizedStringKey {
-        switch status {
-        case .granted: "Allowed"
-        case .denied: "Permission denied"
-        case .restricted: "Restricted by macOS"
-        case .notDetermined: "Permission not yet requested"
         }
     }
 }

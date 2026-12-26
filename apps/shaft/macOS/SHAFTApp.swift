@@ -39,6 +39,7 @@ struct SHAFTApp: App {
                 .environment(delegate.meetingPrompts)
                 .environment(delegate.meetingEnd)
                 .environment(delegate.locationSharing)
+                .environment(\.coworkSession, delegate.cowork)
                 // Pairing, unpairing or another server: sharing follows the session (iOS does the same).
                 .onChange(of: (delegate.model.session?.store?.client).map(ObjectIdentifier.init), initial: true) {
                     delegate.locationSharing.updateSession()
@@ -295,8 +296,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         Task { await ApprovalNotification.install() }
         if MacDevSession.asksForNotifications {
             Task {
-                // APNs may change the token: register at every launch (§11.1).
-                if await model.requestNotifications() { NSApplication.shared.registerForRemoteNotifications() }
+                // During setup the wizard's Permissions step asks, on a click; a Mac in use is asked at launch.
+                if model.session?.isPaired == true, !setup.wizardOpen {
+                    await model.enableNotifications()
+                    return
+                }
+                // APNs may change the token: register at every launch once notifications are allowed.
+                let settings = await UNUserNotificationCenter.current().notificationSettings()
+                if [.authorized, .provisional].contains(settings.authorizationStatus) {
+                    model.registerForRemoteNotifications?()
+                }
             }
         }
         MacDevSession.pairIfAsked(model)
@@ -442,9 +451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 }
 
-/// The Settings window (⌘,): Shared's SettingsView, a sidebar of panes (General, Appearance, then the server's once
-/// paired) beside the pane open. Resizable from 680×460; before pairing it holds General (the app's own updates among
-/// them) and Appearance.
+/// The Settings window (⌘,). Before pairing it shows General, Appearance and Permissions.
 struct MacSettings: View {
     let model: AppModel
     let setup: MacSetup

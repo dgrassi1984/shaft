@@ -67,7 +67,7 @@ struct VoiceStartProblem: Error, Equatable, LocalizedError {
 
     enum Fix: Equatable {
         /// A permission was refused: the system Settings page for this app.
-        case openSettings
+        case openSettings(VoiceSystemSettings)
         /// The language's speech model is not on this device: download it (a system download, only on a tap).
         case downloadModel(VoiceLanguage)
     }
@@ -187,7 +187,7 @@ enum VoiceSetup {
         if hooks.files == nil && !hooks.silent {
             do { try await askPermissions(mayPrompt: mayPrompt) }
             catch let problem as VoiceStartProblem where problem == notYetAllowed {
-                throw VoiceStartProblem(message: "SHAFT has not been allowed the microphone and speech recognition yet.", fix: .openSettings)
+                throw VoiceStartProblem(message: "SHAFT has not been allowed the microphone and speech recognition yet.", fix: .openSettings(.microphone))
             }
         }
         try Task.checkCancellation()
@@ -222,7 +222,7 @@ enum VoiceSetup {
                                         + "device profile), so SHAFT cannot hear you.", fix: nil)
         case .denied, .notDetermined:
             throw VoiceStartProblem(message: "SHAFT may not use speech recognition, so it cannot hear you. Allow "
-                                        + "it in \(settingsPath("Speech Recognition")).", fix: .openSettings)
+                                        + "it in \(settingsPath("Speech Recognition")).", fix: .openSettings(.speechRecognition))
         }
     }
 
@@ -235,7 +235,7 @@ enum VoiceSetup {
 
     private static var microphoneRefused: VoiceStartProblem {
         VoiceStartProblem(message: "SHAFT may not use the microphone, so it cannot hear you. Allow it in "
-                              + "\(settingsPath("Microphone")).", fix: .openSettings)
+                              + "\(settingsPath("Microphone")).", fix: .openSettings(.microphone))
     }
 
     // MARK: - The speech model

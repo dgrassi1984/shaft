@@ -78,8 +78,8 @@ struct DictateButton: View {
         .onChange(of: pageChrome) { _, chrome in if chrome == .hidden { dictation.gone() } else { dictation.shown() } }
         .alert("Dictation", isPresented: problemShown, presenting: dictation.problem) { problem in
             switch problem.fix {
-            case .openSettings:
-                Button("Open Settings") { if let url = VoiceSystemSettings.url { openURL(url) } }
+            case .openSettings(let settings):
+                Button("Open Settings") { if let url = settings.url { openURL(url) } }
             case .downloadModel(let model):
                 Button("Download") {
                     Task { await dictation.download(model, into: $text, client: store?.client, instance: instance) }

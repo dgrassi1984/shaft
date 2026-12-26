@@ -307,9 +307,9 @@ struct VoiceProblemView: View {
             .foregroundStyle(Color.danger)
             HStack(spacing: Design.Space.s12) {
                 switch problem.fix {
-                case .openSettings:
+                case .openSettings(let settings):
                     fix("Open Settings") {
-                        if let url = VoiceSystemSettings.url { openURL(url) }
+                        if let url = settings.url { openURL(url) }
                     }
                     .accessibilityHint("Opens this app's permissions in Settings")
                 case .downloadModel(let language):
@@ -332,17 +332,6 @@ struct VoiceProblemView: View {
         } else {
             Button(title, action: action).buttonStyle(ProminentAction())
         }
-    }
-}
-
-/// The system Settings page where the microphone and speech permissions are given back.
-enum VoiceSystemSettings {
-    @MainActor static var url: URL? {
-        #if os(iOS)
-        URL(string: UIApplication.openSettingsURLString)
-        #else
-        URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
-        #endif
     }
 }
 

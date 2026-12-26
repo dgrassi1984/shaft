@@ -15,6 +15,12 @@ struct AppleRemindersPermission: View {
         case check, allow
     }
 
+    #if os(macOS)
+    static var settingsURL: URL? {
+        URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Reminders")
+    }
+    #endif
+
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s8) {
             if let problem = reminders.problem {
@@ -35,7 +41,7 @@ struct AppleRemindersPermission: View {
                 #if os(macOS)
                 if reminders.state == "reminders-denied" {
                     Button("Open System Settings…") {
-                        openURL(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Reminders")!)
+                        if let url = Self.settingsURL { openURL(url) }
                     }
                 }
                 #endif

@@ -1762,7 +1762,7 @@ struct NotificationPermissionRow: View {
         #endif
     }
 
-    private static var settingsURL: URL? {
+    static var settingsURL: URL? {
         #if os(macOS)
         URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id="
             + (Bundle.main.bundleIdentifier ?? ""))

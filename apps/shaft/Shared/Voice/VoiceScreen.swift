@@ -424,7 +424,7 @@ struct VoiceScreen: View {
         }
         // Back from the system Settings with the permission given: try again without a tap.
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active, case .problem(let problem) = model.phase, problem.fix == .openSettings {
+            if phase == .active, case .problem(let problem) = model.phase, case .openSettings = problem.fix {
                 Task { await model.open() }
             }
         }
