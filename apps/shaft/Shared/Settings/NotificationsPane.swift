@@ -49,6 +49,8 @@ struct NotificationsPane: View {
                         Text("\($0) per instance")
                     }
                     digestRow(hours.digest)
+                    Text("If the summary time falls during quiet hours, SHAFT sends it when they end.")
+                        .font(.footnote).foregroundStyle(Color.textSecondary)
                     numberRow("Group messages on the same topic for", setting: hours.topic, zero: "Off") {
                         $0 == 1 ? Text("1 hour") : Text("\($0) hours")
                     }

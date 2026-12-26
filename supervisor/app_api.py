@@ -4063,7 +4063,7 @@ def _check_new_google_account(alias: str, address: str) -> None:
 
 
 def _google_login(req: Request, alias: str) -> Response:
-    """Start a new login with address and client, or log in again with an empty body. GET reports the last outcome."""
+    """Start, check, or cancel a new login. An empty POST logs an existing account in again."""
     from . import core, google
     _local_only(req)
     if req.method == "GET":
@@ -4071,7 +4071,22 @@ def _google_login(req: Request, alias: str) -> Response:
             row = dict(_logins.get(alias) or {"state": "none"})
         row.pop("ready", None)
         row.pop("new_account", None)
+        row.pop("stop", None)
         return _json(200, row)
+    if req.method == "DELETE":
+        with _logins_lock:
+            row = _logins.get(alias)
+            if row and "new_account" not in row:
+                raise Refusal(409, "refused", "Logging in again cannot be cancelled.")
+            if row and row["state"] == "done":
+                return _json(200, {key: row[key] for key in ("state", "granted", "missing")})
+            if row and row["state"] == "waiting":
+                del _logins[alias]
+                row["state"] = "cancelled"
+                row["stop"].set()
+                row["ready"].set()
+                return _json(200, {"state": "cancelled"})
+            return _json(200, {"state": "none"})
     body = _body(req)
     env = {}
     if body:
@@ -4104,23 +4119,36 @@ def _google_login(req: Request, alias: str) -> Response:
             row = _logins[alias] = {"state": "waiting", "url": None, "ready": threading.Event()}
             if body:
                 row["new_account"] = (address.casefold(), client)
+                row["stop"] = threading.Event()
 
     if started:
         who = _who(req)
 
         def opened(url: str) -> None:
-            row["url"] = url
-            row["ready"].set()
+            with _logins_lock:
+                if _logins.get(alias) is row:
+                    row["url"] = url
+                    row["ready"].set()
 
         def run() -> None:
             try:
                 if body:
-                    data = google.consent(address, client, google.SCOPES, env, open_url=opened, announce=False)
-                    with _logins_lock:
-                        _check_new_google_account(alias, address)
-                        google.save_new_account(alias, data)
+                    data = google.consent(address, client, google.SCOPES, env, open_url=opened, announce=False,
+                                          stop=row["stop"])
                 else:
                     data = google.login(alias, address, core.secrets_env(), client=client, open_url=opened, announce=False)
+                got = google.scopes(data)
+                granted = [google.SCOPE_NAMES[s] for s in google.SCOPES if s in got]
+                missing = [google.SCOPE_NAMES[s] for s in google.SCOPES if s not in got]
+                with _logins_lock:
+                    # DELETE can remove this attempt, and another POST can already have started its replacement.
+                    if _logins.get(alias) is not row:
+                        return
+                    if body:
+                        _check_new_google_account(alias, address)
+                        google.save_new_account(alias, data)
+                    row.update(state="done", granted=granted, missing=missing)
+                    row["ready"].set()
             except Exception as e:
                 if body:
                     # An AccountError is written for the operator; anything else could quote what was sent.
@@ -4132,25 +4160,28 @@ def _google_login(req: Request, alias: str) -> Response:
                         why = "Google sign-in did not finish. Check the browser and try again."
                 else:
                     why = str(e) if isinstance(e, (google.AccountError, OSError, ValueError)) else type(e).__name__
+                with _logins_lock:
+                    if _logins.get(alias) is not row:
+                        return
+                    row.update(state="failed", error=why)
+                    row["ready"].set()
                 log(f"{who}: Google login for {alias} from the app failed: "
                     f"{type(e).__name__ if body else why}; nothing saved")
-                row.update(state="failed", error=why)
             else:
-                got = google.scopes(data)
                 if body:
                     log(f"{who}: added a Google account from the app (granted {google.scope_text(data)})")
                 else:
                     log(f"{who}: Google account {alias} logged in again as {data['address']} from the app (granted "
                         f"{google.scope_text(data)})")
-                row.update(state="done", granted=[google.SCOPE_NAMES[s] for s in google.SCOPES if s in got],
-                           missing=[google.SCOPE_NAMES[s] for s in google.SCOPES if s not in got])
-            row["ready"].set()
         threading.Thread(target=run, name=f"google-login-{alias}", daemon=True).start()
     row["ready"].wait(LOGIN_URL_WAIT_S)
-    if row.get("url"):
-        return _json(200, {"url": row["url"]})
-    if row["state"] == "failed":
-        raise Refusal(409, "refused", row.get("error") or "the Google login failed")
+    with _logins_lock:
+        if row["state"] == "cancelled":
+            raise Refusal(409, "refused", "Google sign-in was cancelled.")
+        if row.get("url"):
+            return _json(200, {"url": row["url"]})
+        if row["state"] == "failed":
+            raise Refusal(409, "refused", row.get("error") or "the Google login failed")
     raise Refusal(409, "refused", "Google's sign-in page did not come up: try again.")
 
 
@@ -4792,8 +4823,8 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/messengers/signal/allow", {"POST": _allow_signal}),
     (r"/google/clients", {"GET": _google_clients, "POST": _google_clients}),
     (rf"/google/{ALIAS}/labels", {"GET": _google_labels}),
-    (rf"/google/{ALIAS}/login", {"GET": _google_login, "POST": _google_login}),
-    (r"/google/[^/]*/login", {"POST": _invalid_google_alias}),
+    (rf"/google/{ALIAS}/login", {"GET": _google_login, "POST": _google_login, "DELETE": _google_login}),
+    (r"/google/[^/]*/login", {"POST": _invalid_google_alias, "DELETE": _invalid_google_alias}),
     (rf"/google/{ALIAS}/documents", {"GET": _google_documents, "POST": _google_documents}),
     (rf"/google/{ALIAS}/calendars", {"GET": _google_calendars}),
 ]

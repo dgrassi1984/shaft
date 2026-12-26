@@ -32,6 +32,7 @@ class GoogleLoginRouteTest(LocalTest):
         with mock.patch.object(google, "login") as login:
             self.error(self.api(PATH, "POST", data={}), 403, "local_only")
             self.error(self.api(PATH), 403, "local_only")
+            self.error(self.api(PATH, "DELETE"), 403, "local_only")
         login.assert_not_called()
 
     def test_clients_are_loopback_only_and_list_names_without_credentials(self):
@@ -78,7 +79,7 @@ class GoogleLoginRouteTest(LocalTest):
         data = {"address": "example@example.com", "client": "corp"}
         release = threading.Event()
 
-        def consent(address, client, wanted, env, open_url, announce):
+        def consent(address, client, wanted, env, open_url, announce, stop):
             self.assertEqual((address, client, wanted, announce), (data["address"], "corp", google.SCOPES, False))
             self.assertEqual(env["GMAIL_CORP_CLIENT_SECRET"], "fixture-secret")
             open_url(CONSENT)
@@ -136,6 +137,43 @@ class GoogleLoginRouteTest(LocalTest):
             self.assertNotIn(private, str(app_api.log.mock_calls))
         self.assertIsNone(google.account("work"))
 
+    def test_cancelled_consent_cannot_save_or_change_the_next_login(self):
+        self.local_get(CLIENTS, "POST", data={"client": "corp", "json": SOURCE})
+        first = {"address": "first@example.com", "client": "corp"}
+        second = {"address": "second@example.com", "client": "corp"}
+        release = {account["address"]: threading.Event() for account in (first, second)}
+        workers = {}
+
+        def consent(address, client, wanted, env, open_url, announce, stop):
+            workers[address] = (threading.current_thread(), stop)
+            open_url(CONSENT)
+            release[address].wait(2)
+            return {"address": address, "client": client, "refresh_token": "fixture", "scope": google.GMAIL}
+
+        with mock.patch.object(google, "consent", side_effect=consent):
+            try:
+                self.local_get(PATH, "POST", data=first)
+                self.assertEqual(self.local_get(PATH, "DELETE"), {"state": "cancelled"})
+                thread, stop = workers[first["address"]]
+                self.assertTrue(stop.is_set())
+                self.assertEqual(self.local_get(PATH)["state"], "none")
+                self.assertEqual(self.local_get(PATH, "DELETE"), {"state": "none"})
+                self.local_get(PATH, "POST", data=second)
+                release[first["address"]].set()
+                thread.join(1)
+                self.assertFalse(thread.is_alive())
+                self.assertIsNone(google.account("work"))
+                self.assertEqual(self.local_get(PATH)["state"], "waiting")
+            finally:
+                for event in release.values():
+                    event.set()
+                for thread, _ in workers.values():
+                    thread.join(1)
+        done = self.local_get(PATH)
+        self.assertEqual(done["state"], "done")
+        self.assertEqual(self.local_get(PATH, "DELETE"), {key: done[key] for key in ("state", "granted", "missing")})
+        self.assertEqual(google.account("work")["address"], second["address"])
+
     def test_unknown_account_is_404(self):
         with mock.patch.object(google, "account", return_value=None), mock.patch.object(google, "login") as login:
             self.error(self.local_api(PATH, "POST", data={}), 404, "not_found")
@@ -152,6 +190,8 @@ class GoogleLoginRouteTest(LocalTest):
         with mock.patch.object(google, "account", return_value=SAVED), \
                 mock.patch.object(google, "login", side_effect=fake_login) as login:
             self.assertEqual(self.local_get(PATH, method="POST", data={}), {"url": CONSENT})
+            self.assertEqual(self.local_get(PATH)["state"], "waiting")
+            self.error(self.local_api(PATH, "DELETE"), 409, "refused")
             self.assertEqual(self.local_get(PATH)["state"], "waiting")
             # a second press while the browser is open answers the same page, no second listener
             self.assertEqual(self.local_get(PATH, method="POST", data={}), {"url": CONSENT})

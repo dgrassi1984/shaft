@@ -37,6 +37,7 @@ class FixtureSetupTest(unittest.TestCase):
             self.assertNotIn("example-id", (base / "setup.json").read_text())
             login = {"address": "wisp@example.com", "client": "corp"}
             path = "google/work/login"
+            self.assertEqual(api(path, "DELETE"), {"state": "none"})
             self.assertEqual(api(path, "POST", login), {"url": "https://accounts.google.com/"})
             for _ in range(100):
                 row = api(path)
@@ -45,6 +46,7 @@ class FixtureSetupTest(unittest.TestCase):
                 time.sleep(0.01)
             self.assertEqual(row["state"], "done")
             self.assertEqual(row["missing"], [])
+            self.assertEqual(api(path, "DELETE"), {"state": "done", "granted": row["granted"], "missing": []})
             api(path, "POST", login, expected=409)
             access = api("access/tundra")
             self.assertEqual([a["alias"] for a in access["google_accounts"]], ["work"])

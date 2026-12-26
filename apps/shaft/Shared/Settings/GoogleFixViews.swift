@@ -209,7 +209,10 @@ final class GoogleRelogin {
                     finish: @escaping @MainActor (GoogleLoginState) -> Void,
                     failed: @escaping @MainActor (String) -> Void) -> Task<Void, Never>? {
         follow(
-            start: { try await $0.startGoogleLogin(alias, address: address, client: client) },
+            start: { local in
+                // Let the POST finish so a cancellation cannot reach the server before it.
+                try await Task { try await local.startGoogleLogin(alias, address: address, client: client) }.value
+            },
             status: { client in
                 let state = try await client.googleLogin(alias)
                 return (state.state, state)
@@ -225,6 +228,15 @@ final class GoogleRelogin {
                 case .request(let error): error.message
                 }
                 failed(message)
+            },
+            cancel: { local in
+                // This request has its own task because the task polling the sign-in was cancelled.
+                do {
+                    let state = try await Task { try await local.cancelGoogleLogin(alias) }.value
+                    if state.state == "done" { finish(state) }
+                } catch {
+                    failed(APIError.from(error)?.message ?? "SHAFT could not cancel Google sign-in.")
+                }
             }
         )
     }
@@ -236,7 +248,8 @@ final class GoogleRelogin {
         status: @escaping @MainActor (APIClient) async throws -> (String, Result),
         openURL: @escaping @MainActor (URL) -> Void,
         finish: @escaping @MainActor (Result) async -> Void,
-        failed: @escaping @MainActor (BrowserFailure) -> Void
+        failed: @escaping @MainActor (BrowserFailure) -> Void,
+        cancel: (@MainActor (APIClient) async -> Void)? = nil
     ) -> Task<Void, Never>? {
         guard !running else { return nil }
         running = true
@@ -246,8 +259,8 @@ final class GoogleRelogin {
                 if !Task.isCancelled { failed(.notLocal) }
                 return
             }
+            guard !Task.isCancelled else { return }
             do {
-                try Task.checkCancellation()
                 let url = try await start(client)
                 try Task.checkCancellation()
                 guard url.scheme == "https", url.host() == "accounts.google.com" else {
@@ -269,7 +282,11 @@ final class GoogleRelogin {
                 }
                 failed(.timedOut)
             } catch {
-                if !Task.isCancelled, let error = APIError.from(error) { failed(.request(error)) }
+                if Task.isCancelled {
+                    await cancel?(client)
+                } else if let error = APIError.from(error) {
+                    failed(.request(error))
+                }
             }
         }
         return task

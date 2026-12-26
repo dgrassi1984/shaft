@@ -59,6 +59,21 @@ struct APIClientTests {
         #expect(requests[4].json?.isEmpty == true)
     }
 
+    @Test(arguments: ["cancelled", "done"])
+    func cancellingGoogleLoginReportsTheOutcome(state: String) async throws {
+        let server = StubServer { _ in
+            state == "done" ? .json(200, #"{"state":"done","missing":["drive.file"]}"#)
+                : .json(200, #"{"state":"cancelled"}"#)
+        }
+        let result = try await server.client.cancelGoogleLogin("work")
+        #expect(result.state == state)
+        #expect(result.missing == (state == "done" ? ["drive.file"] : nil))
+        let request = try #require(server.requests.first)
+        #expect(request.method == "DELETE")
+        #expect(request.path == "/app/v1/google/work/login")
+        #expect(request.body.isEmpty)
+    }
+
     @Test func aConditionalListAnswers304AsNotModified() async throws {
         let server = StubServer { request in
             request.header("If-None-Match") == "\"abc\""

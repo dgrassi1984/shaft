@@ -71,12 +71,12 @@ public struct NotificationHours: Sendable {
             let start = Self.time(from * 60)
             let end = Self.time(to * 60)
             if limit > 0 {
-                return String(localized: "Quiet hours (\(start) to \(end)) and the limit of \(limit) a day are saved but have no effect: holding is off, so messages notify you at once.")
+                return String(localized: "Quiet hours (\(start) to \(end)) and the limit of \(limit) a day are saved but have no effect because holding is off on the server.")
             }
-            return String(localized: "Quiet hours (\(start) to \(end)) are saved but have no effect: holding is off, so messages notify you at once.")
+            return String(localized: "Quiet hours (\(start) to \(end)) are saved but have no effect because holding is off on the server.")
         }
         if limit > 0 {
-            return String(localized: "The limit of \(limit) a day is saved but has no effect: holding is off, so messages notify you at once.")
+            return String(localized: "The limit of \(limit) a day is saved but has no effect because holding is off on the server.")
         }
         return nil
     }

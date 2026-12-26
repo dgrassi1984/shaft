@@ -2752,6 +2752,7 @@ verb's **stdin**, never into its arguments, a log line or an answer.
 | POST | `/google/clients` | `{"client", "json"}` | 200, `{"said"}` (§18.7.2) |
 | POST | `/google/<alias>/login` | `{"address", "client"}` or empty | 200, `{"url"}` (§18.7.2) |
 | GET | `/google/<alias>/login` | | 200, login status (§18.7.2) |
+| DELETE | `/google/<alias>/login` | | 200, cancellation outcome (§18.7.2) |
 | GET | `/google/<alias>/labels` | | 200, `{"alias", "labels": [str]}` (§18.7) |
 | GET | `/google/<alias>/calendars` | | 200, `{"alias", "calendars": [{id, title, primary, access}]}` (§18.7) |
 | POST | `/google/<alias>/documents` | `{"name"}` | 200, `{"url"}` (§18.7.1) |
@@ -3127,7 +3128,7 @@ pick. Both routes require a paired bearer over loopback. Other connections recei
 
 #### 18.7.2 Google clients and account sign-in
 
-These four routes require loopback. A paired tailnet device gets `403 local_only`.
+These routes require loopback. A paired tailnet device gets `403 local_only`.
 
 - `GET /google/clients` returns `{"clients": [str]}`. The names are sorted and cover Desktop clients with both
   credentials saved. Web application clients are excluded. The response has no IDs or secrets.
@@ -3143,6 +3144,10 @@ These four routes require loopback. A paired tailnet device gets `403 local_only
   and returns `{"url"}`. Repeating the same request while it waits returns the same URL.
 - `GET /google/<alias>/login` reports `{"state", "granted", "missing", "error"}`. The state is `none`, `waiting`,
   `done` or `failed`. Only the latest attempt for each alias is kept, until the service restarts.
+- `DELETE /google/<alias>/login` cancels a waiting sign-in for a new account. It returns `{"state": "cancelled"}`,
+  stops the listener, and frees the alias for another sign-in. If the account was already saved, it returns
+  `{"state": "done", "granted", "missing"}` and keeps the account. With no pending or saved sign-in to report,
+  it returns `{"state": "none"}`. An attempt to log an existing account in again returns `409 refused` on DELETE.
 
 The first setup wizard still runs the local `shaft google client` and `shaft google login` commands.
 

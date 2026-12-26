@@ -9,6 +9,7 @@ struct AddGoogleAccountSheet: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
     @State private var waiting: Task<Void, Never>?
+    @State private var cancelling = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -42,13 +43,13 @@ struct AddGoogleAccountSheet: View {
                     Button("Done", action: done).keyboardShortcut(.defaultAction)
                 } else {
                     Button(waiting == nil ? "Close" : "Cancel") {
-                        if let waiting {
-                            waiting.cancel()
-                            self.waiting = nil
+                        if waiting != nil {
+                            cancelSignIn()
                         } else {
                             dismiss()
                         }
                     }
+                    .disabled(cancelling)
                     .keyboardShortcut(.cancelAction)
                 }
             }
@@ -60,7 +61,7 @@ struct AddGoogleAccountSheet: View {
         .background(Color.canvas)
         .uxScreen("settings.access.add_google_account")
         .task { await model.load(local) }
-        .onDisappear { waiting?.cancel() }
+        .onDisappear { cancelSignIn() }
     }
 
     private var clientSection: some View {
@@ -122,7 +123,8 @@ struct AddGoogleAccountSheet: View {
                     .foregroundStyle(Color.warning)
             }
             if waiting != nil {
-                ProgressView("Waiting for Google sign-in…").controlSize(.small)
+                ProgressView(cancelling ? "Cancelling Google sign-in…" : "Waiting for Google sign-in…")
+                    .controlSize(.small)
             } else {
                 Text("Tick every box on Google's consent page, then come back here.")
                     .foregroundStyle(Color.textSecondary)
@@ -143,15 +145,26 @@ struct AddGoogleAccountSheet: View {
         model.error = nil
         waiting = relogin.addAccount(alias: model.alias, address: model.email, client: client, openURL: { openURL($0) },
                                     finish: { state in
-            waiting = nil
+            if !cancelling { waiting = nil }
             if state.state == "done" {
                 model.missing = state.missing ?? []
             } else {
                 model.error = state.error ?? "Google sign-in did not finish."
             }
         }, failed: { message in
-            waiting = nil
+            if !cancelling { waiting = nil }
             model.error = message
         })
+    }
+
+    private func cancelSignIn() {
+        guard let waiting, !cancelling else { return }
+        cancelling = true
+        waiting.cancel()
+        Task {
+            await waiting.value
+            self.waiting = nil
+            cancelling = false
+        }
     }
 }
