@@ -38,10 +38,13 @@ enum ThreadListStyle: String, CaseIterable {
     }
 }
 
+/// Shows today's Co-work thread as a top-level Co-work row after Unread.
 enum SidebarCowork {
     static let storageKey = "appearance.coworkToday"
-    static var title: LocalizedStringKey { "Keep today's Co-work under Unread" }
-    static var detail: LocalizedStringKey { "Shows one open Co-work thread per instance for your local day." }
+    static var title: LocalizedStringKey { "Show Co-work in the sidebar" }
+    static var detail: LocalizedStringKey {
+        "Adds Co-work right after Unread, at the same level. It opens today's Co-work thread, and shows only on days that have one."
+    }
 
     static func today(enabled: Bool? = nil, now: Date = Date()) -> CoworkToday {
         CoworkToday(enabled: enabled ?? UserDefaults.standard.bool(forKey: storageKey), now: now)
@@ -51,6 +54,35 @@ enum SidebarCowork {
         today.rows(in: store.instances.map(\.name), threads: store.threads).map { name, thread in
             (ChatSelection(name, .thread(thread.id)), thread)
         }
+    }
+}
+
+/// The sidebar's Co-work row: today's Co-work thread right after Unread, at the same level as its siblings.
+struct CoworkRow: View {
+    let thread: ThreadRow
+    var instance: String? = nil
+
+    var body: some View {
+        HStack {
+            Label("Co-work", systemImage: "person.wave.2")
+            Spacer()
+            if let instance {
+                Text(instance).font(Design.Text.metadata).foregroundStyle(Color.textSecondary).lineLimit(1)
+            }
+            if ConversationStateMark.shows(state: thread.state, waiting: thread.waiting,
+                                           failed: thread.failed == true) {
+                ConversationStateMark(state: thread.state, waiting: thread.waiting, failed: thread.failed == true)
+                    .font(.system(size: 13))
+                    .scaleEffect(0.85)
+            }
+            if thread.unread {
+                Circle().fill(Color.brand).frame(width: 6, height: 6)
+            }
+        }
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Co-work, " + SidebarRowLabels.thread(thread))
+        .accessibilityValue(instance ?? "")
     }
 }
 

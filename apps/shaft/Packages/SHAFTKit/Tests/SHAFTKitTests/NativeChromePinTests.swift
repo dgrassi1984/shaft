@@ -153,7 +153,37 @@ struct NativeChromePinTests {
         let rowStart = try #require(source.range(of: "private func threadRowBody("))
         let row = source[rowStart.upperBound...]
         let rowEnd = try #require(row.range(of: "\n    }\n"))
-        #expect(row[..<rowEnd.lowerBound].contains(".listRowInsets(SidebarMetrics.threadInsets)"))
+        #expect(row[..<rowEnd.lowerBound].contains(
+            ".listRowInsets(group == nil ? SidebarMetrics.rowInsets : SidebarMetrics.threadInsets)"
+        ))
+    }
+
+    /// Bug (2026-12-26): today's Co-work was drawn as a thread nested under Unread instead of a top-level Co-work row.
+    @Test func todaysCoworkIsATopLevelSidebarRow() throws {
+        let sections = try shared("Shared/Root/SidebarSections.swift")
+        let coworkStart = try #require(sections.range(of: "struct CoworkRow: View"))
+        let coworkTail = sections[coworkStart.upperBound...]
+        let coworkEnd = try #require(coworkTail.range(of: "\n}\n"))
+        let cowork = coworkTail[..<coworkEnd.lowerBound]
+        #expect(cowork.contains(#"Label("Co-work","#))
+        #expect(!cowork.contains("ThreadRail"))
+
+        let session = try shared("Shared/Root/SessionViews.swift")
+        let rowStart = try #require(session.range(of: "private func threadRowBody("))
+        let rowTail = session[rowStart.upperBound...]
+        let rowEnd = try #require(rowTail.range(of: "\n    }\n"))
+        let row = rowTail[..<rowEnd.lowerBound]
+        #expect(row.contains(".listRowInsets(group == nil ? SidebarMetrics.rowInsets : SidebarMetrics.threadInsets)"))
+
+        let browseStart = try #require(session.range(of: "@ViewBuilder private var browseRows: some View"))
+        let browseTail = session[browseStart.upperBound...]
+        let browseEnd = try #require(browseTail.range(of: "\n    }\n"))
+        let browse = browseTail[..<browseEnd.lowerBound]
+        let unread = try #require(browse.range(of: "UnreadRow("))
+        let coworkRows = try #require(browse.range(of: "SidebarCowork.rows"))
+        let work = try #require(browse.range(of: "WorkSidebarRow("))
+        #expect(unread.lowerBound < coworkRows.lowerBound)
+        #expect(coworkRows.lowerBound < work.lowerBound)
     }
 
     /// Bug (iPad, 2026-12-17): the heartbeat footer's rings sat 16 pt left of the rows' marks (the list's own margin
