@@ -264,6 +264,9 @@ uses `VOICE_REASONING_EFFORT` for the reply's model calls when that is set ([con
 marks both talk episodes `voice`. On an interjection it marks that message's episode. A judge shown a spoken turn is
 told its text is transcribed speech and may contain recognition errors.
 
+On a Codex plan model, a live spoken conversation uses the plan's Fast tier, which counts double or more
+against the allowance. Typed chat and cycles do not use Fast.
+
 `"manner"` (optional string, at most 4000 characters; `400` if not a string or longer; ignored without `"voice": true`)
 carries formatted spoken-manner notes for a voice turn or spoken interjection (`supervisor/manner.py`). The API
 forwards it separately on the agent's request (`Handler._request`) or interjection line (`Live.interject`) without

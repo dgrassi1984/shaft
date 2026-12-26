@@ -1607,6 +1607,7 @@ class Broker:
         self._urgent_notes_lock = threading.Lock()
         self.idle_declared = False             # nothing_to_do was honoured in this run (idle.py)
         self.talk_id: str | None = None         # the conversation this run replies in (runner._conversation)
+        self.live_voice = False                # set by runner.Warm
         self.turn = secrets.token_hex(8)        # this reply: a warm session draws a new one per reply (gchat_send)
         self.model_allowed = True              # False: /llm refuses (a scheduled job is a script)
         self.run_confined_to: Path | None = None   # a scheduled job's state folder: its `run` writes only the job's set
@@ -1863,6 +1864,7 @@ class Broker:
                                         # A reply to the operator (app/web chat or a terminal talk) may use the weekly reserve; nothing else may.
                                         broker.channel.source = broker.usage_source()
                                         broker.channel.replies_to_operator = broker.channel.source == "conversation"
+                                        broker.channel.live_voice = broker.live_voice
                                     channel = broker.channel   # this request's, whatever a concurrent retry does
                                 if body.get("stream"):
                                     def channel_lines(channel=channel):
