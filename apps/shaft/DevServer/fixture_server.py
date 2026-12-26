@@ -596,6 +596,16 @@ def setup(base: Path, port: int):
                 "header": "Authorization", "scheme": "Bearer", "address": None,
                 "created": "2026-12-19T11:51:32",
             },
+            "petshop": {
+                "name": "petshop", "kind": "login", "hosts": [], "address": None,
+                "login": {
+                    "state": "waiting", "needs": ["username", "password"],
+                    "uses": ["user name, as typed, in the form field “username”",
+                             "password, MD5, in the form field “password”"],
+                    "digest": "0123456789abcdef0123456789abcdef", "hosts": ["api.petshop.example"],
+                    "url": "https://api.petshop.example/user/login", "problem": None,
+                },
+            },
         },
     }
 
@@ -659,12 +669,39 @@ def setup(base: Path, port: int):
                 if existing["kind"] == "google":
                     raise app_api.Refusal(409, "refused",
                                           f"{key_name} holds a Google login and cannot be replaced here.")
+                if existing["kind"] == "login":
+                    raise app_api.Refusal(409, "refused", "Fill in this login instead of replacing it.")
                 if not replace:
                     raise app_api.Refusal(409, "exists", f"A key named {key_name} already exists.")
             bucket[key_name] = {
                 "name": key_name, "kind": "key", "hosts": hosts, "header": header, "scheme": scheme,
                 "address": None, "created": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
             }
+            return app_api._json(200, keys_payload(n))
+
+    def fill_instance_login_route(req, n):
+        body = app_api._body(req)
+        name, digest = body.get("name"), body.get("digest")
+        username, password = body.get("username", ""), body.get("password", "")
+        if (set(body) - {"name", "username", "password", "digest"}
+                or not isinstance(name, str) or not key_name_re.fullmatch(name)
+                or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{32}", digest)
+                or not isinstance(username, str) or not isinstance(password, str)):
+            raise app_api.Refusal(400, "bad_request", "A login takes name, digest, username and password.")
+        username = username.strip()
+        with keys_lock:
+            row = keys_store.get(n, {}).get(name)
+            if row is None or row["kind"] != "login":
+                raise app_api.Refusal(404, "not_found", f"No login named {name}.")
+            login = row["login"]
+            if digest != login["digest"]:
+                raise app_api.Refusal(409, "changed", "What this login asks for has changed. Look at it again.")
+            if login["state"] == "waiting" and (not username or not password):
+                raise app_api.Refusal(400, "bad_request", "A user name and password are required.")
+            refused = password == "wrong" or (not password and login["state"] == "failed")
+            row["address"] = username or row["address"]
+            login.update(state="failed" if refused else "ready",
+                         problem="The service refused the sign-in." if refused else None)
             return app_api._json(200, keys_payload(n))
 
     def delete_instance_key_route(req, n):
@@ -960,7 +997,7 @@ def setup(base: Path, port: int):
         r"/messengers/signal/allow": {"POST": allow_signal},
         r"/server/restart": {"GET": server_restart, "POST": server_restart},
     }
-    key_patterns = {rf"/keys/{app_api.N}", rf"/keys/{app_api.N}/delete"}
+    key_patterns = {rf"/keys/{app_api.N}", rf"/keys/{app_api.N}/delete", rf"/keys/{app_api.N}/login"}
     order_patterns = {rf"/orders/{app_api.N}", rf"/orders/{app_api.N}/drop"}
     urgent_alert_patterns = {rf"/urgent-alerts/{app_api.N}", rf"/urgent-alerts/{app_api.N}/cancel"}
     overridden_patterns = key_patterns | order_patterns | urgent_alert_patterns
@@ -971,6 +1008,7 @@ def setup(base: Path, port: int):
         (rf"/calendar/{app_api.N}", {"GET": calendar_listing}),
         (rf"/calendar/{app_api.N}/(?P<action>thread|mute)", {"POST": calendar_action}),
         (rf"/keys/{app_api.N}", {"GET": instance_keys_route, "POST": instance_keys_route}),
+        (rf"/keys/{app_api.N}/login", {"POST": fill_instance_login_route}),
         (rf"/keys/{app_api.N}/delete", {"POST": delete_instance_key_route}),
         (rf"/orders/{app_api.N}", {"GET": instance_orders_route, "POST": instance_orders_route}),
         (rf"/orders/{app_api.N}/drop", {"POST": drop_instance_order_route}),

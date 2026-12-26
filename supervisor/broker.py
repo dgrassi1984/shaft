@@ -492,6 +492,30 @@ SPECS = {
          "header": {"type": "string", "description": "default Authorization"},
          "scheme": {"type": "string", "description": "default Bearer; empty for a raw value"}},
         ["name", "value", "hosts"]),
+    "secret_login": _spec(
+        "secret_login",
+        "Use a service that takes a user name and a password. You write how to sign in, with placeholders; the operator "
+        "types the values in the app (your settings › Keys), where they see where the password goes; the supervisor "
+        "signs in, keeps the session and signs in again when it ends. You then call http_request(auth=<name>) and never "
+        "see the password or the session. Without login, the values go with every request (HTTP Basic: send "
+        "{\"headers\": {\"Authorization\": \"Basic {{basic}}\"}}). Placeholders: {{username}}, {{password}}, {{basic}} "
+        "(Base64 of user:password), each with transforms such as {{password|md5}} (md5, sha1, sha256, base64); in send "
+        "after a login, the names in tokens. Calling it again corrects it: a change to hosts or login waits for the "
+        "operator again, the rest applies at once. secret_list shows whether it is ready, and after a failed sign-in "
+        "the shape of the service's answer. Never ask for a password in chat.",
+        {"name": {"type": "string", "description": "lowercase, e.g. petshop"},
+         "hosts": {"type": "array", "items": S, "description": "the hosts it may be sent to"},
+         "send": {"type": "object", "description": "what is added to each of your requests: {headers, query, body}, "
+                                                   "e.g. {\"headers\": {\"X-Session\": \"{{session}}\"}}"},
+         "login": {"type": "object", "description": "the sign-in request: {url, method (POST), headers, form or json}, "
+                                                    "e.g. {\"url\": \"https://api.example.com/login\", \"form\": "
+                                                    "{\"user\": \"{{username}}\", \"password\": \"{{password|md5}}\"}}"},
+         "tokens": {"type": "object", "description": "name -> where it sits in the sign-in's answer: a path "
+                                                     "(result.session.id), header:<name> or cookie:<name>"},
+         "lifetime": {"description": "seconds a session lasts, or the path of that number in the answer (optional)"},
+         "expired": {"type": "object", "description": "how an answer says the session is over, besides HTTP 401: "
+                                                      "{\"path\": \"error.code\", \"values\": [5]} (optional)"}},
+        ["name", "hosts", "send"]),
     "secret_list": _spec("secret_list", "Your keys: names, the hosts each may be sent to (a Google key: its account and "
                          "scope), when stored. Never values.",
                          {}, []),
@@ -1412,6 +1436,7 @@ DESCRIBE_PROMPT = ("You describe an image for an AI assistant that cannot see it
 IMAGE_FILE_MAX = 30 * 1024 ** 2
 MAX_HANDOFFS_PER_RUN = 2
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+NOT_HTTP = "the service's answer does not start as HTTP does; nothing of it shown"
 SHOWN_HEADERS = ("content-type", "content-length", "location", "etag", "last-modified", "link", "retry-after")
 MAX_COMMANDS_PER_RUN = 40
 # The largest single file a `run` command may write: a backstop against one runaway file, not a disk quota. It was
@@ -1539,8 +1564,12 @@ _opener = _public_opener(_CheckedRedirects())
 
 
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *a, **k):   # with a key attached, a redirect comes back to the instance as data
+    """With a key attached, a redirect comes back to the instance as data. Its Location is never read here: urllib's
+    error for a bad one quotes it, the key perhaps in it."""
+    def http_error_302(self, *a, **k):
         return None
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
 _opener_no_redirects = _public_opener(_NoRedirects())
@@ -4098,6 +4127,7 @@ class Broker:
 
     def _http_call(self, url: str, method: str, headers: dict | None, body, auth: str, timeout_s: int,
                    max_chars: int, body_file: str, save_to: str) -> str:
+        from . import logins
         from .core import is_google_key, key_allows, read_secrets
         method = str(method or "GET").upper()
         if method not in {"GET", "HEAD"} | WRITE_METHODS:
@@ -4111,24 +4141,24 @@ class Broker:
         host = (urllib.parse.urlsplit(url).hostname or "").lower()
         hdrs = {"User-Agent": "SHAFT/1 (+https://github.com/dgrassi1984/shaft)", "Accept": "*/*"}
         hdrs.update({str(k): str(v) for k, v in (headers or {}).items()})
-        secret = None
+        secret, login = None, None
         if auth:
+            hdrs = {k: v for k, v in hdrs.items() if k.lower() != "accept-encoding"}   # a packed answer hides the key
             entry = read_secrets(self._keys_root()).get(auth)
             if not entry:
                 raise ValueError(f"you have no key named {auth!r} (secret_list shows yours)")
-            if not key_allows(entry, host):
+            if entry.get("hosts") and not key_allows(entry, host):   # a login not filled in yet has none: said below
                 raise PermissionError(f"key {auth!r} may only be sent to {', '.join(entry['hosts'])}, not {host}")
+            if logins.is_login(entry):
+                entry = login = self._login_entry(auth)
+            if not key_allows(entry, host):          # again: signing in read the login anew
+                raise PermissionError(f"key {auth!r} may only be sent to {', '.join(entry['hosts'])}, not {host}")
+        if login:
+            return self._login_call(auth, login, url, method, hdrs, body, upload, timeout_s, max_chars, save_to)
+        if auth:
             secret = self._google_token(auth, entry) if is_google_key(entry) else entry["value"]
             hdrs[entry.get("header") or "Authorization"] = f"{entry.get('scheme', 'Bearer')} {secret}".strip()
-        data = None
-        if upload is not None:
-            data = upload
-            if not any(k.lower() == "content-type" for k in hdrs):
-                hdrs["Content-Type"] = "application/octet-stream"
-        elif body not in (None, ""):
-            data = body.encode() if isinstance(body, str) else json.dumps(body).encode()
-            if not any(k.lower() == "content-type" for k in hdrs):
-                hdrs["Content-Type"] = "text/plain; charset=utf-8" if isinstance(body, str) else "application/json"
+        data = self._request_data(hdrs, body, upload)
         req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
         limit = MAX_SAVE_BYTES if save_to else MAX_FETCH_BYTES
         if secret and method in WRITE_METHODS and not self.network:
@@ -4142,15 +4172,80 @@ class Broker:
             self.google_tokens.pop(auth, None)   # revoked or expired early: the next call makes a new one
         if save_to:
             return self._save_answer(save_to, status, rh, raw, secret)
+        return self._answer_text(status, rh, raw, max_chars,
+                                 (lambda t: t.replace(secret, "[your key]")) if secret else (lambda t: t))
+
+    @staticmethod
+    def _request_data(hdrs: dict, body, upload: bytes | None) -> bytes | None:
+        """The bytes of a request's body; its Content-Type is added to `hdrs` when they name none."""
+        if upload is None and body in (None, ""):
+            return None
+        if not any(k.lower() == "content-type" for k in hdrs):
+            hdrs["Content-Type"] = "application/octet-stream" if upload is not None else \
+                "text/plain; charset=utf-8" if isinstance(body, str) else "application/json"
+        if upload is not None:
+            return upload
+        return body.encode() if isinstance(body, str) else json.dumps(body).encode()
+
+    @staticmethod
+    def _answer_text(status: int, rh, raw: bytes, max_chars: int, masked) -> str:
+        """An answer as http_request returns it. Masked before it is cut: a cut through a key left its first part."""
         ctype = rh.get("Content-Type", "") if rh else ""
         charset = re.search(r"charset=([\w-]+)", ctype)
-        text = raw.decode(charset.group(1) if charset else "utf-8", errors="replace")
+        try:
+            text = raw.decode(charset.group(1) if charset else "utf-8", errors="replace")
+        except LookupError:                          # a charset this Python does not know
+            text = raw.decode("utf-8", errors="replace")
+        text = masked(text)
         max_chars = max(200, min(int(max_chars), 50000))
         shown = [f"{k}: {v}" for k, v in (rh.items() if rh else [])
                  if k.lower() in SHOWN_HEADERS or k.lower().startswith(("x-ratelimit", "ratelimit"))]
         cut = f"\n[... {len(text) - max_chars} more chars]" if len(text) > max_chars else ""
-        out = f"HTTP {status}\n" + "\n".join(shown) + f"\n\n{text[:max_chars]}{cut}"
-        return out.replace(secret, "[your key]") if secret else out
+        return masked(f"HTTP {status}\n" + "\n".join(shown)) + f"\n\n{text[:max_chars]}{cut}"
+
+    def _login_entry(self, auth: str, ended_at: float | None = None) -> dict:
+        """A login of the instance with a session to use (logins.session signs in when there is none)."""
+        from . import logins
+        if not self.network:
+            raise PermissionError(f"key {auth!r} is a login: not used in a run without network (a battery exam)")
+        return logins.session(self.name, self._keys_root(), auth, ended_at)
+
+    def _login_call(self, auth: str, entry: dict, url: str, method: str, hdrs: dict, body, upload: bytes | None,
+                    timeout_s: int, max_chars: int, save_to: str) -> str:
+        """http_request with a login: its session is added, one that has ended is replaced once, and everything that
+        comes back is masked, errors too."""
+        from . import logins
+        if not logins.plain_http_allowed(self.name, url):
+            raise PermissionError(f"key {auth!r} is a login: it is sent only over https")
+        if upload is not None and entry["recipe"]["send"].get("body"):
+            raise ValueError("this login goes in the request's body: it cannot be used with body_file")
+        seconds, limit = max(1, min(int(timeout_s), 120)), MAX_SAVE_BYTES if save_to else MAX_FETCH_BYTES
+        for again in (False, True):
+            try:
+                to, sent, full = logins.attach(entry, url, hdrs, body, method)
+                data = self._request_data(sent, full, upload)
+                status, rh, raw = self._send(urllib.request.Request(to, data=data, headers=sent, method=method), auth,
+                                             seconds, limit)
+            except Exception as e:                   # any: http.client quotes a bad address or header in its error
+                kind = type(e) if type(e) in (PermissionError, ValueError) else RuntimeError
+                raise kind(logins.mask_text(entry, str(e) if kind is not RuntimeError
+                                            else f"{type(e).__name__}: {e}")) from None
+            session = entry.get("session")
+            if again or not session or not logins.ended(entry["recipe"], status, raw) \
+                    or time.time() - session["at"] < logins.MIN_AGE_S:
+                break
+            fresh = self._login_entry(auth, session["at"])
+            # what the first answer may repeat stays masked: the old token is kept among the new entry's `seen`
+            if not logins.same_use(entry, fresh):
+                raise PermissionError(f"key {auth!r} was changed while it was used: call again")
+            entry = fresh
+        if logins.packed(rh):                        # its Content-Encoding is the service's text: not quoted
+            raise RuntimeError(f"HTTP {status}: the answer came packed, which cannot be checked for your login's "
+                               "password or session; nothing shown")
+        rh, raw = logins.masked(entry, rh, raw)
+        if save_to:
+            return self._save_answer(save_to, status, rh, raw, None, lambda t: logins.mask_text(entry, t))
+        return self._answer_text(status, rh, raw, max_chars, lambda t: logins.mask_text(entry, t))
 
     def _google_token(self, auth: str, entry: dict) -> str:
         """An access token for the instance's own Google key, made from its refresh token by the
@@ -4189,6 +4284,10 @@ class Broker:
                 return resp.status, resp.headers, resp.read(limit + 1)
         except urllib.error.HTTPError as e:   # an API's own error is an answer, not a broker failure
             return e.code, e.headers, e.read(limit + 1)
+        except (http.client.BadStatusLine, http.client.UnknownProtocol) as e:
+            if not keyed or isinstance(e, http.client.RemoteDisconnected):
+                raise
+            raise RuntimeError(NOT_HTTP) from None   # the error quotes what the service sent, the key perhaps in it
 
     def _new_file(self, rel: str, arg: str) -> Path:
         """A path for a new file in its folder (`save_to`): relative, inside, not there yet. Checked before anything
@@ -4219,17 +4318,18 @@ class Broker:
         except ValueError:
             raise ValueError(f"body_file: {rel} is over the {MAX_BODY_FILE_BYTES} limit") from None
 
-    def _save_answer(self, rel: str, status: int, rh, raw: bytes, secret) -> str:
+    def _save_answer(self, rel: str, status: int, rh, raw: bytes, secret, masked=lambda t: t) -> str:
         """`save_to`: the answer's body written whole to a new file, or nothing written. Only a 2xx answer is saved:
         an error page or a redirect (a keyed request does not follow one) is shown instead, so it never poses as the
         file; an answer over the limit is refused, so a cut file never poses as a whole one."""
         from .core import safe_write_bytes
         shown = [f"{k}: {v}" for k, v in (rh.items() if rh else []) if k.lower() in SHOWN_HEADERS]
-        head = f"HTTP {status}\n" + "\n".join(shown)
+        head = masked(f"HTTP {status}\n" + "\n".join(shown))
         if not 200 <= status < 300:
-            text = raw[:4000].decode("utf-8", errors="replace")
-            out = f"{head}\n\nnot saved (HTTP {status} is not the file):\n{text}"
-            return out.replace(secret, "[your key]") if secret else out
+            text = masked(raw.decode("utf-8", errors="replace"))   # masked before it is cut, as in _answer_text
+            text = text.replace(secret, "[your key]") if secret else text
+            head = head.replace(secret, "[your key]") if secret else head
+            return f"{head}\n\nnot saved (HTTP {status} is not the file):\n" + text.encode()[:4000].decode(errors="ignore")
         if len(raw) > MAX_SAVE_BYTES:
             raise ValueError(f"save_to: the answer is over {MAX_SAVE_BYTES} bytes; nothing saved")
         if secret and secret.encode() in raw:
@@ -4245,10 +4345,30 @@ class Broker:
         return (f"stored your key {name!r} for {', '.join(hosts)}; use it "
                 f"with http_request(auth={name!r}). Its value will not be shown to you again.")
 
+    def _secret_login(self, name: str, hosts, send, login=None, tokens=None, lifetime=None, expired=None) -> str:
+        from . import logins
+        said = logins.propose(self._keys_root(), name, logins.recipe(hosts, login, tokens, send, lifetime, expired))
+        return self._login_said(name, said)
+
+    @staticmethod
+    def _login_said(name: str, said: str) -> str:
+        if said == "waiting":
+            return (f"kept your login {name!r}: it waits for the operator, who fills it in under your settings › Keys in "
+                    "the app and sees there where the password goes. Tell them it is there; never ask for the password "
+                    "in chat. secret_list shows when it is ready.")
+        return (f"your login {name!r} is {'updated' if said == 'updated' else 'unchanged'}; use it with "
+                f"http_request(auth={name!r})")
+
     def _not_over_google_key(self, name: str) -> None:
-        """secret_set never replaces a Google login: only the operator can make one again (a browser sign-in)."""
+        """secret_set never replaces a Google login: only the operator can make one again (a browser sign-in). Nor a
+        login with a password, which only they can type again."""
         from .core import is_google_key, read_secrets
-        if is_google_key(read_secrets(self._keys_root()).get(str(name))):
+        from .logins import is_login
+        entry = read_secrets(self._keys_root()).get(str(name))
+        if is_login(entry):
+            raise ValueError(f"{name!r} is a login the operator fills in: secret_set does not replace it "
+                             "(secret_login changes how it signs in, secret_delete removes it)")
+        if is_google_key(entry):
             raise ValueError(f"{name!r} is your Google login, made by the operator: secret_set does not replace it "
                              "(secret_delete removes it, and only the operator can sign it in again)")
 
@@ -8007,7 +8127,7 @@ class ReplayBroker(Broker):
         if method in WRITE_METHODS:   # not sent: what a real cycle would see from a plain success
             self._tag("simulated: not sent")
             return 200, {}, b""
-        key = ["http", method, req.full_url, sorted(self._cache_headers(req, keyed)),
+        key = ["http", method, self._cache_url(req, keyed), sorted(self._cache_headers(req, keyed)),
                (req.data or b"").decode(errors="replace"), limit]
         status, headers, raw = self._shared(key, lambda: self._fetch_masked(req, keyed, timeout_s, limit))
         return status, dict(headers), raw
@@ -8017,8 +8137,12 @@ class ReplayBroker(Broker):
         may add a different value (its own Google access token), and only its own would be masked on the way out."""
         status, headers, raw = self._fetch(req, keyed, timeout_s, limit)
         if keyed:
+            from . import logins
             from .core import read_secrets
             entry = read_secrets(self._keys_root()).get(keyed) or {}
+            if logins.is_login(entry):
+                headers, raw = logins.masked(entry, headers, raw)
+                return status, dict(headers.items()), raw
             sent = req.get_header((entry.get("header") or "Authorization").capitalize()) or ""
             scheme = entry.get("scheme", "Bearer")
             value = sent[len(scheme) + 1:] if scheme and sent.startswith(scheme + " ") else sent
@@ -8029,15 +8153,30 @@ class ReplayBroker(Broker):
     def _cache_headers(self, req: urllib.request.Request, keyed: str) -> list[tuple[str, str]]:
         """The request's headers as the pair's cache key: a key's header stands as its name, not its value, so the two
         runs share a read even when each made its own Google access token (and no token sits in the cache)."""
+        from . import logins
         from .core import read_secrets
         if not keyed:
             return list(req.header_items())
-        header = (read_secrets(self._keys_root()).get(keyed) or {}).get("header") or "Authorization"
+        entry = read_secrets(self._keys_root()).get(keyed) or {}
+        if logins.is_login(entry):
+            return [(k, logins.mask_text(entry, v)) for k, v in req.header_items()]
+        header = entry.get("header") or "Authorization"
         return [(k, f"[key {keyed}]" if k.lower() == header.lower() else v) for k, v in req.header_items()]
+
+    def _cache_url(self, req: urllib.request.Request, keyed: str) -> str:
+        """The address as the cache key: a login can put its session there."""
+        from . import logins
+        from .core import read_secrets
+        entry = read_secrets(self._keys_root()).get(keyed) if keyed else None
+        return logins.mask_text(entry, req.full_url) if logins.is_login(entry) else req.full_url
 
     def _fetch(self, req, keyed, timeout_s, limit=MAX_FETCH_BYTES):
         status, headers, raw = Broker._send(self, req, keyed, timeout_s, limit)
-        return status, dict(headers.items()) if headers else {}, raw
+        given = dict(headers.items()) if headers else {}
+        if headers and len(packing := headers.get_all("Content-Encoding", [])) > 1:   # a dict would keep only the last
+            given = {k: v for k, v in given.items() if k.lower() != "content-encoding"} | {
+                "Content-Encoding": ", ".join(packing)}
+        return status, given, raw
 
     # -- writes: checked like the real thing, recorded, not carried out ----------------------------------
     def _channel_line(self) -> str:
@@ -8163,6 +8302,29 @@ class ReplayBroker(Broker):
         self._tag("simulated: not stored")
         return (f"stored your key {name!r} for {', '.join(hosts)}; use it "
                 f"with http_request(auth={name!r}). Its value will not be shown to you again.")
+
+    def _secret_login(self, name: str, hosts, send, login=None, tokens=None, lifetime=None, expired=None) -> str:
+        from . import logins
+        from .core import SECRET_NAME_RE, read_secrets
+        rec = logins.recipe(hosts, login, tokens, send, lifetime, expired)
+        if not isinstance(name, str) or not SECRET_NAME_RE.fullmatch(name):
+            raise ValueError("a key name is lowercase letters, digits, - or _ (e.g. petshop)")
+        entry = read_secrets(self._keys_root()).get(name)
+        if entry is not None and not logins.is_login(entry):
+            raise ValueError(f"{name!r} is already another key of yours: choose another name, or delete it first")
+        self._tag("simulated: not stored")
+        live = (entry or {}).get("recipe")
+        same = live and logins.digest(live) == logins.digest(rec)
+        return self._login_said(name, ("same" if live == rec else "updated") if same else "waiting")
+
+    def _login_entry(self, auth: str, ended_at: float | None = None) -> dict:
+        """A replay never signs in (it would end the instance's own session): it reads with the stored one or not."""
+        from . import logins
+        entry = logins.stored(self._keys_root(), auth)
+        if entry is None or ended_at is not None:
+            self._tag("simulated: not signed in")
+            raise PermissionError(f"could not sign in with {auth!r} now; try again in a later cycle")
+        return entry
 
     def _secret_delete(self, name: str) -> str:
         from .core import read_secrets

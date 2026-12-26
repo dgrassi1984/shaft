@@ -836,6 +836,7 @@ def cmd_secret(args) -> int:
     write-ups and, for a cloud-brained instance, the provider's prompt)."""
     from .core import (GoogleKeyRefused, KeyExists, KeyStoreUnreadable, UnsafePath, SECRET_NAME_RE,
                        delete_secret, describe_key, is_google_key, read_secrets, store_secret, validate_secret)
+    from . import logins
 
     def fail(code, message, status=1):
         if args.json:
@@ -844,13 +845,15 @@ def cmd_secret(args) -> int:
             print(message, file=sys.stderr)
         return status
 
-    def listing():
+    def listing(warning=None):
         store = read_secrets(root, strict=True)
         if args.json:
-            print(json.dumps({"ok": True, "keys": [
-                {"name": k, "kind": "google" if is_google_key(e) else "key", "hosts": e.get("hosts", []),
+            print(json.dumps({"ok": True, **({"warning": warning} if warning else {}), "keys": [
+                {"name": k, "kind": "google" if is_google_key(e) else "login" if logins.is_login(e) else "key",
+                 "hosts": e.get("hosts", []),
                  "header": e.get("header", "Authorization"), "scheme": e.get("scheme", "Bearer"),
-                 "address": e.get("address") if is_google_key(e) else None,
+                 "address": e.get("address") if is_google_key(e) else e.get("username") if logins.is_login(e) else None,
+                 **({"login": logins.shown(e)} if logins.is_login(e) else {}),
                  "created": e.get("created") if isinstance(e.get("created"), str) else None}
                 for k, e in sorted(store.items())]}))
         else:
@@ -886,6 +889,43 @@ def cmd_secret(args) -> int:
         if args.action == "google":
             return _secret_google(args, root)
         import getpass
+        if args.action == "login":
+            entry = read_secrets(root, strict=True).get(args.key)
+            if not logins.is_login(entry):
+                return fail("not_found", f"{args.name} has asked for no login named {args.key}.")
+            asked = logins.shown(entry)
+            approved = args.digest or asked["digest"]
+            if sys.stdin.isatty():
+                print(f"{args.name}'s login {args.key} would send, only to {', '.join(asked['hosts'])}:")
+                for line in asked["uses"]:
+                    print(f"  {line}" + (f" of {asked['url']}" if asked["url"] else ""))
+                keep = "; blank keeps the one stored" if entry.get("recipe") else ""
+                typed = {"username": input(f"user name{keep}: ") if "username" in asked["needs"] else "",
+                         "password": getpass.getpass(f"password (not echoed{keep}): ")}
+            else:
+                try:
+                    typed = json.loads(sys.stdin.read())
+                    if not isinstance(typed, dict) or set(typed) - {"username", "password"}:
+                        raise ValueError
+                except ValueError:
+                    return fail("bad_request", "A login takes username and password, as JSON on stdin.", 2)
+            try:
+                logins.fill(root, args.key, typed.get("username"), typed.get("password"), approved)
+            except KeyError:                     # deleted while he typed
+                return fail("not_found", f"{args.name} has asked for no login named {args.key}.")
+            log(f"{args.name}: operator filled in its login {args.key} for {', '.join(asked['hosts'])}")
+            try:                                 # now, so a wrong password shows here and not in the instance's next run
+                logins.session(args.name, root, args.key)
+            except logins.NotReady as e:
+                if not args.json:
+                    print(f"saved, but {e}", file=sys.stderr)
+                    return 1
+                store = read_secrets(root)       # an outage is said too: it is not kept as the login's problem
+                return listing(None if (store.get(args.key) or {}).get("problem") else str(e))
+            if args.json:
+                return listing()
+            print(f"stored: {args.name} can use it as http_request(auth={args.key!r}); it never sees the password")
+            return 0
         value = getpass.getpass(f"value for {args.name}'s key {args.key} (not echoed): ") if sys.stdin.isatty() \
             else sys.stdin.read().removesuffix("\n").removesuffix("\r")
         value, hosts = validate_secret(args.key, value, args.hosts.split(","), args.header, args.scheme)
@@ -899,6 +939,8 @@ def cmd_secret(args) -> int:
         return 0
     except KeyExists as e:
         return fail("exists", str(e))
+    except logins.Changed as e:
+        return fail("changed", str(e))
     except (KeyStoreUnreadable, GoogleKeyRefused) as e:
         return fail("refused", str(e))
     except (OSError, UnsafePath):
@@ -3104,8 +3146,8 @@ def main(argv: list[str]) -> int:
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("secret", help="an instance's own keys: give it one (value read from your terminal), list, delete")
     p.add_argument("name")
-    p.add_argument("action", choices=["set", "google", "list", "delete"],
-                   help="google: its own Google account, signed in in your browser (google <key> <address> --client)")
+    p.add_argument("action", choices=["set", "login", "google", "list", "delete"],
+                   help="login: fill in a user name and password it asked for (secret_login); google: its own Google account, signed in in your browser (google <key> <address> --client)")
     p.add_argument("key", nargs="?")
     p.add_argument("address", nargs="?", help="google: the instance's own Google address (never one of yours)")
     p.add_argument("--hosts", default="", help="comma-separated hosts the key may be sent to (google: from the scope)")
@@ -3117,7 +3159,9 @@ def main(argv: list[str]) -> int:
     p.add_argument("--scheme", default="Bearer", help="e.g. Bearer, token; '' for the raw value")
     p.add_argument("--json", action="store_true", help="set, list and delete: one JSON object with key metadata")
     p.add_argument("--refuse-existing", action="store_true", help="set: refuse a name that already exists")
-    p.add_argument("--protect-google", action="store_true", help="set: refuse to replace a Google login")
+    p.add_argument("--protect-google", action="store_true", help="set: refuse to replace a Google login or a login "
+                                                                 "with a password")
+    p.add_argument("--digest", default="", help=argparse.SUPPRESS)   # login: what the app showed when it was filled in
     p = sub.add_parser("share", help="folders of yours an instance may read (read-only, each seen as shared/<name>/): "
                                      "give folders to add them; 'off <folder>' removes one, 'off' alone all")
     p.add_argument("name")

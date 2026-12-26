@@ -478,6 +478,24 @@ struct SetupAPITests {
         #expect(requests.allSatisfy { $0.method == "POST" })
     }
 
+    @Test func fillInstanceLoginSendsCredentialsOnlyInTheBody() async throws {
+        let server = StubServer { _ in
+            .json(200, #"{"keys":[],"warning":"Service unreachable."}"#)
+        }
+
+        let reply = try await server.client.fillInstanceLogin("example", name: "petshop", username: "operator",
+                                                              password: "  sample password  ", digest: "recipe")
+        #expect(reply.warning == "Service unreachable.")
+        let request = try #require(server.requests.first)
+        #expect(server.requests.count == 1)
+        #expect(request.method == "POST")
+        #expect(request.path == "/app/v1/keys/example/login")
+        #expect(request.url.query == nil)
+        #expect(request.json as? [String: String] == [
+            "name": "petshop", "username": "operator", "password": "  sample password  ", "digest": "recipe",
+        ])
+    }
+
     @Test func instanceKeysListSetReplaceAndDeleteSendExactPathsAndBodies() async throws {
         let server = StubServer { request in
             switch (request.method, request.path) {

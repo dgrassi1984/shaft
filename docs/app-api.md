@@ -2737,6 +2737,7 @@ verb's **stdin**, never into its arguments, a log line or an answer.
 | POST | `/access/<n>` | `{grant, action, alias?, what?, all?, writable?, signed?, unfiled?}` | 200, the fresh access object, with `granted` after a folder grant (§18.6) |
 | GET | `/keys/<n>` | | 200, `{"keys": [key]}` (§18.6.1) |
 | POST | `/keys/<n>` | `{name, value, hosts, header?, scheme?, replace?}` | 200, the fresh keys object (§18.6.1) |
+| POST | `/keys/<n>/login` | `{name, digest, username?, password?}` | 200, the fresh keys object, with `warning` when the service could not be reached (§18.6.1) |
 | POST | `/keys/<n>/delete` | `{name}` | 200, the fresh keys object (§18.6.1) |
 | GET | `/orders/<n>` | | 200, the orders object (§18.6.2) |
 | POST | `/orders/<n>` | `{text}` | 200, the fresh orders object (§18.6.2) |
@@ -3004,11 +3005,12 @@ The instance's Settings → Keys works on the tailnet and on loopback with any p
 | Field | Type | Meaning |
 |---|---|---|
 | `name` | str | the key's name, used in `http_request(auth=…)` |
-| `kind` | `"key"` or `"google"` | an ordinary key or an instance-owned Google login |
+| `kind` | `"key"`, `"google"` or `"login"` | an ordinary key, an instance-owned Google login, or a login with a user name and password |
 | `hosts` | [str] | the hosts the key may be sent to |
 | `header` | str | the HTTP header |
 | `scheme` | str | the header's scheme (empty for the raw value) |
-| `address` | str or null | the Google account address, or null for an ordinary key |
+| `address` | str or null | the Google account address, a login's stored user name, or null |
+| `login` | object, only for a login | what it asks for (below) |
 | `created` | str or null | when stored, or null if unknown |
 
 `POST /keys/<n>` takes `{"name", "value", "hosts", "header"?, "scheme"?, "replace"?}` and runs
@@ -3019,8 +3021,28 @@ non-empty array of hostnames or URLs (a URL is reduced to its hostname). `header
 false (`--refuse-existing`). Invalid input is `400 bad_request`. An existing name without `replace: true` is
 `409 exists`. A Google login cannot be replaced here (`409 refused`), even with `replace: true`.
 
+A **login** is asked for by the instance (`secret_login`) and filled in by the operator. Its `login` object describes
+what waits for them, or what is in use when nothing does:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `state` | str | `waiting` (never filled in), `changed` (in use as it was; a new version waits), `failed` (the last sign-in did not work) or `ready` |
+| `needs` | [str] | `username`, `password` or both |
+| `uses` | [str] | where each value goes, one sentence each, to show before the fields |
+| `url` | str or null | the sign-in address, or null when the values go with every request |
+| `hosts` | [str] | the hosts it may be sent to (the row's own `hosts` are the approved ones, empty while waiting) |
+| `digest` | str | names exactly what was shown |
+| `problem` | str or null | why the last sign-in did not work |
+
+`POST /keys/<n>/login` takes `{"name", "digest", "username"?, "password"?}` and runs `secret <n> login <key> --json` with
+the values on stdin. Saving approves what `digest` names: if the instance has changed it since, the answer is
+`409 changed`; show the list again. An empty value keeps the stored one; a value that is needed and missing is
+`400 bad_request`. The server then signs in at once: a refusal still answers 200, with `state: "failed"` and the
+service's words in `problem`; `warning` says the service could not be reached. An unknown login is `404 not_found`.
+`POST /keys/<n>` never replaces a login (`409 refused`).
+
 `POST /keys/<n>/delete` takes `{"name": str}` and runs `secret <n> delete <key> --json`. A missing key is
-`404 not_found`. Both POSTs return the fresh keys object. All three routes answer `409 refused` in the verb's words
+`404 not_found`. The POSTs return the fresh keys object. All four routes answer `409 refused` in the verb's words
 if the store cannot be read. Values never appear in arguments, logs, answers or errors. A server without these
 routes answers `404 not_found`. The app says "This needs a newer SHAFT server."
 

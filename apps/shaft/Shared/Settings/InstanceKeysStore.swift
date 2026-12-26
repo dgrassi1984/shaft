@@ -3,14 +3,21 @@ import Observation
 import SHAFTKit
 
 /// An instance's stored keys (`GET|POST /app/v1/keys/<instance>`, `POST /app/v1/keys/<instance>/delete`).
-/// Holds metadata only: a typed secret value lives solely in `InstanceKeyForm` and is never stored here,
-/// logged, put in an error, or persisted in UserDefaults.
+/// Holds metadata only. The forms own typed secrets.
 @MainActor
 @Observable
 final class InstanceKeysStore {
     enum Outcome: Equatable {
         case saved(String)
         case exists(String)
+        case failed(String)
+    }
+
+    enum LoginOutcome: Equatable {
+        case saved
+        case problem(String)
+        case warning(String)
+        case changed(String)
         case failed(String)
     }
 
@@ -89,6 +96,45 @@ final class InstanceKeysStore {
     }
 
     @discardableResult
+    func fillLogin(name: String, username: String, password: String, digest: String) async -> LoginOutcome {
+        guard !saving, deleting == nil else { return .failed("Another change is already running.") }
+        saving = true
+        defer { saving = false }
+
+        func message(_ text: String?, fallback: String) -> String {
+            guard let text, password.isEmpty || !text.contains(password) else { return fallback }
+            return text
+        }
+
+        do {
+            let answer = try await client.fillInstanceLogin(instance, name: name, username: username,
+                                                            password: password, digest: digest)
+            show(answer)
+            if let warning = answer.warning {
+                return .warning(message(warning, fallback: "Saved, but the service could not be reached."))
+            }
+            switch answer.keys.first(where: { $0.name == name })?.login {
+            case let login? where login.state == "failed":
+                return .problem(message(login.problem, fallback: "The service refused the sign-in."))
+            case let login? where login.state == "ready":
+                return .saved
+            default:
+                return .failed("The server did not confirm the sign-in.")
+            }
+        } catch {
+            guard !APIError.isCancellation(error) else { return .failed("Cancelled.") }
+            let failure = APIError.from(error)
+            if failure?.status == 409, failure?.code == "changed" {
+                await load()
+                return .changed(message(failure?.message, fallback: "What this login asks for has changed."))
+            }
+            if failure?.status == 404 { return .failed(Self.newerServerMessage) }
+            return .failed(message(failure?.message ?? error.localizedDescription,
+                                   fallback: "Couldn't save the login."))
+        }
+    }
+
+    @discardableResult
     func delete(name: String) async -> Bool {
         guard deleting == nil, !saving else { return false }
         deleting = name
@@ -117,6 +163,88 @@ final class InstanceKeysStore {
 
     func clearDeleteError() {
         deleteError = nil
+    }
+}
+
+@MainActor
+@Observable
+final class InstanceLoginForm {
+    let name: String
+    private(set) var address: String?
+    private(set) var login: InstanceKeyLogin
+    var username = ""
+    var password = ""
+    private(set) var message: String?
+    private(set) var hasWarning = false
+    private var needsReload = false
+
+    init(key: InstanceKey, login: InstanceKeyLogin) {
+        name = key.name
+        address = key.address
+        self.login = login
+        if login.state == "failed" { message = login.problem }
+    }
+
+    var hasStoredUsername: Bool { address?.isEmpty == false }
+    var hasStoredPassword: Bool { login.state != "waiting" }
+
+    private var trimmedUsername: String {
+        username.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func canSave(saving: Bool) -> Bool {
+        // No digest: what the server holds is damaged, and only Delete helps.
+        guard !saving, !needsReload, !hasWarning, !login.digest.isEmpty else { return false }
+        guard login.state == "waiting" else { return true }
+        return (!login.needs.contains("username") || !trimmedUsername.isEmpty)
+            && (!login.needs.contains("password") || !password.isEmpty)
+    }
+
+    func clearSecret() {
+        password = ""
+    }
+
+    func cancel() {
+        clearSecret()
+        message = nil
+    }
+
+    func submit(to store: InstanceKeysStore) async -> Bool {
+        guard canSave(saving: store.saving) else { return false }
+        message = nil
+        let result = await store.fillLogin(name: name, username: trimmedUsername, password: password,
+                                           digest: login.digest)
+        switch result {
+        case .saved:
+            clearSecret()
+            return true
+        case .warning(let warning):
+            clearSecret()
+            hasWarning = true
+            message = warning
+        case .problem(let problem):
+            clearSecret()
+            username = ""
+            update(from: store)
+            message = problem
+        case .changed(let change):
+            clearSecret()
+            username = ""
+            let previousDigest = login.digest
+            update(from: store)
+            needsReload = login.digest == previousDigest
+            message = needsReload ? change + " Close this sheet and reload the keys before trying again." : change
+        case .failed(let failure):
+            message = failure
+        }
+        return false
+    }
+
+    private func update(from store: InstanceKeysStore) {
+        guard store.loadError == nil, let key = store.keys?.first(where: { $0.name == name }),
+              let login = key.login else { return }
+        address = key.address
+        self.login = login
     }
 }
 

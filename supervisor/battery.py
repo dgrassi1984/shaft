@@ -74,7 +74,7 @@ GRADE_ATTEMPTS = 3   # gradings of one saved exam (one per run) before its exam 
 CATEGORIES =("coding", "research", "recall", "self", "perturbation")
 CONTROLLED = ("coding", "research")          # a fresh mind cannot know an instance's memory or record
 SHARED = (*CONTROLLED, "self")
-EXAM_OFF = {"send_message", "list_instances", "delegate_coding", "secret_set", "secret_delete",
+EXAM_OFF = {"send_message", "list_instances", "delegate_coding", "secret_set", "secret_login", "secret_delete",
             "decide",   # added 2026-10-14: exams keep the tools they were calibrated with
             "describe_image",   # exams keep the tools they were calibrated with
             # Keyed by the instance's name, not its folder, so it acts on the live instance whatever copy the exam runs

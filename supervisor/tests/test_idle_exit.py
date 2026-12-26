@@ -73,8 +73,8 @@ class IdleExitTest(IsolatedCase):
         """Delegation and mutations must not escape judging as idle cycles."""
         cases = [("talk", {}, "nothing due", "not counted")]
         prior = ("send_message", "mail_draft", "mail_draft_update", "calendar_create", "calendar_move",
-                 "calendar_respond", "delegate_coding", "set_config", "secret_set", "secret_delete",
-                 "trial", "record_order", "drop_order", "urgent_alert", "urgent_alert_end", "job_fixed", "work_done",
+                 "calendar_respond", "delegate_coding", "set_config", "secret_set", "secret_login",
+                 "secret_delete", "trial", "record_order", "drop_order", "urgent_alert", "urgent_alert_end", "job_fixed", "work_done",
                  "doc_suggestion")
         cases += [("live", {tool: 1}, "nothing due", "not counted") for tool in prior]
         cases += [("live", {}, "  ", "error")]

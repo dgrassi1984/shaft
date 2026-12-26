@@ -491,6 +491,28 @@ The app sends a new value on the CLI verb's stdin, and it never appears in argv,
 replace a Google login. A **Google key**
 (`shaft secret <name> google`, the instance's own Google account) is refreshed by the supervisor per run.
 
+**A login** is a key for a service that takes a user name and a password (`supervisor/logins.py`). The instance writes
+how to sign in with `secret_login`: the request, which field takes each value and how it is changed (`md5`, `sha1`,
+`sha256`, `base64` at most once, nothing else), where the session sits in the answer, how later requests carry it, and how an answer
+says the session is over. It writes placeholders, never values. The operator types the values in the app (Settings →
+Keys) or with `shaft secret <name> login <key>`, after reading where each one goes. The supervisor signs in, keeps the
+session in the same key store, adds it to `http_request(auth=…)` and signs in again when it ends.
+
+- The operator's save approves the hosts and the request that carries the password. A later change to either waits for
+  them, and the login goes on as it was meanwhile. The instance may correct the rest by itself.
+- The password and the session go only to the approved hosts, over https (or to a granted tailnet host), never through a
+  redirect.
+- The instance, its plugins and jobs never see the password, its transformed forms or a session: they are masked in
+  every answer (headers too), saved file and error, including a new session the service hands out where the recipe looks for one. A
+  sign-in's answer is never shown, only its field names and types and the service's error message. A packed answer is
+  refused, because it cannot be checked.
+- Three refused sign-ins in a row slow the supervisor to one try an hour, until the operator saves the login again.
+  A session younger than a minute is never replaced, and an HTTP 429 is waited out (`Retry-After`, else ten minutes).
+- Battery exams and trial replays never sign in.
+
+The approved service itself is trusted: a service that changes a value in some other way before repeating it could show
+it to the instance.
+
 ### Configuration and call budget
 
 `set_config`: the instance's only way to change its `config.env`, one value at a time; each change is

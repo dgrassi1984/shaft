@@ -262,6 +262,7 @@ shaft shortcuts [name]
 shaft mcp [install|uninstall|serve|status]
 shaft share <name> [<folder>… | off [<folder or label>]]
 shaft secret <name> set <key> --hosts <host> [--header H] [--scheme S] [--refuse-existing] [--protect-google] [--json]
+shaft secret <name> login <key> [--json]
 shaft secret <name> list|delete [<key>] [--json]
 shaft secret <name> google <key> <address> --client <client> [--scope gmail.modify|drive]
 ```
@@ -340,7 +341,9 @@ key, or reads its value from stdin. The value is a non-empty line of printable A
 hostnames or URLs, reduced to their hostnames. Its default header is `Authorization: Bearer <value>`; an empty
 `--scheme` sends the raw value. The header must be an HTTP header token and the scheme printable ASCII. `set`
 replaces an existing key unless `--refuse-existing` is given. `--protect-google` refuses to replace a Google login.
-`list` describes keys without their values, and `delete` removes them. `secret google` authorizes an instance-owned
+`list` describes keys without their values, and `delete` removes them. `secret login` fills in a user name and password the instance
+asked for with `secret_login`: it prints where each would go, prompts for them (the password is not echoed; blank keeps
+the stored one) and signs in once to check. `secret google` authorizes an instance-owned
 Google key. The operator can also manage keys in the instance's app Settings → Keys. The app runs `set`, `list` and
 `delete` with `--json`: one object with `ok` and `keys` on success, or `ok: false`, `code` and `error` on refusal.
 The codes are `exists`, `not_found`, `refused` and `bad_request`.
