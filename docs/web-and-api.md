@@ -267,7 +267,9 @@ marks both talk episodes `voice`. On an interjection it marks that message's epi
 told its text is transcribed speech and may contain recognition errors.
 
 On a Codex plan model, a live spoken conversation uses the plan's Fast tier, which counts double or more
-against the allowance. Typed chat and cycles do not use Fast.
+against the allowance. Typed chat and cycles do not use Fast. If Codex refuses it (a plan without it), the
+step is asked again at once at the normal speed, on the same model, and that conversation asks for Fast no more.
+`SHAFT_CODEX_VOICE_FAST=off` never asks for it; the voice session stays open all the same.
 
 `"manner"` (optional string, at most 4000 characters; `400` if not a string or longer; ignored without `"voice": true`)
 carries formatted spoken-manner notes for a voice turn or spoken interjection (`supervisor/manner.py`). The API
