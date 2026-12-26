@@ -311,6 +311,7 @@ class Channel:
     _stream_text = False
     _carry_items = False
     replies_to_operator = False  # Only conversation replies can use the operator's weekly reserve.
+    live_voice = False           # A live spoken conversation's channel: codexcli asks for the faster tier.
     source = None                # whom its steps serve, on their cloud_usage rows (Broker.usage_source)
 
     def _weekly_cap(self, configured_cap: int) -> int:

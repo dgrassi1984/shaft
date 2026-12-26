@@ -519,6 +519,28 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual(len(self.requests("thread/start")), 1)
         self.assertEqual([r["params"]["effort"] for r in self.requests("turn/start")], ["low", "high"])
 
+    def test_live_voice_requests_priority_for_the_thread_and_every_turn(self):
+        self.channel.live_voice = True
+        self.use([[{"text": "first"}], [{"text": "second"}]])
+        request = body()
+        first = self.channel.complete(request)
+        self.channel.complete(self.extend(request, first, users=["continue"]))
+        self.assertEqual([r["params"]["serviceTier"] for r in self.requests("thread/start")], ["priority"])
+        self.assertEqual([r["params"]["serviceTier"] for r in self.requests("turn/start")], ["priority", "priority"])
+
+    def test_request_body_cannot_select_a_service_tier_outside_live_voice(self):
+        self.use([[{"text": "first"}], [{"text": "second"}]])
+        request = body(service_tier="priority", serviceTier="priority")
+        first = self.channel.complete(request)
+        delta = self.extend(body(), first, users=["continue"])
+        self.channel.complete(delta)
+        for method, count in (("thread/start", 1), ("turn/start", 2)):
+            requests = self.requests(method)
+            self.assertEqual(len(requests), count)
+            for r in requests:
+                self.assertNotIn("serviceTier", r["params"])
+                self.assertNotIn("service_tier", r["params"])
+
     def test_parallel_results_answer_in_call_order_and_missing_is_failure(self):
         self.use([[{"call": 1}, {"call": 2}, {"usage": 10}], [{"text": "done"}, {"usage": 20}]])
         request = body()

@@ -69,6 +69,7 @@ class BrokerTest(Case):
         self.b = broker.Broker.__new__(broker.Broker)
         self.b.name, self.b.usage_name = "bird", "bird@trial:test"
         self.b.talk_id, self.b.run_kind = None, None
+        self.b.live_voice = False
         self.b.channel, self.b.channel_down, self.b._channel_rate = None, None, None
         self.b._channel_lock = threading.Lock()
         self.b.root, self.b.egress = self.root, mock.Mock()
@@ -182,6 +183,14 @@ class BrokerTest(Case):
                 self.assertIs(self.channel.replies_to_operator, expected)
                 # The same test says whom its usage rows served (the Usage pane's conversation/autonomous split).
                 self.assertEqual(self.channel.source, "conversation" if expected else "autonomous")
+
+    def test_channel_inherits_the_brokers_live_voice_flag(self):
+        self.call()
+        self.assertIs(self.channel.live_voice, False)
+        self.b.channel = None
+        self.b.live_voice = True
+        self.call()
+        self.assertIs(self.channel.live_voice, True)
 
     def test_lazy_one_channel_success_and_close_before_shutdown(self):
         self.assertIsNone(self.b.channel)

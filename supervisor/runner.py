@@ -3036,6 +3036,7 @@ class Warm:
             broker, cmd, env = _launch(self.name, self.root, self.kind, self.agent_args, None, code, shared=True,
                                        **({"model": self.model} if self.model else {}))
         broker.talk_id = self.talk_id   # record_order: an order heard in this conversation names it as its source
+        broker.live_voice = True
         try:
             proc = _popen(cmd, self.root, env)
         except BaseException:

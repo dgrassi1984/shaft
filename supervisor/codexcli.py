@@ -62,6 +62,9 @@ FEATURES = ("shell_tool", "unified_exec", "apps", "plugins", "multi_agent", "vie
 LABEL = "Codex"
 VENDOR = "openai"
 SEES_IMAGES = True
+# Codex's "Fast" tier (model/list serviceTiers: every plan model lists it as of 2026-12-26).
+# It counts double or more against the plan's allowance, so only a live spoken conversation asks for it.
+LIVE_VOICE_TIER = "priority"
 STATE = planchannel.ProviderState("codex", LABEL)
 APP_FOLDERS = (Path("/Applications"), Path.home() / "Applications")
 SYSTEM_BIN_FOLDERS = (Path("/opt/homebrew/bin"), Path("/usr/local/bin"))
@@ -523,17 +526,22 @@ class Channel(planchannel.Channel):
 
     def _open_session(self, model, system, tools, effort):
         self._tool_names = {t["function"]["name"] for t in tools}
-        result = self._request("thread/start", {"baseInstructions": system, "ephemeral": True,
+        params = {"baseInstructions": system, "ephemeral": True,
             "sandbox": "read-only", "approvalPolicy": "never", "approvalsReviewer": "user",
             "cwd": str(self._folder), "model": model[6:], "allowProviderModelFallback": False,
             "dynamicTools": [{"type": "function", "name": t["function"]["name"], "description": t["function"].get("description", ""),
-                              "inputSchema": t["function"].get("parameters", {"type": "object"})} for t in tools]})
+                              "inputSchema": t["function"].get("parameters", {"type": "object"})} for t in tools]}
+        if self.live_voice:
+            params["serviceTier"] = LIVE_VOICE_TIER
+        result = self._request("thread/start", params)
         return result["thread"]["id"]
 
     def _start_turn(self, text, images, effort):
         params = {"threadId": self._session, "input": self._input(text, images), "approvalPolicy": "never"}
         if effort:
             params["effort"] = effort
+        if self.live_voice:
+            params["serviceTier"] = LIVE_VOICE_TIER
         return self._request("turn/start", params)["turn"]["id"]
 
     @staticmethod

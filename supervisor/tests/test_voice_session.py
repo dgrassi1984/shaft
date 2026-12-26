@@ -171,6 +171,12 @@ class WarmFixture:
 
 
 class WarmRunTest(WarmFixture, unittest.TestCase):
+    def test_warm_session_marks_its_broker_as_live_voice(self):
+        s = self.warm()
+        code, _ = self.ask(s, "hello")
+        self.assertIsNone(code)
+        self.assertIs(s.broker.live_voice, True)
+
     def test_two_replies_use_one_process_and_one_broker(self):
         """Bug guarded (M0): every API reply started a fresh sandboxed agent (~1.8 s), re-read Tundra's memory (~4 s)
         and, its broker being per run, re-opened the Codex session (5.8-9.8 s): a voice turn must reuse all three."""
