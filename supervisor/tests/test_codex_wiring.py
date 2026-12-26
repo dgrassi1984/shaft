@@ -192,6 +192,82 @@ class BrokerTest(Case):
         self.call()
         self.assertIs(self.channel.live_voice, True)
 
+    def tier_channels(self, *failures):
+        """Voice channels in turn: each fails as given (None: it answers), and has asked for the tier if it was to."""
+        self.b.live_voice, self.b.local_fallback, made = True, True, []
+
+        def make(*args):
+            channel = mock.Mock()
+            made.append(channel)
+            fails = failures[len(made) - 1]
+
+            def stream(request):
+                channel.asked_fast = channel.live_voice
+                if fails:
+                    raise fails
+                return iter_stream(*cloudllm.as_sse(reply()).splitlines(keepends=True))
+            channel.stream.side_effect = stream
+            channel.complete.side_effect = lambda request: list(stream(request)) and reply()
+            return channel
+        self.channel_class.side_effect = make
+        return made
+
+    def test_a_refused_faster_tier_is_asked_again_at_the_normal_speed(self):
+        """Bug guarded (2026-12-26): a plan without Codex's faster tier refused every spoken turn ("Unsupported
+        service_tier"), and the reply came from the paid fallback model or not at all."""
+        refusal = codexcli.CodexFailure('Codex error: {"status":400,"message":"Unsupported service_tier: priority"}')
+        for stream in (True, False):
+            with self.subTest(stream=stream), mock.patch.object(cloudllm, "openrouter_stream") as paid, \
+                    mock.patch.object(cloudllm, "complete") as paid_too:
+                self.b.channel = None
+                made = self.tier_channels(refusal, None)
+                h, _ = self.call(stream=stream)
+                self.assertIn(b"hello", h.wfile.getvalue())
+                self.assertEqual([c.live_voice for c in made], [True, False])
+                made[0].close.assert_called_once_with()
+                self.call(stream=stream)                    # the next turn: same session, no tier asked again
+                self.assertEqual(len(made), 2)
+                self.assertIs(self.b.live_voice, False)
+                paid.assert_not_called()
+                paid_too.assert_not_called()
+                self.assertIsNone(self.b.channel_down)
+        self.desktop.assert_not_called()
+
+    def test_a_failure_with_another_cause_is_asked_again_once_then_falls_back(self):
+        made = self.tier_channels(codexcli.CodexFailure("plan is full"), codexcli.CodexFailure("plan is full"))
+        with mock.patch.object(cloudllm, "openrouter_stream", side_effect=lambda *args: iter_stream(
+                *cloudllm.as_sse(reply(LABEL)).splitlines(keepends=True))) as paid:
+            self.call(stream=True)
+        self.assertEqual(len(made), 2)
+        paid.assert_called_once()
+        self.assertEqual(self.b.channel_down, "plan is full")
+
+    def test_a_hang_and_a_refused_tier_in_either_order_still_end_in_an_answer(self):
+        def hang():
+            e = codexcli.CodexFailure("Codex step timeout")
+            e.step_timeout = True
+            return e
+        refusal = codexcli.CodexFailure("Unsupported service_tier: priority")
+        for failures, tiers in (((hang(), None), [True, False]),
+                                ((refusal, hang(), None), [True, False, False])):
+            with self.subTest(failures=failures):
+                self.b.channel = None
+                made = self.tier_channels(*failures)
+                h, _ = self.call(stream=True)
+                self.assertIn(b"hello", h.wfile.getvalue())
+                self.assertEqual([c.live_voice for c in made], tiers)
+        self.b.channel = None                              # never a third hung step: the instance's call limit
+        made = self.tier_channels(hang(), hang(), None)
+        self.b.local_fallback = False
+        self.call(stream=True)
+        self.assertEqual(len(made), 2)
+
+    def test_a_forbidden_request_at_the_faster_tier_is_never_asked_again(self):
+        made = self.tier_channels(codexcli.CodexSecurity("native item forbidden"))
+        self.b.local_fallback = False
+        self.call(stream=True)
+        self.assertEqual(len(made), 1)
+
     def test_lazy_one_channel_success_and_close_before_shutdown(self):
         self.assertIsNone(self.b.channel)
         (self.root / "codex_outage.json").write_text('{"reason":"offline","security":false}')

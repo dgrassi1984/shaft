@@ -126,6 +126,7 @@ Defaults below are source defaults, not values read from this checkout's private
 | `SHAFT_CODEX_WEEKLY_PCT` | `85` | stop Codex calls at this percentage of the weekly allowance, except replies to the operator (up to 100%) | [codexcli.py](../supervisor/codexcli.py) |
 | `SHAFT_CODEX_FALLBACK_MODEL` | `openrouter/deepseek/deepseek-v4.1-flash` | cloud model used for the rest of a run after a Codex failure (claude-…, openrouter/… or a priced custom/…), or `none`: the failure ends the run | [codexcli.py](../supervisor/codexcli.py) |
 | `SHAFT_CODEX_TIMEOUT_S` | `300` | seconds allowed for a Codex model step, then the step is asked once more on a new session; held tool calls are exempt | [codexcli.py](../supervisor/codexcli.py) |
+| `SHAFT_CODEX_VOICE_FAST` | `on` | `on`: a live spoken conversation asks Codex for its faster tier, which counts double or more against the plan's allowance; `off`: it runs at the normal speed. Voice sessions stay open either way | [codexcli.py](../supervisor/codexcli.py) |
 | `SHAFT_CODEX_LOG_HOURS` | `24` | positive integer hours of Codex's own SQLite logs to keep; read by runs and api | [codexcli.py](../supervisor/codexcli.py) |
 | `SHAFT_GROK_HOME` | `.supervisor/grok-home` | Private login and configuration directory, mode 700 | [grokcli.py](../supervisor/grokcli.py) |
 | `SHAFT_GROK_BIN` | `~/.grok/bin/grok` | Grok CLI executable | [grokcli.py](../supervisor/grokcli.py) |
