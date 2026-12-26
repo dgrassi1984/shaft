@@ -90,8 +90,12 @@ struct AddGoogleAccountSheet: View {
                     .padding(Design.Space.s12)
                     .elevatedBlock()
                 }
-                TextField("New client name", text: $model.clientName)
-                    .textFieldStyle(.roundedBorder)
+                // A label of its own: the field starts filled in, so its placeholder never shows.
+                LabeledContent("Client name") {
+                    TextField("Client name", text: $model.clientName)
+                        .textFieldStyle(.roundedBorder)
+                        .labelsHidden()
+                }
                 if !model.validClientName {
                     Text("Choose an unused client name. Start with a lowercase letter, use up to 31 letters, "
                          + "digits or hyphens, and leave off -web.")
@@ -109,11 +113,19 @@ struct AddGoogleAccountSheet: View {
         @Bindable var model = model
         return VStack(alignment: .leading, spacing: Design.Space.s8) {
             Text("Google account").font(.headline)
-            TextField("Email address", text: $model.address).textFieldStyle(.roundedBorder)
-                .disabled(waiting != nil)
-            TextField("Short name", text: Binding(get: { model.alias }, set: model.editAlias))
-                .textFieldStyle(.roundedBorder)
-                .disabled(waiting != nil)
+            LabeledContent("Email address") {
+                TextField("Email address", text: $model.address, prompt: Text("you@example.com"))
+                    .textFieldStyle(.roundedBorder)
+                    .labelsHidden()
+            }
+            .disabled(waiting != nil)
+            LabeledContent("Name in SHAFT") {
+                TextField("Name in SHAFT", text: Binding(get: { model.alias }, set: model.editAlias),
+                          prompt: Text("work"))
+                    .textFieldStyle(.roundedBorder)
+                    .labelsHidden()
+            }
+            .disabled(waiting != nil)
             if !model.email.isEmpty && !model.validAddress {
                 Text("Enter a Google email address.").foregroundStyle(Color.warning)
             }
