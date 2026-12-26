@@ -51,7 +51,7 @@ PROTECTED = {
 }
 PROTECTED_DIRS = {"notes/drive-proposals": "use propose_drive_amendment during sleep; the operator writes decisions",
                   ".git": "git internals",
-                  "secrets": "my keys are handled by the supervisor: secret_set / secret_list / secret_delete", "memory/episodes": "episodes are append-only records",
+                  "secrets": "my keys are handled by the supervisor: secret_set / secret_login / secret_list / secret_delete", "memory/episodes": "episodes are append-only records",
                   "logs": "logs are written by my runtime", "inbox": "the supervisor delivers messages here"}
 # My records (the mind, beside self/'s own tools): write_file may not drop their lines unless I say replace.
 RECORD_DIRS = ("notes", "memory", "self")
@@ -177,7 +177,7 @@ WEB_READS = ("fetch_page", "http_request", "run")   # the tools whose successful
 STATE_CHANGING = frozenset({
     "write_file", "append_file", "rewrite_facts", "write_digest", "remember", "update_self_model",
     "update_personality", "commit_to", "settle_commitment", "close_surprise", "send_message", "run",
-    "secret_set", "secret_delete", "delegate_coding", "set_config", "trial", "mail_attachment", "mail_draft", "mail_draft_update", "drive_download",
+    "secret_set", "secret_login", "secret_delete", "delegate_coding", "set_config", "trial", "mail_attachment", "mail_draft", "mail_draft_update", "drive_download",
     "calendar_create", "calendar_move", "calendar_respond", "withdraw_held",
 })
 
