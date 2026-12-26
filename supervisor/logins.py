@@ -418,6 +418,25 @@ def _forms(value: str) -> set[str]:
 _HEX = re.compile(rb"\\\\u[0-9a-f]{4}|%[0-9A-F]{2}")   # an escape in a pattern: its hex is matched in either case
 
 
+def _spelled(value: str) -> bytes | None:
+    """A pattern for a value whose signs are each escaped or not, as JSON, an address, HTML or a quoted error may do
+    (`-` as \\u002d, `'` as \\'): _forms has only what the usual writers do. None for letters and digits alone."""
+    if re.fullmatch(r"[A-Za-z0-9]*", value):
+        return None
+    out = []
+    for ch in value:
+        raw = re.escape(ch.encode(errors="surrogateescape"))
+        if ch.isascii() and ch.isalnum():
+            out.append(raw)
+            continue
+        units = ch.encode("utf-16-be", "surrogatepass")
+        ways = [raw, b"".join(b"\\\\u" + units[i:i + 2].hex().encode() for i in range(0, len(units), 2)),
+                b"".join(b"%%%02x" % b for b in ch.encode(errors="surrogateescape")),
+                b"&#0*%d;" % ord(ch), b"&#x0*%x;" % ord(ch)]
+        out.append(b"(?i:" + b"|".join(ways + ([b"\\\\" + raw] if ch.isascii() else [])) + b")")
+    return b"".join(out)
+
+
 def _pattern(values: set[str], charset: str = "") -> re.Pattern[bytes] | None:
     """What masks these values in bytes, in the charsets an answer may use."""
     forms = {f for v in values for f in _forms(v)} | {v.upper() for v in values if re.fullmatch(r"[0-9a-f]{32,64}", v)}
@@ -427,6 +446,7 @@ def _pattern(values: set[str], charset: str = "") -> re.Pattern[bytes] | None:
             with contextlib.suppress(UnicodeError, LookupError):   # it cannot be written in that charset
                 found.add(f.encode(name))
     parts = [_HEX.sub(lambda m: b"(?i:" + m[0] + b")", re.escape(f)) for f in sorted(found, key=len, reverse=True)]
+    parts += [p for v in sorted(values, key=len, reverse=True) if (p := _spelled(v))]
     return re.compile(b"|".join(parts)) if parts else None
 
 
@@ -449,7 +469,10 @@ def masked(entry: dict, headers, raw: bytes) -> tuple[http.client.HTTPMessage, b
     if not pattern:
         return given, raw
     out = http.client.HTTPMessage()
-    for k, v in given.items():                   # http.client reads header bytes as Latin-1: masked as those bytes
+    for k, v in given.items():
+        if pattern.search(k.encode("latin-1", "replace")):
+            continue                             # a value in the header's name
+        # http.client reads header bytes as Latin-1: masked as those bytes
         out[k] = pattern.sub(MASKED.encode(), str(v).encode("latin-1", "replace")).decode("latin-1")
     return out, pattern.sub(MASKED.encode(), raw)
 
@@ -674,7 +697,8 @@ def _sign_in(name: str, root: Path, key: str, entry: dict) -> dict:
     finally:
         broker._granted.reset(token)
     answer = _json(raw)
-    tokens = {n: _token(where, rh, answer) for n, where in rec["tokens"].items()} if status < 400 else {}
+    found = {n: _token(where, rh, answer) for n, where in rec["tokens"].items()}
+    tokens = found if status < 400 else {}       # a refusal's are only masked
     typed = {v for v in secrets_of({**entry, "session": None, "seen": []})}
     if values["password"] and any(v in t for t in tokens.values() for v in typed):   # it would then go in every request
         tokens = {n: "" if any(v in t for v in typed) else t for n, t in tokens.items()}
@@ -691,7 +715,7 @@ def _sign_in(name: str, root: Path, key: str, entry: dict) -> dict:
         new = {"tokens": tokens, "at": at_, **({"until": until} if until and math.isfinite(until) else {})}
         return _record(root, key, entry, session=new)
     missing = [n for n, v in tokens.items() if not v]
-    probe = {**entry, "seen": [*[v for v in tokens.values() if v], *entry.get("seen", [])]}
+    probe = {**entry, "seen": [*[v for v in found.values() if v], *entry.get("seen", [])]}
     said = "; ".join(_said(answer, lambda t: mask_text(probe, t)))
     problem = mask_text(probe, f"HTTP {status}" + (f", {said}" if said else "")
                         + (f"; no value at {', '.join(rec['tokens'][n] for n in missing)}" if missing else ""))[:400]
@@ -699,7 +723,7 @@ def _sign_in(name: str, root: Path, key: str, entry: dict) -> dict:
     pause = 0.0
     if status == 429:
         asked = str((rh.get("Retry-After") if rh else "") or "").strip()
-        pause = min(int(asked), 86400) if asked.isdigit() else PAUSE_S
+        pause = min(int(asked), 86400) if re.fullmatch(r"[0-9]{1,9}", asked) else PAUSE_S
     _record(root, key, entry, problem=problem, answer=form, tried=at_, count=status != 429 and status < 500,
             retry_at=at_ + pause if pause else 0)
     raise NotReady(f"login {key!r} did not work: {problem}. The answer's shape: {form}")

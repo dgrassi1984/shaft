@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import hashlib
+import http.client
 import io
 import json
 import shutil
@@ -38,6 +39,7 @@ class FakeService:
         self.logins, self.calls, self.n, self.life = [], [], 0, 3600
         self.session = None
         self.down = self.garbled = False
+        self.pause, self.refusal = "120", None
         self.packing = (("Content-Encoding", "gzip"),)
         self.moved = ""                          # where /user/login and /moved redirect to
         fake = self
@@ -71,7 +73,9 @@ class FakeService:
                         return self._say({}, 307, (("Location", fake.moved),))
                     if fake.down:
                         return self._say({"msg": "busy"}, 503) if fake.down is True else \
-                            self._say({"msg": "slow down"}, fake.down, (("Retry-After", "120"),))
+                            self._say({"msg": "slow down"}, fake.down, (("Retry-After", fake.pause),))
+                    if fake.refusal:
+                        return self._say(fake.refusal, 403)
                     if not fake.accepts or form.get("username") != USER or form.get("password") != MD5:
                         return self._say({"error": {"code": 122, "msg": f"no match for {form.get('password')}"}})
                     fake.n += 1
@@ -421,6 +425,53 @@ class NeverShownTest(LoginCase):
                 self.assertIn("packed", out["error"])
                 self.assertNotIn(PASSWORD[:8], repr(out))
                 self.assertNotIn(MD5[:8], repr(out))
+
+    def test_escapes_a_service_may_choose_are_masked(self):
+        """Only the escapes of the usual writers were known: `-` as \\u002d went through."""
+        for password, said in (("test-secret", r"test\u002dsecret"), ("test-secret", r"test\u002Dsecret"),
+                               ("ab'cd\"ef", r"""ab\'cd"ef"""), ("a.b-cdef", "a%2eb%2Dcdef"),
+                               ("tr0ub&4dor", "tr0ub&#038;4dor"), ("p\u00e8re-1", r"p\u00e8re\u002d1"),
+                               ("x\U0001f600yz", r"x\ud83d\ude00yz")):
+            with self.subTest(said=said):
+                self.assertEqual(logins.mask_text({"password": password}, f"<{said}>"), "<[your key]>")
+        self.assertEqual(logins.mask_text({"password": "test-secret"}, "test secret"), "test secret")
+
+    def test_a_long_token_is_masked_quickly(self):
+        entry = {"password": PASSWORD, "session": {"tokens": {"session": "aB3-_." * 600}}}
+        start = time.perf_counter()
+        self.assertNotIn("aB3-_.aB3", logins.mask_text(entry, "x" * 200_000 + "aB3-_." * 600))
+        self.assertLess(time.perf_counter() - start, 5)
+
+    def test_a_redirect_or_a_pause_the_supervisor_cannot_read_is_not_quoted(self):
+        """urllib's error for a bad Location quoted it, and int() quoted a Retry-After of superscript digits."""
+        self.ready()
+        self.service.moved = f"http://[{MD5}]/"
+        out = self.call("http_request", url=self.service.base + "/state", auth="petshop")
+        self.assertIn("HTTP 307", out["error"])
+        self.assertNotIn(MD5, repr(out))
+        self.service.moved, self.service.down, self.service.pause = "", 429, "\u00b2\u00b2\u00b2\u00b2"
+        self.fill()
+        out = self.call("http_request", url=self.service.base + "/state", auth="petshop")
+        self.assertIn("HTTP 429", out["error"])
+        self.assertNotIn("\u00b2", repr(out))
+
+    def test_a_refused_sign_ins_token_and_a_token_in_a_header_name_are_masked(self):
+        self.ready()
+        rec = self.entry()
+        given, _ = logins.masked(rec, {"X-RateLimit-next-token-123": "1"},
+                                 b'{"result": {"session": {"id": "next-token-123"}}}')
+        self.assertEqual(list(given.items()), [])
+        self.service.refusal = {"result": {"session": {"id": "issued-token-123"}}, "message": "issued-token-123"}
+        out = self.call("http_request", url=self.service.base + "/state", auth="petshop")
+        self.assertIn("HTTP 403", out["error"])
+        self.assertNotIn("issued-token-123", repr(out) + self.ok("secret_list"))
+
+    def test_a_replay_keeps_every_content_encoding_line(self):
+        headers = http.client.HTTPMessage()
+        for how in ("gzip", "identity"):
+            headers["Content-Encoding"] = how
+        with mock.patch.object(Broker, "_send", lambda *a: (200, headers, b"")):
+            self.assertTrue(logins.packed(ReplayBroker._fetch(None, None, "petshop", 5)[1]))
 
     def test_a_replays_plain_headers_say_packed_in_any_case(self):
         self.assertTrue(logins.packed({"content-encoding": "gzip"}))

@@ -411,6 +411,18 @@ class KeysOutOfReachTest(unittest.TestCase):
 class InstanceSideTest(unittest.TestCase):
     TEMPLATE = Path(__file__).resolve().parents[2] / "template"
 
+    def test_the_instances_tool_lists_know_every_key_tool(self):
+        """secret_login was added to the supervisor's lists only: the instance would have respaced its recipe as prose
+        and not counted the call as a change."""
+        sys.path.insert(0, str(self.TEMPLATE))
+        from shaft import cards, llm, surprises, tools
+        for tool in ("secret_set", "secret_login", "secret_delete"):
+            with self.subTest(tool=tool):
+                self.assertIn(tool, llm.CODE_TOOLS)
+                self.assertIn(tool, tools.STATE_CHANGING)
+                self.assertEqual(cards.family(tool, "{}"), tool)
+                self.assertTrue(surprises.INWARD.search(f"{tool} did not answer"))
+
     def test_key_values_stay_out_of_the_tool_log_and_git(self):
         sys.path.insert(0, str(self.TEMPLATE))
         from shaft.tools import _loggable, Toolbox

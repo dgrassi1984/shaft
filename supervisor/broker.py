@@ -1564,8 +1564,12 @@ _opener = _public_opener(_CheckedRedirects())
 
 
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *a, **k):   # with a key attached, a redirect comes back to the instance as data
+    """With a key attached, a redirect comes back to the instance as data. Its Location is never read here: urllib's
+    error for a bad one quotes it, the key perhaps in it."""
+    def http_error_302(self, *a, **k):
         return None
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
 _opener_no_redirects = _public_opener(_NoRedirects())
@@ -4322,7 +4326,7 @@ class Broker:
         shown = [f"{k}: {v}" for k, v in (rh.items() if rh else []) if k.lower() in SHOWN_HEADERS]
         head = masked(f"HTTP {status}\n" + "\n".join(shown))
         if not 200 <= status < 300:
-            text = raw.decode("utf-8", errors="replace")   # masked before it is cut, as in _answer_text
+            text = masked(raw.decode("utf-8", errors="replace"))   # masked before it is cut, as in _answer_text
             text = text.replace(secret, "[your key]") if secret else text
             head = head.replace(secret, "[your key]") if secret else head
             return f"{head}\n\nnot saved (HTTP {status} is not the file):\n" + text.encode()[:4000].decode(errors="ignore")
@@ -8168,7 +8172,11 @@ class ReplayBroker(Broker):
 
     def _fetch(self, req, keyed, timeout_s, limit=MAX_FETCH_BYTES):
         status, headers, raw = Broker._send(self, req, keyed, timeout_s, limit)
-        return status, dict(headers.items()) if headers else {}, raw
+        given = dict(headers.items()) if headers else {}
+        if headers and len(packing := headers.get_all("Content-Encoding", [])) > 1:   # a dict would keep only the last
+            given = {k: v for k, v in given.items() if k.lower() != "content-encoding"} | {
+                "Content-Encoding": ", ".join(packing)}
+        return status, given, raw
 
     # -- writes: checked like the real thing, recorded, not carried out ----------------------------------
     def _channel_line(self) -> str:
