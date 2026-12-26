@@ -452,6 +452,84 @@ class KeptPromptFreshnessTest(unittest.TestCase):
         self.assertNotIn(prompts.KEPT_NOW, cold)                   # one reply: its Now is the reply's, as before
 
 
+class OpenSessionTest(unittest.TestCase):
+    """2026-12-26: about six spoken turns in ten made the model read everything again (5.1 s to its first word, 2.1 s
+    in an open session), because a file the prompt shows had changed or the app showed the last answer otherwise."""
+
+    def two(self, held, pause, again=None):
+        with mock.patch.dict(talk.__dict__, {"SESSION_CHANNELS": ("fake",)}):
+            with mock.patch.dict(globals(), {"AGAIN": again or AGAIN}):
+                return two_turns(held, pause)[0]
+
+    def test_what_changed_comes_with_the_message_and_the_prompt_stays(self):
+        def change(root, state):
+            (root / "self" / "goals.md").write_text("# Goals\n\n- GOAL-MARKER: finish the map\n")
+            (root / "memory" / "facts.md").write_text("- FACT-MARKER: the orchard has 40 trees\n")
+            (root / "drive.md").write_text("DRIVE-MARKER: keep the orchard alive.\n")
+        bodies = self.two({}, change)
+        self.assertEqual(bodies[0]["messages"][0], bodies[1]["messages"][0])
+        said = bodies[1]["messages"][-1]["content"]
+        for marker in ("GOAL-MARKER", "FACT-MARKER", "DRIVE-MARKER", "replaces the one there"):
+            self.assertIn(marker, said)
+
+    def test_a_lost_session_writes_the_prompt_again(self):
+        held = {}
+
+        def change(root, state):
+            (root / "memory" / "facts.md").write_text("- FACT-MARKER\n")
+            held["open"] = None
+        bodies = self.two(held, change)
+        self.assertIn("FACT-MARKER", bodies[1]["messages"][0]["content"])
+        self.assertNotIn("replaces the one there", bodies[1]["messages"][-1]["content"])
+
+    def test_an_answer_shown_otherwise_keeps_the_sessions_own_words(self):
+        cut = "Sun\n\n[Interrupted here: the operator talked over me.]"
+        again = [ASKED[0], {"role": "assistant", "content": cut}, AGAIN[-1]]
+        sent = self.two({}, lambda root, state: None, again)[1]["messages"]
+        self.assertEqual([m["role"] for m in sent], ["system", "user", "assistant", "user"])
+        self.assertEqual(sent[2]["content"], "Sunny.")
+        self.assertIn(cut, sent[3]["content"])
+        self.assertTrue(sent[3]["content"].endswith("And tomorrow?"))
+
+    def test_a_typed_exchange_after_the_answer_is_told(self):
+        again = [*AGAIN[:2], {"role": "user", "content": "The code is 42"}, {"role": "assistant", "content": "Noted."}, AGAIN[-1]]
+        sent = self.two({}, lambda root, state: None, again)[1]["messages"]
+        self.assertEqual(sent[2]["content"], "Sunny.")
+        self.assertIn("The code is 42", sent[3]["content"])
+        self.assertIn("Noted.", sent[3]["content"])
+
+    def test_a_fact_changed_back_is_said_again(self):
+        """The message said the new text replaces the prompt's: unsaid, the model would go on believing it."""
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(talk.__dict__, {"SESSION_CHANNELS": ("fake",)}):
+            root = Path(folder)
+            (root / "memory").mkdir()
+            cfg = config.load(root, environ={"LLM_BASE_URL": "http://127.0.0.1:1/v1", "LLM_MODEL": "fake"})
+            state, facts, held = State(root), root / "memory" / "facts.md", {"open": 1}
+            tools = mock.Mock(**{"specs.return_value": [], "describe.return_value": ""})
+
+            def turn(text):
+                facts.write_text(text)
+                system = talk._answer_prompt(cfg, state, tools, request(ASKED), held)
+                return system, talk._turn_context(cfg, state, "api-voice1", held)
+            first, _ = turn("- FACT-ONE\n")
+            for text, told in (("- FACT-TWO\n", True), ("- FACT-TWO\n", False), ("- FACT-ONE\n", True), ("- FACT-ONE\n", False)):
+                system, said = turn(text)
+                self.assertEqual(system, first)
+                self.assertEqual(text.strip() in said, told, (text, said))
+
+    def test_a_conversation_the_session_cannot_go_on_from_gets_a_new_prompt(self):
+        again = [{"role": "user", "content": "Weather in Milan?"}, *AGAIN[1:]]
+        bodies = self.two({}, lambda root, state: (root / "memory" / "facts.md").write_text("- FACT-MARKER\n"), again)
+        self.assertIn("FACT-MARKER", bodies[1]["messages"][0]["content"])
+        self.assertNotIn("replaces the one there", bodies[1]["messages"][-1]["content"])
+
+    def test_an_earlier_change_is_read_all_again(self):
+        again = [{"role": "user", "content": "Weather in Milan?"}, *AGAIN[1:]]
+        sent = self.two({}, lambda root, state: None, again)[1]["messages"]
+        self.assertEqual(sent[1]["content"], "Weather in Milan?")
+        self.assertNotIn("how this conversation reads now", sent[3]["content"])
+
+
 class WarmCodexSessionTest(unittest.TestCase):
     """The same turns through the supervisor's Codex plan channel (the fake app-server of test_codexcli)."""
     setUp = codex_fixtures.ChannelTest.setUp
@@ -475,6 +553,23 @@ class WarmCodexSessionTest(unittest.TestCase):
         sent = self.requests("turn/start")[1]["params"]["input"][0]["text"]
         self.assertIn("And tomorrow?", sent)                     # only the new message went to the kept session
         self.assertNotIn("Weather in Rome?", sent)
+
+    def test_the_channel_says_whether_it_kept_the_session_or_why_not(self):
+        self.use([[{"text": "One."}], [{"text": "Two."}], [{"text": "Three."}], [{"text": "Four."}], [{"text": "Five."}]])
+        user, seen = (lambda t: {"role": "user", "content": t}), []
+
+        def ask(system, messages, tools=()):
+            seen.append(self.channel.complete({"model": "codex/gpt-6-astra", "tools": list(tools), "messages": [
+                {"role": "system", "content": system}, *messages]})["usage"]["shaft_session"])
+        first = [user("a"), {"role": "assistant", "content": "One."}, user("b")]
+        ask("S", first[:1])
+        ask("S", first)
+        second = [*first, {"role": "assistant", "content": "Two."}, user("c")]
+        ask("S2", second)
+        ask("S2", [*second, {"role": "assistant", "content": "Three, cut"}, user("d")])
+        tool = {"type": "function", "function": {"name": "t", "parameters": {"type": "object"}}}
+        ask("S2", [*second, {"role": "assistant", "content": "Four."}, user("e")], [tool])
+        self.assertEqual(seen, ["new", "kept", "prompt", "history", "tools"])
 
     def test_rebuilt_prompts_open_a_new_codex_session_each_turn(self):
         """Control: the measuring instrument of the test above sees the bug when it is there (cold prompts)."""

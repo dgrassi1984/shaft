@@ -9,6 +9,7 @@ import unittest
 from unittest import mock
 
 from supervisor import agycli as agy, planchannel
+from supervisor.tests.process_helpers import plain_usage
 from supervisor.tests.test_claudecli import DummyBridge
 from supervisor.tests.test_grokcli import assistant
 from supervisor.tests.test_planbridge import require_sockets
@@ -131,7 +132,7 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual(assistant(reply)['content'], 'hello')
         # Bug 2026-11-12: inputTokens excludes cache reads (a real cycle showed 69,891 beside 401,698 cached), so the
         # prompt was booked at a seventh of its size. 17 uncached + 3 read + 2 written.
-        self.assertEqual(reply['usage'], {'prompt_tokens': 22, 'completion_tokens': 31})
+        self.assertEqual(plain_usage(reply), {'prompt_tokens': 22, 'completion_tokens': 31})
         self.assertEqual(self.record.call_args.args[2:5], (22, 31, None))
         self.assertEqual(self.record.call_args.kwargs['cache'], {
             'cached_input_tokens': 3, 'cache_write_tokens': 2, 'reasoning_tokens': 7})
@@ -257,11 +258,11 @@ class ChannelTest(unittest.TestCase):
         first = self.channel.complete(body())
         call, = assistant(first)['tool_calls']
         self.assertEqual(call['function'], {'name': 'echo', 'arguments': '{"n": 1}'})
-        self.assertEqual(first['usage'], {'prompt_tokens': 0, 'completion_tokens': 0})
+        self.assertEqual(plain_usage(first), {'prompt_tokens': 0, 'completion_tokens': 0})
         messages = body()['messages'] + [assistant(first), {'role': 'tool', 'tool_call_id': call['id'], 'content': 'ready'}]
         final = self.channel.complete(body(messages))
         self.assertEqual(assistant(final)['content'], 'hello')
-        self.assertEqual(final['usage'], {'prompt_tokens': 22, 'completion_tokens': 31})
+        self.assertEqual(plain_usage(final), {'prompt_tokens': 22, 'completion_tokens': 31})
         result = next(r['bridge_result'] for r in self.wire() if 'bridge_result' in r)
         self.assertEqual(result['result']['content'], [{'type': 'text', 'text': 'ready'}])
         self.assertEqual(sum(c.args[2] for c in self.record.call_args_list), 22)

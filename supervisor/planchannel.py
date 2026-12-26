@@ -297,6 +297,7 @@ class Step:
     deltas: list[str] = field(default_factory=list)
     late: str = ""
     text_separator: str = ""
+    reuse: str = "new"           # "kept", or why the model session was opened again (_why_reopened)
 
 
 class Channel:
@@ -331,7 +332,21 @@ class Channel:
         self._stderr = bytearray()
         self._session = None
         self._signature = None
+        self._parts = None           # what _signature is made of, to name what changed (_why_reopened)
         self._step = None
+
+    def _why_reopened(self, parts, old) -> str:
+        """Why this request cannot go on in the open model session: the model then reads everything again."""
+        if self._session is None or self._parts is None:
+            return "new"
+        for name, was, now in zip(("model", "prompt", "tools", "effort"), self._parts, parts):
+            if was != now:
+                return name
+        if old is None or old.error or not old.event.is_set():
+            return "stopped"         # the last step failed or was left half way
+        if self.calls_need_turn and old.pending and old.turn_ended:
+            return "ended"           # its turn closed while a tool ran
+        return "history"             # the last answer is not in the request as the session gave it
 
     def _failure(self, reason: str, cls=None):
         tail = self._stderr.decode(errors="replace")[-2000:].strip()
@@ -471,7 +486,8 @@ class Channel:
             tools = body.get("tools") or []
             effort = ((body.get("reasoning_effort") or (body.get("chat_template_kwargs") or {}).get("reasoning_effort"))
                       if self.effort_in_session else None)
-            signature = json.dumps([body["model"], system, tools] + ([effort] if self.effort_in_session else []), sort_keys=True)
+            parts = [body["model"], system, tools] + ([effort] if self.effort_in_session else [])
+            signature = json.dumps(parts, sort_keys=True)
             anchor, index = _anchor(messages)
             with self._cv:
                 if self._closed:
@@ -494,6 +510,7 @@ class Channel:
                 extend = (signature == self._signature and old and old.event.is_set() and not old.error
                           and not (self.calls_need_turn and old.pending and old.turn_ended)
                           and index >= 0 and _key(messages[index]) == ([c["id"] for c in old.calls] if old.calls else old.text.strip()))
+                reuse = "kept" if extend else self._why_reopened(parts, old)
                 if old:
                     if not extend and not old.event.is_set():
                         old.error = self._failure(f"{self.label} step abandoned on rebuild")
@@ -516,8 +533,9 @@ class Channel:
                     self.stats["rebuilds"] += 1
                 else:
                     self.stats["extends"] += 1
-                self._signature = signature
+                self._signature, self._parts = signature, parts
                 step = Step(body["model"], anchor)
+                step.reuse = reuse
                 self._step = step
                 delta = messages[index + 1:] if extend else messages
                 inputs = None
@@ -547,6 +565,7 @@ class Channel:
                                 self.stats["extends"] -= 1
                                 self.stats["rebuilds"] += 1
                                 step = Step(body["model"], anchor)
+                                step.reuse = "ended"
                                 self._step = step
                                 inputs = (_transcript(messages),
                                           [url for m in messages for url in _split(m.get("content"))[1]])
@@ -554,6 +573,7 @@ class Channel:
                                 self._record(step)
                                 prefix = "" if step.error else step.text + step.late
                                 step = Step(body["model"], anchor)
+                                step.reuse = reuse
                                 self._step = step
                                 if prefix:
                                     self._append_text(step, prefix)
@@ -653,7 +673,8 @@ class Channel:
         if step.calls:
             message["tool_calls"] = list(step.calls)
         return {"id": f"{self.prefix}-{id(step)}", "object": "chat.completion", "model": step.model,
-                "choices": [{"index": 0, "message": message, "finish_reason": step.finish}], "usage": dict(step.usage),
+                "choices": [{"index": 0, "message": message, "finish_reason": step.finish}],
+                "usage": {**step.usage, "shaft_session": step.reuse},
                 "shaft_same_turn": bool(step.calls and not step.usage_received)}
 
     def _kill(self):

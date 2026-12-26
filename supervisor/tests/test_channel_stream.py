@@ -32,7 +32,7 @@ class ChannelStreamTest(unittest.TestCase):
             {'choices': [{'index': 0, 'delta': {'content': 'hello'}, 'finish_reason': None}]},
             {'choices': [{'index': 0, 'delta': {'content': ' world'}, 'finish_reason': None}]},
             {'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop'}]},
-            {'choices': [], 'usage': {'prompt_tokens': 12, 'completion_tokens': 2}, 'shaft_same_turn': False}])
+            {'choices': [], 'usage': {'prompt_tokens': 12, 'completion_tokens': 2, 'shaft_session': 'new'}, 'shaft_same_turn': False}])
         self.assertEqual(rest[-2:], [b'data: [DONE]\n', b'\n'])
         self.record.assert_called_once_with('usage-label', 'codex/gpt-6-astra', 12, 2, None,
             self.channel._step.started, 'stop', None, cache={'cached_input_tokens': 3}, source=None)
@@ -93,11 +93,11 @@ class ChannelStreamTest(unittest.TestCase):
             {'choices': [{'index': 0, 'delta': {'content': ' now'}, 'finish_reason': None}]},
             {'choices': [{'index': 0, 'delta': {'tool_calls': [{'index': 0, **call}]}, 'finish_reason': None}]},
             {'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'tool_calls'}]},
-            {'choices': [], 'usage': {'prompt_tokens': 0, 'completion_tokens': 0}, 'shaft_same_turn': True}])
+            {'choices': [], 'usage': {'prompt_tokens': 0, 'completion_tokens': 0, 'shaft_session': 'new'}, 'shaft_same_turn': True}])
         expected = {'id': f'codex-{id(self.channel._step)}', 'object': 'chat.completion', 'model': 'codex/gpt-6-astra',
                     'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': 'checking now',
                     'tool_calls': [call]}, 'finish_reason': 'tool_calls'}],
-                    'usage': {'prompt_tokens': 0, 'completion_tokens': 0}, 'shaft_same_turn': True}
+                    'usage': {'prompt_tokens': 0, 'completion_tokens': 0, 'shaft_session': 'new'}, 'shaft_same_turn': True}
         self.assertEqual(json.dumps(self.channel.complete(request)), json.dumps(expected))
         self.record.assert_not_called()
         self.channel.close()
@@ -110,7 +110,7 @@ class ChannelStreamTest(unittest.TestCase):
         reply = self.channel.complete(fixtures.body())
         expected = {'id': f'codex-{id(self.channel._step)}', 'object': 'chat.completion', 'model': 'codex/gpt-6-astra',
                     'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': 'hello'}, 'finish_reason': 'stop'}],
-                    'usage': {'prompt_tokens': 12, 'completion_tokens': 2}, 'shaft_same_turn': False}
+                    'usage': {'prompt_tokens': 12, 'completion_tokens': 2, 'shaft_session': 'new'}, 'shaft_same_turn': False}
         self.assertEqual(json.dumps(reply).encode(), json.dumps(expected).encode())
 
     def test_provider_without_deltas_emits_final_text(self):
@@ -123,4 +123,4 @@ class ChannelStreamTest(unittest.TestCase):
         self.assertEqual(data, [
             {'choices': [{'index': 0, 'delta': {'content': 'hello'}, 'finish_reason': None}]},
             {'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop'}]},
-            {'choices': [], 'usage': {'prompt_tokens': 0, 'completion_tokens': 0}, 'shaft_same_turn': False}])
+            {'choices': [], 'usage': {'prompt_tokens': 0, 'completion_tokens': 0, 'shaft_session': 'new'}, 'shaft_same_turn': False}])

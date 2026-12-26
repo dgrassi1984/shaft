@@ -15,6 +15,7 @@ import unittest
 from unittest import mock
 
 from supervisor import codexcli as codex, planchannel
+from supervisor.tests.process_helpers import plain_usage
 
 WAIT_S = 60
 
@@ -1044,7 +1045,7 @@ class ChannelTest(unittest.TestCase):
     def test_usage_sums_last_and_records_once(self):
         self.use([[{"usage": 10}, {"usage": 20}, {"text": "answer"}]])
         reply = self.channel.complete(body())
-        self.assertEqual(reply["usage"], {"prompt_tokens": 30, "completion_tokens": 4})
+        self.assertEqual(plain_usage(reply), {"prompt_tokens": 30, "completion_tokens": 4})
         self.channel.complete(body())
         self.assertEqual(self.record.call_count, 1)
         self.assertEqual(self.record.call_args.kwargs, {"cache": {"cached_input_tokens": 6}, "source": None})
@@ -1100,7 +1101,7 @@ class ChannelTest(unittest.TestCase):
         self.use([[{"call": 1}, {"sleep": 0.3}, {"usage": 10}]])
         reply = self.channel.complete(body())
         self.assertNotEqual(reply["usage"]["prompt_tokens"], 0)
-        self.assertEqual(reply["usage"], {"prompt_tokens": 10, "completion_tokens": 2})
+        self.assertEqual(plain_usage(reply), {"prompt_tokens": 10, "completion_tokens": 2})
 
     def test_tool_step_without_usage_finishes_after_one_second(self):
         self.use([[{"call": 1}]])

@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 
 from supervisor import grokcli as grok, planchannel
+from supervisor.tests.process_helpers import plain_usage
 from supervisor.tests.test_planbridge import require_sockets
 
 FAKE = r'''
@@ -191,7 +192,7 @@ class ChannelTest(unittest.TestCase):
     def test_text_repeat_extend_rebuild_restart_and_explicit_environment(self):
         first = self.channel.complete(body())
         self.assertEqual(assistant(first)['content'], 'hello')
-        self.assertEqual(first['usage'], {'prompt_tokens': 10, 'completion_tokens': 2})
+        self.assertEqual(plain_usage(first), {'prompt_tokens': 10, 'completion_tokens': 2})
         self.assertEqual(self.record.call_args.kwargs['cache'], {'cached_input_tokens': 3,
             'reasoning_tokens': 1, 'api_equivalent_usd': .00123})
         self.assertIsNone(self.record.call_args.args[4])
@@ -295,7 +296,7 @@ class ChannelTest(unittest.TestCase):
         messages += [{'role':'user','content':'delta'}]
         reply = self.channel.complete(body(messages))
         self.assertEqual(assistant(reply)['content'],'answered')
-        self.assertEqual(reply['usage'], {'prompt_tokens':0,'completion_tokens':0})
+        self.assertEqual(plain_usage(reply), {'prompt_tokens':0,'completion_tokens':0})
         results = [r['bridge_result'] for r in self.wire() if 'bridge_result' in r]
         self.assertEqual(len(results),2)
         self.assertIn({'type':'text','text':'[message]\ndelta'}, [p for r in results for p in r['result']['content']])
