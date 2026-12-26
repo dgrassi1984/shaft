@@ -53,17 +53,13 @@ struct NotificationHoursTests {
 
     @Test func holdOffWarnsAboutEachSavedRestriction() throws {
         let both = try #require(NotificationHours(rows(hold: "0", quiet: "22-07", budget: "6"))?.warning)
-        #expect(both.contains("22:00 to 07:00"))
-        #expect(both.contains("limit of 6 a day"))
-        #expect(both.contains("holding is off"))
+        #expect(both == "Quiet hours (22:00 to 07:00) and the limit of 6 a day are saved but have no effect because holding is off on the server.")
 
         let quietOnly = try #require(NotificationHours(rows(hold: "0", quiet: "9-17", budget: "0"))?.warning)
-        #expect(quietOnly.contains("09:00 to 17:00"))
-        #expect(!quietOnly.contains("limit"))
+        #expect(quietOnly == "Quiet hours (09:00 to 17:00) are saved but have no effect because holding is off on the server.")
 
         let limitOnly = try #require(NotificationHours(rows(hold: "0", quiet: "", budget: "6"))?.warning)
-        #expect(limitOnly.contains("limit of 6 a day"))
-        #expect(!limitOnly.contains("Quiet hours"))
+        #expect(limitOnly == "The limit of 6 a day is saved but has no effect because holding is off on the server.")
     }
 
     @Test func holdOffWarnsOnlyForValidActiveRestrictions() {

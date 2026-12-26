@@ -82,7 +82,7 @@ of an operator message — and once the instance's notifications that went out t
 `SHAFT_PUSH_HOLD=0` disables the quiet-hours and daily-budget holds for new messages.
 
 On Mac, iPhone, and iPad, the operator can change these settings in **Settings → Notifications → When messages wait**.
-Turning off holding keeps the saved hours and limit. The pane warns when those settings cannot hold new messages.
+Quiet hours and the daily limit stay saved and have no effect when holding is off on the server.
 Turning quiet hours back on uses the server's default hours.
 
 Use the same `topic` key for updates about the same meeting, thread, or task. After an instance sends an immediate
@@ -154,7 +154,8 @@ change with Gmail scopes, an admin's policy): the tool that needs it then refuse
 After setup, open the instance's **Settings → Access** in the SHAFT app on the Mac that runs SHAFT and click
 **Add Google Account…**. Choose a saved Google Cloud client or follow **Set up another** to create a Desktop app
 client and give SHAFT its JSON. An Internal client signs in only people in its own organisation. Enter the Google
-address and a short account name, then sign in and tick every box on Google's consent page. The app shows any scopes
+address and a short account name, then sign in and tick every box on Google's consent page. **Cancel** stops a pending
+sign-in. If the account was already saved, the app shows that it was added. The app shows any scopes
 Google did not grant. Click **Done** and use the new account's card in Access to grant Gmail labels, calendars, Drive,
 or Chat. Adding the account grants nothing to the instance.
 

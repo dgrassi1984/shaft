@@ -1419,6 +1419,13 @@ public final class APIClient: Sendable {
         try await get("/app/v1/google/\(alias)/login")
     }
 
+    /// Cancel a new account sign-in on loopback. A sign-in that already saved the account returns its done state.
+    public func cancelGoogleLogin(_ alias: String) async throws -> GoogleLoginState {
+        let path = "/app/v1/google/\(alias)/login"
+        let (data, _) = try await send(makeRequest("DELETE", path), path: path)
+        return try Self.decode(data, path: path)
+    }
+
     /// Open Google's document picker on the server Mac, then poll for the grants it made.
     public func startGoogleDocuments(_ alias: String, instance: String) async throws -> URL {
         struct Response: Decodable { let url: URL }

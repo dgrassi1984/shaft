@@ -369,8 +369,8 @@ in on the fixture's folder instead, so the pickers and grants can be driven.
 
 After setup, the instance's **Settings → Access** on the Mac that runs SHAFT offers **Add Google Account…** and
 **Set Up Telegram…**. Google account setup can reuse a saved Desktop client or guide the operator through creating
-one in Google Cloud. The server handles sign-in through its loopback app API. The new account's card in Access is
-where the operator grants access. The Telegram sheet starts the service and waits for pairing using the wizard's
+one in Google Cloud. The server handles sign-in through its loopback app API. **Cancel** stops a pending sign-in.
+The operator grants access from the new account's card. The Telegram sheet starts the service and waits for pairing using the wizard's
 same setup steps. See [Integrations](../../docs/integrations.md) for both flows.
 
 ### How a spoken message was said
@@ -657,7 +657,8 @@ wizard in a dev run"); its pasted-link pairing is the wizard's "Connect to an ex
 ### Push
 
 **Settings → Notifications → When messages wait** controls holding, quiet hours, the daily summary time,
-the daily limit per instance, and the window for grouping repeat topics. The settings apply across devices
+the daily limit per instance, and the window for grouping repeat topics. If the summary time falls during quiet hours,
+SHAFT sends it when they end. The settings apply across devices
 paired to the same server. The pane shows which services need to restart after a change. See
 [notification timing](../../docs/integrations.md#where-an-instance-reaches-you-shaft-channel-) for what still gets through.
 

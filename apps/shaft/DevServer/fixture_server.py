@@ -1469,8 +1469,11 @@ def setup(base: Path, port: int):
         state["google_keys"] = sorted({*state.get("google_keys", []), *values})
         _write_json(setup_state, state)
 
-    def google_consent(address, client, wanted, secrets_env, open_url=None, **kw):
+    def google_consent(address, client, wanted, secrets_env, open_url=None, stop=None, **kw):
+        # Use the supervisor's login routes, including DELETE, with a simulated browser answer.
         open_url("https://accounts.google.com/")
+        if stop is not None and stop.is_set():
+            raise google_mod.AccountError("Google sign-in was cancelled.")
         return {"address": address, "client": client, "refresh_token": "fixture", "scope": " ".join(wanted)}
 
     def supervisor_settings():
