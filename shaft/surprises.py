@@ -242,13 +242,15 @@ def _at(ts) -> datetime | None:
 
 def fold(eps: list[dict], now: datetime) -> dict[str, dict]:
     """Every surprise I have reported, by id, with what became of it: open, resolved, closed or expired."""
-    items: dict[str, dict] = {}
+    every: dict[str, dict] = {}
+    items: dict[str, dict] = {}      # those still open, and what this cycle did: looked through at every cycle
     issued: dict[str, int] = {}
-    still_open: list[dict] = []      # of items, in their order; looked through at every cycle in the history
 
     def age_out(at: datetime) -> None:
-        still_open[:] = [it for it in still_open if it["status"] == "open"]
-        for it in still_open:
+        every.update(items)
+        for sid in [sid for sid, it in items.items() if it["status"] != "open"]:
+            del items[sid]
+        for it in items.values():
             if at - it["opened_at"] > timedelta(days=EXPIRE_DAYS):
                 it.update(status="expired", reason="age", ended=(it["opened_at"] + timedelta(days=EXPIRE_DAYS))
                           .isoformat(timespec="seconds"))
@@ -268,7 +270,7 @@ def fold(eps: list[dict], now: datetime) -> dict[str, dict]:
         age_out(at)
         intent, fin = _dict(ep.get("intent")), _dict(ep.get("finish"))
         m = REF.match(str(intent.get("origin_ref") or "").strip())
-        parent = items.get(m.group(1)) if m else None
+        parent = every.get(m.group(1)) if m else None
         if parent:
             parent["followups"].append(ep["ts"])
         for r in _list(fin.get("resolves")):
@@ -283,12 +285,11 @@ def fold(eps: list[dict], now: datetime) -> dict[str, dict]:
                           "depth": parent["depth"] + 1 if parent else 1, "status": "open", "reason": None,
                           "how": None, "outcome": None, "note": None, "ended": None, "followups": [],
                           "goal": str(intent.get("goal") or "")[:FIELD_CHARS]}
-            still_open.append(items[sid])
-        visible = [it for it in still_open if it["status"] == "open" and it["depth"] < HIDDEN_DEPTH]
+        visible = [it for it in items.values() if it["status"] == "open" and it["depth"] < HIDDEN_DEPTH]
         for it in visible[:max(0, len(visible) - MAX_OPEN)]:   # oldest first: dict order is opening order
             it.update(status="expired", reason="cap", ended=ep["ts"])
     age_out(now)
-    return items
+    return every
 
 
 def _text(value) -> bool:
