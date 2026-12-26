@@ -500,10 +500,10 @@ class OpenSessionTest(unittest.TestCase):
     def test_an_answer_shown_without_its_tones_is_not_told_again(self):
         """Bug guarded (2026-12-26): the app shows an answer without the marks of its tones, so each next message told
         the whole answer again, as reading now without them: a longer context, and a lesson to use none."""
-        own = "[tone: happy] Sunny! [tone: calm] Take a hat."
+        own = "[tone: happy] Sunny! [tone: calm] Take a hat, alle09:30."
         typed = [{"role": "user", "content": "The code is 42"}, {"role": "assistant", "content": "Noted."}]
         for after in ([], typed):
-            again = [ASKED[0], {"role": "assistant", "content": "Sunny! Take a hat."}, *after, AGAIN[-1]]
+            again = [ASKED[0], {"role": "assistant", "content": "Sunny! Take a hat, alle09:30."}, *after, AGAIN[-1]]
             with self.subTest(after=after), mock.patch.dict(talk.__dict__, {"SESSION_CHANNELS": ("fake",)}):
                 held = {}
                 bodies = two_turns(held, lambda root, state: talk._goes_on(held, again[:-1]), again=again, first=own)[0]
