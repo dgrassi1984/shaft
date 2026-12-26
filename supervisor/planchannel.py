@@ -312,6 +312,7 @@ class Channel:
     _carry_items = False
     replies_to_operator = False  # Only conversation replies can use the operator's weekly reserve.
     live_voice = False           # A live spoken conversation's channel: codexcli asks for the faster tier.
+    asked_fast = False           # It did ask: a refusal is asked again at the normal speed (Broker._channel_slower).
     source = None                # whom its steps serve, on their cloud_usage rows (Broker.usage_source)
 
     def _weekly_cap(self, configured_cap: int) -> int:
@@ -507,6 +508,7 @@ class Channel:
                     if old.error:
                         raise old.error
                     return old
+                self.asked_fast = False      # by this step: SHAFT's own stop, next, is no refusal
                 self._check_rate()
                 extend = (signature == self._signature and old and old.event.is_set() and not old.error
                           and not (self.calls_need_turn and old.pending and old.turn_ended)

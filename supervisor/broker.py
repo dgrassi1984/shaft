@@ -1607,7 +1607,7 @@ class Broker:
         self._urgent_notes_lock = threading.Lock()
         self.idle_declared = False             # nothing_to_do was honoured in this run (idle.py)
         self.talk_id: str | None = None         # the conversation this run replies in (runner._conversation)
-        self.live_voice = False                # set by runner.Warm
+        self.live_voice = False                # set by runner.Warm; off again once the faster tier fails (_channel_slower)
         self.turn = secrets.token_hex(8)        # this reply: a warm session draws a new one per reply (gchat_send)
         self.model_allowed = True              # False: /llm refuses (a scheduled job is a script)
         self.run_confined_to: Path | None = None   # a scheduled job's state folder: its `run` writes only the job's set
@@ -1729,9 +1729,20 @@ class Broker:
         No alert and no outage yet: a hang the retry answers is not an outage; a second failure is reported as usual.
         Only `failed` is closed: a concurrent request that timed out on the same session finds its replacement and
         retries on it, never closing it (Codex review)."""
+        self._channel_again(model, failed, "step timeout; asking that step once more on a new session")
+
+    def _channel_slower(self, model: str, failed, reason: str) -> None:
+        """A step asked for at the faster tier failed before saying anything: that step runs again at the normal speed,
+        on the same model, and this conversation asks for the faster tier no more. A plan without the tier refuses in
+        its own words ("Unsupported service_tier"), so any such failure counts: one that has another cause fails again."""
+        self.live_voice = False
+        self._channel_again(model, failed, f"failed at the faster tier ({reason.split('; stderr:', 1)[0][:300]}); this "
+                                           "conversation goes on at the normal speed")
+
+    def _channel_again(self, model: str, failed, why: str) -> None:
         from . import planchannel
         from .core import log
-        line = f"{self.name}: {planchannel.label(model)} step timeout; asking that step once more on a new session"
+        line = f"{self.name}: {planchannel.label(model)} {why}"
         log(line)
         self._log(line)
         with self._channel_lock:
@@ -1856,7 +1867,9 @@ class Broker:
                     if planchannel.serves(original) and broker.channel_down is None:
                         # One hung model step (11-16 and 11-19: 900 s, then the cycle lost) is retried once on a
                         # new session, two step limits inside the instance's call limit; only then an alert (#241).
-                        for attempt in (1, 2):
+                        # A step that failed at the faster tier runs again at the normal speed: one more, or that one.
+                        hung = False
+                        while True:
                             try:
                                 with broker._channel_lock:
                                     if broker.channel is None:
@@ -1899,6 +1912,11 @@ class Broker:
                             except planchannel.ChannelClosed as e:
                                 return self._reply(503, {"error": {"message": e.reason}})
                             except planchannel.ChannelFailure as e:
+                                if (channel.asked_fast is True and not (hung and e.step_timeout)
+                                        and not isinstance(e, planchannel.ChannelSecurity)):
+                                    hung = hung or e.step_timeout
+                                    broker._channel_slower(original, channel, e.reason)
+                                    continue
                                 if opening:
                                     broker._log(f"{broker.name}: session not opened ahead: {e.reason.split('; stderr:', 1)[0]!r}")
                                     with broker._channel_lock:
@@ -1906,7 +1924,8 @@ class Broker:
                                             broker.channel = None
                                     channel.close()
                                     return self._reply(400, {"error": {"message": "the plan session did not open"}})
-                                if attempt == 1 and e.step_timeout:   # a hung step is asked again on a new session
+                                if not hung and e.step_timeout:   # a hung step is asked again on a new session
+                                    hung = True
                                     broker._channel_retry(original, channel)
                                     continue
                                 broker._channel_report(e, original)

@@ -528,6 +528,25 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual([r["params"]["serviceTier"] for r in self.requests("thread/start")], ["priority"])
         self.assertEqual([r["params"]["serviceTier"] for r in self.requests("turn/start")], ["priority", "priority"])
 
+    def test_shafts_own_stop_after_a_fast_turn_is_no_refusal_of_the_tier(self):
+        self.channel.live_voice = True
+        self.use([[{"text": "first"}]])
+        request = body()
+        first = self.channel.complete(request)
+        self.assertIs(self.channel.asked_fast, True)
+        with mock.patch.object(self.channel, "_check_rate", side_effect=codex.CodexFailure("weekly cap")), \
+                self.assertRaises(codex.CodexFailure):
+            self.channel.complete(self.extend(request, first, users=["continue"]))
+        self.assertIs(self.channel.asked_fast, False)
+
+    def test_live_voice_runs_at_the_normal_speed_with_the_setting_off(self):
+        self.channel.live_voice = True
+        with mock.patch.object(codex, "VOICE_FAST", False):
+            self.channel.complete(body())
+        for method in ("thread/start", "turn/start"):
+            self.assertNotIn("serviceTier", self.requests(method)[0]["params"])
+        self.assertIs(self.channel.asked_fast, False)
+
     def test_request_body_cannot_select_a_service_tier_outside_live_voice(self):
         self.use([[{"text": "first"}], [{"text": "second"}]])
         request = body(service_tier="priority", serviceTier="priority")
