@@ -36,6 +36,7 @@ class FakeService:
         self.logins, self.calls, self.n, self.life = [], [], 0, 3600
         self.session = None
         self.down = False
+        self.moved = ""                          # where /user/login and /moved redirect to
         fake = self
 
         class H(BaseHTTPRequestHandler):
@@ -56,6 +57,8 @@ class FakeService:
                 if path == "/user/login":
                     form = dict(urllib.parse.parse_qsl(raw))
                     fake.logins.append({"form": form, "headers": dict(self.headers), "raw": raw})
+                    if fake.moved:
+                        return self._say({}, 307, (("Location", fake.moved),))
                     if fake.down:
                         return self._say({"msg": "busy"}, 503) if fake.down is True else \
                             self._say({"msg": "slow down"}, fake.down, (("Retry-After", "120"),))
@@ -78,6 +81,8 @@ class FakeService:
                     return self._say(b"x" * 190 + (self.headers.get("X-Session", "")).encode())
                 if path == "/refresh":
                     return self._say({"result": {"session": {"id": "sess-new-9876543210"}}})
+                if path == "/moved":
+                    return self._say({}, 307, (("Location", fake.moved),))
                 if path == "/packed":
                     return self._say(b"\x1f\x8b...", headers=(("Content-Encoding", "gzip"),))
                 if self.headers.get("X-Session") != fake.session:
@@ -413,6 +418,19 @@ class ApprovalTest(LoginCase):
         self.assertEqual(seen["uses"], ["user name, as typed, in the form field “username”",
                                         "password, MD5, in the form field “password”"])
         self.assertEqual((seen["state"], seen["needs"]), ("waiting", ["username", "password"]))
+
+
+class RedirectTest(LoginCase):
+    def test_neither_the_password_nor_the_session_follows_a_redirect(self):
+        other = FakeService()
+        self.addCleanup(other.close)
+        self.ready()
+        self.get()
+        self.service.moved = other.base + "/echo"
+        self.assertTrue(self.get("/moved").startswith("HTTP 307"))
+        self.fill()                                          # ends the session: the next call signs in again
+        self.assertFalse(self.call("http_request", url=self.service.base + "/state", auth="petshop")["ok"])
+        self.assertEqual((other.calls, other.logins), ([], []))
 
 
 class RecipeTest(LoginCase):
