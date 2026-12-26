@@ -181,6 +181,8 @@ public final class MicTranscriber: RecoverableTranscriptSource, @unchecked Senda
     private let listener = MannerListener()
     private let lock = NSLock()
     private var pipeline: TranscriberPipeline?
+    /// Tells `listener` which microphone it hears, while it measures.
+    private var inputWatch: Task<Void, Never>?
     /// A stop or finish can invalidate a start that is still preparing the transcriber.
     private var turn = 0
 
@@ -216,6 +218,12 @@ public final class MicTranscriber: RecoverableTranscriptSource, @unchecked Senda
                 guard turn == mine else { return false }
                 try graph.installMicrophoneTap { pipeline.feed($0) }
                 self.pipeline = pipeline
+                inputWatch = Task.detached(priority: .utility) { [listener] in
+                    while !Task.isCancelled {
+                        listener.lookAtInput()
+                        try? await Task.sleep(for: .seconds(1))
+                    }
+                }
                 return true
             }
         } catch {
@@ -239,11 +247,16 @@ public final class MicTranscriber: RecoverableTranscriptSource, @unchecked Senda
     public var voicedUntil: TimeInterval? { lock.withLock { pipeline }?.voicedUntil }
     public var recentLevel: Float? { lock.withLock { pipeline }?.recentLevel }
     public func measureManner(_ on: Bool) { listener.enable(on) }
-    public func manner(of turn: SaidTurn) -> SpokenManner? { listener.manner(of: turn) }
+    public func manner(of turn: SaidTurn) -> SpokenManner? {
+        listener.lookAtInput()          // changed since the last look: this turn's loudness is not to be compared
+        return listener.manner(of: turn)
+    }
 
     private func removeMicrophone() -> TranscriberPipeline? {
         lock.withLock {
             turn += 1
+            inputWatch?.cancel()
+            inputWatch = nil
             defer { pipeline = nil }
             if pipeline != nil { graph.removeMicrophoneTap() }
             return pipeline

@@ -5,9 +5,59 @@ import Foundation
 /// Measurements of how the operator said a turn, sent beside its transcript (`manner`, docs/app-api.md).
 public struct SpokenManner: Codable, Sendable, Equatable {
     public var phrases: [Phrase]
+    /// What was different in all of it, not in one place.
+    public var turn: Shift?
+    /// What could not be set against the speaker's usual voice, and why: silence about it would read as "as usual".
+    public var notCompared: NotCompared?
+    /// How many parts were too noisy, or under another sound, to say anything of.
+    public var unmeasured: Int?
 
-    public init(phrases: [Phrase] = []) {
+    public init(phrases: [Phrase] = [], turn: Shift? = nil, notCompared: NotCompared? = nil, unmeasured: Int? = nil) {
         self.phrases = phrases
+        self.turn = turn
+        self.notCompared = notCompared
+        self.unmeasured = unmeasured
+    }
+
+    /// The whole turn against the speaker's usual voice.
+    public struct Shift: Codable, Sendable, Equatable {
+        public enum Range: String, Codable, Sendable { case wider, narrower }
+
+        public var pitch: Phrase.Pitch?
+        public var pitchSt: Double?
+        public var loudness: Phrase.Loudness?
+        public var loudnessDb: Double?
+        public var pace: Phrase.Pace?
+        public var pacePct: Double?
+        public var pitchRange: Range?
+        public var pitchRangeSt: Double?
+        public var pitchRangeUsualSt: Double?
+
+        public init() {}
+
+        var isEmpty: Bool { pitch == nil && loudness == nil && pace == nil && pitchRange == nil }
+    }
+
+    public struct NotCompared: Codable, Sendable, Equatable {
+        /// Too little heard of this speaker yet; another microphone or level; not to be measured in this turn.
+        public enum Reason: String, Codable, Sendable {
+            case learning, unmeasured
+            case inputChanged = "input_changed"
+        }
+
+        public var pitch: Reason?
+        public var loudness: Reason?
+        public var pace: Reason?
+        public var pauses: Reason?
+
+        public init(pitch: Reason? = nil, loudness: Reason? = nil, pace: Reason? = nil, pauses: Reason? = nil) {
+            self.pitch = pitch
+            self.loudness = loudness
+            self.pace = pace
+            self.pauses = pauses
+        }
+
+        var isEmpty: Bool { pitch == nil && loudness == nil && pace == nil && pauses == nil }
     }
 
     public struct Phrase: Codable, Sendable, Equatable {
@@ -21,11 +71,16 @@ public struct SpokenManner: Codable, Sendable, Equatable {
 
         public var text: String
         public var pauseBeforeS: Double?
+        /// This speaker's usual pause; nil when not known, or for the wait before answering, which is another thing.
+        public var pauseUsualS: Double?
         public var ending: Ending?
         public var endingSt: Double?
         public var pitch: Pitch?
+        public var pitchSt: Double?
         public var loudness: Loudness?
+        public var loudnessDb: Double?
         public var pace: Pace?
+        public var pacePct: Double?
         public var stressed: [String]?
         public var confidence: Confidence
         public var readsAs: Reading?
@@ -77,7 +132,11 @@ struct MannerTracker {
     private static let minVoicedS = 0.25             // Abstain on brief periodic sounds.
     private static let echoFraction = 0.10           // Reject phrases with material playback overlap.
     private static let phraseGapS = 0.5              // Split at substantial silences between timed words.
-    private static let reportedPauseS = 0.6          // Omit short hesitation from the summary.
+    private static let reportedPauseS = 0.6          // Omit short hesitation while the usual pause is not known.
+    private static let minNotablePauseS = 0.35       // However short the usual pause, less is only articulation.
+    private static let notablePauseRatio = 1.8       // Report a pause that stands out from this speaker's usual one.
+    private static let alwaysPauseS = 2.0            // Long for anyone.
+    private static let usualPauses = 6               // Pauses heard before one is called usual.
     private static let maxTurnPauseS = 20.0          // Ignore idle time between distant turns.
     private static let sentenceEnds: Set<Character> = [".", "?", "!", "…"]  // Respect transcript sentence boundaries.
     private static let sentenceClosers: Set<Character> = ["”", "’", "\"", "'", ")", "]", "}"]
@@ -95,15 +154,37 @@ struct MannerTracker {
     private static let semitonesPerOctave = 12.0      // Express pitch distances on a perceptual log scale.
     private static let notableST = 2.5               // Ignore small differences in contour and typical pitch.
     private static let notableDB = 5.0               // Ignore small differences in typical level.
-    private static let notablePace = 0.30            // Ignore modest differences in words per second.
+    private static let notablePace = 0.30            // Ignore modest differences in letters per second.
+    private static let notableTurnPace = 0.20        // Several seconds of speech tell a smaller difference.
+    private static let steadyPaceS = 3.0
+    private static let minPaceS = 0.8                // One drawn-out word is not a pace.
+    private static let minPaceWords = 3
+    private static let maxPacePct = 300.0
+    private static let minPacePct = -95.0
+    private static let maxLoudnessDB = 60.0
+    private static let maxSemitones = 36.0
+    private static let maxPauseS = 60.0
+    private static let measuredShare = 0.66          // Say something of a whole turn only when most of it was measured.
+    private static let widerRange = 2.0              // Pitch movement (10th to 90th percentile) against the usual one.
+    private static let narrowerRange = 0.5
+    private static let minComparedS = 0.6            // The voice in "va bene" is mostly its final fall: not a usual pitch or level.
+    private static let minRangeS = 0.8               // Voice before the ending: less has no movement of its own.
+    private static let usualRanges = 6
     private static let questionST = 3.5              // Require a stronger rise for a tentative reading.
     private static let clearerQuestionST = 5.0        // A strong, clean rise can support a medium-confidence reading.
     private static let baselineS = 6.0               // Require several seconds of this speaker before comparing turns.
     private static let pitchBinST = 0.25             // Keep median pitch bins well below the comparison threshold.
-    private static let paceBin = 0.1                 // Keep median pace bins finer than a perceptible change.
-    private static let maxPace = 20.0                // Bound the pace histogram above plausible word rates.
+    private static let paceBin = 0.2                 // Keep median pace bins finer than a perceptible change.
+    private static let maxPace = 40.0                // Bound the pace histogram above plausible letter rates.
+    private static let pauseBin = 0.02
+    private static let maxUsualPauseS = 3.0          // Longer is waiting, not a way of speaking.
+    private static let rememberedS = 180.0           // Voice kept in the usual values: beyond it, the older half counts half.
+    private static let rememberedPauses = 100
+    private static let rememberedInputs = 8          // Microphones and levels whose usual loudness is kept.
     private static let minStressWords = 3            // Need neighboring words for relative prominence.
-    private static let minStressLetters = 3
+    private static let minStressLetters = 2          // "è", "o": shorter than the error of where a word is.
+    private static let sureStressLetters = 3         // Below it ("io", "la") the word must stand out alone, see `standsAlone`.
+    private static let stressEdgeS = 0.02
     private static let maxStresses = 2               // Report only the clearest words.
     private static let stressPeakQuantile = 0.90     // Keep the peak cue without depending on one extreme frame.
     private static let maxDeclinationSTPerS = 4.0    // Remove gradual pitch fall without fitting a local accent away.
@@ -119,6 +200,7 @@ struct MannerTracker {
         var pitchST: Double?
         var periodicity: Float
         var background: Double
+        var input: Int
 
         var marginDB: Double { level - background }
         var voiced: Bool { pitchST != nil && marginDB >= MannerTracker.voicedDB }
@@ -141,6 +223,13 @@ struct MannerTracker {
             let bin = min(bins.count - 1, max(0, Int(((value - lower) / step).rounded())))
             bins[bin] += count
             total += count
+        }
+
+        /// Keep the usual values recent: once past `limit`, everything so far weighs half.
+        mutating func fade(over limit: Int) {
+            guard total > limit else { return }
+            for index in bins.indices { bins[index] /= 2 }
+            total = bins.reduce(0, +)
         }
 
         func quantile(_ fraction: Double) -> Double? {
@@ -177,8 +266,15 @@ struct MannerTracker {
     private var background = MannerTracker.floorDB
     private var usualPitch = Histogram(MannerTracker.pitchST(MannerTracker.minHz),
                                        MannerTracker.pitchST(MannerTracker.maxHz), step: MannerTracker.pitchBinST)
-    private var usualLevel = Histogram(MannerTracker.floorDB, 0, step: MannerTracker.levelBinDB)
+    /// By input: another microphone, or the same at another level, hears the same voice louder or softer.
+    private var usualLevels: [Int: Histogram] = [:]
     private var usualPace = Histogram(0, MannerTracker.maxPace, step: MannerTracker.paceBin)
+    private var usualPause = Histogram(0, MannerTracker.maxUsualPauseS, step: MannerTracker.pauseBin)
+    private var usualRange = Histogram(0, 36, step: MannerTracker.pitchBinST)
+    private var inputs: [String] = []
+    private var input = 0
+    private static let unknownInput = -1
+    private var inputSeenAt: TimeInterval = -.infinity
     private var summarizedThrough: TimeInterval = -.infinity
 
     mutating func hear(_ buffer: AVAudioPCMBuffer, endingAt end: TimeInterval) {
@@ -254,6 +350,25 @@ struct MannerTracker {
         discardFrames(before: origin + Double(inputFrames) / rate - Self.historyS)
     }
 
+    /// Which microphone, at which level, was hearing at `time` (`MicrophoneInput`), asked now and then: when it is another
+    /// one, what was heard since the last time may be of either, so its loudness is neither compared nor learnt.
+    mutating func hears(through name: String, at time: TimeInterval) {
+        defer { inputSeenAt = time }
+        guard !inputs.isEmpty else { inputs = [name]; return }
+        guard inputs[input] != name else { return }
+        if let known = inputs.firstIndex(of: name) {
+            input = known
+        } else {
+            inputs.append(name)
+            input = inputs.count - 1
+        }
+        for back in 0..<frameCount {
+            let index = frameIndex(back: back + 1)
+            guard let at = frames[index]?.time, at > inputSeenAt else { break }
+            frames[index]?.input = Self.unknownInput
+        }
+    }
+
     private mutating func analyze(at time: TimeInterval) {
         let power = powers.reduce(0) { $0 + $1.sum } / Double(powers.reduce(0) { $0 + $1.count })
         let level = max(Self.floorDB, 10 * log10(power))
@@ -268,7 +383,7 @@ struct MannerTracker {
         if hz == nil { quiet.add(level) }
         background = quiet.quantile(Self.quietQuantile) ?? background
         let frame = Frame(time: time, level: level, pitchST: hz.map(Self.pitchST),
-                          periodicity: periodicity, background: background)
+                          periodicity: periodicity, background: background, input: input)
         frames[nextFrame] = frame
         frameCount = min(Self.capacity, frameCount + 1)
         nextFrame = (nextFrame + 1) % Self.capacity
@@ -358,13 +473,17 @@ struct MannerTracker {
             return frame
         }
         guard !turnFrames.isEmpty else { return nil }
-        let segments = Self.segments(words: words, text: text, range: from...to, frames: turnFrames)
-        let ready = Double(usualPitch.total) * Self.hopS >= Self.baselineS
-        let referencePitch = ready ? usualPitch.quantile(0.5) : nil
-        let referenceLevel = ready ? usualLevel.quantile(0.5) : nil
-        let referencePace = ready ? usualPace.quantile(0.5) : nil
-        var phrases: [SpokenManner.Phrase] = []
+        let referencePause = usualPause.total >= Self.usualPauses ? usualPause.quantile(0.5) : nil
+        let segments = Self.segments(words: words, text: text, range: from...to, frames: turnFrames,
+                                     gapS: referencePause.map { min(Self.phraseGapS, Self.notablePause($0)) } ?? Self.phraseGapS)
+        func ready(_ usual: Histogram?) -> Double? {
+            guard let usual, Double(usual.total) * Self.hopS >= Self.baselineS else { return nil }
+            return usual.quantile(0.5)
+        }
+        let referencePitch = ready(usualPitch), referencePace = ready(usualPace)
+        let referenceRange = usualRange.total >= Self.usualRanges ? usualRange.quantile(0.5) : nil
 
+        var measured: [Measured] = []
         for (index, segment) in segments.enumerated() {
             let previousEnd = index > 0 ? segments[index - 1].range.upperBound : -.infinity
             let voiced = turnFrames.filter { $0.time > previousEnd && segment.range.contains($0.time) && $0.voiced }
@@ -375,19 +494,33 @@ struct MannerTracker {
                 return !excluding.contains { $0.overlaps((frame.time - half)...(frame.time + half)) }
             }
             guard Double(usable.count) * Self.hopS >= Self.minVoicedS,
-                  let first = usable.first, let last = usable.last,
                   let margin = Self.median(usable.map(\.marginDB)), margin >= Self.voicedDB else { continue }
+            measured.append(Measured(index: index, segment: segment, frames: usable, margin: margin,
+                                     speech: excluding.contains { $0.overlaps(segment.range) } ? nil : Self.speech(segment, frames: usable)))
+        }
+        guard !measured.isEmpty else { return nil }
 
-            let high = margin >= Self.highDB &&
+        let all = measured.flatMap(\.frames)
+        let input = Self.onlyInput(all)
+        let referenceLevel = input.flatMap { ready(usualLevels[$0]) }
+        let turn = Self.shift(measured, of: segments.count, pitch: referencePitch, level: referenceLevel,
+                              pace: referencePace, range: referenceRange)
+        var phrases: [SpokenManner.Phrase] = []
+        for part in measured {
+            let segment = part.segment, usable = part.frames
+            guard let first = usable.first, let last = usable.last else { continue }
+            let high = part.margin >= Self.highDB &&
                 (Self.median(usable.map { Double($0.periodicity) }) ?? 0) >= Double(Self.highPeriodicity)
             var phrase = SpokenManner.Phrase(text: segment.text, confidence: high ? .high : .medium)
-            if let previous = previousSpeechEndedAt, index == 0 {
+            if let previous = previousSpeechEndedAt, part.index == 0 {
                 let gap = (segment.words.first?.said.lowerBound ?? first.time) - previous
                 if gap + Self.timeEpsilonS >= Self.reportedPauseS, gap - Self.timeEpsilonS <= Self.maxTurnPauseS {
                     phrase.pauseBeforeS = Self.round(gap)
                 }
-            } else if let pause = segment.pause, pause + Self.timeEpsilonS >= Self.reportedPauseS {
-                phrase.pauseBeforeS = Self.round(pause)
+            } else if let pause = segment.pause,
+                      pause + Self.timeEpsilonS >= (referencePause.map(Self.notablePause) ?? Self.reportedPauseS) {
+                phrase.pauseBeforeS = min(Self.maxPauseS, Self.round(pause))
+                phrase.pauseUsualS = referencePause.map(Self.round)
             }
             let change = Self.ending(usable)
             // Voice that goes on without a pitch (a creaky last syllable) most often falls: level is not said of it.
@@ -397,64 +530,247 @@ struct MannerTracker {
             }
             if let change, abs(change) >= Self.notableST || Double(creaks) * Self.hopS < Self.minCreakS {
                 phrase.ending = change >= Self.notableST ? .rising : change <= -Self.notableST ? .falling : .level
-                phrase.endingSt = Self.round(change)
+                phrase.endingSt = Self.semitones(change)
                 if change >= Self.questionST, !phrase.text.contains("?") {
                     phrase.readsAs = .question
                     phrase.readsAsConfidence = high && change >= Self.clearerQuestionST ? .medium : .low
                 }
             }
 
-            let pitch = Self.median(usable.compactMap(\.pitchST))
-            let level = Self.median(usable.map(\.level))
-            let count = segment.words.isEmpty ? segment.text.split(whereSeparator: \.isWhitespace).count :
-                segment.words.count
-            let span = max(Self.hopS, last.time - first.time + Self.hopS)
-            let pace = count > 0 && !excluding.contains { $0.overlaps(segment.range) } ? Double(count) / span : nil
-            if let pitch, let referencePitch, abs(pitch - referencePitch) >= Self.notableST {
-                phrase.pitch = pitch > referencePitch ? .higher : .lower
+            // In a turn of one phrase, a difference is the turn's; in a longer one, a phrase's is what the turn's leaves.
+            if segments.count > 1 {
+                func stands(_ difference: Double, from whole: Double?, by notable: Double) -> Bool {
+                    abs(difference) >= notable && abs(difference - (whole ?? 0)) >= notable
+                }
+                if let pitch = part.pitch, let referencePitch,
+                   stands(pitch - referencePitch, from: turn.pitch, by: Self.notableST) {
+                    phrase.pitch = pitch > referencePitch ? .higher : .lower
+                    phrase.pitchSt = Self.semitones(pitch - referencePitch)
+                }
+                if let level = part.level, let referenceLevel,
+                   stands(level - referenceLevel, from: turn.level, by: Self.notableDB) {
+                    phrase.loudness = level > referenceLevel ? .louder : .softer
+                    phrase.loudnessDb = Self.decibels(level - referenceLevel)
+                }
+                if let pace = part.speech?.pace, let referencePace,
+                   stands(pace / referencePace - 1, from: turn.pace, by: Self.notablePace) {
+                    phrase.pace = pace > referencePace ? .faster : .slower
+                    phrase.pacePct = Self.percent(pace / referencePace - 1)
+                }
             }
-            if let level, let referenceLevel, abs(level - referenceLevel) >= Self.notableDB {
-                phrase.loudness = level > referenceLevel ? .louder : .softer
-            }
-            if let pace, let referencePace, abs(pace - referencePace) >= referencePace * Self.notablePace {
-                phrase.pace = pace > referencePace ? .faster : .slower
-            }
-            phrase.stressed = Self.stress(words: segment.words, frames: usable)
+            if Self.onlyInput(usable) != nil { phrase.stressed = Self.stress(words: segment.words, frames: usable) }
 
             if phrase.pauseBeforeS != nil || phrase.ending != nil || phrase.pitch != nil || phrase.loudness != nil ||
                 phrase.pace != nil || phrase.stressed != nil {
                 phrases.append(phrase)
             }
+        }
 
-            // All phrases compare with the baseline as it stood before this turn.
-            var fresh = 0
-            for frame in usable where frame.time > summarizedThrough {
-                if let pitch = frame.pitchST {
-                    usualPitch.add(pitch)
-                    usualLevel.add(frame.level)
-                    fresh += 1
-                }
-            }
-            if let pace, fresh > 0, segment.range.lowerBound >= summarizedThrough {
-                usualPace.add(pace, count: fresh)
+        var notCompared = SpokenManner.NotCompared()
+        if referencePitch == nil {
+            notCompared.pitch = .learning
+        } else if measured.allSatisfy({ $0.pitch == nil }) {
+            notCompared.pitch = .unmeasured
+        }
+        if referencePace == nil {
+            notCompared.pace = .learning
+        } else if measured.allSatisfy({ $0.speech?.pace == nil }) {
+            notCompared.pace = .unmeasured
+        }
+        if referencePause == nil { notCompared.pauses = .learning }
+        if referenceLevel == nil {
+            let elsewhere = usualLevels.contains { $0.key != input && $0.value.total > 0 }
+            notCompared.loudness = input == nil || elsewhere ? .inputChanged : .learning
+        } else if measured.allSatisfy({ $0.level == nil }) {
+            notCompared.loudness = .unmeasured
+        }
+
+        // All phrases compare with the baseline as it stood before this turn.
+        learn(measured, words: words, frames: turnFrames, range: from...to, excluding: excluding)
+        summarizedThrough = max(summarizedThrough, to)
+        guard !phrases.isEmpty || !turn.said.isEmpty else { return nil }
+        let missing = segments.count - measured.count
+        return SpokenManner(phrases: phrases, turn: turn.said.isEmpty ? nil : turn.said,
+                            notCompared: notCompared.isEmpty ? nil : notCompared, unmeasured: missing > 0 ? missing : nil)
+    }
+
+    /// A phrase clear enough to measure.
+    private struct Measured {
+        var index: Int
+        var segment: Segment
+        var frames: [Frame]
+        var margin: Double
+        var speech: Speech?
+        /// These are nil when it is too short to compare; the level also when the microphone changed within it.
+        var pitch: Double?
+        var level: Double?
+        var range: Double?
+
+        init(index: Int, segment: Segment, frames: [Frame], margin: Double, speech: Speech?) {
+            self.index = index
+            self.segment = segment
+            self.frames = frames
+            self.margin = margin
+            self.speech = speech
+            let pitches = frames.compactMap(\.pitchST)
+            guard Double(frames.count) * MannerTracker.hopS >= MannerTracker.minComparedS else { return }
+            pitch = MannerTracker.median(pitches)
+            level = MannerTracker.onlyInput(frames) == nil ? nil : MannerTracker.median(frames.map(\.level))
+            // Without the ending, which is told apart: its fall would make every short sentence a lively one.
+            guard let end = frames.last?.time else { return }
+            let body = frames.filter { $0.time < end - MannerTracker.endingS - MannerTracker.endingBodyS }.compactMap(\.pitchST)
+            if Double(body.count) * MannerTracker.hopS >= MannerTracker.minRangeS,
+               let low = MannerTracker.quantile(body, 0.1), let top = MannerTracker.quantile(body, 0.9) {
+                range = top - low
             }
         }
-        summarizedThrough = max(summarizedThrough, to)
-        return phrases.isEmpty ? nil : SpokenManner(phrases: phrases)
     }
+
+    /// Letters said (`MannerAlignment.weight`) and the time they took, without the pauses.
+    private struct Speech {
+        var letters: Double
+        var seconds: Double
+        var words: Int
+
+        /// Nil when too short to tell.
+        var pace: Double? {
+            words >= MannerTracker.minPaceWords && seconds >= MannerTracker.minPaceS ? letters / seconds : nil
+        }
+    }
+
+    private static func speech(_ segment: Segment, frames: [Frame]) -> Speech? {
+        let texts = segment.words.isEmpty ? segment.text.split(whereSeparator: \.isWhitespace) : segment.words.map { $0.text[...] }
+        guard let first = frames.first, let last = frames.last, !texts.isEmpty else { return nil }
+        // The words of a stretch of sound follow each other, so what is between two words is a pause.
+        let seconds = segment.words.isEmpty ? last.time - first.time + hopS :
+            segment.words.reduce(0) { $0 + $1.said.upperBound - $1.said.lowerBound }
+        guard seconds > 0 else { return nil }
+        return Speech(letters: texts.reduce(0) { $0 + MannerAlignment.weight($1) }, seconds: seconds, words: texts.count)
+    }
+
+    private struct TurnShift {
+        var said = SpokenManner.Shift()
+        /// The differences said of the whole turn, which its phrases then do not repeat.
+        var pitch: Double?
+        var level: Double?
+        var pace: Double?
+    }
+
+    /// What is different in the whole turn: in its middle value, and the same way in each of its phrases long enough to compare.
+    private static func shift(_ parts: [Measured], of count: Int, pitch referencePitch: Double?,
+                              level referenceLevel: Double?, pace referencePace: Double?, range referenceRange: Double?) -> TurnShift {
+        var result = TurnShift()
+        guard Double(parts.count) >= Double(count) * measuredShare else { return result }
+        /// The phrases long enough to compare, when they are most of what was said: the others may have gone another way.
+        func most(_ compared: [Measured]) -> [Measured]? {
+            let voiced = parts.reduce(0) { $0 + $1.frames.count }, share = compared.reduce(0) { $0 + $1.frames.count }
+            return !compared.isEmpty && Double(share) >= Double(voiced) * measuredShare ? compared : nil
+        }
+        func throughout(_ difference: Double, _ each: [Double], by notable: Double) -> Bool {
+            abs(difference) >= notable && each.allSatisfy { $0 * difference > 0 && abs($0) >= notable / 2 }
+        }
+        if let referencePitch, let compared = most(parts.filter { $0.pitch != nil }),
+           let pitch = median(compared.flatMap(\.frames).compactMap(\.pitchST)) {
+            let difference = pitch - referencePitch
+            if throughout(difference, compared.compactMap(\.pitch).map { $0 - referencePitch }, by: notableST) {
+                result.pitch = difference
+                result.said.pitch = difference > 0 ? .higher : .lower
+                result.said.pitchSt = semitones(difference)
+            }
+        }
+        if let referenceLevel, let compared = most(parts.filter { $0.level != nil }),
+           let level = median(compared.flatMap(\.frames).map(\.level)) {
+            let difference = level - referenceLevel
+            if throughout(difference, compared.compactMap(\.level).map { $0 - referenceLevel }, by: notableDB) {
+                result.level = difference
+                result.said.loudness = difference > 0 ? .louder : .softer
+                result.said.loudnessDb = decibels(difference)
+            }
+        }
+        if let referencePace, let speech = most(parts.filter { $0.speech?.pace != nil })?.compactMap(\.speech) {
+            let seconds = speech.reduce(0) { $0 + $1.seconds }
+            let difference = speech.reduce(0) { $0 + $1.letters } / seconds / referencePace - 1
+            let notable = seconds >= steadyPaceS ? notableTurnPace : notablePace
+            if throughout(difference, speech.compactMap(\.pace).map { $0 / referencePace - 1 }, by: notable) {
+                result.pace = difference
+                result.said.pace = difference > 0 ? .faster : .slower
+                result.said.pacePct = percent(difference)
+            }
+        }
+        if let referenceRange, let range = median(parts.compactMap(\.range)), abs(range - referenceRange) >= notableST,
+           range >= referenceRange * widerRange || range <= referenceRange * narrowerRange {
+            result.said.pitchRange = range > referenceRange ? .wider : .narrower
+            result.said.pitchRangeSt = round(range)
+            result.said.pitchRangeUsualSt = round(referenceRange)
+        }
+        return result
+    }
+
+    private mutating func learn(_ parts: [Measured], words: [TranscriptEvent.Word], frames: [Frame],
+                                range: ClosedRange<TimeInterval>, excluding: [ClosedRange<TimeInterval>]) {
+        for part in parts {
+            var fresh = 0
+            for frame in part.frames where frame.time > summarizedThrough {
+                guard let pitch = frame.pitchST else { continue }
+                usualPitch.add(pitch)
+                if frame.input != Self.unknownInput {
+                    usualLevels[frame.input, default: Histogram(Self.floorDB, 0, step: Self.levelBinDB)].add(frame.level)
+                }
+                fresh += 1
+            }
+            guard fresh > 0, part.segment.range.lowerBound >= summarizedThrough else { continue }
+            if let pace = part.speech?.pace { usualPace.add(pace, count: fresh) }
+            if let range = part.range { usualRange.add(range) }
+        }
+        for (previous, next) in zip(words, words.dropFirst()) {
+            let from = previous.said.upperBound, to = next.said.lowerBound
+            guard to - from >= MannerAlignment.pauseS, to - from <= Self.maxUsualPauseS, from >= summarizedThrough,
+                  range.contains(from), range.contains(to), !excluding.contains(where: { $0.overlaps(from...to) }),
+                  Self.quietGap(from...to, frames: frames) else { continue }
+            usualPause.add(to - from)
+        }
+        let limit = Int(Self.rememberedS / Self.hopS)
+        usualPitch.fade(over: limit)
+        usualPace.fade(over: limit)
+        for key in usualLevels.keys { usualLevels[key]?.fade(over: limit) }
+        usualPause.fade(over: Self.rememberedPauses)
+        usualRange.fade(over: Self.rememberedPauses)
+        while usualLevels.count > Self.rememberedInputs,
+              let least = usualLevels.filter({ $0.key != input }).min(by: { $0.value.total < $1.value.total })?.key {
+            usualLevels[least] = nil
+        }
+    }
+
+    /// The input all of these were heard through; nil when it changed, or may have, among them.
+    private static func onlyInput(_ frames: [Frame]) -> Int? {
+        guard let first = frames.first?.input, first != unknownInput, frames.allSatisfy({ $0.input == first }) else { return nil }
+        return first
+    }
+
+    /// From how long a pause stands out for someone who usually pauses `usual`.
+    private static func notablePause(_ usual: Double) -> Double {
+        min(alwaysPauseS, max(minNotablePauseS, usual * notablePauseRatio))
+    }
+
+    /// Within what the server takes (supervisor/manner.py): one number outside it would cost the whole note.
+    private static func percent(_ share: Double) -> Double { min(maxPacePct, max(minPacePct, (share * 100).rounded())) }
+    static func semitones(_ value: Double) -> Double { min(maxSemitones, max(-maxSemitones, round(value))) }
+    private static func decibels(_ value: Double) -> Double { min(maxLoudnessDB, max(-maxLoudnessDB, round(value))) }
 
     /// What a summary made on a copy of this learnt of the speaker's usual voice.
     mutating func learn(from copy: MannerTracker) {
         usualPitch = copy.usualPitch
-        usualLevel = copy.usualLevel
+        usualLevels = copy.usualLevels
         usualPace = copy.usualPace
+        usualPause = copy.usualPause
+        usualRange = copy.usualRange
         summarizedThrough = copy.summarizedThrough
     }
 
     mutating func reset() { self = Self() }
 
     private static func segments(words: [TranscriptEvent.Word], text: String, range: ClosedRange<TimeInterval>,
-                                 frames: [Frame]) -> [Segment] {
+                                 frames: [Frame], gapS: Double) -> [Segment] {
         let words = words.filter { $0.said.overlaps(range) }
         guard !words.isEmpty else { return [Segment(text: text, words: [], range: range)] }
 
@@ -471,7 +787,7 @@ struct MannerTracker {
         for index in words.indices.dropFirst() {
             let previous = words[index - 1]
             let gap = words[index].said.lowerBound - previous.said.upperBound
-            let silence = gap + timeEpsilonS >= phraseGapS &&
+            let silence = gap + timeEpsilonS >= gapS &&
                 quietGap(previous.said.upperBound...words[index].said.lowerBound, frames: frames)
             let last = previous.text.last { !$0.isWhitespace && !sentenceClosers.contains($0) }
             if silence || last.map(sentenceEnds.contains) == true {
@@ -529,6 +845,9 @@ struct MannerTracker {
         var time: Double
         var pitch: Double
         var level: Double
+        var said: ClosedRange<TimeInterval>
+        /// When it was loudest.
+        var peak: TimeInterval
     }
 
     private static func stress(words: ArraySlice<TranscriptEvent.Word>, frames: [Frame]) -> [String]? {
@@ -539,9 +858,11 @@ struct MannerTracker {
             let within = frames.filter { word.said.contains($0.time) }
             guard !text.isEmpty,
                   let pitch = quantile(within.compactMap(\.pitchST), stressPeakQuantile),
-                  let level = quantile(within.map(\.level), stressPeakQuantile) else { continue }
+                  let level = quantile(within.map(\.level), stressPeakQuantile),
+                  let peak = within.max(by: { $0.level < $1.level })?.time else { continue }
             let duration = word.said.upperBound - word.said.lowerBound
-            cues.append(WordCues(text: text, time: word.said.lowerBound + duration / 2, pitch: pitch, level: level))
+            cues.append(WordCues(text: text, time: word.said.lowerBound + duration / 2, pitch: pitch, level: level,
+                                 said: word.said, peak: peak))
         }
         guard cues.count >= minStressWords else { return nil }
 
@@ -559,14 +880,24 @@ struct MannerTracker {
         let ranked = cues.indices.sorted { scores[$0] > scores[$1] }
         var selected: [Int] = []
         for index in ranked.prefix(maxStresses) {
-            // "la", "in": shorter than the error of where a word is, so its neighbour may be the one.
-            guard cues[index].text.count >= minStressLetters, scores[index] >= stressScore, min(pitch[index], level[index]) >= stressCueZ else { break }
+            guard cues[index].text.count >= minStressLetters, scores[index] >= stressScore,
+                  min(pitch[index], level[index]) >= stressCueZ,
+                  cues[index].text.count >= sureStressLetters || standsAlone(index, cues, scores) else { break }
             selected.append(index)
         }
         guard let least = selected.last, scores[least] - scores[ranked[selected.count]] >= stressSeparation else {
             return nil
         }
         return selected.sorted().map { cues[$0].text }
+    }
+
+    /// "io", "la" are shorter than the error of where a word is, so a neighbour may be the one stressed. Then the sound is
+    /// loudest at their common edge, or the neighbour stands out too.
+    private static func standsAlone(_ index: Int, _ cues: [WordCues], _ scores: [Double]) -> Bool {
+        let word = cues[index]
+        if index > 0, scores[index - 1] > 0 || word.peak - word.said.lowerBound < stressEdgeS { return false }
+        if index < cues.count - 1, scores[index + 1] > 0 || word.said.upperBound - word.peak < stressEdgeS { return false }
+        return true
     }
 
     private static func zScores(_ values: [Double], minSpread: Double) -> [Double] {

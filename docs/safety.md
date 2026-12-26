@@ -325,16 +325,20 @@ keeps reports `SHAFT_LOCATION_DAYS` (default 7), and deletes them all when shari
 ### Spoken manner
 
 On spoken turns (`voice=1`), the native apps can send structured phrasing cues (`manner`) alongside the transcribed
-text: pauses, ending pitch, stress, pitch, loudness, pace, and a tentative reading as a question. They are
-measured on the device from audio already being transcribed; no audio is kept or sent for them.
+text: pauses, ending pitch, stress, speaker-relative pitch, loudness and pace numbers, whole-message shifts, what could
+not be compared or measured, and a tentative reading as a question. They are measured on the device from audio already
+being transcribed; no audio is kept or sent for them. For speaker-relative baselines, only numbers are kept, on the
+device, for as long as the listening session lives.
 
 The supervisor checks the payload against the operator's own words before quotes (`supervisor/manner.py`) and keeps it
 apart from message text and episode content (`supervisor/web_chat.py`, `supervisor/api.py`). Malformed payloads are
-dropped and logged by reason only, never content, so a message is never lost. Chat history, `read_thread`, warm-up and
-`_api_messages` do not include it. The per-instance `hears_manner` switch (`supervisor/voices.py`, default on) is
-controlled only by the operator and is checked both on receipt and when building the request, so switching it off
-withholds stored measurements too. A reading may be wrong; it is never an emotion taken as certain, an instruction or
-an approval.
+dropped and logged by reason only, never content, so a message is never lost. Merged messages keep their own
+whole-message shifts and comparison notes separate (`manner.merge`), and the rendered note is bounded to 2000
+characters (`manner.lines`) with a reminder not to read unmentioned cues as a flat delivery. Chat history,
+`read_thread`, warm-up and `_api_messages` do not include it. The per-instance `hears_manner` switch
+(`supervisor/voices.py`, default on) is controlled only by the operator and is checked both on receipt and when
+building the request, so switching it off withholds stored measurements too. A reading may be wrong; it is never an
+emotion taken as certain, an instruction or an approval.
 
 ### Open browser tabs
 

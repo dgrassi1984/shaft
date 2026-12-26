@@ -57,6 +57,18 @@ struct MannerWiringTests {
         #expect(original.fitted(to: "chiudi tutto") == nil)
     }
 
+    @Test func fittingKeepsWhatWasSaidOfTheWholeTurnUnlessMostOfItIsGone() {
+        var turn = SpokenManner.Shift()
+        turn.pace = .slower
+        turn.pacePct = -20
+        let status = SpokenManner.NotCompared(loudness: .inputChanged)
+        let original = SpokenManner(phrases: [Self.phrase], turn: turn, notCompared: status, unmeasured: 1)
+        #expect(original.fitted(to: Self.phrase.text) == original)
+        #expect(original.fitted(to: "chiudi tutto") == nil)
+        let whole = SpokenManner(turn: turn, notCompared: status)
+        #expect(whole.fitted(to: "Aria, manda il file") == whole)
+    }
+
     @Test func fittingUsesTheSentSpellingAndInternalPunctuation() throws {
         let original = SpokenManner(phrases: [.init(text: "l'acqua è già qui", ending: .rising, confidence: .high)])
         let sent = "Ricorda che L’acqua, è già qui sul tavolo."

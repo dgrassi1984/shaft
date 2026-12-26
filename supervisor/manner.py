@@ -13,15 +13,26 @@ MAX_BYTES = 16 * 1024
 MAX_PHRASES = 40
 MAX_STRESSED = 2
 MAX_PHRASE_CHARS = 120
-MAX_LINES_CHARS = 4000
+MAX_TURN_PREFIX_CHARS = 40
+MAX_LINES_CHARS = 2000
 
 ENDINGS = ("rising", "falling", "level")
 PITCHES = ("higher", "lower")
 LOUDNESSES = ("louder", "softer")
 PACES = ("faster", "slower")
+PITCH_RANGES = ("wider", "narrower")
 CONFIDENCES = ("medium", "high")
 READS_AS = ("question",)
 READS_AS_CONFIDENCES = ("low", "medium")
+NOT_COMPARED_KEYS = ("pitch", "loudness", "pace", "pauses")
+NOT_COMPARED_REASONS = ("learning", "input_changed", "unmeasured")
+NOT_COMPARED_ORDER = ("input_changed", "learning", "unmeasured")
+NOT_COMPARED_TEXT = {
+    "input_changed": "the microphone or its level changed",
+    "learning": "not enough speech heard yet",
+    "unmeasured": "could not be measured this time",
+}
+FINAL_LINE = "What is not mentioned was ordinary or could not be measured: do not read it as a flat delivery."
 
 
 class _NonFiniteError(ValueError):
@@ -69,6 +80,55 @@ def _enum(value, allowed: tuple[str, ...], message: str) -> str:
     return value
 
 
+def _parse_turn(raw_turn) -> dict:
+    if not isinstance(raw_turn, dict):
+        raise ValueError("turn must be a JSON object.")
+    turn: dict = {}
+    if "pitch" in raw_turn:
+        turn["pitch"] = _enum(raw_turn["pitch"], PITCHES, "turn pitch must be higher or lower.")
+    if "pitch_st" in raw_turn:
+        ps = _num(raw_turn["pitch_st"], -36, 36, "turn pitch_st must be a number from -36 to 36.")
+        if "pitch" in turn:
+            turn["pitch_st"] = ps
+    if "loudness" in raw_turn:
+        turn["loudness"] = _enum(raw_turn["loudness"], LOUDNESSES, "turn loudness must be louder or softer.")
+    if "loudness_db" in raw_turn:
+        ld = _num(raw_turn["loudness_db"], -60, 60, "turn loudness_db must be a number from -60 to 60.")
+        if "loudness" in turn:
+            turn["loudness_db"] = ld
+    if "pace" in raw_turn:
+        turn["pace"] = _enum(raw_turn["pace"], PACES, "turn pace must be faster or slower.")
+    if "pace_pct" in raw_turn:
+        pp = _num(raw_turn["pace_pct"], -95, 400, "turn pace_pct must be a number from -95 to 400.")
+        if "pace" in turn:
+            turn["pace_pct"] = pp
+    if "pitch_range" in raw_turn:
+        turn["pitch_range"] = _enum(raw_turn["pitch_range"], PITCH_RANGES,
+                                    "turn pitch_range must be wider or narrower.")
+    if "pitch_range_st" in raw_turn:
+        prs = _num(raw_turn["pitch_range_st"], 0, 60, "turn pitch_range_st must be a number from 0 to 60.")
+        if "pitch_range" in turn:
+            turn["pitch_range_st"] = prs
+    if "pitch_range_usual_st" in raw_turn:
+        pru = _num(raw_turn["pitch_range_usual_st"], 0, 60,
+                   "turn pitch_range_usual_st must be a number from 0 to 60.")
+        if "pitch_range" in turn:
+            turn["pitch_range_usual_st"] = pru
+    return turn
+
+
+def _parse_not_compared(raw_nc) -> dict[str, str]:
+    if not isinstance(raw_nc, dict):
+        raise ValueError("not_compared must be a JSON object.")
+    out: dict[str, str] = {}
+    for key, value in raw_nc.items():
+        if key not in NOT_COMPARED_KEYS:
+            continue
+        out[key] = _enum(value, NOT_COMPARED_REASONS,
+                         "not_compared reason must be learning, input_changed or unmeasured.")
+    return out
+
+
 def parse(raw: str, text: str) -> dict | None:
     """Validate and filter a spoken-manner JSON payload against the operator's text."""
     if not isinstance(raw, str):
@@ -109,16 +169,32 @@ def parse(raw: str, text: str) -> dict | None:
         if "pause_before_s" in item:
             phrase["pause_before_s"] = _num(item["pause_before_s"], 0, 60,
                                             "pause_before_s must be a number from 0 to 60.")
+        if "pause_usual_s" in item:
+            pu = _num(item["pause_usual_s"], 0, 60, "pause_usual_s must be a number from 0 to 60.")
+            if "pause_before_s" in phrase:
+                phrase["pause_usual_s"] = pu
         if "ending" in item:
             phrase["ending"] = _enum(item["ending"], ENDINGS, "ending must be rising, falling or level.")
         if "ending_st" in item:
             phrase["ending_st"] = _num(item["ending_st"], -36, 36, "ending_st must be a number from -36 to 36.")
         if "pitch" in item:
             phrase["pitch"] = _enum(item["pitch"], PITCHES, "pitch must be higher or lower.")
+        if "pitch_st" in item:
+            ps = _num(item["pitch_st"], -36, 36, "pitch_st must be a number from -36 to 36.")
+            if "pitch" in phrase:
+                phrase["pitch_st"] = ps
         if "loudness" in item:
             phrase["loudness"] = _enum(item["loudness"], LOUDNESSES, "loudness must be louder or softer.")
+        if "loudness_db" in item:
+            ld = _num(item["loudness_db"], -60, 60, "loudness_db must be a number from -60 to 60.")
+            if "loudness" in phrase:
+                phrase["loudness_db"] = ld
         if "pace" in item:
             phrase["pace"] = _enum(item["pace"], PACES, "pace must be faster or slower.")
+        if "pace_pct" in item:
+            pp = _num(item["pace_pct"], -95, 400, "pace_pct must be a number from -95 to 400.")
+            if "pace" in phrase:
+                phrase["pace_pct"] = pp
         if "stressed" in item:
             raw_stressed = item["stressed"]
             if not isinstance(raw_stressed, list) or len(raw_stressed) > MAX_STRESSED:
@@ -145,24 +221,105 @@ def parse(raw: str, text: str) -> dict | None:
         if not _has_contiguous(msg_words, phrase_words):
             continue
         kept.append(phrase)
-    return {"phrases": kept} if kept else None
+
+    turn = _parse_turn(data["turn"]) if "turn" in data else {}
+    not_compared = _parse_not_compared(data["not_compared"]) if "not_compared" in data else {}
+    unmeasured = 0
+    if "unmeasured" in data:
+        raw_unm = data["unmeasured"]
+        if isinstance(raw_unm, bool) or not isinstance(raw_unm, int) or not 0 <= raw_unm <= 1000:
+            raise ValueError("unmeasured must be an integer from 0 to 1000.")
+        unmeasured = raw_unm
+
+    if not kept and not turn:
+        return None
+    result: dict = {"phrases": kept}
+    if turn:
+        result["turn"] = turn
+    if not_compared:
+        result["not_compared"] = not_compared
+    if unmeasured:
+        result["unmeasured"] = unmeasured
+    return result
+
+
+def _copy_phrase(phrase: dict) -> dict:
+    copied = dict(phrase)
+    if isinstance(copied.get("stressed"), list):
+        copied["stressed"] = list(copied["stressed"])
+    return copied
+
+
+def _copy_part(part: dict, phrase_limit: int | None = None) -> dict:
+    raw_phrases = [p for p in (part.get("phrases") or []) if isinstance(p, dict)]
+    if phrase_limit is not None:
+        raw_phrases = raw_phrases[:phrase_limit]
+    out: dict = {"phrases": [_copy_phrase(p) for p in raw_phrases]}
+    if isinstance(part.get("turn"), dict) and part["turn"]:
+        out["turn"] = dict(part["turn"])
+    if isinstance(part.get("not_compared"), dict) and part["not_compared"]:
+        out["not_compared"] = dict(part["not_compared"])
+    unm = part.get("unmeasured")
+    if not isinstance(unm, bool) and isinstance(unm, int) and unm > 0:
+        out["unmeasured"] = unm
+    return out
+
+
+def _has_part_content(part: dict) -> bool:
+    return bool(part.get("phrases") or part.get("turn"))
+
+
+def _has_part_meta(part: dict) -> bool:
+    return bool(part.get("turn") or part.get("not_compared") or part.get("unmeasured"))
+
+
+def _flatten_parts(items) -> list[dict]:
+    flat: list[dict] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        sub = item.get("parts")
+        if isinstance(sub, list) and sub:
+            flat.extend(_flatten_parts(sub))
+            continue
+        part = _copy_part(item)
+        if _has_part_content(part):
+            flat.append(part)
+    return flat
 
 
 def merge(manners: list[dict | None]) -> dict | None:
     """Combine spoken-manner dicts from messages queued or answered together, in order."""
-    phrases: list[dict] = []
-    for item in manners:
-        if not isinstance(item, dict):
-            continue
-        for phrase in item.get("phrases") or []:
-            if isinstance(phrase, dict):
-                copy = dict(phrase)
-                if isinstance(copy.get("stressed"), list):
-                    copy["stressed"] = list(copy["stressed"])
-                phrases.append(copy)
+    raw_parts = _flatten_parts(manners)
+    if not raw_parts:
+        return None
+    if len(raw_parts) == 1:
+        only = _copy_part(raw_parts[0], phrase_limit=MAX_PHRASES)
+        return only if _has_part_content(only) else None
+    if not any(_has_part_meta(p) for p in raw_parts):
+        phrases: list[dict] = []
+        for p in raw_parts:
+            for phrase in p["phrases"]:
+                phrases.append(_copy_phrase(phrase))
                 if len(phrases) >= MAX_PHRASES:
                     return {"phrases": phrases}
-    return {"phrases": phrases} if phrases else None
+        return {"phrases": phrases} if phrases else None
+    all_phrases: list[dict] = []
+    parts: list[dict] = []
+    for p in raw_parts:
+        if len(parts) >= MAX_PHRASES:
+            break
+        remaining = MAX_PHRASES - len(all_phrases)
+        capped = _copy_part(p, phrase_limit=remaining)
+        if not _has_part_content(capped):
+            continue
+        all_phrases.extend(_copy_phrase(ph) for ph in capped["phrases"])
+        parts.append(capped)
+    if not parts:
+        return None
+    if len(parts) == 1:
+        return parts[0]
+    return {"phrases": all_phrases, "parts": parts}
 
 
 def _collapse(text: str, limit: int = MAX_PHRASE_CHARS) -> str:
@@ -179,10 +336,56 @@ def _semitones(value: float) -> str:
     return f"{rounded:+.1f} semitones"
 
 
+def _join_names(names: list[str]) -> str:
+    if len(names) == 1:
+        return names[0]
+    return ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _turn_line(turn: dict, *, prefix: str = "") -> str:
+    if not isinstance(turn, dict):
+        return ""
+    parts: list[str] = []
+    if pace := turn.get("pace"):
+        if "pace_pct" in turn:
+            parts.append(f"{abs(float(turn['pace_pct'])):.0f}% {pace} than usual")
+        else:
+            parts.append(f"{pace} than usual")
+    if pitch := turn.get("pitch"):
+        if "pitch_st" in turn:
+            parts.append(f"pitch {abs(float(turn['pitch_st'])):.1f} semitones {pitch} than usual")
+        else:
+            parts.append(f"{pitch} pitch than usual")
+    if loudness := turn.get("loudness"):
+        if "loudness_db" in turn:
+            parts.append(f"{abs(float(turn['loudness_db'])):.0f} dB {loudness} than usual")
+        else:
+            parts.append(f"{loudness} than usual")
+    if pr := turn.get("pitch_range"):
+        clause = f"{pr} pitch range than usual"
+        has_st = "pitch_range_st" in turn
+        has_usual = "pitch_range_usual_st" in turn
+        if has_st and has_usual:
+            clause += (f" ({float(turn['pitch_range_st']):.1f} semitones, "
+                       f"usually {float(turn['pitch_range_usual_st']):.1f})")
+        elif has_st:
+            clause += f" ({float(turn['pitch_range_st']):.1f} semitones)"
+        elif has_usual:
+            clause += f" (usually {float(turn['pitch_range_usual_st']):.1f} semitones)"
+        parts.append(clause)
+    if not parts:
+        return ""
+    label = f"Whole message starting «{prefix}»" if prefix else "Whole message"
+    return f"- {label}: {'; '.join(parts)}"
+
+
 def _phrase_line(phrase: dict) -> str:
     parts: list[str] = []
     if "pause_before_s" in phrase:
-        parts.append(f"after a pause of {float(phrase['pause_before_s']):.1f} s")
+        clause = f"after a pause of {float(phrase['pause_before_s']):.1f} s"
+        if "pause_usual_s" in phrase:
+            clause += f" (usually {float(phrase['pause_usual_s']):.1f} s)"
+        parts.append(clause)
     ending = phrase.get("ending")
     has_st = "ending_st" in phrase
     if ending:
@@ -200,11 +403,20 @@ def _phrase_line(phrase: dict) -> str:
         else:
             parts.append(f"stress on «{words[0]}» and «{words[1]}»")
     if pitch := phrase.get("pitch"):
-        parts.append(f"{pitch} pitch than usual")
+        if "pitch_st" in phrase:
+            parts.append(f"{abs(float(phrase['pitch_st'])):.1f} semitones {pitch} pitch than usual")
+        else:
+            parts.append(f"{pitch} pitch than usual")
     if loudness := phrase.get("loudness"):
-        parts.append(f"{loudness} than usual")
+        if "loudness_db" in phrase:
+            parts.append(f"{abs(float(phrase['loudness_db'])):.0f} dB {loudness} than usual")
+        else:
+            parts.append(f"{loudness} than usual")
     if pace := phrase.get("pace"):
-        parts.append(f"{pace} than usual")
+        if "pace_pct" in phrase:
+            parts.append(f"{abs(float(phrase['pace_pct'])):.0f}% {pace} than usual")
+        else:
+            parts.append(f"{pace} than usual")
     if phrase.get("reads_as"):
         clause = "it may be a question"
         if rc := phrase.get("reads_as_confidence"):
@@ -218,21 +430,139 @@ def _phrase_line(phrase: dict) -> str:
     return line
 
 
+def _is_low_priority_phrase(phrase: dict) -> bool:
+    if phrase.get("ending") not in ("falling", "level"):
+        return False
+    if "?" in phrase.get("text", ""):
+        return False
+    if any(k in phrase for k in ("pause_before_s", "pitch", "loudness", "pace", "reads_as")):
+        return False
+    if phrase.get("stressed"):
+        return False
+    return True
+
+
+def _not_compared_line(not_compared, phrases: list[dict]) -> str:
+    if not isinstance(not_compared, dict) or not not_compared:
+        return ""
+    has_bare_pause = any(
+        isinstance(p, dict) and "pause_before_s" in p and "pause_usual_s" not in p
+        for p in phrases
+    )
+    by_reason: dict[str, list[str]] = {}
+    for cue in NOT_COMPARED_KEYS:
+        reason = not_compared.get(cue)
+        if reason not in NOT_COMPARED_TEXT:
+            continue
+        if cue == "pauses" and not has_bare_pause:
+            continue
+        by_reason.setdefault(reason, []).append(cue)
+    if not by_reason:
+        return ""
+    groups = [
+        f"{_join_names(by_reason[r])} ({NOT_COMPARED_TEXT[r]})"
+        for r in NOT_COMPARED_ORDER if r in by_reason
+    ]
+    return f"- Not compared with their usual voice: {', '.join(groups)}"
+
+
+def _unmeasured_line(unmeasured) -> str:
+    if isinstance(unmeasured, bool) or not isinstance(unmeasured, int) or unmeasured <= 0:
+        return ""
+    noun = "part" if unmeasured == 1 else "parts"
+    return f"- {unmeasured} other {noun} could not be measured (noise or another sound)"
+
+
+def _render_parts(parts: list[dict], dropped_phrases: int) -> str:
+    out: list[str] = []
+    for part in parts:
+        if part["turn"]:
+            out.append(part["turn"])
+        for line, _low in part["phrases"]:
+            out.append(line)
+        if part["not_compared"]:
+            out.append(part["not_compared"])
+        if part["unmeasured"]:
+            out.append(part["unmeasured"])
+    if dropped_phrases:
+        noun = "phrase" if dropped_phrases == 1 else "phrases"
+        out.append(f"- {dropped_phrases} more {noun} left out")
+    if not out:
+        return ""
+    out.append(FINAL_LINE)
+    return "\n".join(out)
+
+
 def lines(manner: dict | None) -> str:
-    """Format a parsed spoken-manner dict as one English line per phrase, at most 4000 characters."""
+    """Format a parsed spoken-manner dict as English lines, at most 2000 characters."""
     if not isinstance(manner, dict):
         return ""
-    out: list[str] = []
-    total = 0
-    for phrase in manner.get("phrases") or []:
-        if not isinstance(phrase, dict) or not isinstance(phrase.get("text"), str):
-            continue
-        line = _phrase_line(phrase)
-        if not line:
-            continue
-        need = len(line) + (1 if out else 0)
-        if total + need > MAX_LINES_CHARS:
-            break
-        out.append(line)
-        total += need
-    return "\n".join(out)
+    raw_parts = manner.get("parts")
+    if isinstance(raw_parts, list) and raw_parts:
+        source = [p for p in raw_parts if isinstance(p, dict)]
+        merged = True
+    else:
+        source = [manner]
+        merged = False
+
+    rendered: list[dict] = []
+    for part in source:
+        raw_phrases = [p for p in (part.get("phrases") or [])
+                       if isinstance(p, dict) and isinstance(p.get("text"), str)]
+        prefix = ""
+        if merged:
+            for ph in raw_phrases:
+                prefix = _collapse(ph["text"], MAX_TURN_PREFIX_CHARS)
+                if prefix:
+                    break
+        turn_line = _turn_line(part.get("turn"), prefix=prefix) if part.get("turn") else ""
+        phrase_entries: list[tuple[str, bool]] = []
+        for ph in raw_phrases:
+            line = _phrase_line(ph)
+            if line:
+                phrase_entries.append((line, _is_low_priority_phrase(ph)))
+        nc_line = _not_compared_line(part.get("not_compared"), raw_phrases)
+        unm_line = _unmeasured_line(part.get("unmeasured"))
+        if turn_line or phrase_entries or nc_line or unm_line:
+            rendered.append({
+                "turn": turn_line,
+                "phrases": phrase_entries,
+                "not_compared": nc_line,
+                "unmeasured": unm_line,
+            })
+
+    if not rendered:
+        return ""
+
+    dropped = 0
+    text = _render_parts(rendered, dropped)
+    if len(text) <= MAX_LINES_CHARS:
+        return text
+
+    for part in rendered:
+        original = list(part["phrases"])
+        keep: list[tuple[str, bool]] = []
+        for idx, entry in enumerate(original):
+            if entry[1]:
+                dropped += 1
+                part["phrases"] = keep + original[idx + 1:]
+                text = _render_parts(rendered, dropped)
+                if len(text) <= MAX_LINES_CHARS:
+                    return text
+            else:
+                keep.append(entry)
+        part["phrases"] = keep
+
+    for part in rendered:
+        while part["phrases"]:
+            part["phrases"].pop(0)
+            dropped += 1
+            text = _render_parts(rendered, dropped)
+            if len(text) <= MAX_LINES_CHARS:
+                return text
+
+    while rendered and len(text) > MAX_LINES_CHARS:
+        rendered.pop(0)
+        text = _render_parts(rendered, dropped)
+
+    return text

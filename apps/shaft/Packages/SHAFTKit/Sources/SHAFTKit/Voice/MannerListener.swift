@@ -55,6 +55,14 @@ public final class MannerListener: @unchecked Sendable {
         lock.withLock { if on { tracker.hear(buffer, endingAt: endingAt) } }
     }
 
+    /// Take note of the microphone in use and its level (`MicrophoneInput`), asked without holding the lock.
+    func lookAtInput() {
+        guard lock.withLock({ on }) else { return }
+        let at = VoiceClock.now()       // before asking: a change while it answers is seen the next time
+        guard let input = MicrophoneInput.current() else { return }
+        lock.withLock { if on { tracker.hears(through: input, at: at) } }
+    }
+
     /// Measured on a copy: the microphone, which takes the same lock, never waits for it.
     func manner(of turn: SaidTurn) -> SpokenManner? {
         let taken: (MannerTracker, TimeInterval)? = lock.withLock {
@@ -64,7 +72,8 @@ public final class MannerListener: @unchecked Sendable {
             guard from.isFinite, from < turn.endedAt else { return nil }
             return (tracker, from)
         }
-        guard var (measured, from) = taken else { return nil }
+        guard let (taken, from) = taken else { return nil }
+        var measured = taken
         // Text and sound do not agree: neither would how it ended.
         guard let words = MannerAlignment.align(turn.pieces, frames: measured.heard(from: from, to: turn.endedAt))
         else { return nil }
@@ -72,7 +81,9 @@ public final class MannerListener: @unchecked Sendable {
                                       from: from, to: turn.endedAt, excluding: turn.playing,
                                       previousSpeechEndedAt: turn.answeringSpeechEndedAt)
         lock.withLock { if on { tracker.learn(from: measured) } }
-        return manner.map { SpokenManner(phrases: $0.phrases.suffix(Self.mostPhrases)) }
+        guard var manner else { return nil }
+        manner.phrases = manner.phrases.suffix(Self.mostPhrases)
+        return manner
     }
 
     /// As many as the server takes (supervisor/manner.py, MAX_PHRASES): of a very long turn, the last ones.
@@ -98,6 +109,8 @@ extension SpokenManner {
     /// an ending that is not.
     public func fitted(to text: String) -> SpokenManner? {
         let sent = Self.tokens(text)
+        // No phrase to place: what was different in the whole turn holds for whichever of its words are sent.
+        if phrases.isEmpty { return self }
         var heard: [(word: String, phrase: Int)] = []
         for (index, phrase) in phrases.enumerated() { heard += Self.tokens(phrase.text).map { ($0.word, index) } }
         guard !sent.isEmpty, !heard.isEmpty, sent.count * heard.count < 1_000_000 else { return nil }
@@ -133,10 +146,16 @@ extension SpokenManner {
                 phrase.readsAs = nil
                 phrase.readsAsConfidence = nil
             }
-            if found.first?.heard != own.first { phrase.pauseBeforeS = nil }
+            if found.first?.heard != own.first {
+                phrase.pauseBeforeS = nil
+                phrase.pauseUsualS = nil
+            }
             return Self.saysSomething(phrase) ? phrase : nil
         }
-        return fitted.isEmpty ? nil : SpokenManner(phrases: fitted)
+        let matched = places.values.reduce(0) { $0 + $1.count }
+        let turn = Double(matched) >= 0.6 * Double(heard.count) ? turn : nil
+        guard !fitted.isEmpty || turn != nil else { return nil }
+        return SpokenManner(phrases: fitted, turn: turn, notCompared: notCompared, unmeasured: unmeasured)
     }
 
     private static func saysSomething(_ phrase: Phrase) -> Bool {
