@@ -4237,7 +4237,7 @@ class Broker:
         if rh and (packed := rh.get("Content-Encoding")) and packed.lower() != "identity":
             raise RuntimeError(f"HTTP {status}: the answer came packed ({packed[:20]}), which cannot be checked for "
                                "your login's values; nothing shown")
-        raw = logins.mask(entry, raw)
+        rh, raw = logins.masked(entry, rh, raw)
         if save_to:
             return self._save_answer(save_to, status, rh, raw, None, lambda t: logins.mask_text(entry, t))
         return self._answer_text(status, rh, raw, max_chars, lambda t: logins.mask_text(entry, t))
@@ -8132,7 +8132,8 @@ class ReplayBroker(Broker):
             from .core import read_secrets
             entry = read_secrets(self._keys_root()).get(keyed) or {}
             if logins.is_login(entry):
-                return status, headers, logins.mask(entry, raw)
+                headers, raw = logins.masked(entry, headers, raw)
+                return status, dict(headers.items()), raw
             sent = req.get_header((entry.get("header") or "Authorization").capitalize()) or ""
             scheme = entry.get("scheme", "Bearer")
             value = sent[len(scheme) + 1:] if scheme and sent.startswith(scheme + " ") else sent

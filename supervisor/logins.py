@@ -19,6 +19,7 @@ import base64
 import contextlib
 import hashlib
 import html
+import http.client
 import http.cookies
 import json
 import math
@@ -44,7 +45,7 @@ SHOWN_AS = {"md5": "MD5", "sha1": "SHA-1", "sha256": "SHA-256", "base64": "Base6
 CREDENTIALS = ("username", "password", "basic")   # basic: base64(username:password), HTTP Basic's value
 RECIPE_MAX = 8000
 VALUE_MAX = 1000
-TOKEN_MAX = 8000
+TOKEN_MIN, TOKEN_MAX = 6, 8000   # shorter is no session, and masking it would eat ordinary text
 SEEN_MAX = 20            # past tokens still masked after a new sign-in
 MIN_AGE_S = 60           # a session younger than this is not replaced: a wrong `expired` rule cannot sign in every call
 TRIES = 3                # refused sign-ins in a row before the supervisor slows down
@@ -170,6 +171,9 @@ def recipe(hosts, login=None, tokens=None, send=None, lifetime=None, expired=Non
         form, body = _fields("login.form", login.get("form")), _fields("login.json", login.get("json"), flat=False)
         if form and body:
             raise ValueError("give login.form or login.json, not both")
+        name = core._key_host(host)              # what is approved and shown is where it goes, however it was spelt
+        name = f"[{name}]" if ":" in name else name
+        url = urllib.parse.urlunsplit(parts._replace(netloc=name + (f":{parts.port}" if parts.port else "")))
         signin = {"url": url, "method": method, "headers": _headers("login.headers", login.get("headers")),
                   **({"form": form} if form else {}), **({"json": body} if body else {})}
         if bad := sorted({n for n, _ in _places([signin["headers"], form, body])} - set(CREDENTIALS)):
@@ -244,8 +248,10 @@ def uses(rec: dict) -> list[str]:
         else:
             for n, how in _places(value):
                 what = {"username": "user name", "password": "password", "basic": "user name and password"}[n]
-                as_ = " then ".join(SHOWN_AS[h] for h in how) if how else "Base64" if n == "basic" else "as typed"
-                out.append(f"{what}, {as_}, in the {label[kind]} “{name}”")
+                as_ = " then ".join(["Base64"] * (n == "basic") + [SHOWN_AS[h] for h in how]) or "as typed"
+                alone = _PLACE.fullmatch(value.strip()) or value == "Basic {{basic}}"
+                around = "" if alone else f", inside “{value}”"
+                out.append(f"{what}, {as_}, in the {label[kind]} “{name}”{around}")
     for kind in label:
         walk(kind, "", part.get(kind) or {})
     return out
@@ -389,36 +395,71 @@ def secrets_of(entry: dict) -> set[str]:
                     out.add(_render("{{" + "|".join((n, *how)) + "}}", _credentials(entry)))
     for token in [*((entry.get("session") or {}).get("tokens") or {}).values(), *entry.get("seen", [])]:
         out |= {token, *(f(token) for f in TRANSFORMS.values())}
+        for rec in (entry.get("recipe"), entry.get("proposed")) if sound(entry) else ():
+            for n, how in _places(rec["send"]) if rec and rec["login"] else ():
+                if n in rec["tokens"]:
+                    out.add(_render("{{" + "|".join((n, *how)) + "}}", {n: token}))
     return {v for v in out if v}
 
 
 def _forms(value: str) -> set[str]:
     """A value as an answer may spell it: raw, in JSON, in an address, in HTML."""
-    quoted = {urllib.parse.quote(value, safe=""), urllib.parse.quote(value), urllib.parse.quote_plus(value)}
     escaped = json.dumps(value)[1:-1]
-    return {value, escaped, re.sub(r"\\u[0-9a-f]{4}", lambda m: "\\u" + m[0][2:].upper(), escaped),
-            json.dumps(value, ensure_ascii=False)[1:-1], html.escape(value),
-            escaped.replace("/", "\\/"),
-            *quoted, *(re.sub(r"%[0-9A-F]{2}", lambda m: m[0].lower(), q) for q in quoted)}
+    plain = json.dumps(value, ensure_ascii=False)[1:-1]
+    out = {value, plain, html.escape(value), html.escape(value).replace("&#x27;", "&#39;").replace("&quot;", "&#34;"),
+           html.escape(value, quote=False)}
+    for text in (escaped, plain):                # some writers escape / and <>& too
+        web = text.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+        out |= {text, text.replace("/", "\\/"), web, web.replace("/", "\\/")}
+    return out | {urllib.parse.quote(value, safe=""), urllib.parse.quote(value), urllib.parse.quote_plus(value)}
 
 
-def mask(entry: dict, raw: bytes) -> bytes:
-    """An answer without the login's values, and without a new token the service put where the recipe finds one."""
-    values = secrets_of(entry)
-    for rec in (entry.get("recipe"), entry.get("proposed")):
-        for where in ((rec or {}).get("tokens") or {}).values():
-            if ":" not in where and isinstance(new := at(_json(raw), where), (str, int)) and len(str(new)) >= 6:
-                values.add(str(new))
-    forms = {f for v in values for f in _forms(v)}
-    forms |= {v.upper() for v in values if re.fullmatch(r"[0-9a-f]{32,64}", v)}
-    if not forms:
-        return raw
-    pattern = b"|".join(re.escape(f.encode()) for f in sorted(forms, key=len, reverse=True))
-    return re.sub(pattern, MASKED.encode(), raw)
+_HEX = re.compile(rb"\\\\u[0-9a-f]{4}|%[0-9A-F]{2}")   # an escape in a pattern: its hex is matched in either case
+
+
+def _pattern(values: set[str], charset: str = "") -> re.Pattern[bytes] | None:
+    """What masks these values in bytes, in the charsets an answer may use."""
+    forms = {f for v in values for f in _forms(v)} | {v.upper() for v in values if re.fullmatch(r"[0-9a-f]{32,64}", v)}
+    found = set()
+    for name in ("utf-8", "latin-1", "utf-16-le", "utf-16-be", charset):
+        for f in forms if name else ():
+            with contextlib.suppress(UnicodeError, LookupError):   # it cannot be written in that charset
+                found.add(f.encode(name))
+    parts = [_HEX.sub(lambda m: b"(?i:" + m[0] + b")", re.escape(f)) for f in sorted(found, key=len, reverse=True)]
+    return re.compile(b"|".join(parts)) if parts else None
 
 
 def mask_text(entry: dict, text: str) -> str:
-    return mask(entry, text.encode(errors="surrogateescape")).decode(errors="surrogateescape")
+    pattern = _pattern(secrets_of(entry))
+    raw = text.encode(errors="surrogateescape")
+    return pattern.sub(MASKED.encode(), raw).decode(errors="replace") if pattern else text
+
+
+def masked(entry: dict, headers, raw: bytes) -> tuple[http.client.HTTPMessage, bytes]:
+    """An answer without the login's values, in its headers and its body, and without a new token the service put where
+    a recipe finds one."""
+    given, data = _message(headers), _json(raw)
+    values = secrets_of(entry)
+    for rec in (entry.get("recipe"), entry.get("proposed")):
+        for where in ((rec or {}).get("tokens") or {}).values():
+            values |= {t for t in [_token(where, given, data)] if t}
+    charset = re.search(r"charset=\"?([\w-]+)", given.get("Content-Type") or "")
+    pattern = _pattern(values, charset[1] if charset else "")
+    if not pattern:
+        return given, raw
+    out = http.client.HTTPMessage()
+    for k, v in given.items():                   # http.client reads header bytes as Latin-1: masked as those bytes
+        out[k] = pattern.sub(MASKED.encode(), str(v).encode("latin-1", "replace")).decode("latin-1")
+    return out, pattern.sub(MASKED.encode(), raw)
+
+
+def _message(headers) -> http.client.HTTPMessage:
+    if isinstance(headers, http.client.HTTPMessage):
+        return headers
+    out = http.client.HTTPMessage()
+    for k, v in headers.items() if headers else ():
+        out[k] = v
+    return out
 
 
 # -- answers -----------------------------------------------------------------------------------------------------------
@@ -458,7 +499,7 @@ def _token(where: str, headers, data) -> str:
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         return ""
     value = str(value)
-    return value if 0 < len(value) <= TOKEN_MAX and re.fullmatch(r"[ -~]+", value) else ""
+    return value if TOKEN_MIN <= len(value) <= TOKEN_MAX and re.fullmatch(r"[ -~]+", value) else ""
 
 
 def shape(data, clean=str, depth: int = 0) -> str:
@@ -625,6 +666,9 @@ def _sign_in(name: str, root: Path, key: str, entry: dict) -> dict:
         broker._granted.reset(token)
     answer = _json(raw)
     tokens = {n: _token(where, rh, answer) for n, where in rec["tokens"].items()} if status < 400 else {}
+    typed = {v for v in secrets_of({**entry, "session": None, "seen": []})}
+    if values["password"] and any(v in t for t in tokens.values() for v in typed):   # it would then go in every request
+        tokens = {n: "" if any(v in t for v in typed) else t for n, t in tokens.items()}
     at_ = time.time()
     if tokens and all(tokens.values()):
         life = rec["lifetime"]

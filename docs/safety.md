@@ -503,7 +503,7 @@ session in the same key store, adds it to `http_request(auth=…)` and signs in 
 - The password and the session go only to the approved hosts, over https (or to a granted tailnet host), never through a
   redirect.
 - The instance, its plugins and jobs never see the password, its transformed forms or a session: they are masked in
-  every answer, saved file and error, including a new session the service hands out where the recipe looks for one. A
+  every answer (headers too), saved file and error, including a new session the service hands out where the recipe looks for one. A
   sign-in's answer is never shown, only its field names and types and the service's error message. A packed answer is
   refused, because it cannot be checked.
 - Three refused sign-ins in a row slow the supervisor to one try an hour, until the operator saves the login again.
