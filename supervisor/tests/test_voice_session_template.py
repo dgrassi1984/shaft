@@ -186,16 +186,16 @@ class WarmPreparationTest(unittest.TestCase):
         old = self.write_day("2026-12-08", {"kind": "sleep"})
         removed = self.write_day("2026-12-09", {"kind": "sleep"})
         changed = self.write_day("2026-12-10", {"kind": "sleep"})
-        read_text = Path.read_text
+        read_bytes = Path.read_bytes
         reads = []
 
-        def read(path, *args, **kwargs):
+        def read(path):
             if path.parent == self.state.episodes_dir:
                 reads.append(path)
-            return read_text(path, *args, **kwargs)
+            return read_bytes(path)
 
         held = {}
-        with mock.patch.object(Path, "read_text", read):
+        with mock.patch.object(Path, "read_bytes", read):
             talk.answer(self.cfg, self.state, self.client, request(ASKED), held)
             self.assertEqual(set(reads), {old, removed, changed})
             removed.unlink()
