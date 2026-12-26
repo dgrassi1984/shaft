@@ -616,6 +616,7 @@ struct NativeChromePinTests {
             return found
         }
         for path in ["Shared/Settings/InstanceSettingsView.swift", "Shared/Settings/InstanceKeysSection.swift",
+                     "Shared/Settings/InstanceLoginSheet.swift",
                      "Shared/Settings/InstanceOrdersSection.swift",
                      "Shared/Settings/InstanceUrgentAlertsSection.swift",
                      "Shared/Settings/ServerSection.swift", "Shared/Settings/ServerKeysSection.swift",

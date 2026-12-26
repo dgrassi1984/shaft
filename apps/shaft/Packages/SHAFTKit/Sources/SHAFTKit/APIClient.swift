@@ -1350,6 +1350,12 @@ public final class APIClient: Sendable {
                                          replace: replace ? true : nil))
     }
 
+    public func fillInstanceLogin(_ instance: String, name: String, username: String, password: String,
+                                  digest: String) async throws -> InstanceKeys {
+        try await post("/app/v1/keys/\(instance)/login",
+                       json: ["name": name, "username": username, "password": password, "digest": digest])
+    }
+
     /// Delete one stored key of an instance by name.
     public func deleteInstanceKey(_ instance: String, name: String) async throws -> InstanceKeys {
         try await post("/app/v1/keys/\(instance)/delete", json: ["name": name])

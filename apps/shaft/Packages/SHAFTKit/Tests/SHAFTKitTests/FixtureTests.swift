@@ -230,11 +230,47 @@ struct FixtureTests {
         #expect(listed.keys[1].address == nil)
         #expect(listed.keys[1].header == "Authorization")
         #expect(listed.keys[1].scheme == "Bearer")
+        #expect(listed.keys.allSatisfy { !$0.isLogin && $0.login == nil })
+        #expect(listed.warning == nil)
 
         let minimal = try decoder.decode(InstanceKeys.self, from: Data(#"{"keys":[{"name":"custom"}]}"#.utf8))
         let key = try #require(minimal.keys.first)
         #expect(key == InstanceKey(name: "custom", kind: "key", hosts: [], header: "Authorization",
                                    scheme: "Bearer", address: nil, created: nil))
+    }
+
+    @Test func instanceLoginDecodesMetadataAndPreservesAnUnknownState() throws {
+        let decoder = SHAFTJSON.decoder()
+        let payload = Data(#"""
+        {"keys":[
+          {"name":"petshop","kind":"login","address":"operator","login":{
+            "state":"changed","needs":["username","password"],"uses":["user name, as typed","password, MD5"],
+            "digest":"recipe","hosts":["api.petshop.example"],"url":"https://api.petshop.example/user/login",
+            "problem":"Previous sign-in failed."
+          }},
+          {"name":"future","kind":"login","login":{
+            "state":"future","needs":["password"],"uses":[],"digest":"future-recipe","hosts":[]
+          }},
+          {"name":"ordinary","login":null}
+        ],"warning":"Service unreachable."}
+        """#.utf8)
+        let listed = try decoder.decode(InstanceKeys.self, from: payload)
+        let row = listed.keys[0]
+        let login = try #require(row.login)
+        #expect(row.isLogin)
+        #expect(row.address == "operator")
+        #expect(login.state == "changed")
+        #expect(login.needs == ["username", "password"])
+        #expect(login.uses == ["user name, as typed", "password, MD5"])
+        #expect(login.digest == "recipe")
+        #expect(login.hosts == ["api.petshop.example"])
+        #expect(login.url == "https://api.petshop.example/user/login")
+        #expect(login.problem == "Previous sign-in failed.")
+        #expect(listed.keys[1].login?.state == "future")
+        #expect(listed.keys[1].login?.url == nil)
+        #expect(listed.keys[1].login?.problem == nil)
+        #expect(listed.keys[2].login == nil)
+        #expect(listed.warning == "Service unreachable.")
     }
 
     @Test func standingOrdersDecodeAndTolerateOptionalAndUnknownFields() throws {

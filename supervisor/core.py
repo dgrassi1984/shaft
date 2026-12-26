@@ -1747,6 +1747,8 @@ def store_secret(root: Path, key: str, value: str, hosts: list[str], header: str
     def put(store: dict) -> None:
         if protect_google and is_google_key(store.get(key)):
             raise GoogleKeyRefused("This key is your Google login, made by the operator, and cannot be replaced here.")
+        if protect_google and (store.get(key) or {}).get("kind") == "login":     # logins.py
+            raise GoogleKeyRefused("This key is a login with a password: it is filled in as a login, not replaced by a key.")
         if refuse_existing and key in store:
             raise KeyExists("A key with that name is already there.")
         store[key] = entry
@@ -1777,6 +1779,9 @@ def is_google_key(entry: dict | None) -> bool:
 
 def describe_key(key: str, entry: dict) -> str:
     """One line about a key, never its value: what `secret_list` and `shaft secret <name> list` show."""
+    from . import logins
+    if logins.is_login(entry):
+        return logins.describe(key, entry)
     stored = f"stored {str(entry.get('created', '?'))[:16]}"
     if is_google_key(entry):
         from .google import SCOPE_NAMES

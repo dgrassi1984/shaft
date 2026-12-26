@@ -565,13 +565,13 @@ struct DemoTests {
         let client = try #require(session.store?.client)
 
         let initial = try await client.instanceKeys("tundra")
-        #expect(initial.keys.map(\.name) == ["drive", "github"])
+        #expect(initial.keys.map(\.name) == ["drive", "github", "petshop"])
         #expect(try await client.instanceKeys("ada").keys.isEmpty)
 
         let added = try await client.setInstanceKey("tundra", name: "linear", value: "demo-secret",
                                                     hosts: ["https://api.linear.app/graphql"])
-        #expect(added.keys.map(\.name) == ["drive", "github", "linear"])
-        #expect(added.keys.last?.hosts == ["api.linear.app"])
+        #expect(added.keys.map(\.name) == ["drive", "github", "linear", "petshop"])
+        #expect(added.keys.first { $0.name == "linear" }?.hosts == ["api.linear.app"])
 
         let exists = await #expect(throws: APIError.self) {
             _ = try await client.setInstanceKey("tundra", name: "linear", value: "other", hosts: ["api.linear.app"])
@@ -591,12 +591,41 @@ struct DemoTests {
         #expect(refusedGoogle?.status == 409 && refusedGoogle?.code == "refused")
 
         let afterDelete = try await client.deleteInstanceKey("tundra", name: "linear")
-        #expect(afterDelete.keys.map(\.name) == ["drive", "github"])
+        #expect(afterDelete.keys.map(\.name) == ["drive", "github", "petshop"])
 
         let missing = await #expect(throws: APIError.self) {
             _ = try await client.deleteInstanceKey("tundra", name: "linear")
         }
         #expect(missing?.status == 404 && missing?.code == "not_found")
+    }
+
+    @Test func demoLoginRejectsStaleDigestAndAllowsCorrection() async throws {
+        let (session, root) = try session()
+        defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
+        let client = try #require(session.store?.client)
+        let initial = try await client.instanceKeys("tundra")
+        let login = try #require(initial.keys.first { $0.name == "petshop" }?.login)
+        #expect(login.state == "waiting")
+        #expect(login.hosts == ["api.petshop.example"])
+
+        let stale = await #expect(throws: APIError.self) {
+            _ = try await client.fillInstanceLogin("tundra", name: "petshop", username: "operator",
+                                                  password: "example", digest: String(repeating: "0", count: 32))
+        }
+        #expect(stale?.status == 409 && stale?.code == "changed")
+        let failed = try await client.fillInstanceLogin("tundra", name: "petshop", username: "operator",
+                                                       password: "wrong", digest: login.digest)
+        let failedRow = try #require(failed.keys.first { $0.name == "petshop" })
+        #expect(failedRow.address == "operator")
+        #expect(failedRow.login?.state == "failed")
+        #expect(failedRow.login?.problem == "The service refused the sign-in.")
+
+        let ready = try await client.fillInstanceLogin("tundra", name: "petshop", username: "",
+                                                      password: "example", digest: login.digest)
+        let readyRow = try #require(ready.keys.first { $0.name == "petshop" })
+        #expect(readyRow.address == "operator")
+        #expect(readyRow.login?.state == "ready")
+        #expect(readyRow.login?.problem == nil)
     }
 
     @Test func demoStandingOrdersListAddDropRestoreAndValidate() async throws {

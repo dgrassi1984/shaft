@@ -527,6 +527,28 @@ class InstanceKeysTest(SetupTest):
         self.assertEqual(json.loads(r.body), {"keys": []})
         self.error(self.api(self.path + "/delete", "POST", {"name": "github"}), 404, "not_found")
 
+    def test_a_login_is_filled_in_by_the_operator_and_its_values_never_come_back(self):
+        from supervisor import logins
+        root = core.instance_root("wisp")
+        rec = logins.recipe(["api.petshop.example"], {"url": "https://api.petshop.example/login",
+                                                      "form": {"u": "{{username}}", "p": "{{password|md5}}"}},
+                            {"s": "session"}, {"headers": {"X-S": "{{s}}"}})
+        logins.propose(root, "petshop", rec)
+        row = next(k for k in self.get(self.path)["keys"] if k["name"] == "petshop")
+        self.assertEqual((row["kind"], row["hosts"], row["login"]["state"]), ("login", [], "waiting"))
+        body = {"name": "petshop", "digest": row["login"]["digest"], "username": "keeper", "password": "pass word"}
+        for bad in ({**body, "digest": "x"}, {**body, "password": 1}, {**body, "extra": ""}, {"name": "petshop"}):
+            self.error(self.api(self.path + "/login", "POST", bad), 400, "bad_request")
+        self.error(self.api(self.path + "/login", "POST", {**body, "digest": "0" * 32}), 409, "changed")
+        self.error(self.api(self.path + "/login", "POST", {**body, "name": "nothing"}), 404, "not_found")
+        self.error(self.api(self.path + "/login", "POST", {**body, "password": ""}), 400, "bad_request")
+        # .example never resolves: saved, and said that it could not be tried
+        r = self.api(self.path + "/login", "POST", body)
+        self.assertEqual(r.status, 200, r.body)
+        self.assertIn("could not sign in", json.loads(r.body)["warning"])
+        self.assertNotIn(b"pass word", r.body)
+        self.assertEqual(core.read_secrets(root)["petshop"]["password"], "pass word")
+
     def test_paired_device_required_and_old_metadata_still_lists(self):
         root = self.inst / "wisp"
         core._write_secrets(root, {"old": {"value": KEY, "hosts": ["old_host.example"]}})

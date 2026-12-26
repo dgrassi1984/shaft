@@ -356,7 +356,7 @@ The broker's `nothing_to_do` records an exit in `SUP_DIR/idle_exits/<name>.jsonl
 is the run's start time as the supervisor stamped it (`SHAFT_RUN_STARTED`, which the episode carries as
 `run_started`). It counts only when `run_kind="live"` and no tool in `idle.PRIOR` has been called: `send_message`,
 `mail_draft`, `mail_draft_update`, `calendar_create`, `calendar_move`, `calendar_respond`, `delegate_coding`,
-`set_config`, `secret_set`, `secret_delete`, `trial`, `record_order`, `drop_order`, `urgent_alert`, `urgent_alert_end`,
+`set_config`, `secret_set`, `secret_login`, `secret_delete`, `trial`, `record_order`, `drop_order`, `urgent_alert`, `urgent_alert_end`,
 `job_fixed`, `work_done`, `shortcut_run` and `doc_suggestion`.
 Attempted calls count too.
 `run`, `http_request` and file tools before it do not prevent it. Other run kinds or a prior such call return a

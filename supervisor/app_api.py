@@ -4285,9 +4285,10 @@ def _keys_verb(req: Request, n: str, args: list[str], value: str | None = None) 
     last = rows[-1] if rows else {}
     if code != 0 or not last.get("ok"):
         kind = last.get("code")
-        status = {"bad_request": 400, "not_found": 404, "exists": 409}.get(kind, 409)
-        raise Refusal(status, kind if kind in ("bad_request", "not_found", "exists") else "refused", _verb_said(rows))
-    return _json(200, {"keys": last["keys"]})
+        status = {"bad_request": 400, "not_found": 404}.get(kind, 409)
+        raise Refusal(status, kind if kind in ("bad_request", "not_found", "exists", "changed") else "refused",
+                      _verb_said(rows))
+    return _json(200, {"keys": last["keys"], **({"warning": last["warning"]} if last.get("warning") else {})})
 
 
 def _get_keys(req: Request, n: str) -> Response:
@@ -4309,6 +4310,20 @@ def _set_key(req: Request, n: str) -> Response:
     if not data.get("replace", False):
         args.append("--refuse-existing")
     return _keys_verb(req, n, args, value + "\n")
+
+
+def _fill_login(req: Request, n: str) -> Response:
+    """The operator's user name and password for a login the instance asked for, on the verb's stdin."""
+    from .core import SECRET_NAME_RE
+    data = _body(req)
+    name, digest = data.get("name"), data.get("digest")
+    if set(data) - {"name", "username", "password", "digest"} or not isinstance(name, str) \
+            or not SECRET_NAME_RE.fullmatch(name) or not isinstance(digest, str) \
+            or not re.fullmatch(r"[0-9a-f]{32}", digest) \
+            or not all(isinstance(data.get(k, ""), str) for k in ("username", "password")):
+        raise Refusal(400, "bad_request", "A login takes name, digest, username and password.")
+    typed = {k: data.get(k, "") for k in ("username", "password")}
+    return _keys_verb(req, n, ["login", name, "--digest=" + digest], json.dumps(typed))
 
 
 def _delete_key(req: Request, n: str) -> Response:
@@ -4809,6 +4824,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/setup/autonomy/{N}", {"POST": _setup_autonomy}),
     (rf"/access/{N}", {"GET": _get_access, "POST": _set_access}),
     (rf"/keys/{N}", {"GET": _get_keys, "POST": _set_key}),
+    (rf"/keys/{N}/login", {"POST": _fill_login}),
     (rf"/keys/{N}/delete", {"POST": _delete_key}),
     (rf"/ssh/{N}", {"GET": _ssh, "POST": _ssh}),
     (rf"/ssh/{N}/scan", {"POST": _ssh_scan}),

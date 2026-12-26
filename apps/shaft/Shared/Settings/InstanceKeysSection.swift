@@ -4,11 +4,13 @@ import SwiftUI
 enum InstanceKeySheetTarget: Identifiable {
     case add
     case replace(InstanceKey)
+    case login(InstanceKey, InstanceKeyLogin)
 
     var id: String {
         switch self {
         case .add: "add"
         case .replace(let key): "replace:\(key.name)"
+        case .login(let key, _): "login:\(key.name)"
         }
     }
 
@@ -38,7 +40,7 @@ struct InstanceKeysSection: View {
                     Text("No keys yet.")
                         .foregroundStyle(Color.textSecondary)
                 } else {
-                    ForEach(keys) { key in
+                    ForEach(keys.sorted { needsReview($0) && !needsReview($1) }) { key in
                         keyRow(key)
                     }
                 }
@@ -53,10 +55,16 @@ struct InstanceKeysSection: View {
         } footer: {
             Text("\(store.instance) uses a key by name in its web requests, only to the hosts you list. "
                  + "Neither it nor this app can see the value again. "
-                 + "Then tell it in chat what the key is for, never the key itself.")
+                 + "Then tell it in chat what the key is for, never the key itself. "
+                 + "For a service with a user name and password, ask \(store.instance) to set it up; "
+                 + "it then appears here for you to fill in.")
                 .foregroundStyle(Color.textSecondary)
         }
         .listRowBackground(Color.elevated)
+    }
+
+    private func needsReview(_ key: InstanceKey) -> Bool {
+        key.login?.state == "waiting" || key.login?.state == "changed"
     }
 
     private func keyRow(_ key: InstanceKey) -> some View {
@@ -75,10 +83,21 @@ struct InstanceKeysSection: View {
                         .foregroundStyle(Color.textSecondary)
                 }
             }
-            if !key.hosts.isEmpty {
-                Text(key.hosts.joined(separator: ", "))
+            let hosts = key.login?.hosts ?? key.hosts
+            if !hosts.isEmpty {
+                Text(hosts.joined(separator: ", "))
                     .font(.footnote)
                     .foregroundStyle(Color.textSecondary)
+            }
+            if key.isLogin, let address = key.address, !address.isEmpty {
+                Text(address)
+                    .font(.footnote)
+                    .foregroundStyle(Color.textSecondary)
+            }
+            if let login = key.login, let status = loginStatus(login) {
+                Text(status)
+                    .font(.footnote)
+                    .foregroundStyle(login.state == "failed" ? Color.warning : Color.textSecondary)
             }
             if let added = InstanceKeyForm.formatCreated(key.created) {
                 Text("Added \(added)")
@@ -86,7 +105,11 @@ struct InstanceKeysSection: View {
                     .foregroundStyle(Color.textSecondary)
             }
             HStack(spacing: Design.Space.s16) {
-                if !key.isGoogle {
+                if key.isLogin, let login = key.login {
+                    Button(loginButton(login)) { sheet = .login(key, login) }
+                        .foregroundStyle(Color.brand)
+                        .disabled(store.saving || store.deleting != nil)
+                } else if !key.isGoogle && !key.isLogin {
                     Button("Replace…") { sheet = .replace(key) }
                         .foregroundStyle(Color.brand)
                         .disabled(store.saving || store.deleting != nil)
@@ -101,6 +124,23 @@ struct InstanceKeysSection: View {
             .padding(.top, Design.Space.s4)
         }
     }
+
+    private func loginStatus(_ login: InstanceKeyLogin) -> String? {
+        switch login.state {
+        case "waiting": "Waiting for your user name and password"
+        case "changed": "It wants to change how it signs in"
+        case "failed": "Last sign-in failed: \(login.problem ?? "The service refused the sign-in.")"
+        default: nil
+        }
+    }
+
+    private func loginButton(_ login: InstanceKeyLogin) -> String {
+        switch login.state {
+        case "waiting": "Fill In…"
+        case "changed": "Review…"
+        default: "Edit…"
+        }
+    }
 }
 
 /// Sheet, delete confirmation, and error alert owned outside any `Section` inside a `Form`.
@@ -113,7 +153,11 @@ struct InstanceKeysControls: ViewModifier {
         content
             .sheet(item: $sheet) { target in
                 if let store {
-                    InstanceKeySheet(store: store, replacing: target.replacing)
+                    if case .login(let key, let login) = target {
+                        InstanceLoginSheet(store: store, key: key, login: login)
+                    } else {
+                        InstanceKeySheet(store: store, replacing: target.replacing)
+                    }
                 }
             }
             .confirmationDialog(
@@ -137,6 +181,8 @@ struct InstanceKeysControls: ViewModifier {
                     } else {
                         Text("This removes the Google login. To use it again, it must be signed in again from the terminal on the server Mac.")
                     }
+                } else if key.isLogin {
+                    Text("This removes the stored sign-in. \(store?.instance ?? "This instance") will no longer be able to use this login.")
                 } else {
                     Text("\(store?.instance ?? "This instance") will no longer be able to use this key.")
                 }

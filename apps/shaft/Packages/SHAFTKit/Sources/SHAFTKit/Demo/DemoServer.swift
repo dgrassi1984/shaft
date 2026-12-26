@@ -181,6 +181,7 @@ private final class DemoState: @unchecked Sendable {
         var scheme: String
         var address: String?
         var created: String?
+        var login: [String: Any]? = nil
     }
 
     private struct DemoSSHHost {
@@ -486,6 +487,14 @@ private final class DemoState: @unchecked Sendable {
             DemoKey(name: "github", kind: "key", hosts: ["api.github.com"],
                     header: "Authorization", scheme: "Bearer", address: nil,
                     created: "2026-12-19T11:51:32"),
+            DemoKey(name: "petshop", kind: "login", hosts: [], header: "Authorization", scheme: "Bearer",
+                    address: nil, created: nil, login: [
+                        "state": "waiting", "needs": ["username", "password"],
+                        "uses": ["user name, as typed, in the form field “username”",
+                                 "password, MD5, in the form field “password”"],
+                        "digest": "0123456789abcdef0123456789abcdef", "hosts": ["api.petshop.example"],
+                        "url": "https://api.petshop.example/user/login",
+                    ]),
         ]
         sshHosts["tundra"] = [
             DemoSSHHost(id: "h-0a1b2c3d", label: "Example box", host: "box.example.com", port: 22,
@@ -1522,7 +1531,8 @@ private final class DemoState: @unchecked Sendable {
             .sorted { $0.name < $1.name }
             .map { key -> [String: Any] in
                 ["name": key.name, "kind": key.kind, "hosts": key.hosts, "header": key.header, "scheme": key.scheme,
-                 "address": key.address as Any? ?? NSNull(), "created": key.created as Any? ?? NSNull()]
+                 "address": key.address as Any? ?? NSNull(), "created": key.created as Any? ?? NSNull(),
+                 "login": key.login as Any? ?? NSNull()]
             }
         return ["keys": rows]
     }
@@ -1598,6 +1608,9 @@ private final class DemoState: @unchecked Sendable {
             if list[existing].kind == "google" {
                 return .error(409, code: "refused", message: "\(keyName) holds a Google login and cannot be replaced here.")
             }
+            if list[existing].kind == "login" {
+                return .error(409, code: "refused", message: "Fill in this login instead of replacing it.")
+            }
             guard replace else {
                 return .error(409, code: "exists", message: "A key named \(keyName) already exists.")
             }
@@ -1606,6 +1619,37 @@ private final class DemoState: @unchecked Sendable {
         let stamp = String(DemoData.stamp(Date()).prefix(19))
         list.append(DemoKey(name: keyName, kind: "key", hosts: hosts, header: header, scheme: scheme,
                             address: nil, created: stamp))
+        instanceKeys[instance] = list
+        return .json(instanceKeysJSON(instance))
+    }
+
+    private func fillDemoLogin(_ instance: String, json: [String: Any]) -> DemoResponse {
+        guard Set(json.keys).isSubset(of: ["name", "username", "password", "digest"]),
+              let name = json["name"] as? String,
+              name.range(of: "^[a-z][a-z0-9_-]{0,40}$", options: .regularExpression) != nil,
+              let digest = json["digest"] as? String,
+              digest.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil,
+              let rawUsername = (json["username"] ?? "") as? String,
+              let password = (json["password"] ?? "") as? String else {
+            return .error(400, code: "bad_request", message: "A login takes name, digest, username and password.")
+        }
+        var list = instanceKeys[instance, default: []]
+        guard let index = list.firstIndex(where: { $0.name == name }), var login = list[index].login else {
+            return .error(404, code: "not_found", message: "No login named \(name).")
+        }
+        guard digest == login["digest"] as? String else {
+            return .error(409, code: "changed", message: "What this login asks for has changed. Look at it again.")
+        }
+        let username = rawUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        let state = login["state"] as? String
+        if state == "waiting", username.isEmpty || password.isEmpty {
+            return .error(400, code: "bad_request", message: "A user name and password are required.")
+        }
+        let refused = password == "wrong" || (password.isEmpty && state == "failed")
+        login["state"] = refused ? "failed" : "ready"
+        login["problem"] = refused ? "The service refused the sign-in." : nil
+        list[index].address = username.isEmpty ? list[index].address : username
+        list[index].login = login
         instanceKeys[instance] = list
         return .json(instanceKeysJSON(instance))
     }
@@ -2157,6 +2201,8 @@ private final class DemoState: @unchecked Sendable {
                 return .json(instanceKeysJSON(name))
             case ("POST", "keys") where parts.count == 2:
                 return setDemoInstanceKey(name, json: json)
+            case ("POST", "keys") where parts.count == 3 && action == "login":
+                return fillDemoLogin(name, json: json)
             case ("POST", "keys") where parts.count == 3 && action == "delete":
                 return deleteDemoInstanceKey(name, json: json)
             case (_, "ssh"):
