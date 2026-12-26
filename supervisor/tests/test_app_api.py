@@ -861,7 +861,7 @@ class WorkApiTest(AppTest):
              mock.patch.object(mail, "draft_message_id") as gmail, \
              mock.patch.object(metrics, "live_episodes") as full, \
              mock.patch.object(metrics, "full_episode") as selected, \
-             mock.patch.object(metrics, "indexed_live_episodes", wraps=metrics.indexed_live_episodes) as index, \
+             mock.patch.object(metrics, "_read_index_rows", wraps=metrics._read_index_rows) as index, \
              mock.patch.object(dashboard, "_usd_today") as spend, \
              mock.patch.object(dashboard, "live_activity", return_value=live_snap(state="in a cycle", since="14:30",
                                                                                 goal="Review figures")):
@@ -879,7 +879,7 @@ class WorkApiTest(AppTest):
             full.assert_not_called()
             selected.assert_not_called()
             spend.assert_not_called()
-            self.assertEqual(index.call_count, 2)
+            index.assert_called_once()
 
     def test_work_fixtures(self):
         from supervisor import work

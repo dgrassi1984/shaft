@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from supervisor import commitments, core, dashboard, mail, messages, metrics, modelcall, runner, served, waiting, work
-from supervisor import battery, broker, delete, jobs, panel, provider, settings, trial
+from supervisor import battery, broker, delete, jobs, panel, provider, settings, trial, web_commitments
 
 NAME = "example"
 NOW = datetime(2026, 11, 3, 15)
@@ -766,6 +766,51 @@ class WorkTest(unittest.TestCase):
             self.assertEqual(len(work._promises(NAME)), 1)
             self.assertEqual(len(work._promises(NAME)), 1)
             check.assert_called_once()
+
+    def test_listing_reads_only_the_changed_episode_day(self):
+        self.episodes(cycle())
+        day = self.root / "memory/episodes/2026-11-02.jsonl"
+        day.write_text(json.dumps(cycle("2026-11-02T14:00:00")) + "\n")
+        with mock.patch.object(metrics, "_read_index_rows", wraps=metrics._read_index_rows) as read:
+            first = work.listing(NAME)
+            self.assertEqual(first["unfiled"], 2)
+            self.assertEqual(read.call_count, 2)
+            read.reset_mock()
+            self.assertEqual(work.listing(NAME), first)
+            read.assert_not_called()
+            newer = "2026-11-03T14:30:00"
+            last = "2026-11-03T14:40:00"
+            self.episodes(cycle(), cycle(newer), {**cycle(last), "intent": {"goal": ["invalid"]}},
+                          cycle("2026-11-03T14:45:00", kind="talk"), cycle(["invalid"]))
+            second = work.listing(NAME)
+            self.assertEqual((second["unfiled"], second["last_cycle"]), (3, last))
+            self.assertEqual([call.args[1][0] for call in read.call_args_list], ["2026-11-03.jsonl"])
+            read.reset_mock()
+            replacement = "2026-11-03T14:20:00"
+            self.episodes(cycle(replacement))
+            third = work.listing(NAME)
+            self.assertEqual((third["unfiled"], third["last_cycle"]), (2, replacement))
+            self.assertEqual([call.args[1][0] for call in read.call_args_list], ["2026-11-03.jsonl"])
+
+    def test_listing_and_commitments_keep_different_source_memos(self):
+        path = self.root / "memory/commitments.jsonl"
+        path.parent.mkdir(parents=True)
+        row = {"event": "made", "id": "c1103-1330-1", "at": AT, "source": "talk", "promise": "Review",
+               "due": "2026-11-04", "criterion": "Checked", "made_to": "operator"}
+        path.write_text(json.dumps(row) + "\n")
+        self.episodes(cycle())
+        with mock.patch.object(commitments, "recorded", return_value=([{**row, "promise": "Recorded review"}], {})), \
+             mock.patch.object(jobs, "listing", side_effect=lambda name: {"jobs": []}), \
+             mock.patch.object(commitments, "_source_rows", wraps=commitments._source_rows) as check, \
+             mock.patch.object(metrics, "_read_index_rows", wraps=metrics._read_index_rows) as read:
+            first = work.listing(NAME)
+            web = web_commitments.load(NAME)
+            self.assertEqual(work.listing(NAME), first)
+            self.assertEqual(web_commitments.load(NAME), web)
+        self.assertEqual(first["works"][0]["title"], "Recorded review")
+        self.assertEqual(web["commitments"][0]["promise"], "Review")
+        self.assertEqual(check.call_count, 2)
+        read.assert_called_once()
 
     def test_live_classification_is_in_memory_only_and_scheduled_once(self):
         dashboard.live_activity.return_value = {"state": "in a cycle", "goal": "Review figures", "since": "14:30"}

@@ -57,6 +57,7 @@ class CommitmentsTest(unittest.TestCase):
         (self.sup / "operator-inbox" / MSG).write_text(
             "From: x\nTo: operator\nKind: note\nDate: 2026-10-26 14:00\n\nI will send the checked report.\n")
         self.enterContext(mock.patch.object(supervisor, "SUP_DIR", self.sup))
+        self.enterContext(mock.patch.object(metrics, "SUP_DIR", self.sup))
         self.enterContext(mock.patch.object(core, "SUP_DIR", self.sup))   # served.py's record of the calls
         for module in (supervisor, metrics):
             patch = mock.patch.object(module, "INSTANCES", self.root.parent)
@@ -74,6 +75,42 @@ class CommitmentsTest(unittest.TestCase):
 
     def write_episodes(self, episodes):
         (self.root / "memory/episodes/day.jsonl").write_text("\n".join(json.dumps(ep) for ep in episodes) + "\n")
+
+    def test_projected_episodes_preserve_source_checks(self):
+        inbox = "20261026-140000-000001-from-operator.md"
+        delivered = supervisor.DELIVERED + "\n" + "message text " * 100
+        episodes = [
+            TALK, {**TALK, "talk_id": "peer", "speaker": ["peer"]}, {**TALK, "talk_id": ["invalid"]},
+            {**TALK, "talk_id": "reply", "role": "assistant"},
+            {**episode("2026-10-26T14:00:00"), "inbox": [None, inbox]},
+            episode("2026-10-26T17:00:00", results=[{}, delivered]),
+            {**episode("2026-10-26T20:00:00"), "inbox": inbox,
+             "tools": [None, {"tool": "send_message", "result": ["delivered to the operator"]},
+                       {"tool": "other", "result": delivered}]},
+            episode("bad timestamp", results=[delivered]), episode(["invalid"], results=[delivered]),
+        ]
+        rows = [{**MADE, "sourced": True, **changes} for changes in (
+            {}, {"talk_id": "peer"}, {"talk_id": "reply"}, {"talk_id": ["invalid"]},
+            {"talk_id": None, "at": "2026-10-26T14:00:00"},
+            {"talk_id": None, "at": "2026-10-26T17:00:00"},
+            {"talk_id": None, "at": "2026-10-26T20:00:00"},
+            {"talk_id": None, "at": "2026-10-26T23:00:00"},
+        )]
+        self.write_episodes(episodes)
+        full = supervisor._source_rows(rows, episodes, lambda file: False, "x")
+        with mock.patch.object(supervisor, "_source_rows", wraps=supervisor._source_rows) as check:
+            self.assertEqual(supervisor._checked_rows("x", rows), full)
+        projected = check.call_args.args[1]
+        self.assertNotEqual(projected, episodes)
+        self.assertNotIn(delivered, json.dumps(projected))
+        self.assertEqual([r["made_to"] for r in full],
+                         ["operator", "self", "self", "self", "operator", "operator", "self", "self"])
+
+    def test_source_memo_retries_an_unreadable_day(self):
+        self.write_rows([{**MADE, "sourced": True}])
+        with mock.patch.object(metrics, "_read_index_rows", side_effect=PermissionError("test")):
+            self.assertEqual(supervisor.ledger("x", NOW)[CID]["made_to"], "self")
+        self.assertEqual(supervisor.ledger("x", NOW)[CID]["made_to"], "operator")
 
     def add(self, **changes):
         return agent.add(self.root, {**PROMISE, "talk_id": "conversation-1", **changes}, "cycle", NOW)

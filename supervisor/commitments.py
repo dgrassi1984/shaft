@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from collections import Counter
 from copy import deepcopy
 from datetime import datetime, timedelta
@@ -122,12 +123,36 @@ def _cycle_source(ep: dict | None) -> bool:
     him. What made a promise there one to the operator before the source was recorded on the row."""
     if not ep:
         return False
-    inbox, tools = ep.get("inbox"), ep.get("tools")     # the instance's file: a field of another shape is none
-    if isinstance(inbox, list) and any(operator_inbox(n) for n in inbox):
-        return True
+    return bool(_cycle_inbox(ep.get("inbox"))) or _cycle_delivered(ep.get("tools"))
+
+
+def _cycle_inbox(inbox):
+    return next((n for n in inbox if operator_inbox(n)), None) if isinstance(inbox, list) else None
+
+
+def _cycle_delivered(tools):
     return isinstance(tools, list) and any(
         isinstance(c, dict) and c.get("tool") == "send_message" and isinstance(c.get("result"), str)
         and c["result"].startswith(DELIVERED) for c in tools)
+
+
+def _operator_talk(ep):
+    if ep.get("kind") == "talk" and ep.get("role") == "user" and not ep.get("speaker"):
+        talk = ep.get("talk_id")
+        if isinstance(talk, str) and talk:
+            return talk
+
+
+def _project_episode(ep):
+    if talk := _operator_talk(ep):
+        return {"kind": "talk", "role": "user", "talk_id": talk}
+    if ep.get("kind") == "live" and isinstance(ts := ep.get("ts"), str):
+        row = {"kind": "live", "ts": ts}
+        if inbox := _cycle_inbox(ep.get("inbox")):
+            row["inbox"] = [inbox]
+        elif _cycle_delivered(ep.get("tools")):
+            row["tools"] = [{"tool": "send_message", "result": DELIVERED}]
+        return row
 
 
 def _source_rows(rows: list[dict], episodes: list[dict], delivered, own: str, received=None) -> list[dict]:
@@ -136,8 +161,7 @@ def _source_rows(rows: list[dict], episodes: list[dict], delivered, own: str, re
     note in its own folder is not one; `received(file)` confirms an operator message its inbox got. A cycle row with
     none of them (made before #238, when commit_to recorded it as self) is the operator's when that cycle answered
     him: it had his message in its inbox or delivered one to him."""
-    talks = {ep["talk_id"] for ep in episodes if ep.get("kind") == "talk" and ep.get("role") == "user"
-             and not ep.get("speaker") and isinstance(ep.get("talk_id"), str) and ep["talk_id"]}
+    talks = {talk for ep in episodes if (talk := _operator_talk(ep))}
     lives = sorted((ep for ep in episodes if ep.get("kind") == "live" and _at(ep.get("ts"))),
                    key=lambda ep: _at(ep["ts"]))
     out = []
@@ -233,7 +257,9 @@ def recorded(name: str, as_of: datetime | None = None) -> tuple[list[dict], dict
     return ledger_mirror.merged(name, "commitments", current, as_of=as_of)
 
 
-_SOURCE_MEMO: dict[str, tuple] = {}
+_SOURCE_MEMO: dict[tuple[str, bool], tuple] = {}
+_SOURCE_MEMO_LOCK = threading.Lock()
+_SOURCE_MEMO_LIMIT = 128
 _OPERATOR_MESSAGE_DIRS = ("operator-inbox", "operator-inbox/read")
 
 
@@ -245,13 +271,19 @@ def _checked_rows(name: str, rows: list[dict] | None = None) -> list[dict]:
     from . import messages
 
     root = INSTANCES / name
+    episode_root = metrics.INSTANCES / name
     log = messages.SUP_DIR / messages.LOG_NAME
     key = (root, file_stamp(root, FILE), metrics.INSTANCES, metrics._episode_files_key(name),
            log, file_stamp(log), SUP_DIR)
-    hit = _SOURCE_MEMO.get(name)
-    if (hit and hit[0] == key and (rows == hit[3] if rows is not None else hit[4])
-            and all(_delivery_stamp(f) == stamp for f, stamp in hit[1].items())):
-        return hit[2]
+    supplied = rows is not None
+    frozen = metrics._frozen(episode_root)
+    if not frozen:
+        with _SOURCE_MEMO_LOCK:
+            hits = (_SOURCE_MEMO.get((name, supplied)), _SOURCE_MEMO.get((name, not supplied)))
+        for hit in hits:
+            if (hit and hit[0] == key and (rows == hit[3] if supplied else hit[4])
+                    and all(_delivery_stamp(f) == stamp for f, stamp in hit[1].items())):
+                return hit[2]
 
     deliveries = {}
 
@@ -262,10 +294,17 @@ def _checked_rows(name: str, rows: list[dict] | None = None) -> list[dict]:
 
     current = _rows(safe_read(root, FILE, "", errors="replace"))
     rows = current if rows is None else rows
-    checked = (_source_rows(rows, metrics.indexed_episodes(metrics.INSTANCES / name), delivered, name,
-                            _received(name)) if rows else [])
-    from .ledger_mirror import CHECKED
-    _SOURCE_MEMO[name] = (key, deliveries, checked, deepcopy(rows, {id(CHECKED): CHECKED}), rows == current)
+    unreadable = set()
+    checked = []
+    if rows:
+        episodes = metrics.projected_episodes(episode_root, "commitments", _project_episode, unreadable=unreadable)
+        checked = _source_rows(rows, episodes, delivered, name, _received(name))
+    if not frozen and not unreadable:
+        entry = (key, deliveries, checked, deepcopy(rows, {id(CHECKED): CHECKED}), rows == current)
+        with _SOURCE_MEMO_LOCK:
+            _SOURCE_MEMO[name, supplied] = entry
+            if len(_SOURCE_MEMO) > _SOURCE_MEMO_LIMIT:
+                del _SOURCE_MEMO[next(iter(_SOURCE_MEMO))]
     return checked
 
 
