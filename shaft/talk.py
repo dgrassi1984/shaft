@@ -543,6 +543,8 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
                               "reasoning": reply.reasoning, "tools": toolbox.log[log_start:], "usage": reply.usage,
                               "reply_plan": toolbox.reply_plan,
                               "via": app, **spoken, **toolbox.loop_guard.record()})
+        if held is not None and held.get("thread"):
+            held["shown"] = said      # how the app shows it: without the marks of how it was spoken (_own_words)
     background.said(state.root, talk_id, "\n".join([asked, *interjections.heard]),
                     (said or "") if reply is not None else "(stopped before I had answered)")
 
@@ -659,19 +661,24 @@ def _goes_on(held: dict, dialogue: list[dict]) -> None:
     now, opening, thread = _words(dialogue), held.get("opening"), held.get("thread")
     if opening and opening[1] == now:
         return
-    if thread and (now == thread or _own_words(thread, [*dialogue, {"role": "user", "content": ""}])[:-1] != dialogue):
+    if thread and (now == thread or _own_words(thread, held.get("shown"), [*dialogue, {"role": "user", "content": ""}])[:-1] != dialogue):
         return
     held["open"] = None
     for name in ("prepared", "changed_said"):
         held.pop(name, None)
 
 
-def _own_words(thread: list[tuple[str, str]], dialogue: list[dict]) -> list[dict]:
+def _own_words(thread: list[tuple[str, str]], as_shown: str | None, dialogue: list[dict]) -> list[dict]:
     """The conversation with my last answer as the model session gave it, when the app now shows it otherwise (cut
     where the operator interrupted it, with a reaction under it) or shows something after it (a typed message and its
     answer): the session goes on only from its own words (planchannel), so the new message says how it reads now.
-    Unchanged when anything before that answer differs: then the model reads it all again."""
+    An answer shown only without its marks (`as_shown`) reads the same: told that it now reads without them, I would
+    stop using them. Unchanged when anything before that answer differs: then the model reads it all again."""
     now, before = _words(dialogue[:-1]), len(thread) - 1
+    if (as_shown and now[:before] == thread[:before] and len(now) > before and now[before][0] == "assistant"
+            and "".join(now[before][1].split()) == "".join(as_shown.split())):   # spaces: llm.respace mends some
+        now[before] = thread[before]
+        dialogue = [*dialogue[:before], {"role": "assistant", "content": thread[before][1]}, *dialogue[before + 1:]]
     if now == thread or len(now) <= before or now[:before] != thread[:before]:
         return dialogue
     shown = now[before + 1:] if now[before] == thread[before] else now[before:]
@@ -691,11 +698,11 @@ def _opened(held: dict | None, system: str, toolbox: Toolbox, dialogue: list[dic
         return dialogue
     key = hash((system, json.dumps(_offered(toolbox), default=str)))
     opening, so_far = held.pop("opening", None) or (None, None)
-    thread = held.pop("thread", None)
+    thread, shown = held.pop("thread", None), held.pop("shown", None)
     if held.get("open") != key or so_far != _words(dialogue[:-1]):
         opening = None
         if held.get("open") == key and thread:
-            dialogue = _own_words(thread, dialogue)
+            dialogue = _own_words(thread, shown, dialogue)
     held["open"] = key
     return [*dialogue[:-1], *opening, dialogue[-1]] if opening else dialogue
 

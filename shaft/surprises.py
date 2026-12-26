@@ -11,6 +11,7 @@ two in step. Nothing rewards being surprised, or not being surprised.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from contextlib import contextmanager
 import random
@@ -135,7 +136,7 @@ def _entry(e) -> dict | None:
 # Parse each day's file once per revision (size and mtime_ns). Drop the full parse at the end of the prompt build:
 # 280 MB of episodes took ~1.4 GB parsed. A warm voice process keeps only the slim parse between replies.
 _PARSED: dict[Path, tuple[tuple[int, int], list[dict]]] = {}
-_SLIM: dict[Path, tuple[tuple[int, int], list[dict]]] = {}
+_SLIM: dict[Path, tuple[tuple[int, int], list[dict], tuple[int, str]]] = {}   # with `whole_lines` of what was read
 _REUSING = 0
 _KEEPING = False
 
@@ -167,6 +168,21 @@ def _slim(rec: dict) -> None:
                         and isinstance(call.get("result"), str) and call["result"].startswith(DELIVERED)]
 
 
+def whole_lines(raw: bytes) -> tuple[int, str]:
+    """(size, sha1) of a file read to the end of a line; (0, "") when its last line may still be being written."""
+    return (len(raw), hashlib.sha1(raw).hexdigest()) if raw.endswith(b"\n") else (0, "")
+
+
+def added(raw: bytes, read: tuple[int, str]) -> bytes | None:
+    """What was appended to a file since it was `read` (whole_lines); None when it is not the same file made longer, or
+    ends in a line still being written. Every reply and cycle appends to the day's episodes: read again whole, 16 MB
+    took 2 s before a spoken answer (2026-12-26)."""
+    size, digest = read
+    if not size or len(raw) < size or not raw.endswith(b"\n"):
+        return None
+    return raw[size:] if hashlib.sha1(memoryview(raw)[:size]).hexdigest() == digest else None
+
+
 def _day(path: Path) -> list[dict]:
     try:
         st = path.stat()
@@ -177,8 +193,10 @@ def _day(path: Path) -> list[dict]:
     kept = cache.get(path) if _REUSING else None
     if kept and kept[0] == revision:
         return kept[1]
-    records = []
-    for line in path.read_text(errors="replace").splitlines():
+    raw = path.read_bytes()
+    more = added(raw, kept[2]) if _KEEPING and kept else None
+    records = [] if more is None else list(kept[1])
+    for line in (raw if more is None else more).decode(errors="replace").splitlines():
         try:
             rec = json.loads(line)
         except ValueError:
@@ -188,7 +206,7 @@ def _day(path: Path) -> list[dict]:
                 _slim(rec)
             records.append(rec)
     if _REUSING:
-        cache[path] = (revision, records)
+        cache[path] = (revision, records, whole_lines(raw)) if _KEEPING else (revision, records)
     return records
 
 
@@ -226,10 +244,12 @@ def fold(eps: list[dict], now: datetime) -> dict[str, dict]:
     """Every surprise I have reported, by id, with what became of it: open, resolved, closed or expired."""
     items: dict[str, dict] = {}
     issued: dict[str, int] = {}
+    still_open: list[dict] = []      # of items, in their order; looked through at every cycle in the history
 
     def age_out(at: datetime) -> None:
-        for it in items.values():
-            if it["status"] == "open" and at - it["opened_at"] > timedelta(days=EXPIRE_DAYS):
+        still_open[:] = [it for it in still_open if it["status"] == "open"]
+        for it in still_open:
+            if at - it["opened_at"] > timedelta(days=EXPIRE_DAYS):
                 it.update(status="expired", reason="age", ended=(it["opened_at"] + timedelta(days=EXPIRE_DAYS))
                           .isoformat(timespec="seconds"))
 
@@ -263,7 +283,8 @@ def fold(eps: list[dict], now: datetime) -> dict[str, dict]:
                           "depth": parent["depth"] + 1 if parent else 1, "status": "open", "reason": None,
                           "how": None, "outcome": None, "note": None, "ended": None, "followups": [],
                           "goal": str(intent.get("goal") or "")[:FIELD_CHARS]}
-        visible = [it for it in items.values() if it["status"] == "open" and it["depth"] < HIDDEN_DEPTH]
+            still_open.append(items[sid])
+        visible = [it for it in still_open if it["status"] == "open" and it["depth"] < HIDDEN_DEPTH]
         for it in visible[:max(0, len(visible) - MAX_OPEN)]:   # oldest first: dict order is opening order
             it.update(status="expired", reason="cap", ended=ep["ts"])
     age_out(now)

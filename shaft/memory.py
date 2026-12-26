@@ -9,6 +9,7 @@ chunks. Without the service, search is BM25 only. Every search_memory result say
 from __future__ import annotations
 
 import base64
+import ctypes
 import hashlib
 import heapq
 import fcntl
@@ -23,7 +24,7 @@ import tempfile
 import urllib.request
 from array import array
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -90,6 +91,10 @@ class _File:
     rows: list[dict] | None
     words: tuple
     fold_rows: list[dict]
+    size: int = 0          # an episode file's bytes read so far, all whole lines; 0: read it whole next time
+    digest: str = ""       # sha1 of those bytes: while they are still the file's first ones, only the rest is read
+    shard_size: int = 0    # `size` when its shard was last written
+    fold: object = field(default_factory=object)   # another object whenever fold_rows changed
 
 
 # One instance per process; changing roots drops the previous instance's derived state.
@@ -97,9 +102,12 @@ _corpus_root: Path | None = None
 _files: dict[Path, _File] = {}
 _surprise_revision: tuple = ()
 _surprise_docs: list[tuple[str, str]] = []
+_surprise_words: tuple = ([], {})
 _surprise_expiry: datetime | None = None
+_surprise_folded: datetime | None = None
 _correction_revision = None
 _correction_docs: list[tuple[str, str]] = []
+_correction_words: tuple = ([], {})
 _vector_root: Path | None = None
 _vector_revision: tuple | None = None
 _snapshot: tuple = ()
@@ -145,6 +153,38 @@ def _word_index(docs):
         for word, count in Counter(tokens).items():
             postings.setdefault(word, []).append((i, count))
     return lengths, postings
+
+
+def _more_words(words, docs, start: int) -> tuple:
+    """`words` (_word_index of the first `start` docs) with those of `docs`, which follow them. `words` stays as it was: a search
+    interrupted here (a voice turn stopped by a new one) must find it whole the next time."""
+    lengths, postings = words
+    more_lengths, more = _word_index(docs)
+    postings = dict(postings)
+    for word, rows in more.items():
+        postings[word] = [*postings.get(word, ()), *((i + start, count) for i, count in rows)]
+    return [*lengths, *more_lengths], postings
+
+
+def _episode_rows(raw: bytes) -> list[dict]:
+    rows = []
+    for line in raw.decode(errors="replace").splitlines():
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict):
+            rows.append(rec)
+    return rows
+
+
+def _fold_rows(rows: list[dict]) -> list[dict]:
+    """What the surprise fold reads: it ignores talk records and never reads tool payloads."""
+    return [{k: row[k] for k in ("kind", "ts", "intent", "finish", "closed") if k in row}
+            for row in rows if row.get("kind") in ("live", "sleep")]
+
+
+SHARD_STEP = 1_000_000   # an episode file's shard is written again once this many bytes were added to the file
 
 
 def _file_docs(root: Path, path: Path, verdicts: dict, rows: list[dict]) -> list[tuple[str, str]]:
@@ -217,12 +257,13 @@ def _file_docs(root: Path, path: Path, verdicts: dict, rows: list[dict]) -> list
 
 def corpus(root: Path) -> list[tuple[str, str]]:
     global _corpus_root, _surprise_revision, _surprise_docs, _surprise_expiry, _correction_revision, _correction_docs
+    global _surprise_words, _surprise_folded, _correction_words
     global _snapshot, _snapshot_docs, _snapshot_expiry, _lexical_docs, _lexical
     root = root.resolve()
     if root != _corpus_root:
         _files.clear()
         _surprise_revision = ()
-        _correction_revision, _correction_docs = None, []   # another root's corrections are not mine
+        _correction_revision, _correction_docs, _correction_words = None, [], ([], {})   # another root's corrections are not mine
         _corpus_root = root
     paths = [root / "memory" / name for name in ("journal.md", "facts.md", "facts-archive.md", "digests.md")]
     for folder in ("notes", "skills", "memory/people"):
@@ -247,8 +288,11 @@ def corpus(root: Path) -> list[tuple[str, str]]:
     day = now.date()
     # Include all sources, their order, verdicts and the day. Expiry can happen within a day.
     snapshot = (str(root), repr((revisions, verdict_revision, correction_revision, day)))
-    if snapshot == _snapshot and (_snapshot_expiry is None or now <= _snapshot_expiry):
+    if (snapshot == _snapshot and (_snapshot_expiry is None or now <= _snapshot_expiry)
+            and (_surprise_folded is None or now >= _surprise_folded)):
         return _snapshot_docs.copy()
+    # An interrupted build must be done again whatever the files say next: each part gives up its mark before it changes.
+    _snapshot = ()
     verdicts = None
     docs = []
     for path, revision in revisions.items():
@@ -263,58 +307,72 @@ def corpus(root: Path) -> list[tuple[str, str]]:
                 saved = json.loads(shard.read_text())
             except (OSError, ValueError):
                 saved = {}
-            if saved.get("revision") == repr(key):
-                cached = _File(key, [tuple(doc) for doc in saved["docs"]], None,
-                               saved["words"], saved["fold_rows"])
+            if saved.get("revision") == repr(key) or (is_episode and saved.get("size")
+                                                      and saved.get("verdicts") == repr(verdict_revision)):
+                # An episode file that has grown since keeps an older key here: what was added is read below.
+                cached = _File(key if saved["revision"] == repr(key) else (None, key[1], None),
+                               [tuple(doc) for doc in saved["docs"]], None, saved["words"], saved["fold_rows"],
+                               saved.get("size", 0), saved.get("digest", ""), saved.get("size", 0))
                 _files[path] = cached
         if cached is None or cached.revision != key:
-            rows = []
-            if is_episode:
-                if cached and cached.rows is not None and cached.revision[0] == revision:
-                    rows = cached.rows
-                else:
-                    for line in path.read_text(errors="replace").splitlines():
-                        try:
-                            rec = json.loads(line)
-                        except ValueError:
-                            continue
-                        if isinstance(rec, dict):
-                            rows.append(rec)
-                if verdicts is None:
-                    verdicts = {row["episode_ts"]: row for row in verdict_rows(root)}
-            file_docs = _file_docs(root, path, verdicts or {}, rows)
-            # The surprise fold ignores talk records and never reads tool payloads.
-            fold_rows = [{k: row[k] for k in ("kind", "ts", "intent", "finish", "closed") if k in row}
-                         for row in rows if row.get("kind") in ("live", "sleep")]
-            cached = _File(key, file_docs, rows, _word_index(file_docs), fold_rows)
-            _files[path] = cached
-            saved = {"revision": repr(key), "docs": cached.docs,
-                     "words": cached.words, "fold_rows": cached.fold_rows}
-            try:
-                _atomic_write(shard, lambda f: f.write(json.dumps(saved).encode()))
-            except OSError:
-                pass  # A read-only .tmp must not prevent corpus reading.
+            raw = path.read_bytes() if is_episode else b""
+            if is_episode and verdicts is None:
+                verdicts = {row["episode_ts"]: row for row in verdict_rows(root)}
+            more = (surprises.added(raw, (cached.size, cached.digest))
+                    if is_episode and cached and cached.revision[1] == key[1] else None)
+            if more is not None:
+                rows = _episode_rows(more)
+                added = _file_docs(root, path, verdicts or {}, rows)
+                folded = _fold_rows(rows)
+                cached = _File(key, cached.docs + added, None if cached.rows is None else cached.rows + rows,
+                               _more_words(cached.words, added, len(cached.docs)), cached.fold_rows + folded,
+                               *surprises.whole_lines(raw), cached.shard_size,
+                               object() if folded else cached.fold)
+            else:
+                rows = []
+                if is_episode:
+                    # The same bytes, not the same stat: a line may have been added since that was taken.
+                    rows = (cached.rows if cached and cached.rows is not None and cached.size
+                            and surprises.whole_lines(raw) == (cached.size, cached.digest) else _episode_rows(raw))
+                file_docs = _file_docs(root, path, verdicts or {}, rows)
+                cached = _File(key, file_docs, rows, _word_index(file_docs), _fold_rows(rows),
+                               *surprises.whole_lines(raw))
+            _files[path] = cached   # in one step: an interrupted search leaves the file as it was, or as it is
+            if not cached.shard_size or not cached.size or cached.size - cached.shard_size > SHARD_STEP:
+                saved = {"revision": repr(key), "docs": cached.docs, "words": cached.words,
+                         "fold_rows": cached.fold_rows, "verdicts": repr(verdict_revision), "size": cached.size,
+                         "digest": cached.digest}
+                try:
+                    _atomic_write(shard, lambda f: f.write(json.dumps(saved).encode()))
+                    cached.shard_size = cached.size
+                except OSError:
+                    pass  # A read-only .tmp must not prevent corpus reading.
         docs.extend(cached.docs)
     for path in _files.keys() - revisions.keys():
         del _files[path]
-    surprise_revision = (tuple(revisions[p] for p in episodes), day)
+    surprise_revision = (tuple(_files[p].fold for p in episodes if p in revisions), day)
     if (surprise_revision != _surprise_revision
-            or _surprise_expiry is not None and now > _surprise_expiry):
-        items = surprises.fold([row for p in episodes for row in _files[p].fold_rows], now)
+            or _surprise_expiry is not None and now > _surprise_expiry
+            or _surprise_folded is not None and now < _surprise_folded):   # the clock went back: expired may be open
+        _surprise_revision = ()
+        items = surprises.fold([row for p in episodes if p in revisions for row in _files[p].fold_rows], now)
         _surprise_docs = [(f"surprise {it['id']} ({it['opened'][:16]})", surprises.text(it)) for it in items.values()]
-        _surprise_revision = surprise_revision
+        _surprise_words = _word_index(_surprise_docs)
         _surprise_expiry = min((it["opened_at"] + timedelta(days=surprises.EXPIRE_DAYS)
                                 for it in items.values() if it["status"] == "open"), default=None)
+        _surprise_folded, _surprise_revision = now, surprise_revision
     if correction_revision != _correction_revision:   # open and closed, so a closed one is still found (#11)
+        _correction_revision = ()
         try:
             _correction_docs = [corrections.doc(it) for it in corrections.fold(root).values()]
         except (OSError, ValueError) as e:   # a broken ledger must not stop search or recall
             _correction_docs = [("correction ledger", f"(my corrections could not be read: {type(e).__name__}: {e})")]
+        _correction_words = _word_index(_correction_docs)
         _correction_revision = correction_revision
     _snapshot_docs = docs + _surprise_docs + _correction_docs
-    _snapshot, _snapshot_expiry = snapshot, _surprise_expiry
+    _lexical = [*(_files[p].words for p in revisions), _surprise_words, _correction_words]
     _lexical_docs = _snapshot_docs
-    _lexical = [*(_files[p].words for p in revisions), _word_index(_surprise_docs), _word_index(_correction_docs)]
+    _snapshot, _snapshot_expiry = snapshot, _surprise_expiry   # last: until here an interrupted build is done again
     return _snapshot_docs.copy()
 
 
@@ -450,9 +508,10 @@ def _vectors(root: Path, texts: list[str]) -> list[array]:
         return _vector_ordered.copy()
     _vector_ordered = []
     if texts != _vector_texts:
-        _vector_texts = texts.copy()
+        _vector_texts = []           # until its keys are ready, so an interrupted search makes them again
         _vector_keys = [hashlib.sha1(t.encode()).hexdigest() for t in texts]
         _vector_live = set(_vector_keys)
+        _vector_texts = texts.copy()
     _load_vectors(path)
     missing = _vector_live - _decoded.keys()
     dead = _vector_records - len(_vector_live & _decoded.keys())
@@ -533,6 +592,32 @@ def _query_vector(query: str) -> list[float]:
     return _last_query[1]
 
 
+try:   # macOS's own dot product: 66,000 memories in 0.05 s, against 1.5 s one by one in Python (2026-12-26)
+    _sdot = ctypes.CDLL("/System/Library/Frameworks/Accelerate.framework/Accelerate").cblas_dsdot
+    _sdot.restype = ctypes.c_double
+    _sdot.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+except (OSError, AttributeError):
+    _sdot = None
+
+
+def _scores(qv: list[float], vecs: list[array]) -> list[tuple[float, int]]:
+    """(score, index) of every vector. _sdot multiplies and adds in double precision but reads float32: what the query
+    loses to that, if anything, is multiplied apart and added, so that the order is the one of the exact products."""
+    def exact(v):
+        return math.sumprod(qv, v) if len(qv) == len(v) else sum(map(operator.mul, qv, v))
+    n = len(qv)
+    if _sdot is None or any(len(v) != n or v.typecode != "f" for v in vecs):
+        return [(exact(v), i) for i, v in enumerate(vecs)]
+    q = (ctypes.c_float * n)(*qv)
+    if not all(map(math.isfinite, q)):
+        return [(exact(v), i) for i, v in enumerate(vecs)]
+    scores = [_sdot(n, q, 1, v.buffer_info()[0], 1) for v in vecs]
+    lost = (ctypes.c_float * n)(*map(operator.sub, qv, q))
+    if any(lost):
+        scores = [score + _sdot(n, lost, 1, v.buffer_info()[0], 1) for score, v in zip(scores, vecs)]
+    return [(score, i) for i, score in enumerate(scores)]
+
+
 def _semantic(root: Path, docs: list[tuple[str, str]], query: str, top: int) -> list[int]:
     """Indexes of the docs closest in meaning to the query, best first (vectors are unit length: dot = cosine)."""
     global semantic_error
@@ -544,8 +629,7 @@ def _semantic(root: Path, docs: list[tuple[str, str]], query: str, top: int) -> 
         print(f"memory search: words only — semantic search unavailable ({semantic_error})", file=sys.stderr)
         return []
     semantic_error = ""
-    sims = [(math.sumprod(qv, v) if len(qv) == len(v) else sum(map(operator.mul, qv, v)), i)
-            for i, v in enumerate(vecs)]
+    sims = _scores(qv, vecs)
     if 0 < top < len(sims):
         cutoff = heapq.nlargest(top, sims)[-1][0]
         sims = [(score, i) for score, i in sims if score >= cutoff - 1e-12]
