@@ -720,9 +720,18 @@ def steering(said, part: str, lean: tuple[int, int] | None = None, rewrite=lambd
         return {}
     out = {"controls": (ZONOS_STRONG if said.strong else ZONOS_TONES)[said.tone]}
     if lean:
-        whole, before, to = rewrite(part), rewrite(part[:lean[0]]), rewrite(part[:lean[1]])
-        if len(before) < len(to) and to.startswith(before) and whole.startswith(to):     # else written out otherwise
-            out |= {"control_spans": [{"start": len(before), "end": len(to), "controls": ZONOS_LEAN}],
+        # What comes before it, or after it, is written out alone as in the whole: a date next to it may not be.
+        whole, (start, end) = rewrite(part), lean
+        before, to = rewrite(part[:start]), rewrite(part[:end])
+        since, after = rewrite(part[start:]), rewrite(part[end:])
+        if to.startswith(before) and whole.startswith(to):
+            start, end = len(before), len(to)
+        elif since.endswith(after) and whole.endswith(since):
+            start, end = len(whole) - len(since), len(whole) - len(after)
+        else:
+            return out
+        if start < end:
+            out |= {"control_spans": [{"start": start, "end": end, "controls": ZONOS_LEAN}],
                     "control_span_lead": 0, "control_span_lag": 0}
     return out
 

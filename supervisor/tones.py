@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 import threading
 import time
+from bisect import bisect_right
 from collections import deque
 from typing import NamedTuple
 
@@ -21,14 +22,15 @@ _MARK = re.compile(r"\[[ \t]*ton[eo][ \t]*:([^\]\n]{0,30})\]", re.IGNORECASE)
 _OPEN = re.compile(r"\[[ \t]*(?:t(?:o(?:n(?:[eo][ \t]*(?::[^\]\n]{0,30})?)?)?)?)?\Z", re.IGNORECASE)   # a mark still arriving
 # One to four words between single asterisks: never bold, a list's bullet, a product or code.
 _LEAN = re.compile(r"(?<![^\s(\[\"“«'’])\*([^\W\d_](?:[^*\n`]{0,38}[^\W_])?)\*(?![\w*])")
-_LEAN_OPEN = re.compile(r"(?<![^\s(\[\"“«'’])\*(?:[^\W\d_][^*\n`]{0,39}\*?)?\Z|`+\Z")      # one still arriving, or a code's fence
-_CODE = re.compile(r"`+|\n")
+_LEAN_OPEN = re.compile(r"(?<![^\s(\[\"“«'’])\*(?:[^\W\d_][^*\n`]{0,39}\*?)?\Z|[`~]+\Z")      # one still arriving, or a code's fence
+_CODE = re.compile(r"`+|~{3,}|\n")
 _CUT = re.compile(r"\[[ \t]*ton[eo]", re.IGNORECASE)
-_SENTENCE_END = re.compile(r"[.!?…]+[\"'”’)\]»*_~]*(?=\s|\Z)|\n")      # as the apps end one (SpeechText.swift: closers)
+_SENTENCE_END = re.compile(r"([.!?…]+)[\"'”’)\]»*_~]*(?=\s|\Z)|\n")      # as the apps end one (SpeechText.swift: closers)
 # After these a full stop ends nothing (SpeechText.swift: abbreviations).
 _ABBREVIATION = re.compile(r"(?<![^\s(\"'“‘*_\[{])(?:e\.g|i\.e|etc|vs|dr|mrs?|ms|prof|[js]r|approx|c[af]|st|no|ecc|(?:p\.)?es|sigg?|"
                            r"sig\.[rn]a|dott(?:\.ssa)?|proff|ing|avv|cfr|pagg?|fig|tel)\Z", re.IGNORECASE)
-_DELIVERY = re.compile(r"(?:\A|(?<=\s))\*{0,2}\[(?:done|voice|note|fatto|voce|nota)\](?!\()\*{0,2}\s*", re.IGNORECASE)   # Co-work's: never spoken
+_WORD = re.compile(r"[^\W_]+")
+_DELIVERY = re.compile(r"\A\s*\*{0,2}\[(?:done|voice|note|fatto|voce|nota)\](?!\()\*{0,2}\s*", re.IGNORECASE)   # Co-work's: never spoken
 _LINK = re.compile(r"\[([^\]\n]*)\]\([^)\n]*\)")               # the app reads a link's words, not its address
 LEANT = "\x00"        # in a kept text, on both sides of the words leant on
 KEPT_CHARS = 20_000   # of one text
@@ -68,8 +70,8 @@ class Reader:
             self._keep(_tone(m[1]), "")
             self.after_mark = True
             text = text[m.end():]
-        opening = _OPEN.search(text) or (_LEAN_OPEN.search(self.last + text, len(self.last)) if self.lean else None)
-        self.held = opening[0] if opening else ""
+        openings = [m[0] for m in (_OPEN.search(text), self.lean and _LEAN_OPEN.search(self.last + text, len(self.last))) if m]
+        self.held = max(openings, key=len, default="")      # each reaches the end: the longest began first
         return out + self._plain(text[:len(text) - len(self.held)])
 
     def finish(self) -> str:
@@ -141,7 +143,7 @@ def strip(text: str, lean: bool = True) -> str:
 
 
 def _words(text: str) -> list[str]:
-    return re.findall(r"[^\W_]+", _LINK.sub(r"\1", text).lower())
+    return _WORD.findall(_LINK.sub(r"\1", text).lower())
 
 
 def _starts(words: list[str], first: list[str], whole: list[str]) -> bool:
@@ -153,16 +155,16 @@ def _spoken(text: str) -> str:
     return _DELIVERY.sub("", _LINK.sub(r"\1", text)).lstrip()
 
 
-def _leans(text: str) -> list[int]:
-    """The places, among the _words of `text`, of the words leant on: the last one between each pair of LEANT."""
-    return [len(_words(LEANT.join(before))) - 1 for bits in [text.split(LEANT)]
-            for before in (bits[:k + 1] for k in range(1, len(bits) - 1, 2))]
-
-
-def _sentences(text: str) -> list[int]:
-    """Where each sentence of `text` ends, in _words."""
-    ends = [m.end() for m in _SENTENCE_END.finditer(text) if not (m[0] == "." and _ABBREVIATION.search(text[:m.start()]))]
-    return sorted({n for end in (*ends, len(text)) if (n := len(_words(text[:end])))})
+def _index(text: str) -> tuple[list[str], list[int], list[int]]:
+    """The words of a _spoken text; the places among them of those leant on (the last between each pair of LEANT); and
+    how many words there are at each sentence's end."""
+    words = list(_WORD.finditer(text))
+    ends = [m.end() for m in words]
+    marks = [m.start() for m in re.finditer(LEANT, text)]
+    leans = [bisect_right(ends, at) - 1 for at in marks[1::2]]
+    stops = [m.end() for m in _SENTENCE_END.finditer(text)
+             if not (m[1] == "." and _ABBREVIATION.search(text[max(0, m.start() - 12):m.start()]))]
+    return [m[0].lower() for m in words], leans, sorted({bisect_right(ends, at) for at in (*stops, len(text))} - {0})
 
 
 def of(name: str, sentence: str) -> Said:
@@ -176,12 +178,10 @@ def of(name: str, sentence: str) -> Said:
         said, leans, marked = [], [], []
         starts = {}                                   # where each sentence starts, and its tone
         for tone, text in parts:
-            text = _spoken(text)
-            whole, at = _words(text), len(said)
+            (whole, leant, ends), at = _index(_spoken(text)), len(said)
             if not whole:
                 continue
-            ends = _sentences(text)
-            leans += [at + k for k in _leans(text)]
+            leans += [at + k for k in leant]
             said += whole
             starts |= {at: tone, **{at + n: None for n in ends[:-1]}}
             if tone:
@@ -193,14 +193,19 @@ def of(name: str, sentence: str) -> Said:
             return Said(*(tone or (None, False)), later=at > 0, turn=bool(before) and at in starts and before[-1] != tone,
                         lean=None if leant is None else (said[leant], said[at:leant].count(said[leant])))
 
+        size = len(asked)
+        for tone, at, first, _ in marked:
+            if asked == first:
+                return found(at, tone, size)
+        plain = [k for k in range(len(said) - size + 1) if said[k:k + size] == asked]
+        alone = [k for k in plain if k in starts and (k + size in starts or k + size == len(said))]
+        if alone:                                     # a sentence of its own, said plainly here
+            return found(alone[0], None, size)
         for tone, at, first, whole in marked:
             if _starts(asked, first, whole):
-                return found(at, tone, len(asked))
-        size = len(asked)
-        plain = [k for k in range(len(said) - size + 1) if said[k:k + size] == asked]
-        if plain:                                     # said here plainly: a sentence of its own before words of another
-            return found(min(plain, key=lambda k: (k not in starts, k + size not in starts and k + size != len(said))),
-                         None, size)
+                return found(at, tone, size)
+        if plain:
+            return found(min(plain, key=lambda k: k not in starts), None, size)
         for tone, at, first, _ in marked:
             if size >= SAME_WORDS and asked[:SAME_WORDS] == first[:SAME_WORDS]:
                 return found(at, tone, len(first))
