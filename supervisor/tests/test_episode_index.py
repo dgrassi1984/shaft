@@ -24,6 +24,42 @@ class EpisodeIndexTest(IsolatedCase):
     def read(self):
         return metrics.indexed_episodes(self.root)
 
+    def projected(self):
+        return metrics.projected_episodes(self.root, "test", lambda row: {"ts": row["ts"]})
+
+    def test_projected_day_is_retried_after_read_failure(self):
+        read = metrics._read_index_rows
+
+        def fail_one_day(root, stamp, path):
+            if stamp[0] == self.old.name:
+                raise PermissionError("test")
+            return read(root, stamp, path)
+
+        with mock.patch.object(metrics, "_read_index_rows", side_effect=fail_one_day):
+            self.assertEqual(self.projected(), [{"ts": self.b["ts"]}])
+        with mock.patch.object(metrics, "_read_index_rows", wraps=read) as retries:
+            self.assertEqual(self.projected(), [{"ts": self.a["ts"]}, {"ts": self.b["ts"]}])
+        self.assertEqual([call.args[1][0] for call in retries.call_args_list], [self.old.name])
+
+    def test_projected_removed_day_cleans_index_and_drops_rows(self):
+        self.projected()
+        self.old.unlink()
+        with mock.patch.object(metrics, "_read_index_rows", wraps=metrics._read_index_rows) as read:
+            self.assertEqual(self.projected(), [{"ts": self.b["ts"]}])
+        read.assert_not_called()
+        self.assertFalse((self.index / "2026-11-01.json").exists())
+        self.assertNotIn(self.old.name, metrics._PROJECTED[self.root, "test"])
+
+    def test_projected_frozen_day_revalidates_warm_row(self):
+        self.projected()
+        stamps = metrics._episode_key(self.root)
+        changed = {**self.a, "ts": "2026-11-01T11:00:00"}
+        self.write(self.old, [changed])
+        self.assertNotEqual(metrics._episode_key(self.root), stamps)
+        with mock.patch.object(metrics._REBUILD, "snapshot", (self.root, stamps), create=True):
+            self.assertEqual(self.projected(), [{"ts": self.b["ts"]}])
+        self.assertEqual(self.projected(), [{"ts": changed["ts"]}, {"ts": self.b["ts"]}])
+
     def test_persistent_hit_and_record_position(self):
         with metrics.shared_episodes():
             first = self.read()

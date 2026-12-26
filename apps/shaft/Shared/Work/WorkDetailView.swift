@@ -97,10 +97,9 @@ struct WorkDetailView: View {
                     waitingBanner
                 }
                 if store.detailKey == key, let error = store.detailError {
-                    Label(error, systemImage: "exclamationmark.triangle")
-                        .font(.footnote)
-                        .foregroundStyle(Color.warning)
-                        .fixedSize(horizontal: false, vertical: true)
+                    WorkLoadWarnings(failures: ["": error], showInstance: false) {
+                        await store.loadDetail(key)
+                    }
                 }
                 if store.detailLoading && detail == nil {
                     ProgressView()
@@ -569,10 +568,29 @@ struct WorkRoutinesView: View {
     let ownPromises: [WorkPromiseItem]
     let notices: [(instance: String, message: String)]
     let showInstance: Bool
+    let load: WorkLoadState
+    let inventoryPending: Bool
+    let inventoryError: String?
+    let retry: @MainActor () async -> Void
+    let retryInventory: @MainActor () async -> Void
     @State private var expanded: Set<String> = []
+
+    private var hasRows: Bool { !routines.isEmpty || !ownPromises.isEmpty || !notices.isEmpty }
+    private var updating: Bool { inventoryError == nil && (load.updating || (inventoryPending && !load.hasFailure)) }
 
     var body: some View {
         List {
+            if hasRows && updating {
+                WorkUpdating().listRowBackground(Color.clear).listRowSeparator(.hidden)
+            }
+            if let inventoryError {
+                WorkLoadWarnings(failures: ["": inventoryError], showInstance: false, retry: retryInventory)
+                    .listRowBackground(Color.clear).listRowSeparator(.hidden)
+            }
+            if load.hasFailure {
+                WorkLoadWarnings(failures: load.failures, showInstance: showInstance, retry: retry)
+                    .listRowBackground(Color.clear).listRowSeparator(.hidden)
+            }
             if let error = store.groupError {
                 WorkGroupErrorRow(error: error, dismiss: store.dismissGroupError)
                     .listRowBackground(Color.clear).listRowSeparator(.hidden)
@@ -588,11 +606,11 @@ struct WorkRoutinesView: View {
                     }
                 }
             }
-            if routines.isEmpty {
+            if routines.isEmpty && load.confirmed && !inventoryPending && inventoryError == nil {
                 Text("No scheduled routines.")
                     .foregroundStyle(Color.textSecondary)
                     .listRowBackground(Color.clear)
-            } else {
+            } else if !routines.isEmpty {
                 Section {
                     ForEach(routines) { item in
                         let isExpanded = expanded.contains(item.id)
@@ -640,6 +658,9 @@ struct WorkRoutinesView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(Color.canvas)
+        .overlay {
+            if !hasRows && updating { WorkLoading().allowsHitTesting(false) }
+        }
         .uxScreen("routines")
         .navigationTitle("Routines")
         #if os(iOS)
@@ -653,24 +674,40 @@ struct WorkUpkeepView: View {
     let rows: [WorkUpkeepItem]
     let totalCount: Int
     let showInstance: Bool
+    let load: WorkLoadState
+    let inventoryPending: Bool
+    let inventoryError: String?
+    let retry: @MainActor () async -> Void
+    let retryInventory: @MainActor () async -> Void
+
+    private var hasRows: Bool { !rows.isEmpty || totalCount > 0 }
+    private var confirmed: Bool { load.confirmed && !inventoryPending && inventoryError == nil }
+    private var updating: Bool { inventoryError == nil && (load.updating || (inventoryPending && !load.hasFailure)) }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Design.Space.s16) {
+                if hasRows && updating { WorkUpdating() }
+                if let inventoryError {
+                    WorkLoadWarnings(failures: ["": inventoryError], showInstance: false, retry: retryInventory)
+                }
+                WorkLoadWarnings(failures: load.failures, showInstance: showInstance, retry: retry)
                 VStack(alignment: .leading, spacing: Design.Space.s4) {
                     Text("Own upkeep")
                         .font(.title2.bold())
                         .foregroundStyle(Color.textPrimary)
-                    Text(totalCount == 1
-                         ? "1 internal task since yesterday"
-                         : "\(totalCount) internal tasks since yesterday")
-                        .font(.subheadline)
-                        .foregroundStyle(Color.textSecondary)
+                    if hasRows {
+                        Text(totalCount == 1
+                             ? "1 internal task since yesterday"
+                             : "\(totalCount) internal tasks since yesterday")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.textSecondary)
+                    }
                 }
-                if rows.isEmpty {
+                if !hasRows && confirmed {
                     Text("No internal upkeep tasks in the last 24 hours.")
                         .foregroundStyle(Color.textSecondary)
-                } else {
+                } else if !rows.isEmpty {
                     VStack(alignment: .leading, spacing: Design.Space.s12) {
                         ForEach(rows) { row in
                             HStack(alignment: .firstTextBaseline, spacing: Design.Space.s12) {
@@ -702,6 +739,9 @@ struct WorkUpkeepView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(Color.canvas)
+        .overlay {
+            if !hasRows && updating { WorkLoading().allowsHitTesting(false) }
+        }
         .uxScreen("work.upkeep")
         .navigationTitle("Own upkeep")
         #if os(iOS)

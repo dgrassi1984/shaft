@@ -9,7 +9,7 @@ struct EmptyStateCenteringTests {
     /// The file under apps/shaft/Shared and the empty state's first line there.
     private static let emptyStates: [(file: String, marker: String)] = [
         ("Unread/UnreadScreen.swift", "ContentUnavailableView(\"All Caught Up\""),
-        ("Work/WorkScreen.swift", "} else if store.loaded && sections.isEmpty && filteredFailures.isEmpty {\n                    emptyState"),
+        ("Work/WorkScreen.swift", "if !rows && state.confirmed && !instanceListPending && instanceListError == nil {\n            emptyState"),
         ("Approvals/ApprovalsScreen.swift", "ContentUnavailableView(\"No Approvals\""),
         ("Calendar/CalendarScreen.swift", "ContentUnavailableView(\"No Events\""),
         ("Calendar/CalendarScreen.swift", "CalendarNoAccountView { access = true }"),

@@ -771,6 +771,215 @@ struct WorkTests {
         #expect((posts.first?.json?["at"] as? String).flatMap(SHAFTJSON.parseStamp) == shown)
     }
 
+    private nonisolated static func emptyWorkReply(_ request: StubServer.Request) -> StubServer.Response {
+        if request.path.hasPrefix("/app/v1/commitments/") {
+            return .json(200, #"{"jobs_off":false,"jobs":[],"not_run":[],"changing":[],"jobs_error":"","commitments":[],"commitments_error":""}"#)
+        }
+        return .json(200, "{}")
+    }
+
+    @Test(arguments: ["/app/v1/work/example", "/app/v1/commitments/example"])
+    func emptyWaitingDoesNotConfirmBeforeOtherSources(heldPath: String) async throws {
+        let gate = WorkReplyGate()
+        let server = StubServer { request in
+            var response = Self.emptyWorkReply(request)
+            if request.path == heldPath { response.beforeReply = { await gate.hold() } }
+            return response
+        }
+        let store = WorkStore(client: server.client)
+        let refresh = Task { await store.refresh(instances: ["example"]) }
+        defer { refresh.cancel(); Task { await gate.release() } }
+        try #require(await eventually(within: .seconds(5)) {
+            await gate.entered && store.state(instance: nil, instances: []).confirmed
+        })
+        #expect(store.sections(instance: nil, query: "").isEmpty)
+        #expect(!store.loaded)
+        #expect(!store.state(instance: nil).confirmed)
+        #expect(store.state(instance: nil).updating)
+        let heldSource: WorkLoadSource = heldPath.contains("/commitments/") ? .routines : .upkeep
+        #expect(!store.state(instance: "example", source: heldSource).confirmed)
+
+        await gate.release()
+        await refresh.value
+        #expect(store.state(instance: nil).confirmed)
+        #expect(!store.state(instance: nil).updating)
+    }
+
+    @Test(arguments: [false, true])
+    func cachedWaitingAndEmptyWorkAreProvisional(cacheEmptyWork: Bool) async throws {
+        let folder = try temporaryFolder("work-cache")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = ResponseCache(directory: folder)
+        let waiting = #"{"items":[{"kind":"question","id":"q","title":"Cached question"}]}"#
+        await cache.store(Data(waiting.utf8), etag: "waiting-v1", for: "/app/v1/waiting")
+        if cacheEmptyWork {
+            await cache.store(Data(#"{"works":[]}"#.utf8), etag: "work-v1", for: "/app/v1/work/example")
+        }
+        let waitingGate = WorkReplyGate()
+        let workGate = WorkReplyGate()
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/waiting":
+                var response: StubServer.Response = request.header("If-None-Match") == "waiting-v1" ? .notModified : .json(200, "{}")
+                response.beforeReply = { await waitingGate.hold() }
+                return response
+            case "/app/v1/work/example":
+                var response: StubServer.Response = request.header("If-None-Match") == "work-v1" ? .notModified : .json(200, "{}")
+                response.beforeReply = { await workGate.hold() }
+                return response
+            default: return Self.emptyWorkReply(request)
+            }
+        }
+        let client = APIClient(credential: server.credential, session: server.session, cache: cache)
+        let store = WorkStore(client: client)
+        let refresh = Task { await store.refresh(instances: ["example"]) }
+        defer {
+            refresh.cancel()
+            Task { await waitingGate.release(); await workGate.release() }
+        }
+        try #require(await eventually(within: .seconds(5)) {
+            let waitingEntered = await waitingGate.entered
+            let workEntered = await workGate.entered
+            return waitingEntered && workEntered
+        })
+        #expect(store.waiting.map(\.title) == ["Cached question"])
+        #expect(store.works.isEmpty)
+        #expect(!store.state(instance: nil, instances: []).confirmed)
+        #expect(!store.state(instance: "example", source: .upkeep).confirmed)
+        #expect(!store.state(instance: nil).confirmed)
+        #expect(store.state(instance: nil).updating)
+        #expect(server.requests.first { $0.path == "/app/v1/work/example" }?.header("If-None-Match")
+                == (cacheEmptyWork ? "work-v1" : nil))
+        await waitingGate.release()
+        await workGate.release()
+        await refresh.value
+        #expect(store.state(instance: nil).confirmed)
+        #expect(store.waiting.map(\.title) == ["Cached question"])
+    }
+
+    @Test(arguments: ["/app/v1/waiting", "/app/v1/work/example", "/app/v1/commitments/example"])
+    func failedSourceStopsUpdatingAndManualRefreshRecovers(failedPath: String) async {
+        let server = StubServer { request in
+            request.path == failedPath ? .json(503, "{}") : Self.emptyWorkReply(request)
+        }
+        let store = WorkStore(client: server.client)
+        await store.refresh(instances: ["example"])
+        let state = store.state(instance: nil)
+        #expect(state.hasFailure)
+        #expect(!state.confirmed)
+        #expect(!state.updating)
+        #expect(!store.loaded)
+        #expect(!store.isRefreshing)
+
+        server.setAnswer { Self.emptyWorkReply($0) }
+        await store.refresh(instances: ["example"], manual: true)
+        #expect(store.state(instance: nil).confirmed)
+        #expect(!store.state(instance: nil).hasFailure)
+    }
+
+    @Test func theSameFailureOfBothReadsIsSaidOnce() async {
+        let server = StubServer { request in
+            request.path == "/app/v1/waiting" ? .json(200, "{}")
+                : .json(500, #"{"error":{"code":"internal","message":"The index is unreadable."}}"#)
+        }
+        let store = WorkStore(client: server.client)
+        await store.refresh(instances: ["example"])
+        #expect(store.state(instance: nil).failures == ["example": "The index is unreadable."])
+    }
+
+    @Test func oldServerNotFoundConfirmsAnEmptyScope() async {
+        let server = StubServer { _ in .json(404, "{}") }
+        let store = WorkStore(client: server.client)
+        await store.refresh(instances: ["example"])
+        #expect(store.state(instance: nil).confirmed)
+        #expect(store.state(instance: "example", source: .routines).confirmed)
+        #expect(store.state(instance: "example", source: .upkeep).confirmed)
+        #expect(store.fallbackInstances == ["example"])
+        #expect(store.sections(instance: nil, query: "").isEmpty)
+    }
+
+    @Test func cachedCommitmentsAreVisibleBeforeNotModifiedConfirmsThem() async throws {
+        let folder = try temporaryFolder("work-routines-cache")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = ResponseCache(directory: folder)
+        let path = "/app/v1/commitments/example"
+        let server = StubServer { request in
+            request.path == path ? .json(200, CommitmentsTests.page, headers: ["ETag": "routines-v1"]) : .json(200, "{}")
+        }
+        let client = APIClient(credential: server.credential, session: server.session, cache: cache)
+        await WorkStore(client: client).refresh(instances: ["example"])
+        #expect(await cache.load(path)?.etag == "routines-v1")
+
+        let gate = WorkReplyGate()
+        server.setAnswer { request in
+            guard request.path == path else { return .json(200, "{}") }
+            var response = StubServer.Response.notModified
+            response.beforeReply = { await gate.hold() }
+            return response
+        }
+        let store = WorkStore(client: client)
+        let refresh = Task { await store.refresh(instances: ["example"]) }
+        defer { refresh.cancel(); Task { await gate.release() } }
+        try #require(await eventually(within: .seconds(5)) { await gate.entered })
+        #expect(store.routines.count == 3)
+        #expect(store.hasCachedRoutines(instance: "example", instances: ["example"]))
+        #expect(store.state(instance: "example", source: .routines).updating)
+        #expect(!store.state(instance: nil).confirmed)
+        #expect(server.requests.last { $0.path == path }?.header("If-None-Match") == "routines-v1")
+        await gate.release()
+        await refresh.value
+        #expect(store.state(instance: nil).confirmed)
+        #expect(!store.hasCachedRoutines(instance: "example", instances: ["example"]))
+        #expect(store.routines.count == 3)
+    }
+
+    @Test(arguments: [false, true])
+    func newInstanceIsUnconfirmedWithoutBlockingTheExistingInstance(readded: Bool) async throws {
+        let server = StubServer { Self.emptyWorkReply($0) }
+        let store = WorkStore(client: server.client)
+        if readded { await store.refresh(instances: ["example", "other"]) }
+        await store.refresh(instances: ["example"])
+        #expect(store.state(instance: nil).confirmed)
+        #expect(!store.state(instance: nil, instances: ["example", "other"]).confirmed)
+        let gate = WorkReplyGate()
+        server.setAnswer { request in
+            var response = Self.emptyWorkReply(request)
+            if request.path == "/app/v1/work/other" { response.beforeReply = { await gate.hold() } }
+            return response
+        }
+        let refresh = Task { await store.refresh(instances: ["example", "other"]) }
+        defer { refresh.cancel(); Task { await gate.release() } }
+        try #require(await eventually(within: .seconds(5)) { await gate.entered })
+        #expect(store.state(instance: "example").confirmed)
+        #expect(!store.state(instance: "example").updating)
+        #expect(!store.state(instance: "other").confirmed)
+        #expect(store.state(instance: nil).updating)
+        await gate.release()
+        await refresh.value
+        #expect(store.state(instance: nil).confirmed)
+    }
+
+    @Test func cancelledRefreshClearsRefreshingAndCanFetchCommitmentsAgain() async throws {
+        let gate = WorkReplyGate()
+        let server = StubServer { request in
+            var response = Self.emptyWorkReply(request)
+            if request.path == "/app/v1/commitments/example" { response.beforeReply = { await gate.hold() } }
+            return response
+        }
+        let store = WorkStore(client: server.client)
+        let refresh = Task { await store.refresh(instances: ["example"]) }
+        defer { refresh.cancel(); Task { await gate.release() } }
+        try #require(await eventually(within: .seconds(5)) { await gate.entered })
+        #expect(store.isRefreshing)
+        refresh.cancel()
+        await gate.release()
+        await refresh.value
+        #expect(!store.isRefreshing)
+        #expect(!store.state(instance: "example", source: .routines).confirmed)
+        await store.refresh(instances: ["example"])
+        #expect(store.state(instance: nil).confirmed)
+    }
+
     @Test func pollingAppliesWorkBeforeCommitmentsAndRefreshesDetailConditionally() async throws {
         let gate = WorkReplyGate()
         let server = StubServer { request in

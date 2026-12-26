@@ -24,7 +24,14 @@ public final class ResponseCache: Sendable {
         let caches = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
                                                 appropriateFor: nil, create: false)
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
-        return versioned(root: caches.appending(path: "SHAFT/Responses"), build: build, origin: origin)
+        return versioned(root: caches.appending(path: folder(bundle: Bundle.main.bundleIdentifier)), build: build, origin: origin)
+    }
+
+    /// A development build (`dev.`…) keeps its own: on the Mac both share ~/Library/Caches, and each start of a test
+    /// build removed what the installed app had kept, as another build's.
+    static func folder(bundle: String?) -> String {
+        guard let bundle, bundle.hasPrefix("dev.") else { return "SHAFT/Responses" }
+        return "SHAFT/\(bundle)/Responses"
     }
 
     /// One folder per build of the app, the other builds' removed: a feed is kept as this build decoded it, so one an

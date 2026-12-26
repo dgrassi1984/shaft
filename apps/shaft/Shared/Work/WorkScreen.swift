@@ -7,6 +7,7 @@ import UIKit
 /// The sidebar's Work row, replacing Waiting for You and Commitments, with a badge for the waiting count.
 struct WorkSidebarRow: View {
     let counts: WaitingCounts?
+    let loading: Bool
     var open: () -> Void
 
     var body: some View {
@@ -21,6 +22,10 @@ struct WorkSidebarRow: View {
                         .padding(.horizontal, 6).padding(.vertical, 1)
                         .background(Capsule().fill(Color.danger))
                         .accessibilityLabel(count == 1 ? "1 thing waiting for you" : "\(count) things waiting for you")
+                } else if loading {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .accessibilityLabel("Loading waiting count")
                 }
             }
             .contentShape(Rectangle())
@@ -28,6 +33,72 @@ struct WorkSidebarRow: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .help("Everything your instances are working on or waiting on you for")
+    }
+}
+
+struct WorkUpdating: View {
+    var body: some View {
+        HStack(spacing: Design.Space.s8) {
+            ProgressView().controlSize(.small).accessibilityHidden(true)
+            Text("Updating…")
+                .font(.footnote)
+                .foregroundStyle(Color.textSecondary)
+        }
+    }
+}
+
+struct WorkLoading: View {
+    var body: some View {
+        VStack(spacing: Design.Space.s8) {
+            ProgressView().accessibilityHidden(true)
+            Text("Loading work…").foregroundStyle(Color.textSecondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+struct WorkRetryButton: View {
+    let retry: @MainActor () async -> Void
+    @State private var retrying = false
+
+    var body: some View {
+        Button {
+            retrying = true
+            Task {
+                await retry()
+                retrying = false
+            }
+        } label: {
+            HStack {
+                if retrying { ProgressView().controlSize(.mini).accessibilityHidden(true) }
+                Text("Try Again")
+            }
+        }
+        .buttonStyle(.bordered)
+        .disabled(retrying)
+    }
+}
+
+struct WorkLoadWarnings: View {
+    let failures: [String: String]
+    let showInstance: Bool
+    let retry: @MainActor () async -> Void
+
+    var body: some View {
+        if !failures.isEmpty {
+            VStack(alignment: .leading, spacing: Design.Space.s8) {
+                ForEach(failures.keys.sorted(), id: \.self) { name in
+                    if let message = failures[name] {
+                        Label(showInstance && !name.isEmpty ? "\(name): \(message)" : message,
+                              systemImage: "exclamationmark.triangle")
+                            .font(.footnote)
+                            .foregroundStyle(Color.warning)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                WorkRetryButton(retry: retry)
+            }
+        }
     }
 }
 
@@ -155,13 +226,62 @@ struct WorkScreen: View {
             .flatMap { name in (store.notices[name] ?? []).map { (name, $0) } }
     }
 
-    private var filteredFailures: [(instance: String, message: String)] {
-        var rows: [(String, String)] = []
-        if let waitingError = store.waitingError { rows.append(("", waitingError)) }
-        for name in store.failures.keys.sorted() where activeInstance == nil || activeInstance == name {
-            if let message = store.failures[name] { rows.append((name, message)) }
+    private func loadState(_ source: WorkLoadSource = .all) -> WorkLoadState {
+        store.state(instance: activeInstance, instances: instanceNames, source: source)
+    }
+
+    private var instanceListPending: Bool {
+        !instances.listConfirmed && (activeInstance == nil || !instances.loaded) && instances.error == nil
+    }
+
+    private var instanceListError: String? {
+        guard !instances.listConfirmed && (activeInstance == nil || !instances.loaded) else { return nil }
+        return instances.error?.message
+    }
+
+    private func retryWork() async {
+        await store.refresh(instances: instanceNames, manual: true)
+    }
+
+    private func showsRoutinesLink(_ sections: WorkSections) -> Bool {
+        let state = loadState(.routines)
+        return (!sections.routines.isEmpty || !sections.ownPromises.isEmpty || !filteredNotices.isEmpty)
+            && (state.answered || store.hasCachedRoutines(instance: activeInstance, instances: instanceNames))
+    }
+
+    private var unfiledCount: Int { store.unfiledCount(for: activeInstance) }
+
+    private func hasRows(_ sections: WorkSections) -> Bool {
+        var visible = sections
+        if !showsRoutinesLink(sections) {
+            visible.routines = []
+            visible.ownPromises = []
         }
-        return rows
+        return !visible.isEmpty || unfiledCount > 0 || !filteredNotices.isEmpty
+    }
+
+    private func showsLoading(_ sections: WorkSections) -> Bool {
+        let state = loadState()
+        return !hasRows(sections) && instanceListError == nil && (instanceListPending || state.updating)
+            && (!state.hasFailure || store.isRefreshing)
+    }
+
+    @ViewBuilder
+    private func workStatus(_ sections: WorkSections) -> some View {
+        let state = loadState()
+        let rows = hasRows(sections)
+        if rows && instanceListError == nil && (state.updating || (instanceListPending && !state.hasFailure)) {
+            WorkUpdating()
+        }
+        if let message = instanceListError {
+            WorkLoadWarnings(failures: ["": message], showInstance: false) { await instances.refresh() }
+        }
+        if state.hasFailure {
+            WorkLoadWarnings(failures: state.failures, showInstance: showInstance, retry: retryWork)
+        }
+        if !rows && state.confirmed && !instanceListPending && instanceListError == nil {
+            emptyState.frame(maxWidth: .infinity)
+        }
     }
 
     @ScaledMetric(relativeTo: .body) private var iconWidth = Design.Space.s24
@@ -469,25 +589,17 @@ struct WorkScreen: View {
     #if os(iOS)
     private func iosList(_ sections: WorkSections) -> some View {
         List {
-            if store.loaded && sections.isEmpty && filteredFailures.isEmpty {
-                emptyState.listRowBackground(Color.clear)
-            }
-            if store.unfiledCount > 0 {
-                Text("\(store.unfiledCount) cycles still being sorted")
+            workStatus(sections)
+                .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            if unfiledCount > 0 {
+                Text("\(unfiledCount) cycles still being sorted")
                     .font(.footnote).foregroundStyle(Color.textSecondary)
             }
             ForEach(Array(filteredNotices.enumerated()), id: \.offset) { _, notice in
                 Text(showInstance ? "\(notice.instance): \(notice.message)" : notice.message)
                     .font(.footnote).foregroundStyle(Color.textSecondary)
-            }
-            if !filteredFailures.isEmpty {
-                Section {
-                    ForEach(Array(filteredFailures.enumerated()), id: \.offset) { _, failure in
-                        failureLabel(failure.instance, failure.message)
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
-                    }
-                }
             }
             if !sections.waiting.isEmpty {
                 let shown = capped(sections.waiting, section: .waiting)
@@ -647,7 +759,7 @@ struct WorkScreen: View {
                     sectionHeader("Promises", count: sections.fallbackPromises.count)
                 }
             }
-            if store.loaded {
+            if hasRows(sections) || loadState().confirmed {
                 Section {
                     quietFooterRows(sections)
                         .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
@@ -661,9 +773,7 @@ struct WorkScreen: View {
         .environment(\.defaultMinListHeaderHeight, 1)
         .scrollContentBackground(.hidden)
         .overlay {
-            if !store.loaded && filteredFailures.isEmpty {
-                ProgressView()
-            }
+            if showsLoading(sections) { WorkLoading().allowsHitTesting(false) }
         }
         .refreshable {
             UXLog.shared.record(.control, "refresh", at: UXPlace(file: #fileID, line: #line, function: #function))
@@ -676,21 +786,14 @@ struct WorkScreen: View {
     private func macScrollList(_ sections: WorkSections) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Design.Space.s16) {
+                workStatus(sections)
                 ForEach(Array(filteredNotices.enumerated()), id: \.offset) { _, notice in
                     Text(showInstance ? "\(notice.instance): \(notice.message)" : notice.message)
                         .font(.footnote).foregroundStyle(Color.textSecondary)
                 }
-                if store.unfiledCount > 0 {
-                    Text("\(store.unfiledCount) cycles still being sorted")
+                if unfiledCount > 0 {
+                    Text("\(unfiledCount) cycles still being sorted")
                         .font(.footnote).foregroundStyle(Color.textSecondary)
-                }
-                ForEach(Array(filteredFailures.enumerated()), id: \.offset) { _, failure in
-                    failureLabel(failure.instance, failure.message)
-                }
-                if !store.loaded && filteredFailures.isEmpty {
-                    ProgressView().frame(maxWidth: .infinity)
-                } else if store.loaded && sections.isEmpty && filteredFailures.isEmpty {
-                    emptyState.frame(maxWidth: .infinity)
                 }
                 if !sections.waiting.isEmpty {
                     let shown = capped(sections.waiting, section: .waiting)
@@ -761,7 +864,7 @@ struct WorkScreen: View {
                         ForEach(sections.fallbackPromises) { item in inlinePromiseRow(item) }
                     }
                 }
-                if store.loaded {
+                if hasRows(sections) || loadState().confirmed {
                     VStack(alignment: .leading, spacing: Design.Space.s4) {
                         quietFooterRows(sections)
                     }
@@ -770,6 +873,9 @@ struct WorkScreen: View {
             }
             .padding(Design.Space.gutter)
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .overlay {
+            if showsLoading(sections) { WorkLoading().allowsHitTesting(false) }
         }
         .refreshable {
             UXLog.shared.record(.control, "refresh", at: UXPlace(file: #fileID, line: #line, function: #function))
@@ -802,14 +908,6 @@ struct WorkScreen: View {
         .listRowInsets(EdgeInsets(top: Design.Space.s8, leading: 12, bottom: 0, trailing: 12))
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
-    }
-
-    private func failureLabel(_ instance: String, _ message: String) -> some View {
-        let text = instance.isEmpty || !showInstance ? message : "\(instance): \(message)"
-        return Label(text, systemImage: "exclamationmark.triangle")
-            .font(.footnote)
-            .foregroundStyle(Color.warning)
-            .fixedSize(horizontal: false, vertical: true)
     }
 
     private func capped<T>(_ rows: [T], section: WorkSectionKind) -> [T] {
@@ -1065,10 +1163,13 @@ struct WorkScreen: View {
 
     @ViewBuilder
     private func quietFooterRows(_ sections: WorkSections) -> some View {
-        if !sections.routines.isEmpty || !sections.ownPromises.isEmpty || !filteredNotices.isEmpty {
+        if showsRoutinesLink(sections) {
             let count = sections.routines.count
             let failing = sections.failingRoutines.count
             let summary: String = {
+                guard loadState(.routines).confirmed, !instanceListPending, instanceListError == nil else {
+                    return String(localized: "Routines")
+                }
                 let noun = count == 1 ? String(localized: "1 routine") : String(localized: "\(count) routines")
                 if failing > 0 { return String(localized: "\(noun), \(failing) failing") }
                 return count > 0 ? String(localized: "\(noun), all others fine") : String(localized: "Routines")
@@ -1159,12 +1260,18 @@ struct WorkScreen: View {
             WorkCycleDetailView(item: item, store: store, showInstance: showInstance, showWork: selectWork)
                 .id(item)
         case .routines:
-            WorkRoutinesView(store: store, routines: sections.routines, ownPromises: sections.ownPromises, notices: filteredNotices, showInstance: showInstance)
+            WorkRoutinesView(store: store, routines: sections.routines, ownPromises: sections.ownPromises,
+                             notices: filteredNotices, showInstance: showInstance, load: loadState(.routines),
+                             inventoryPending: instanceListPending, inventoryError: instanceListError,
+                             retry: retryWork, retryInventory: instances.refresh)
         case .upkeep:
-            WorkUpkeepView(rows: sections.upkeep, totalCount: sections.upkeepCount, showInstance: showInstance)
+            WorkUpkeepView(rows: sections.upkeep, totalCount: sections.upkeepCount, showInstance: showInstance,
+                           load: loadState(.upkeep), inventoryPending: instanceListPending, inventoryError: instanceListError,
+                           retry: retryWork, retryInventory: instances.refresh)
         case .history:
             WorkHistoryView(store: store, instances: activeInstance.map { [$0] } ?? instanceNames,
-                            open: { selectWork($0.key) })
+                            inventoryPending: instanceListPending, inventoryError: instanceListError,
+                            retryInventory: instances.refresh, open: { selectWork($0.key) })
 
         }
     }
@@ -1321,71 +1428,133 @@ extension EnvironmentValues {
 private struct WorkHistoryView: View {
     let store: WorkStore
     let instances: [String]
+    let inventoryPending: Bool
+    let inventoryError: String?
+    let retryInventory: @MainActor () async -> Void
     let open: (WorkEntry) -> Void
-    @State private var entries: [WorkEntry] = []
     @State private var query = ""
-    @State private var error: String?
-    @State private var loading = true
+    @State private var retry = 0
+    @State private var activeRequest: Request?
+    @State private var loadGeneration = 0
+    @State private var phase: Phase = .loading
+
+    private struct Request: Hashable {
+        let instances: [String]
+        let retry: Int
+    }
+
+    private enum Phase {
+        case loading, idle
+        case loaded([WorkEntry])
+        case failed(String)
+    }
 
     var body: some View {
+        let request = Request(instances: instances, retry: retry)
         VStack {
             TextField("Search all work", text: $query)
                 .padding()
-            if let error { Text(error).foregroundStyle(Color.warning) }
-            if loading { ProgressView() }
-            List {
-                ForEach(entries.filter { entry in
-                    query.isEmpty || [entry.instance, entry.row.title, entry.row.change, entry.row.why, entry.row.group?.name ?? ""].contains {
-                        $0.localizedCaseInsensitiveContains(query)
-                    }
-                }) { entry in
-                    HStack {
-                        Button { open(entry) } label: {
-                            VStack(alignment: .leading) {
-                                Text(entry.row.displayTitle)
-                                Text([entry.instance, entry.row.group?.name].compactMap { $0 }.joined(separator: " · "))
-                                    .font(.footnote).foregroundStyle(Color.textSecondary)
-                                if let closed = entry.row.closed {
-                                    Text(closed.by == "operator"
-                                         ? String(localized: "Closed by you")
-                                         : String(localized: "Closed by \(entry.instance)"))
-                                        .font(.footnote).foregroundStyle(Color.textSecondary)
-                                }
-                                if entry.row.stopped {
-                                    Text("Not followed").font(.footnote).foregroundStyle(Color.textSecondary)
-                                }
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        Spacer()
-                        if entry.row.closed != nil {
-                            Button("Reopen") {
-                                Task {
-                                    if await store.reopen(entry.key) { await load() }
-                                }
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                        if entry.row.stopped {
-                            Button("Follow Again") {
-                                Task {
-                                    if await store.follow(entry.key) { await load() }
-                                }
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                    }
-                }
+            if let inventoryError {
+                WorkLoadWarnings(failures: ["": inventoryError], showInstance: false, retry: retryInventory)
+                    .padding(.horizontal)
+            }
+            switch activeRequest == request ? phase : .loading {
+            case .loading:
+                WorkLoading()
+            case .idle:
+                EmptyView()
+            case .failed(let message):
+                WorkLoadWarnings(failures: ["": message], showInstance: false) { retry += 1 }
+                    .padding(.horizontal)
+                Spacer()
+            case .loaded(let entries):
+                historyList(entries)
             }
         }
         .uxScreen("work.all")
         .navigationTitle("All work")
-        .task(id: instances) { await load() }
+        .task(id: request) { await load(request) }
     }
 
-    private func load() async {
-        do { entries = try await store.history(instances: instances); error = nil }
-        catch { self.error = error.localizedDescription }
-        loading = false
+    @ViewBuilder
+    private func historyList(_ entries: [WorkEntry]) -> some View {
+        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = entries.filter { entry in
+            search.isEmpty || [entry.instance, entry.row.title, entry.row.change, entry.row.why, entry.row.group?.name ?? ""].contains {
+                $0.localizedCaseInsensitiveContains(search)
+            }
+        }
+        if matches.isEmpty && inventoryPending {
+            WorkLoading()
+        } else {
+            historyRows(matches, showEmpty: inventoryError == nil, searching: !search.isEmpty)
+        }
+    }
+
+    private func historyRows(_ matches: [WorkEntry], showEmpty: Bool, searching: Bool) -> some View {
+        List {
+            if matches.isEmpty && showEmpty {
+                Text(searching ? "No work matches your search." : "No work yet.")
+                    .foregroundStyle(Color.textSecondary)
+                    .listRowBackground(Color.clear)
+            }
+            ForEach(matches) { entry in
+                HStack {
+                    Button { open(entry) } label: {
+                        VStack(alignment: .leading) {
+                            Text(entry.row.displayTitle)
+                            Text([entry.instance, entry.row.group?.name].compactMap { $0 }.joined(separator: " · "))
+                                .font(.footnote).foregroundStyle(Color.textSecondary)
+                            if let closed = entry.row.closed {
+                                Text(closed.by == "operator"
+                                     ? String(localized: "Closed by you")
+                                     : String(localized: "Closed by \(entry.instance)"))
+                                    .font(.footnote).foregroundStyle(Color.textSecondary)
+                            }
+                            if entry.row.stopped {
+                                Text("Not followed").font(.footnote).foregroundStyle(Color.textSecondary)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    Spacer()
+                    if entry.row.closed != nil {
+                        Button("Reopen") {
+                            Task {
+                                if await store.reopen(entry.key) { retry += 1 }
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    if entry.row.stopped {
+                        Button("Follow Again") {
+                            Task {
+                                if await store.follow(entry.key) { retry += 1 }
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+            }
+        }
+    }
+
+    private func load(_ request: Request) async {
+        guard !Task.isCancelled else { return }
+        loadGeneration += 1
+        let generation = loadGeneration
+        activeRequest = request
+        phase = .loading
+        do {
+            let entries = try await store.history(instances: request.instances)
+            if loadGeneration == generation { phase = Task.isCancelled ? .idle : .loaded(entries) }
+        } catch {
+            guard loadGeneration == generation else { return }
+            if !Task.isCancelled, let error = APIError.from(error) {
+                phase = .failed(error.message)
+            } else {
+                phase = .idle
+            }
+        }
     }
 }

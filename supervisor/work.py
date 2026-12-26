@@ -910,10 +910,18 @@ def _view(name, data, episodes, *, background=False, as_of=None):
     return rows, live, pending
 
 
+def _project_episode(ep):
+    if ep.get("kind") == "live":
+        ts, intent = ep.get("ts"), ep.get("intent")
+        goal = intent.get("goal") if isinstance(intent, dict) else None
+        return {"ts": ts if isinstance(ts, str) else None,
+                "intent": {"goal": goal if isinstance(goal, str) else None}}
+
+
 def listing(name, *, all_rows=False, background=False):
     data = load(name)
     with metrics.shared_episodes():
-        episodes = metrics.indexed_live_episodes(name)
+        episodes = metrics.projected_episodes(metrics.INSTANCES / name, "work", _project_episode)
         rows, live, pending = _view(name, data, episodes, background=background)
     upkeep = [(key, r) for key, r in data["records"].items() if r["internal"]
               and _now() - _at(r["at"]) <= timedelta(hours=24)]
@@ -993,7 +1001,8 @@ def detail(name, ident):
 
     data = load(name)
     with metrics.shared_episodes():
-        rows, _, _ = _view(name, data, metrics.indexed_live_episodes(name))
+        episodes = metrics.projected_episodes(metrics.INSTANCES / name, "work", _project_episode)
+        rows, _, _ = _view(name, data, episodes)
     ident = resolve(data, ident) or ident
     if ident not in rows:
         raise Missing("That work no longer exists.")

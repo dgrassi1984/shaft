@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import sys
+from copy import deepcopy
 from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote, unquote
@@ -104,7 +105,7 @@ def _open_questions(names, history=None):
     from . import questions
 
     answers = questions.answers()
-    for row in messages.history() if history is None else history:
+    for row in messages.shared() if history is None else history:
         if (row["from"] in names and row["to"] == "operator" and row.get("kind") == "question"
                 and not row.get("read") and answers.get(row["file"], {}).get("answer") is None):
             yield row
@@ -130,7 +131,7 @@ def _questions(names, history):
         # The list can cut proposals and tickets. Open their full card to approve.
         choices = None if row.get("choices") and (docs_card.of_message(name, row) or outbox.ticket_of(name, row)) else row.get("choices")
         yield _item("question", key, name, title, at=row["ts"], cid=cid, key=key,
-                    file=row["file"], choices=choices, text=text)
+                    file=row["file"], choices=deepcopy(choices), text=text)
 
 
 def _asks(name, data, history, question_files):
@@ -300,7 +301,7 @@ def _items(names, *, history=None, stores=None):
     from . import work
 
     included = set(names)
-    history = messages.history() if history is None else history
+    history = messages.shared() if history is None else history
     if stores is None:
         stores = {name: work.load(name) for name in included}
     lookups = {name: work.item_work_lookup(data) for name, data in stores.items()}
