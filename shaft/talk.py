@@ -393,7 +393,8 @@ FRESH_S = 20    # a kept prompt that `prepare` checked this recently is taken as
 
 TONE_MARK = re.compile(r"\[[ \t]*ton[eo][ \t]*:[^\]\n]{0,30}\] ?", re.IGNORECASE)   # prompts.TONE_NOTE: how, not what I said
 # Nor the word I leant on, between asterisks outside code (as supervisor/tones.py); capture 1 is what stays.
-LEANT = re.compile(r"(```.*?(?:```|\Z)|`[^`\n]*`)|(?<![^\s(\[\"“«'’])\*([^\W\d_](?:[^*\n`]{0,38}[^\W_])?)\*(?![\w*])", re.DOTALL)
+LEANT = re.compile(r"((`{3,}|~{3,}).*?(?:\2|\Z)|(`{1,2})(?!`)[^\n]*?(?<!`)\3(?!`))|"
+                   r"(?<![^\s(\[\"“«'’])\*([^\W\d_](?:[^*\n`]{0,38}[^\W_])?)\*(?![\w*])", re.DOTALL)
 
 
 OPERATORS = {"drive", "corrections"}   # of prompts.sources: what the operator wants of me, never left out of a prompt
@@ -543,7 +544,7 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
         archive_read_inbox(state, toolbox.log[log_start:])
         said = TONE_MARK.sub("", reply.content or "") if voice else reply.content
         if voice and request.get("tones") is True:
-            said = LEANT.sub(lambda m: m[1] or m[2], said)
+            said = LEANT.sub(lambda m: m[1] or m[4], said)
         state.append_episode({"kind": "talk", "talk_id": talk_id, "role": "assistant", "content": said,
                               "reasoning": reply.reasoning, "tools": toolbox.log[log_start:], "usage": reply.usage,
                               "reply_plan": toolbox.reply_plan,
