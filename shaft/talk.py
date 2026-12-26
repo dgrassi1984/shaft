@@ -489,7 +489,7 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
     toolbox = _answer_toolbox(cfg, state, talk_id)
     dialogue = _dialogue(request)
     with surprises.parsed_once(keep=held is not None):
-        if held is not None:
+        if held is not None and _session_open(cfg, held):
             _goes_on(held, dialogue[:-1])
         system = _answer_prompt(cfg, state, toolbox, request, held)
         if not dialogue or dialogue[-1]["role"] != "user":
@@ -528,10 +528,11 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
     interjections = Interjections(cfg, state, talk_id, app, view)
     reply = _respond(client, cfg, toolbox, turn, view, interjections,
                      effort=getattr(cfg, "VOICE_REASONING_EFFORT", "") if voice else "")
-    if held is not None and (reply is None or toolbox.reply_plan.get("cut")):
-        held["open"] = None      # stopped half way, or ended with fewer tools: the session is not one to go on from
-    elif held is not None:
-        held["thread"] = [*said_before, ("assistant", (reply.content or "").strip())]      # _own_words
+    if held is not None and (reply is None or reply.tool_calls or toolbox.reply_plan.get("cut")):
+        held["open"] = None      # stopped half way, at a tool call, or ended with fewer tools: not one to go on from
+        held.pop("changed_said", None)
+    elif held is not None and _session_open(cfg, held):
+        held["thread"] = [*said_before, ("assistant", (reply.said or reply.content or "").strip())]      # _own_words
         if view.reopened and held.pop("changed_said", None):
             held["open"] = None  # the model started again from the conversation, without the changes earlier messages
             #                      told it: the prompt is written again, and its session opened, before the next one
@@ -655,8 +656,6 @@ def _goes_on(held: dict, dialogue: list[dict]) -> None:
     """Forget the open model session when this conversation cannot go on in it (something before my last answer reads
     otherwise, or was said since it was opened): it is read all again anyway, so the prompt is written again too, and
     nothing told in that session counts as said."""
-    if not held.get("open"):
-        return
     now, opening, thread = _words(dialogue), held.get("opening"), held.get("thread")
     if opening and opening[1] == now:
         return
@@ -679,7 +678,7 @@ def _own_words(thread: list[tuple[str, str]], dialogue: list[dict]) -> list[dict
     says = "\n\n".join(f"[{'me' if role == 'assistant' else 'operator'}]\n{text}" for role, text in shown)
     note = ("[SHAFT, how this conversation reads now, from my last answer on: it replaces what I remember of it]\n\n"
             f"{says}\n\n[SHAFT, end of that: the new message follows]\n\n")
-    return [*({"role": role, "content": text} for role, text in thread),
+    return [*dialogue[:before], {"role": "assistant", "content": thread[before][1]},
             {**dialogue[-1], "content": note + dialogue[-1]["content"]}]
 
 
@@ -713,7 +712,7 @@ def prepare(cfg, state: State, request: dict, held: dict, client: Client | None 
     toolbox = _answer_toolbox(cfg, state, talk_id)
     if request.get("changed") is True and not ready.get("thread"):
         ready["open"] = None      # the open model session still holds the unheard answer
-    if so_far := _dialogue(request):
+    if (so_far := _dialogue(request)) and _session_open(cfg, ready):
         _goes_on(ready, so_far)   # an answer cut where he interrupted it is told with the next message (_own_words)
     with surprises.parsed_once(keep=True):
         _answer_prompt(cfg, state, toolbox, request, ready)

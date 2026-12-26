@@ -65,6 +65,7 @@ class Reply:
     attempts: int = 1
     max_tokens: int = 0
     same_turn: bool = False       # the plan channel has not finished this model turn
+    said: str = ""                # the content as the model gave it, before any repair: what a plan's session holds
 
 
 class Client:
@@ -229,6 +230,7 @@ class Client:
                         reply.tool_calls.append({"id": c.get("id") or f"call_{i}",
                                                  "name": fn.get("name") or "" if cut else fn["name"],
                                                  "arguments": fn.get("arguments") or "{}"})
+            reply.said = reply.said or reply.content or ""
             _respace_reply(reply)
             return reply
         except urllib.error.HTTPError as e:
@@ -301,7 +303,7 @@ class Client:
                 reason = _finish_reason(choice, chunk)
                 if reason:
                     reply.finish_reason = reason
-        reply.content = "".join(content)
+        reply.content = reply.said = "".join(content)
         reply.reasoning = "".join(reasoning)
         _move_leaked_thinking(reply)
         reply.tool_calls = [{**c, "id": c["id"] or f"call_{i}", "arguments": c["arguments"] or "{}"}
