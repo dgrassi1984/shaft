@@ -107,6 +107,7 @@ struct InstanceSettingsView: View {
     @State private var confirmingPause = false
     @State private var pausing = false
     @State private var access: AccessResponse?
+    @State private var telegramStatus: TelegramStatus?
     @State private var accessError: String?
     @State private var accessChangeError: String?
     @State private var confirmingRestart: String?
@@ -163,6 +164,7 @@ struct InstanceSettingsView: View {
         .interactiveDismissDisabled(ordersBusy)
         .task { await store.load() }
         .task { await loadAccess() }
+        .task(id: store.instance) { await loadTelegram() }
         .task { await loadKeys() }
         .task(id: store.instance) {
             if let currentSSHStore {
@@ -333,7 +335,8 @@ struct InstanceSettingsView: View {
                 InstanceAccessSection(client: instances.client, instance: store.instance,
                                       sshStore: currentSSHStore, sshSheet: $sshSheet,
                                       access: $access, error: $accessError, saving: $accessSaving,
-                                      changeError: $accessChangeError, load: loadAccess)
+                                      changeError: $accessChangeError, telegramStatus: telegramStatus,
+                                      load: reloadAccess)
             case .keys:
                 if let keysStore {
                     InstanceKeysSection(store: keysStore, sheet: $keySheet, confirmingDelete: $confirmingDeleteKey)
@@ -404,6 +407,11 @@ struct InstanceSettingsView: View {
             }
         } header: { Text("Notifications") } footer: {
             Text("While a conversation is open, messages arrive there anyway.").foregroundStyle(Color.textSecondary)
+            if settings.channel.value == "telegram",
+               (telegramStatus.map { !$0.ready } ?? (access?.telegram == false)) {
+                Text("Telegram is not set up. Set it up in Access on the Mac that runs SHAFT.")
+                    .foregroundStyle(Color.warning)
+            }
         }
         .listRowBackground(Color.elevated)
         Section {
@@ -562,6 +570,15 @@ struct InstanceSettingsView: View {
         }
     }
 
+    private func loadTelegram() async {
+        telegramStatus = try? await instances.client.telegramStatus(store.instance)
+    }
+
+    private func reloadAccess() async {
+        await loadAccess()
+        await loadTelegram()
+    }
+
     private func loadKeys() async {
         let store = keysStore ?? InstanceKeysStore(client: instances.client, instance: store.instance)
         keysStore = store
@@ -629,6 +646,7 @@ private struct InstanceAccessSection: View {
     @Binding var error: String?
     @Binding var saving: Bool
     @Binding var changeError: String?
+    let telegramStatus: TelegramStatus?
     let load: () async -> Void
     @Environment(InstancesStore.self) private var instances
     /// This device's location sharing: switching an instance's "Your location" on turns it on here, which asks for
@@ -643,6 +661,16 @@ private struct InstanceAccessSection: View {
     /// The server runs on this Mac (LocalServer): Add Folder… opens the picker; nil while that is being asked.
     @State private var serverIsThisMac: Bool?
 
+    #if os(macOS)
+    @Environment(\.googleRelogin) private var relogin
+    @State private var localSetupClient: APIClient?
+    @State private var locatingSetupClient = true
+    @State private var addingGoogle = false
+    @State private var settingUpTelegram = false
+    #endif
+
+    private static let addOnServer = "Add an account in the SHAFT app on the Mac that runs SHAFT."
+
     /// Accounts whose card is the other way from its default (open when it is the only account, folded otherwise),
     /// as "instance/alias" lines: the cards stay as the operator left them.
     @AppStorage("instanceSettings.access.toggledAccounts") private var toggledAccounts = ""
@@ -655,6 +683,10 @@ private struct InstanceAccessSection: View {
             ForEach(AccessChanges.accounts(current: access), id: \.alias) { account in
                 accountCard(account, access: access)
             }
+            #if os(macOS)
+            addGoogleSection(access)
+            telegramSection
+            #endif
             personalSection(access)
             if let appleReminders = access.appleReminders { appleRemindersSection(appleReminders) }
             if let tabs = access.browserTabs {
@@ -708,8 +740,11 @@ private struct InstanceAccessSection: View {
         if empty || error != nil {
             Section {
                 if empty {
-                    Text("No Google account signed in: set it up from the Mac app's setup or `shaft google login`.")
-                        .foregroundStyle(Color.textSecondary)
+                    #if os(macOS)
+                    Text("No Google accounts are signed in.").foregroundStyle(Color.textSecondary)
+                    #else
+                    Text(Self.addOnServer).foregroundStyle(Color.textSecondary)
+                    #endif
                 }
                 if let error { Text(error).foregroundStyle(Color.warning) }
             } header: {
@@ -718,6 +753,67 @@ private struct InstanceAccessSection: View {
             .listRowBackground(Color.elevated)
         }
     }
+
+    #if os(macOS)
+    private func addGoogleSection(_ access: AccessResponse) -> some View {
+        Section {
+            if localSetupClient != nil {
+                Button("Add Google Account…") { addingGoogle = true }
+            } else if locatingSetupClient {
+                ProgressView().controlSize(.small)
+            } else {
+                Text(Self.addOnServer).foregroundStyle(Color.textSecondary)
+            }
+        }
+        .listRowBackground(Color.elevated)
+        .task(id: client.credential) {
+            localSetupClient = nil
+            locatingSetupClient = true
+            let local = await relogin?.localClient()
+            guard !Task.isCancelled else { return }
+            localSetupClient = local
+            locatingSetupClient = false
+        }
+        .sheet(isPresented: $addingGoogle, onDismiss: { Task { await load() } }) {
+            if let localSetupClient, let relogin {
+                let aliases = Set(AccessChanges.accounts(current: access).map(\.alias))
+                AddGoogleAccountSheet(local: localSetupClient, relogin: relogin,
+                                      model: AddGoogleAccountModel(aliases: aliases)) {
+                    addingGoogle = false
+                }
+            }
+        }
+    }
+
+    private var telegramSection: some View {
+        Section {
+            if let telegramStatus {
+                Text(TelegramSetup.summary(telegramStatus)).foregroundStyle(Color.textSecondary)
+                if !telegramStatus.ready {
+                    if localSetupClient != nil {
+                        Button(telegramStatus.token ? "Finish Setup…" : "Set Up Telegram…") {
+                            settingUpTelegram = true
+                        }
+                    } else if !locatingSetupClient {
+                        Text("Set up Telegram in the SHAFT app on the Mac that runs SHAFT.")
+                            .foregroundStyle(Color.textSecondary)
+                    }
+                }
+            } else {
+                Button("Check Telegram status") { Task { await load() } }
+            }
+        } header: {
+            Text("Telegram")
+        }
+        .listRowBackground(Color.elevated)
+        .sheet(isPresented: $settingUpTelegram, onDismiss: { Task { await load() } }) {
+            if let localSetupClient, let telegramStatus {
+                TelegramSetupSheet(local: localSetupClient, instance: instance,
+                                   setup: TelegramSetup(status: telegramStatus))
+            }
+        }
+    }
+    #endif
 
     private var accountsHeader: some View {
         HStack(spacing: Design.Space.s8) {

@@ -3430,7 +3430,7 @@ BROWSER_INSTALL_S = 900                           # `browser install` downloads 
 PROVIDERS = ("openrouter", "codex", "custom")
 PROVIDER_FLAGS = {"model": str, "judge_model": str, "base_url": str, "price_in": float, "price_out": float,
                   "judge_price_in": float, "judge_price_out": float, "vision": bool}
-ALIAS = r"(?P<alias>[a-z][a-z0-9-]{0,30})"        # google.ALIAS_RE
+ALIAS = r"(?!clients/)(?P<alias>[a-z][a-z0-9-]{0,30})"        # google.ALIAS_RE
 
 
 def _local_only(req: Request) -> None:
@@ -4007,38 +4007,106 @@ def _google_account(alias: str, scope: str):
         raise Refusal(409, "refused", str(e), **fix_of(e)) from None
 
 
-# Log in again from the Mac app on the Mac that runs SHAFT (a refusal's `fix`, §1.5): the consent's loopback listener lives
-# in this process, so the browser that answers it must be on this Mac — loopback requests only (_local_only). One login
-# per alias at a time; its outcome is kept until the next one starts. Nothing here outlives a restart of the service.
+def _google_client_name(data: dict) -> str:
+    from . import google
+    name = _str(data, "client")
+    if not google.CLIENT_RE.fullmatch(name) or name.endswith("-web"):
+        raise Refusal(400, "bad_request", "Choose a client name of up to 31 lowercase letters, digits or hyphens, "
+                      "starting with a letter and without -web at the end.")
+    return name
+
+
+def _google_clients(req: Request) -> Response:
+    from . import core, google
+    _local_only(req)
+    if req.method == "GET":
+        return _json(200, {"clients": google.clients(core.secrets_env())})
+    data = _body(req)
+    if set(data) != {"client", "json"}:
+        raise Refusal(400, "bad_request", "Send the client name and Desktop app client JSON.")
+    name, source = _google_client_name(data), _str(data, "json")
+    if len(source.encode("utf-8", errors="surrogatepass")) > google.CLIENT_JSON_MAX:
+        raise Refusal(413, "too_large", "The client JSON must be at most 64 KB.")
+    try:
+        with google.client_write_lock():
+            env = core.secrets_env()
+            if any(env.get(key) for key in google.client_keys(name)):
+                raise Refusal(409, "refused", "That Google client name already has credentials.")
+            google.save_client(name, source)
+    except (google.AccountError, ValueError):
+        raise Refusal(400, "bad_request", "Use the Desktop app client JSON from Google Cloud → Clients.") from None
+    except OSError:
+        raise Refusal(409, "refused", "SHAFT could not save the Google client.") from None
+    return _said("The Google client is saved.")
+
+
+# The consent listener and browser must be on the same Mac. One login per alias at a time; its outcome is kept
+# until the next one starts or the service restarts.
 _logins: dict[str, dict] = {}
 _logins_lock = threading.Lock()
 LOGIN_URL_WAIT_S = 20
 
 
+def _invalid_google_alias(req: Request) -> Response:
+    _local_only(req)
+    raise Refusal(400, "bad_request", "Choose an account name of up to 31 lowercase letters, digits or hyphens, "
+                  "starting with a letter and other than clients.")
+
+
+def _check_new_google_account(alias: str, address: str) -> None:
+    from . import google
+    path = google.accounts_dir() / f"{alias}.json"
+    if path.exists() or path.is_symlink() or alias in google.unmigrated():
+        raise Refusal(409, "refused", "That Google account name is already in use.")
+    if address.casefold() in google.operator_addresses():
+        raise Refusal(409, "refused", "That address is already signed in under another account name.")
+
+
 def _google_login(req: Request, alias: str) -> Response:
-    """POST: start `google.login` for a logged-in account (its saved address and client) and answer Google's consent
-    page, {"url"}, once the listener waits; a login already waiting answers its page again. GET: how the last one
-    went, {"state": none|waiting|done|failed, "granted", "missing", "error"}."""
+    """Start a new login with address and client, or log in again with an empty body. GET reports the last outcome."""
     from . import core, google
     _local_only(req)
     if req.method == "GET":
         with _logins_lock:
             row = dict(_logins.get(alias) or {"state": "none"})
         row.pop("ready", None)
+        row.pop("new_account", None)
         return _json(200, row)
-    saved = google.account(alias)
-    if not saved or not saved.get("address"):
-        raise Refusal(404, "not_found", f"No Google account {alias!r} is logged in: set it up in Access first.")
+    body = _body(req)
+    env = {}
+    if body:
+        if set(body) != {"address", "client"}:
+            raise Refusal(400, "bad_request", "Send the Google address and client name.")
+        address = _str(body, "address")
+        if len(address) > 254 or not re.fullmatch(r"[!-?A-~]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z0-9-]+", address):
+            raise Refusal(400, "bad_request", "Enter a Google email address.")
+        client = _google_client_name(body)
+        env = core.secrets_env()
+    else:
+        saved = google.account(alias)
+        if not saved or not saved.get("address"):
+            raise Refusal(404, "not_found", f"No Google account {alias!r} is logged in: set it up in Access first.")
+        address = saved["address"]
+        client = (saved.get("client") or alias).removesuffix(":web")
+
     with _logins_lock:
         row = _logins.get(alias)
-        if row and row["state"] == "waiting":
-            started = False
-        else:
+        started = not row or row["state"] != "waiting"
+        if body:
+            _check_new_google_account(alias, address)
+            if not all(env.get(key) for key in google.client_keys(client)):
+                raise Refusal(409, "refused", "Save that Google client before signing in.")
+            if not started and row.get("new_account") != (address.casefold(), client):
+                raise Refusal(409, "refused", "A different Google login is already waiting for that account name.")
+        elif not started and "new_account" in row:
+            raise Refusal(409, "refused", "A new Google login is still waiting for that account name.")
+        if started:
             row = _logins[alias] = {"state": "waiting", "url": None, "ready": threading.Event()}
-            started = True
+            if body:
+                row["new_account"] = (address.casefold(), client)
+
     if started:
         who = _who(req)
-        client = (saved.get("client") or alias).removesuffix(":web")
 
         def opened(url: str) -> None:
             row["url"] = url
@@ -4046,16 +4114,34 @@ def _google_login(req: Request, alias: str) -> Response:
 
         def run() -> None:
             try:
-                data = google.login(alias, saved["address"], core.secrets_env(), client=client, open_url=opened,
-                                    announce=False)
-            except Exception as e:     # an AccountError says what; anything else (the token exchange) by its type
-                why = str(e) if isinstance(e, (google.AccountError, OSError, ValueError)) else type(e).__name__
-                log(f"{who}: Google login for {alias} from the app failed: {why}; nothing saved")
+                if body:
+                    data = google.consent(address, client, google.SCOPES, env, open_url=opened, announce=False)
+                    with _logins_lock:
+                        _check_new_google_account(alias, address)
+                        google.save_new_account(alias, data)
+                else:
+                    data = google.login(alias, address, core.secrets_env(), client=client, open_url=opened, announce=False)
+            except Exception as e:
+                if body:
+                    # An AccountError is written for the operator; anything else could quote what was sent.
+                    if isinstance(e, (Refusal, google.AccountError)):
+                        why = str(e)
+                    elif isinstance(e, FileExistsError):
+                        why = "That Google account name is already in use."
+                    else:
+                        why = "Google sign-in did not finish. Check the browser and try again."
+                else:
+                    why = str(e) if isinstance(e, (google.AccountError, OSError, ValueError)) else type(e).__name__
+                log(f"{who}: Google login for {alias} from the app failed: "
+                    f"{type(e).__name__ if body else why}; nothing saved")
                 row.update(state="failed", error=why)
             else:
                 got = google.scopes(data)
-                log(f"{who}: Google account {alias} logged in again as {data['address']} from the app (granted "
-                    f"{google.scope_text(data)})")
+                if body:
+                    log(f"{who}: added a Google account from the app (granted {google.scope_text(data)})")
+                else:
+                    log(f"{who}: Google account {alias} logged in again as {data['address']} from the app (granted "
+                        f"{google.scope_text(data)})")
                 row.update(state="done", granted=[google.SCOPE_NAMES[s] for s in google.SCOPES if s in got],
                            missing=[google.SCOPE_NAMES[s] for s in google.SCOPES if s not in got])
             row["ready"].set()
@@ -4704,8 +4790,10 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/messengers/(?P<app>signal|whatsapp)/chats", {"GET": _messenger_chats}),
     (r"/apple-reminders/allow", {"POST": _allow_apple_reminders}),
     (r"/messengers/signal/allow", {"POST": _allow_signal}),
+    (r"/google/clients", {"GET": _google_clients, "POST": _google_clients}),
     (rf"/google/{ALIAS}/labels", {"GET": _google_labels}),
     (rf"/google/{ALIAS}/login", {"GET": _google_login, "POST": _google_login}),
+    (r"/google/[^/]*/login", {"POST": _invalid_google_alias}),
     (rf"/google/{ALIAS}/documents", {"GET": _google_documents, "POST": _google_documents}),
     (rf"/google/{ALIAS}/calendars", {"GET": _google_calendars}),
 ]

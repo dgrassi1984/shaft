@@ -30,11 +30,10 @@ fakes is what lies outside the web service, as supervisor/tests/test_app_api.py 
   or containing "bad"; web search reads as set once SCRAPEBADGER_API_KEY was saved. `telegram on` writes a live
   service record (never launchd); `telegram pair --json` issues a real code on this folder, and the fixture "sends" it
   to the bot PAIR_AFTER_S (3 s) later, so the wizard sees the pairing land.
-- Google (§18.6–18.7): never Google. The app runs `shaft google client|login` itself, against the installed server, which
-  a fixture run has not: `act -- google [address [alias [-scope …]]]` stands in for that login, writing an account `google` (or that alias; a fake token) on
-  this folder. Its labels and calendars are GOOGLE_LABELS and GOOGLE_CALENDARS; `mail|calendar|gdrive|gchat <n> grant`
-  and their revokes run the real grant setters here, refusing a label or calendar the account does not have, and a
-  label whose name contains "Refused" (to drive the wizard's first-failure stop).
+- Google (§18.6–18.7): the after-setup routes keep client names and simulate consent. The fixture never contacts
+  Google. The wizard runs `shaft google client|login` itself against the installed server, which a fixture run has not.
+  `act -- google [address [alias [-scope …]]]` stands in for that login. Labels and calendars come from the fixture.
+  The grants use the real setters, which refuse unknown labels and calendars and labels containing "Refused".
 
     python3 apps/shaft/DevServer/fixture_server.py serve --dir /tmp/shaft-fixture --port 8899 [--simctl <udid>] [--slow-seen 5] [--slow-comment 6]
     python3 apps/shaft/DevServer/fixture_server.py pair  --dir /tmp/shaft-fixture --port 8899 [--name iphone-app]
@@ -1460,10 +1459,19 @@ def setup(base: Path, port: int):
     real_access = setup_access.access
 
     def access(name):
-        # secrets_env is empty here: the key and the bot this fixture recorded (by name only) say what is set
+        # The key and the bot this fixture recorded (by name only) say what is set
         state = _read_json(setup_state)
         return {**real_access(name), "web_search": "SCRAPEBADGER_API_KEY" in state.get("secrets", []),
                 "telegram": name in state.get("telegram", [])}
+
+    def save_google_keys(values):
+        state = _read_json(setup_state)
+        state["google_keys"] = sorted({*state.get("google_keys", []), *values})
+        _write_json(setup_state, state)
+
+    def google_consent(address, client, wanted, secrets_env, open_url=None, **kw):
+        open_url("https://accounts.google.com/")
+        return {"address": address, "client": client, "refresh_token": "fixture", "scope": " ".join(wanted)}
 
     def supervisor_settings():
         # `shaft settings --json` in this process, on this folder's settings file: never a subprocess, never the
@@ -1486,7 +1494,11 @@ def setup(base: Path, port: int):
     for p in (mock.patch.object(dashboard, "_scheduler_running", return_value=True),
               mock.patch.object(contacts, "ready", return_value=True),
               mock.patch.object(redact, "instance_values", return_value={}),
-              mock.patch.object(core, "secrets_env", return_value={}),
+              mock.patch.object(core, "secrets_env",
+                                side_effect=lambda: dict.fromkeys(_read_json(setup_state).get("google_keys", []), "fixture")),
+              mock.patch.object(core, "set_secret_env_many", side_effect=save_google_keys),
+              mock.patch.object(google_mod, "consent", side_effect=google_consent),
+              mock.patch.object(app_api, "_logins", {}),
               mock.patch.object(web_settings, "secrets_env", return_value={}),
               mock.patch.object(web, "respond", respond),
               mock.patch.object(web, "allowed_logins", return_value={ME}),
@@ -1517,7 +1529,7 @@ def setup(base: Path, port: int):
               mock.patch.object(google_mod.Account, "token", return_value="fixture"),
               mock.patch.object(calendar_proposals, "_submit", side_effect=lambda row, secrets:
                                 {**row["before"], **row["request"]["body"]}),
-              # secrets_env is empty here: the bots are those `telegram token` recorded (never the real .env)
+              # The bots are those `telegram token` recorded (never the real .env)
               mock.patch.object(telegram_mod, "tokens",
                                 side_effect=lambda: {n: "fixture" for n in _read_json(setup_state).get("telegram", [])}),
               mock.patch.object(web, "_live", side_effect=lambda n: _state(base).get(n, {})),

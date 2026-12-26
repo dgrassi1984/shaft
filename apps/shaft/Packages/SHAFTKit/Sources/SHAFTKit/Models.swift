@@ -1591,6 +1591,11 @@ public struct DeckGoogleAccount: Codable, Sendable, Equatable, Identifiable {
     public var id: String { alias }
 }
 
+/// Names of the Desktop OAuth clients saved on the server.
+public struct GoogleClients: Codable, Sendable, Equatable {
+    public var clients: [String]
+}
+
 /// How the last login started from the app went (`GET /google/<alias>/login`): none, waiting, done or failed.
 public struct GoogleLoginState: Codable, Sendable, Equatable {
     public var state: String

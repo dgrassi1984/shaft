@@ -58,17 +58,18 @@ final class SetupSteps {
     // MARK: Access
     /// What the server says is granted (`GET /access/<n>`), refreshed by each grant's answer.
     private(set) var access: AccessResponse?
-    /// Where the instance's Telegram stands (`GET /setup/telegram/status/<n>`): the row is on only once its bot is
-    /// saved, an account is paired and the service runs.
-    private(set) var telegram: TelegramStatus?
-    /// While the Telegram row waits for the pairing: the code the operator sends the bot as `/pair <code>`.
-    private(set) var telegramCode: String?
-    /// While the Telegram row waits for the service to record that it runs (after asking Telegram about every bot).
-    private(set) var telegramStarting = false
-    /// How long the Telegram row waits for the service before it stops with the status route's reason.
-    @ObservationIgnored var telegramServiceWait: Duration = .seconds(60)
-    /// How often the Telegram row asks whether the pairing landed (tests shorten it).
-    @ObservationIgnored var telegramPoll: Duration = .seconds(2)
+    let telegramSetup = TelegramSetup()
+    var telegram: TelegramStatus? { telegramSetup.status }
+    var telegramCode: String? { telegramSetup.code }
+    var telegramStarting: Bool { telegramSetup.starting }
+    var telegramServiceWait: Duration {
+        get { telegramSetup.serviceWait }
+        set { telegramSetup.serviceWait = newValue }
+    }
+    var telegramPoll: Duration {
+        get { telegramSetup.poll }
+        set { telegramSetup.poll = newValue }
+    }
     private(set) var loadingAccess: Work = .idle
     /// The instance whose access was read and whose rows were pre-checked: Continue waits for it (a failed read would
     /// otherwise skip the drive's suggestions without a word), and the operator's own ticks are never redone.
@@ -90,7 +91,10 @@ final class SetupSteps {
         printerChoices ?? Set((access?.printers ?? []).filter { $0.default && $0.present }.map(\.name))
     }
     var webKey = ""
-    var telegramToken = ""
+    var telegramToken: String {
+        get { telegramSetup.tokenText }
+        set { telegramSetup.tokenText = newValue }
+    }
     var remarkableCode = ""
     private(set) var granting: Work = .idle
     private(set) var savingBrowserGrant: Work = .idle
@@ -166,9 +170,9 @@ final class SetupSteps {
         (coverage, saved, check, checked, settings, restarting) = (nil, nil, nil, nil, nil, nil)
         clearLoginDetails()
         (signedIn, drives, capText) = (false, [], "")
-        (access, telegram, telegramCode, accessPrepared, accessSuggested, accessChecked, accessDone) =
-            (nil, nil, nil, nil, [], [], [])
-        telegramStarting = false
+        (access, accessPrepared, accessSuggested, accessChecked, accessDone) = (nil, nil, [], [], [])
+        telegramSetup.status = nil
+        telegramSetup.stopWaiting()
         messengerChoices = []
         appleRemindersAll = true
         appleRemindersChoices = []
@@ -478,7 +482,7 @@ final class SetupSteps {
             let telegram = try await client.telegramStatus(name)
             guard current(), let self else { return }
             if self.drives.isEmpty { self.drives = presets }
-            (self.access, self.telegram) = (answer, telegram)
+            (self.access, self.telegramSetup.status) = (answer, telegram)
             guard self.accessPrepared != name else { return }
             self.accessSuggested = AccessRow.suggested(by: presets.first { $0.id == drive })
             self.accessChecked = self.accessSuggested.subtracting(AccessRow.granted(in: answer, telegram: telegram))
@@ -632,7 +636,8 @@ final class SetupSteps {
             _ = try await client.setupSecret(name: "SCRAPEBADGER_API_KEY", value: key)
             if current(), webKey.trimmingCharacters(in: .whitespacesAndNewlines) == key { webKey = "" }
         case .telegram:
-            try await applyTelegram(to: name, client: client, current: current)
+            try await telegramSetup.apply(to: name, client: client, current: current,
+                                          missingToken: "Paste the token @BotFather gave you, or untick Telegram.")
         case .reminders:
             let answer = try await client.grantAccess(name, AccessGrant(grant: "reminders", action: "grant"))
             if current() { access = answer }
@@ -684,93 +689,6 @@ final class SetupSteps {
         }
     }
 
-    /// Telegram, whole: the bot's token (when none is saved), the Telegram service on (restarted for a new bot, so it
-    /// reads it), then, with no account paired yet, a code the operator sends the bot as `/pair <code>`; the row waits
-    /// until the pairing lands (asking every `telegramPoll`) or the code expires. Cancel stops the wait.
-    private func applyTelegram(to name: String, client: APIClient, current: @escaping @MainActor () -> Bool) async throws {
-        var newBot = false
-        if telegram?.token != true {
-            let token = telegramToken.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !token.isEmpty else { throw FormProblem("Paste the token @BotFather gave you, or untick Telegram.") }
-            _ = try await client.setupTelegram(name: name, token: token)
-            guard current() else { return }
-            if telegramToken.trimmingCharacters(in: .whitespacesAndNewlines) == token { telegramToken = "" }
-            newBot = true
-        }
-        if newBot || telegram?.service != true {
-            _ = try await client.telegramService()
-            guard current() else { return }
-        }
-        // `telegram on` answers before the service has asked Telegram about the bots and recorded itself: wait for it
-        // (pairing needs it too, it is what reads the `/pair` message).
-        guard var status = try await waitForTelegramService(name, client: client, current: current) else { return }
-        if !status.paired {
-            try await pairTelegram(name, client: client, current: current)
-            guard current() else { return }
-            status = try await client.telegramStatus(name)
-            guard current() else { return }
-            telegram = status
-        }
-        guard status.ready else {
-            throw FormProblem("Telegram is not ready: " + Self.sentence(status.problem ?? (status.paired
-                ? "the Telegram service is not running" : "no Telegram account is paired")))
-        }
-    }
-
-    /// The status once the service runs; nil when the wait was given up (Cancel, the wizard over). After
-    /// `telegramServiceWait`, the status route's reason.
-    private func waitForTelegramService(_ name: String, client: APIClient,
-                                        current: @escaping @MainActor () -> Bool) async throws -> TelegramStatus? {
-        telegramStarting = true
-        defer { if current() { telegramStarting = false } }
-        let until = ContinuousClock.now + telegramServiceWait
-        while true {
-            let status = try await client.telegramStatus(name)
-            guard current() else { return nil }
-            telegram = status
-            if status.service { return status }
-            guard ContinuousClock.now < until else {
-                let why = Self.sentence(status.problem ?? "it has not recorded that it runs")
-                throw FormProblem("The Telegram service did not start: \(why) Try again.")
-            }
-            try await Task.sleep(for: telegramPoll)
-            guard current() else { return nil }
-        }
-    }
-
-    /// No account paired yet: a code the operator sends the bot, then the wait until the pairing lands or it expires.
-    private func pairTelegram(_ name: String, client: APIClient, current: @escaping @MainActor () -> Bool) async throws {
-        let pairing = try await client.telegramPair(name)
-        guard current() else { return }
-        telegram = pairing
-        guard !pairing.paired, let code = pairing.code else { return }
-        telegramCode = code
-        defer { if current() { telegramCode = nil } }
-        let until = ContinuousClock.now + .seconds(60 * (pairing.minutes ?? 10))
-        var status = pairing
-        while !status.paired {
-            try await Task.sleep(for: telegramPoll)
-            guard current() else { return }
-            guard ContinuousClock.now < until else {
-                throw FormProblem("The code expired before it reached \(Self.botName(pairing.bot)): Try again for a "
-                                  + "new one.")
-            }
-            status = try await client.telegramStatus(name)
-            guard current() else { return }
-            telegram = status
-        }
-    }
-
-    /// The server's words as a sentence: a final period added when they have none.
-    static func sentence(_ words: String) -> String {
-        words.last?.isPunctuation == true ? words : words + "."
-    }
-
-    /// The bot as the operator finds it in Telegram.
-    static func botName(_ bot: String?) -> String {
-        bot.map { "@" + $0 } ?? "the bot"
-    }
-
     /// "Skip all": on to "How it works alone", granting nothing; a key or a token typed here is dropped.
     func skipAccess(setup: MacSetup) {
         guard !granting.running, !savingBrowserGrant.running else { return }
@@ -785,7 +703,8 @@ final class SetupSteps {
         tasks["access"]?.cancel()
         tasks["access"] = nil
         if granting.running { granting = .idle }
-        (grantingRow, telegramCode, telegramStarting) = (nil, nil, false)
+        grantingRow = nil
+        telegramSetup.stopWaiting()
     }
 
     // MARK: - How it works alone

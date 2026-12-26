@@ -618,26 +618,35 @@ SECRET_NAMES_RE = re.compile(r"^(ANTHROPIC_API_KEY|OPENROUTER_API_KEY|SCRAPEBADG
 def set_secret_env(name: str, value: str | None) -> None:
     """The one writer of PROJECT/.env: set NAME=value (None removes it). Atomic (temp file + os.replace), serialised by
     SUP_DIR/env.lock, mode 0600. A key keeps its line; a new one goes last; every other line is kept byte for byte."""
-    if not SECRET_NAMES_RE.fullmatch(name):
-        raise ValueError(f"{name!r} is not a secret name the supervisor stores")
-    if value is not None and ("\n" in value or "\r" in value or "\0" in value):
-        raise ValueError(f"the value for {name} must be a single line")
+    set_secret_env_many({name: value})
+
+
+def set_secret_env_many(values: dict[str, str | None]) -> None:
+    """Save related secret keys together in one replacement."""
+    for name, value in values.items():
+        if not SECRET_NAMES_RE.fullmatch(name):
+            raise ValueError(f"{name!r} is not a secret name the supervisor stores")
+        if value is not None and ("\n" in value or "\r" in value or "\0" in value):
+            raise ValueError(f"the value for {name} must be a single line")
     path = PROJECT / ".env"
     SUP_DIR.mkdir(exist_ok=True)
     with (SUP_DIR / "env.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         old = path.read_bytes().decode("utf-8").splitlines(keepends=True) if path.exists() else []
+        pending = dict(values)
         out: list[str] = []
-        done = False
         for line in old:
             text = line.strip()                                          # the reader's parse (secrets_env)
-            if text and not text.startswith("#") and "=" in text and text.split("=", 1)[0].strip() == name:
-                if value is not None and not done:
+            name = text.split("=", 1)[0].strip() if "=" in text and not text.startswith("#") else None
+            if name in values:
+                value = pending.pop(name, None)
+                if value is not None:
                     out.append(f"{name}={value}\n")
-                done = True
+            else:
+                out.append(line)
+        for name, value in pending.items():
+            if value is None:
                 continue
-            out.append(line)
-        if value is not None and not done:
             if out and not out[-1].endswith("\n"):
                 out[-1] += "\n"
             out.append(f"{name}={value}\n")

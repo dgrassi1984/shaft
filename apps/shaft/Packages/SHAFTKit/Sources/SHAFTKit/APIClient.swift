@@ -1391,11 +1391,27 @@ public final class APIClient: Sendable {
         try await get("/app/v1/google/\(alias)/calendars")
     }
 
+    public func googleClients() async throws -> GoogleClients {
+        try await get("/app/v1/google/clients")
+    }
+
+    public func saveGoogleClient(_ name: String, json: String) async throws -> SaidResponse {
+        try await post("/app/v1/google/clients", json: ["client": name, "json": json])
+    }
+
+    public func startGoogleLogin(_ alias: String, address: String, client: String) async throws -> URL {
+        try await startGoogleLogin(alias, fields: ["address": address, "client": client])
+    }
+
     /// Log the operator's Google account `alias` in again on the server (§1.5 `fix`): Google's consent page for the
     /// browser on the server's Mac (loopback only). Then `googleLogin` says how it went.
     public func startGoogleLogin(_ alias: String) async throws -> URL {
+        try await startGoogleLogin(alias, fields: [:])
+    }
+
+    private func startGoogleLogin(_ alias: String, fields: [String: String]) async throws -> URL {
         struct Response: Decodable { let url: URL }
-        let response: Response = try await post("/app/v1/google/\(alias)/login", json: [String: String](), timeout: 40)
+        let response: Response = try await post("/app/v1/google/\(alias)/login", json: fields, timeout: 40)
         return response.url
     }
 

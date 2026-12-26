@@ -367,6 +367,12 @@ got is kept in `setup.state` (never the JSON); a ticked Google row still off sto
 fixture server those two commands cannot run (nothing is installed): `fixture_server.py act google` signs the account
 in on the fixture's folder instead, so the pickers and grants can be driven.
 
+After setup, the instance's **Settings → Access** on the Mac that runs SHAFT offers **Add Google Account…** and
+**Set Up Telegram…**. Google account setup can reuse a saved Desktop client or guide the operator through creating
+one in Google Cloud. The server handles sign-in through its loopback app API. The new account's card in Access is
+where the operator grants access. The Telegram sheet starts the service and waits for pairing using the wizard's
+same setup steps. See [Integrations](../../docs/integrations.md) for both flows.
+
 ### How a spoken message was said
 
 Talk, Co-work and the watch relay measure pauses, the pitch at the end of a phrase, stressed words, loudness and pace

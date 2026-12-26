@@ -203,23 +203,52 @@ final class GoogleRelogin {
         )
     }
 
+    #if os(macOS)
+    func addAccount(alias: String, address: String, client: String,
+                    openURL: @escaping @MainActor (URL) -> Void,
+                    finish: @escaping @MainActor (GoogleLoginState) -> Void,
+                    failed: @escaping @MainActor (String) -> Void) -> Task<Void, Never>? {
+        follow(
+            start: { try await $0.startGoogleLogin(alias, address: address, client: client) },
+            status: { client in
+                let state = try await client.googleLogin(alias)
+                return (state.state, state)
+            },
+            openURL: openURL,
+            finish: finish,
+            failed: { failure in
+                failed(switch failure {
+                case .notLocal: "Add an account in the SHAFT app on the Mac that runs SHAFT."
+                case .invalidPage: "The server did not give Google's sign-in page."
+                case .lost: "The server lost the sign-in."
+                case .timedOut: "No answer from the browser."
+                case .request(let error): error.message
+                })
+            }
+        )
+    }
+    #endif
+
+    @discardableResult
     private func follow<Result>(
         start: @escaping @MainActor (APIClient) async throws -> URL,
         status: @escaping @MainActor (APIClient) async throws -> (String, Result),
         openURL: @escaping @MainActor (URL) -> Void,
         finish: @escaping @MainActor (Result) async -> Void,
         failed: @escaping @MainActor (BrowserFailure) -> Void
-    ) {
-        guard !running else { return }
+    ) -> Task<Void, Never>? {
+        guard !running else { return nil }
         running = true
         task = Task {
             defer { self.running = false }
             guard let client = await locate() else {
-                failed(.notLocal)
+                if !Task.isCancelled { failed(.notLocal) }
                 return
             }
             do {
+                try Task.checkCancellation()
                 let url = try await start(client)
+                try Task.checkCancellation()
                 guard url.scheme == "https", url.host() == "accounts.google.com" else {
                     failed(.invalidPage)
                     return
@@ -228,6 +257,7 @@ final class GoogleRelogin {
                 for _ in 0..<Self.waitSeconds / 2 {
                     try await Task.sleep(for: .seconds(2))
                     let (state, result) = try await status(client)
+                    try Task.checkCancellation()
                     switch state {
                     case "done", "failed": await finish(result); return
                     case "waiting": continue
@@ -238,9 +268,10 @@ final class GoogleRelogin {
                 }
                 failed(.timedOut)
             } catch {
-                if let error = APIError.from(error) { failed(.request(error)) }
+                if !Task.isCancelled, let error = APIError.from(error) { failed(.request(error)) }
             }
         }
+        return task
     }
 
     /// The login's answer in a line: still missing what the fix was for (Data Access not updated yet), or done.

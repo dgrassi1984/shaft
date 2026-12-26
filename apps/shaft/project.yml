@@ -366,6 +366,8 @@ targets:
       - path: macOS/Setup/SetupForms.swift
       - path: macOS/Setup/SetupSteps.swift
       - path: macOS/Setup/GoogleSetup.swift
+      - path: macOS/Setup/AddGoogleAccountModel.swift
+      - path: macOS/Setup/TelegramSetup.swift
       - path: Shared/Settings/GoogleFixViews.swift
       - path: Shared/Attachments/AttachmentViews.swift
       - path: macOS/FileDragSource.swift

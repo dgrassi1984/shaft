@@ -8,6 +8,13 @@ The name `example` below is a placeholder for an instance you created.
 
 One bot per instance, one paired Telegram account for all of them.
 
+After setup, open the instance's **Settings → Access → Telegram** in the SHAFT app on the Mac that runs SHAFT.
+Click **Set Up Telegram…** or **Finish Setup…**. Create a bot with @BotFather and paste its token if SHAFT asks for it.
+The app starts the service. When it shows a pairing code, send the displayed `/pair <code>` message to the bot
+from your Telegram account. Access shows the bot's name when it is ready.
+
+To set it up from the terminal:
+
 1. Create a bot per instance with @BotFather, then `shaft telegram token example` (the token is read without
    echo, checked with Telegram, and kept in `.env` as `TELEGRAM_TOKEN_EXAMPLE`; never visible to an instance).
 2. `shaft telegram pair` prints a one-time code (10 minutes); send `/pair <code>` to any of the bots from your
@@ -143,6 +150,13 @@ shows an "unverified app" warning, which you continue past, and the app may sign
 lifetime. An **Internal** app (Workspace only) has no Testing status, so the 7-day rule does not apply to it. A
 refresh token can still stop working for Google's other reasons (revoked access, six months unused, a password
 change with Gmail scopes, an admin's policy): the tool that needs it then refuses, naming the login to run again.
+
+After setup, open the instance's **Settings → Access** in the SHAFT app on the Mac that runs SHAFT and click
+**Add Google Account…**. Choose a saved Google Cloud client or follow **Set up another** to create a Desktop app
+client and give SHAFT its JSON. An Internal client signs in only people in its own organisation. Enter the Google
+address and a short account name, then sign in and tick every box on Google's consent page. The app shows any scopes
+Google did not grant. Click **Done** and use the new account's card in Access to grant Gmail labels, calendars, Drive,
+or Chat. Adding the account grants nothing to the instance.
 
 The Mac app's setup wizard walks through the same steps (Access → Set up Google…) and keeps the client from the JSON
 Google Cloud downloads for a Desktop app client: `shaft google client <name>` reads that JSON on stdin and writes

@@ -16,16 +16,19 @@ may never be one of the operator's accounts (`operator_addresses`).
 from __future__ import annotations
 
 import base64
+import fcntl
 import hashlib
 import json
 import os
 import re
 import secrets
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -261,6 +264,19 @@ def _save_account(alias: str, data: dict) -> Path:
     return path
 
 
+def save_new_account(alias: str, data: dict) -> Path:
+    """Publish a complete account file only if no other writer has claimed its alias."""
+    d = accounts_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    d.chmod(0o700)
+    path = d / f"{alias}.json"
+    with tempfile.NamedTemporaryFile(mode="w", dir=d) as draft:
+        json.dump(data, draft, indent=1)
+        draft.flush()
+        os.link(draft.name, path)
+    return path
+
+
 def migrate() -> list[str]:
     """Move the account files from .supervisor/mail/ to .supervisor/google/ (0600 kept, the folder 0700), and remove
     the old folder once empty. An alias present in both with different contents is refused, both left as they are.
@@ -304,6 +320,27 @@ def client_keys(client: str) -> tuple[str, str]:
     return f"{stem}_CLIENT_ID", f"{stem}_CLIENT_SECRET"
 
 
+def clients(secrets_env: dict[str, str]) -> list[str]:
+    """Names of the saved Desktop clients, with both credentials present."""
+    names = []
+    for key, value in secrets_env.items():
+        if not value or not (match := re.fullmatch(r"GMAIL_([A-Z0-9_]+)_CLIENT_ID", key)):
+            continue
+        name = match[1].lower().replace("_", "-")
+        if CLIENT_RE.fullmatch(name) and not name.endswith("-web") and secrets_env.get(client_keys(name)[1]):
+            names.append(name)
+    return sorted(names)
+
+
+@contextmanager
+def client_write_lock():
+    """Keep the CLI and the app from writing a client at the same time."""
+    core.SUP_DIR.mkdir(exist_ok=True)
+    with (core.SUP_DIR / "google-clients.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 CLIENT_JSON_MAX = 64 * 1024     # Google's client JSON is under 1 KB; anything this large is not one
 
 
@@ -339,7 +376,7 @@ def client_from_json(text: str) -> tuple[str, str]:
 
 def save_client(client: str, text: str) -> list[str]:
     """Keep a Desktop app client from Google's JSON as GMAIL_<CLIENT>_CLIENT_ID / _CLIENT_SECRET in the project .env
-    (core.set_secret_env, the one writer). Returns the aliases of saved accounts that logged in with this client under
+    (core.set_secret_env_many). Returns the aliases of saved accounts that logged in with this client under
     another ID: a refresh token works only with the client that issued it, so each needs its login again."""
     if not CLIENT_RE.fullmatch(client or ""):
         raise AccountError(f"{client!r} is not an OAuth client name (lowercase letters, digits, -, starting with a letter)")
@@ -350,8 +387,7 @@ def save_client(client: str, text: str) -> list[str]:
     cid, secret = client_from_json(text)
     id_key, secret_key = client_keys(client)
     before = core.secrets_env().get(id_key)
-    core.set_secret_env(id_key, cid)
-    core.set_secret_env(secret_key, secret)
+    core.set_secret_env_many({id_key: cid, secret_key: secret})
     if not before or before == cid:
         return []
     return sorted(alias for alias, data in accounts().items()

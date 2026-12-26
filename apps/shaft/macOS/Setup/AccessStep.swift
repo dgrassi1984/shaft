@@ -23,7 +23,6 @@ struct AccessStepView: View {
     @State private var sshStore: InstanceSSHStore?
     @State private var sshSheet: InstanceSSHSheetTarget?
 
-    static let botFather = URL(string: "https://t.me/BotFather")!
     static let scrapeBadger = URL(string: "https://scrapebadger.com")!
 
     var body: some View {
@@ -269,7 +268,7 @@ struct AccessStepView: View {
     @ViewBuilder
     private func applying(_ row: AccessRow) -> some View {
         if row == .telegram, let code = steps.telegramCode {
-            pairing(code)
+            TelegramPairingView(code: code, status: steps.telegram, cancel: steps.cancelAccess)
         } else {
             working(row)
         }
@@ -460,60 +459,7 @@ struct AccessStepView: View {
         }
     }
 
-    @ViewBuilder
-    private var telegram: some View {
-        if steps.telegram?.token == true {
-            Text("\(SetupSteps.botName(steps.telegram?.bot)) is saved. Continue turns Telegram on and pairs your "
-                 + "Telegram account with it.")
-                .font(.caption).foregroundStyle(Color.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-        } else {
-            VStack(alignment: .leading, spacing: Design.Space.s4) {
-                Text("In Telegram, message @BotFather, send /newbot, and paste the token it gives you here. Continue "
-                     + "then turns Telegram on and pairs your account with the bot.")
-                    .font(.caption).foregroundStyle(Color.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                SecureField("Bot token", text: $steps.telegramToken)
-                Link("Open @BotFather", destination: Self.botFather).foregroundStyle(Color.brand)
-            }
-        }
-    }
-
-    /// The pairing: the message to send the bot, copyable, and the bot in Telegram; the row waits until it lands.
-    @ViewBuilder
-    private func pairing(_ code: String) -> some View {
-        let bot = steps.telegram?.bot
-        let message = "/pair \(code)"
-        VStack(alignment: .leading, spacing: Design.Space.s8) {
-            Text("From your Telegram account, send \(SetupSteps.botName(bot)) this message:")
-                .foregroundStyle(Color.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: Design.Space.s12) {
-                Text(message)
-                    .font(.system(.title2, design: .monospaced).weight(.semibold))
-                    .foregroundStyle(Color.textPrimary)
-                    .textSelection(.enabled)
-                Button("Copy") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(message, forType: .string)
-                }
-            }
-            if let bot, let link = URL(string: "https://t.me/\(bot)") {
-                Link("Open @\(bot) in Telegram", destination: link).foregroundStyle(Color.brand)
-            }
-            HStack(spacing: Design.Space.s8) {
-                ProgressView().controlSize(.small)
-                Text("Waiting for your message… The code lasts \(steps.telegram?.minutes ?? 10) minutes; only the "
-                     + "account that sends it can talk to SHAFT's bots.")
-                    .font(.caption).foregroundStyle(Color.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button("Cancel") { steps.cancelAccess() }
-            }
-        }
-        .padding(Design.Space.s12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .elevatedBlock()
-    }
+    private var telegram: some View { TelegramBotFields(setup: steps.telegramSetup) }
 
     /// The Google rows: what may be read there, each through the guided setup (a project and an OAuth client of the
     /// operator's own in Google Cloud, a sign-in, then the pickers).

@@ -1051,7 +1051,8 @@ def _google_client(name: str | None, as_json: bool) -> int:
         return 2
     try:
         text = sys.stdin.read(google.CLIENT_JSON_MAX + 1)
-        again = google.save_client(name, text)
+        with google.client_write_lock():
+            again = google.save_client(name, text)
     except google.AccountError as e:
         return say(False, f"not saved: {e}")
     except (ValueError, OSError) as e:
