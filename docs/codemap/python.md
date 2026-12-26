@@ -122,6 +122,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/listen_worker.py` | `Progress`, `Engines` | `hints`, `calendar_event`, `speaker_caps`, `recover`, `recorder_problems`, `process_next`, `main` |
 | `supervisor/localmodel.py` | — | `server_of`, `is_service`, `pinned_by`, `idle_exit_due`, `answers`, `plist`, `pack_problem`, `ensure`, `down_problem` |
 | `supervisor/location.py` | `Refused` | `check`, `record`, `forget`, `reports`, `state`, `text` |
+| `supervisor/logins.py` | `NotReady`, `Changed` | `is_login`, `recipe`, `digest`, `needs`, `uses`, `propose`, `fill`, `sound`, `state`, `shown`, `describe`, `secrets_of`, `mask_text`, `masked`, `packed`, `at`, `shape`, `ended`, `plain_http_allowed`, `session`, `stored`, `same_use`, `attach` |
 | `supervisor/loudness.py` | `Leveler` | — |
 | `supervisor/mail.py` | `NotVisible`, `HistoryExpired` | `labels`, `label_id`, `visible`, `get_thread`, `row`, `search`, `history_now`, `history`, `header`, `attachments`, `body_text`, `sender_line`, `render`, `pick_attachment`, `attachment_bytes`, `reply_defaults`, `build_message`, `create_draft`, `update_draft`, `label_message`, `draft_message_id`, `draft_message`, `draft_full`, `draft_thread_has_mail`, `draft_pages`, `read_draft`, `send_draft`, `find_sent`, `parse_addresses`, `draft_fields`, `draft_differences`, `draft_reply`, `draft_attachment_parts`, `draft_attachment_data`, `draft_attachment_name`, `draft_attachment_index`, `recipient_list`, `edit_draft` |
 | `supervisor/mail_card.py` | `Changed`, `Unknown` | `card_text`, `register`, `post`, `replaced`, `refresh`, `validate`, `differs`, `send`, `sent_note`, `shown` |
@@ -376,6 +377,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_live_settle_template.py` | `LiveSettlementTest` | `call` |
 | `supervisor/tests/test_localmodel.py` | `IdleRuleTest`, `ServerIdleExitTest`, `LaunchdTest`, `MissingPackTest`, `EnsureTest`, `CallersTest`, `StatusTest` | — |
 | `supervisor/tests/test_location.py` | `LocationTest`, `TemplateLocationTest` | `iso`, `report` |
+| `supervisor/tests/test_logins.py` | `FakeService`, `LoginCase`, `SignInTest`, `NeverShownTest`, `ApprovalTest`, `RedirectTest`, `RecipeTest`, `HttpsTest`, `ElsewhereTest`, `VerbTest` | — |
 | `supervisor/tests/test_loop_effect.py` | `EffectTest`, `AgentEffectTest` | — |
 | `supervisor/tests/test_loudness.py` | `LevelerTest` | `voice`, `level`, `said` |
 | `supervisor/tests/test_m2_start.py` | `StartTest` | `call` |
