@@ -134,6 +134,12 @@ class WaitingTest(AppTest):
         self.assertIsNone(plain["choices"])
         self.assertEqual(plain["text"], long_text[:2000] + "…")
         self.assertEqual(plain["title"], "Which date?")
+        with mock.patch.object(messages, "history", wraps=messages.history) as history:
+            item = next(r for r in waiting.items([NAME]) if r["file"] == "q 1#.md")
+            item["choices"]["options"][0]["label"] = "Changed"
+            original = next(row for row in messages.shared() if row["file"] == "q 1#.md")
+        history.assert_not_called()
+        self.assertEqual(original["choices"], choices)
 
     def test_a_legacy_question_opens_the_thread_that_shows_it_and_reads_as_plain_text(self):
         # Regression (fixture drive, 2026-12-14): a row without `talk` is shown by time span in the open threads
