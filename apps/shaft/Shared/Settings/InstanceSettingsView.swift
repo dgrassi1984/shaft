@@ -755,63 +755,68 @@ private struct InstanceAccessSection: View {
     }
 
     #if os(macOS)
+    // The tasks and sheets hang on one row, never on the Section, which would repeat them for every row.
     private func addGoogleSection(_ access: AccessResponse) -> some View {
         Section {
-            if localSetupClient != nil {
-                Button("Add Google Account…") { addingGoogle = true }
-            } else if locatingSetupClient {
-                ProgressView().controlSize(.small)
-            } else {
-                Text(Self.addOnServer).foregroundStyle(Color.textSecondary)
+            HStack {
+                if localSetupClient != nil {
+                    Button("Add Google Account…") { addingGoogle = true }
+                } else if locatingSetupClient {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text(Self.addOnServer).foregroundStyle(Color.textSecondary)
+                }
             }
-        }
-        .listRowBackground(Color.elevated)
-        .task(id: client.credential) {
-            localSetupClient = nil
-            locatingSetupClient = true
-            let local = await relogin?.localClient()
-            guard !Task.isCancelled else { return }
-            localSetupClient = local
-            locatingSetupClient = false
-        }
-        .sheet(isPresented: $addingGoogle, onDismiss: { Task { await load() } }) {
-            if let localSetupClient, let relogin {
-                let aliases = Set(AccessChanges.accounts(current: access).map(\.alias))
-                AddGoogleAccountSheet(local: localSetupClient, relogin: relogin,
-                                      model: AddGoogleAccountModel(aliases: aliases)) {
-                    addingGoogle = false
+            .task(id: client.credential) {
+                localSetupClient = nil
+                locatingSetupClient = true
+                let local = await relogin?.localClient()
+                guard !Task.isCancelled else { return }
+                localSetupClient = local
+                locatingSetupClient = false
+            }
+            .sheet(isPresented: $addingGoogle, onDismiss: { Task { await load() } }) {
+                if let localSetupClient, let relogin {
+                    let aliases = Set(AccessChanges.accounts(current: access).map(\.alias))
+                    AddGoogleAccountSheet(local: localSetupClient, relogin: relogin,
+                                          model: AddGoogleAccountModel(aliases: aliases)) {
+                        addingGoogle = false
+                    }
                 }
             }
         }
+        .listRowBackground(Color.elevated)
     }
 
     private var telegramSection: some View {
         Section {
-            if let telegramStatus {
-                Text(TelegramSetup.summary(telegramStatus)).foregroundStyle(Color.textSecondary)
-                if !telegramStatus.ready {
-                    if localSetupClient != nil {
-                        Button(telegramStatus.token ? "Finish Setup…" : "Set Up Telegram…") {
-                            settingUpTelegram = true
+            VStack(alignment: .leading, spacing: Design.Space.s8) {
+                if let telegramStatus {
+                    Text(TelegramSetup.summary(telegramStatus)).foregroundStyle(Color.textSecondary)
+                    if !telegramStatus.ready {
+                        if localSetupClient != nil {
+                            Button(telegramStatus.token ? "Finish Setup…" : "Set Up Telegram…") {
+                                settingUpTelegram = true
+                            }
+                        } else if !locatingSetupClient {
+                            Text("Set up Telegram in the SHAFT app on the Mac that runs SHAFT.")
+                                .foregroundStyle(Color.textSecondary)
                         }
-                    } else if !locatingSetupClient {
-                        Text("Set up Telegram in the SHAFT app on the Mac that runs SHAFT.")
-                            .foregroundStyle(Color.textSecondary)
                     }
+                } else {
+                    Button("Check Telegram status") { Task { await load() } }
                 }
-            } else {
-                Button("Check Telegram status") { Task { await load() } }
+            }
+            .sheet(isPresented: $settingUpTelegram, onDismiss: { Task { await load() } }) {
+                if let localSetupClient, let telegramStatus {
+                    TelegramSetupSheet(local: localSetupClient, instance: instance,
+                                       setup: TelegramSetup(status: telegramStatus))
+                }
             }
         } header: {
             Text("Telegram")
         }
         .listRowBackground(Color.elevated)
-        .sheet(isPresented: $settingUpTelegram, onDismiss: { Task { await load() } }) {
-            if let localSetupClient, let telegramStatus {
-                TelegramSetupSheet(local: localSetupClient, instance: instance,
-                                   setup: TelegramSetup(status: telegramStatus))
-            }
-        }
     }
     #endif
 

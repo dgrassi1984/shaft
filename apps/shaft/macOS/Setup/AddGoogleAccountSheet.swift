@@ -58,7 +58,7 @@ struct AddGoogleAccountSheet: View {
         }
         .frame(minWidth: 640, idealWidth: 700, minHeight: 470, idealHeight: 620)
         .background(Color.canvas)
-        .uxScreen("settings.access.addGoogleAccount")
+        .uxScreen("settings.access.add_google_account")
         .task { await model.load(local) }
         .onDisappear { waiting?.cancel() }
     }

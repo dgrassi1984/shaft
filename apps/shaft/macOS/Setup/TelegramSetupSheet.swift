@@ -43,7 +43,7 @@ struct TelegramSetupSheet: View {
         .padding(Design.Space.s24)
         .frame(width: 520)
         .background(Color.canvas)
-        .uxScreen("settings.access.setupTelegram")
+        .uxScreen("settings.access.setup_telegram")
         .onDisappear(perform: cancel)
     }
 

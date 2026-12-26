@@ -217,13 +217,14 @@ final class GoogleRelogin {
             openURL: openURL,
             finish: finish,
             failed: { failure in
-                failed(switch failure {
+                let message = switch failure {
                 case .notLocal: "Add an account in the SHAFT app on the Mac that runs SHAFT."
                 case .invalidPage: "The server did not give Google's sign-in page."
                 case .lost: "The server lost the sign-in."
                 case .timedOut: "No answer from the browser."
                 case .request(let error): error.message
-                })
+                }
+                failed(message)
             }
         )
     }
