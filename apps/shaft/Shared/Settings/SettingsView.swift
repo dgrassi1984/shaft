@@ -126,7 +126,8 @@ enum SettingsPane: String, CaseIterable, Identifiable {
                         "log", "logging", "interactions", "usage", "telemetry"]
         case .appearance: ["theme", "dark", "light", "text", "size", "font", "typeface", "serif", "rounded", "width",
                            "column", "spacing", "compact", "roomy"]
-        case .notifications: ["push", "alerts", "permission", "apns"]
+        case .notifications: ["push", "alerts", "permission", "apns", "quiet", "hours", "silence", "night",
+                              "digest", "summary", "limit", "budget", "do not disturb"]
         case .meetings: ["record", "recording", "calendar", "call", "zoom", "teams", "meet", "suggest", "popup",
                      "stop", "silence", "longest", "limit", "duration"]
         #if os(macOS)
@@ -268,7 +269,10 @@ struct SettingsView: View {
             switch pane {
             case .general: GeneralPane(session: session)
             case .appearance: AppearancePane()
-            case .notifications: if let session { NotificationsPane(session: session) }
+            case .notifications:
+                if let session, let store = session.store {
+                    NotificationsPane(session: session, client: store.client).id(ObjectIdentifier(store))
+                }
             case .meetings:
                 #if os(macOS)
                 MeetingsSettingsPane()
@@ -497,45 +501,6 @@ private struct AppHeader: View {
     }
 }
 #endif
-
-/// Push: what the server says of it, and the system's permission.
-private struct NotificationsPane: View {
-    let session: SHAFTSession
-    @Environment(AppModel.self) private var model
-    @State private var push: PushStatus?
-    @State private var pushProblem: String?
-
-    var body: some View {
-        Group {
-            Section {
-                if let push {
-                    LabeledContent("Push", value: push.on ? "on (\(push.env ?? "?"))" : "off")
-                }
-                let notes = PushStatus.notes(push, loadProblem: pushProblem, registered: session.pushStatus)
-                ForEach(notes, id: \.self) { note in
-                    Text(note).font(.footnote).foregroundStyle(Color.textSecondary)
-                }
-                if push == nil && notes.isEmpty && !session.isDemo { ProgressView() }
-                if let problem = push?.problem { Text(problem).font(.footnote).foregroundStyle(Color.warning) }
-                if let error = model.pushError { Text(error).font(.footnote).foregroundStyle(Color.warning) }
-                NotificationPermissionRow(model: model)
-            } footer: {
-                Text("Each instance chooses which of its messages notify you; this device only has to allow them.")
-                    .foregroundStyle(Color.textSecondary)
-            }
-            .listRowBackground(Color.elevated)
-        }
-        .settingsForm()
-        .task {
-            guard session.isPaired, !session.isDemo else { return }
-            do {
-                push = try await session.store?.client.pushStatus()
-            } catch {
-                if let error = APIError.from(error) { pushProblem = error.message }
-            }
-        }
-    }
-}
 
 /// Paused instances, hidden from the sidebar, with Resume.
 private struct InstancesPane: View {

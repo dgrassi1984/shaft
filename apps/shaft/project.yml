@@ -360,6 +360,7 @@ targets:
       - path: Shared/Settings/InstanceKeysStore.swift
       - path: Shared/Settings/InstanceOrdersStore.swift
       - path: Shared/Settings/InstanceUrgentAlertsStore.swift
+      - path: Shared/Settings/NotificationSettings.swift
       - path: macOS/Setup/SetupForms.swift
       - path: macOS/Setup/SetupSteps.swift
       - path: macOS/Setup/GoogleSetup.swift

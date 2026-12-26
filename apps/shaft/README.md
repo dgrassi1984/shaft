@@ -634,6 +634,11 @@ wizard in a dev run"); its pasted-link pairing is the wizard's "Connect to an ex
 
 ### Push
 
+**Settings → Notifications → When messages wait** controls holding, quiet hours, the daily summary time,
+the daily limit per instance, and the window for grouping repeat topics. The settings apply across devices
+paired to the same server. The pane shows which services need to restart after a change. See
+[notification timing](../../docs/integrations.md#where-an-instance-reaches-you-shaft-channel-) for what still gets through.
+
 - An Xcode build is development-signed, so its push token belongs to the APNs sandbox. The app reads `aps-environment`
   from its embedded provisioning profile and registers its token with `env` `sandbox` (`production` for a build with
   no profile or a production one), `topic` its bundle id, at every launch. Registration also sends `time_sensitive`

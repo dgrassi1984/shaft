@@ -74,6 +74,10 @@ of an operator message — and once the instance's notifications that went out t
 (`SHAFT_PUSH_BUDGET`, default 6; 0 means unlimited and hides the count), replies included. Held messages do not use the budget.
 `SHAFT_PUSH_HOLD=0` disables the quiet-hours and daily-budget holds for new messages.
 
+On Mac, iPhone, and iPad, the operator can change these settings in **Settings → Notifications → When messages wait**.
+Turning off holding keeps the saved hours and limit. The pane warns when those settings cannot hold new messages.
+Turning quiet hours back on uses the server's default hours.
+
 Use the same `topic` key for updates about the same meeting, thread, or task. After an instance sends an immediate
 notification on a topic, later non-urgent notifications from that instance on the same topic wait for the next
 digest. `SHAFT_PUSH_TOPIC_HOURS` sets the window (default 4, or 0 to disable). Topic folding also applies when
