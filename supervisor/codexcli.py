@@ -18,7 +18,7 @@ import time
 from typing import Callable
 
 from . import core, planchannel, sandbox
-from .core import SUP_DIR, channel_fallback, knob, positive_int
+from .core import SUP_DIR, channel_fallback, knob, on_off, positive_int
 
 
 def serves(model: str | None) -> bool:
@@ -55,6 +55,9 @@ TIMEOUT_S, _ = knob("SHAFT_CODEX_TIMEOUT_S", "300", positive_int,
     "are exempt. Two steps and the fallback must fit in the instance's LLM_TIMEOUT_S", group="Codex", services=("runs", "api"))
 LOG_HOURS, _ = knob("SHAFT_CODEX_LOG_HOURS", "24", positive_int,
     "hours of Codex's own logs to keep", group="Codex", services=("runs", "api"))
+VOICE_FAST, _ = knob("SHAFT_CODEX_VOICE_FAST", "on", on_off,
+    "on: a live spoken conversation asks Codex for its faster tier, which counts double or more against the plan's "
+    "allowance; off: it runs at the normal speed", group="Codex", services=("runs", "api"))
 FEATURES = ("shell_tool", "unified_exec", "apps", "plugins", "multi_agent", "view_image",
             "image_generation", "memories", "hooks", "tool_suggest", "goals", "browser_use",
             "browser_use_external", "browser_use_full_cdp_access", "computer_use", "in_app_browser",
@@ -524,24 +527,27 @@ class Channel(planchannel.Channel):
                     str((params["turn"].get("error") or {}).get("message", "unknown")))
             self._finish(step, "stop")
 
+    def _tier(self) -> dict:
+        if not (self.live_voice and VOICE_FAST):
+            return {}
+        self.asked_fast = True
+        return {"serviceTier": LIVE_VOICE_TIER}
+
     def _open_session(self, model, system, tools, effort):
         self._tool_names = {t["function"]["name"] for t in tools}
         params = {"baseInstructions": system, "ephemeral": True,
             "sandbox": "read-only", "approvalPolicy": "never", "approvalsReviewer": "user",
             "cwd": str(self._folder), "model": model[6:], "allowProviderModelFallback": False,
             "dynamicTools": [{"type": "function", "name": t["function"]["name"], "description": t["function"].get("description", ""),
-                              "inputSchema": t["function"].get("parameters", {"type": "object"})} for t in tools]}
-        if self.live_voice:
-            params["serviceTier"] = LIVE_VOICE_TIER
+                              "inputSchema": t["function"].get("parameters", {"type": "object"})} for t in tools],
+            **self._tier()}
         result = self._request("thread/start", params)
         return result["thread"]["id"]
 
     def _start_turn(self, text, images, effort):
-        params = {"threadId": self._session, "input": self._input(text, images), "approvalPolicy": "never"}
+        params = {"threadId": self._session, "input": self._input(text, images), "approvalPolicy": "never", **self._tier()}
         if effort:
             params["effort"] = effort
-        if self.live_voice:
-            params["serviceTier"] = LIVE_VOICE_TIER
         return self._request("turn/start", params)["turn"]["id"]
 
     @staticmethod
