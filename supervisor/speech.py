@@ -22,6 +22,7 @@ from concurrent.futures import Future
 from datetime import date
 
 from . import core
+from .loudness import Leveler
 
 IDLE_S, _ = core.knob("SHAFT_SPEECH_IDLE_S", "1800", core.positive_int,
                       "seconds without use before the web service unloads a speech engine",
@@ -47,13 +48,28 @@ ZONOS_LANGUAGES = {
     "imogen": ("en-GB", "en_gb"), "rupert": ("en-GB", "en_gb"),
 }
 OWN_VOICES = core.PROJECT / "supervisor" / "speech_voices"     # added to ZONOS's own when it starts
-# What each tone (tones.TONES) asks of ZONOS: the lightest dose that changed pitch, volume or pace in Italian with every
-# word still understood. Its guide's own doses raised a man's voice by about an octave.
+# What each tone (tones.TONES) asks of ZONOS, and a plain sentence (None) of an instance that speaks with emotion. Chosen by
+# ear among measured doses: in Italian every word is still understood. Its guide's own doses made a man's voice shout.
+_LIVELY = "expressive.expressive"
 ZONOS_TONES = {
-    "happy": {"emotions.happy": 1.5}, "sorry": {"emotions.sad": 3},
-    "urgent": {"mood.arousal": 1.5, "delivery.tempo": 0.2},
-    "calm": {"emotions.serene": 3}, "puzzled": {"emotions.confused": 1},
+    None: {_LIVELY: 6},
+    "happy": {"emotions.happy": 1.5, _LIVELY: 4}, "warm": {"emotions.content": 2, _LIVELY: 4},
+    "curious": {"emotions.interested": 1.5, _LIVELY: 4}, "puzzled": {"emotions.confused": 1, _LIVELY: 3},
+    "firm": {"mood.dominance": 2, _LIVELY: 4},
+    "urgent": {"mood.arousal": 1.5, "delivery.tempo": 0.2, _LIVELY: 2},
+    "calm": {"emotions.serene": 3, _LIVELY: 4},
+    "sorry": {"emotions.sad": 4, "delivery.tempo": -0.3, _LIVELY: 3},
 }
+ZONOS_STRONG = {       # "[tone: happy strong]"
+    "happy": {"emotions.happy": 2.2, _LIVELY: 5}, "warm": {"emotions.content": 3, _LIVELY: 6},
+    "curious": {"emotions.interested": 2.2, _LIVELY: 4}, "puzzled": {"emotions.confused": 1.4, _LIVELY: 4},
+    "firm": {"mood.dominance": 3, _LIVELY: 6},
+    "urgent": {"mood.arousal": 2.2, "delivery.tempo": 0.2, _LIVELY: 4},
+    "calm": {"emotions.serene": 4.5, _LIVELY: 5},
+    "sorry": {"emotions.sad": 6, "delivery.tempo": -0.3, _LIVELY: 3},
+}
+ZONOS_LEAN = {"emphasis_nv_nodur.emphasis": 4.8, "mood.arousal": 1.2}     # on the word an instance leans on
+TURN_PAUSE_S = 0.22    # before a sentence whose tone differs from the last one's
 CATALOGUE = {
     f"server:{engine}:{name}": {
         "identifier": f"server:{engine}:{name}", "name": f"{name.replace('_', ' ').title()} ({label})",
@@ -462,7 +478,7 @@ class Manager:
                 threading.Thread(target=self._watch, args=(self.proc,), daemon=True).start()
             return self.proc
 
-    def stream(self, name, text, marker, gone, tone=None):
+    def stream(self, name, text, marker, gone, said=None):
         """Yield the sample rate once a first PCM chunk exists, then yield PCM until EOF."""
         arrived = time.monotonic()
         while not gone():
@@ -493,7 +509,7 @@ class Manager:
             if not self.loaded:
                 deadline = time.monotonic() + LOAD_S
             # Backends use this check while waiting for input, including before the first chunk.
-            audio = self.audio(proc, name, text, check, tone)
+            audio = self.audio(proc, name, text, check, said)
             for rate, pcm in audio:
                 deadline = time.monotonic() + STALL_S
                 if not started:
@@ -569,7 +585,7 @@ class Pocket(Manager):
         self.pending.clear()
         return kind, data
 
-    def audio(self, proc, name, text, check, tone=None):
+    def audio(self, proc, name, text, check, said=None):
         self.sending = self.can_cancel = False
         if self.rate is None:
             kind, data = self._frame(proc, check)
@@ -688,6 +704,38 @@ def speaker_ids(rows):
     return matches
 
 
+def lean_at(said, text: str) -> tuple[int, int] | None:
+    """Where in the sentence is the word leant on (tones.Said.lean)."""
+    if not said or not said.lean:
+        return None
+    word, before = said.lean
+    places = [m.span() for m in re.finditer(r"[^\W_]+", text) if m[0].lower() == word]
+    return places[before] if before < len(places) else None
+
+
+def steering(said, part: str, lean: tuple[int, int] | None = None, rewrite=lambda text: text) -> dict:
+    """What a request to ZONOS adds for how a sentence is said (tones.Said; None: without emotion). `lean`: where in `part`
+    is the word leant on, before `rewrite` writes the part out for the voice."""
+    if said is None:
+        return {}
+    out = {"controls": (ZONOS_STRONG if said.strong else ZONOS_TONES)[said.tone]}
+    if lean:
+        # What comes before it, or after it, is written out alone as in the whole: a date next to it may not be.
+        whole, (start, end) = rewrite(part), lean
+        before, to = rewrite(part[:start]), rewrite(part[:end])
+        since, after = rewrite(part[start:]), rewrite(part[end:])
+        if to.startswith(before) and whole.startswith(to):
+            start, end = len(before), len(to)
+        elif since.endswith(after) and whole.endswith(since):
+            start, end = len(whole) - len(since), len(whole) - len(after)
+        else:
+            return out
+        if start < end:
+            out |= {"control_spans": [{"start": start, "end": end, "controls": ZONOS_LEAN}],
+                    "control_span_lead": 0, "control_span_lag": 0}
+    return out
+
+
 class Zonos(Manager):
     def launch(self):
         self.ready = Future()
@@ -726,7 +774,7 @@ class Zonos(Manager):
     def _connect(self, port):
         return http.client.HTTPConnection("127.0.0.1", port, timeout=STALL_S)
 
-    def _generate(self, proc, ready, name, text, emit, done, tone=None):
+    def _generate(self, proc, ready, name, text, emit, done, said=None):
         port = ready.result(timeout=LOAD_S)
         if port is None or proc.poll() is not None or done.is_set():
             raise Unavailable("The ZONOS server exited before it was ready.")
@@ -747,19 +795,22 @@ class Zonos(Manager):
         language = ZONOS_LANGUAGES[name][1]
         parts = segments(text) if language == "it" else [(language, text)]
         previous_rate = None
+        turned = not (said and said.turn)      # the pause before another tone was given, or there is none
+        lean, at = lean_at(said, text), 0
         for i, (lang, part) in enumerate(parts):
+            here = lean and at <= lean[0] < at + len(part) and (lean[0] - at, lean[1] - at)
+            at += len(part)
             if done.is_set():
                 return
             if language == "it":
                 if not any(char.isalnum() for char in part):
                     continue
-                if lang == "it":
-                    part = respell(prepare(part), "zonos")
-                else:
+                if lang != "it":
                     lang = "en_us"
-            body = json.dumps({"text": part, "stream": True, "format": "pcm", "language": lang,
+            rewrite = (lambda text: respell(prepare(text), "zonos")) if lang == "it" else (lambda text: text)
+            body = json.dumps({"text": rewrite(part), "stream": True, "format": "pcm", "language": lang,
                                "speaker_embedding_id": speakers[name],
-                               **({"controls": ZONOS_TONES[tone]} if tone else {})})
+                               **steering(said, part, here, rewrite)})
             conn = self._connect(port)
             try:
                 conn.request("POST", "/v2/generate", body, {"Content-Type": "application/json"})
@@ -770,6 +821,7 @@ class Zonos(Manager):
                     if rate <= 0 or (previous_rate is not None and rate != previous_rate):
                         raise Unavailable("The ZONOS server returned an invalid sample rate.")
                     previous_rate = rate
+                    level = Leveler(rate, bool(said and said.later))
                     pause = SegmentPause(rate, i == 0, i == len(parts) - 1)
                     tail = b""
                     while raw := response.read1(65536):
@@ -778,22 +830,28 @@ class Zonos(Manager):
                         raw = tail + raw
                         end = len(raw) - len(raw) % 4
                         if end:
-                            for pcm in pause.feed(pcm16(raw[:end])):
+                            for pcm in pause.feed(pcm16(level.feed(raw[:end]))):
                                 if done.is_set():
                                     return
+                                if not turned:        # with the voice, so that a pause alone never passes for audio
+                                    emit((rate, bytes(2 * round(rate * TURN_PAUSE_S))))
+                                    turned = True
                                 emit((rate, pcm))
                         tail = raw[end:]
                     if tail or proc.poll() is not None:
                         raise Unavailable("The ZONOS audio stream ended unexpectedly.")
                     if not done.is_set():
-                        for pcm in pause.finish():
+                        for pcm in (*pause.feed(pcm16(level.finish())), *pause.finish()):
                             if done.is_set():
                                 return
+                            if not turned:
+                                emit((rate, bytes(2 * round(rate * TURN_PAUSE_S))))
+                                turned = True
                             emit((rate, pcm))
             finally:
                 conn.close()
 
-    def audio(self, proc, name, text, check, tone=None):
+    def audio(self, proc, name, text, check, said=None):
         # HTTP reads block. Keep them on a separate thread so the request can notice a disconnect or a stall
         # even before the response headers. Killing the child closes its connection and stops generation.
         chunks = queue.Queue(maxsize=2)
@@ -810,7 +868,7 @@ class Zonos(Manager):
 
         def read():
             try:
-                self._generate(proc, ready, name, text, emit, done, tone)
+                self._generate(proc, ready, name, text, emit, done, said)
                 emit(None)
             except Unavailable as exc:
                 emit(exc)
@@ -853,15 +911,15 @@ def stop_all():
 atexit.register(stop_all)
 
 
-def stream(identifier, text, gone=lambda: False, tone=None):
-    """`tone`: one of tones.TONES, left out for a voice that has none."""
+def stream(identifier, text, gone=lambda: False, said=None):
+    """`said`: how to say it (tones.Said), None for without emotion. Left out for a voice that has none."""
     if identifier not in CATALOGUE:
         raise Refused("Unknown server voice.")
     _, engine, name = identifier.split(":")
     marker = state().get(engine)
     if not marker:
         raise Refused("This speech engine is not set up on the server Mac.")
-    return MANAGERS[engine].stream(name, text, marker, gone, tone if emotional(identifier) else None)
+    return MANAGERS[engine].stream(name, text, marker, gone, said if emotional(identifier) else None)
 
 
 def warm(identifier):

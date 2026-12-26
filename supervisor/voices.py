@@ -221,8 +221,9 @@ def tones_wanted(name: str) -> bool:
     return all(emotion(name).values())
 
 
-def tone_of(identifier: str, sentence: str) -> str | None:
-    """The tone the instance speaking with this voice gave the sentence. One voice is one instance's per language."""
+def said_as(identifier: str, sentence: str) -> tones.Said | None:
+    """How the instance speaking with this voice says the sentence; None when it speaks without emotion, or for a voice
+    no instance has. One voice is one instance's per language."""
     data = _read()
     owner = next((name for name, held in data["assignments"].items()
                   if any(row["identifier"] == identifier for row in held.values())), None)

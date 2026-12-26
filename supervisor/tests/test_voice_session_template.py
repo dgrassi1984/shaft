@@ -42,7 +42,7 @@ def cycle_in_the_pause(root: Path, state: State) -> None:
 
 
 def two_turns(held: dict | None, pause=cycle_in_the_pause, orders: list[str] | None = None,
-              again: list[dict] | None = None) -> tuple[list[dict], list[dict]]:
+              again: list[dict] | None = None, first: str = "Sunny.") -> tuple[list[dict], list[dict]]:
     """Two spoken turns of one conversation, with `pause` changing the instance between them (by default a cycle's
     journal entry and an inbox message). Returns (the model request bodies, the talk episodes). held=None: two one-reply
     processes, as cold. `orders`: the standing orders the supervisor's record_order tool shows (a fake broker)."""
@@ -62,7 +62,7 @@ def two_turns(held: dict | None, pause=cycle_in_the_pause, orders: list[str] | N
         stack.enter_context(mock.patch("sys.stdout", new_callable=io.StringIO))
         state = State(root)
         state.append_journal("Cycle: pruned the reading list", "Dropped three stale links.")
-        fake = FakeLLM([{"content": "Sunny."}, {"content": "Cloudy."}])
+        fake = FakeLLM([{"content": first}, {"content": "Cloudy."}])
         stack.callback(fake.close)
         client = Client(fake.url, "m", "", 30, root / "usage.jsonl")
         talk.answer(cfg, state, client, request(ASKED), held)
@@ -186,16 +186,16 @@ class WarmPreparationTest(unittest.TestCase):
         old = self.write_day("2026-12-08", {"kind": "sleep"})
         removed = self.write_day("2026-12-09", {"kind": "sleep"})
         changed = self.write_day("2026-12-10", {"kind": "sleep"})
-        read_text = Path.read_text
+        read_bytes = Path.read_bytes
         reads = []
 
-        def read(path, *args, **kwargs):
+        def read(path):
             if path.parent == self.state.episodes_dir:
                 reads.append(path)
-            return read_text(path, *args, **kwargs)
+            return read_bytes(path)
 
         held = {}
-        with mock.patch.object(Path, "read_text", read):
+        with mock.patch.object(Path, "read_bytes", read):
             talk.answer(self.cfg, self.state, self.client, request(ASKED), held)
             self.assertEqual(set(reads), {old, removed, changed})
             removed.unlink()
@@ -496,6 +496,23 @@ class OpenSessionTest(unittest.TestCase):
         self.assertEqual(sent[2]["content"], "Sunny.")
         self.assertIn("The code is 42", sent[3]["content"])
         self.assertIn("Noted.", sent[3]["content"])
+
+    def test_an_answer_shown_without_its_tones_is_not_told_again(self):
+        """Bug guarded (2026-12-26): the app shows an answer without the marks of its tones, so each next message told
+        the whole answer again, as reading now without them: a longer context, and a lesson to use none."""
+        own = "[tone: happy] Sunny! [tone: calm] Take a hat, alle09:30."
+        typed = [{"role": "user", "content": "The code is 42"}, {"role": "assistant", "content": "Noted."}]
+        for after in ([], typed):
+            again = [ASKED[0], {"role": "assistant", "content": "Sunny! Take a hat, alle09:30."}, *after, AGAIN[-1]]
+            with self.subTest(after=after), mock.patch.dict(talk.__dict__, {"SESSION_CHANNELS": ("fake",)}):
+                held = {}
+                bodies = two_turns(held, lambda root, state: talk._goes_on(held, again[:-1]), again=again, first=own)[0]
+                sent = bodies[1]["messages"]
+                self.assertEqual(bodies[0]["messages"][0], sent[0])         # the session is still the same one
+                self.assertEqual([m["content"] for m in sent[1:3]], [ASKED[0]["content"], own])
+                self.assertNotIn("Take a hat", sent[3]["content"])
+                self.assertEqual("The code is 42" in sent[3]["content"], bool(after))
+                self.assertEqual("how this conversation reads now" in sent[3]["content"], bool(after))
 
     def test_the_sessions_own_words_are_the_unrepaired_ones(self):
         """The reply's text is respaced after the model gave it; the channel compares with what the model gave."""

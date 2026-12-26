@@ -1740,7 +1740,7 @@ def _speech(req: Request) -> Response:
     if not voice or not 1 <= len(text) <= 2000:
         raise Refusal(400, "bad_request", "Send a voice identifier and 1 to 2000 characters of text.")
     try:
-        stream = speech.stream(voice, text, req.client_gone or (lambda: False), voices.tone_of(voice, text))
+        stream = speech.stream(voice, text, req.client_gone or (lambda: False), voices.said_as(voice, text))
         rate = next(stream)  # wait for the first audio before committing to a 200
     except speech.Refused as exc:
         raise Refusal(409, "refused", str(exc)) from None
