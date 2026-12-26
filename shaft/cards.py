@@ -109,7 +109,7 @@ def family(tool: str, raw_args: str) -> str | None:
         except ValueError:
             return None
         return f"http_request {method} {host}" if host else None
-    if tool in ("delegate_coding", "set_config", "secret_set", "secret_delete"):
+    if tool in ("delegate_coding", "set_config", "secret_set", "secret_login", "secret_delete"):
         return tool
     return None
 
