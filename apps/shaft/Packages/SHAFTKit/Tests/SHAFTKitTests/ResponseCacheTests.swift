@@ -166,6 +166,13 @@ struct ResponseCacheStoresTests {
         #expect(await old.load("/x") == nil)
     }
 
+    /// Bug (2026-12-26): a test build of the Mac app emptied the installed app's cache at each start.
+    @Test func aDevelopmentBuildKeepsItsOwnFolder() {
+        #expect(ResponseCache.folder(bundle: "com.example.shaft") == "SHAFT/Responses")
+        #expect(ResponseCache.folder(bundle: nil) == "SHAFT/Responses")
+        #expect(ResponseCache.folder(bundle: "dev.try.shaft") == "SHAFT/dev.try.shaft/Responses")
+    }
+
     @Test func aLateCacheCannotReplaceALiveFeed() throws {
         let folder = try temporaryFolder("late-cache")
         defer { try? FileManager.default.removeItem(at: folder) }

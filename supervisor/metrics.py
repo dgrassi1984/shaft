@@ -568,6 +568,8 @@ def _instance_text(name: str, rel: str) -> str:
 
 _REBUILD = threading.local()   # Parsed logs are dropped at scope exit. In the web process, retaining the parsed
                                # histories of every instance would use gigabytes.
+_PROJECTED = {}
+_PROJECTED_LOCKS = {}   # one per instance: a long first read of one never holds another's requests
 
 
 @contextmanager
@@ -803,6 +805,10 @@ def indexed_episodes(root: Path) -> list[dict]:
 
 
 def _indexed_episodes(root: Path, unreadable=None) -> list[dict]:
+    return _indexed_records(root, _indexed_stamps(root, unreadable), unreadable)
+
+
+def _indexed_stamps(root: Path, unreadable) -> tuple:
     current = _current_episode_key(root, unreadable)
     stamps = _episode_key(root) if _frozen(root) else current
     folder = SUP_DIR / "episode-index" / root.name
@@ -815,7 +821,34 @@ def _indexed_episodes(root: Path, unreadable=None) -> list[dict]:
                     path.unlink(missing_ok=True)
             except OSError:
                 pass
-    return _indexed_records(root, stamps, unreadable)
+    return stamps
+
+
+def projected_episodes(root: Path, label: str, project, *, unreadable=None) -> list[dict]:
+    """Keep only the small rows returned by project (None skips a row). Treat returned rows as read-only."""
+    if _frozen(root):
+        return [small for row in _indexed_episodes(root, unreadable) if (small := project(row)) is not None]
+    if unreadable is None:
+        unreadable = set()
+    key = (root, label)
+    with _PROJECTED_LOCKS.setdefault(root, threading.Lock()):
+        previous = _PROJECTED.get(key, {})
+        days = {}
+        rows = []
+        for stamp in _indexed_stamps(root, unreadable):
+            fname = stamp[0]
+            hit = previous.get(fname)
+            if hit is None or hit[0] != stamp or (root, stamp) in getattr(_REBUILD, "changed", ()):
+                indexed = _index_rows(root, stamp, _index_path(root, fname), unreadable)
+                hit = (stamp, tuple(small for row in indexed if (small := project(row)) is not None))
+            if fname not in unreadable:
+                days[fname] = hit
+            rows.extend(hit[1])
+        if days:
+            _PROJECTED[key] = days
+        else:
+            _PROJECTED.pop(key, None)
+        return rows
 
 
 def indexed_live_episodes(name: str) -> list[dict]:

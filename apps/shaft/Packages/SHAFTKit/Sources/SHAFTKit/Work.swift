@@ -1026,6 +1026,18 @@ public enum WorkPage {
 
 // MARK: - Observable Store
 
+public enum WorkLoadSource: Equatable, Sendable {
+    case all, routines, upkeep
+}
+
+public struct WorkLoadState: Sendable {
+    public let answered: Bool
+    public let updating: Bool
+    public let failures: [String: String]
+    public var hasFailure: Bool { !failures.isEmpty }
+    public var confirmed: Bool { answered && !hasFailure }
+}
+
 /// Coordinates `/app/v1/work/<instance>`, `/app/v1/waiting`, and `/app/v1/commitments/<instance>` across instances.
 /// Falls back cleanly to waiting items, promises, and routines when a server returns 404 for `/work`.
 @MainActor
@@ -1048,7 +1060,16 @@ public final class WorkStore {
     /// Per-instance informational notices (jobs switched off, schedules not run, plugins being changed).
     public private(set) var notices: [String: [String]] = [:]
     public private(set) var waitingError: String?
-    public private(set) var loaded = false
+    public var loaded: Bool {
+        !sections(instance: nil, query: "").isEmpty || unfiledCount > 0 || !notices.isEmpty
+            || state(instance: nil).confirmed
+    }
+    public var isRefreshing: Bool { refreshCount > 0 }
+
+    private var refreshCount = 0
+    private var waitingAnswered = false
+    private var workAnswered: Set<String> = []
+    private var commitmentsAnswered: Set<String> = []
 
     public private(set) var detail: WorkDetail?
     public private(set) var detailKey: WorkKey?
@@ -1081,21 +1102,75 @@ public final class WorkStore {
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private var waitingETag: String?
     @ObservationIgnored private var workETags: [String: String] = [:]
-    @ObservationIgnored private var lastWorkByInstance: [String: InstanceWork] = [:]
+    private var lastWorkByInstance: [String: InstanceWork] = [:]
     private var lastCommitmentsByInstance: [String: InstanceCommitments] = [:]
-    @ObservationIgnored private var lastInstances: [String] = []
+    private var lastInstances: [String] = []
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var detailGeneration = 0
     @ObservationIgnored private var detailETag: String?
     @ObservationIgnored private var waitingMutations = 0
     @ObservationIgnored private var waitingGeneration = 0
+    @ObservationIgnored private var commitmentsETags: [String: String] = [:]
     @ObservationIgnored private var commitmentsFetched: [String: Date] = [:]
     @ObservationIgnored private var commitmentsGenerations: [String: Int] = [:]
-    @ObservationIgnored private var workErrors: [String: String] = [:]
-    @ObservationIgnored private var commitmentsErrors: [String: String] = [:]
+    private var workErrors: [String: String] = [:]
+    private var commitmentsErrors: [String: String] = [:]
 
     public init(client: APIClient) {
         self.client = client
+    }
+
+    public func state(instance: String?, instances: [String]? = nil, source: WorkLoadSource = .all) -> WorkLoadState {
+        let names = instance.map { [$0] } ?? instances ?? lastInstances
+        var unanswered = false
+        var pending = false
+        var messagesByName: [String: [String]] = [:]
+
+        // `failed`: the request itself. An error inside a page can come from the disk, with the answer still on its way.
+        func include(_ name: String, answered: Bool, failed: Bool, errors: [String?]) {
+            let messages = errors.compactMap { $0 }.filter { !$0.isEmpty }
+            unanswered = unanswered || !answered
+            pending = pending || (!answered && !failed)
+            // One server fault often fails both of an instance's reads: say it once.
+            for message in messages where !messagesByName[name, default: []].contains(message) {
+                messagesByName[name, default: []].append(message)
+            }
+        }
+
+        if source == .all { include("", answered: waitingAnswered, failed: waitingError != nil, errors: [waitingError]) }
+        for name in names {
+            if source != .routines {
+                include(name, answered: workAnswered.contains(name), failed: workErrors[name] != nil,
+                        errors: workFailureMessages(name))
+            }
+            if source != .upkeep {
+                include(name, answered: commitmentsAnswered.contains(name), failed: commitmentsErrors[name] != nil,
+                        errors: commitmentsFailureMessages(name))
+            }
+        }
+        let failures = messagesByName.mapValues { $0.joined(separator: "; ") }
+        return WorkLoadState(answered: !unanswered,
+                             updating: pending && (failures.isEmpty || isRefreshing), failures: failures)
+    }
+
+    public func hasCachedRoutines(instance: String?, instances: [String]) -> Bool {
+        (instance.map { [$0] } ?? instances).contains {
+            !commitmentsAnswered.contains($0) && lastCommitmentsByInstance[$0] != nil
+        }
+    }
+
+    public func unfiledCount(for instance: String?) -> Int {
+        guard let instance else { return unfiledCount }
+        return lastWorkByInstance[instance]?.unfiled ?? 0
+    }
+
+    private func workFailureMessages(_ name: String) -> [String?] {
+        [workErrors[name], lastWorkByInstance[name]?.error]
+    }
+
+    private func commitmentsFailureMessages(_ name: String) -> [String?] {
+        let page = lastCommitmentsByInstance[name]
+        return [commitmentsErrors[name], page?.jobsError, page?.commitmentsError]
     }
 
     public func sections(instance: String?, query: String, now: Date = Date()) -> WorkSections {
@@ -1131,9 +1206,26 @@ public final class WorkStore {
     public func refresh(instances: [String], manual: Bool) async {
         guard !Task.isCancelled else { return }
         let orderedInstances = instances.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        let removed = Set(lastInstances).subtracting(orderedInstances)
         lastInstances = orderedInstances
+        for name in removed {
+            workAnswered.remove(name)
+            commitmentsAnswered.remove(name)
+            fallbackInstances.remove(name)
+            lastWorkByInstance[name] = nil
+            lastCommitmentsByInstance[name] = nil
+            workETags[name] = nil
+            commitmentsETags[name] = nil
+            workErrors[name] = nil
+            commitmentsErrors[name] = nil
+            commitmentsFetched[name] = nil
+            commitmentsGenerations[name] = nil
+        }
+        if !removed.isEmpty { rebuildAggregates(instances: orderedInstances) }
+        refreshCount += 1
+        defer { refreshCount -= 1 }
 
-        if !loaded && generation == 0 {
+        if generation == 0 {
             await restoreCached(instances: orderedInstances)
         }
         guard !Task.isCancelled else { return }
@@ -1151,14 +1243,13 @@ public final class WorkStore {
             manual || now.timeIntervalSince(commitmentsFetched[$0] ?? .distantPast) >= 60
         }
         for name in commitmentNames {
-            commitmentsFetched[name] = now
             commitmentsGenerations[name] = requestGen
         }
 
         enum FetchResult: Sendable {
             case waiting(Result<Conditional<WaitingResponse>, APIError>)
             case work(String, Result<Conditional<InstanceWork>, APIError>)
-            case commitments(String, Result<InstanceCommitments, APIError>)
+            case commitments(String, Result<Conditional<InstanceCommitments>, APIError>)
         }
 
         do {
@@ -1180,8 +1271,9 @@ public final class WorkStore {
                         }
                     }
                     guard commitmentNames.contains(name) else { continue }
+                    let commitmentsETag = commitmentsETags[name]
                     group.addTask {
-                        do { return .commitments(name, .success(try await client.commitments(name))) }
+                        do { return .commitments(name, .success(try await client.commitments(name, etag: commitmentsETag))) }
                         catch {
                             guard let api = APIError.from(error) else { throw CancellationError() }
                             return .commitments(name, .failure(api))
@@ -1206,6 +1298,7 @@ public final class WorkStore {
                             waitingError = nil
                         case .failure(let error): waitingError = error.message
                         }
+                        if waitingError == nil { waitingAnswered = true }
                     case .work(let name, let result):
                         guard generation == requestGen else { continue }
                         switch result {
@@ -1222,20 +1315,26 @@ public final class WorkStore {
                             workErrors[name] = nil
                         case .failure(let error): workErrors[name] = error.message
                         }
+                        if workErrors[name] == nil { workAnswered.insert(name) }
                     case .commitments(let name, let result):
                         guard commitmentsGenerations[name] == requestGen else { continue }
+                        // A cancelled read never starts the polling interval.
+                        commitmentsFetched[name] = now
                         switch result {
-                        case .success(let page):
+                        case .success(.value(let page, let tag)):
                             lastCommitmentsByInstance[name] = page
+                            commitmentsETags[name] = tag
                             commitmentsErrors[name] = nil
+                        case .success(.notModified): commitmentsErrors[name] = nil
                         case .failure(let error) where error.status == 404:
                             lastCommitmentsByInstance[name] = nil
+                            commitmentsETags[name] = nil
                             commitmentsErrors[name] = nil
                         case .failure(let error): commitmentsErrors[name] = error.message
                         }
+                        if commitmentsErrors[name] == nil { commitmentsAnswered.insert(name) }
                     }
                     rebuildAggregates(instances: lastInstances)
-                    loaded = true
                 }
             }
         } catch {
@@ -1249,11 +1348,15 @@ public final class WorkStore {
     }
 
     public func history(instances: [String]) async throws -> [WorkEntry] {
+        struct ReadFailure: LocalizedError {
+            let errorDescription: String?
+        }
         let client = client
         return try await withThrowingTaskGroup(of: [WorkEntry].self) { group in
             for name in instances where !fallbackInstances.contains(name) {
                 group.addTask {
                     guard case .value(let page, _) = try await client.work(name, all: true) else { return [] }
+                    if page.works.isEmpty && !page.error.isEmpty { throw ReadFailure(errorDescription: page.error) }
                     return page.works.map { WorkEntry(instance: name, row: $0) }
                 }
             }
@@ -1268,23 +1371,47 @@ public final class WorkStore {
     }
 
     private func restoreCached(instances: [String]) async {
-        await client.restoreCached("/app/v1/waiting", as: WaitingResponse.self,
-                                   if: { !loaded && generation == 0 }) { value, tag in
-            waiting = value.items
-            waitingETag = tag
+        enum CachedPage: Sendable {
+            case waiting(WaitingResponse, String?)
+            case work(String, InstanceWork, String?)
+            case commitments(String, InstanceCommitments, String?)
         }
-        var restoredAny = !waiting.isEmpty
-        for name in instances {
-            await client.restoreCached("/app/v1/work/\(name)", as: InstanceWork.self,
-                                       if: { !loaded && generation == 0 }) { value, tag in
-                lastWorkByInstance[name] = value
-                workETags[name] = tag
-                restoredAny = true
+
+        let client = client
+        let waitingGen = waitingGeneration
+        await withTaskGroup(of: CachedPage?.self) { group in
+            group.addTask {
+                await client.cachedValue("/app/v1/waiting", as: WaitingResponse.self)
+                    .map { .waiting($0.value, $0.etag) }
             }
-        }
-        if restoredAny && !loaded && generation == 0 {
-            rebuildAggregates(instances: instances)
-            loaded = true
+            for name in instances {
+                group.addTask {
+                    await client.cachedValue("/app/v1/work/\(name)", as: InstanceWork.self)
+                        .map { .work(name, $0.value, $0.etag) }
+                }
+                group.addTask {
+                    await client.cachedValue("/app/v1/commitments/\(name)", as: InstanceCommitments.self)
+                        .map { .commitments(name, $0.value, $0.etag) }
+                }
+            }
+            for await page in group {
+                guard !Task.isCancelled, generation == 0, let page else { continue }
+                switch page {
+                case .waiting(let value, let tag):
+                    guard waitingGen == 0, waitingGen == waitingGeneration else { continue }
+                    waiting = value.items
+                    waitingETag = tag
+                case .work(let name, let value, let tag):
+                    guard lastInstances.contains(name) else { continue }
+                    lastWorkByInstance[name] = value
+                    workETags[name] = tag
+                case .commitments(let name, let value, let tag):
+                    guard lastInstances.contains(name) else { continue }
+                    lastCommitmentsByInstance[name] = value
+                    commitmentsETags[name] = tag
+                }
+                rebuildAggregates(instances: lastInstances)
+            }
         }
     }
 
@@ -1303,8 +1430,8 @@ public final class WorkStore {
         var nextNotices: [String: [String]] = [:]
         for name in instances {
             let page = lastCommitmentsByInstance[name]
-            let errors = [workErrors[name], lastWorkByInstance[name]?.error, commitmentsErrors[name],
-                          page?.jobsError, page?.commitmentsError].compactMap { $0 }.filter { !$0.isEmpty }
+            let errors = (workFailureMessages(name) + commitmentsFailureMessages(name))
+                .compactMap { $0 }.filter { !$0.isEmpty }
             if !errors.isEmpty { nextFailures[name] = errors.joined(separator: "; ") }
             if let page {
                 var lines = page.jobsOff ? ["Scheduled routines are switched off: none of them runs."] : []
@@ -1395,9 +1522,9 @@ public final class WorkStore {
         let requestGen = detailGeneration
         let switched = detailKey != key
         detailKey = key
-        if switched { detail = nil; detailETag = nil }
-        detailError = nil
-        detailLoading = detail == nil
+        if switched { detail = nil; detailETag = nil; detailError = nil }
+        detailLoading = true
+        defer { if detailGeneration == requestGen { detailLoading = false } }
 
         await client.restoreCached("/app/v1/work/\(key.instance)/\(key.id)", as: WorkDetail.self,
                                    if: { detailGeneration == requestGen && detail == nil }) { value, tag in
@@ -1417,12 +1544,10 @@ public final class WorkStore {
                     detailKey = WorkKey(instance: key.instance, id: loadedDetail.id)
                 }
             }
-            detailLoading = false
             detailError = nil
         } catch {
             guard !Task.isCancelled, detailGeneration == requestGen else { return }
-            detailLoading = false
-            detailError = APIError.from(error)?.message ?? error.localizedDescription
+            if let error = APIError.from(error) { detailError = error.message }
         }
     }
 
