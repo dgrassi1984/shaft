@@ -400,7 +400,6 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_meetings.py` | `MeetingTest` | — |
 | `supervisor/tests/test_meetings_access.py` | `MeetingsAccessTest`, `ReviewFixesTest`, `GapLineTest` | — |
 | `supervisor/tests/test_memory.py` | `FakeEmbedder`, `ImprovementPlanTest`, `RecallTest`, `SleepConsolidationTest`, `SemanticSearchTest` | `concept_vector`, `instance` |
-| `supervisor/tests/test_memory_append_template.py` | `AppendedEpisodesTest`, `NativeScoresTest` | `talk`, `live` |
 | `supervisor/tests/test_memory_speed.py` | `MemorySpeedTest` | — |
 | `supervisor/tests/test_messages_view.py` | `MessageLogTest`, `StartWakeTest`, `TopKeysTest` | — |
 | `supervisor/tests/test_messengers.py` | `FakeReader`, `Case`, `SignalStoreTest`, `ArchivesTest`, `PagesTest`, `GrantedCase`, `BrokerTest`, `WatchTest`, `CommandTest`, `WebTest`, `ReaderProcessTest` | `encrypt`, `sealed`, `sealed_page`, `database`, `config`, `ms`, `signal_rows` |
