@@ -2040,9 +2040,11 @@ def _run(relay: Relay) -> None:
         # Co-work's opening sentence carries a delivery tag too (the Mac app says it aloud): never shown
         relay.voiced = voiced = spoken(chat)
         tagged = bool(chat.get("cowork")) and voiced
-        unmarked = tones.strip if voiced else (lambda line: line)       # nor a tone mark (tones), in any spoken reply
+        toned = voiced and voices.tones_wanted(chat["instance"])        # its voice can say a sentence in a tone
+        # Nor a tone mark (tones), in any spoken reply; the asterisks of a word leant on, only when it was told of them
+        unmarked = (lambda line: tones.strip(line, toned)) if voiced else (lambda line: line)
         untagged = (lambda line: COWORK_TAG.sub("", unmarked(line))) if tagged else unmarked
-        drafts = tones.Reader(chat["instance"])                         # ... whose sentences it remembers
+        drafts = tones.Reader(chat["instance"], toned)                         # ... whose sentences it remembers
         sent = chat["reply"].get("interjections", 0)
         relay.upto = len(chat["turns"])             # the turns its request carries (_finish)
         relay.watch_mids = _watch_mids(chat["turns"][k] for k in chat["reply"].get("asked", []))
@@ -2054,7 +2056,7 @@ def _run(relay: Relay) -> None:
             body["voice"] = True
             if chat.get("cowork"):                  # ... in Co-work: it answers with a delivery tag
                 body["cowork"] = True
-            if voices.tones_wanted(chat["instance"]):   # ... in a voice that can say a sentence in a tone
+            if toned:                                   # ... in a voice that can say a sentence in a tone
                 body["tones"] = True
             if note := _reply_manner(chat):
                 body["manner"] = note

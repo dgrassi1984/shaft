@@ -150,6 +150,8 @@ class SpeechTest(unittest.TestCase):
         self.enterContext(mock.patch.object(app_api, "_who", return_value="app example"))
         self.enterContext(mock.patch.object(web, "_names", return_value=["example", "other"]))
         self.enterContext(mock.patch.object(speech, "POLL_S", 0.01))
+        # Byte for byte, what the engine sends: the volume has its own tests (test_loudness).
+        self.enterContext(mock.patch.object(speech, "Leveler", lambda *_: mock.Mock(feed=lambda raw: raw, finish=lambda: b"")))
         self.pocket = speech.Pocket("pocket")
         self.zonos = speech.Zonos("zonos")
         self.enterContext(mock.patch.dict(speech.MANAGERS, {"pocket": self.pocket, "zonos": self.zonos}))
