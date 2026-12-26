@@ -208,7 +208,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/google_docs.py` | `Element`, `Segment`, `Table`, `Tab`, `FakeDocs` | `segment`, `next_index` |
 | `supervisor/tests/mindfix.py` | — | `commit_at`, `store_state` |
 | `supervisor/tests/node_helpers.py` | — | `requires_tool` |
-| `supervisor/tests/process_helpers.py` | — | `assert_process_gone` |
+| `supervisor/tests/process_helpers.py` | — | `assert_process_gone`, `plain_usage` |
 | `supervisor/tests/test_actions.py` | `DefaultSelectionTest`, `AskFirstTest`, `ClassificationTest`, `ActionTest`, `RunNowInputTest` | — |
 | `supervisor/tests/test_addons_experiment.py` | `AddonsTest` | — |
 | `supervisor/tests/test_agycli.py` | `ChannelTest`, `SameResponseTest`, `WiringTest` | `body` |
@@ -525,7 +525,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_voice_api.py` | `InterruptedWarmReplyTest`, `VoiceApiTest`, `SpokenTurnJudgeTest`, `CoworkIdleTest` | `untimed`, `event` |
 | `supervisor/tests/test_voice_position.py` | `PositionTest`, `VoicePositionStreamTest`, `ChangedWarmRunnerTest` | `report` |
 | `supervisor/tests/test_voice_session.py` | `WarmFixture`, `WarmRunTest`, `WarmTargetsTest`, `VoiceApiSessionTest`, `DeleteAndUpdateTest`, `UpdateEndsWarmTest` | `alive`, `wait_for` |
-| `supervisor/tests/test_voice_session_template.py` | `WarmPromptTest`, `WarmPreparationTest`, `KeptPromptFreshnessTest`, `WarmCodexSessionTest`, `AnswerLoopTest` | `request`, `cycle_in_the_pause`, `two_turns` |
+| `supervisor/tests/test_voice_session_template.py` | `WarmPromptTest`, `WarmPreparationTest`, `KeptPromptFreshnessTest`, `OpenSessionTest`, `WarmCodexSessionTest`, `AnswerLoopTest` | `request`, `cycle_in_the_pause`, `two_turns` |
 | `supervisor/tests/test_voice_stream.py` | `ScriptApi`, `VoiceTest`, `VoiceWarmAdmissionTest`, `VoiceWarmTest`, `VoiceFlagTest`, `StreamTest`, `StreamServerTest`, `Refused`, `VoicesTest`, `InstanceRowTest`, `CoworkTest` | `chunk`, `event`, `voice_turn`, `read_events`, `sse_events` |
 | `supervisor/tests/test_voice_turn_template.py` | `VoiceTurnTest`, `VoiceConfigTest` | — |
 | `supervisor/tests/test_voices.py` | `VoicesTest` | `voice` |
