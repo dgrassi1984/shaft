@@ -136,10 +136,12 @@ MESSENGER_PROBLEMS = {
 }
 
 
-def _speech_tone(name, text, marker, gone, tone=None):
-    """A beep instead of speech, higher when the sentence has a tone; what was asked for goes to <sup>/speech.jsonl."""
+def _speech_tone(name, text, marker, gone, said=None):
+    """A beep instead of speech, higher when the sentence has a tone (`said`: tones.Said, as the real voices take it);
+    what was asked for goes to <sup>/speech.jsonl."""
     from supervisor import core
 
+    tone = said.tone if said else None
     rate = 24000
     hertz = 660 if tone else 440
     with (core.SUP_DIR / "speech.jsonl").open("a") as f:
