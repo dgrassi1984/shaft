@@ -21,7 +21,7 @@ from unittest import mock
 
 from supervisor.tests.test_memory import concept_vector, memory
 
-from shaft import surprises   # noqa: E402  (test_memory puts the template on the path)
+from shaft import corrections, surprises   # noqa: E402  (test_memory puts the template on the path)
 
 NOW = datetime(2026, 12, 2, 12)
 
@@ -116,6 +116,20 @@ class AppendedEpisodesTest(unittest.TestCase):
         self.write([talk(6)])
         self.assertTrue(any("criterion met yes" in text for _, text in self.check()))
 
+    def test_a_line_added_while_a_new_verdict_is_read_is_not_lost(self):
+        """The file grew after its stat and before it was read, in the search that also found a new verdict."""
+        self.check()
+        (self.root / memory.VERDICTS).write_text(json.dumps({"episode_ts": live(0)["ts"], "criterion_met": "yes"}) + "\n")
+        read = Path.read_bytes
+
+        def grown(path):
+            if path == self.day.resolve():
+                self.write([talk(6)])
+            return read(path)
+        with mock.patch.object(Path, "read_bytes", grown):
+            memory.corpus(self.root)
+        self.assertTrue(any("roses 6" in text for _, text in self.check()))
+
     def test_a_new_process_goes_on_from_an_older_shard(self):
         self.check()
         shard = next((self.root / memory.CORPUS_CACHE).iterdir()).read_bytes()
@@ -130,13 +144,20 @@ class AppendedEpisodesTest(unittest.TestCase):
 
     def test_a_search_stopped_anywhere_leaves_the_next_one_right(self):
         """The voice process goes on after a turn is interrupted: at every line of the corpus code in turn."""
+        opened = datetime.fromisoformat(live(0)["ts"])
         code = {memory.corpus.__code__, memory._more_words.__code__}
+        ledger = self.root / corrections.FILE
+        ledger.parent.mkdir(parents=True, exist_ok=True)
         stopped, at = True, 0
         while stopped:
+            ledger.unlink(missing_ok=True)
+            memory.clock.now.return_value = opened + timedelta(days=7, minutes=-1)
             self.write([talk(0), live(0), talk(1)], "w")
             self.forget()
             memory.corpus(self.root)
             self.write([talk(2), live(1)])
+            ledger.write_text("not json\n")
+            memory.clock.now.return_value = opened + timedelta(days=7, minutes=1)
             at, stopped, seen = at + 1, False, 0
 
             def trace(frame, event, arg):
@@ -156,6 +177,8 @@ class AppendedEpisodesTest(unittest.TestCase):
                 pass
             finally:
                 sys.settrace(None)
+            ledger.unlink()                                # everything as before the search that was stopped
+            memory.clock.now.return_value = opened + timedelta(days=7, minutes=-1)
             self.write([talk(3)])
             self.check()
         self.assertGreater(at, 60)
@@ -207,6 +230,10 @@ class AppendedEpisodesTest(unittest.TestCase):
         at = datetime.fromisoformat(live(0)["ts"])
         memory.clock.now.return_value = at + timedelta(days=7, minutes=1)
         self.assertTrue(any("expired" in text for source, text in memory.corpus(self.root) if source.startswith("surprise")))
+        memory.clock.now.return_value = at + timedelta(days=7, minutes=-1)
+        self.check()                                       # nothing written: the kept answer must not be given
+        memory.clock.now.return_value = at + timedelta(days=7, minutes=1)
+        self.check()
         memory.clock.now.return_value = at + timedelta(days=7, minutes=-1)
         self.write([talk(2)])
         self.check()
