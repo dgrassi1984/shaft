@@ -824,7 +824,7 @@ def sources(state, cfg, at: datetime) -> dict:
 
 def _sources(state, cfg, at: datetime) -> dict:
     """What a prompt kept for a voice conversation is made of, uncut and as of `at` (so the ages it shows do not
-    change by themselves): talk.answer writes the prompt again when any of it changed — the drive, self-model,
+    change by themselves): talk.answer writes the prompt again, or tells an open model session, when any of it changed — the drive, self-model,
     personality, skills, facts, digests, goals, improvement plan, last sleep, projects, corrections, open surprises
     and commitments, whoever changed them (a cycle in a pause, a sleep, the operator). Left out, as each message brings
     them (talk._turn_context): the journal, the time and the operator's location. Left out as noise: self/stats.md, which the supervisor

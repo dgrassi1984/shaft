@@ -173,6 +173,7 @@ class JsonView:
     def __init__(self, inp=None, out=None):
         self.inp, self.out = inp or sys.stdin, out or sys.stdout
         self.reasoning = 0
+        self.reopened = False        # a call of this reply opened a new model session (usage)
 
     def _emit(self, **event) -> None:
         self.out.write(json.dumps(event, ensure_ascii=False) + "\n")
@@ -187,6 +188,7 @@ class JsonView:
 
     def usage(self, **numbers) -> None:
         """One model call's numbers, for the client's status bar."""
+        self.reopened = self.reopened or numbers.get("session") not in (None, "kept")
         self._emit(type="usage", **numbers)
 
     def next_message(self) -> str | None:
@@ -395,6 +397,10 @@ TONE_MARK = re.compile(r"\[[ \t]*ton[eo][ \t]*:[^\]\n]{0,30}\] ?", re.IGNORECASE
 OPERATORS = {"drive", "corrections"}   # of prompts.sources: what the operator wants of me, never left out of a prompt
 
 
+def _session_open(cfg, held: dict) -> bool:
+    return bool(held.get("open")) and cfg.LLM_MODEL.partition("/")[0] in SESSION_CHANNELS
+
+
 def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dict | None) -> str:
     app = request.get("client") or "an app"
     voice = request.get("voice") is True
@@ -413,13 +419,18 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
             return held["system"]     # prepared for this very reply: not read all over again after the last word
     if held is not None and "at" in held:
         was, now = held["kept"], made_of(held["at"])
-        if was == now:
+        # What a message said is changed stays in this list: one changed back is said again (_turn_context).
+        said = held.get("changed_said") or {} if _session_open(cfg, held) else {}
+        if was == now and not said:
+            held.pop("changed", None)
             return held["system"]
-        changed = {k: v for k, v in now[1].items() if v != was[1].get(k)}
-        if was[0] == now[0] and not changed.keys() & OPERATORS and background.beside(state.root):
-            # My cycle works beside this conversation and writes what the prompt shows. Written again at each of its
-            # writes, the prompt would cost a new model session at almost every spoken turn: the message says what
-            # changed instead (_turn_context), and the prompt is written again once the cycle is over.
+        changed = {k: v for k, v in now[1].items() if v != was[1].get(k) or k in said}
+        if was[0] == now[0] and (_session_open(cfg, held)
+                                 or not changed.keys() & OPERATORS and background.beside(state.root)):
+            # A model session is open on this prompt. Written again, the prompt would make the model read everything
+            # again after the operator's last word (5.1 s to its first word against 2.1 s, 2026-12-26): the next
+            # message carries what changed instead (_turn_context), and the prompt is written again when the session
+            # is lost anyway. Without one, as before: kept only while my cycle beside this conversation writes.
             held["changed"] = changed
             return held["system"]
         held.pop("changed", None)
@@ -462,10 +473,10 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
 
     `held`: what one process keeps between the replies of a voice session (answer_loop, PLAN-voice §7). Its system
     prompt is built during warm-up or at the first reply and kept as it is, so the model's session is kept too (the Codex
-    channel keys it on the system prompt and the tools). It is written again — and that model session starts again —
-    whenever what it is made of changed: the app, its rules, spoken or typed, the tools and their descriptions (the
-    standing orders are in record_order's), and every file it shows (prompts.sources: goals, facts, self-model,
-    projects, corrections, surprises, commitments, drive…), whoever changed them. It is written as of its own time
+    channel keys it on the system prompt and the tools). It is written again whenever the app, its rules, spoken or
+    typed, or the tools and their descriptions (the standing orders are in record_order's) changed. A change in a file
+    it shows (prompts.sources: goals, facts, self-model, projects, corrections, surprises, commitments, drive…), whoever
+    made it, comes with the next message while that session is open (_turn_context), and in a new prompt otherwise. It is written as of its own time
     (prompts.KEPT_NOW). What changes at every reply — the time, what I did since my last conversation, journal entries
     and inbox messages written while the session was quiet, unwritten conversations — comes with each message instead
     (_turn_context). None: one reply, as before."""
@@ -476,10 +487,11 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
     talk_id = str(request.get("talk_id") or uuid.uuid4().hex[:12])
     app = request.get("client") or "an app"
     toolbox = _answer_toolbox(cfg, state, talk_id)
+    dialogue = _dialogue(request)
     with surprises.parsed_once(keep=held is not None):
+        if held is not None:
+            _goes_on(held, dialogue[:-1])
         system = _answer_prompt(cfg, state, toolbox, request, held)
-        dialogue = [{"role": m["role"], "content": _text(m.get("content"))}
-                    for m in request.get("messages", []) if m.get("role") in ("user", "assistant")]
         if not dialogue or dialogue[-1]["role"] != "user":
             view.error("the conversation must end with a user message")
             return
@@ -487,6 +499,7 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
                     "tools": len(toolbox.specs())})
         toolbox.reply_started = reply_started
         asked = dialogue[-1]["content"]
+        said_before = _words(dialogue)
         manner = _spoken_manner(request)
         manner_note = prompts.MANNER_NOTE.format(lines=manner) if manner else ""
         laps = [time.monotonic()]
@@ -517,6 +530,11 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
                      effort=getattr(cfg, "VOICE_REASONING_EFFORT", "") if voice else "")
     if held is not None and (reply is None or toolbox.reply_plan.get("cut")):
         held["open"] = None      # stopped half way, or ended with fewer tools: the session is not one to go on from
+    elif held is not None:
+        held["thread"] = [*said_before, ("assistant", (reply.content or "").strip())]      # _own_words
+        if view.reopened and held.pop("changed_said", None):
+            held["open"] = None  # the model started again from the conversation, without the changes earlier messages
+            #                      told it: the prompt is written again, and its session opened, before the next one
     if reply is not None:
         archive_read_inbox(state, toolbox.log[log_start:])
         said = TONE_MARK.sub("", reply.content or "") if voice else reply.content
@@ -531,6 +549,18 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
 def _inbox_names(state: State) -> set[str]:
     inbox = state.root / "inbox"
     return {p.name for p in inbox.glob("*.md")} if inbox.is_dir() else set()
+
+
+def _section_now(cfg, name: str, value: str) -> str:
+    """A section of prompts.sources as the prompt would show it now, within the same budget."""
+    text = json.loads(value)
+    text = text if isinstance(text, str) else json.dumps(text, ensure_ascii=False, default=str)
+    if not text.strip():
+        return "(empty now)"
+    if name == "goals":
+        return prompts.goals_text(text, cfg.GOALS_CHARS)
+    budget, keep, where = prompts.SECTIONS.get(name, (None, "head", ""))
+    return prompts.cut(text, budget, where, keep) if budget and keep in ("head", "tail") else text
 
 
 def _turn_context(cfg, state: State, talk_id: str, held: dict, threads: str = "", manner_note: str = "") -> str:
@@ -558,9 +588,14 @@ def _turn_context(cfg, state: State, talk_id: str, held: dict, threads: str = ""
     held["unwritten"] = unwritten
     said = held.get("changed_said") or {}
     if changed := sorted(k for k, v in (held.get("changed") or {}).items() if v != said.get(k)):
-        parts.append("Changed since the prompt above was written, by my cycle at work beside this conversation or by my own "
-                     f"replies: {', '.join(changed).replace('_', ' ')}. Where this message depends on them, read them "
-                     "again (my files, or search_memory).")
+        if _session_open(cfg, held):
+            parts.append("Changed since the prompt above was written. Each section below replaces the one there.\n\n"
+                         + "\n\n".join(f"## {k.replace('_', ' ').capitalize()}, as it is now\n\n"
+                                       f"{_section_now(cfg, k, held['changed'][k])}" for k in changed))
+        else:
+            parts.append("Changed since the prompt above was written, by my cycle at work beside this conversation or by my "
+                         f"own replies: {', '.join(changed).replace('_', ' ')}. Where this message depends on them, read "
+                         "them again (my files, or search_memory).")
         held["changed_said"] = dict(held["changed"])
     # With every message, unlike the rest: a model asked afresh each time (no session of its own) is sent the earlier
     # messages without what was added to them, and would know of no other thread from the second one on.
@@ -596,19 +631,56 @@ def _open(cfg, client: Client, toolbox: Toolbox, request: dict, held: dict) -> N
     key = hash((held["system"], json.dumps(_offered(toolbox), default=str)))
     if held.get("open") == key:
         return
-    so_far = [{"role": m["role"], "content": _text(m.get("content"))}
-              for m in request.get("messages", []) if m.get("role") in ("user", "assistant")]
+    so_far = _dialogue(request)
     ask = {"role": "user", "content": OPENING}
     reply = client.stream([{"role": "system", "content": held["system"]}, *so_far, ask], 1024, purpose=SESSION_OPENING,
                           tools=_offered(toolbox),
                           **({"reasoning_effort": effort} if (effort := cfg.VOICE_REASONING_EFFORT) else {}))
     if reply.tool_calls:          # it did something else: the next request starts a session of its own, as before
         return
+    held.pop("thread", None)
     held.update(open=key, opening=([ask, {"role": "assistant", "content": reply.content}], _words(so_far)))
+
+
+def _dialogue(request: dict) -> list[dict]:
+    return [{"role": m["role"], "content": _text(m.get("content"))}
+            for m in request.get("messages", []) if m.get("role") in ("user", "assistant")]
 
 
 def _words(dialogue: list[dict]) -> list[tuple[str, str]]:
     return [(m["role"], m["content"].strip()) for m in dialogue]
+
+
+def _goes_on(held: dict, dialogue: list[dict]) -> None:
+    """Forget the open model session when this conversation cannot go on in it (something before my last answer reads
+    otherwise, or was said since it was opened): it is read all again anyway, so the prompt is written again too, and
+    nothing told in that session counts as said."""
+    if not held.get("open"):
+        return
+    now, opening, thread = _words(dialogue), held.get("opening"), held.get("thread")
+    if opening and opening[1] == now:
+        return
+    if thread and (now == thread or _own_words(thread, [*dialogue, {"role": "user", "content": ""}])[:-1] != dialogue):
+        return
+    held["open"] = None
+    for name in ("prepared", "changed_said"):
+        held.pop(name, None)
+
+
+def _own_words(thread: list[tuple[str, str]], dialogue: list[dict]) -> list[dict]:
+    """The conversation with my last answer as the model session gave it, when the app now shows it otherwise (cut
+    where the operator interrupted it, with a reaction under it) or shows something after it (a typed message and its
+    answer): the session goes on only from its own words (planchannel), so the new message says how it reads now.
+    Unchanged when anything before that answer differs: then the model reads it all again."""
+    now, before = _words(dialogue[:-1]), len(thread) - 1
+    if now == thread or len(now) <= before or now[:before] != thread[:before]:
+        return dialogue
+    shown = now[before + 1:] if now[before] == thread[before] else now[before:]
+    says = "\n\n".join(f"[{'me' if role == 'assistant' else 'operator'}]\n{text}" for role, text in shown)
+    note = ("[SHAFT, how this conversation reads now, from my last answer on: it replaces what I remember of it]\n\n"
+            f"{says}\n\n[SHAFT, end of that: the new message follows]\n\n")
+    return [*({"role": role, "content": text} for role, text in thread),
+            {**dialogue[-1], "content": note + dialogue[-1]["content"]}]
 
 
 def _opened(held: dict | None, system: str, toolbox: Toolbox, dialogue: list[dict]) -> list[dict]:
@@ -620,8 +692,11 @@ def _opened(held: dict | None, system: str, toolbox: Toolbox, dialogue: list[dic
         return dialogue
     key = hash((system, json.dumps(_offered(toolbox), default=str)))
     opening, so_far = held.pop("opening", None) or (None, None)
+    thread = held.pop("thread", None)
     if held.get("open") != key or so_far != _words(dialogue[:-1]):
         opening = None
+        if held.get("open") == key and thread:
+            dialogue = _own_words(thread, dialogue)
     held["open"] = key
     return [*dialogue[:-1], *opening, dialogue[-1]] if opening else dialogue
 
@@ -636,6 +711,10 @@ def prepare(cfg, state: State, request: dict, held: dict, client: Client | None 
     ready = {k: v for k, v in held.items() if k != "prepared"}
     talk_id = str(request.get("talk_id") or "")
     toolbox = _answer_toolbox(cfg, state, talk_id)
+    if request.get("changed") is True and not ready.get("thread"):
+        ready["open"] = None      # the open model session still holds the unheard answer
+    if so_far := _dialogue(request):
+        _goes_on(ready, so_far)   # an answer cut where he interrupted it is told with the next message (_own_words)
     with surprises.parsed_once(keep=True):
         _answer_prompt(cfg, state, toolbox, request, ready)
         recovery.unwritten_context(state, cfg.OPERATOR_NAME, exclude=talk_id)
@@ -644,8 +723,6 @@ def prepare(cfg, state: State, request: dict, held: dict, client: Client | None 
         if text:
             corrections.closest(state.root, text)
     ready["prepared"] = (ready["asked"], time.monotonic())
-    if request.get("changed") is True:
-        ready["open"] = None      # the open model session still holds the unheard answer
     if not text and client is not None:
         try:
             _open(cfg, client, toolbox, request, ready)
@@ -817,7 +894,8 @@ def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, 
         view.usage(prompt_tokens=u.get("prompt_tokens") or 0, completion_tokens=out,
                    cached_tokens=(u.get("prompt_tokens_details") or {}).get("cached_tokens"),
                    seconds=round(ended - started, 2), first_token_s=round(first[0] - started, 2) if first else None,
-                   tokens_per_s=round(out / gen_s, 1) if gen_s > 0.5 and out else None, cost=u.get("cost"))
+                   tokens_per_s=round(out / gen_s, 1) if gen_s > 0.5 and out else None, cost=u.get("cost"),
+                   session=u.get("shaft_session"))      # a plan's model session: "kept", or why it was opened again
         return reply
 
     # What each call writes in notes/docs/ and notes/artifacts/: the reply's cards are what its own calls wrote, never
