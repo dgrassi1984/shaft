@@ -672,7 +672,8 @@ struct InstancesList: View {
                     .moveDisabled(true)
             }
             if let work {
-                WorkSidebarRow(counts: store.waiting, open: work)
+                WorkSidebarRow(counts: store.waiting,
+                               loading: !store.loaded && store.waiting == nil && store.error == nil, open: work)
                     .listRowInsets(SidebarMetrics.rowInsets)
                     .listRowSeparator(.hidden)
                     .listRowBackground(rowFill(selected: place == .work))

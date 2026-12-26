@@ -1091,7 +1091,11 @@ public final class APIClient: Sendable {
 
     /// The jobs an instance scheduled itself and its open promises (the Commitments page).
     public func commitments(_ instance: String) async throws -> InstanceCommitments {
-        try await get("/app/v1/commitments/\(instance)")
+        try await get("/app/v1/commitments/\(instance)", caching: true)
+    }
+
+    func commitments(_ instance: String, etag: String?) async throws -> Conditional<InstanceCommitments> {
+        try await conditionalGet("/app/v1/commitments/\(instance)", etag: etag, caching: true)
     }
 
     public func plan(_ instance: String, etag: String? = nil) async throws -> Conditional<CyclePlan> {
