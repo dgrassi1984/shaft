@@ -1,4 +1,5 @@
-"""An instance's logins: a service that takes a user name and a password, used without the instance ever seeing them.
+"""An instance's logins: a service that takes a user name and a password, used without the instance ever seeing the
+password or the session. The user name is no secret: it is not masked.
 
 A login is one entry of the instance's key store (core.read_secrets, `kind: "login"`), made in two steps by two people:
 
@@ -453,6 +454,12 @@ def masked(entry: dict, headers, raw: bytes) -> tuple[http.client.HTTPMessage, b
     return out, pattern.sub(MASKED.encode(), raw)
 
 
+def packed(headers) -> bool:
+    """Whether an answer is compressed: its values cannot be found in it to mask them. Any header line counts, in any
+    case (a replay's headers are a plain dict)."""
+    return any(v.strip().lower() not in ("", "identity") for v in _message(headers).get_all("Content-Encoding", []))
+
+
 def _message(headers) -> http.client.HTTPMessage:
     if isinstance(headers, http.client.HTTPMessage):
         return headers
@@ -660,8 +667,10 @@ def _sign_in(name: str, root: Path, key: str, entry: dict) -> dict:
         except urllib.error.HTTPError as e:
             status, rh, raw = e.code, e.headers, e.read(ANSWER_MAX)
     except Exception as e:                       # not an answer: nothing counted against the login
-        raise NotReady(f"could not sign in to {', '.join(rec['hosts'])}: "
-                       f"{mask_text(entry, f'{type(e).__name__}: {e}')[:300]}") from None
+        quotes = isinstance(e, (http.client.BadStatusLine, http.client.UnknownProtocol)) \
+            and not isinstance(e, http.client.RemoteDisconnected)   # what the service sent: never shown
+        why = broker.NOT_HTTP if quotes else mask_text(entry, f"{type(e).__name__}: {e}")[:300]
+        raise NotReady(f"could not sign in to {', '.join(rec['hosts'])}: {why}") from None
     finally:
         broker._granted.reset(token)
     answer = _json(raw)

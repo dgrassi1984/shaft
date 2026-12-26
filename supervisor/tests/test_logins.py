@@ -37,7 +37,8 @@ class FakeService:
     def __init__(self):
         self.logins, self.calls, self.n, self.life = [], [], 0, 3600
         self.session = None
-        self.down = False
+        self.down = self.garbled = False
+        self.packing = (("Content-Encoding", "gzip"),)
         self.moved = ""                          # where /user/login and /moved redirect to
         fake = self
 
@@ -53,9 +54,16 @@ class FakeService:
                 self.end_headers()
                 self.wfile.write(raw)
 
+            def _garble(self):               # not HTTP: http.client's error quotes this line
+                self.wfile.write(f"{PASSWORD} {MD5} {self.headers.get('X-Session')} "
+                                 f"{self.headers.get('Authorization')}\r\n\r\n".encode())
+                self.close_connection = True
+
             def _answer(self):
                 raw = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
                 path = urllib.parse.urlsplit(self.path).path
+                if path == "/user/login" and fake.garbled:
+                    return self._garble()
                 if path == "/user/login":
                     form = dict(urllib.parse.parse_qsl(raw))
                     fake.logins.append({"form": form, "headers": dict(self.headers), "raw": raw})
@@ -94,7 +102,9 @@ class FakeService:
                     return self._say(f"{PASSWORD} {fake.session}".encode("utf-16"),
                                      headers=(("X-Note", "utf-16"),))
                 if path == "/packed":
-                    return self._say(b"\x1f\x8b...", headers=(("Content-Encoding", "gzip"),))
+                    return self._say(b"\x1f\x8b...", headers=fake.packing)
+                if path == "/garbled":
+                    return self._garble()
                 if self.headers.get("X-Session") != fake.session:
                     return self._say({"error": {"code": 5, "msg": "Login session expired"}})
                 return self._say({"result": {"state": {"food": 1}}})
@@ -397,6 +407,41 @@ class NeverShownTest(LoginCase):
         out = self.call("http_request", url=self.service.base + "/packed", auth="petshop")
         self.assertFalse(out["ok"])
         self.assertIn("packed", out["error"])
+
+    def test_a_packed_answers_error_does_not_quote_its_encoding(self):
+        """The error quoted 20 characters of Content-Encoding unmasked: a service could repeat the password there."""
+        self.ready()
+        latin = PASSWORD.encode().decode("latin-1")
+        for packing in ((("Content-Encoding", latin),), (("content-encoding", MD5),),
+                        (("Content-Encoding", "identity"), ("Content-Encoding", "gzip"))):
+            self.service.packing = packing
+            for more in ({}, {"save_to": "drafts/a.bin"}):
+                out = self.call("http_request", url=self.service.base + "/packed", auth="petshop", **more)
+                self.assertFalse(out["ok"], packing)
+                self.assertIn("packed", out["error"])
+                self.assertNotIn(PASSWORD[:8], repr(out))
+                self.assertNotIn(MD5[:8], repr(out))
+
+    def test_a_replays_plain_headers_say_packed_in_any_case(self):
+        self.assertTrue(logins.packed({"content-encoding": "gzip"}))
+        self.assertFalse(logins.packed({"Content-Encoding": "identity"}) or logins.packed({}) or logins.packed(None))
+
+    def test_an_answer_that_is_not_http_is_not_quoted(self):
+        """http.client's error quotes the first line it got: for a login (its non-ASCII password read as Latin-1, so
+        no mask found it), for the sign-in and for an ordinary key."""
+        self.ready()
+        self.service.garbled = True
+        first = self.call("http_request", url=self.service.base + "/state", auth="petshop")
+        self.assertIn("could not sign in", first["error"])
+        self.service.garbled = False
+        self.get()
+        core.store_secret(self.root, "plain", "key-0123456789abcdef", ["127.0.0.1"], "Authorization", "Bearer")
+        said = [first] + [self.call("http_request", url=self.service.base + "/garbled", auth=a)
+                          for a in ("petshop", "plain")]
+        for out in said:
+            self.assertIn("does not start as HTTP", repr(out))
+            for value in (PASSWORD[:8], MD5[:8], self.service.session, "key-0123456789abcdef"):
+                self.assertNotIn(value, repr(out))
 
     def test_redaction_knows_the_password_its_forms_and_the_session_but_not_the_user_name(self):
         self.ready()

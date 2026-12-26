@@ -1436,6 +1436,7 @@ DESCRIBE_PROMPT = ("You describe an image for an AI assistant that cannot see it
 IMAGE_FILE_MAX = 30 * 1024 ** 2
 MAX_HANDOFFS_PER_RUN = 2
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+NOT_HTTP = "the service's answer does not start as HTTP does; nothing of it shown"
 SHOWN_HEADERS = ("content-type", "content-length", "location", "etag", "last-modified", "link", "retry-after")
 MAX_COMMANDS_PER_RUN = 40
 # The largest single file a `run` command may write: a backstop against one runaway file, not a disk quota. It was
@@ -4234,9 +4235,9 @@ class Broker:
             if not logins.same_use(entry, fresh):
                 raise PermissionError(f"key {auth!r} was changed while it was used: call again")
             entry = fresh
-        if rh and (packed := rh.get("Content-Encoding")) and packed.lower() != "identity":
-            raise RuntimeError(f"HTTP {status}: the answer came packed ({packed[:20]}), which cannot be checked for "
-                               "your login's values; nothing shown")
+        if logins.packed(rh):                        # its Content-Encoding is the service's text: not quoted
+            raise RuntimeError(f"HTTP {status}: the answer came packed, which cannot be checked for your login's "
+                               "password or session; nothing shown")
         rh, raw = logins.masked(entry, rh, raw)
         if save_to:
             return self._save_answer(save_to, status, rh, raw, None, lambda t: logins.mask_text(entry, t))
@@ -4279,6 +4280,10 @@ class Broker:
                 return resp.status, resp.headers, resp.read(limit + 1)
         except urllib.error.HTTPError as e:   # an API's own error is an answer, not a broker failure
             return e.code, e.headers, e.read(limit + 1)
+        except (http.client.BadStatusLine, http.client.UnknownProtocol) as e:
+            if not keyed or isinstance(e, http.client.RemoteDisconnected):
+                raise
+            raise RuntimeError(NOT_HTTP) from None   # the error quotes what the service sent, the key perhaps in it
 
     def _new_file(self, rel: str, arg: str) -> Path:
         """A path for a new file in its folder (`save_to`): relative, inside, not there yet. Checked before anything
