@@ -288,8 +288,11 @@ def corpus(root: Path) -> list[tuple[str, str]]:
     day = now.date()
     # Include all sources, their order, verdicts and the day. Expiry can happen within a day.
     snapshot = (str(root), repr((revisions, verdict_revision, correction_revision, day)))
-    if snapshot == _snapshot and (_snapshot_expiry is None or now <= _snapshot_expiry):
+    if (snapshot == _snapshot and (_snapshot_expiry is None or now <= _snapshot_expiry)
+            and (_surprise_folded is None or now >= _surprise_folded)):
         return _snapshot_docs.copy()
+    # An interrupted build must be done again whatever the files say next: each part gives up its mark before it changes.
+    _snapshot = ()
     verdicts = None
     docs = []
     for path, revision in revisions.items():
@@ -328,8 +331,9 @@ def corpus(root: Path) -> list[tuple[str, str]]:
             else:
                 rows = []
                 if is_episode:
-                    rows = (cached.rows if cached and cached.rows is not None and cached.revision[0] == revision
-                            else _episode_rows(raw))
+                    # The same bytes, not the same stat: a line may have been added since that was taken.
+                    rows = (cached.rows if cached and cached.rows is not None and cached.size
+                            and surprises.whole_lines(raw) == (cached.size, cached.digest) else _episode_rows(raw))
                 file_docs = _file_docs(root, path, verdicts or {}, rows)
                 cached = _File(key, file_docs, rows, _word_index(file_docs), _fold_rows(rows),
                                *surprises.whole_lines(raw))
@@ -350,6 +354,7 @@ def corpus(root: Path) -> list[tuple[str, str]]:
     if (surprise_revision != _surprise_revision
             or _surprise_expiry is not None and now > _surprise_expiry
             or _surprise_folded is not None and now < _surprise_folded):   # the clock went back: expired may be open
+        _surprise_revision = ()
         items = surprises.fold([row for p in episodes if p in revisions for row in _files[p].fold_rows], now)
         _surprise_docs = [(f"surprise {it['id']} ({it['opened'][:16]})", surprises.text(it)) for it in items.values()]
         _surprise_words = _word_index(_surprise_docs)
@@ -357,6 +362,7 @@ def corpus(root: Path) -> list[tuple[str, str]]:
                                 for it in items.values() if it["status"] == "open"), default=None)
         _surprise_folded, _surprise_revision = now, surprise_revision
     if correction_revision != _correction_revision:   # open and closed, so a closed one is still found (#11)
+        _correction_revision = ()
         try:
             _correction_docs = [corrections.doc(it) for it in corrections.fold(root).values()]
         except (OSError, ValueError) as e:   # a broken ledger must not stop search or recall
@@ -502,9 +508,10 @@ def _vectors(root: Path, texts: list[str]) -> list[array]:
         return _vector_ordered.copy()
     _vector_ordered = []
     if texts != _vector_texts:
-        _vector_texts = texts.copy()
+        _vector_texts = []           # until its keys are ready, so an interrupted search makes them again
         _vector_keys = [hashlib.sha1(t.encode()).hexdigest() for t in texts]
         _vector_live = set(_vector_keys)
+        _vector_texts = texts.copy()
     _load_vectors(path)
     missing = _vector_live - _decoded.keys()
     dead = _vector_records - len(_vector_live & _decoded.keys())
@@ -602,6 +609,8 @@ def _scores(qv: list[float], vecs: list[array]) -> list[tuple[float, int]]:
     if _sdot is None or any(len(v) != n or v.typecode != "f" for v in vecs):
         return [(exact(v), i) for i, v in enumerate(vecs)]
     q = (ctypes.c_float * n)(*qv)
+    if not all(map(math.isfinite, q)):
+        return [(exact(v), i) for i, v in enumerate(vecs)]
     scores = [_sdot(n, q, 1, v.buffer_info()[0], 1) for v in vecs]
     lost = (ctypes.c_float * n)(*map(operator.sub, qv, q))
     if any(lost):
