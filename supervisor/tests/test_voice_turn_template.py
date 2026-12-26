@@ -3,6 +3,7 @@ voice reasoning effort, both its episodes say `voice`, and a typed turn is uncha
 from __future__ import annotations
 
 import io
+import json
 import shutil
 import tempfile
 import unittest
@@ -60,11 +61,14 @@ class VoiceTurnTest(InstanceFixture, unittest.TestCase):
         for request, told in (({"voice": True, "tones": True}, True), ({"voice": True, "cowork": True, "tones": True}, True),
                               ({"voice": True}, False), ({"tones": True}, False)):
             with self.subTest(request=request):
-                bodies = self.answer(request, [{"content": "[tone: happy] It is sunny. [tone: calm] No rain."}])
+                bodies = self.answer(request, [{"content": "[tone: happy strong] It is *sunny*. [tone: calm] No rain."}])
                 self.assertEqual(prompts.TONE_NOTE in self.system(bodies[0]), told)
+                self.assertEqual(prompts.TONE_REMINDER in json.dumps(bodies[0]["messages"][-1], ensure_ascii=False), told)
+                asked = [e for e in self.episodes() if e.get("kind") == "talk" and e["role"] == "user"][-1]["content"]
+                self.assertNotIn(prompts.TONE_REMINDER, asked)
                 said = [e for e in self.episodes() if e.get("kind") == "talk"][-1]["content"]
                 if request.get("voice"):
-                    self.assertEqual(said, "It is sunny. No rain.")
+                    self.assertEqual(said, "It is sunny. No rain." if told else "It is *sunny*. No rain.")
 
     def test_voice_effort_reaches_every_model_call_of_a_voice_turn_and_never_a_typed_one(self):
         """Bug guarded: VOICE_REASONING_EFFORT ignored on a spoken reply (M0: low cut the first word from 3.3 s to

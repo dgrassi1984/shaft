@@ -32,8 +32,8 @@ class ReaderTest(unittest.TestCase):
             pieces = [reader.feed(MARKED[i:i + size]) for i in range(0, len(MARKED), size)] + [reader.finish()]
             self.assertEqual("".join(pieces), CLEAN, size)
             self.assertFalse([p for p in pieces if "[" in p], size)
-            self.assertEqual(tones.of("wisp", "Ce l'abbiamo fatta!"), "happy", size)
-            self.assertEqual(tones.of("wisp", "Però il disco è pieno."), "sorry", size)
+            self.assertEqual(tones.of("wisp", "Ce l'abbiamo fatta!").tone, "happy", size)
+            self.assertEqual(tones.of("wisp", "Però il disco è pieno.").tone, "sorry", size)
 
     def test_what_is_no_mark_is_kept(self):
         for text in ("See [the notes](https://example.com) and [1].", "An open [", "[to", "[done] Fatto.", "a [tone] of"):
@@ -43,49 +43,129 @@ class ReaderTest(unittest.TestCase):
     def test_an_unknown_tone_is_taken_out_and_neutral_and_an_italian_one_understood(self):
         reader = tones.Reader("wisp")
         self.assertEqual(reader.feed("[tone: angry] Uno due. [Tono: Perplesso] Tre quattro."), "Uno due. Tre quattro.")
-        self.assertIsNone(tones.of("wisp", "Uno due."))
-        self.assertEqual(tones.of("wisp", "Tre quattro."), "puzzled")
+        self.assertIsNone(tones.of("wisp", "Uno due.").tone)
+        self.assertEqual(tones.of("wisp", "Tre quattro.").tone, "puzzled")
 
     def test_a_tone_covers_its_own_sentence_only(self):
         tones.Reader("wisp").feed(MARKED)
         for other in ("Il resto è come ieri.", "Fatto.", "Ce", "Ce l'abbiamo", "", "…"):
-            self.assertIsNone(tones.of("wisp", other), other)
-        self.assertIsNone(tones.of("other", "Ce l'abbiamo fatta!"))
+            self.assertIsNone(tones.of("wisp", other).tone, other)
+        self.assertIsNone(tones.of("other", "Ce l'abbiamo fatta!").tone)
 
     def test_the_sentence_is_found_as_the_app_renders_it(self):
         tones.Reader("wisp").feed("[tone: calm] **Il sig. Rossi** arriva alle [nove](https://example.com). Poi vediamo.")
-        self.assertEqual(tones.of("wisp", "Il sig. Rossi arriva alle nove."), "calm")
+        self.assertEqual(tones.of("wisp", "Il sig. Rossi arriva alle nove.").tone, "calm")
         tones.Reader("wisp").feed("[tone: happy] [voice] Fatto.")
-        self.assertEqual(tones.of("wisp", "Fatto."), "happy")
+        self.assertEqual(tones.of("wisp", "Fatto.").tone, "happy")
 
     def test_a_sentence_later_said_plainly_is_neutral(self):
         """Bug guarded: "Yes." said happily once made every plain "Yes." of the next hour happy, and so did another
         sentence with the same first words (Codex review)."""
         tones.Reader("wisp").feed("[tone: happy] Yes. [tone: happy] I can see the sun.")
         tones.Reader("wisp").feed("Yes. I can see the problem.")
-        self.assertIsNone(tones.of("wisp", "Yes."))
-        self.assertIsNone(tones.of("wisp", "I can see the problem."))
-        self.assertEqual(tones.of("wisp", "I can see the sun."), "happy")
+        self.assertIsNone(tones.of("wisp", "Yes.").tone)
+        self.assertIsNone(tones.of("wisp", "I can see the problem.").tone)
+        self.assertEqual(tones.of("wisp", "I can see the sun.").tone, "happy")
 
     def test_a_sentence_that_starts_with_a_link_and_a_long_text(self):
         tones.Reader("wisp").feed("[tone: happy] [The report](https://example.com/a) works.")
-        self.assertEqual(tones.of("wisp", "The report works."), "happy")
+        self.assertEqual(tones.of("wisp", "The report works.").tone, "happy")
         tones.Reader("wisp").feed("[tone: calm] Fine. " + "a " * 100_000)
-        self.assertEqual(tones.of("wisp", "Fine."), "calm")
+        self.assertEqual(tones.of("wisp", "Fine.").tone, "calm")
         self.assertLessEqual(sum(len(p[1]) for p in tones._texts["wisp"][-1][1]), tones.KEPT_CHARS)
 
     def test_the_last_tone_of_a_repeated_sentence_wins_and_an_old_one_is_forgotten(self):
         tones.Reader("wisp").feed("[tone: happy] Fatto. ")
         tones.Reader("wisp").feed("[tone: calm] Fatto. ")
-        self.assertEqual(tones.of("wisp", "Fatto."), "calm")
+        self.assertEqual(tones.of("wisp", "Fatto.").tone, "calm")
         with mock.patch.object(tones, "KEPT_S", -1):
-            self.assertIsNone(tones.of("wisp", "Fatto."))
+            self.assertIsNone(tones.of("wisp", "Fatto.").tone)
 
     def test_every_tone_has_a_sound_a_mark_and_the_templates_own_strip(self):
-        self.assertEqual(set(speech.ZONOS_TONES), set(tones.TONES))
+        self.assertEqual(set(speech.ZONOS_TONES), {None, *tones.TONES})
+        self.assertEqual(set(speech.ZONOS_STRONG), set(tones.TONES))
         for tone in tones.TONES:
             self.assertIn(f"[tone: {tone}]", prompts.TONE_NOTE)
         self.assertEqual(talk.TONE_MARK.sub("", MARKED), CLEAN)
+        self.assertTrue(talk.LEANT.pattern.endswith(tones._LEAN.pattern))
+
+
+class DeliveryTest(unittest.TestCase):
+    """A strong tone, the word leant on, and the pause where the tone changes."""
+
+    TEXT = ("[tone: warm strong] Ci siamo. Il conto è *già* chiuso, già da ieri. [tone: firm] Partiamo *domani*. "
+            "[tone: firm] Alle nove. [tone: calm forte] Con calma.")
+
+    def setUp(self):
+        self.enterContext(mock.patch.object(tones, "_texts", {}))
+
+    def test_every_cut_of_the_stream_takes_the_asterisks_out_and_keeps_how_each_sentence_is_said(self):
+        clean = "Ci siamo. Il conto è già chiuso, già da ieri. Partiamo domani. Alle nove. Con calma."
+        for size in range(1, len(self.TEXT) + 1):
+            reader = tones.Reader("wisp")
+            pieces = [reader.feed(self.TEXT[i:i + size]) for i in range(0, len(self.TEXT), size)] + [reader.finish()]
+            self.assertEqual("".join(pieces), clean, size)
+            self.assertFalse([p for p in pieces if "*" in p], size)
+            for sentence, said in (("Ci siamo.", ("warm", True, None, False, False)),
+                                   ("Il conto è già chiuso, già da ieri.", (None, False, ("già", 0), True, True)),
+                                   ("Partiamo domani.", ("firm", False, ("domani", 0), True, True)),
+                                   ("Alle nove.", ("firm", False, None, False, True)),
+                                   ("Con calma.", ("calm", True, None, True, True))):
+                self.assertEqual(tones.of("wisp", sentence), said, (size, sentence))
+
+    def test_other_asterisks_are_kept_however_the_stream_is_cut(self):
+        """Bugs guarded (Codex review): code lost its asterisks, and so did a product cut right before one."""
+        for text, clean in (*((t, t) for t in (
+                "**Fatto** e basta.", "* uno\n* due", "2*3*4", "2 *3* 4", "a * b * c", "a*b* + c", "`*x*`", "Usa `ls *report*`.",
+                "``` \nls *report* \n``` ", "Fine *", "***tutto***", "*aperto e", "f(*args)")),
+                ("Dico «*questo*», (*non altro*).", "Dico «questo», (non altro)."), ("`a` *poi* `*b*`", "`a` poi `*b*`"),
+                ("un ` solo\ne *poi*", "un ` solo\ne poi")):
+            for size in range(1, len(text) + 1):
+                reader = tones.Reader()
+                self.assertEqual("".join(reader.feed(text[i:i + size]) for i in range(0, len(text), size)) + reader.finish(),
+                                 clean, (text, size))
+            if "\ne *poi" not in text:
+                self.assertEqual(talk.LEANT.sub(lambda m: m[1] or m[2], text), clean)
+        self.assertEqual(tones.strip("[tone: calm] Un *corsivo*.", lean=False), "Un *corsivo*.")
+
+    def test_the_second_of_two_equal_words_can_be_the_one_leant_on(self):
+        text = "Prima no, e no è no."
+        tones.Reader("wisp").feed("Prima no, e no è *no*.")
+        said = tones.of("wisp", text)
+        self.assertEqual(said.lean, ("no", 2))
+        self.assertEqual(speech.lean_at(said, text), (17, 19))
+
+    def test_a_sentence_of_its_own_is_found_before_the_same_words_in_another(self):
+        tones.Reader("wisp").feed("Ho detto *no*. No.")
+        self.assertIsNone(tones.of("wisp", "No.").lean)
+
+    def test_sentences_end_where_the_apps_end_them(self):
+        tones.Reader("wisp").feed("[tone: happy] Il sig. Rossi arriva. Poi parto. [tone: warm] «Bene!» Allora vado.")
+        self.assertEqual(tones.of("wisp", "Il sig. Rossi arriva.").tone, "happy")
+        for sentence, tone in (("Poi parto.", None), ("«Bene!»", "warm"), ("Allora vado.", None)):
+            said = tones.of("wisp", sentence)
+            self.assertEqual((said.tone, said.turn), (tone, True), sentence)
+
+    def test_a_delivery_tag_is_no_sentence(self):
+        for text in ("[voice] [tone: warm] Ciao!", "[tone: warm] [voice] Ciao!"):
+            tones.Reader("wisp").feed(text)
+            self.assertEqual(tones.of("wisp", "Ciao!"), ("warm", False, None, False, False), text)
+
+    def test_what_the_engine_is_asked(self):
+        self.assertEqual(speech.steering(None, "Fatto."), {})
+        self.assertEqual(speech.steering(tones.PLAIN, "Fatto."), {"controls": speech.ZONOS_TONES[None]})
+        self.assertEqual(speech.steering(tones.Said("happy", True), "Fatto."), {"controls": speech.ZONOS_STRONG["happy"]})
+
+    def test_the_word_leant_on_is_found_again_as_it_is_written_out_for_the_voice(self):
+        """Bugs guarded (Codex review): a respelled word lost its emphasis, and a time written out took another's."""
+        def leant(text, word, before=0):
+            said = tones.Said(lean=(word, before))
+            write = lambda t: speech.respell(speech.prepare(t), "zonos")
+            spans = speech.steering(said, text, speech.lean_at(said, text), write).get("control_spans")
+            return spans and write(text)[spans[0]["start"]:spans[0]["end"]]
+        self.assertEqual(leant("Cambia il font.", "font"), "fònt")
+        self.assertEqual(leant("Alle 9:30, nove minuti dopo.", "nove"), "nove")
+        self.assertEqual(leant("Va bene così.", "bene"), "bene")
 
 
 class SpeechToneTest(test_speech.SpeechTest):
@@ -114,14 +194,40 @@ class SpeechToneTest(test_speech.SpeechTest):
     def test_a_marked_sentence_is_said_in_its_tone_and_the_others_plainly(self):
         voices.assign("example", "it", GIOVANNI, "operator")
         self.assertEqual(self.said("Ce l'abbiamo fatta!"), speech.ZONOS_TONES["happy"])
-        self.assertIsNone(self.said("Il resto è come ieri."))
+        self.assertEqual(self.said("Il resto è come ieri."), speech.ZONOS_TONES[None])
         self.assertEqual(self.said("Però il disco è pieno."), speech.ZONOS_TONES["sorry"])
         voices.set_emotion("example", False)
         self.assertIsNone(self.said("Ce l'abbiamo fatta!"))
 
-    def test_another_instances_voice_or_an_engine_without_tones_stays_neutral(self):
+    def test_a_pause_comes_before_a_sentence_in_another_tone_only(self):
+        voices.assign("example", "it", GIOVANNI, "operator")
+        sizes = {text: len(b"".join(self.post(text, GIOVANNI).stream))
+                 for text in ("Ce l'abbiamo fatta!", "Il resto è come ieri.", "Però il disco è pieno.")}
+        first, *later = sizes.values()
+        self.assertGreater(first, 0)
+        for size in later:
+            self.assertGreater(size, first)
+
+    def test_a_word_is_leant_on_in_its_own_language_part_only(self):
+        voices.assign("example", "it", GIOVANNI, "operator")
+        text = "Il test è pronto, and the test is what you should run."
+        self.assertEqual(len(speech.segments(text)), 2)
+        for marked, spans in ((text.replace("test", "*test*", 1), [True, False]),
+                              (text.replace("the test", "the *test*"), [False, True])):
+            tones.Reader("example").feed(marked)
+            self.fake.bodies.clear()
+            self.said(text)
+            self.assertEqual(["control_spans" in b for b in self.fake.bodies], spans)
+
+    def test_a_pause_alone_is_not_audio(self):
+        """Bug guarded (Codex review): an engine that gave nothing passed for a sentence of silence."""
+        voices.assign("example", "it", GIOVANNI, "operator")
+        self.fake.audio = b""
+        self.assertEqual(self.post("Però il disco è pieno.", GIOVANNI).status, 503)
+
+    def test_another_instances_voice_or_an_engine_without_tones_is_told_no_tone(self):
         voices.assign("other", "it", GIOVANNI, "operator")
-        self.assertIsNone(self.said("Ce l'abbiamo fatta!"))
+        self.assertEqual(self.said("Ce l'abbiamo fatta!"), speech.ZONOS_TONES[None])
         voices.assign("example", "it", POCKET, "operator")
         self.said("Ce l'abbiamo fatta!", POCKET)
         self.assertFalse(voices.tones_wanted("example"))
@@ -185,8 +291,8 @@ class RelayToneTest(stream_fixtures.VoiceTest):
         self.assertEqual(answer["content"], CLEAN)
         self.assertNotIn("tone", json.dumps(answer["activity"]))
         self.assertNotIn("tone:", json.dumps(web_chat.build("wisp", chat, [])))
-        self.assertEqual(tones.of("wisp", "Guardo."), "calm")
-        self.assertEqual(tones.of("wisp", "Però il disco è pieno."), "sorry")
+        self.assertEqual(tones.of("wisp", "Guardo.").tone, "calm")
+        self.assertEqual(tones.of("wisp", "Però il disco è pieno.").tone, "sorry")
         self.assertIs(self.fake.bodies()[-1]["tones"], True)
         self.assertEqual(web_chat._api_messages(chat, voiced=True)[-1]["content"], MARKED)   # the model's session goes on
         self.assertEqual(web_chat._api_messages(chat, voiced=False)[-1]["content"], CLEAN)   # a typed reply copies none

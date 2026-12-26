@@ -911,17 +911,23 @@ Italian server voices switch to English synthesis for clear English clauses whil
 
 ### Emotion in the voice
 
-With a ZONOS voice, an instance can say a sentence in a tone: happy, sorry, urgent, calm or puzzled. It chooses the tone
-as it writes a spoken reply, by beginning the sentence with a mark such as `[tone: happy]`. The supervisor
-(`supervisor/tones.py`) takes the marks out before the reply is shown, streamed or saved, and remembers which sentence
-had which. When an app asks for that sentence's audio, the server finds the tone from its text, so it works in voice
-mode, CarPlay, Co-work and on the watch without the app knowing. A sentence without a mark is neutral, and so is one that
-is read aloud more than an hour later. The latest reply that has a sentence decides: said happily once and plainly
-later, it is plain. Tone adds no wait.
+With a ZONOS voice, an instance chooses how it says each sentence of a spoken reply: happy, warm, curious, puzzled, firm,
+urgent, calm or sorry. It begins the sentence with a mark such as `[tone: happy]`, or `[tone: happy strong]` when the
+moment calls for it, and leans on a word by putting it between asterisks. A sentence without a mark is said in a lively
+ordinary voice, and a short pause comes where the tone changes. The instance is also told to write for the ear: one thing
+per sentence, in the words of someone talking.
+
+The supervisor (`supervisor/tones.py`) takes the marks and the asterisks out before the reply is shown, streamed or saved,
+and remembers how each sentence is said. When an app asks for that sentence's audio, the server finds it from the text, so
+it works in voice mode, CarPlay, Co-work and on the watch without the app knowing. A sentence read aloud more than an hour
+later has no tone. The latest reply that has a sentence decides: said happily once and plainly later, it is plain.
+
+ZONOS says each sentence on its own, and two in a row can differ by 10 dB. `supervisor/loudness.py` brings each one near
+the same volume while it streams, with or without emotion. It listens to the first 0.2 seconds of voice to set the volume.
 
 The voice stays the one chosen in the instance's voice settings, where the voices that can do this are marked. With any
 other voice the instance is not told about tones and every sentence is neutral. **Emotion in the voice**, in the same
-settings, switches it off; the instance can also do so when asked (`voice_emotion`). Giovanni is available from both
+settings, switches all of it off; the instance can also do so when asked (`voice_emotion`). Giovanni is available from both
 engines: Pocket's is neutral, and ZONOS's is made from a clip of it (`supervisor/speech_voices/`).
 
 ## Notes from your Claude sessions (`shaft mcp`)
