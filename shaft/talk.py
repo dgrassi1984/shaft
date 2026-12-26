@@ -392,6 +392,8 @@ FRESH_S = 20    # a kept prompt that `prepare` checked this recently is taken as
 
 
 TONE_MARK = re.compile(r"\[[ \t]*ton[eo][ \t]*:[^\]\n]{0,30}\] ?", re.IGNORECASE)   # prompts.TONE_NOTE: how, not what I said
+# Nor the word I leant on, between asterisks outside code (as supervisor/tones.py); capture 1 is what stays.
+LEANT = re.compile(r"(```.*?(?:```|\Z)|`[^`\n]*`)|(?<![^\s(\[\"“«'’])\*([^\W\d_](?:[^*\n`]{0,38}[^\W_])?)\*(?![\w*])", re.DOTALL)
 
 
 OPERATORS = {"drive", "corrections"}   # of prompts.sources: what the operator wants of me, never left out of a prompt
@@ -501,13 +503,14 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
         asked = dialogue[-1]["content"]
         said_before = _words(dialogue)
         manner = _spoken_manner(request)
-        manner_note = prompts.MANNER_NOTE.format(lines=manner) if manner else ""
+        manner_note = "\n\n".join([*([prompts.MANNER_NOTE.format(lines=manner)] if manner else []),
+                                   *([prompts.TONE_REMINDER] if voice and request.get("tones") is True else [])])
         laps = [time.monotonic()]
         try:
             if held is not None:
                 now = _turn_context(cfg, state, talk_id, held, _app_rules(request, held)[1], manner_note)
             else:
-                now = prompts.TURN_CONTEXT.format(operator=cfg.OPERATOR_NAME, context=manner_note) if manner else ""
+                now = prompts.TURN_CONTEXT.format(operator=cfg.OPERATOR_NAME, context=manner_note) if manner_note else ""
             laps.append(time.monotonic())
             recalled = memory.recall(state.root, asked,
                                      shown=system + "\n" + now + "\n".join(m["content"] for m in dialogue))
@@ -539,6 +542,8 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
     if reply is not None:
         archive_read_inbox(state, toolbox.log[log_start:])
         said = TONE_MARK.sub("", reply.content or "") if voice else reply.content
+        if voice and request.get("tones") is True:
+            said = LEANT.sub(lambda m: m[1] or m[2], said)
         state.append_episode({"kind": "talk", "talk_id": talk_id, "role": "assistant", "content": said,
                               "reasoning": reply.reasoning, "tools": toolbox.log[log_start:], "usage": reply.usage,
                               "reply_plan": toolbox.reply_plan,

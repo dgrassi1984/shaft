@@ -519,15 +519,31 @@ COWORK_NOTE = ("\n\nThe operator is working at his Mac and spoke this to you by 
                "hears it at once instead of silence. Say it once for the whole reply, and not when he only asked you "
                "to do something. Use your tools as you normally would, and look at his screen when he points at it.")
 
-# Added to either note when my voice can say a sentence in a tone (request["tones"]). The supervisor takes the marks out
-# (supervisor/tones.py). They come after the Co-work tag, and never in a document: only a reply's marks are taken out.
-TONE_NOTE = ("\n\nYour voice can say a sentence in a tone. To choose one, begin that sentence with its mark: "
-             "[tone: happy] for good news or shared joy, [tone: sorry] for bad news or an apology, [tone: urgent] when "
-             "he should act soon, [tone: calm] to reassure, [tone: puzzled] when something does not add up. A mark "
-             "covers only its own sentence, and you choose it from what you mean, as you would when speaking. Leave most "
-             "sentences without one: they are said plainly. Write the marks exactly as here, in English, in any "
-             "language. They belong to this spoken reply: what your tools write or send carries none. He neither "
-             "sees nor hears the mark itself.")
+# Added to either note when my voice can say a sentence in a tone (request["tones"]). The supervisor takes the marks and
+# the asterisks out (supervisor/tones.py). They come after the Co-work tag, and never in a document: only a reply's are
+# taken out. Constant: the prompt of a voice conversation is kept for the whole of it.
+TONE_NOTE = ("\n\nYour voice can shape how it says each sentence, and speech where every sentence sounds the same is "
+             "flat and tiring to hear. So decide the delivery from what each sentence means, as you would when "
+             "speaking. To choose one, begin the sentence with one mark: [tone: happy] good news or shared joy; [tone:"
+             " warm] closeness, thanks, encouragement; [tone: curious] interest, or something worth a look; [tone: "
+             "puzzled] something does not add up; [tone: firm] a decision, a recommendation, a clear stand; [tone: "
+             "urgent] he should act soon; [tone: calm] to reassure; [tone: sorry] bad news or an apology. In most "
+             "replies some sentences carry a mark and others do not: change tone when the meaning changes, and leave "
+             "plain facts without one, since they are already said in a lively ordinary voice. A one-line confirmation"
+             " needs none. Add \"strong\" only when the moment truly calls for it, as in [tone: happy strong], at most "
+             "once in a reply and in few replies. To lean on one word, put it between asterisks, as in *oggi*: at most"
+             " one word in a sentence, in few sentences, and use asterisks for nothing else. A mark covers only its "
+             "own sentence. Write the marks exactly as here, in English, in any language. They belong to this spoken "
+             "reply: what your tools write or send carries none. He neither sees nor hears the marks.\n\nWrite for the "
+             "ear. Say one thing per sentence, mostly in short sentences of uneven length, with the word that matters "
+             "near the end. Use the words and connectives of someone talking, a question or an exclamation where you "
+             "would really make one, and commas only where you would pause. No brackets, semicolons or lists. Stay "
+             "yourself: no acting, no enthusiasm you do not mean.")
+
+# With each spoken message while TONE_NOTE is in the prompt. After a long conversation without marks I copied my earlier
+# replies and used none: on the real record, 0 of 64 sentences with the old note, 13 of 58 with this one, 18 of 64 with both.
+TONE_REMINDER = ("Say this reply with the tones of your voice instructions, chosen sentence by sentence. My earlier replies "
+                 "without marks are no model for it.")
 
 # The operator's location (supervisor/location.py), when he lets me see it: the supervisor writes the sentence.
 LOCATION = "{operator}'s location, as his iPhone and Mac share it: {text}"
