@@ -171,7 +171,9 @@ events): waited, start-up, its context (launch to `ready`), memory recall (`read
 (each call's seconds and time to first token), the tools by name, saving and commit (the answer to the end) and the
 rest, for example `ember: reply «Budget» took 121s: waited 44s, start-up 1s, prompt 8s, memory 2s, model 46s in 9 calls
 (first token 3.2s), tools 13s (commit_to 5s), finish 3s, other 4s`. A row of a spoken turn says `spoken`
-(`talk` or `cowork`), and `first_words_s` is when its first text came. What only the device knows, the time from the
+(`talk` or `cowork`), and `first_words_s` is when its first text came. On a plan's model, `session` says what the
+first model call did with the open model session: `kept` went on in it; `new`, `model`, `prompt`, `tools`, `effort`,
+`history`, `stopped` or `ended` say why the whole context was read again. What only the device knows, the time from the
 operator's last word to the turn's send and to the first sound, comes from the app and goes to
 `.supervisor/voice_timings.jsonl` ([app API](app-api.md) §6.4). Each row also goes to
 `.supervisor/reply_timings.jsonl`, and the web chat's stream gets it in its last chunk (`timing`): the chat keeps it on

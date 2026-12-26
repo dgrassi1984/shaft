@@ -11,6 +11,7 @@ import unittest
 from unittest import mock
 
 from supervisor import claudecli as claude, core, planchannel
+from supervisor.tests.process_helpers import plain_usage
 from supervisor.tests.test_grokcli import assistant, png_image
 from supervisor.tests.test_planbridge import require_sockets
 
@@ -162,7 +163,7 @@ class ChannelTest(unittest.TestCase):
     def test_text_repeat_extend_and_launch_isolation(self):
         first = self.channel.complete(body())
         self.assertEqual(assistant(first)['content'], 'hello')
-        self.assertEqual(first['usage'], {'prompt_tokens': 14, 'completion_tokens': 813})
+        self.assertEqual(plain_usage(first), {'prompt_tokens': 14, 'completion_tokens': 813})
         self.assertEqual(self.record.call_args.kwargs['cache'], {'cached_input_tokens': 3,
             'cache_write_tokens': 2, 'reasoning_tokens': 13, 'api_equivalent_usd': .0123})
         self.assertIsNone(self.record.call_args.args[4])
@@ -193,7 +194,7 @@ class ChannelTest(unittest.TestCase):
     def test_duplicate_message_inputs_and_final_output_reconciliation(self):
         self.scenario(mode='duplicate')
         reply = self.channel.complete(body())
-        self.assertEqual(reply['usage'], {'prompt_tokens': 14, 'completion_tokens': 813})
+        self.assertEqual(plain_usage(reply), {'prompt_tokens': 14, 'completion_tokens': 813})
         self.assertEqual(self.record.call_args.kwargs['cache']['cached_input_tokens'], 3)
 
     def test_effort_model_system_and_tools_changes_restart(self):
@@ -456,12 +457,12 @@ class ChannelTest(unittest.TestCase):
         self.real_bridge(mode='parallel')
         messages = body()['messages']
         first = self.channel.complete(body(messages))
-        self.assertEqual(first['usage'], {'prompt_tokens': 12, 'completion_tokens': 40})
+        self.assertEqual(plain_usage(first), {'prompt_tokens': 12, 'completion_tokens': 40})
         pid = self.channel._process.pid
         for n, reply in enumerate([first, None]):
             if n:
                 reply = self.channel.complete(body(messages))
-                self.assertEqual(reply['usage'], {'prompt_tokens': 0, 'completion_tokens': 0})
+                self.assertEqual(plain_usage(reply), {'prompt_tokens': 0, 'completion_tokens': 0})
                 self.assertFalse(self.channel._step.usage_received)
                 self.assertTrue(reply['shaft_same_turn'])
             calls = assistant(reply)['tool_calls']
@@ -471,7 +472,7 @@ class ChannelTest(unittest.TestCase):
             messages += [assistant(reply), {'role': 'tool', 'tool_call_id': calls[0]['id'], 'content': str(n)}]
         final = self.channel.complete(body(messages))
         self.assertEqual(assistant(final)['content'], 'answered')
-        self.assertEqual(final['usage'], {'prompt_tokens': 16, 'completion_tokens': 773})
+        self.assertEqual(plain_usage(final), {'prompt_tokens': 16, 'completion_tokens': 773})
         self.assertEqual(self.channel._process.pid, pid)
         self.assertEqual([r['bridge_result']['result']['content'] for r in self.wire() if 'bridge_result' in r],
                          [[{'type': 'text', 'text': '0'}], [{'type': 'text', 'text': '1'}]])

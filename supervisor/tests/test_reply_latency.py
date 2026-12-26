@@ -88,6 +88,14 @@ class TimingTest(unittest.TestCase):
         self.assertIn("(what happened since 0.5s, recall 1.25s, corrections 0.25s)",
                       " ".join(web_chat.timing_lines({**s, "memory_s": 2.0})))
 
+    def test_the_first_calls_model_session_is_kept(self):
+        """2026-12-26: whether the model read everything again could only be guessed from a slow first token."""
+        for told, kept in (("history", "history"), ("kept", "kept"), ("<b>", None), (None, None)):
+            t = api.Timing(api.Waits())
+            t.event({"type": "usage", "seconds": 2, "first_token_s": 1, "session": told})
+            t.event({"type": "usage", "seconds": 2, "first_token_s": 1, "session": "kept"})
+            self.assertEqual(t.summary().get("session"), kept, told)
+
     def test_a_reply_that_never_started_is_all_waiting(self):
         clock = iter([0.0, 0.0, 12.0])
         with mock.patch("supervisor.api.time.monotonic", lambda: next(clock)):

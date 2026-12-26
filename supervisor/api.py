@@ -239,6 +239,11 @@ class Waits:
 REPLY_TIMINGS = "reply_timings.jsonl"   # one row per finished reply: where its time went (Timing)
 
 
+# What the reply's first model call did with the plan's model session (planchannel._why_reopened): "kept" went on in
+# the open one; any other word says why the model read the whole context again.
+SESSIONS = ("kept", "new", "model", "prompt", "tools", "effort", "stopped", "ended", "history")
+
+
 class Timing:
     """Where one reply's time went, from the agent's own events as the API receives them (2026-12-14: a reply took
     two minutes at the median and nobody could say whether the model, a tool or a queue held it). Phases, in order:
@@ -254,6 +259,7 @@ class Timing:
         self.worded: float | None = None                     # the reply's first text: what a listener hears first
         self.prepared: dict[str, float] = {}                 # the agent's own parts of `memory`
         self.calls: list[tuple[float, float | None]] = []   # (seconds, first_token_s) of each model call
+        self.session: str | None = None                     # the first call's model session: SESSIONS
         self.tools: dict[str, list[float]] = {}              # name -> seconds of each run
         self.running: dict[str, list[float]] = {}            # name -> start times of runs not ended yet
 
@@ -267,6 +273,8 @@ class Timing:
         elif t == "status" and ev.get("phase") == "waiting for the model" and self.asked is None:
             self.asked = now
         elif t == "usage":
+            if not self.calls and ev.get("session") in SESSIONS:
+                self.session = ev["session"]
             try:
                 seconds = max(0.0, float(ev.get("seconds") or 0))
                 first = ev.get("first_token_s")
@@ -313,6 +321,8 @@ class Timing:
                "finish_s": r(finish)}
         if self.worded is not None:
             out["first_words_s"] = r(self.worded - self.waits.t0)
+        if self.session is not None:
+            out["session"] = self.session
         out.update(self.prepared)
         known = sum(out[k] for k in ("waited_s", "startup_s", "prompt_s", "memory_s", "model_s", "tools_s",
                                      "finish_s"))
