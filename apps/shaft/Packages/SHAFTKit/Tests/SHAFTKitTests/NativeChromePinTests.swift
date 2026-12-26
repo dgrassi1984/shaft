@@ -169,6 +169,7 @@ struct NativeChromePinTests {
         #expect(!cowork.contains("ThreadRail"))
 
         let session = try shared("Shared/Root/SessionViews.swift")
+        #expect(session.contains("if group == nil {\n            CoworkRow(thread: thread,"))
         let rowStart = try #require(session.range(of: "private func threadRowBody("))
         let rowTail = session[rowStart.upperBound...]
         let rowEnd = try #require(rowTail.range(of: "\n    }\n"))
