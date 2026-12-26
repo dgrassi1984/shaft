@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -117,15 +118,15 @@ class DeliveryTest(unittest.TestCase):
         """Bugs guarded (Codex review): code lost its asterisks, and so did a product cut right before one."""
         for text, clean in (*((t, t) for t in (
                 "**Fatto** e basta.", "* uno\n* due", "2*3*4", "2 *3* 4", "a * b * c", "a*b* + c", "`*x*`", "Usa `ls *report*`.",
-                "``` \nls *report* \n``` ", "Fine *", "***tutto***", "*aperto e", "f(*args)")),
-                ("Dico «*questo*», (*non altro*).", "Dico «questo», (non altro)."), ("`a` *poi* `*b*`", "`a` poi `*b*`"),
+                "``` \nls *report* \n``` ", "~~~\nls *x* \n~~~\n", "``ls *x*``", "a ~ *", "Fine *", "***tutto***", "*aperto e", "f(*args)")),
+                ("Dico «*questo*», (*non altro*).", "Dico «questo», (non altro)."), ("`a` *poi* `*b*`", "`a` poi `*b*`"), ("e *a [b] ora* qui", "e a [b] ora qui"),
                 ("un ` solo\ne *poi*", "un ` solo\ne poi")):
             for size in range(1, len(text) + 1):
                 reader = tones.Reader()
                 self.assertEqual("".join(reader.feed(text[i:i + size]) for i in range(0, len(text), size)) + reader.finish(),
                                  clean, (text, size))
             if "\ne *poi" not in text:
-                self.assertEqual(talk.LEANT.sub(lambda m: m[1] or m[2], text), clean)
+                self.assertEqual(talk.LEANT.sub(lambda m: m[1] or m[4], text), clean)
         self.assertEqual(tones.strip("[tone: calm] Un *corsivo*.", lean=False), "Un *corsivo*.")
 
     def test_the_second_of_two_equal_words_can_be_the_one_leant_on(self):
@@ -138,6 +139,8 @@ class DeliveryTest(unittest.TestCase):
     def test_a_sentence_of_its_own_is_found_before_the_same_words_in_another(self):
         tones.Reader("wisp").feed("Ho detto *no*. No.")
         self.assertIsNone(tones.of("wisp", "No.").lean)
+        tones.Reader("wisp").feed("[tone: happy] Go. *Home* is ready. Go home.")
+        self.assertEqual(tones.of("wisp", "Go home."), (None, False, None, False, True))
 
     def test_sentences_end_where_the_apps_end_them(self):
         tones.Reader("wisp").feed("[tone: happy] Il sig. Rossi arriva. Poi parto. [tone: warm] «Bene!» Allora vado.")
@@ -146,7 +149,19 @@ class DeliveryTest(unittest.TestCase):
             said = tones.of("wisp", sentence)
             self.assertEqual((said.tone, said.turn), (tone, True), sentence)
 
+        tones.Reader("wisp").feed("[tone: warm] Il titolo è “Sig.” prima del nome. Poi torno.")
+        self.assertTrue(tones.of("wisp", "Poi torno.").turn)
+
+    def test_a_long_text_is_searched_quickly(self):
+        """Bug guarded (Codex review): 8 s for one sentence of a long reply, and each sentence is looked up."""
+        tones.Reader("wisp").feed("*Go*. " * 4000)
+        start = time.process_time()
+        tones.of("wisp", "Missing.")
+        self.assertLess(time.process_time() - start, 0.5)
+
     def test_a_delivery_tag_is_no_sentence(self):
+        tones.Reader("wisp").feed("[voice] [tone: warm] Usa [note] per questo.")
+        self.assertEqual(tones.of("wisp", "Usa [note] per questo.").tone, "warm")
         for text in ("[voice] [tone: warm] Ciao!", "[tone: warm] [voice] Ciao!"):
             tones.Reader("wisp").feed(text)
             self.assertEqual(tones.of("wisp", "Ciao!"), ("warm", False, None, False, False), text)
@@ -166,6 +181,7 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(leant("Cambia il font.", "font"), "fònt")
         self.assertEqual(leant("Alle 9:30, nove minuti dopo.", "nove"), "nove")
         self.assertEqual(leant("Va bene così.", "bene"), "bene")
+        self.assertEqual(leant("Ci vediamo 3 gen alle 9:30.", "alle"), "alle")
 
 
 class SpeechToneTest(test_speech.SpeechTest):

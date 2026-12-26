@@ -24,9 +24,9 @@ def level(samples, start: float = 0.05) -> float:
     return 10 * math.log10(sum(x * x for x in part) / len(part))
 
 
-def said(samples: array.array, size: int = 5000) -> tuple[array.array, float]:
+def said(samples: array.array, size: int = 5000, later: bool = True) -> tuple[array.array, float]:
     """The levelled audio, and how much of it had come in when the first of it went out."""
-    leveler, raw, out, first = loudness.Leveler(RATE), samples.tobytes(), b"", None
+    leveler, raw, out, first = loudness.Leveler(RATE, later), samples.tobytes(), b"", None
     for i in range(0, len(raw), size * 4):
         out += leveler.feed(raw[i:i + size * 4])
         if out and first is None:
@@ -44,26 +44,28 @@ class LevelerTest(unittest.TestCase):
         self.assertLess(abs(level(loud) - level(quiet)), 1)
         self.assertLess(abs(level(quiet, 0.05) - loudness.TARGET_DB), 1.5)
 
-    def test_it_is_level_from_the_first_word_and_starts_soon(self):
-        out, first = said(voice(-32))
-        self.assertLess(abs(level(out[:round(0.5 * RATE)]) - loudness.TARGET_DB), 2)
-        self.assertLess(first, 0.05 + loudness.ENOUGH_S + 0.15)
+    def test_a_first_sentence_is_never_held_back_and_settles_within_the_first_word(self):
+        """Bug guarded: on a busy Mac the wait for its volume put the first word off by 0.3 s."""
+        leveler, sound = loudness.Leveler(RATE), voice(-32)
+        self.assertTrue(leveler.feed(sound[:RATE // 50].tobytes()))
+        out = said(sound, later=False)[0]
+        self.assertLess(abs(level(out[round(0.25 * RATE):round(0.8 * RATE)], 0) - loudness.TARGET_DB), 2)
+
+    def test_a_later_sentence_is_level_from_its_start_and_waits_a_moment(self):
+        self.assertLess(abs(level(said(voice(-32))[0][:round(0.3 * RATE)]) - loudness.TARGET_DB), 2)
+        now = [100.0]
+        with mock.patch.object(loudness.time, "monotonic", lambda: now[0]):
+            leveler, sound = loudness.Leveler(RATE, True), voice(-25, 0.5).tobytes()
+            self.assertEqual(leveler.feed(sound), b"")
+            now[0] += loudness.WAIT_S + 0.01
+            self.assertTrue(leveler.feed(sound))
 
     def test_a_click_neither_holds_the_sentence_back_nor_makes_it_quieter(self):
         """Bug guarded (Codex review): after one loud block the quieter voice was no voice, and nothing came out."""
         click = array.array("f", [0.6 * math.sin(i / 47) for i in range(441)])
         out, first = said(click + voice(-31, 3.0, 0))
         self.assertLess(first, 2 * loudness.ENOUGH_S)
-        self.assertGreater(level(out, 0.1), -31 + 5)
-
-    def test_the_first_sentence_waits_less_than_a_later_one(self):
-        for later, wait in loudness.WAIT_S.items():
-            now = [100.0]
-            with mock.patch.object(loudness.time, "monotonic", lambda: now[0]):
-                leveler, sound = loudness.Leveler(RATE, later), voice(-25, 0.5).tobytes()
-                self.assertEqual(leveler.feed(sound), b"")
-                now[0] += wait + 0.01
-                self.assertTrue(leveler.feed(sound))
+        self.assertLess(abs(level(out, 0.1) - loudness.TARGET_DB), 2)
 
     def test_every_sample_comes_out_once_however_the_stream_is_cut(self):
         for seconds in (0.0, 0.003, 0.1, 0.7):
