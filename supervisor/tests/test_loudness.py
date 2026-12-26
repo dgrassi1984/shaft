@@ -38,6 +38,9 @@ def said(samples: array.array, size: int = 5000, later: bool = True) -> tuple[ar
 
 
 class LevelerTest(unittest.TestCase):
+    def setUp(self):     # the wait for a volume is over only when a test says so, however busy the Mac is
+        self.enterContext(mock.patch.object(loudness.time, "monotonic", lambda: 100.0))
+
     def test_a_sentence_11_db_quieter_than_the_last_comes_out_as_loud(self):
         """Bug guarded: after a lively "yours!" the next sentence dropped by 11 dB (the operator, 2026-12-26)."""
         loud, quiet = said(voice(-21))[0], said(voice(-32))[0]
