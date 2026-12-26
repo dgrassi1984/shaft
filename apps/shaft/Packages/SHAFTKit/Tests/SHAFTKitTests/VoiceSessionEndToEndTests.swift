@@ -198,15 +198,20 @@ final class VoiceSessionEndToEndTests: XCTestCase {
             await session.end()
             let text = try XCTUnwrap(turns.first).text
             XCTAssertTrue(text.lowercased().hasPrefix("il documento è pronto"), text)
-            let kept = try XCTUnwrap(server.flatMap { Self.manner(in: $0.dir) }, "nothing kept for \(text)")
+            let manner = try XCTUnwrap(server.flatMap { Self.manner(in: $0.dir) }, "nothing kept for \(text)")
+            let kept = try XCTUnwrap((manner["phrases"] as? [[String: Any]])?.first)
             XCTAssertEqual(kept["ending"] as? String, ending, "\(kept)")
             // Said only when the transcriber did not write the question itself (it often does not).
             XCTAssertEqual(kept["reads_as"] as? String, mark == "?" && !text.contains("?") ? "question" : nil, "\(kept)")
+            // The first words heard: there is no usual voice yet, and the server is told so (issue 504).
+            let status = manner["not_compared"] as? [String: String]
+            XCTAssertEqual(status, ["pitch": "learning", "loudness": "learning", "pace": "learning", "pauses": "learning"])
+            XCTAssertNil(manner["turn"])
             server?.stop()
         }
     }
 
-    /// The first phrase of the `manner` kept with a turn, in the server's chat files.
+    /// The `manner` kept with a turn, in the server's chat files.
     private static func manner(in dir: URL) -> [String: Any]? {
         let files = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
         for file in files where file.pathExtension == "json" {
@@ -214,8 +219,8 @@ final class VoiceSessionEndToEndTests: XCTestCase {
                   let chat = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let turns = chat["turns"] as? [[String: Any]] else { continue }
             for turn in turns {
-                if let manner = turn["manner"] as? [String: Any], let phrases = manner["phrases"] as? [[String: Any]] {
-                    return phrases.first
+                if let manner = turn["manner"] as? [String: Any], manner["phrases"] is [[String: Any]] {
+                    return manner
                 }
             }
         }

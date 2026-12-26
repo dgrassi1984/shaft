@@ -360,6 +360,15 @@ the pauses and the length of the words. The text is never changed, only numbers 
 the instance's own voice, text that does not fit the sound) is left out. **Notice how I say it**, in an instance's
 Settings → Voice, switches it off. Dictation into a text field, the web and the Android app do not measure it.
 
+Pauses, pace, pitch, pitch movement and loudness are compared with the speaker's usual ones: running medians of the
+turns measured so far, recent ones weighing more, kept in memory as counts for as long as the listening session lives.
+Until enough was heard, the message says that there was nothing to compare with (`not_compared`), rather than leaving it
+out. Usual loudness is kept for each microphone and level (`MicrophoneInput`, asked once a second and
+when a turn is measured), so changing either
+stops only that comparison. A difference in the whole turn is sent once (`turn`), and a phrase carries only what is its
+own. Pace is letters a second without the pauses. A word of two letters counts as stressed only when it stands out from
+both its neighbours, since its place is an estimate. Another person's voice in the room is not told apart.
+
 ### Voice against the fixture server
 
 Voice mode asks for the microphone and speech recognition the first time it opens, and needs the

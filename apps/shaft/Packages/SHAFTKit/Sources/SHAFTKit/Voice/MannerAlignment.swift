@@ -103,7 +103,7 @@ enum MannerAlignment {
     }
 
     /// How long a word takes, in letters: a number is read out, an h is not.
-    private static func weight(_ word: Substring) -> Double {
+    static func weight(_ word: Substring) -> Double {
         word.reduce(0.5) { sum, letter in
             if letter.isNumber { return sum + 4 }
             return letter.isLetter && letter.lowercased() != "h" ? sum + 1 : sum

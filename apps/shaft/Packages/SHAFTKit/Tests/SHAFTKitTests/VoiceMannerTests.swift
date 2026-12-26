@@ -209,13 +209,21 @@ struct VoiceMannerTests {
         #expect(baseline.phrases.first?.pitch == nil)
         #expect(baseline.phrases.first?.loudness == nil)
         #expect(baseline.phrases.first?.pace == nil)
+        // Too early to compare is said, not left to read as "as usual".
+        #expect(baseline.turn == nil)
+        #expect(baseline.notCompared == .init(pitch: .learning, loudness: .learning, pace: .learning, pauses: .learning))
 
         try feed(&tracker, from: 7.5, to: 9, tones: [Tone(range: 7.7...8.85, hz: 230, amplitude: 0.22)])
         let summary13 = tracker.summary(words: [], text: "one two three four", from: 7.7, to: 8.85)
         let changed = try #require(summary13)
-        #expect(changed.phrases.first?.pitch == .higher)
-        #expect(changed.phrases.first?.loudness == .louder)
-        #expect(changed.phrases.first?.pace == .faster)
+        // One phrase is the whole turn: the difference is said once, of the turn.
+        #expect(changed.turn?.pitch == .higher)
+        #expect(abs((changed.turn?.pitchSt ?? 0) - 6.3) < 0.5)
+        #expect(changed.turn?.loudness == .louder)
+        #expect(abs((changed.turn?.loudnessDb ?? 0) - 7.8) < 1.5)
+        #expect(changed.turn?.pace == .faster)
+        #expect(changed.phrases.allSatisfy { $0.pitch == nil && $0.loudness == nil && $0.pace == nil })
+        #expect(changed.notCompared == .init(pauses: .learning))
 
         tracker.reset()
         try feed(&tracker, from: 9, to: 10.5, tones: [Tone(range: 9.2...10.3, hz: 230, amplitude: 0.22)])
@@ -224,6 +232,247 @@ struct VoiceMannerTests {
         #expect(reset.phrases.first?.pitch == nil)
         #expect(reset.phrases.first?.loudness == nil)
         #expect(reset.phrases.first?.pace == nil)
+        // Too early to compare is said, not left to read as "as usual".
+        #expect(reset.turn == nil)
+        #expect(reset.notCompared == .init(pitch: .learning, loudness: .learning, pace: .learning, pauses: .learning))
+    }
+
+    // MARK: - Against the speaker's usual voice (issue 504)
+
+    private struct Said {
+        var words: [TranscriptEvent.Word] = []
+        var tones: [Tone] = []
+        var end = 0.0
+    }
+
+    /// Words said one after the other from `start`, each of `wordS`, with a pause of `pauses[index]` before it.
+    private func said(_ texts: [String], from start: Double, wordS: Double = 0.4, pauses: [Int: Double] = [:],
+                      hz: Double = 160, amplitude: Double = 0.12, loud: Set<Int> = [], higher: Set<Int> = []) -> Said {
+        var result = Said(end: start)
+        for (index, text) in texts.enumerated() {
+            let from = result.end + (pauses[index] ?? 0), to = from + wordS
+            result.words.append(.init(text: " " + text, said: from...to))
+            // A dip between words, too short to be a pause.
+            result.tones.append(Tone(range: (from + 0.01)...(to - 0.01), hz: higher.contains(index) ? hz * 1.4 : hz,
+                                     amplitude: loud.contains(index) ? amplitude * 2.5 : amplitude))
+            result.end = to
+        }
+        return result
+    }
+
+    private static let usualWords = (0..<24).map { _ in "parole" }
+
+    /// Someone who has spoken for some seconds, pausing `pause` after every third word.
+    private func acquainted(pause: Double, wordS: Double = 0.4, input: String? = nil) throws -> (MannerTracker, Double) {
+        let pauses = Dictionary(uniqueKeysWithValues: stride(from: 3, to: Self.usualWords.count, by: 3).map { ($0, pause) })
+        let usual = said(Self.usualWords, from: 0.3, wordS: wordS, pauses: pauses)
+        var tracker = MannerTracker()
+        if let input { tracker.hears(through: input, at: 0) }
+        try feed(&tracker, to: usual.end + 0.3, tones: usual.tones)
+        _ = tracker.summary(words: usual.words, text: "", from: 0.3, to: usual.end)
+        return (tracker, usual.end + 0.3)
+    }
+
+    private func turn(_ said: Said, after start: Double, in tracker: inout MannerTracker) throws -> SpokenManner? {
+        try feed(&tracker, from: start, to: said.end + 0.3, tones: said.tones)
+        return tracker.summary(words: said.words, text: "", from: said.words[0].said.lowerBound, to: said.end)
+    }
+
+    @Test func theSamePauseMeansMoreFromSomeoneWhoHardlyPauses() throws {
+        var results: [Double: SpokenManner.Phrase?] = [:]
+        for usual in [0.2, 0.6] {
+            var (tracker, now) = try acquainted(pause: usual)
+            let said = said(["ci", "vediamo", "forse", "domani", "mattina"], from: now + 0.2, pauses: [3: 0.6])
+            let manner = try #require(try turn(said, after: now, in: &tracker))
+            #expect(manner.notCompared?.pauses == nil)
+            results[usual] = manner.phrases.first { $0.text.hasPrefix("domani") }
+        }
+        let brisk = try #require(results[0.2] ?? nil)
+        #expect(brisk.pauseBeforeS == 0.6)
+        #expect(brisk.pauseUsualS == 0.2)
+        let slow = try #require(results[0.6] ?? nil)
+        #expect(slow.pauseBeforeS == nil)
+        #expect(slow.pauseUsualS == nil)
+
+        // Nobody known yet: the pause, and that there is nothing to set it against.
+        var tracker = MannerTracker()
+        let first = said(["ci", "vediamo", "forse", "domani", "mattina"], from: 0.3, pauses: [3: 0.6])
+        let manner = try #require(try turn(first, after: 0, in: &tracker))
+        #expect(manner.phrases.last?.pauseBeforeS == 0.6)
+        #expect(manner.phrases.last?.pauseUsualS == nil)
+        #expect(manner.notCompared?.pauses == .learning)
+    }
+
+    @Test func pausesAreNotCountedAsSlowSpeech() throws {
+        var (tracker, now) = try acquainted(pause: 0.2)
+        let said = said((0..<9).map { _ in "parole" }, from: now + 0.2, pauses: [3: 0.45, 6: 0.45])
+        let manner = try #require(try turn(said, after: now, in: &tracker))
+        #expect(manner.turn?.pace == nil)
+        #expect(manner.phrases.allSatisfy { $0.pace == nil })
+    }
+
+    @Test func aSlowTurnIsSaidOnceAndOneLoudPhraseIsItsOwn() throws {
+        var (tracker, now) = try acquainted(pause: 0.2)
+        let slow = said((0..<9).map { _ in "parole" }, from: now + 0.2, wordS: 0.52, pauses: [3: 0.6, 6: 0.6])
+        let whole = try #require(try turn(slow, after: now, in: &tracker))
+        #expect(whole.turn?.pace == .slower)
+        #expect(abs((whole.turn?.pacePct ?? 0) + 23) <= 3)
+        #expect(whole.phrases.count == 3)
+        #expect(whole.phrases.allSatisfy { $0.pace == nil })
+
+        now = slow.end + 0.3
+        let one = said((0..<9).map { _ in "parole" }, from: now + 0.2, pauses: [3: 0.6, 6: 0.6], loud: [3, 4, 5])
+        let local = try #require(try turn(one, after: now, in: &tracker))
+        #expect(local.turn?.loudness == nil)
+        #expect(local.phrases.map(\.loudness) == [nil, .louder, nil])
+        #expect(abs((local.phrases[1].loudnessDb ?? 0) - 8) <= 1.5)
+    }
+
+    @Test func anotherMicrophoneOrLevelStopsOnlyTheComparisonOfLoudness() throws {
+        var (tracker, now) = try acquainted(pause: 0.2, input: "built-in 10")
+        tracker.hears(through: "built-in 10", at: now)
+        // The change is noticed a while after the turn began: what was heard since the last look may be of either.
+        let changed = said(["ci", "vediamo", "forse", "domani", "mattina"], from: now + 0.2, amplitude: 0.35)
+        try feed(&tracker, from: now, to: changed.end + 0.3, tones: changed.tones)
+        tracker.hears(through: "headset 10", at: changed.end)
+        let measured = tracker.summary(words: changed.words, text: "", from: now + 0.2, to: changed.end)
+        let manner = try #require(measured)
+        #expect(manner.turn?.loudness == nil)
+        #expect(manner.notCompared == .init(loudness: .inputChanged))
+
+        // Back on the first one, its usual level is still known.
+        now = changed.end + 0.3
+        tracker.hears(through: "headset 10", at: now)
+        tracker.hears(through: "built-in 10", at: now + 0.05)
+        let back = said(["ci", "vediamo", "forse", "domani", "mattina"], from: now + 0.2, amplitude: 0.35)
+        let again = try #require(try turn(back, after: now, in: &tracker))
+        #expect(again.turn?.loudness == .louder)
+        #expect(again.notCompared == nil)
+    }
+
+    /// "OK?" alone: that it rose is said, and that it was too short to set against the usual voice.
+    @Test func aBareQuestionRisesAndIsNotCompared() throws {
+        var (tracker, now) = try acquainted(pause: 0.2)
+        try feed(&tracker, from: now, to: now + 1, tones: [Tone(range: (now + 0.2)...(now + 0.65), endHz: 270)])
+        now += 0.2
+        let measured = tracker.summary(words: [.init(text: "OK", said: now...(now + 0.45))], text: "OK", from: now, to: now + 0.45)
+        let manner = try #require(measured)
+        #expect(manner.phrases.first?.ending == .rising)
+        #expect(manner.phrases.first?.readsAs == .question)
+        #expect(manner.turn == nil)
+        #expect(manner.notCompared == .init(pitch: .unmeasured, loudness: .unmeasured, pace: .unmeasured))
+    }
+
+    /// Two phrases each too short to compare do not add up to a difference of the whole message.
+    @Test func phrasesTooShortToCompareSayNothingOfTheWhole() throws {
+        var (tracker, now) = try acquainted(pause: 0.2)
+        let short = said(["ma", "dai", "va", "bene"], from: now + 0.2, wordS: 0.24, pauses: [2: 0.6],
+                         amplitude: 0.35, higher: [0, 1, 2, 3])
+        let manner = try #require(try turn(short, after: now, in: &tracker))
+        #expect(manner.turn == nil)
+        #expect(manner.notCompared == .init(pitch: .unmeasured, loudness: .unmeasured, pace: .unmeasured))
+
+        // One short phrase beside a long one does not keep the long one from speaking for the message.
+        now = short.end + 0.3
+        let mostly = said(["parole", "parole", "parole", "parole", "bene"], from: now + 0.2, pauses: [4: 0.6], amplitude: 0.35)
+        let long = try #require(try turn(mostly, after: now, in: &tracker))
+        #expect(long.turn?.loudness == .louder)
+        #expect(long.notCompared == nil)
+    }
+
+    /// An ending corrected by octaves can climb past what the server takes, which would cost the whole note.
+    @Test func aPitchChangeStaysWithinWhatTheServerTakes() {
+        #expect(MannerTracker.semitones(44.214) == 36)
+        #expect(MannerTracker.semitones(-44.214) == -36)
+        #expect(MannerTracker.semitones(5.04) == 5)
+    }
+
+    /// The server refuses a note with a number out of its range (supervisor/manner.py), so none may leave with one.
+    @Test func aVeryLongPauseStaysWithinWhatTheServerTakes() throws {
+        var tracker = MannerTracker()
+        let said = said(["bene", "allora", "quindi", "vengo", "anche", "domani"], from: 0.3, pauses: [3: 75])
+        let manner = try #require(try turn(said, after: 0, in: &tracker))
+        #expect(manner.phrases.last?.pauseBeforeS == 60)
+    }
+
+    /// On this Mac's own microphone, if it has one: asked twice it is the same, or loudness would never be compared.
+    @Test func theMicrophoneInUseIsNamedTheSameEachTime() {
+        let input = MicrophoneInput.current()
+        #expect(MicrophoneInput.current() == input)
+        #expect(input?.isEmpty != true)
+        #expect(MicrophoneInput.level(0.701) == MicrophoneInput.level(0.699))
+        #expect(MicrophoneInput.level(0.7) != MicrophoneInput.level(0.8))
+    }
+
+    @Test func aNoisyPartIsCountedNotTakenAsFlat() throws {
+        var tracker = MannerTracker()
+        let said = said(["bene", "allora", "quindi", "vengo", "anche", "domani"], from: 0.3, pauses: [3: 0.8])
+        try feed(&tracker, to: said.end + 0.3, tones: said.tones)
+        let playing = (said.words[3].said.lowerBound - 0.05)...(said.end)
+        let measured = tracker.summary(words: said.words, text: "", from: 0.3, to: said.end, excluding: [playing])
+        let manner = try #require(measured)
+        #expect(manner.phrases.map(\.text) == ["bene allora quindi"])
+        #expect(manner.unmeasured == 1)
+    }
+
+    @Test func movingThePitchMoreThanUsualIsSaidOfTheTurn() throws {
+        var tracker = MannerTracker()
+        var now = 0.0
+        for index in 0..<8 {
+            // The seventh only falls more at the end, which is not a livelier voice; the eighth moves throughout.
+            let lively = index == 7
+            var tones = (0..<4).map { step in
+                Tone(range: (now + 0.3 + Double(step) * 0.4)...(now + 0.69 + Double(step) * 0.4),
+                     hz: step.isMultiple(of: 2) ? 160 : lively ? 260 : 175)
+            }
+            tones.append(Tone(range: (now + 1.9)...(now + 2.4), endHz: index == 6 ? 80 : 140))
+            try feed(&tracker, from: now, to: now + 2.7, tones: tones)
+            let manner = tracker.summary(words: [], text: "vengo anche domani mattina", from: now + 0.3, to: now + 2.4)
+            #expect(manner?.turn?.pitchRange == (lively ? .wider : nil))
+            now += 2.7
+        }
+    }
+
+    /// The same words, one or the other stressed: the span is the right one, also for a word of two letters.
+    @Test(arguments: [["oggi", "vengo", "io"], ["io", "vengo", "oggi"], ["domani", "io", "vengo"]])
+    func stressFindsTheShortWordToo(_ texts: [String]) throws {
+        for stressed in texts.indices {
+            let said = said(texts, from: 0.3, wordS: 0.3, loud: [stressed], higher: [stressed])
+            var tracker = MannerTracker()
+            let manner = try #require(try turn(said, after: 0, in: &tracker))
+            #expect(manner.phrases.map(\.text) == [texts.joined(separator: " ")])
+            #expect(manner.phrases.first?.stressed == [texts[stressed]])
+        }
+    }
+
+    /// A short word whose neighbour is loud too, or that is loudest where they meet, may only be next to the one stressed.
+    @Test func aShortWordBesideALoudOneIsNotCalledStressed() throws {
+        var tracker = MannerTracker()
+        // "la" is given a piece of "casa", which is the one stressed.
+        try feed(&tracker, to: 2, tones: [Tone(range: 0.3...0.4, hz: 160, amplitude: 0.1),
+                                          Tone(range: 0.41...0.8, hz: 230, amplitude: 0.3),
+                                          Tone(range: 0.82...1.5, hz: 160, amplitude: 0.1)])
+        let words: [TranscriptEvent.Word] = [.init(text: " la", said: 0.3...0.6), .init(text: " casa", said: 0.6...0.95),
+                                             .init(text: " nuova", said: 0.95...1.5)]
+        let manner = tracker.summary(words: words, text: "", from: 0.3, to: 1.5)
+        #expect(manner?.phrases.first?.stressed?.contains("la") != true)
+    }
+
+    @Test func theUsualVoiceFollowsTheSpeakerOverTime() throws {
+        var tracker = MannerTracker()
+        var now = 0.0
+        func speak(_ hz: Double, times: Int) throws -> SpokenManner? {
+            var last: SpokenManner?
+            for _ in 0..<times {
+                try feed(&tracker, from: now, to: now + 30.4, tones: [Tone(range: (now + 0.2)...(now + 30.2), hz: hz)])
+                last = tracker.summary(words: [], text: "vengo anche domani", from: now + 0.2, to: now + 30.2)
+                now += 30.4
+            }
+            return last
+        }
+        _ = try speak(150, times: 10)
+        #expect(try speak(200, times: 1)?.turn?.pitch == .higher)
+        #expect(try speak(200, times: 8)?.turn?.pitch == nil)
     }
 
     @Test func tinyAndLargeChunksAcrossPCMFormatsAgree() throws {
@@ -280,6 +529,33 @@ struct VoiceMannerTests {
             "stressed", "confidence", "reads_as", "reads_as_confidence"
         ])
         #expect(try SHAFTJSON.decoder().decode(SpokenManner.self, from: data) == manner)
+    }
+
+    /// The names the server takes (supervisor/manner.py).
+    @Test func jsonContractOfTheComparisons() throws {
+        var turn = SpokenManner.Shift()
+        turn.pitch = .higher; turn.pitchSt = 3
+        turn.loudness = .louder; turn.loudnessDb = 6
+        turn.pace = .slower; turn.pacePct = -20
+        turn.pitchRange = .wider; turn.pitchRangeSt = 9; turn.pitchRangeUsualSt = 5
+        var phrase = SpokenManner.Phrase(text: "domani", pauseBeforeS: 0.6, pitch: .higher, loudness: .louder, pace: .slower,
+                                         confidence: .high)
+        phrase.pauseUsualS = 0.2; phrase.pitchSt = 3; phrase.loudnessDb = 6; phrase.pacePct = -20
+        let manner = SpokenManner(phrases: [phrase], turn: turn, notCompared: .init(loudness: .inputChanged, pauses: .learning),
+                                  unmeasured: 2)
+        let data = try SHAFTJSON.encoder().encode(manner)
+        let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(Set(json.keys) == ["phrases", "turn", "not_compared", "unmeasured"])
+        #expect(Set(try #require(json["turn"] as? [String: Any]).keys) == [
+            "pitch", "pitch_st", "loudness", "loudness_db", "pace", "pace_pct", "pitch_range", "pitch_range_st",
+            "pitch_range_usual_st"
+        ])
+        #expect(json["not_compared"] as? [String: String] == ["loudness": "input_changed", "pauses": "learning"])
+        let first = try #require((json["phrases"] as? [[String: Any]])?.first)
+        #expect(Set(first.keys) == ["text", "confidence", "pause_before_s", "pause_usual_s", "pitch", "pitch_st", "loudness",
+                                    "loudness_db", "pace", "pace_pct"])
+        #expect(try SHAFTJSON.decoder().decode(SpokenManner.self, from: data) == manner)
+        #expect(try JSONDecoder().decode(SpokenManner.self, from: JSONEncoder().encode(manner)) == manner)
     }
 
     @Test func tenSecondsOfVoicedAnalysisIsFarFasterThanRealTime() throws {

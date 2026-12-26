@@ -3251,7 +3251,7 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
         turn["mid"] = mid
     if voice:
         turn["via"] = "voice"
-        if isinstance(manner, dict) and manner.get("phrases"):
+        if isinstance(manner, dict) and (manner.get("phrases") or manner.get("turn") or manner.get("parts")):
             turn["manner"] = manner
     # A message sent while the reply is being stopped (Stop, or a voice turn that talked over it) is never an
     # interjection: the stopped reply would not answer it, and a stopped reply's unheard interjections get no reply of

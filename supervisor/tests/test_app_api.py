@@ -1915,10 +1915,15 @@ class SendTest(AppTest):
         for call in logged.call_args_list:
             self.assertNotIn(secret_content, str(call))
 
-        # Queue passes manner when switch is on.
+        # Queue passes manner when switch is on (including turn-only payloads).
         r_q = self.send(mode="queue", text="va bene", mid="m-spoken-q", cid=cid, voice="1", manner=good)
         self.assertEqual(r_q.status, 200, r_q.body)
         self.assertEqual([p["text"] for p in web_chat.load(cid)["queued"][-1]["manner"]["phrases"]], ["va bene"])
+        turn_only = json.dumps({"phrases": [], "turn": {"pace": "slower", "pace_pct": -20}})
+        r_turn = self.send(mode="queue", text="piano", mid="m-spoken-turn", cid=cid, voice="1", manner=turn_only)
+        self.assertEqual(r_turn.status, 200, r_turn.body)
+        self.assertEqual(web_chat.load(cid)["queued"][-1]["manner"],
+                         {"phrases": [], "turn": {"pace": "slower", "pace_pct": -20.0}})
 
         # Voices route reads and toggles hears_manner; switch off drops incoming manner.
         self.assertIs(self.get("/app/v1/voices/wisp")["hears_manner"], True)

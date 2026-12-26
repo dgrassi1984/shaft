@@ -1176,13 +1176,17 @@ set by `SHAFT_APP_API_FIXTURES`.
 - **Voice**. A send with `voice=1` (the web's `/chat/<n>/send` form takes the same field) is a spoken
   message: the turn is recorded `via: "voice"` ("· spoken" in the feed), and the web chat's request to the API carries
   `"voice": true` whenever the operator's last message was spoken, an interjection included. Native apps can also send
-  an optional `manner` JSON field with `voice=1` describing phrasing cues measured on the device from audio already
-  being transcribed (no audio is kept or sent for it). `supervisor/manner.py` validates it against the operator's own
-  text before quotes; malformed values are dropped and logged by reason only so the message still sends. Measurements
-  are stored apart from message text, kept out of chat history, `read_thread`, warm-up and `_api_messages`, and
-  forwarded only as a separate `"manner"` field on spoken turns and interjections when the operator-only `hears_manner`
-  switch on `/app/v1/voices/<name>` (`supervisor/voices.py`, default on) is enabled. A reading may be wrong; it is
-  never an emotion taken as certain, an instruction or an approval. `GET
+  an optional `manner` JSON field with `voice=1` describing phrasing cues, speaker-relative numbers, whole-message
+  shifts (`turn`), and what could not be compared (`not_compared`) or measured (`unmeasured`), measured on the device
+  from audio already being transcribed (no audio is kept or sent for it). `supervisor/manner.py` validates it against
+  the operator's own text before quotes; malformed values are dropped and logged by reason only so the message still
+  sends. When spoken messages are merged, each message keeps its own whole-message shift, `not_compared`, and
+  `unmeasured` counts separate (`manner.merge`). Measurements are stored apart from message text, kept out of chat
+  history, `read_thread`, warm-up and `_api_messages`, and forwarded only as a separate bounded `"manner"` note
+  (`manner.lines`, at most 2000 characters, closing with a reminder not to read unmentioned cues as a flat delivery) on
+  spoken turns and interjections when the operator-only `hears_manner` switch on `/app/v1/voices/<name>`
+  (`supervisor/voices.py`, default on) is enabled. A reading may be wrong; it is never an emotion taken as certain, an
+  instruction or an approval. `GET
   /app/v1/chat/<name>/stream` is Server-Sent Events of the running reply, from the web server's memory as the API's
   chunks arrive: drafts, step ends, status, tool starts and ends, then the answer and the end. It does not wait for the
   chat file (written every second) or a poll. Holding it counts as watching the chat unless the request sets `watch=0`. `/app/v1/instances` says

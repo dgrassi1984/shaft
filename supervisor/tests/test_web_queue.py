@@ -300,8 +300,10 @@ class EditQueuedTest(QueueTest):
 
         # Follow-up reply's _reply_manner includes unheard interjections (in order) plus the merged queued turn.
         lines = web_chat._reply_manner(c2)
-        self.assertEqual([l.split("«", 1)[1].split("»", 1)[0] for l in lines.splitlines()],
+        split_lines = lines.splitlines()
+        self.assertEqual([l.split("«", 1)[1].split("»", 1)[0] for l in split_lines[:-1]],
                          ["aspetta un attimo", "dimmi tu", "va bene", "dimmi tu"])
+        self.assertEqual(split_lines[-1], manner.FINAL_LINE)
 
         # Verify _run puts body["manner"] on spoken request, and omits it when switch is off.
         posted = []
@@ -363,8 +365,22 @@ class EditQueuedTest(QueueTest):
         with mock.patch.object(web_chat, "_post", return_value=(409, {})):
             web_chat.send("wisp", "", "dimmi tu", [], mid="r409-2", voice=True, cid=c4["id"], manner=m2)
         c4_now = web_chat.load(c4["id"])
-        self.assertEqual([l.split("«", 1)[1].split("»", 1)[0] for l in web_chat._reply_manner(c4_now).splitlines()],
+        c4_lines = web_chat._reply_manner(c4_now).splitlines()
+        self.assertEqual([l.split("«", 1)[1].split("»", 1)[0] for l in c4_lines[:-1]],
                          ["va bene", "dimmi tu"])
+        self.assertEqual(c4_lines[-1], manner.FINAL_LINE)
+
+        # Turn-only manner (empty phrases, non-empty turn) is stored, rendered, and carried on interject.
+        m_turn = manner.parse(json.dumps({"phrases": [], "turn": {"pace": "slower", "pace_pct": -20}}), "piano")
+        c5 = web_chat.new_thread("wisp", "")
+        web_chat.send("wisp", "", "piano", [], mid="t-only-1", voice=True, cid=c5["id"], manner=m_turn)
+        c5_now = web_chat.load(c5["id"])
+        self.assertEqual(c5_now["turns"][-1]["manner"], m_turn)
+        self.assertEqual(web_chat._reply_manner(c5_now),
+                         "- Whole message: 20% slower than usual\n" + manner.FINAL_LINE)
+        with mock.patch.object(web_chat, "_post", return_value=(202, {})) as post_turn:
+            web_chat.send("wisp", "", "ancora", [], mid="t-only-int", voice=True, cid=c5["id"], manner=m_turn)
+        self.assertEqual(post_turn.call_args.args[2]["manner"], manner.lines(m_turn))
 
 
 class RebodyTest(unittest.TestCase):
