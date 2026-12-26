@@ -1124,15 +1124,16 @@ public final class WorkStore {
         let names = instance.map { [$0] } ?? instances ?? lastInstances
         var unanswered = false
         var pending = false
-        var failures: [String: String] = [:]
+        var messagesByName: [String: [String]] = [:]
 
         // `failed`: the request itself. An error inside a page can come from the disk, with the answer still on its way.
         func include(_ name: String, answered: Bool, failed: Bool, errors: [String?]) {
             let messages = errors.compactMap { $0 }.filter { !$0.isEmpty }
             unanswered = unanswered || !answered
             pending = pending || (!answered && !failed)
-            if !messages.isEmpty {
-                failures[name] = ([failures[name]].compactMap { $0 } + messages).joined(separator: "; ")
+            // One server fault often fails both of an instance's reads: say it once.
+            for message in messages where !messagesByName[name, default: []].contains(message) {
+                messagesByName[name, default: []].append(message)
             }
         }
 
@@ -1147,6 +1148,7 @@ public final class WorkStore {
                         errors: commitmentsFailureMessages(name))
             }
         }
+        let failures = messagesByName.mapValues { $0.joined(separator: "; ") }
         return WorkLoadState(answered: !unanswered,
                              updating: pending && (failures.isEmpty || isRefreshing), failures: failures)
     }

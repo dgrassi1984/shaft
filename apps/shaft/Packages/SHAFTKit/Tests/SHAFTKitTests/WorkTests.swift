@@ -877,6 +877,16 @@ struct WorkTests {
         #expect(!store.state(instance: nil).hasFailure)
     }
 
+    @Test func theSameFailureOfBothReadsIsSaidOnce() async {
+        let server = StubServer { request in
+            request.path == "/app/v1/waiting" ? .json(200, "{}")
+                : .json(500, #"{"error":{"code":"internal","message":"The index is unreadable."}}"#)
+        }
+        let store = WorkStore(client: server.client)
+        await store.refresh(instances: ["example"])
+        #expect(store.state(instance: nil).failures == ["example": "The index is unreadable."])
+    }
+
     @Test func oldServerNotFoundConfirmsAnEmptyScope() async {
         let server = StubServer { _ in .json(404, "{}") }
         let store = WorkStore(client: server.client)

@@ -569,7 +569,7 @@ def _instance_text(name: str, rel: str) -> str:
 _REBUILD = threading.local()   # Parsed logs are dropped at scope exit. In the web process, retaining the parsed
                                # histories of every instance would use gigabytes.
 _PROJECTED = {}
-_PROJECTED_LOCK = threading.Lock()
+_PROJECTED_LOCKS = {}   # one per instance: a long first read of one never holds another's requests
 
 
 @contextmanager
@@ -831,7 +831,7 @@ def projected_episodes(root: Path, label: str, project, *, unreadable=None) -> l
     if unreadable is None:
         unreadable = set()
     key = (root, label)
-    with _PROJECTED_LOCK:
+    with _PROJECTED_LOCKS.setdefault(root, threading.Lock()):
         previous = _PROJECTED.get(key, {})
         days = {}
         rows = []
