@@ -112,6 +112,22 @@ Undoing brings the meeting back to **Waiting for you** for naming only if it bec
 A meeting without an account remains waiting to be filed.
 When ready, **Copy Transcript** copies the full Markdown transcript and **Download Transcript…** saves a plain-text transcript (`.txt`). See [Meetings](../../docs/meetings.md).
 
+## Mac permissions
+
+**Settings → Permissions** is available before pairing. Opening it does not ask for access. Use **Allow…** to
+ask macOS or **Open System Settings** to change a permission you refused. macOS reports whether Screen Recording
+is allowed. If SHAFT has already asked for it and access is still off, the row points to System Settings.
+
+macOS does not report System Audio Recording or Local Network permission to SHAFT. The first online recording
+asks for System Audio Recording. If the call is playing and its sound is missing, use the recording warning's
+**Open System Settings** button. Check Full Disk Access in System Settings on the Mac that runs SHAFT.
+The Reminders row checks authorization on that Mac once the app can identify it as the server.
+
+The setup wizard's **Permissions and voice** step offers notifications, microphone, speech recognition and
+screen permissions, and shows where to check system audio. Co-work listening and meeting recording suggestions
+are optional and off by default. The separate Co-work sidebar switch only shows the sidebar section.
+Give an instance screen access in that instance's **Settings → Access**.
+
 ## Widgets and controls
 
 | Widget | Where | Shows |
@@ -137,7 +153,7 @@ instance, add an optional note, and send using the app's pairing. Non-web pictur
 JPEG with their orientation applied. A message takes up to 10 files, each up to 20 MB. Compress folders before sharing.
 
 On the Mac, the Share extension is off by default. Turn on **Show SHAFT in the Share menu** in
-**Settings → General**, or in the setup wizard's **Voice and screen** step. The switch reflects the Mac's current
+**Settings → General**, or in the setup wizard's **Permissions and voice** step. The switch reflects the Mac's current
 setting, including changes made in System Settings.
 
 ## Artifacts
@@ -350,6 +366,12 @@ is a revocation, "can change events" cleared a `revoke` with `writable`). Where 
 got is kept in `setup.state` (never the JSON); a ticked Google row still off stops Continue on Access. Against the
 fixture server those two commands cannot run (nothing is installed): `fixture_server.py act google` signs the account
 in on the fixture's folder instead, so the pickers and grants can be driven.
+
+After setup, the instance's **Settings → Access** on the Mac that runs SHAFT offers **Add Google Account…** and
+**Set Up Telegram…**. Google account setup can reuse a saved Desktop client or guide the operator through creating
+one in Google Cloud. The server handles sign-in through its loopback app API. **Cancel** stops a pending sign-in.
+The operator grants access from the new account's card. The Telegram sheet starts the service and waits for pairing using the wizard's
+same setup steps. See [Integrations](../../docs/integrations.md) for both flows.
 
 ### How a spoken message was said
 
@@ -633,6 +655,12 @@ its pairing screen again. The Mac app pairs with the SHAFT installed on the same
 wizard in a dev run"); its pasted-link pairing is the wizard's "Connect to an existing SHAFT".
 
 ### Push
+
+**Settings → Notifications → When messages wait** controls holding, quiet hours, the daily summary time,
+the daily limit per instance, and the window for grouping repeat topics. If the summary time falls during quiet hours,
+SHAFT sends it when they end. The settings apply across devices
+paired to the same server. The pane shows which services need to restart after a change. See
+[notification timing](../../docs/integrations.md#where-an-instance-reaches-you-shaft-channel-) for what still gets through.
 
 - An Xcode build is development-signed, so its push token belongs to the APNs sandbox. The app reads `aps-environment`
   from its embedded provisioning profile and registers its token with `env` `sandbox` (`production` for a build with

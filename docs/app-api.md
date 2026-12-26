@@ -2748,6 +2748,11 @@ verb's **stdin**, never into its arguments, a log line or an answer.
 | GET | `/ssh/<n>/<id>/log` | | 200, `{"runs": [run]}` (§18.6.4) |
 | GET | `/urgent-alerts/<n>` | | 200, the urgent alerts object (§18.6.3) |
 | POST | `/urgent-alerts/<n>/cancel` | `{id}` | 200, the fresh urgent alerts object (§18.6.3) |
+| GET | `/google/clients` | | 200, `{"clients": [str]}` (§18.7.2) |
+| POST | `/google/clients` | `{"client", "json"}` | 200, `{"said"}` (§18.7.2) |
+| POST | `/google/<alias>/login` | `{"address", "client"}` or empty | 200, `{"url"}` (§18.7.2) |
+| GET | `/google/<alias>/login` | | 200, login status (§18.7.2) |
+| DELETE | `/google/<alias>/login` | | 200, cancellation outcome (§18.7.2) |
 | GET | `/google/<alias>/labels` | | 200, `{"alias", "labels": [str]}` (§18.7) |
 | GET | `/google/<alias>/calendars` | | 200, `{"alias", "calendars": [{id, title, primary, access}]}` (§18.7) |
 | POST | `/google/<alias>/documents` | `{"name"}` | 200, `{"url"}` (§18.7.1) |
@@ -2867,7 +2872,7 @@ A check that could not run at all is `409 refused`.
 
 A bot works once three things hold: its token is saved, the Telegram service runs (restarted after a new bot, so it
 reads it), and the operator's Telegram account is paired with SHAFT's bots (one account for every bot). The wizard's
-Telegram row does all three, in that order.
+Telegram row and the Mac app’s Telegram sheet in Access do all three in that order.
 
 `POST /setup/telegram` `{"name": <instance>, "token": <bot token>}`: `telegram token <name>` with the token on stdin
 (the verb asks Telegram who the bot is before it saves it). An unknown instance: `404 not_found`. A refused token: `409
@@ -2876,6 +2881,7 @@ line>}`.
 
 `POST /setup/telegram/service` (empty body): `telegram on` with `actions.SLOW_S`, which installs the Telegram service
 or restarts it. Refused (no bot yet, launchd failing): `409 refused` with the verb's line. Success: `{"said"}`.
+The token and service routes require loopback. Status and pairing also answer paired tailnet devices.
 
 `GET /setup/telegram/status/<n>`, read in process (`setup.telegram_status`), never a token or a code:
 
@@ -2892,7 +2898,7 @@ or restarts it. Refused (no bot yet, launchd failing): `409 refused` with the ve
 
 `POST /setup/telegram/pair/<n>` (empty body): with no account paired, `telegram pair --json` issues a one-time code
 (`telegram.PAIR_MINUTES`, 10 minutes) and the answer is the status plus `code` and `minutes`; the operator sends
-`/pair <code>` to `<n>`'s bot from their account, and the running service pairs it. The wizard first waits (up to
+`/pair <code>` to `<n>`'s bot from their account, and the running service pairs it. The app first waits (up to
 60 s, asking every 2 s) for `service`, then asks every 2 s until `paired`, and records Telegram done only when both
 hold. With an account paired already (also one that paired between the route's look and the verb), no code is
 issued: `code` and `minutes` are null; the app has no Telegram unpair (the terminal's `shaft telegram unpair`). No bot for `<n>`
@@ -3108,11 +3114,6 @@ name, kind: "dm"|"group", last: "YYYY-MM-DD HH:MM" or null}]}`, most recent firs
 needs. `POST /messengers/signal/allow` opens macOS's Keychain prompt on the server's Mac and answers at once with `said`;
 the person there chooses Always Allow, and `messengers` in the access object then reads `ready`.
 
-The account itself is not made through a route: the Mac app's setup wizard runs `shaft google client google --json`
-(the Desktop app client's JSON on stdin) and `shaft google login google <address> --client google --json` as local
-processes of the installed server, since the consent's loopback listener lives in that process for the minutes it
-takes (docs/integrations.md, "Google accounts").
-
 #### 18.7.1 Google Docs picker
 
 `POST /app/v1/google/<alias>/documents` takes `{"name": str}`, where `name` is the instance that receives
@@ -3124,6 +3125,31 @@ already waiting on that account for another instance returns `409`.
 `{account, file, name}` grants and `refused` lists reasons for rejected documents. A pick is `done` when at least one
 document was granted. `error` describes a failed
 pick. Both routes require a paired bearer over loopback. Other connections receive `403 local_only`.
+
+#### 18.7.2 Google clients and account sign-in
+
+These routes require loopback. A paired tailnet device gets `403 local_only`.
+
+- `GET /google/clients` returns `{"clients": [str]}`. The names are sorted and cover Desktop clients with both
+  credentials saved. Web application clients are excluded. The response has no IDs or secrets.
+- `POST /google/clients` takes `{"client": str, "json": str}`, with the Desktop app client JSON from Google Cloud.
+  The client name starts with a lowercase ASCII letter, uses up to 31 lowercase ASCII letters, digits or hyphens, and
+  cannot end in `-web`. If either credential is already present, the route returns `409 refused`. Invalid names or
+  JSON return `400 bad_request`. JSON over 64 KB returns `413 too_large`. Success returns `{"said"}`.
+- `POST /google/<alias>/login` with `{"address": str, "client": str}` adds an account. The alias starts with a
+  lowercase ASCII letter and uses up to 31 lowercase ASCII letters, digits or hyphens. The alias `clients` is reserved. A bad alias, address or client name
+  returns `400 bad_request`. An alias or address already in use, or a client without both saved credentials,
+  returns `409 refused`. SHAFT checks for an existing account again before saving and adds no instance grants.
+  An empty body logs an existing account in again using its saved address and client. Success starts Google's consent
+  and returns `{"url"}`. Repeating the same request while it waits returns the same URL.
+- `GET /google/<alias>/login` reports `{"state", "granted", "missing", "error"}`. The state is `none`, `waiting`,
+  `done` or `failed`. Only the latest attempt for each alias is kept, until the service restarts.
+- `DELETE /google/<alias>/login` cancels a waiting sign-in for a new account. It returns `{"state": "cancelled"}`,
+  stops the listener, and frees the alias for another sign-in. If the account was already saved, it returns
+  `{"state": "done", "granted", "missing"}` and keeps the account. With no pending or saved sign-in to report,
+  it returns `{"state": "none"}`. An attempt to log an existing account in again returns `409 refused` on DELETE.
+
+The first setup wizard still runs the local `shaft google client` and `shaft google login` commands.
 
 ### 18.8 `POST /setup/hello/<n>`
 

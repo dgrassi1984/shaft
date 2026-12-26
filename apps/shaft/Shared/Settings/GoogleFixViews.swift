@@ -203,23 +203,66 @@ final class GoogleRelogin {
         )
     }
 
+    #if os(macOS)
+    func addAccount(alias: String, address: String, client: String,
+                    openURL: @escaping @MainActor (URL) -> Void,
+                    finish: @escaping @MainActor (GoogleLoginState) -> Void,
+                    failed: @escaping @MainActor (String) -> Void) -> Task<Void, Never>? {
+        follow(
+            start: { local in
+                // Let the POST finish so a cancellation cannot reach the server before it.
+                try await Task { try await local.startGoogleLogin(alias, address: address, client: client) }.value
+            },
+            status: { client in
+                let state = try await client.googleLogin(alias)
+                return (state.state, state)
+            },
+            openURL: openURL,
+            finish: finish,
+            failed: { failure in
+                let message = switch failure {
+                case .notLocal: "Add an account in the SHAFT app on the Mac that runs SHAFT."
+                case .invalidPage: "The server did not give Google's sign-in page."
+                case .lost: "The server lost the sign-in."
+                case .timedOut: "No answer from the browser."
+                case .request(let error): error.message
+                }
+                failed(message)
+            },
+            cancel: { local in
+                // This request has its own task because the task polling the sign-in was cancelled.
+                do {
+                    let state = try await Task { try await local.cancelGoogleLogin(alias) }.value
+                    if state.state == "done" { finish(state) }
+                } catch {
+                    failed(APIError.from(error)?.message ?? "SHAFT could not cancel Google sign-in.")
+                }
+            }
+        )
+    }
+    #endif
+
+    @discardableResult
     private func follow<Result>(
         start: @escaping @MainActor (APIClient) async throws -> URL,
         status: @escaping @MainActor (APIClient) async throws -> (String, Result),
         openURL: @escaping @MainActor (URL) -> Void,
         finish: @escaping @MainActor (Result) async -> Void,
-        failed: @escaping @MainActor (BrowserFailure) -> Void
-    ) {
-        guard !running else { return }
+        failed: @escaping @MainActor (BrowserFailure) -> Void,
+        cancel: (@MainActor (APIClient) async -> Void)? = nil
+    ) -> Task<Void, Never>? {
+        guard !running else { return nil }
         running = true
         task = Task {
             defer { self.running = false }
             guard let client = await locate() else {
-                failed(.notLocal)
+                if !Task.isCancelled { failed(.notLocal) }
                 return
             }
+            guard !Task.isCancelled else { return }
             do {
                 let url = try await start(client)
+                try Task.checkCancellation()
                 guard url.scheme == "https", url.host() == "accounts.google.com" else {
                     failed(.invalidPage)
                     return
@@ -228,6 +271,7 @@ final class GoogleRelogin {
                 for _ in 0..<Self.waitSeconds / 2 {
                     try await Task.sleep(for: .seconds(2))
                     let (state, result) = try await status(client)
+                    try Task.checkCancellation()
                     switch state {
                     case "done", "failed": await finish(result); return
                     case "waiting": continue
@@ -238,9 +282,14 @@ final class GoogleRelogin {
                 }
                 failed(.timedOut)
             } catch {
-                if let error = APIError.from(error) { failed(.request(error)) }
+                if Task.isCancelled {
+                    await cancel?(client)
+                } else if let error = APIError.from(error) {
+                    failed(.request(error))
+                }
             }
         }
+        return task
     }
 
     /// The login's answer in a line: still missing what the fix was for (Data Access not updated yet), or done.

@@ -1591,6 +1591,11 @@ public struct DeckGoogleAccount: Codable, Sendable, Equatable, Identifiable {
     public var id: String { alias }
 }
 
+/// Names of the Desktop OAuth clients saved on the server.
+public struct GoogleClients: Codable, Sendable, Equatable {
+    public var clients: [String]
+}
+
 /// How the last login started from the app went (`GET /google/<alias>/login`): none, waiting, done or failed.
 public struct GoogleLoginState: Codable, Sendable, Equatable {
     public var state: String
@@ -1991,14 +1996,23 @@ public struct PushStatus: Codable, Sendable, Equatable {
     public var problem: String?
     public var timeSensitive: String? = nil
 
-    /// What Settings says about push beside its Push row, each thing once and nothing the row says already: with the
-    /// server out of reach the status and the registration fail in the same words.
+    /// The status and registration can both report the same setup problem.
     public static func notes(_ status: PushStatus?, loadProblem: String?, registered: String?) -> [String] {
-        guard let status else {
-            return [loadProblem, registered].compactMap { $0?.isEmpty == false ? $0 : nil }.uniqued()
+        let messages: [String?]
+        if let status {
+            let problem = status.problem.flatMap { $0.isEmpty ? nil : $0 }
+            if status.on {
+                messages = [problem]
+            } else if let problem {
+                messages = [String(localized: "This server is not set up to send notifications."),
+                            problem, status.reason, registered]
+            } else {
+                messages = [status.reason, registered]
+            }
+        } else {
+            messages = [loadProblem, registered]
         }
-        guard !status.on else { return [] }
-        return [status.reason, registered].compactMap { $0?.isEmpty == false ? $0 : nil }.uniqued()
+        return messages.compactMap { $0?.isEmpty == false ? $0 : nil }.uniqued()
     }
 }
 

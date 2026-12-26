@@ -14,6 +14,45 @@ KEY = "sk-or-v1-fixture-never-written-91c3"
 
 
 class FixtureSetupTest(unittest.TestCase):
+    def test_add_google_account_through_loopback(self):
+        with tempfile.TemporaryDirectory(prefix="shaft-fixture-test-") as directory, mock.patch.dict(os.environ):
+            self.addCleanup(mock.patch.stopall)
+            base = Path(directory)
+            web, *_ = fixture.setup(base, 8899)
+            device, secret = web.add_device("mac-app", "operator@local", "macos")
+            headers = {"host": "127.0.0.1:8899", "authorization": f"Bearer {device}.{secret}",
+                       "content-type": "application/json"}
+
+            def api(path, method="GET", data=None, expected=200):
+                response = web.respond(web.Request(method, f"/app/v1/{path}", headers,
+                                                   json.dumps(data).encode() if data is not None else b""))
+                self.assertEqual(response.status, expected, response.body)
+                return json.loads(response.body)
+
+            self.assertEqual(api("google/clients"), {"clients": []})
+            source = json.dumps({"installed": {"client_id": "example-id", "client_secret": "fixture-secret"}})
+            api("google/clients", "POST", {"client": "corp", "json": source})
+            self.assertEqual(api("google/clients"), {"clients": ["corp"]})
+            self.assertNotIn("fixture-secret", (base / "setup.json").read_text())
+            self.assertNotIn("example-id", (base / "setup.json").read_text())
+            login = {"address": "wisp@example.com", "client": "corp"}
+            path = "google/work/login"
+            self.assertEqual(api(path, "DELETE"), {"state": "none"})
+            self.assertEqual(api(path, "POST", login), {"url": "https://accounts.google.com/"})
+            for _ in range(100):
+                row = api(path)
+                if row["state"] != "waiting":
+                    break
+                time.sleep(0.01)
+            self.assertEqual(row["state"], "done")
+            self.assertEqual(row["missing"], [])
+            self.assertEqual(api(path, "DELETE"), {"state": "done", "granted": row["granted"], "missing": []})
+            api(path, "POST", login, expected=409)
+            access = api("access/tundra")
+            self.assertEqual([a["alias"] for a in access["google_accounts"]], ["work"])
+            for grant in ("mail", "calendar", "drive", "chat"):
+                self.assertFalse(access[grant])
+
     def test_browser_tabs_access_uses_fixture_grants_and_live_links(self):
         with tempfile.TemporaryDirectory(prefix="shaft-fixture-test-") as directory, mock.patch.dict(os.environ):
             self.addCleanup(mock.patch.stopall)

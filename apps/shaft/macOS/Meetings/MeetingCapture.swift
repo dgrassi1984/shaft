@@ -135,6 +135,7 @@ final class MeetingCapture: @unchecked Sendable {
     private var writer: DispatchSourceTimer?
     /// The frames on their way to the file (sized at the start, from the file's rate).
     private(set) var ring: MeetingFrameRing?
+    static let systemAudioWarningCause = "tap"
     /// A live problem by cause ("write", "tap", "mic", "device"), or nil when that cause has cleared: the recorder
     /// shows the ones still standing (review 2026-11-27: a recovered device still said "Recording is paused").
     var onWarning: (@Sendable (String, String?) -> Void)?
@@ -613,7 +614,7 @@ final class MeetingCapture: @unchecked Sendable {
         if !warnedSilentTap, !warnedWriteFailed, !tapEverHeard.load(ordering: .relaxed),
            Double(tapSilentFrames.load(ordering: .relaxed)) / sampleRate > 10 {
             warnedSilentTap = true
-            onWarning?("tap", "No sound from other apps for 10 s. If the call is playing, allow SHAFT under System Settings → "
+            onWarning?(Self.systemAudioWarningCause, "No sound from other apps for 10 s. If the call is playing, allow SHAFT under System Settings → "
                        + "Privacy & Security → Screen & System Audio Recording → System Audio Recording Only.")
         }
         let silent = Double(tapSilentFrames.load(ordering: .relaxed)) / sampleRate

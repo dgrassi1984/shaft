@@ -34,6 +34,46 @@ struct APIClientTests {
         #expect(request.method == "GET")
     }
 
+    @Test func addingGoogleUsesTheClientAndAccountRoutes() async throws {
+        let server = StubServer { request in
+            switch (request.method, request.path) {
+            case ("GET", "/app/v1/google/clients"): .json(200, #"{"clients":["corp"]}"#)
+            case ("POST", "/app/v1/google/clients"): .json(200, #"{"said":"The Google client is saved."}"#)
+            case ("POST", "/app/v1/google/work/login"): .json(200, #"{"url":"https://accounts.google.com/"}"#)
+            case ("GET", "/app/v1/google/work/login"):
+                .json(200, #"{"state":"done","granted":["gmail.readonly"],"missing":["drive.file"]}"#)
+            default: .json(404, "{}")
+            }
+        }
+        let source = #"{"installed":{"client_id":"example","client_secret":"fixture"}}"#
+        #expect(try await server.client.googleClients().clients == ["corp"])
+        #expect(try await server.client.saveGoogleClient("example", json: source).said == "The Google client is saved.")
+        let url = try await server.client.startGoogleLogin("work", address: "wisp@example.com", client: "example")
+        #expect(url.host() == "accounts.google.com")
+        #expect(try await server.client.googleLogin("work").missing == ["drive.file"])
+        _ = try await server.client.startGoogleLogin("work")
+        let requests = server.requests
+        try #require(requests.count == 5)
+        #expect(requests[1].json as? [String: String] == ["client": "example", "json": source])
+        #expect(requests[2].json as? [String: String] == ["address": "wisp@example.com", "client": "example"])
+        #expect(requests[4].json?.isEmpty == true)
+    }
+
+    @Test(arguments: ["cancelled", "done"])
+    func cancellingGoogleLoginReportsTheOutcome(state: String) async throws {
+        let server = StubServer { _ in
+            state == "done" ? .json(200, #"{"state":"done","missing":["drive.file"]}"#)
+                : .json(200, #"{"state":"cancelled"}"#)
+        }
+        let result = try await server.client.cancelGoogleLogin("work")
+        #expect(result.state == state)
+        #expect(result.missing == (state == "done" ? ["drive.file"] : nil))
+        let request = try #require(server.requests.first)
+        #expect(request.method == "DELETE")
+        #expect(request.path == "/app/v1/google/work/login")
+        #expect(request.body.isEmpty)
+    }
+
     @Test func aConditionalListAnswers304AsNotModified() async throws {
         let server = StubServer { request in
             request.header("If-None-Match") == "\"abc\""

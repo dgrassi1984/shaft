@@ -15,6 +15,12 @@ struct MessengerPermission: View {
         case check, allowSignal
     }
 
+    #if os(macOS)
+    static var settingsURL: URL? {
+        URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+    }
+    #endif
+
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s8) {
             if let problem = messenger.problem {
@@ -35,7 +41,7 @@ struct MessengerPermission: View {
                 #if os(macOS)
                 if messenger.state == "needs-disk-access" {
                     Button("Open System Settings…") {
-                        openURL(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
+                        if let url = Self.settingsURL { openURL(url) }
                     }
                 }
                 #endif

@@ -16,18 +16,21 @@ may never be one of the operator's accounts (`operator_addresses`).
 from __future__ import annotations
 
 import base64
+import fcntl
 import hashlib
 import json
 import os
 import re
 import secrets
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import contextmanager
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
 from . import core
@@ -261,6 +264,19 @@ def _save_account(alias: str, data: dict) -> Path:
     return path
 
 
+def save_new_account(alias: str, data: dict) -> Path:
+    """Publish a complete account file only if no other writer has claimed its alias."""
+    d = accounts_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    d.chmod(0o700)
+    path = d / f"{alias}.json"
+    with tempfile.NamedTemporaryFile(mode="w", dir=d) as draft:
+        json.dump(data, draft, indent=1)
+        draft.flush()
+        os.link(draft.name, path)
+    return path
+
+
 def migrate() -> list[str]:
     """Move the account files from .supervisor/mail/ to .supervisor/google/ (0600 kept, the folder 0700), and remove
     the old folder once empty. An alias present in both with different contents is refused, both left as they are.
@@ -304,6 +320,27 @@ def client_keys(client: str) -> tuple[str, str]:
     return f"{stem}_CLIENT_ID", f"{stem}_CLIENT_SECRET"
 
 
+def clients(secrets_env: dict[str, str]) -> list[str]:
+    """Names of the saved Desktop clients, with both credentials present."""
+    names = []
+    for key, value in secrets_env.items():
+        if not value or not (match := re.fullmatch(r"GMAIL_([A-Z0-9_]+)_CLIENT_ID", key)):
+            continue
+        name = match[1].lower().replace("_", "-")
+        if CLIENT_RE.fullmatch(name) and not name.endswith("-web") and secrets_env.get(client_keys(name)[1]):
+            names.append(name)
+    return sorted(names)
+
+
+@contextmanager
+def client_write_lock():
+    """Keep the CLI and the app from writing a client at the same time."""
+    core.SUP_DIR.mkdir(exist_ok=True)
+    with (core.SUP_DIR / "google-clients.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
 CLIENT_JSON_MAX = 64 * 1024     # Google's client JSON is under 1 KB; anything this large is not one
 
 
@@ -339,7 +376,7 @@ def client_from_json(text: str) -> tuple[str, str]:
 
 def save_client(client: str, text: str) -> list[str]:
     """Keep a Desktop app client from Google's JSON as GMAIL_<CLIENT>_CLIENT_ID / _CLIENT_SECRET in the project .env
-    (core.set_secret_env, the one writer). Returns the aliases of saved accounts that logged in with this client under
+    (core.set_secret_env_many). Returns the aliases of saved accounts that logged in with this client under
     another ID: a refresh token works only with the client that issued it, so each needs its login again."""
     if not CLIENT_RE.fullmatch(client or ""):
         raise AccountError(f"{client!r} is not an OAuth client name (lowercase letters, digits, -, starting with a letter)")
@@ -350,8 +387,7 @@ def save_client(client: str, text: str) -> list[str]:
     cid, secret = client_from_json(text)
     id_key, secret_key = client_keys(client)
     before = core.secrets_env().get(id_key)
-    core.set_secret_env(id_key, cid)
-    core.set_secret_env(secret_key, secret)
+    core.set_secret_env_many({id_key: cid, secret_key: secret})
     if not before or before == cid:
         return []
     return sorted(alias for alias, data in accounts().items()
@@ -639,13 +675,14 @@ def instance_key_login(address: str, client: str, scope: str, secrets_env: dict[
 
 
 def _browser(client: str, secrets_env: dict[str, str], asked: dict, invite: str, open_url, timeout_s: int,
-             announce: bool) -> tuple[dict, dict]:
+             announce: bool, stop: threading.Event | None = None) -> tuple[dict, dict]:
     """One trip through Google's page in the operator's browser, on a loopback redirect with PKCE and a state check:
     (the token answer, what the redirect carried)."""
     import webbrowser
     cid, secret = _client(client, secrets_env)
     got: dict = {}
     done = threading.Event()
+    answer_lock = threading.Lock()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -654,15 +691,21 @@ def _browser(client: str, secrets_env: dict[str, str], asked: dict, invite: str,
         def do_GET(self):
             q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
             if "code" in q or "error" in q:
-                got.update(q)
-                done.set()
+                with answer_lock:
+                    if stop is None or not done.is_set():
+                        got.update(q)
+                        done.set()
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.end_headers()
             self.wfile.write("SHAFT: Google answered; you can close this tab.".encode())
 
-    server = HTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    if stop is not None and stop.is_set():
+        raise AccountError("Google sign-in was cancelled.")
+    # A browser connection that has yet to send its request must not keep a cancelled listener open.
+    server_type = HTTPServer if stop is None else ThreadingHTTPServer
+    server = server_type(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, args=(0.5 if stop is None else 0.1,), daemon=True).start()
     redirect = f"http://127.0.0.1:{server.server_address[1]}"
     verifier = secrets.token_urlsafe(64)
     state = secrets.token_urlsafe(16)
@@ -674,11 +717,21 @@ def _browser(client: str, secrets_env: dict[str, str], asked: dict, invite: str,
         if announce:
             print(f"{invite} in the browser (it opens now; otherwise open this):\n{url}", flush=True)
         (open_url or webbrowser.open)(url)
-        if not done.wait(timeout_s):
-            raise AccountError(f"no answer from the browser in {timeout_s} s: nothing saved")
+        if stop is None:
+            answered = done.wait(timeout_s)
+        else:
+            deadline = time.monotonic() + timeout_s
+            while not stop.is_set() and (remaining := deadline - time.monotonic()) > 0:
+                if done.wait(min(remaining, 0.1)):
+                    break
+            answered = done.is_set()
     finally:
         server.shutdown()
         server.server_close()
+    if stop is not None and stop.is_set():
+        raise AccountError("Google sign-in was cancelled.")
+    if not answered:
+        raise AccountError(f"no answer from the browser in {timeout_s} s: nothing saved")
     if got.get("state") != state:
         raise AccountError("the browser's answer does not match this login (state): nothing saved")
     if got.get("error"):
@@ -693,7 +746,8 @@ def _browser(client: str, secrets_env: dict[str, str], asked: dict, invite: str,
 
 
 def consent(address: str, client: str, wanted: tuple[str, ...], secrets_env: dict[str, str], open_url=None,
-            timeout_s: int = 300, incremental: bool = True, announce: bool = True) -> dict:
+            timeout_s: int = 300, incremental: bool = True, announce: bool = True,
+            stop: threading.Event | None = None) -> dict:
     """Google's consent flow with OAuth client `client` for `wanted` scopes, on a loopback redirect with PKCE and a
     state check, signed in as `address`: {address, client, refresh_token, scope, created}. `incremental` keeps
     scopes this client was granted before (an operator login); an instance key asks only for what it needs."""
@@ -702,7 +756,7 @@ def consent(address: str, client: str, wanted: tuple[str, ...], secrets_env: dic
     tok, _ = _browser(client, secrets_env, {"scope": " ".join(wanted), "login_hint": address, "access_type": "offline",
                                             "prompt": "consent",
                                             "include_granted_scopes": "true" if incremental else "false"},
-                      f"Sign in as {address}", open_url, timeout_s, announce)
+                      f"Sign in as {address}", open_url, timeout_s, announce, stop=stop)
     if not tok.get("refresh_token"):
         raise AccountError("Google gave no refresh token (remove SHAFT's access at myaccount.google.com/permissions "
                            "and log in again): nothing saved")

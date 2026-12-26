@@ -249,7 +249,7 @@ struct UXLogTests {
         #expect(rows.last?["ms"] as? Int == 40_000)
     }
 
-    @Test(arguments: ["calendar", "work", "upcoming", "report", "stream"])
+    @Test(arguments: ["calendar", "work", "upcoming", "report", "stream", "clients"])
     func routeWordsInIdentifiersAreTemplated(_ identifier: String) {
         let templates = """
             /access/* /approvals/*/approve /approvals/*/decline /approvals/*/overreach /artifacts/* /artifacts/*/delete
@@ -298,6 +298,7 @@ struct UXLogTests {
         }
         check("/chat/*/*", method: "GET", query: "?wait=0&watch=1")
         check("/meetings/*", method: "GET", query: "?page=0")
+        check("/google/clients", method: "GET")
     }
 
     @Test(arguments: [UXSurface.iphone, .carplay])

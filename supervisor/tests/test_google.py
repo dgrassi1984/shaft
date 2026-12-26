@@ -7,6 +7,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import sys
 import tempfile
 import threading
@@ -143,6 +144,25 @@ class LoginTest(GoogleCase):
         with self.assertRaisesRegex(google.AccountError, "state"):
             self.login(ME, state="forged")
         self.assertFalse((self.sup / "google" / "work.json").exists())
+
+    def test_cancel_closes_the_consent_listener_without_a_browser_answer(self):
+        stop = threading.Event()
+
+        def opened(url):
+            query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+            self.asked.append(query)
+            timer = threading.Timer(0.05, stop.set)
+            timer.start()
+            self.addCleanup(timer.cancel)
+
+        with self.assertRaisesRegex(google.AccountError, "sign-in was cancelled"):
+            google.consent(ME, "work", google.SCOPES, self.secrets, open_url=opened, timeout_s=2,
+                           announce=False, stop=stop)
+        redirect = urllib.parse.urlsplit(self.asked[0]["redirect_uri"])
+        with self.assertRaises(ConnectionRefusedError):
+            with socket.create_connection((redirect.hostname, redirect.port), timeout=1):
+                pass
+        self.assertEqual(self.fake.requests, [])
 
 
 class MigrateTest(GoogleCase):

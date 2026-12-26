@@ -357,6 +357,19 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
     /// system's settings can change it, so the panes point there (`settingsURL`).
     var permissionDenied: Bool { authorization == .denied || authorization == .restricted }
 
+    #if os(macOS)
+    /// Read even when location sharing has never made a manager.
+    var systemAuthorization: CLAuthorizationStatus {
+        manager?.authorizationStatus ?? CLLocationManager().authorizationStatus
+    }
+
+    /// Asking from Permissions leaves the location sharing switch alone.
+    func requestSystemAuthorization() {
+        prepareManager()
+        manager?.requestWhenInUseAuthorization()
+    }
+    #endif
+
     /// SHAFT's page in the system's settings: Settings › SHAFT › Location on the iPhone, System Settings › Privacy &
     /// Security › Location Services on the Mac.
     static var settingsURL: URL? {

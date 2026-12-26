@@ -34,6 +34,7 @@ final class MeetingRecorder {
         let lines = liveWarnings.sorted { $0.key < $1.key }.map(\.value) + (stopWarning.map { [$0] } ?? [])
         return lines.isEmpty ? nil : lines.joined(separator: " ")
     }
+    var hasSystemAudioWarning: Bool { liveWarnings[MeetingCapture.systemAudioWarningCause] != nil }
     /// The capture's standing problems by cause, cleared when the cause clears; and what the stopped recording could
     /// not keep.
     private var liveWarnings: [String: String] = [:]

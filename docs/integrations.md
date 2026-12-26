@@ -8,6 +8,13 @@ The name `example` below is a placeholder for an instance you created.
 
 One bot per instance, one paired Telegram account for all of them.
 
+After setup, open the instance's **Settings → Access → Telegram** in the SHAFT app on the Mac that runs SHAFT.
+Click **Set Up Telegram…** or **Finish Setup…**. Create a bot with @BotFather and paste its token if SHAFT asks for it.
+The app starts the service. When it shows a pairing code, send the displayed `/pair <code>` message to the bot
+from your Telegram account. Access shows the bot's name when it is ready.
+
+To set it up from the terminal:
+
 1. Create a bot per instance with @BotFather, then `shaft telegram token example` (the token is read without
    echo, checked with Telegram, and kept in `.env` as `TELEGRAM_TOKEN_EXAMPLE`; never visible to an instance).
 2. `shaft telegram pair` prints a one-time code (10 minutes); send `/pair <code>` to any of the bots from your
@@ -74,6 +81,10 @@ of an operator message — and once the instance's notifications that went out t
 (`SHAFT_PUSH_BUDGET`, default 6; 0 means unlimited and hides the count), replies included. Held messages do not use the budget.
 `SHAFT_PUSH_HOLD=0` disables the quiet-hours and daily-budget holds for new messages.
 
+On Mac, iPhone, and iPad, the operator can change these settings in **Settings → Notifications → When messages wait**.
+Quiet hours and the daily limit stay saved and have no effect when holding is off on the server.
+Turning quiet hours back on uses the server's default hours.
+
 Use the same `topic` key for updates about the same meeting, thread, or task. After an instance sends an immediate
 notification on a topic, later non-urgent notifications from that instance on the same topic wait for the next
 digest. `SHAFT_PUSH_TOPIC_HOURS` sets the window (default 4, or 0 to disable). Topic folding also applies when
@@ -139,6 +150,14 @@ shows an "unverified app" warning, which you continue past, and the app may sign
 lifetime. An **Internal** app (Workspace only) has no Testing status, so the 7-day rule does not apply to it. A
 refresh token can still stop working for Google's other reasons (revoked access, six months unused, a password
 change with Gmail scopes, an admin's policy): the tool that needs it then refuses, naming the login to run again.
+
+After setup, open the instance's **Settings → Access** in the SHAFT app on the Mac that runs SHAFT and click
+**Add Google Account…**. Choose a saved Google Cloud client or follow **Set up another** to create a Desktop app
+client and give SHAFT its JSON. An Internal client signs in only people in its own organisation. Enter the Google
+address and a short account name, then sign in and tick every box on Google's consent page. **Cancel** stops a pending
+sign-in. If the account was already saved, the app shows that it was added. The app shows any scopes
+Google did not grant. Click **Done** and use the new account's card in Access to grant Gmail labels, calendars, Drive,
+or Chat. Adding the account grants nothing to the instance.
 
 The Mac app's setup wizard walks through the same steps (Access → Set up Google…) and keeps the client from the JSON
 Google Cloud downloads for a Desktop app client: `shaft google client <name>` reads that JSON on stdin and writes
@@ -1011,7 +1030,8 @@ SHAFT Mac app reads and changes the lists through its headless reader (`supervis
 SHAFT's own reminders are managed separately with `reminder_*` and notify the operator through SHAFT.
 
 Set up once at the Mac that runs the server. Install or update SHAFT in Applications. Open Access in the instance's
-settings and choose **Apple Reminders → Allow…**, or run `shaft apple-reminders --ask`. Accept the macOS prompt.
+settings and choose **Apple Reminders → Allow…**, use **Settings → Permissions → Reminders** on the paired
+server Mac, or run `shaft apple-reminders --ask`. Accept the macOS prompt.
 If permission was denied, enable SHAFT in System Settings → Privacy & Security → Reminders on that Mac. Access starts
 off for each instance. Choose individual lists or **All lists**, which includes future lists.
 
@@ -1148,7 +1168,10 @@ with `shaft screen <name> on` or in Access, in the app or on the web. To allow i
 refused, and it is left out of a whole-screen image); `allow` removes it. Trial replays and battery exams have no access.
 
 The Mac needs Screen Recording for SHAFT (System Settings › Privacy & Security › Screen & System Audio Recording); the
-app offers it during setup and in Access. macOS asks again from time to time whether SHAFT may keep it.
+app offers it in **Settings → Permissions**, in the setup wizard's **Permissions and voice** step, and in
+the instance's **Settings → Access**. macOS asks again from time to time whether SHAFT may keep it.
+System Audio Recording is on the same System Settings page. macOS asks at the first online recording and
+does not report this permission to SHAFT.
 
 - `screen_look(scope="window", question="")` captures the window in front (`window`) or the whole screen (`screen`)
   and saves it under `.tmp/screen/`. The supervisor keeps its own copy under `.supervisor/screen-captures/`, and the
@@ -1270,7 +1293,8 @@ Use `shaft ssh <name> log` to see recent runs across hosts. The log can include 
 out of commands.
 
 For hosts on the LAN, macOS may ask for Local Network permission on the SHAFT Mac. A block can show up as
-`No route to host`. File copies need a POSIX shell on the host. SHAFT waits at most 90 seconds for a command.
+`No route to host`. On that Mac, **Settings → Permissions → Local Network** opens the system setting.
+macOS does not report this permission to SHAFT. File copies need a POSIX shell on the host. SHAFT waits at most 90 seconds for a command.
 The command may still be running on the host after SHAFT stops waiting.
 
 ## Meeting transcripts

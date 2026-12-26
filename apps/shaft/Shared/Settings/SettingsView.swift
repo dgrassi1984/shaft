@@ -3,9 +3,13 @@ import SwiftUI
 
 /// The app's Settings, one pane per job: a sidebar of panes beside the pane open on the Mac (the Settings window, ⌘,)
 /// and on a wide iPad; in compact layouts the same list pushes each pane, as the system's Settings
-/// app does. Before pairing it holds General and Appearance only.
+/// app does.
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case general, appearance, notifications, meetings, instances, server, supervisor, serverKeys, device, location, remarkable, contacts
+    case general, appearance, notifications
+    #if os(macOS)
+    case permissions
+    #endif
+    case meetings, instances, server, supervisor, serverKeys, device, location, remarkable, contacts
 
     #if os(macOS)
     case cowork
@@ -18,6 +22,9 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .general: "settings.general"
         case .appearance: "settings.appearance"
         case .notifications: "settings.notifications"
+        #if os(macOS)
+        case .permissions: "settings.permissions"
+        #endif
         case .meetings: "settings.meetings"
         case .instances: "settings.instances"
         case .server: "settings.server"
@@ -41,6 +48,9 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .general: "General"
         case .appearance: "Appearance"
         case .notifications: "Notifications"
+        #if os(macOS)
+        case .permissions: "Permissions"
+        #endif
         case .meetings: "Meetings"
         #if os(macOS)
         case .cowork: "Co-work"
@@ -62,6 +72,9 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .general: String(localized: "General")
         case .appearance: String(localized: "Appearance")
         case .notifications: String(localized: "Notifications")
+        #if os(macOS)
+        case .permissions: String(localized: "Permissions")
+        #endif
         case .meetings: String(localized: "Meetings")
         #if os(macOS)
         case .cowork: String(localized: "Co-work")
@@ -82,6 +95,9 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .general: "gearshape.fill"
         case .appearance: "textformat.size"
         case .notifications: "bell.badge.fill"
+        #if os(macOS)
+        case .permissions: "hand.raised.fill"
+        #endif
         case .meetings: "waveform"
         #if os(macOS)
         case .cowork: "ear"
@@ -103,6 +119,9 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .general: .gray
         case .appearance: .blue
         case .notifications: .red
+        #if os(macOS)
+        case .permissions: .blue
+        #endif
         case .meetings: .purple
         #if os(macOS)
         case .cowork: .teal
@@ -126,7 +145,12 @@ enum SettingsPane: String, CaseIterable, Identifiable {
                         "log", "logging", "interactions", "usage", "telemetry"]
         case .appearance: ["theme", "dark", "light", "text", "size", "font", "typeface", "serif", "rounded", "width",
                            "column", "spacing", "compact", "roomy"]
-        case .notifications: ["push", "alerts", "permission", "apns"]
+        case .notifications: ["push", "alerts", "permission", "apns", "quiet", "hours", "silence", "night",
+                              "digest", "summary", "limit", "budget", "do not disturb"]
+        #if os(macOS)
+        case .permissions: ["permission", "privacy", "microphone", "speech", "screen", "audio", "location",
+                            "reminders", "full disk", "network", "allow"]
+        #endif
         case .meetings: ["record", "recording", "calendar", "call", "zoom", "teams", "meet", "suggest", "popup",
                      "stop", "silence", "longest", "limit", "duration"]
         #if os(macOS)
@@ -153,7 +177,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
 }
 
 struct SettingsView: View {
-    /// Nil before the Mac is paired: General and Appearance only.
+    /// Nil before the Mac is paired.
     let session: SHAFTSession?
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -169,7 +193,13 @@ struct SettingsView: View {
 
     /// The panes this session has, in order.
     private var panes: [SettingsPane] {
-        guard let session, session.isPaired else { return [.general, .appearance] }
+        guard let session, session.isPaired else {
+            #if os(macOS)
+            return [.general, .appearance, .permissions]
+            #else
+            return [.general, .appearance]
+            #endif
+        }
         return SettingsPane.allCases.filter { pane in
             switch pane {
             case .instances, .supervisor: !session.isDemo
@@ -187,6 +217,17 @@ struct SettingsView: View {
             }
         }
     }
+
+    #if os(macOS)
+    private var permissionServerIsHere: Bool? {
+        switch serverKeys?.reach {
+        case .here: true
+        case .elsewhere: false
+        case .unknown: nil
+        case nil: session?.credential.map { PairingLoss.isLoopback($0.baseURL) } ?? false
+        }
+    }
+    #endif
 
     private var selection: Binding<SettingsPane?> {
         #if os(macOS)
@@ -268,7 +309,14 @@ struct SettingsView: View {
             switch pane {
             case .general: GeneralPane(session: session)
             case .appearance: AppearancePane()
-            case .notifications: if let session { NotificationsPane(session: session) }
+            case .notifications:
+                if let session, let store = session.store {
+                    NotificationsPane(session: session, client: store.client).id(ObjectIdentifier(store))
+                }
+            #if os(macOS)
+            case .permissions:
+                PermissionsPane(serverIsHere: permissionServerIsHere)
+            #endif
             case .meetings:
                 #if os(macOS)
                 MeetingsSettingsPane()
@@ -497,45 +545,6 @@ private struct AppHeader: View {
     }
 }
 #endif
-
-/// Push: what the server says of it, and the system's permission.
-private struct NotificationsPane: View {
-    let session: SHAFTSession
-    @Environment(AppModel.self) private var model
-    @State private var push: PushStatus?
-    @State private var pushProblem: String?
-
-    var body: some View {
-        Group {
-            Section {
-                if let push {
-                    LabeledContent("Push", value: push.on ? "on (\(push.env ?? "?"))" : "off")
-                }
-                let notes = PushStatus.notes(push, loadProblem: pushProblem, registered: session.pushStatus)
-                ForEach(notes, id: \.self) { note in
-                    Text(note).font(.footnote).foregroundStyle(Color.textSecondary)
-                }
-                if push == nil && notes.isEmpty && !session.isDemo { ProgressView() }
-                if let problem = push?.problem { Text(problem).font(.footnote).foregroundStyle(Color.warning) }
-                if let error = model.pushError { Text(error).font(.footnote).foregroundStyle(Color.warning) }
-                NotificationPermissionRow(model: model)
-            } footer: {
-                Text("Each instance chooses which of its messages notify you; this device only has to allow them.")
-                    .foregroundStyle(Color.textSecondary)
-            }
-            .listRowBackground(Color.elevated)
-        }
-        .settingsForm()
-        .task {
-            guard session.isPaired, !session.isDemo else { return }
-            do {
-                push = try await session.store?.client.pushStatus()
-            } catch {
-                if let error = APIError.from(error) { pushProblem = error.message }
-            }
-        }
-    }
-}
 
 /// Paused instances, hidden from the sidebar, with Resume.
 private struct InstancesPane: View {

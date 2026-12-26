@@ -125,6 +125,14 @@ struct PushTests {
         #expect(PushStatus.notes(off, loadProblem: nil, registered: "refused") == ["no token", "refused"])
     }
 
+    @Test func serverSetupProblemHasOneDetailAfterThePlainExplanation() {
+        let detail = "native push off: missing readable APNs key file"
+        let status = PushStatus(on: false, env: nil, reason: detail, problem: detail)
+        #expect(PushStatus.notes(status, loadProblem: nil, registered: detail) == [
+            "This server is not set up to send notifications.", detail
+        ])
+    }
+
     @Test func theEnvironmentComesFromTheProfile() {
         func profile(_ entitlements: String) -> Data {
             // A provisioning profile is a CMS envelope around a plist; the bytes around it are not text.

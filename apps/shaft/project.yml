@@ -198,12 +198,12 @@ targets:
         LSApplicationCategoryType: public.app-category.productivity
         SHAFTCloudContainer: iCloud.$(SHAFT_BUNDLE_PREFIX).shaft
         SHAFTKeychainAccessGroup: $(SHAFT_KEYCHAIN_GROUP)
-        # Voice mode and meeting recording: asked when either first starts.
+        # Voice mode and meeting recording: can also be allowed in Permissions.
         NSMicrophoneUsageDescription: >-
           SHAFT listens while voice mode is open or you dictate a message, so you can talk with an instance; that
           audio stays on this Mac and only the transcript is sent. When you record a meeting, the recording goes to your SHAFT server and nowhere
           else.
-        # Location sharing (Settings → Location): asked when it is first switched on.
+        # Location sharing (Settings → Location): can also be allowed in Permissions.
         NSLocationUsageDescription: >-
           SHAFT sends where this Mac is to your SHAFT server when it moves a good distance, so the instances you choose
           can see where you are.
@@ -352,6 +352,8 @@ targets:
       - path: macOS/Cowork/CoworkSession.swift
       - path: macOS/Meetings/MeetingCallDetector.swift
       - path: Shared/Voice/VoiceSetup.swift
+      - path: Shared/Voice/VoiceSystemSettings.swift
+      - path: macOS/Permissions/PermissionPresentation.swift
       - path: macOS/Meetings/MeetingMicrophones.swift
       - path: macOS/Meetings/MeetingCapture.swift
       - path: macOS/Setup/SetupGate.swift
@@ -360,9 +362,12 @@ targets:
       - path: Shared/Settings/InstanceKeysStore.swift
       - path: Shared/Settings/InstanceOrdersStore.swift
       - path: Shared/Settings/InstanceUrgentAlertsStore.swift
+      - path: Shared/Settings/NotificationSettings.swift
       - path: macOS/Setup/SetupForms.swift
       - path: macOS/Setup/SetupSteps.swift
       - path: macOS/Setup/GoogleSetup.swift
+      - path: macOS/Setup/AddGoogleAccountModel.swift
+      - path: macOS/Setup/TelegramSetup.swift
       - path: Shared/Settings/GoogleFixViews.swift
       - path: Shared/Attachments/AttachmentViews.swift
       - path: macOS/FileDragSource.swift

@@ -100,29 +100,8 @@ struct ScreenAccessRows: View {
 }
 
 struct ScreenRecordingPermissionRows: View {
-    @Environment(\.openURL) private var openURL
-    @State private var allowed = CGPreflightScreenCaptureAccess()
-
     var body: some View {
-        VStack(alignment: .leading, spacing: Design.Space.s8) {
-            if allowed {
-                AccessNote("This Mac lets SHAFT record the screen.")
-            } else {
-                AccessNote("This Mac does not let SHAFT record the screen yet: allow it, then check SHAFT in Privacy & Security › Screen & System Audio Recording.")
-                HStack {
-                    Button("Allow…") { _ = CGRequestScreenCaptureAccess() }
-                    Button("Open System Settings") { openURL(Self.settings) }
-                }
-            }
-        }
-        .task {
-            while !Task.isCancelled {
-                allowed = CGPreflightScreenCaptureAccess()
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
-            }
-        }
+        MacPermissionRows(permissions: [.screen])
     }
-
-    private static let settings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
 }
 #endif

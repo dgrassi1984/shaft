@@ -39,6 +39,16 @@ class SecretsWriterTest(unittest.TestCase):
         self.assertNotIn("OPENROUTER", self.env.read_text())
         self.assertEqual(core.secrets_env()["ANTHROPIC_API_KEY"], "new")
 
+    def test_related_keys_are_published_together(self):
+        self.env.write_text("# existing\n")
+        keys = {"GMAIL_EXAMPLE_CLIENT_ID": "example-id", "GMAIL_EXAMPLE_CLIENT_SECRET": "fixture-secret"}
+        with mock.patch.object(core.os, "replace", side_effect=OSError("cannot write")):
+            with self.assertRaises(OSError):
+                core.set_secret_env_many(keys)
+        self.assertEqual(self.env.read_text(), "# existing\n")
+        core.set_secret_env_many(keys)
+        self.assertEqual(core.secrets_env(), keys)
+
     def test_spaced_and_duplicated_lines_are_matched_as_the_reader_parses_them(self):
         self.env.write_text("A=1\n  SHAFT_API_KEY = old1\n# SHAFT_API_KEY=comment\nB=2\nSHAFT_API_KEY=old2\n")
         core.set_secret_env("SHAFT_API_KEY", "new")

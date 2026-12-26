@@ -68,6 +68,7 @@ struct MeetingRecordButton: View {
 struct MeetingRecordStatus: View {
     let recorder: MeetingRecorder
     @Environment(MeetingEndPrompter.self) private var ending
+    @Environment(\.openURL) private var openURL
     @State private var confirmDeleteDamaged = false
 
     var body: some View {
@@ -107,6 +108,9 @@ struct MeetingRecordStatus: View {
                         }
                     }
                     if let warning = recorder.warning { Text(warning).font(.caption).foregroundStyle(Color.danger) }
+                    if recorder.hasSystemAudioWarning, let url = MacPermission.systemAudio.settingsURL {
+                        Button("Open System Settings") { openURL(url) }.controlSize(.small)
+                    }
                 }
             case .uploading:
                 card(tint: .brand) {

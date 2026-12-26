@@ -637,7 +637,7 @@ struct NativeChromePinTests {
         #expect(!body.contains("self.error ="))
         // ...and it is presented on the NavigationStack, where it is on screen wherever the list is scrolled.
         #expect(source.contains(".alert(\"Couldn't change access\", isPresented: Binding("))
-        #expect(source.contains("changeError: $accessChangeError, load: loadAccess)"))
+        #expect(source.contains("changeError: $accessChangeError,"))
     }
 
     @Test func theServerSectionIsSharedByBothSettingsScreens() throws {
