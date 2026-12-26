@@ -41,8 +41,8 @@ def cycle_in_the_pause(root: Path, state: State) -> None:
     (root / "inbox" / "20261109-101500-from-wisp.md").write_text("From: wisp\n\nThe weather API is back.\n")
 
 
-def two_turns(held: dict | None, pause=cycle_in_the_pause, orders: list[str] | None = None
-              ) -> tuple[list[dict], list[dict]]:
+def two_turns(held: dict | None, pause=cycle_in_the_pause, orders: list[str] | None = None,
+              again: list[dict] | None = None) -> tuple[list[dict], list[dict]]:
     """Two spoken turns of one conversation, with `pause` changing the instance between them (by default a cycle's
     journal entry and an inbox message). Returns (the model request bodies, the talk episodes). held=None: two one-reply
     processes, as cold. `orders`: the standing orders the supervisor's record_order tool shows (a fake broker)."""
@@ -67,7 +67,7 @@ def two_turns(held: dict | None, pause=cycle_in_the_pause, orders: list[str] | N
         client = Client(fake.url, "m", "", 30, root / "usage.jsonl")
         talk.answer(cfg, state, client, request(ASKED), held)
         pause(root, state)                         # the instance is free between turns: a cycle, the operator
-        talk.answer(cfg, state, client, request(AGAIN), held)
+        talk.answer(cfg, state, client, request(again or AGAIN), held)
         episodes = [json.loads(line) for p in sorted(state.episodes_dir.glob("*.jsonl"))
                     for line in p.read_text().splitlines()]
         return fake.requests, [e for e in episodes if e.get("kind") == "talk"]
@@ -458,8 +458,7 @@ class OpenSessionTest(unittest.TestCase):
 
     def two(self, held, pause, again=None):
         with mock.patch.dict(talk.__dict__, {"SESSION_CHANNELS": ("fake",)}):
-            with mock.patch.dict(globals(), {"AGAIN": again or AGAIN}):
-                return two_turns(held, pause)[0]
+            return two_turns(held, pause, again=again)[0]
 
     def test_what_changed_comes_with_the_message_and_the_prompt_stays(self):
         def change(root, state):
@@ -497,6 +496,26 @@ class OpenSessionTest(unittest.TestCase):
         self.assertEqual(sent[2]["content"], "Sunny.")
         self.assertIn("The code is 42", sent[3]["content"])
         self.assertIn("Noted.", sent[3]["content"])
+
+    def test_the_sessions_own_words_are_the_unrepaired_ones(self):
+        """The reply's text is respaced after the model gave it; the channel compares with what the model gave."""
+        with mock.patch("shaft.llm.respace", side_effect=lambda text: text.replace("Sunny", "Sun ny")):
+            again = [ASKED[0], {"role": "assistant", "content": "Sun [cut]"}, AGAIN[-1]]
+            sent = self.two({}, lambda root, state: None, again)[1]["messages"]
+        self.assertEqual(sent[2]["content"], "Sunny.")
+
+    def test_a_model_without_a_session_gets_the_conversation_as_shown(self):
+        again = [ASKED[0], {"role": "assistant", "content": "Sun [cut]"}, AGAIN[-1]]
+        sent = two_turns({}, lambda root, state: None, again=again)[0][1]["messages"]
+        self.assertEqual(sent[2]["content"], "Sun [cut]")
+        self.assertNotIn("how this conversation reads now", sent[3]["content"])
+
+    def test_a_stopped_reply_forgets_what_it_was_told(self):
+        """Bug guarded: told in a reply that was stopped, a change beside a cycle was never said again."""
+        held = {"changed_said": {"facts": "x"}}
+        with mock.patch.object(talk, "_respond", return_value=None):
+            self.two(held, lambda root, state: self.assertNotIn("changed_said", held))
+        self.assertIsNone(held["open"])
 
     def test_a_fact_changed_back_is_said_again(self):
         """The message said the new text replaces the prompt's: unsaid, the model would go on believing it."""
