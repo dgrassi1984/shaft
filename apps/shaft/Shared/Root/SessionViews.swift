@@ -1189,18 +1189,28 @@ struct InstancesList: View {
             .modifier(ThreadRowRole(tag: ChatSelection(name, .thread(thread.id)), home: home, selection: $selection))
     }
 
+    @ViewBuilder private func threadRowLeaf(_ name: String, _ thread: ThreadRow, in group: ThreadGroup?,
+                                            last: Bool) -> some View {
+        let tag = ChatSelection(name, .thread(thread.id))
+        if group == nil {
+            CoworkRow(thread: thread,
+                      instance: SidebarCowork.rows(in: store, today: todayCowork).count > 1 ? name : nil)
+        } else {
+            ThreadRowView(thread: thread, selected: place == .chat && selection == tag, last: last,
+                          marksReminder: group?.custom != nil || group == .other || group == .latest)
+        }
+    }
+
     private func threadRowBody(_ name: String, _ thread: ThreadRow, in group: ThreadGroup?, last: Bool) -> some View {
         let tag = ChatSelection(name, .thread(thread.id))
-        return ThreadRowView(thread: thread, selected: place == .chat && selection == tag, last: last,
-                             marksReminder: group == nil || group?.custom != nil || group == .other || group == .latest,
-                             instance: group == nil ? name : nil)
+        return threadRowLeaf(name, thread, in: group, last: last)
             #if os(macOS)
             .itemProvider {
                 group != nil && group != .latest && store.supportsGroups(name) ? ThreadDrag.provider(name, thread.id) : nil
             }
             #endif
             .help(thread.title)
-            .listRowInsets(SidebarMetrics.threadInsets)
+            .listRowInsets(group == nil ? SidebarMetrics.rowInsets : SidebarMetrics.threadInsets)
             .listRowSeparator(.hidden)
             .listRowBackground(rowFill(selected: place == .chat && selection == tag))
             .contextMenu {
@@ -1460,7 +1470,6 @@ struct ThreadRowView: View {
     var last = false
     /// Say a reminder's thread is one, where its section's name does not (in a group of the operator's).
     var marksReminder = false
-    var instance: String? = nil
 
     var body: some View {
         HStack(spacing: SidebarMetrics.stateGap) {
@@ -1485,9 +1494,6 @@ struct ThreadRowView: View {
                     .rotationEffect(.degrees(45)).accessibilityHidden(true)
             }
             Spacer(minLength: 4)
-            if let instance {
-                Text(instance).font(Design.Text.metadata).foregroundStyle(Color.textSecondary).lineLimit(1)
-            }
             #if os(macOS)
             if thread.unread { Circle().fill(Color.brand).frame(width: 6, height: 6) }
             #endif
@@ -1521,7 +1527,6 @@ struct ThreadRowView: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(SidebarRowLabels.thread(thread))
-        .accessibilityValue(instance ?? "")
     }
 }
 

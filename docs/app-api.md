@@ -435,8 +435,8 @@ one list, with pins in the server's order and the rest by `updated`, falling bac
 newest first. Ties keep the server's order. Group headers, folding, moving threads and group commands are
 absent in this view. The server's hand order and group membership stay intact. The instance row's menu also
 has Sort by Latest Message. The web list is unchanged: ungrouped threads appear under Other threads below
-the custom groups. In either app style, Keep today's Co-work under Unread moves matching `cowork` rows above
-the instance list for the device's local day.
+the custom groups. In either app style, Show Co-work in the sidebar moves matching `cowork` rows to
+top-level Co-work rows right after Unread for the device's local day.
 
 #### Group context
 

@@ -1256,8 +1256,9 @@ set by `SHAFT_APP_API_FIXTURES`.
   The choice is remembered on this device. The instance row's menu has **Sort by Latest Message**, and the Mac's
   Chat menu has **Threads by Latest Message**. In this view the group headers and commands and the hand-order
   commands are hidden or disabled. Switching back to Groups restores the hand order and group folding.
-  **Keep today's Co-work under Unread** is off by default. In either list style it shows each instance's open
-  Co-work thread for the device's local day directly under **Unread**, in instance order.
+  **Show Co-work in the sidebar** is off by default. In either list style it adds a **Co-work** row right after
+  **Unread**, at the same level, for each instance with an open Co-work thread for the device's local day, in
+  instance order.
   The web list is unchanged. Each instance ends with an **Archived threads** row: its archived threads,
   searchable, read-only until reopened. **Search threads** at the top of the sidebar finds open threads by title or last line across
   instances, and archived ones by title or first line. Reminder threads archive themselves once done and quiet; meeting
