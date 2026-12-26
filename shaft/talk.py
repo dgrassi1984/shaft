@@ -676,7 +676,7 @@ def _own_words(thread: list[tuple[str, str]], as_shown: str | None, dialogue: li
     stop using them. Unchanged when anything before that answer differs: then the model reads it all again."""
     now, before = _words(dialogue[:-1]), len(thread) - 1
     if (as_shown and now[:before] == thread[:before] and len(now) > before and now[before][0] == "assistant"
-            and now[before][1].split() == as_shown.split()):
+            and "".join(now[before][1].split()) == "".join(as_shown.split())):   # spaces: llm.respace mends some
         now[before] = thread[before]
         dialogue = [*dialogue[:before], {"role": "assistant", "content": thread[before][1]}, *dialogue[before + 1:]]
     if now == thread or len(now) <= before or now[:before] != thread[:before]:
