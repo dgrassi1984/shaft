@@ -1230,6 +1230,7 @@ From the first call until voice mode is closed, no cycle holds the instance, so 
 model goes on beside the conversation, any other pauses. Call with `over` when voice mode closes. Without it the
 conversation counts as closed `SHAFT_TALK_HOLD_S` (120)
 seconds after the last call or answer. In a Co-work thread only a call with `text` does this, for 30 seconds, and the spoken request itself until it is answered.
+The server also records `over` to decide which replies stay unread (§12).
 
 - **Body:** `{"cid": str, "text": str, "over": bool}`, all optional. Omit `cid` for Main. `text` is what was heard so
   far, at most 4000 characters.
@@ -1269,7 +1270,7 @@ Call once per spoken turn, when the first sound of its answer plays (the instanc
   first sentence, ready to be said).
 - **Response 200:** `{"kept": true}`. The answer's `timing.lines` (§4.6) then begin with it.
 - **Errors:** `400 bad_request`, `404 not_found` if the chat has no such spoken message. A second report of the
-  same message changes nothing.
+  same message keeps the first timing.
 
 ### 6.5 `POST /app/v1/chat/<n>/voice/position` — where playback was interrupted
 
@@ -2100,6 +2101,13 @@ Stop widget pushes to this device. `{"removed": bool}`. Unpairing removes both r
   Marks without a count keep timestamp-only comparison. The operator's own messages do not make a feed unread.
   Stopped replies with no text, maps, documents, artifacts or attachments are excluded from the stamp and count.
   Failed replies count even when they have no text.
+- Replies heard aloud are left out of Unread, the sidebar counts and the badge. They still count toward read marks
+  and leave earlier unread replies in place. In Talk, a first sound followed by closing Talk, or a spoken follow-up,
+  can confirm playback. Replies that finish after Talk closes, are cut off by closing Talk, or lose sound stay unread.
+  A reply the operator talks over or stops counts as heard if some text played or the reply itself was stopped.
+  Co-work uses the first sound and keeps its written notes unread. Watch uses a `shown` or `read` receipt from the
+  Watch itself. A reply still waiting for a playback signal can be left out while voice is live. That temporary
+  exclusion expires after 120 seconds without a voice signal or when the web service restarts.
 - On first read, per-device marks merge into the operator marks. The newest timestamp wins per conversation;
   equal timestamps use the higher count. A legacy per-instance mark applies to the shown chat and Main.
   New seen writes affect only the requested feed and never move its timestamp or count backward.

@@ -1346,10 +1346,12 @@ final class CoworkSession {
     }
 
     private func interruptLive(_ id: String) {
-        liveReplies[id]?.speech.interrupt()
-        if liveReplies[id]?.completion == .spoken {
-            liveReplies[id]?.completion = liveReplies[id]?.speech.hasSpoken == true ? .note : .regular
-        }
+        // Changed on a copy: `liveReplies[id]?.x = ` holds the dictionary while its right side runs, and a read of it
+        // there aborts the app (1.12.0, the Talk key pressed during the end of an answer).
+        guard var live = liveReplies[id] else { return }
+        live.speech.interrupt()
+        if live.completion == .spoken { live.completion = live.speech.hasSpoken ? .note : .regular }
+        liveReplies[id] = live
     }
 
     private func waitToSpeakLive(_ playback: LivePlayback) async -> Bool {

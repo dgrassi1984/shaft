@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import http.client
+import bisect
 import itertools
 import json
 import os
@@ -1495,21 +1496,23 @@ FROM_NOTE = ("This is your main conversation with the operator. It also holds wh
 CLEARED_NOTE = ("The operator cleared this conversation at {at}: it starts fresh here. What was said before is no "
                 "longer part of it; read_thread still reads it, if they refer to it.")
 FROM_ITEM_CHARS = 3000      # one From message in a From reply's request: a cycle's report can be long
-FROM_CHARS = 60000          # a From reply's request: From never ends, and every cycle message is in it
+FROM_CHARS = 50000          # a From reply's request has at least the newest this much of it (From never ends, and every
+FROM_STEP_CHARS = 20000     # cycle message is in it) and about this much more at most: its start moves by such steps
 
 
 def _from_window(items: list[tuple]) -> list[tuple]:
     """The From conversation as a reply reads it: each message routed in cut to FROM_ITEM_CHARS, and the newest
-    FROM_CHARS of it — never starting after the operator's last turn."""
+    of it — never starting after the operator's last turn. How much: FROM_CHARS, and up to FROM_STEP_CHARS more, so the
+    start stays where it is while that much is said. A start that moved with every message changed what a plan's model
+    session had read, and 44 of 100 requests made the model read it all again (2026-12-27)."""
     cut = [(ts, role, text if not rt or len(text) <= FROM_ITEM_CHARS else
             text[:FROM_ITEM_CHARS] + f" … [{len(text) - FROM_ITEM_CHARS} more characters cut]", rt, *rest)
            for ts, role, text, rt, *rest in items]
     last_user = max((k for k, it in enumerate(cut) if it[1] == "user" and not it[3]), default=len(cut))
-    total, start = 0, len(cut)
-    while start > 0 and (start > last_user or total + len(cut[start - 1][2]) <= FROM_CHARS):
-        start -= 1
-        total += len(cut[start][2])
-    return cut[start:]
+    before = list(itertools.accumulate((len(it[2]) for it in cut), initial=0))     # characters before each item
+    steps = max(0, before[-1] - FROM_CHARS) // FROM_STEP_CHARS
+    start = bisect.bisect_right(before, steps * FROM_STEP_CHARS) - 1      # the message the step falls in is whole
+    return cut[min(start, last_user):]
 
 
 def _pinned(chat: dict | None) -> list[dict]:
@@ -2233,6 +2236,66 @@ VOICE_TIMINGS = "voice_timings.jsonl"   # one row per spoken turn whose answer w
 VOICE_MARKS = ("taken_s", "text_s", "sentence_s")
 
 
+# Mirrors the default for SHAFT_TALK_HOLD_S.
+TALK_LIVE_S = 120
+_talk_live: dict[str, float] = {}
+
+
+def _renew_talk(cid: str) -> None:
+    _talk_live[cid] = time.monotonic() + TALK_LIVE_S
+
+
+def _talked_over(cid: str, position: dict) -> None:
+    if position["why"] == "speech":
+        _renew_talk(cid)
+
+
+def _voice_reply_heard(chat: dict, k: int, turn: dict, asked: list[dict], following: list[dict], live: bool) -> bool:
+    from . import receipts
+
+    listened = any(t.get("heard") for t in asked)
+    note = turn.get("note")
+    kind = turn.get("note_kind", "stopped" if note == "stopped by you" else "unknown" if note else None)
+    if kind not in (None, "stopped") or (chat.get("cowork") and turn.get("delivery") == "note"):
+        return False
+    if turn.get("position_reported"):
+        return True
+    if position := _valid_spoken(turn):
+        return position["why"] in ("speech", "stop") and bool(position["text"].strip() or kind == "stopped" or live)
+    closed = turn.get("talk_closed")
+    if closed == "before":
+        return False
+    if chat.get("cowork"):
+        return listened or live
+    if any(mid.startswith("watch-") for t in asked for mid in (t.get("mid"), *(t.get("mids") or [])) if mid):
+        return live or receipts.known(chat["instance"], {"kind": "chat", "chat": chat["id"], "k": k},
+                                      ("shown", "read"), "watch")
+    if closed == "after":
+        return listened
+    if following:
+        return following[0].get("via") == "voice" or listened
+    return live
+
+
+def voice_heard_turns(chat: dict) -> set[int]:
+    """Assistant turns to leave out of Unread, including while Talk is live. A reply answers the messages since the one
+    before it, but one sent too late for a reply (`after`) is answered by the next (_finish)."""
+    turns = [(k, t) for k, t in enumerate(chat["turns"])
+             if not (t.get("hidden") or t.get("retried") or t.get("reaction_only"))]
+    exchanges, asked = [], []                    # (k, the reply, the messages it answers)
+    for k, turn in turns:
+        if turn["role"] == "user":
+            asked.append(turn)
+        elif turn["role"] == "assistant":
+            late = [t for t in asked if t.get("after") == k]
+            exchanges.append((k, turn, [t for t in asked if t.get("after") != k]))
+            asked = late
+    following = [e[2] for e in exchanges[1:]] + [asked]
+    live = time.monotonic() < _talk_live.get(chat["id"], 0)
+    return {k for (k, turn, own), then in zip(exchanges, following)
+            if any(t.get("via") == "voice" for t in own) and _voice_reply_heard(chat, k, turn, own, then, live)}
+
+
 def voice_heard(name: str, cid: str, mid: str, turn_end_s: float, total_s: float, marks: dict | None = None) -> bool:
     """A device says how long a spoken turn took, from the operator's last word: to the turn being sent
     (`turn_end_s`) and to the first sound of the answer (`total_s`). Only the device knows either. The first report counts. Kept on the turn,
@@ -2243,6 +2306,7 @@ def voice_heard(name: str, cid: str, mid: str, turn_end_s: float, total_s: float
                      and mid in (t.get("mid"), *(t.get("mids") or []))), None) if chat["instance"] == name else None
         if turn is None or turn.get("via") != "voice":
             return False
+        _renew_talk(cid)
         if "heard" in turn:                      # the first sound is heard once
             return True
         turn["heard"] = {"turn_end_s": round(turn_end_s, 2), "total_s": round(total_s, 2),
@@ -2316,6 +2380,18 @@ def _run_voice_warm(chat: dict, request: tuple[object, bool] | None, text: str =
         warm_voice(current, changed=True, stale=stale)
 
 
+def _close_talk(chat: dict) -> None:
+    """Keep that Talk closed: before the running reply finished, and after the last answer if nothing followed it."""
+    changed = False
+    if chat["state"] == "replying" and not chat["reply"].get("talk_closed"):
+        chat["reply"]["talk_closed"] = changed = True
+    said = [t for t in chat["turns"] if not (t.get("hidden") or t.get("retried"))]
+    if said and said[-1]["role"] == "assistant" and not said[-1].get("talk_closed"):
+        said[-1]["talk_closed"], changed = "after", True      # read only of an answer to a spoken message
+    if changed:
+        save(chat)
+
+
 def schedule_voice_warm(chat: dict, text: str, over: bool) -> None:
     # Register closing Talk before starting the thread. A position from the previous Talk is stale,
     # even if it is only saved after the over request. Ordinary warm requests share the same generation.
@@ -2324,6 +2400,13 @@ def schedule_voice_warm(chat: dict, text: str, over: bool) -> None:
         request = _warm_requests.get(cid)
         if over or (request and request[1]):
             request = _warm_requests[cid] = (object(), over)
+    if over:
+        with _lock(cid):
+            _talk_live.pop(cid, None)
+            if current := load(cid):
+                _close_talk(current)
+    elif text or not chat.get("cowork"):
+        _renew_talk(cid)
     threading.Thread(target=_run_voice_warm, args=(chat, request, text, over), daemon=True).start()
 
 
@@ -2346,6 +2429,7 @@ def voice_position(name: str, cid: str, position: dict) -> bool:
         turn = next((t for t in reversed(chat["turns"]) if t.get("reply_id") == position["reply"]), None)
         if turn is not None:
             if _valid_spoken(turn) is None and not turn.get("position_reported"):
+                _talked_over(cid, position)
                 _apply_voice_position(turn, {**position, "at": _now()})
                 save(chat)
                 _warm_after_position(chat, turn, request)
@@ -2354,6 +2438,7 @@ def voice_position(name: str, cid: str, position: dict) -> bool:
         if chat["state"] != "replying" or relay is None or relay.id != position["reply"]:
             return False
         if relay.position is None:
+            _talked_over(cid, position)
             relay.position = {**position, "at": _now(), "warm_request": request}
         return True
 
@@ -2470,6 +2555,8 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
         if not chat or chat["state"] != "replying" or _relays.get(cid) not in (None, relay):
             return docs_to_sync
         reply = chat["reply"]
+        talk_closed = reply.get("talk_closed")
+        renew_talk = not talk_closed and spoken(chat)
         sent = reply.get("interjections", 0)
         # A refused one sent before the relay read the chat for its request (relay.upto) is in that request: its
         # answer covers it, though the API refused it as an interjection (409, the reply not registered yet; Codex
@@ -2518,6 +2605,7 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
         boxes = [] if reply.get("waiting") else maps.shown(chat["instance"], cid, reply.get("maps_started") or reply.get("started"))
         quiet = not boxes and not note and reaction_only(chat, reply, answer)
         chat["turns"].append({"role": "assistant", "content": answer.strip(), "ts": _now(), "reply_id": relay.id,
+                              **({"talk_closed": "before"} if talk_closed else {}),
                               **({"delivery": how} if how else {}),
                               **({"tag": tag} if tag else {}), **({"marked": marked.strip()} if marked else {}),
                               **({"reaction_only": True} if quiet else {}),
@@ -2569,11 +2657,14 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
                      + ([len(chat["turns"]) - 1] if queued else []))
             chat["state"], chat["reply"] = "replying", {"started": _now(), "activity": [], "answer": "",
                                                         "interjections": 0, "followup": unheard,
+                                                        **({"talk_closed": True} if talk_closed else {}),
                                                         **_before(chat["instance"]),
                                                         **_reply_comments(late), "asked": asked,
                                                         **_on_model([chat["turns"][i] for i in asked]),
                                                         "turn_start": len(chat["turns"])}
         _save_after_queue(chat, queued)
+        if renew_talk:
+            _renew_talk(cid)
         if relay.position is not None:
             _warm_after_position(chat, turn, relay.position["warm_request"])
     # after the save: a client that reads the feed on `end` sees it. A reaction-only reply has no answer to show.
@@ -3281,6 +3372,8 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
                     chat["mids"] = ((chat.get("mids") or []) + [mid])[-MIDS_KEPT:]
                 chat.setdefault("queued", []).append(turn)
                 save(chat)
+                if voice:
+                    _renew_talk(cid)
                 return chat, (f"{name} answers this once its reply stops" if stopping and not queued
                               else f"queued — {chatmodel.shown(picked)['name'] if picked else 'its own model'} answers "
                                    "it when this reply ends" if other
@@ -3331,6 +3424,8 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
                 # answered by a reply of its own when this one ends.
                 chat["reply"]["interjections"] = chat["reply"].get("interjections", 0) + 1
                 save(chat)
+                if voice:
+                    _renew_talk(cid)
                 return chat, (f"{name} reads it at its next step" if status == 202 else
                               f"{name} was just finishing: it answers this next")
             if picked:
@@ -3350,6 +3445,8 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
                                                         **({"model": picked} if picked else {}),
                                                         "turn_start": len(chat["turns"])}
             save(chat)
+            if voice:
+                _renew_talk(cid)
         _start(cid)
         return chat, f"sent to {name}"
     except BaseException:
