@@ -98,6 +98,10 @@ private struct RemindersList: View {
     let focus: String?
     let openThread: (ChatSelection) -> Void
     let newReminder: () -> Void
+    #if os(iOS)
+    @Environment(LocationSharing.self) private var locationSharing: LocationSharing?
+    @Environment(\.openURL) private var openURL
+    #endif
 
     var body: some View {
         #if os(macOS)
@@ -124,6 +128,7 @@ private struct RemindersList: View {
         }
         #else
         List {
+            arrivalWarning
             loadStatus
             if store.listRead.isEmpty(hasRows: hasRows) {
                 emptyState
@@ -144,6 +149,30 @@ private struct RemindersList: View {
     }
 
     private var hasRows: Bool { !store.reminders.isEmpty }
+
+    #if os(iOS)
+    @ViewBuilder
+    private var arrivalWarning: some View {
+        if let locationSharing, locationSharing.supportsMessageLocation, locationSharing.arrivalDetection != .on,
+           !locationSharing.waitingPlaces.isEmpty {
+            VStack(alignment: .leading, spacing: Design.Space.s8) {
+                Label(LocationSharing.arrivalWarningTitle, systemImage: "location.slash")
+                    .font(.headline).foregroundStyle(Color.warning)
+                Text(locationSharing.arrivalWarningMessage)
+                    .font(.callout).foregroundStyle(Color.textSecondary)
+                Button(locationSharing.arrivalFixTitle) {
+                    Task {
+                        if await locationSharing.fixArrivalDetection(), let url = LocationSharing.settingsURL { openURL(url) }
+                    }
+                }
+                .buttonStyle(.borderless)
+                .disabled(locationSharing.deletionPending || locationSharing.isUnsupported)
+            }
+            .padding(.vertical, Design.Space.s4)
+            .listRowBackground(Color.elevated)
+        }
+    }
+    #endif
 
     @ViewBuilder
     private var loadStatus: some View {

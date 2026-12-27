@@ -113,7 +113,47 @@ class LocationTest(test_app_api.AppTest):
         self.assertEqual(location.reports(), [])
         self.assertIsNone(location.text())
 
+    def test_background_survives_forget_and_logs_only_state_changes(self):
+        self.assertIsNone(location.background())
+        with self.assertRaises(location.Refused):
+            location.set_background("unknown", "iphone")
+        location.set_background("off", "iphone")
+        location.set_background("off", "other phone")
+        self.assertEqual(len(self.logged), 1)
+        self.assertEqual(location.background()["device"], "other phone")
+        location.set_background("on", "other phone")
+        self.assertEqual(len(self.logged), 2)
+        before = location.background()
+        self.assertEqual((before["state"], before["device"]), ("on", "other phone"))
+        self.assertIsNotNone(datetime.fromisoformat(before["at"]).utcoffset())
+        location.record(report(), "iphone")
+        self.assertEqual(location.forget(), 1)
+        self.assertEqual(location.state([])["background"], before)
+
+    def test_unreadable_background_is_unknown_to_state_and_text(self):
+        location.record(report(), "iphone")
+        (self.sup / "location" / "background.json").write_text("{not json")
+        self.assertIsNone(location.state([])["background"])
+        self.assertIn("arrives somewhere, leaves, or moves far", location.text())
+        self.assertTrue(any("background" in line and "unreadable" in line for line in self.logged))
+
     # -- what an instance is told -------------------------------------------------------------------------------------
+    def test_text_background_wording_and_replay_cutoff(self):
+        location.record(report(), "iphone")
+        self.assertIn("arrives somewhere, leaves, or moves far", location.text())
+        for state, reason in (("off", "background sharing is off"), ("permission", "lacks the Always permission")):
+            with self.subTest(state=state):
+                location.set_background(state, "iphone")
+                at = datetime.fromisoformat(location.background()["at"])
+                self.assertIn("arrives somewhere, leaves, or moves far",
+                              location.text(at - timedelta(microseconds=1)))
+                said = location.text(at)
+                self.assertIn("His iPhone reports only when he writes from it", said)
+                self.assertIn(reason, said)
+                self.assertIn("he may have moved since", said)
+        location.set_background("on", "iphone")
+        self.assertIn("arrives somewhere, leaves, or moves far", location.text())
+
     def test_text_says_the_last_place_its_age_what_came_before_and_that_it_is_private(self):
         location.record(report(kind="left", at=iso(-timedelta(hours=3)), arrived_at=iso(-timedelta(hours=5)),
                                place={"name": "Ufficio", "locality": "Milano"}), "iphone")
@@ -206,7 +246,7 @@ class LocationTest(test_app_api.AppTest):
     # -- the apps' API ------------------------------------------------------------------------------------------------
     def test_app_reports_reads_and_forgets(self):
         self.assertEqual(self.get("/app/v1/location"),
-                         {"last": None, "instances": [], "days": location.DAYS, "places": []})
+                         {"last": None, "instances": [], "days": location.DAYS, "places": [], "background": None})
         r = self.api("/app/v1/location", "POST", report())
         self.assertEqual(r.status, 200, r.body)
         got = json.loads(r.body)
@@ -217,6 +257,23 @@ class LocationTest(test_app_api.AppTest):
         self.assertEqual(r.status, 200, r.body)
         self.assertEqual(json.loads(r.body)["forgotten"], 1)
         self.assertIsNone(self.get("/app/v1/location")["last"])
+
+    def test_app_background_route_accepts_only_the_three_states_from_paired_iphones(self):
+        path = "/app/v1/location/background"
+        for data in ({}, {"state": "on", "extra": 1}, {"state": "unknown"}, {"state": None}, {"state": []},
+                     {"state": True}, []):
+            with self.subTest(data=data):
+                self.error(self.api(path, "POST", data), 400, "bad_request")
+        self.error(self.api(path, "POST", {"state": "on"}, bearer=False), 401, "unpaired")
+        mac, secret = self.pair_app("mac-app", platform="macos")
+        self.error(self.api(path, "POST", {"state": "on"}, bearer=f"Bearer {mac}.{secret}"), 400, "bad_request")
+        self.assertIsNone(self.get("/app/v1/location")["background"])
+        for state in ("off", "permission", "on"):
+            r = self.api(path, "POST", {"state": state})
+            self.assertEqual(r.status, 200, r.body)
+            got = self.get("/app/v1/location")
+            self.assertEqual(json.loads(r.body), got)
+            self.assertEqual((got["background"]["state"], got["background"]["device"]), (state, "iphone-app"))
 
     def test_a_mac_report_is_the_macs_position_never_his(self):
         """2026-12-04: the Mac app shares its location too, and a Mac can sit at home while he is out. Review finding: a

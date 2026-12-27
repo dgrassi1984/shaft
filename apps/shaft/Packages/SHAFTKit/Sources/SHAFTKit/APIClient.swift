@@ -1230,6 +1230,10 @@ public final class APIClient: Sendable {
         try await post("/app/v1/location", json: report)
     }
 
+    public func reportLocationBackground(_ state: ArrivalDetection) async throws -> LocationState {
+        try await post("/app/v1/location/background", json: ["state": state])
+    }
+
     public func remarkableStatus() async throws -> RemarkableStatus {
         try await get("/app/v1/remarkable")
     }

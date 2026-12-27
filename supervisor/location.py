@@ -9,6 +9,7 @@ a report came from the Mac, which may sit at home while he is out. One superviso
 /app/v1/location) or runs `shaft location forget`.
 
 A report that puts him inside a place reminder's circle fires it (reminders.arrived, from `record`).
+The latest iPhone background-sharing status is kept separately from the reports in background.json.
 
 An instance sees it only while the operator's switch for it is on (core.location_enabled, `shaft location <n> on`, the
 apps' Access settings), and only as context: the broker's GET /location (not a tool, it costs no call) answers `text()`,
@@ -27,6 +28,7 @@ from . import core
 from .core import knob
 
 KINDS = ("arrived", "left", "moved")
+BACKGROUND_STATES = ("on", "off", "permission")
 FIELDS = {"latitude", "longitude", "accuracy_m", "at", "kind", "arrived_at", "place"}
 PLACE_FIELDS = ("name", "address", "locality", "country")
 PLACE_CHARS = 200
@@ -58,15 +60,25 @@ def _dir():
 
 @contextmanager
 def _locked():
-    """The store's folder, under an exclusive lock across processes. A writer's temporary copy (.history-*) left by
+    """The store's folder, under an exclusive lock across processes. A writer's temporary copy left by
     one that died before its rename is deleted here: under the lock, no other writer has one open."""
     folder = _dir()
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        for stale in folder.glob(".history-*"):
-            stale.unlink(missing_ok=True)
+        for prefix in (".history-", ".background-"):
+            for stale in folder.glob(prefix + "*"):
+                stale.unlink(missing_ok=True)
         yield folder
+
+
+def _write(path, data: dict) -> None:
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.stem}-")
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
 
 
 def _instant(iso: str) -> datetime:
@@ -97,12 +109,7 @@ def _store(write: bool = False):
         yield rows
         if write or expired:
             rows[:] = _fresh(rows, _now())
-            fd, tmp = tempfile.mkstemp(dir=folder, prefix=".history-")
-            with os.fdopen(fd, "w") as f:
-                json.dump({"reports": rows}, f, ensure_ascii=False, indent=1)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, path)
+            _write(path, {"reports": rows})
 
 
 def _now() -> datetime:
@@ -213,6 +220,36 @@ def forget() -> int:
     return n
 
 
+def set_background(state: str, device: str) -> None:
+    """Keep the last paired iPhone's status, even when the location reports are forgotten."""
+    if state not in BACKGROUND_STATES:
+        raise Refused("state is one of on, off, permission")
+    if not isinstance(device, str) or not device:
+        raise Refused("a paired device name is required")
+    with _locked() as folder:
+        previous = background()
+        _write(folder / "background.json", {"state": state, "at": _now().isoformat(timespec="microseconds"),
+                                            "device": device})
+        if not previous or previous["state"] != state:
+            core.log(f"location: iPhone background sharing state is {state}")
+
+
+def background(as_of: datetime | None = None) -> dict | None:
+    """The last status or None. A replay predating it sees an unknown status."""
+    try:
+        row = json.loads((_dir() / "background.json").read_text())
+        if not isinstance(row, dict) or row.keys() != {"state", "at", "device"} \
+                or row["state"] not in BACKGROUND_STATES or not isinstance(row["device"], str) or not row["device"]:
+            raise ValueError("invalid background status")
+        at = _time(row["at"], "at")
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        core.log(f"location: background status unreadable: {type(e).__name__}")
+        return None
+    return row if as_of is None or at <= _aware(as_of) else None
+
+
 def reports(as_of: datetime | None = None) -> list[dict]:
     """The unexpired reports (received within DAYS of now) as known at `as_of` (received by then, within DAYS of it;
     default now), in the order they happened (`at`): a visit the phone sent late sits where it belongs."""
@@ -224,8 +261,8 @@ def reports(as_of: datetime | None = None) -> list[dict]:
 
 
 def state(instances: list[str]) -> dict:
-    """What the apps show: the last report, the instances that see it, the days kept; and the places whose reminders
-    wait for him (reminders.places), which the iPhone app watches so it reports an arrival as it happens."""
+    """What the apps show: the last report, the instances that see it, the days kept, the background-sharing status,
+    and the places whose reminders wait for him (reminders.places), which the iPhone app watches for arrivals."""
     from . import reminders
     kept = reports()
     try:
@@ -234,7 +271,8 @@ def state(instances: list[str]) -> dict:
         core.log(f"location: places not read: {type(e).__name__}: {e}")
         places = []
     return {"last": kept[-1] if kept else None,
-            "instances": [n for n in instances if core.location_enabled(n)], "days": DAYS, "places": places}
+            "instances": [n for n in instances if core.location_enabled(n)], "days": DAYS, "places": places,
+            "background": background()}
 
 
 def _where(row: dict) -> str:
@@ -298,9 +336,14 @@ def text(as_of: datetime | None = None) -> str | None:
     if earlier:
         out += " Before that: " + "; ".join(_event(r, now) for r in reversed(earlier)) + "."
     if not _mac(last):
-        out += " His iPhone reports when he writes from it, arrives somewhere, leaves, or moves far, so "
-        out += ("where he is since he left is unknown until the next report." if last["kind"] == "left" else
-                "between reports he is probably still where it last said.")
+        status = (background(as_of) or {}).get("state")
+        if status in ("off", "permission"):
+            reason = "background sharing is off" if status == "off" else "it lacks the Always permission"
+            out += f" His iPhone reports only when he writes from it because {reason}, so he may have moved since."
+        else:
+            out += " His iPhone reports when he writes from it, arrives somewhere, leaves, or moves far, so "
+            out += ("where he is since he left is unknown until the next report." if last["kind"] == "left" else
+                    "between reports he is probably still where it last said.")
     if _mac(last) or since or any(_mac(r) for r in earlier):
         out += (" His Mac reports only when it moves far, and he may have left it behind: a Mac report says where "
                 "the Mac is, not where he is.")

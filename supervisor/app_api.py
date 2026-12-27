@@ -2673,6 +2673,21 @@ def _report_location(req: Request) -> Response:
     return _json(200, location.state(web._names()))
 
 
+def _report_location_background(req: Request) -> Response:
+    from . import location
+    who = _who(req)
+    if (web.devices().get(req.device) or {}).get("platform") != "ios":
+        raise Refusal(400, "bad_request", "Only a device paired as iOS can report iPhone background sharing.")
+    data = _body(req)
+    if data.keys() != {"state"}:
+        raise Refusal(400, "bad_request", "Send only the state field.")
+    try:
+        location.set_background(data["state"], who.removeprefix("app "))
+    except location.Refused as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    return _json(200, location.state(web._names()))
+
+
 def _forget_location(req: Request) -> Response:
     """Delete every report kept (an app's sharing switched off)."""
     from . import location
@@ -4787,6 +4802,7 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/transcribe", {"POST": _transcribe}),
     (r"/transcribe/warm", {"POST": _transcribe_warm}),
     (r"/location", {"GET": _location, "POST": _report_location, "DELETE": _forget_location}),
+    (r"/location/background", {"POST": _report_location_background}),
     (r"/remarkable", {"GET": _remarkable}),
     (r"/remarkable/pair", {"POST": _remarkable_pair}),
     (r"/remarkable/unpair", {"POST": _remarkable_unpair}),

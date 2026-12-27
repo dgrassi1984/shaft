@@ -1020,9 +1020,13 @@ before it reached the server, and never a fix coarser than twice the radius. One
 only after he has left and come back. When it fires, it takes the thread path above. With `for_operator` false it is
 the instance's own note for that moment: the instance is woken with it in its thread and the operator hears of it only
 if the instance writes to him. While the instance's location switch is off, its place reminders wait and never fire.
-The iPhone app watches the waiting places (iOS region monitoring, the nearest 20) and reports an arrival as it
-happens, as long as **Settings › Location › Share my location** is on with the **Always** permission. The Mac setup
-wizard offers **Reminders** and **Your location** in its Access step.
+The iPhone app watches the nearest 20 waiting places when **Settings › Location › Share my location** is on with
+the **Always** permission. iOS region monitoring typically reports an entry within a few minutes, not at once, and
+after a restart only once the iPhone has been unlocked. If the iPhone last
+reported that sharing was off or lacked **Always**, the instance sees a warning when it sets or lists waiting place
+reminders. It should tell the operator in the same reply how to restore background sharing. Until then, a waiting
+reminder can fire only if the iPhone sends a location with a message from the place. The Mac setup wizard offers
+**Reminders** and **Your location** in its Access step.
 
 Use **Reminders** in the native apps or [Reminders in the web UI](web-and-api.md#reminders) to create, complete, snooze, cancel, or reopen reminders.
 The [command reference](cli.md#reminders) covers the Access switch in a terminal.
@@ -1100,6 +1104,10 @@ late is still reported. Speaking in the car counts too. The first eligible messa
 asks for **When In Use** permission and goes straight away. The next message can share a fix once permission is
 granted. This setting works independently of **Share my location** and needs no background location permission.
 Pending deletion blocks message location reports.
+
+The server keeps the latest background-sharing status reported by an iPhone separately from the location reports.
+If it says sharing is off or lacks **Always**, the location context tells the instance that the iPhone reports only
+with messages and the operator may have moved since the last report. Older apps may never have reported a status.
 
 An instance with the switch on sees the last report, its age and the places before it in the last 12 hours, in the
 order they happened. A cycle's prompt shows it in its "Now" section; a conversation shows it at the first reply and

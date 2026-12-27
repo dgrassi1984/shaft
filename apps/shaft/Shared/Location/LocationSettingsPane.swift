@@ -16,6 +16,10 @@ struct LocationSettingsPane: View {
                                                                set: sharing.setSendWithMessages))
                 Text("Send your current location when you message an instance with location access.")
                     .foregroundStyle(Color.textSecondary)
+                if sharing.arrivalDetection != .on {
+                    Text(String(localized: "Arrival reminders can’t fire on time.", table: "ArrivalDetection"))
+                        .foregroundStyle(Color.warning)
+                }
             }
             #endif
             if sharing.isForgetting {
@@ -89,6 +93,29 @@ struct LocationSettingsPane: View {
         }
     }
 }
+
+#if os(iOS)
+extension LocationSharing {
+    static var arrivalWarningTitle: String {
+        String(localized: "Your iPhone can't tell when you arrive", table: "ArrivalDetection")
+    }
+
+    var arrivalWarningMessage: String {
+        if !isEnabled {
+            return String(localized: "Turn on Share my location to get arrival reminders on time.",
+                          table: "ArrivalDetection")
+        }
+        return String(localized: "Allow Always location access to get arrival reminders on time.",
+                      table: "ArrivalDetection")
+    }
+
+    var arrivalFixTitle: String {
+        arrivalFixNeedsSettings
+            ? String(localized: "Open Settings", table: "ArrivalDetection")
+            : String(localized: "Turn On", table: "ArrivalDetection")
+    }
+}
+#endif
 
 /// What this device's sharing still needs from the system's location permission, with the way to its settings: the
 /// permission not asked (a button that asks), refused or restricted, or (on the iPhone) granted only while the app is

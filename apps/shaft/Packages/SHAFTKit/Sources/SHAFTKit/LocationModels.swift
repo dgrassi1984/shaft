@@ -54,12 +54,19 @@ public struct LocationRecord: Codable, Sendable, Equatable {
 }
 
 public struct LocationState: Codable, Sendable, Equatable {
+    public struct Background: Codable, Sendable, Equatable {
+        public let state: ArrivalDetection
+        public let at: Date
+        public let device: String
+    }
+
     public let last: LocationRecord?
     public let instances: [String]
     public let days: Int
     /// The places whose reminders wait for the operator's arrival; the iPhone watches them (region monitoring) so an
     /// arrival is reported when it happens. Nil from servers before place reminders.
     public var places: [WatchedPlace]? = nil
+    public var background: Background? = nil
 
     public init(last: LocationRecord?, instances: [String], days: Int, places: [WatchedPlace]? = nil) {
         self.last = last

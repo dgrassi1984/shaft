@@ -56,8 +56,86 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
     private var lastMessageFix: LocationReport?
     private var lastNamedFix: LocationReport?
     private var messagePermissionRequested = false
+    private struct BackgroundPost: Codable {
+        let state: ArrivalDetection
+        let date: Date
+    }
+
+    private var backgroundPostInFlight = false
+    private var backgroundPostFailed = false
     var supportsMessageLocation: Bool { UIDevice.current.userInterfaceIdiom == .phone }
     private(set) var sendWithMessages = true
+    var arrivalDetection: ArrivalDetection {
+        ArrivalDetection(isEnabled: isEnabled, isAlways: authorization == .authorizedAlways)
+    }
+    var waitingPlaces: [String] { watched.map(\.id) }
+    var arrivalPermissionPending: Bool { isEnabled && authorization == .notDetermined && requestingAlways }
+    var arrivalFixNeedsSettings: Bool { arrivalDetection == .permission && authorization != .notDetermined }
+
+    /// Returns true when the operator needs to change the permission in Settings. iOS asks for Always once and then
+    /// ignores the request without a word: still in front a moment later, with no question shown, means Settings.
+    func fixArrivalDetection() async -> Bool {
+        if !isEnabled {
+            setEnabled(true)
+            if whenInUseOnly {
+                try? await Task.sleep(for: .seconds(1))
+                return whenInUseOnly && phoneSceneIsActive
+            }
+            return permissionDenied
+        }
+        if authorization == .notDetermined {
+            askPermission()
+            return false
+        }
+        return arrivalDetection != .on
+    }
+
+    func takeArrivalOffer(using client: APIClient, isDemo: Bool) -> Bool {
+        guard client === self.client, client === pairedClient(), supportsMessageLocation,
+              !isUnsupported, !deletionPending, !arrivalPermissionPending else { return false }
+        let key = preferenceKey(client)
+        let setupOffered = defaults.bool(forKey: key + ".arrivalSetupOffered")
+        let offered = Set(defaults.stringArray(forKey: key + ".arrivalPlacesOffered") ?? [])
+        let hasAccess = instances?.isEmpty == false
+        let waiting = waitingPlaces
+        guard ArrivalDetection.shouldOffer(arrivalDetection, hasAccess: hasAccess, setupOffered: setupOffered,
+                                           waiting: waiting, offered: offered, isDemo: isDemo) else { return false }
+        if hasAccess, !setupOffered { defaults.set(true, forKey: key + ".arrivalSetupOffered") }
+        if let place = waiting.first(where: { !offered.contains($0) }) {
+            defaults.set(Array(offered.union([place])), forKey: key + ".arrivalPlacesOffered")
+        }
+        return true
+    }
+
+    private func reportArrivalDetectionIfNeeded() async {
+        guard supportsMessageLocation, let client, client === pairedClient(), !isUnsupported,
+              !deletionPending, !arrivalPermissionPending, !backgroundPostInFlight else { return }
+        let key = preferenceKey(client) + ".lastBackgroundPost"
+        let state = arrivalDetection
+        let last = read(BackgroundPost.self, key: key).map { (state: $0.state, date: $0.date) }
+        guard backgroundPostFailed || ArrivalDetection.shouldReport(state, last: last, now: Date()) else { return }
+        backgroundPostInFlight = true
+        do {
+            let result = try await client.reportLocationBackground(state)
+            if client === pairedClient(), client === self.client, !deletionPending {
+                backgroundPostFailed = false
+                let posted = BackgroundPost(state: state, date: Date())
+                defaults.set(try? JSONEncoder().encode(posted), forKey: key)
+                apply(result, using: client)
+                updateMonitoring()
+            }
+        } catch {
+            // A server without this route yet (404) included: it may be updated while the app stays in memory.
+            if client === pairedClient(), client === self.client { backgroundPostFailed = true }
+        }
+        backgroundPostInFlight = false
+        if deletionPending || retryRequested { retryPending() }
+        // A failed post for the current state waits for the next activation. A changed state goes out now.
+        if client !== self.client || state != arrivalDetection {
+            await reportArrivalDetectionIfNeeded()
+        }
+    }
+
     /// How long the list of instances that may see the location is believed before a message reads it again. The
     /// server checks every read itself, so an old list never shows the location to anyone.
     private static let accessKept: TimeInterval = 600
@@ -92,14 +170,21 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
                                             deletionPending: deletionPending, instances: instances, instance: instance)
     }
 
-    private func refreshMessageAccessIfNeeded() async {
-        guard supportsMessageLocation, sendWithMessages, isInUse, !deletionPending else { return }
+    private func refreshMessageAccessIfNeeded(includeWaitingPlaces: Bool = false) async {
+        guard supportsMessageLocation, sendWithMessages || includeWaitingPlaces, isInUse, !deletionPending else {
+            return
+        }
         if let messageAccessRefresh {
             await messageAccessRefresh.value
             return
         }
-        guard MessageLocation.shouldRefreshAccess(lastCheck: lastAccessCheck, lastUpdate: lastAccessUpdate,
-                                                  now: Date(), keptFor: Self.accessKept) else { return }
+        let now = Date()
+        if sendWithMessages {
+            guard MessageLocation.shouldRefreshAccess(lastCheck: lastAccessCheck, lastUpdate: lastAccessUpdate,
+                                                      now: now, keptFor: Self.accessKept) else { return }
+        } else if let lastAccessCheck, now.timeIntervalSince(lastAccessCheck) < Self.accessKept {
+            return
+        }
         let generation = messageAccessGeneration
         let task = Task { await refresh() }
         messageAccessRefresh = task
@@ -212,6 +297,7 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         lastMessageFix = nil
         lastNamedFix = nil
         messagePermissionRequested = false
+        backgroundPostFailed = false
         #endif
         isEnabled = false
         deletionPending = false
@@ -251,7 +337,9 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         updateMonitoring()
         retryPending()
         #if os(iOS)
-        Task { await refreshMessageAccessIfNeeded() }
+        if supportsMessageLocation { requestPermissionIfNeeded() }
+        Task { await refreshMessageAccessIfNeeded(includeWaitingPlaces: true) }
+        Task { await reportArrivalDetectionIfNeeded() }
         #endif
     }
 
@@ -309,6 +397,9 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         requestAlwaysIfReady()
         updateMonitoring()
         requestInitialFixIfReady()
+        #if os(iOS)
+        Task { await reportArrivalDetectionIfNeeded() }
+        #endif
     }
 
     /// An instance's "Your location" switched on: this device shares too, which asks for the system's permission if
@@ -430,6 +521,7 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         #if os(iOS)
         lastMessageFix = nil
         lastNamedFix = nil
+        defaults.removeObject(forKey: key + ".lastBackgroundPost")
         #endif
     }
 
@@ -439,7 +531,7 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         else { return }
         // A DELETE waits for any POST already on the wire, even across a session change.
         #if os(iOS)
-        guard messagePosts == 0 else {
+        guard messagePosts == 0, !deletionPending || !backgroundPostInFlight else {
             retryRequested = true
             return
         }
@@ -511,6 +603,9 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
             enableAfterDeletion = false
             setEnabled(true)
         }
+        #if os(iOS)
+        Task { await reportArrivalDetectionIfNeeded() }
+        #endif
     }
 
     private func apply(_ state: LocationState, using client: APIClient) {
@@ -543,12 +638,14 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
     }
 
     func becameActive() {
+        updateSession()
         requestPermissionIfNeeded()
         requestAlwaysIfReady()
         requestInitialFixIfReady()
         retryPending()
         #if os(iOS)
-        Task { await refreshMessageAccessIfNeeded() }
+        Task { await refreshMessageAccessIfNeeded(includeWaitingPlaces: true) }
+        Task { await reportArrivalDetectionIfNeeded() }
         #endif
     }
 
@@ -641,6 +738,9 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         updateMonitoring()
         requestInitialFixIfReady()
         retryPending()
+        #if os(iOS)
+        Task { await reportArrivalDetectionIfNeeded() }
+        #endif
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
