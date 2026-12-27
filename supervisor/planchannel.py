@@ -43,6 +43,8 @@ class ChannelSecurity(ChannelFailure):
     pass
 
 
+STOPPED_WAIT_S = 3      # for the turn of a stopped reply to end (0.1 s when probed); then the session is opened again
+
 # Prefix -> backend module. Adding a backend needs no changes in callers.
 PROVIDERS = {"codex": ".codexcli", "grok": ".grokcli", "claudecode": ".claudecli", "antigravity": ".agycli"}
 
@@ -82,7 +84,6 @@ def label(model: str) -> str:
 
 
 # What the apps call each plan as a backend: the CLI SHAFT drives on the operator's own subscription.
-STOPPED_WAIT_S = 3      # for the turn of a stopped reply to end (0.1 s when probed); then the session is opened again
 BACKENDS = {"codex": "Codex plan", "claudecode": "Claude Code plan", "grok": "Grok plan", "antigravity": "Antigravity plan"}
 
 
@@ -300,6 +301,7 @@ class Step:
     text_separator: str = ""
     reuse: str = "new"           # "kept", or why the model session was opened again (_why_reopened)
     base: list | str | None = None   # the last answer or calls it was asked after (_key), and
+    cancelled: bool = False      # its turn was told to stop (_after_stop): never told twice
     asked: str = ""              # the message it was asked with (asked_mark): what a request after a Stop names
 
 
@@ -371,10 +373,12 @@ class Channel:
             return False
         if not old.event.is_set():
             old.error = self._failure(f"{self.label} step stopped by the operator", self.closed_error)
-            self._finish(old)
+            old.event.set()              # its waiter goes; what it used is recorded once the turn is over
+            self._cv.notify_all()
         elif old.error:
             return False
         if not old.turn_ended:
+            old.cancelled = True
             try:
                 self._cancel_turn(old.turn)
             except ChannelClosed:
@@ -565,7 +569,7 @@ class Channel:
                 if old:
                     self._record(old)
                 if (not extend and self._session and old and old.turn
-                        and not (self.calls_need_turn and old.turn_ended)
+                        and not (self.calls_need_turn and old.turn_ended) and not old.cancelled
                         and (old.pending or old.finish is None)):
                     self._step = None
                     self._cancel_turn(old.turn)

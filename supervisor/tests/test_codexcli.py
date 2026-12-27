@@ -267,6 +267,9 @@ for line in sys.stdin:
     elif method == 'turn/interrupt':
         calls.clear()
         send(dict(id=value['id'], result={}))
+        if scenario.get('usage_at_stop'):
+            note('thread/tokenUsage/updated', dict(threadId=thread, turnId=turn, tokenUsage=dict(last=dict(
+                inputTokens=scenario['usage_at_stop'], outputTokens=0, cachedInputTokens=0))))
         if not scenario.get('deaf'):
             note('turn/completed', dict(threadId=thread, turn=dict(id=turn, status='interrupted')))
     elif method == 'turn/start':
@@ -692,6 +695,7 @@ class ChannelTest(unittest.TestCase):
         final = self.channel.complete(body(tools=[]))
         self.assertTrue(old.event.is_set())
         self.assertIn("abandoned", old.error.reason)
+        self.assertIsInstance(old.error, codex.planchannel.ChannelClosed)   # reported as a failure, it took the plan down
         self.assertEqual(assistant(final)["content"], "new")
         self.assertEqual(len(self.requests("turn/interrupt")), 1)
 
@@ -750,6 +754,13 @@ class ChannelTest(unittest.TestCase):
         with mock.patch.object(codex.planchannel, "STOPPED_WAIT_S", 0.1):
             self.assertEqual(self.after(mark)["usage"]["shaft_session"], "stopped")
         self.assertEqual(len(self.requests("thread/start")), 2)
+        self.assertEqual(len(self.requests("turn/interrupt")), 1)     # a second one may be refused: the plan "failed"
+
+    def test_usage_that_comes_while_the_turn_is_stopping_is_counted(self):
+        mark = self.stopped([{"text": "half"}], hang=True, usage_at_stop=7)
+        with mock.patch.object(codex.planchannel.cloudllm, "_record") as record:
+            self.after(mark)
+        self.assertEqual(record.call_args_list[0].args[2], 7)
 
     def test_buffered_complete_rejects_failure_after_agent_deltas(self):
         self.use([[{"text": "partial reply"}, {"error": "failed after text"}]], hang=True)

@@ -595,6 +595,51 @@ class OpenSessionTest(unittest.TestCase):
             self.two(held, lambda root, state: self.assertNotIn("changed_said", held))
         self.assertIsNone(held["open"])
 
+    def test_a_place_told_in_a_stopped_message_is_told_or_withdrawn_in_the_next(self):
+        """Bug guarded (Codex review): shared in the stopped message and switched off before the next, the place stayed
+        current for the session, which had read it."""
+        gone = talk.prompts.LOCATION_GONE.format(operator="")[-40:]
+        for before, during, after, told in (("", "Rome", "", gone), ("Rome", "Milan", "Rome", "Rome"), ("", "", "", None), (None, "", "", None),
+                                            ("Rome", "Rome", "Rome", None)):
+            with self.subTest((before, during, after)), tempfile.TemporaryDirectory() as folder, \
+                    mock.patch.dict(talk.__dict__, {"SESSION_CHANNELS": ("fake",)}), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO), \
+                    mock.patch.object(talk.prompts, "location_line", side_effect=lambda _: place), \
+                    mock.patch.object(talk.prompts, "location_key", side_effect=lambda where: where):
+                root = Path(folder)
+                for name in ("self", "memory", "inbox"):
+                    (root / name).mkdir()
+                cfg = config.load(root, environ={"LLM_BASE_URL": "http://127.0.0.1:1/v1", "LLM_MODEL": "fake"})
+                held, place = {} if before is None else {"location": before}, during
+                with mock.patch.object(talk, "_respond", return_value=None):
+                    talk.answer(cfg, State(root), None, request(ASKED), held)
+                    talk.answer(cfg, State(root), None, request(ASKED), held)      # two stops in a row
+                place = after
+                said = talk._turn_context(cfg, State(root), "api-voice1", held)
+                if told:
+                    self.assertIn(told, said)
+                else:
+                    self.assertNotIn("Rome", said)
+                    self.assertNotIn(gone, said)
+
+    def test_what_changed_is_told_before_a_message_with_an_image_too(self):
+        """Bug guarded (Codex review): the note was added to the message's text as if it had no image: a TypeError."""
+        parts = [{"type": "text", "text": "look"}, {"type": "image_url", "image_url": {"url": "data:,"}}]
+        dialogue = [*AGAIN[:1], {"role": "assistant", "content": "Sun"}, {"role": "user", "content": parts}]
+        noted = talk._own_words([("user", "Weather in Rome?"), ("assistant", "Sunny.")], None, dialogue)[-1]["content"]
+        self.assertEqual(noted[1:], parts)
+        self.assertIn("how this conversation reads now", noted[0]["text"])
+        self.assertEqual(talk._mark(parts), codex_fixtures.codex.planchannel.asked_mark("look"))
+
+    def test_the_client_names_the_stopped_message_to_the_supervisor(self):
+        fake = FakeLLM([{"content": "Rain."}, {"content": "Rain."}])
+        self.addCleanup(fake.close)
+        with tempfile.TemporaryDirectory() as folder:
+            client = Client(fake.url, "m", "", 30, Path(folder) / "usage.jsonl")
+            client.stream(ASKED, 100, "talk", stopped="abc")
+            client.stream(ASKED, 100, "talk")
+        self.assertEqual([r.get("shaft_stopped") for r in fake.requests], ["abc", None])
+
     def test_a_fact_changed_back_is_said_again(self):
         """The message said the new text replaces the prompt's: unsaid, the model would go on believing it."""
         with tempfile.TemporaryDirectory() as folder, mock.patch.dict(talk.__dict__, {"SESSION_CHANNELS": ("fake",)}):

@@ -294,7 +294,9 @@ the digest of the other open threads come with each message instead; rewrites of
 setting) is ended and a new one answers. The session ends after `SHAFT_VOICE_SESSION_IDLE_S` (300) without a turn,
 when its conversation ends (`/v1/chat/end`, or the idle write-up), when the instance is paused (a kill pauses it first),
 updated or deleted, when its process is killed, and with the API. Stop (the client hanging up) interrupts the turn,
-not the process; a turn that does not stop within 15 s ends the process and the next turn starts a new one. Typed
+not the process; a turn that does not stop within 15 s ends the process and the next turn starts a new one. On a Codex plan model, a reply
+stopped before the instance ran any tool leaves the model session open: the next message goes on in it and tells how the
+conversation reads since (`talk._after_stop`, `planchannel._after_stop`); any other stop starts the session again. Typed
 turns, non-streamed requests, every turn of a paused instance and every turn with `SHAFT_VOICE_SESSION_IDLE_S=0` run in a
 process of their own, as before, and stream exactly as before. 
 While the operator is still speaking, the app sends the words heard so far (`/app/v1/chat/<n>/voice/warm`, `text`): a
