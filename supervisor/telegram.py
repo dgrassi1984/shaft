@@ -844,16 +844,17 @@ def poll(name: str, token: str, stop: threading.Event) -> None:
         _drop_request(name, int(key))
     requests = {k: r for k, r in _requests(st, name).items() if k in waiting}
     covered = {u for r in requests.values() for u in r["batch"][1:] + r["joined"]}   # answered with their request
-    workers: list[threading.Thread] = []
+    # More than one request was open: each replay ends before the next one, and before new messages are taken. Beside an
+    # earlier replay they would join it, ahead of messages kept with a later request.
+    one_by_one = len(requests) > 1
     for upd in sorted(_pending(st, name).values(), key=lambda u: u["update_id"]):
         if upd["update_id"] in covered:
             continue
         log(f"telegram: {name}: update {upd['update_id']} was taken but not answered before the service stopped — "
             "answering it now")
-        if str(upd["update_id"]) in requests:    # a request of its own: joined to an earlier reply it would not be
-            for worker in workers:               # replayed, and what had joined it (covered) would lose its place
-                worker.join()
-        workers.append(_dispatch(name, token, chat, upd))
+        worker = _dispatch(name, token, chat, upd)
+        if one_by_one:
+            worker.join()
     while not stop.is_set():
         if name not in instance_names():   # deleted while the service runs (shaft delete): its bot answers no more
             log(f"telegram: {name} no longer exists — its bot stops")

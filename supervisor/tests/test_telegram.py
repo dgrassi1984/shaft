@@ -862,15 +862,15 @@ class TelegramTest(unittest.TestCase):
     def test_first_pending_update_at_restart_claims_the_reply(self):
         self._check_first_update_claims_reply(replay=True)
 
-    def test_two_requests_replayed_at_a_restart_keep_their_messages_and_order(self):
-        """Grok, review of the order fix: A's answer was still undelivered when B began a reply of its own and C joined
-        B. At the restart B joined A's replay instead of being replayed itself, so C, skipped as answered with B, came
-        after a newer message D, or not before the next start."""
+    def _two_open_requests_at_a_restart(self, b_joined_a):
+        """A's answer was not delivered yet, B has a request of its own that C joined, and D arrives after the start."""
         self.pair()
         a, b, c, d = (_msg(ME, text, mid=mid) for text, mid in (("A", 30), ("B", 31), ("C", 32), ("D", 33)))
         for upd in (a, b, c):
             telegram._take("wisp", upd)
         telegram._record_request("wisp", [30], [{"role": "user", "content": "A"}])
+        if b_joined_a:
+            telegram._record_join("wisp", 30, 31)
         telegram._record_request("wisp", [31], [{"role": "user", "content": "A"},
                                                 {"role": "assistant", "content": "answer A"},
                                                 {"role": "user", "content": "B"}])
@@ -880,10 +880,8 @@ class TelegramTest(unittest.TestCase):
         def ask(name, history, request_id=""):
             asks.append((history[-1]["content"], request_id))
             if request_id == "telegram-wisp-30":
-                d_joined.wait(1)                  # time for D to get ahead, where polling goes on beside A's replay
+                d_joined.wait(1)                  # D gets ahead here if it is taken beside A's replay
                 return "answer A", 0, True
-            if request_id == "telegram-wisp-31":
-                d_joined.wait(4)
             return "answer", 0
 
         def record_join(name, key, update_id):
@@ -895,8 +893,19 @@ class TelegramTest(unittest.TestCase):
             at_restart = self.services([[d]], ask, interject=lambda *_: False,
                                        until=lambda: not telegram._pending(telegram.load(), "wisp"))
         self.assertEqual(at_restart, [], "a message was left for the next start")
-        self.assertEqual(asks, [("A", "telegram-wisp-30"), ("B", "telegram-wisp-31"), ("C\n\nD", "telegram-wisp-32")])
+        self.assertEqual(asks, [("A", "telegram-wisp-30"), ("B", "telegram-wisp-31"), ("C", "telegram-wisp-32"),
+                                ("D", "telegram-wisp-33")])
         self.assertEqual(telegram._requests(telegram.load(), "wisp"), {})
+
+    def test_two_requests_replayed_at_a_restart_keep_their_messages_and_order(self):
+        """Grok, review of the order fix: B joined A's replay instead of being replayed itself, so C, skipped as
+        answered with B, came after the newer D."""
+        self._two_open_requests_at_a_restart(b_joined_a=False)
+
+    def test_a_follow_up_and_what_joined_it_keep_their_order_at_a_restart(self):
+        """Codex, second review: B, too late for A's answer, was its follow-up when the service stopped; D joined A's
+        replay, and B and D were answered before C."""
+        self._two_open_requests_at_a_restart(b_joined_a=True)
 
     def test_dispatch_returns_after_placement_while_the_reply_is_running(self):
         self.pair()
