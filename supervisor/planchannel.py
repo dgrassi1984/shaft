@@ -546,6 +546,7 @@ class Channel:
                     raise self.closed_error(f"{self.label} channel closed")
                 old = self._step
                 # The agent found the conversation changed further back than its last answer, all that is compared here.
+                # Said again after a Stop: only the session that heard the stopped request, which said so too, goes on.
                 fresh = body.get("shaft_fresh") is True
                 if signature == self._signature and old and anchor == old.anchor and not fresh:
                     self.stats["repeats"] += 1
@@ -557,7 +558,7 @@ class Channel:
                 extend = (not fresh and signature == self._signature and old and old.event.is_set() and not old.error
                           and not (self.calls_need_turn and old.pending and old.turn_ended)
                           and index >= 0 and _key(messages[index]) == ([c["id"] for c in old.calls] if old.calls else old.text.strip()))
-                extend = extend or not fresh and self._after_stop(body, messages, index, signature == self._signature)
+                extend = extend or self._after_stop(body, messages, index, signature == self._signature)
                 if self._closed:
                     raise self.closed_error(f"{self.label} channel closed")
                 if self._fatal:

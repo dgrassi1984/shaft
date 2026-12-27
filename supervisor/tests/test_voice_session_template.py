@@ -726,6 +726,8 @@ class WarmCodexSessionTest(unittest.TestCase):
                 body = {"model": "codex/gpt-6-astra", "messages": json.loads(json.dumps(messages)), "tools": tools or [],
                         **({"shaft_stopped": stopped} if stopped else {}), **({"shaft_fresh": True} if fresh else {})}
                 sent.append(body)
+                if self.stop == "on its way":
+                    raise KeyboardInterrupt
                 if self.stop == "answering its tools" and messages[-1]["role"] == "tool" or self.stop is True:
                     channel._select(body)
                     raise KeyboardInterrupt
@@ -786,6 +788,21 @@ class WarmCodexSessionTest(unittest.TestCase):
         seen, _ = self.spoken([(ASKED, False, None), (other, False, None)])
         self.assertEqual(len(self.requests("thread/start")), 2)
         self.assertIn("Weather in Milan?", str(self.requests("turn/start")[-1]))
+
+    def test_a_changed_conversation_stopped_on_its_way_is_still_read_all_again(self):
+        """Bug guarded: the request that said the conversation had changed was stopped before it came here, the next one
+        said only that it came after a stop, and with the same last answer the old session went on, never told."""
+        other = [{"role": "user", "content": "Weather in Milan?"}, {"role": "assistant", "content": "OK"}, self.STOPPED[0]]
+        third = [*other, self.STOPPED[1], {"role": "user", "content": "at noon"}]
+        for arrives in (False, True):       # when it did come, the session it opened goes on
+            with self.subTest(arrives=arrives):
+                self.use([[{"text": "OK"}], *([[{"text": "Unheard."}]] if arrives else []), [{"text": "Rain."}]])
+                seen, _ = self.spoken([(ASKED, False, None), (other, True if arrives else "on its way", None), (third, False, None)])
+                self.assertEqual(len(self.requests("thread/start")), 2)
+                self.assertEqual(seen[-1], "kept" if arrives else "history")
+                self.assertIn("Weather in Milan?", str(self.requests("turn/start")[1:]))
+                self.doCleanups()
+                self.setUp()
 
     def test_stopped_while_its_answer_was_being_kept(self):
         """Bug guarded (Codex review): what the finished reply had told the model counted as never said, and with an
