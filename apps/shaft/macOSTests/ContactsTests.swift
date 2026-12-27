@@ -94,7 +94,8 @@ struct ContactsTests {
             requests.add()
             switch requests.count {
             case 2: return .init(500, #"{"error":{"code":"internal","message":"Earlier messages failed"}}"#)
-            case 5: return .init(200, earlierPage)
+            case 4: return .init(500, #"{"error":{"code":"internal","message":"Recent messages failed"}}"#)
+            case 6: return .init(200, earlierPage)
             default: return .init(200, recentPage)
             }
         }
@@ -102,6 +103,8 @@ struct ContactsTests {
         #expect(!(await store.refresh(earlier: true)))
         #expect(store.messagesRead.failure == "Earlier messages failed")
         #expect(await store.refresh())
+        #expect(store.messagesRead.failure == "Earlier messages failed")
+        #expect(!(await store.refresh()))        // a poll that fails must not take the place of what Try Again asks for
         #expect(store.messagesRead.failure == "Earlier messages failed")
         await store.retry()
         #expect(store.messages.map(\.id) == ["earlier", "recent"])

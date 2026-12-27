@@ -783,11 +783,12 @@ struct InstancesList: View {
         if isExpanded(row.name), store.threadsState(row.name) != .unsupported {
             let threads = store.threads(row.name)
             let read = store.threadsRead[row.name] ?? ReadState()
-            if let threads {
-                threadRows(row.name, threads)
-            } else if read.failure != nil, read.failure != store.listRead.failure {
+            if read.failure != store.listRead.failure {              // a server that is away is said once, above
                 LoadWarnings(read.failure) { await store.refreshThreads(row.name) }
                     .listRowInsets(SidebarMetrics.threadInsets)
+            }
+            if let threads {
+                threadRows(row.name, threads)
             } else if read.isPending(hasRows: false) {
                 HStack {
                     ProgressView().controlSize(.small).accessibilityHidden(true)

@@ -499,6 +499,37 @@ struct CycleRatingTests {
         #expect(store.days.first?.rows.first?.rating?.id == "new")
     }
 
+    /// Bug: a rating saved while a reload was failing left the open cycle on "Updating…" for good.
+    @Test func aReloadThatFailsAfterARatingSaysSo() async {
+        let began = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        defer {
+            began.continuation.finish()
+            release.continuation.finish()
+        }
+        let server = StubServer { _ in Self.detail("null") }
+        let store = CyclesStore(client: server.client, instance: "example")
+        await store.load("current")
+        server.setAnswer { request in
+            if request.method == "POST" {
+                return .json(200, #"{"said":"Saved","id":"rating","rating":\#(Self.kept)}"#)
+            }
+            var response = StubServer.Response.json(500, #"{"error":{"code":"internal","message":"Read failed"}}"#)
+            response.beforeReply = {
+                began.continuation.yield(())
+                for await _ in release.stream { break }
+            }
+            return response
+        }
+        let load = Task { await store.load("current") }
+        for await _ in began.stream { break }
+        #expect(await store.rate(ts: "current", thumb: "down", reason: "More detail") == "rating")
+        release.continuation.yield(())
+        await load.value
+        #expect(store.open?.rating?.id == "rating")
+        #expect(store.detailRead.failure == "Read failed")
+    }
+
     @Test func stalePageAndDetailCannotOverwriteASavedRating() async {
         let pageBegan = AsyncStream<Void>.makeStream()
         let detailBegan = AsyncStream<Void>.makeStream()

@@ -86,7 +86,8 @@ struct ArtifactsScreen: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(Design.Space.gutter)
             }
-            content(items: items, pinnedIDs: pinnedIDs, read: read, hasAnyItems: !allItems.isEmpty)
+            content(items: items, pinnedIDs: pinnedIDs, read: read, libraryEmpty: allItems.isEmpty
+                        && ReadState.all([inventory, library.state(instances: instanceNames, filter: .all)]).confirmed)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .uxScreen("artifacts")
@@ -235,14 +236,14 @@ struct ArtifactsScreen: View {
     }
 
     @ViewBuilder
-    private func content(items: [ArtifactsLibraryItem], pinnedIDs: Set<String>, read: ReadState, hasAnyItems: Bool) -> some View {
+    private func content(items: [ArtifactsLibraryItem], pinnedIDs: Set<String>, read: ReadState, libraryEmpty: Bool) -> some View {
         if read.isPending(hasRows: !items.isEmpty) {
             LoadPending("Loading artifacts…")
         } else if read.isEmpty(hasRows: !items.isEmpty) {
-            if hasAnyItems {
-                emptyState(title: "No matches", message: "Try a different filter or search.")
-            } else {
+            if libraryEmpty {
                 emptyState(title: "No artifacts yet", message: "Pages, decks and documents from your instances show here.")
+            } else {
+                emptyState(title: "No matches", message: "Try a different filter or search.")
             }
         } else if items.isEmpty {
             Spacer(minLength: 0)

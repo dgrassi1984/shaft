@@ -7,7 +7,7 @@ import AppKit
 struct BrowserTabAccessRows: View {
     let tabs: AccessResponse.BrowserTabs
     let client: APIClient
-    let showEmpty: Bool
+    var showEmpty = true
     let setGrant: (AccessGrant, (() -> Void)?) -> Void
     let updateLinked: ([AccessResponse.BrowserTabs.LinkedBrowser]) -> Void
     @State private var confirming = false

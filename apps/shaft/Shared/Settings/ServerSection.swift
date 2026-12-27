@@ -20,7 +20,7 @@ struct ServerSection: View {
             if store.servicesRead.isPending(hasRows: !services.isEmpty) && problem == nil {
                 LoadPending("Loading services…")
             }
-            ForEach(services, id: \.name) { service in
+            ForEach(store.unsupported ? [] : services, id: \.name) { service in
                 serviceRow(service)
             }
             VStack(alignment: .leading, spacing: Design.Space.s8) {

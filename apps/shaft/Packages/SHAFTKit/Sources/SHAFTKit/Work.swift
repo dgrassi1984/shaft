@@ -1353,6 +1353,9 @@ public final class WorkStore {
             let errorDescription: String?
         }
         let client = client
+        if !instances.isEmpty, instances.allSatisfy({ fallbackInstances.contains($0) }) {
+            throw ReadFailure(errorDescription: String(localized: "This needs a newer SHAFT server."))
+        }
         return try await withThrowingTaskGroup(of: [WorkEntry].self) { group in
             for name in instances where !fallbackInstances.contains(name) {
                 group.addTask {

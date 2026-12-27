@@ -203,7 +203,10 @@ public final class CyclesStore {
             detailError = nil
         } catch {
             guard detailGeneration == requestedGeneration, !Task.isCancelled, let apiError = APIError.from(error) else { return }
-            if open?.id == ts, let saved = savedRatings[ts], saved.revision > requestedRatingRevision { return }
+            if open?.id == ts, let saved = savedRatings[ts], saved.revision > requestedRatingRevision {
+                detailRead.fail(apiError)        // the copy just rated stays, and says its reload failed
+                return
+            }
             if open?.id == ts, !cachedDetail { open = nil }   // a kept store must not show the last copy over the failure
             detailRead.fail(apiError)
             detailError = apiError

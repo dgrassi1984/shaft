@@ -82,6 +82,8 @@ final class ContactConversationStore {
             return true
         } catch {
             guard revision == self.revision, !Task.isCancelled, let failure = APIError.from(error) else { return false }
+            // Nor does its failure take the place of theirs: Try Again still asks for the history.
+            guard earlier || failedRead?.earlier != true else { return false }
             messagesRead.fail(failure)
             failedRead = (earlier, force)
             return false

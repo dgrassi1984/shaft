@@ -153,7 +153,6 @@ public final class ServicesStore {
     @ObservationIgnored private let now: @Sendable () -> Date
     @ObservationIgnored private var watchers: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var generation = 0
-    @ObservationIgnored private var readGeneration = 0
     @ObservationIgnored private var schedulerPID: Int?
     @ObservationIgnored private var schedulerTracked = false
     @ObservationIgnored private var schedulerDrainedAt: Date?
@@ -170,13 +169,10 @@ public final class ServicesStore {
 
     public func load() async {
         let generation = self.generation
-        readGeneration += 1
-        let read = readGeneration
         do {
             let answer = try await client.services()
-            guard read == readGeneration, generation == self.generation, !Task.isCancelled else { return }
+            guard generation == self.generation, !Task.isCancelled else { return }
             apply(answer)
-            servicesRead.succeed()
             if let scheduler = service("scheduler"), scheduler.drain?.pending == true,
                !restarting.contains("scheduler") {
                 if !schedulerTracked {
@@ -190,8 +186,7 @@ public final class ServicesStore {
                 }
             }
         } catch {
-            guard !Task.isCancelled, read == readGeneration, generation == self.generation,
-                  let error = APIError.from(error) else { return }
+            guard !Task.isCancelled, generation == self.generation, let error = APIError.from(error) else { return }
             servicesRead.fail(error)
             report(error)
         }
@@ -270,6 +265,7 @@ public final class ServicesStore {
     private func apply(_ answer: ServicesResponse) {
         services = answer.services
         serverVersion = answer.version
+        servicesRead.succeed()
         loadError = nil
         unsupported = false
     }
