@@ -577,9 +577,12 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
     log_start = len(toolbox.log)
     interjections = Interjections(cfg, state, talk_id, app, view)
     after = (held.pop("after", None) or "") if held is not None else ""
+    fresh = held is not None and held.pop("fresh", False) and cfg.LLM_MODEL.partition("/")[0] in SESSION_CHANNELS
+    if held is not None:
+        held["asking"] = True        # until all of this reply is kept: a stop from here on is not one before it (answer_loop)
     reply = _respond(client, cfg, toolbox, turn, view, interjections,
                      effort=getattr(cfg, "VOICE_REASONING_EFFORT", "") if voice else "",
-                     **({"stopped": after} if after else {}))
+                     **({"stopped": after} if after else {}), **({"fresh": True} if fresh else {}))
     never_asked = reply is None and getattr(toolbox, "reply_plan", {}).get("stopped_unasked")
     if held is not None and reply is None and not never_asked:
         where = held.get("location")
@@ -618,6 +621,8 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
             held["shown"] = said      # how the app shows it: without the marks of how it was spoken (_own_words)
     background.said(state.root, talk_id, "\n".join([asked, *interjections.heard]),
                     (said or "") if reply is not None else "(stopped before I had answered)")
+    if held is not None:
+        held.pop("asking", None)
 
 
 def _inbox_names(state: State) -> set[str]:
@@ -707,7 +712,7 @@ def _open(cfg, client: Client, toolbox: Toolbox, request: dict, held: dict) -> N
         return
     so_far = _dialogue(request)
     ask = {"role": "user", "content": OPENING}
-    reply = client.stream([{"role": "system", "content": held["system"]}, *so_far, ask], 1024, purpose=SESSION_OPENING,
+    reply = client.stream([{"role": "system", "content": held["system"]}, *so_far, ask], 1024, purpose=SESSION_OPENING, fresh=True,
                           tools=_offered(toolbox),
                           **({"reasoning_effort": effort} if (effort := cfg.VOICE_REASONING_EFFORT) else {}))
     if reply.tool_calls:          # it did something else: the next request starts a session of its own, as before
@@ -799,6 +804,7 @@ def _as_before(held: dict, before: dict | None) -> None:
     held.clear()
     held.update(before or {})
     held.pop("lost", None)
+    held.pop("prepared", None)       # used: what the prompt shows is checked again
     if lost:
         held["lost"] = lost
 
@@ -868,6 +874,7 @@ def _opened(held: dict | None, system: str, toolbox: Toolbox, dialogue: list[dic
         opening = None
         if held.get("open") == key and thread:
             dialogue = _own_words(thread, shown, dialogue)
+    held["fresh"] = not (opening or opened_key == key and thread and _words(dialogue[:-1]) == thread)
     held["open"], held["opened_with"] = key, opening
     return [*dialogue[:-1], *opening, dialogue[-1]] if opening else dialogue
 
@@ -945,7 +952,14 @@ def answer_loop(cfg, state: State, client: Client, inp=None, held: dict | None =
                 held = prepare(cfg, state, request, held, client)
         except KeyboardInterrupt:           # stopped outside a model call (_respond handles those)
             view.interrupted()
-            if not warming:
+            if not warming and held.pop("asking", None):     # answered, and stopped while that was being kept
+                held["open"] = None
+                for name in ("changed_said", "thread", "stopped", "opening"):
+                    held.pop(name, None)
+                if held.get("location"):
+                    held["location"] = "?"
+                _lost(held, "stopped")
+            elif not warming:
                 _as_before(held, before)
         except Exception as e:
             view.error(f"{type(e).__name__}: {e}")
@@ -969,11 +983,12 @@ def _offered(toolbox: Toolbox) -> list[dict]:
 
 
 def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, interjections=None, effort: str = "",
-             stopped: str = ""):
+             stopped: str = "", fresh: bool = False):
     """Stream one reply, reporting each phase to the view:
     waiting for the model → reading my memory (prompt %) → thinking → answer / tools.
     `effort`: this reply's reasoning effort for every model call, in place of the client's (a spoken reply's
-    VOICE_REASONING_EFFORT); "" keeps LLM_REASONING_EFFORT. `stopped`: Client.stream's, for the first model call."""
+    VOICE_REASONING_EFFORT); "" keeps LLM_REASONING_EFFORT. `stopped`, `fresh`: Client.stream's, for the first model
+    call."""
     began = getattr(toolbox, "reply_started", time.monotonic())
     first_logged = len(toolbox.log)
     when = getattr(toolbox, "conversation_when", clock.now())
@@ -1068,7 +1083,8 @@ def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, 
                               on_content=timed(view.content_chunk), on_reasoning=timed(view.reasoning_chunk),
                               on_retry=view.retry, on_progress=on_progress, on_tool_text=timed(on_tool_text),
                               **({"reasoning_effort": effort} if effort else {}),
-                              **({"stopped": stopped} if stopped and len(asking) == 1 else {}))
+                              **({"stopped": stopped} if stopped and len(asking) == 1 else {}),
+                              **({"fresh": True} if fresh and len(asking) == 1 else {}))
         asking[-1] = False
         ended, u = time.monotonic(), reply.usage or {}
         out = u.get("completion_tokens") or 0
