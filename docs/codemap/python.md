@@ -156,7 +156,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/perturbation.py` | — | `enabled_path`, `check`, `request`, `chat`, `detection`, `run`, `adapter_swap`, `scores` |
 | `supervisor/pinned_cards.py` | `Refused` | `store_lock`, `pin`, `close`, `reopen`, `to_artifact`, `active`, `closed`, `close_all`, `public`, `prompt_block` |
 | `supervisor/planbridge.py` | — | `relay`, `serve`, `main` |
-| `supervisor/planchannel.py` | `ChannelFailure`, `ChannelClosed`, `ChannelSecurity`, `ProviderState`, `Step`, `Channel` | `provider`, `prefix`, `serves`, `efforts`, `models`, `channel_for`, `label`, `backend_label`, `fallback_model`, `sees_images`, `vendor`, `unprefix`, `outage`, `rate_limit`, `weekly_cap_reason`, `saved_rate`, `report_failure`, `report_success`, `save_rate` |
+| `supervisor/planchannel.py` | `ChannelFailure`, `ChannelClosed`, `ChannelSecurity`, `ProviderState`, `Step`, `Channel` | `provider`, `prefix`, `serves`, `efforts`, `models`, `channel_for`, `label`, `backend_label`, `fallback_model`, `sees_images`, `vendor`, `unprefix`, `outage`, `rate_limit`, `weekly_cap_reason`, `saved_rate`, `report_failure`, `report_success`, `save_rate`, `asked_mark` |
 | `supervisor/printing.py` | `PrintError` | `present`, `check_suffix`, `validate_copies`, `validate_pages`, `parse_default`, `parse_printers`, `parse_job_id`, `printers`, `print_file` |
 | `supervisor/privileged.py` | `Unanswered` | `mind_ablated_copy`, `rows`, `item_id`, `prediction`, `outcome`, `scores`, `comparison`, `recognition_scores`, `recognition_prompt`, `run`, `report` |
 | `supervisor/progress.py` | — | `block` |

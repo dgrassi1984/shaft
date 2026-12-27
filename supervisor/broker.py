@@ -1963,6 +1963,7 @@ class Broker:
                                 break
                             else:
                                 return self._llm_reply(body, reply)
+                    body.pop("shaft_stopped", None)      # for the plan's session only (planchannel._after_stop)
                     label = None
                     if planchannel.serves(original):
                         if not broker.local_fallback:

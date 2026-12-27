@@ -566,6 +566,8 @@ class Channel(planchannel.Channel):
                 return False
         return True
 
+    goes_on_after_stop = True    # probed 2026-12-27: the next turn of an interrupted thread keeps what was read
+
     def _cancel_turn(self, turn):
         self._request("turn/interrupt", {"threadId": self._session, "turnId": turn})
 

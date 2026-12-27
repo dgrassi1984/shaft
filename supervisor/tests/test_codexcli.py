@@ -267,7 +267,11 @@ for line in sys.stdin:
     elif method == 'turn/interrupt':
         calls.clear()
         send(dict(id=value['id'], result={}))
-        note('turn/completed', dict(threadId=thread, turn=dict(id=turn, status='interrupted')))
+        if scenario.get('usage_at_stop'):
+            note('thread/tokenUsage/updated', dict(threadId=thread, turnId=turn, tokenUsage=dict(last=dict(
+                inputTokens=scenario['usage_at_stop'], outputTokens=0, cachedInputTokens=0))))
+        if not scenario.get('deaf'):
+            note('turn/completed', dict(threadId=thread, turn=dict(id=turn, status='interrupted')))
     elif method == 'turn/start':
         if scenario.get('hold_turn_start'):
             sys.stdin.read()
@@ -691,8 +695,72 @@ class ChannelTest(unittest.TestCase):
         final = self.channel.complete(body(tools=[]))
         self.assertTrue(old.event.is_set())
         self.assertIn("abandoned", old.error.reason)
+        self.assertIsInstance(old.error, codex.planchannel.ChannelClosed)   # reported as a failure, it took the plan down
         self.assertEqual(assistant(final)["content"], "new")
         self.assertEqual(len(self.requests("turn/interrupt")), 1)
+
+    # -- the message after a reply the operator stopped (planchannel._after_stop) --------------------------------------
+    def stopped(self, second, **scenario):
+        """One answered turn, then a second one with `second` as Codex's actions, abandoned by its asker."""
+        self.use([[{"text": "one"}, {"finish": "completed"}], second, [{"text": "three"}, {"finish": "completed"}]], **scenario)
+        first = body()
+        self.thread = [*first["messages"], assistant(self.channel.complete(first))]
+        self.old = self.channel._select(body([*self.thread, {"role": "user", "content": "second"}]))
+        return codex.planchannel.asked_mark("second")
+
+    def after(self, mark, **extra):
+        return self.channel.complete(body([*self.thread, {"role": "user", "content": "third"}],
+                                          **({"shaft_stopped": mark} if mark else {}), **extra))
+
+    def test_the_message_after_a_stop_goes_on_in_the_same_session(self):
+        """Bug guarded: he went on speaking a second after his message was sent, the reply was stopped, and the model
+        read the whole conversation again (2 s to the first word, 2026-12-27)."""
+        mark = self.stopped([{"text": "half an an"}], hang=True)
+        reply = self.after(mark)
+        self.assertEqual((assistant(reply)["content"], reply["usage"]["shaft_session"]), ("three", "kept"))
+        self.assertEqual(len(self.requests("thread/start")), 1)
+        self.assertEqual(len(self.requests("turn/interrupt")), 1)
+        self.assertEqual(self.requests("turn/start")[-1]["params"]["input"], [{"type": "text", "text": "third"}])
+        self.assertIsInstance(self.old.error, codex.planchannel.ChannelClosed)     # its waiter reports no failure
+
+    def test_a_stopped_reply_that_ended_unheard_is_gone_on_from_too(self):
+        mark = self.stopped([{"text": "a whole answer"}])
+        self.old.event.wait(5)
+        self.assertEqual(self.after(mark)["usage"]["shaft_session"], "kept")
+        self.assertEqual(len(self.requests("turn/interrupt")), 0)
+
+    def test_a_tool_call_nobody_ran_is_dropped_with_the_stopped_turn(self):
+        mark = self.stopped([{"call": 1}])
+        self.old.event.wait(5)
+        self.assertEqual(self.after(mark)["usage"]["shaft_session"], "kept")
+        self.assertEqual(len(self.requests("turn/interrupt")), 1)
+        self.assertFalse(any(r.get("id") == 1001 for r in self.rows()))
+
+    def test_the_session_is_opened_again_when_the_stop_is_not_the_one_named(self):
+        """The session heard something the request does not tell about: only a new one knows what is true."""
+        for why, extra in (("no mark", {"mark": None}), ("another message", {"mark": "0" * 64}),
+                           ("another prompt", {"tools": []})):
+            with self.subTest(why):
+                mark = self.stopped([{"text": "unheard"}])
+                self.old.event.wait(5)
+                before = len(self.requests("thread/start"))
+                self.after(**{"mark": mark, **extra})
+                self.assertEqual(len(self.requests("thread/start")), before + 1)
+                self.doCleanups()
+                self.setUp()
+
+    def test_a_turn_that_does_not_end_is_left_behind(self):
+        mark = self.stopped([{"text": "half"}], hang=True, deaf=True)
+        with mock.patch.object(codex.planchannel, "STOPPED_WAIT_S", 0.1):
+            self.assertEqual(self.after(mark)["usage"]["shaft_session"], "stopped")
+        self.assertEqual(len(self.requests("thread/start")), 2)
+        self.assertEqual(len(self.requests("turn/interrupt")), 1)     # a second one may be refused: the plan "failed"
+
+    def test_usage_that_comes_while_the_turn_is_stopping_is_counted(self):
+        mark = self.stopped([{"text": "half"}], hang=True, usage_at_stop=7)
+        with mock.patch.object(codex.planchannel.cloudllm, "_record") as record:
+            self.after(mark)
+        self.assertEqual(record.call_args_list[0].args[2], 7)
 
     def test_buffered_complete_rejects_failure_after_agent_deltas(self):
         self.use([[{"text": "partial reply"}, {"error": "failed after text"}]], hang=True)
