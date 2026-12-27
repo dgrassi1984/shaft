@@ -36,72 +36,6 @@ struct WorkSidebarRow: View {
     }
 }
 
-struct WorkUpdating: View {
-    var body: some View {
-        HStack(spacing: Design.Space.s8) {
-            ProgressView().controlSize(.small).accessibilityHidden(true)
-            Text("Updating…")
-                .font(.footnote)
-                .foregroundStyle(Color.textSecondary)
-        }
-    }
-}
-
-struct WorkLoading: View {
-    var body: some View {
-        VStack(spacing: Design.Space.s8) {
-            ProgressView().accessibilityHidden(true)
-            Text("Loading work…").foregroundStyle(Color.textSecondary)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-struct WorkRetryButton: View {
-    let retry: @MainActor () async -> Void
-    @State private var retrying = false
-
-    var body: some View {
-        Button {
-            retrying = true
-            Task {
-                await retry()
-                retrying = false
-            }
-        } label: {
-            HStack {
-                if retrying { ProgressView().controlSize(.mini).accessibilityHidden(true) }
-                Text("Try Again")
-            }
-        }
-        .buttonStyle(.bordered)
-        .disabled(retrying)
-    }
-}
-
-struct WorkLoadWarnings: View {
-    let failures: [String: String]
-    let showInstance: Bool
-    let retry: @MainActor () async -> Void
-
-    var body: some View {
-        if !failures.isEmpty {
-            VStack(alignment: .leading, spacing: Design.Space.s8) {
-                ForEach(failures.keys.sorted(), id: \.self) { name in
-                    if let message = failures[name] {
-                        Label(showInstance && !name.isEmpty ? "\(name): \(message)" : message,
-                              systemImage: "exclamationmark.triangle")
-                            .font(.footnote)
-                            .foregroundStyle(Color.warning)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                WorkRetryButton(retry: retry)
-            }
-        }
-    }
-}
-
 #if DEBUG
 /// Debug hook for `MacDevDriver` to open a specific work's detail without relying on SwiftUI hit-testing.
 @MainActor
@@ -271,13 +205,13 @@ struct WorkScreen: View {
         let state = loadState()
         let rows = hasRows(sections)
         if rows && instanceListError == nil && (state.updating || (instanceListPending && !state.hasFailure)) {
-            WorkUpdating()
+            LoadUpdating()
         }
         if let message = instanceListError {
-            WorkLoadWarnings(failures: ["": message], showInstance: false) { await instances.refresh() }
+            LoadWarnings(failures: ["": message], showInstance: false) { await instances.refresh() }
         }
         if state.hasFailure {
-            WorkLoadWarnings(failures: state.failures, showInstance: showInstance, retry: retryWork)
+            LoadWarnings(failures: state.failures, showInstance: showInstance, retry: retryWork)
         }
         if !rows && state.confirmed && !instanceListPending && instanceListError == nil {
             emptyState.frame(maxWidth: .infinity)
@@ -773,7 +707,7 @@ struct WorkScreen: View {
         .environment(\.defaultMinListHeaderHeight, 1)
         .scrollContentBackground(.hidden)
         .overlay {
-            if showsLoading(sections) { WorkLoading().allowsHitTesting(false) }
+            if showsLoading(sections) { LoadPending("Loading work…").allowsHitTesting(false) }
         }
         .refreshable {
             UXLog.shared.record(.control, "refresh", at: UXPlace(file: #fileID, line: #line, function: #function))
@@ -875,7 +809,7 @@ struct WorkScreen: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .overlay {
-            if showsLoading(sections) { WorkLoading().allowsHitTesting(false) }
+            if showsLoading(sections) { LoadPending("Loading work…").allowsHitTesting(false) }
         }
         .refreshable {
             UXLog.shared.record(.control, "refresh", at: UXPlace(file: #fileID, line: #line, function: #function))
@@ -1455,16 +1389,16 @@ private struct WorkHistoryView: View {
             TextField("Search all work", text: $query)
                 .padding()
             if let inventoryError {
-                WorkLoadWarnings(failures: ["": inventoryError], showInstance: false, retry: retryInventory)
+                LoadWarnings(failures: ["": inventoryError], showInstance: false, retry: retryInventory)
                     .padding(.horizontal)
             }
             switch activeRequest == request ? phase : .loading {
             case .loading:
-                WorkLoading()
+                LoadPending("Loading work…")
             case .idle:
                 EmptyView()
             case .failed(let message):
-                WorkLoadWarnings(failures: ["": message], showInstance: false) { retry += 1 }
+                LoadWarnings(failures: ["": message], showInstance: false) { retry += 1 }
                     .padding(.horizontal)
                 Spacer()
             case .loaded(let entries):
@@ -1485,7 +1419,7 @@ private struct WorkHistoryView: View {
             }
         }
         if matches.isEmpty && inventoryPending {
-            WorkLoading()
+            LoadPending("Loading work…")
         } else {
             historyRows(matches, showEmpty: inventoryError == nil, searching: !search.isEmpty)
         }

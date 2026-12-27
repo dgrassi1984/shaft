@@ -97,7 +97,7 @@ struct WorkDetailView: View {
                     waitingBanner
                 }
                 if store.detailKey == key, let error = store.detailError {
-                    WorkLoadWarnings(failures: ["": error], showInstance: false) {
+                    LoadWarnings(failures: ["": error], showInstance: false) {
                         await store.loadDetail(key)
                     }
                 }
@@ -581,14 +581,14 @@ struct WorkRoutinesView: View {
     var body: some View {
         List {
             if hasRows && updating {
-                WorkUpdating().listRowBackground(Color.clear).listRowSeparator(.hidden)
+                LoadUpdating().listRowBackground(Color.clear).listRowSeparator(.hidden)
             }
             if let inventoryError {
-                WorkLoadWarnings(failures: ["": inventoryError], showInstance: false, retry: retryInventory)
+                LoadWarnings(failures: ["": inventoryError], showInstance: false, retry: retryInventory)
                     .listRowBackground(Color.clear).listRowSeparator(.hidden)
             }
             if load.hasFailure {
-                WorkLoadWarnings(failures: load.failures, showInstance: showInstance, retry: retry)
+                LoadWarnings(failures: load.failures, showInstance: showInstance, retry: retry)
                     .listRowBackground(Color.clear).listRowSeparator(.hidden)
             }
             if let error = store.groupError {
@@ -659,7 +659,7 @@ struct WorkRoutinesView: View {
         .scrollContentBackground(.hidden)
         .background(Color.canvas)
         .overlay {
-            if !hasRows && updating { WorkLoading().allowsHitTesting(false) }
+            if !hasRows && updating { LoadPending("Loading work…").allowsHitTesting(false) }
         }
         .uxScreen("routines")
         .navigationTitle("Routines")
@@ -687,11 +687,11 @@ struct WorkUpkeepView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Design.Space.s16) {
-                if hasRows && updating { WorkUpdating() }
+                if hasRows && updating { LoadUpdating() }
                 if let inventoryError {
-                    WorkLoadWarnings(failures: ["": inventoryError], showInstance: false, retry: retryInventory)
+                    LoadWarnings(failures: ["": inventoryError], showInstance: false, retry: retryInventory)
                 }
-                WorkLoadWarnings(failures: load.failures, showInstance: showInstance, retry: retry)
+                LoadWarnings(failures: load.failures, showInstance: showInstance, retry: retry)
                 VStack(alignment: .leading, spacing: Design.Space.s4) {
                     Text("Own upkeep")
                         .font(.title2.bold())
@@ -740,7 +740,7 @@ struct WorkUpkeepView: View {
         }
         .background(Color.canvas)
         .overlay {
-            if !hasRows && updating { WorkLoading().allowsHitTesting(false) }
+            if !hasRows && updating { LoadPending("Loading work…").allowsHitTesting(false) }
         }
         .uxScreen("work.upkeep")
         .navigationTitle("Own upkeep")
