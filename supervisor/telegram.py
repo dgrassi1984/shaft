@@ -589,8 +589,8 @@ class Chat:
                     with self.mu:
                         self.history.pop()
                         lost_ids = self.inflight_ids
-                        lost = len(self.inflight or []) + len(   # and those that joined it before a restart
-                            [i for i in before if i in waiting and i not in lost_ids])
+                        lost = len(batch) - 1 + len(self.inflight or []) + len(   # all that _ack ends below: the rest
+                            [i for i in before if i in waiting and i not in lost_ids])   # of a follow-up, earlier joins
                         self.inflight, self.inflight_ids, self.key, self.owner = None, [], None, None
                     said = self._deliver(chat_id, f"(no answer: {e}" + (f" — nor to the {lost} message(s) you sent "
                                                                           f"meanwhile" if lost else "") + ")",

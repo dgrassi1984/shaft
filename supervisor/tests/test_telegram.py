@@ -950,6 +950,14 @@ class TelegramTest(unittest.TestCase):
         self.assertEqual(self._replay([31], {30: ([30], [32])}),
                          [("A", "telegram-wisp-30"), ("B\n\nC", "telegram-wisp-31")])
 
+    def test_a_refused_follow_up_counts_all_its_messages(self):
+        """Codex, fourth review: a follow-up for [A, B, C] was refused and its notice spoke of one message."""
+        self.assertEqual(self._replay([], {30: ([30, 31, 32], [])}, fail={"telegram-wisp-30"}),
+                         [("A\n\nB\n\nC", "telegram-wisp-30")])
+        said = [p["text"] for _, p in self.api.sent() if "no answer" in p["text"]]
+        self.assertEqual(len(said), 1)
+        self.assertIn("nor to the 2 message(s)", said[0])
+
     def test_a_refused_replay_says_what_it_leaves_unanswered_and_the_rest_goes_on(self):
         """Codex, second and third review: A's replay was refused; B, which had joined it, was done without a word, and
         C, joined to B, waited for the next start."""
