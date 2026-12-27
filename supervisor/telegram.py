@@ -588,7 +588,9 @@ class Chat:
                 except TelegramError as e:
                     with self.mu:
                         self.history.pop()
-                        lost, lost_ids = len(self.inflight or []), self.inflight_ids
+                        lost_ids = self.inflight_ids
+                        lost = len(self.inflight or []) + len(   # and those that joined it before a restart
+                            [i for i in before if i in waiting and i not in lost_ids])
                         self.inflight, self.inflight_ids, self.key, self.owner = None, [], None, None
                     said = self._deliver(chat_id, f"(no answer: {e}" + (f" — nor to the {lost} message(s) you sent "
                                                                           f"meanwhile" if lost else "") + ")",
@@ -604,15 +606,16 @@ class Chat:
                         heard_ids = submitted_before[:heard]
                         late = [i for i in before if i not in heard_ids and i in waiting and i not in ids]
                         unheard = [(t, i) for t, i in zip(got, ids) if i not in heard_ids]
-                        rest_ids = late + [i for _, i in unheard]
-                        rest = [_text_of(self.name, i) for i in late] + [t for t, _ in unheard]
                         heard_texts = [got[ids.index(i)] if i in ids else _text_of(self.name, i) for i in heard_ids]
                     else:
                         heard = min(heard, self.submitted)
                         late = [i for i in before if i in waiting and i not in ids]   # joined a run never back
-                        heard_ids, rest_ids = ids[:heard], late + ids[heard:]
-                        rest = [_text_of(self.name, i) for i in late] + got[heard:]
+                        heard_ids, unheard = ids[:heard], list(zip(got, ids))[heard:]
                         heard_texts = got[:heard]
+                    if late:                         # in the order sent, whichever start they joined it in
+                        unheard = sorted([(_text_of(self.name, i), i) for i in late] + unheard,
+                                         key=lambda m: float("inf") if m[1] is None else m[1])
+                    rest, rest_ids = [t for t, _ in unheard], [i for _, i in unheard]
                     self.history += [{"role": "user", "content": t} for t in heard_texts]
                     self.history.append({"role": "assistant", "content": reply})
                     self.last = time.time()
@@ -842,12 +845,18 @@ def poll(name: str, token: str, stop: threading.Event) -> None:
     waiting = _pending(st, name)
     for key in [k for k in _requests(st, name) if k not in waiting]:   # delivered just before the stop: over
         _drop_request(name, int(key))
-    requests = {k: r for k, r in _requests(st, name).items() if k in waiting}
-    covered = {u for r in requests.values() for u in r["batch"][1:] + r["joined"]}   # answered with their request
-    # More than one request was open: each replay ends before the next one, and before new messages are taken. Beside an
-    # earlier replay they would join it, ahead of messages kept with a later request.
-    one_by_one = len(requests) > 1
-    for upd in sorted(_pending(st, name).values(), key=lambda u: u["update_id"]):
+    replays = sorted(waiting.values(), key=lambda u: u["update_id"])
+    covered = _covered(st, name)
+    # A request that is not the first thing to replay: each replay ends before the next one, and before new messages are
+    # taken. Beside an earlier replay that request would join it: its kept answer unused, and the messages kept with it
+    # answered after newer ones, or left for the next start.
+    one_by_one = any(int(k) != replays[0]["update_id"] for k in _requests(st, name) if k in waiting)
+    for upd in replays:
+        if one_by_one:                       # what the replay before it answered, or gave up on, is known by now
+            now = load()
+            if str(upd["update_id"]) not in _pending(now, name):
+                continue
+            covered = _covered(now, name)
         if upd["update_id"] in covered:
             continue
         log(f"telegram: {name}: update {upd['update_id']} was taken but not answered before the service stopped — "
@@ -910,6 +919,12 @@ def _done(name: str, update_id: int) -> None:
 # done or answered with it.
 def _requests(st: dict, name: str) -> dict[str, dict]:
     return (st.get("requests") or {}).get(name) or {}
+
+
+def _covered(st: dict, name: str) -> set[int]:
+    """The updates answered with a request whose first update is still pending: not to be replayed on their own."""
+    waiting = _pending(st, name)
+    return {u for k, r in _requests(st, name).items() if k in waiting for u in r["batch"][1:] + r["joined"]}
 
 
 def _request(name: str, key: int) -> dict | None:

@@ -907,6 +907,58 @@ class TelegramTest(unittest.TestCase):
         replay, and B and D were answered before C."""
         self._two_open_requests_at_a_restart(b_joined_a=True)
 
+    def _replay(self, plain, requests, fail=()):
+        """One start with updates 30, 31, 32 (A, B, C) pending and `requests` stored ({head: (batch, joined)}). Returns
+        what was asked, by text and request id. Nothing may be left for the next start."""
+        self.pair()
+        texts = {30: "A", 31: "B", 32: "C"}
+        for mid, text in texts.items():
+            telegram._take("wisp", _msg(ME, text, mid=mid))
+        for key, (batch, joined) in requests.items():
+            telegram._record_request("wisp", batch, [{"role": "user", "content": "\n\n".join(texts[i] for i in batch)}])
+            for i in joined:
+                telegram._record_join("wisp", key, i)
+        self.assertEqual({30, 31, 32} - set(requests) - {i for b, j in requests.values() for i in b + j}, set(plain))
+        asks, late = [], threading.Event()
+
+        def ask(name, history, request_id=""):
+            asks.append((history[-1]["content"], request_id))
+            if len(asks) == 1:
+                late.wait(0.5)                    # time for the others to join this one, where they are not held back
+            if request_id in fail:
+                raise telegram.TelegramError("no model")
+            return "answer", 0, any(request_id == f"telegram-wisp-{k}" for k in requests)
+
+        left = self.services([], ask, interject=lambda *_: False,
+                             until=lambda: not telegram._pending(telegram.load(), "wisp"))
+        self.assertEqual(left, [], "a message was left for the next start")
+        return asks
+
+    def test_a_request_behind_an_unrecorded_message_is_replayed_as_it_was(self):
+        """Codex, third review: B's request [B, C] joined the replay of A, which had none: B's kept answer was given for
+        other messages and C was left for the next start."""
+        self.assertEqual(self._replay([30], {31: ([31, 32], [])}),
+                         [("A", "telegram-wisp-30"), ("B\n\nC", "telegram-wisp-31")])
+
+    def test_a_last_request_is_not_merged_into_the_message_before_it(self):
+        """Codex, third review: C, with a kept answer, was run again under B's id."""
+        self.assertEqual(self._replay([30, 31], {32: ([32], [])}),
+                         [("A", "telegram-wisp-30"), ("B", "telegram-wisp-31"), ("C", "telegram-wisp-32")])
+
+    def test_a_message_left_out_of_a_request_is_answered_in_its_place(self):
+        """Codex, third review: C had joined A before the restart and B only joins it now: they were answered C, B."""
+        self.assertEqual(self._replay([31], {30: ([30], [32])}),
+                         [("A", "telegram-wisp-30"), ("B\n\nC", "telegram-wisp-31")])
+
+    def test_a_refused_replay_says_what_it_leaves_unanswered_and_the_rest_goes_on(self):
+        """Codex, second and third review: A's replay was refused; B, which had joined it, was done without a word, and
+        C, joined to B, waited for the next start."""
+        asks = self._replay([], {30: ([30], [31]), 31: ([31], [32])}, fail={"telegram-wisp-30"})
+        self.assertEqual(asks, [("A", "telegram-wisp-30"), ("C", "telegram-wisp-32")])
+        said = [p["text"] for _, p in self.api.sent() if "no answer" in p["text"]]
+        self.assertEqual(len(said), 1)
+        self.assertIn("nor to the 1 message(s)", said[0])
+
     def test_dispatch_returns_after_placement_while_the_reply_is_running(self):
         self.pair()
         prepared, asking, release = threading.Event(), threading.Event(), threading.Event()
