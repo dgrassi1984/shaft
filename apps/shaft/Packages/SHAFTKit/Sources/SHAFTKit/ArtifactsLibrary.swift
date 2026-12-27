@@ -80,61 +80,125 @@ public enum ArtifactsLibrary {
 public final class ArtifactsLibraryStore {
     public private(set) var items: [ArtifactsLibraryItem] = []
     /// What failed for each instance on the last refresh.
-    public private(set) var failures: [String: String] = [:]
+    public var failures: [String: String] {
+        failures(instances: Array(Set(listReads.keys.map(\.instance))), filter: .all)
+    }
     /// A refresh has finished, even if some lists failed.
     public private(set) var loaded = false
+    private var listReads: [ListKey: ReadState] = [:]
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var requestedInstances: Set<String> = []
+
+    private struct ListKey: Hashable, Sendable {
+        let instance: String
+        let isArtifact: Bool
+
+        var kind: String { isArtifact ? "artifacts" : "documents" }
+    }
 
     public init(client: APIClient) {
         self.client = client
     }
 
-    /// Read all the named instances' lists concurrently. Keep the previous rows of each failed list and drop the
-    /// instances no longer named. Apply the result only once every list has answered, so cancellation changes nothing.
+    private func keys(instances: [String], filter: ArtifactsLibraryFilter) -> [ListKey] {
+        Set(instances).sorted().flatMap { instance in
+            [true, false].filter { filter == .all || $0 == (filter == .artifacts) }
+                .map { ListKey(instance: instance, isArtifact: $0) }
+        }
+    }
+
+    public func state(instances: [String], filter: ArtifactsLibraryFilter) -> ReadState {
+        ReadState.all(keys(instances: instances, filter: filter).map { listReads[$0] ?? ReadState() })
+    }
+
+    public func failures(instances: [String], filter: ArtifactsLibraryFilter) -> [String: String] {
+        var messages: [String: [String]] = [:]
+        for key in keys(instances: instances, filter: filter) {
+            if let failure = listReads[key]?.failure {
+                messages[key.instance, default: []].append("\(key.kind): \(failure)")
+            }
+        }
+        return messages.mapValues { $0.joined(separator: "; ") }
+    }
+
+    /// Drop removed instances even while the library is hidden.
+    public func retainInstances(_ instances: [String]) {
+        let names = Set(instances)
+        guard !requestedInstances.isSubset(of: names) else { return }
+        requestedInstances.formIntersection(names)
+        generation += 1
+        items.removeAll { !names.contains($0.instance) }
+        listReads = listReads.filter { names.contains($0.key.instance) }
+    }
+
+    /// Keep each list's last rows while it refreshes.
     public func refresh(instances: [String]) async {
         guard !Task.isCancelled else { return }
+        retainInstances(instances)
+        requestedInstances = Set(instances)
         generation += 1
         let requestedGeneration = generation
+        let keys = keys(instances: instances, filter: .all)
+        await restoreCached(keys, generation: requestedGeneration)
+        guard !Task.isCancelled, generation == requestedGeneration else { return }
+
         let client = client
-        let previous = Dictionary(grouping: items, by: \.instance)
-        var lists: [[ArtifactsLibraryItem]] = []
-        var messages: [String: [String]] = [:]
-        do {
-            try await withThrowingTaskGroup(of: (String, Bool, Result<[ArtifactsLibraryItem], APIError>).self) { group in
-                for instance in Set(instances) {
-                    for isArtifact in [true, false] {
-                        group.addTask {
-                            do {
-                                let rows: [ArtifactsLibraryItem]
-                                if isArtifact {
-                                    rows = ArtifactsLibrary.items(instance: instance, artifacts: try await client.artifacts(instance), docs: nil)
-                                } else {
-                                    rows = ArtifactsLibrary.items(instance: instance, artifacts: nil, docs: try await client.docs(instance))
-                                }
-                                return (instance, isArtifact, .success(rows))
-                            } catch {
-                                guard let failure = APIError.from(error) else { throw CancellationError() }
-                                return (instance, isArtifact, .failure(failure))
-                            }
-                        }
-                    }
-                }
-                for try await (instance, isArtifact, result) in group {
-                    switch result {
-                    case .success(let rows):
-                        lists.append(rows)
-                    case .failure(let failure):
-                        lists.append((previous[instance] ?? []).filter { $0.isArtifact == isArtifact })
-                        let kind = isArtifact ? "artifacts" : "documents"
-                        messages[instance, default: []].append("\(kind): \(failure.message)")
+        let finished = await withTaskGroup(of: (ListKey, Result<[ArtifactsLibraryItem], APIError>?).self) { group in
+            for key in keys {
+                group.addTask {
+                    do {
+                        let artifacts = key.isArtifact ? try await client.artifacts(key.instance) : nil
+                        let docs = key.isArtifact ? nil : try await client.docs(key.instance)
+                        let rows = ArtifactsLibrary.items(instance: key.instance, artifacts: artifacts, docs: docs)
+                        return (key, .success(rows))
+                    } catch {
+                        return (key, APIError.from(error).map { .failure($0) })
                     }
                 }
             }
-        } catch { return }  // a cancelled list cancels the entire refresh
-        guard !Task.isCancelled, generation == requestedGeneration else { return }
-        items = ArtifactsLibrary.merged(lists)
-        failures = messages.mapValues { $0.sorted().joined(separator: "; ") }
-        loaded = true
+            var finished = true
+            for await (key, result) in group {
+                guard !Task.isCancelled, generation == requestedGeneration else {
+                    group.cancelAll()
+                    return false
+                }
+                switch result {
+                case .success(let rows):
+                    replaceRows(rows, for: key)
+                    listReads[key, default: ReadState()].succeed()
+                case .failure(let failure):
+                    listReads[key, default: ReadState()].fail(failure)
+                case nil:
+                    finished = false
+                }
+            }
+            return finished
+        }
+        if finished, !Task.isCancelled, generation == requestedGeneration { loaded = true }
+    }
+
+    private func restoreCached(_ keys: [ListKey], generation requestedGeneration: Int) async {
+        let client = client
+        await withTaskGroup(of: (ListKey, [ArtifactsLibraryItem]).self) { group in
+            for key in keys where listReads[key] == nil {
+                group.addTask {
+                    let artifacts = key.isArtifact
+                        ? await client.cachedValue("/app/v1/artifacts/\(key.instance)", as: ArtifactsList.self)?.value : nil
+                    let docs = key.isArtifact
+                        ? nil : await client.cachedValue("/app/v1/docs/\(key.instance)", as: DocsList.self)?.value
+                    return (key, ArtifactsLibrary.items(instance: key.instance, artifacts: artifacts, docs: docs))
+                }
+            }
+            for await (key, rows) in group {
+                guard !Task.isCancelled, generation == requestedGeneration else { return }
+                if !rows.isEmpty { replaceRows(rows, for: key) }
+            }
+        }
+    }
+
+    private func replaceRows(_ rows: [ArtifactsLibraryItem], for key: ListKey) {
+        let otherRows = items.filter { $0.instance != key.instance || $0.isArtifact != key.isArtifact }
+        items = ArtifactsLibrary.merged([otherRows, rows])
     }
 }

@@ -17,7 +17,8 @@ public final class ArtifactsStore: CommentWriting {
     }
 
     public private(set) var list: ArtifactsList?
-    public private(set) var listConfirmed = false
+    public private(set) var listRead = ReadState()
+    public var listConfirmed: Bool { listRead.answered }
     public private(set) var open: ArtifactPage?
     public private(set) var deckState: DeckState?
     public private(set) var deckHTMLVersion: String?
@@ -51,12 +52,7 @@ public final class ArtifactsStore: CommentWriting {
     }
 
     public func refresh() async {
-        do {
-            try await refreshList()
-            if requestedSlug == nil { error = nil }
-        } catch {
-            if requestedSlug == nil, let apiError = APIError.from(error) { self.error = apiError }
-        }
+        try? await refreshList()
     }
 
     public func delete(_ slug: String, updating instances: InstancesStore? = nil) async -> Bool {
@@ -270,7 +266,9 @@ public final class ArtifactsStore: CommentWriting {
         do {
             try await refreshList()
         } catch {
-            if turn == generation, let apiError = APIError.from(error) { stale = "Not refreshed: \(apiError.message)" }
+            if turn == generation, open != nil, let apiError = APIError.from(error) {
+                stale = "Not refreshed: \(apiError.message)"
+            }
             return
         }
         guard turn == generation, loadTask == nil, let slug = requestedSlug else { return }
@@ -478,10 +476,11 @@ public final class ArtifactsStore: CommentWriting {
                     let updated = try await client.artifacts(instance)
                     guard revision == listWriteRevision else { return false }
                     if list != updated { list = updated }
-                    listConfirmed = true
+                    listRead.succeed()
                     return true
                 } catch {
                     if revision != listWriteRevision { return false }
+                    listRead.fail(error)
                     throw error
                 }
             }

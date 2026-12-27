@@ -21,6 +21,8 @@ struct ArtifactsPanel: View {
     private var canDelete: Bool { artifacts.list?.canDelete == true && !screen.archived }
 
     var body: some View {
+        let hasRows = artifacts.list?.artifacts.isEmpty == false
+        let read = artifacts.listRead
         NavigationStack(path: $path.uxRows("artifacts") { $1.count > $0.count }) {
             List(artifacts.list?.artifacts ?? []) { entry in
                 NavigationLink(value: entry.slug) {
@@ -60,20 +62,29 @@ struct ArtifactsPanel: View {
             .scrollContentBackground(.hidden)
             .background(Color.elevated)
             .overlay {
-                if let error = artifacts.error, path.isEmpty, artifacts.list == nil {
-                    Text(error.message).foregroundStyle(Color.danger).padding()
-                } else if artifacts.list?.artifacts.isEmpty == true {
+                if read.isEmpty(hasRows: hasRows) {
                     ContentUnavailableView {
                         Label("No artifacts yet.", systemImage: "chart.bar.xaxis")
                     } description: {
                         Text("Ask the instance for a dashboard or a page it keeps up to date: it shows here, and stays current as the instance updates it.")
                     }
-                } else if artifacts.list == nil {
-                    ProgressView()
+                } else if read.isPending(hasRows: hasRows) {
+                    LoadPending("Loading artifacts…")
+                }
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if let failure = read.failure {
+                    LoadWarnings(failure) { await artifacts.refresh() }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(Design.Space.s12)
+                } else if read.isUpdating(hasRows: hasRows) {
+                    LoadUpdating()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(Design.Space.s12)
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if path.isEmpty, artifacts.list != nil, let error = artifacts.error {
+                if path.isEmpty, let error = artifacts.error, error.message != read.failure {
                     DocumentStatus(text: error.message, color: Color.danger)
                 }
             }
@@ -658,8 +669,9 @@ struct ArtifactComments: View {
     @State private var scrollTo: String?
 
     var body: some View {
-        let threads = artifacts.open.flatMap { $0.slug == slug ? $0.threads : nil } ?? []
-        let pending = artifacts.open?.slug == slug ? artifacts.outbox.newThreads(target: slug, threads: threads) : []
+        let page = artifacts.open.flatMap { $0.slug == slug ? $0 : nil }
+        let threads = page?.threads ?? []
+        let pending = page != nil ? artifacts.outbox.newThreads(target: slug, threads: threads) : []
         let hasComments = !threads.isEmpty || !pending.isEmpty
         let open = threads.filter { $0.state == "open" }.count
         VStack(spacing: 0) {
@@ -671,10 +683,15 @@ struct ArtifactComments: View {
                     HStack(spacing: Design.Space.s4) {
                         Image(systemName: expanded ? "chevron.down" : "chevron.up").font(.caption)
                         Image(systemName: "text.bubble")
-                        Text(!hasComments ? String(localized: "No comments")
-                             : threads.isEmpty ? String(localized: "Comments")
-                             : open == 1 ? String(localized: "1 open comment")
-                             : String(localized: "\(open) open comments"))
+                        if page == nil && artifacts.error == nil && artifacts.stale == nil {
+                            Text("Loading comments…")
+                        } else if !hasComments && page != nil && artifacts.stale == nil {
+                            Text("No comments")
+                        } else if threads.isEmpty {
+                            Text("Comments")
+                        } else {
+                            Text(open == 1 ? String(localized: "1 open comment") : String(localized: "\(open) open comments"))
+                        }
                     }
                     .foregroundStyle(hasComments ? Color.textPrimary : Color.textSecondary)
                 }
@@ -922,9 +939,7 @@ struct ArtifactPageView: View {
                 .padding()
             }
             if !presenting, let stale = artifacts.stale {
-                Label(stale, systemImage: "exclamationmark.triangle")
-                    .font(.footnote)
-                    .foregroundStyle(Color.warning)
+                LoadWarnings(stale) { await artifacts.load(slug) }
                     .padding(Design.Space.s12)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }

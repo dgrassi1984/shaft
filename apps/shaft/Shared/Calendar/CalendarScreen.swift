@@ -35,11 +35,14 @@ struct CalendarScreen: View {
                     .id(Identity(client: ObjectIdentifier(client), instance: instance))
             } else {
                 Group {
-                    if instances.loaded {
+                    if let error = instances.error, instances.instances.isEmpty {
+                        LoadWarnings(error.message) { await instances.refresh() }
+                            .padding(Design.Space.gutter)
+                    } else if instances.listConfirmed || !instances.instances.isEmpty {
                         ContentUnavailableView("Choose an Instance", systemImage: "calendar",
                                                description: Text("Select an instance in the sidebar to use Calendar."))
                     } else {
-                        ProgressView()
+                        LoadPending("Loading instances…")
                     }
                 }
                 #if os(macOS)
@@ -112,6 +115,10 @@ private struct CalendarAgendaScreen: View {
         }
     }
 
+    private var windowRead: ReadState {
+        store.requestedWindow == window ? store.windowRead : ReadState()
+    }
+
     private var actions: CalendarActions {
         CalendarActions(
             store: store,
@@ -131,8 +138,8 @@ private struct CalendarAgendaScreen: View {
                 .padding(.vertical, Design.Space.s12)
                 .frame(maxWidth: .infinity)
             Divider()
-            if let error = store.loadError {
-                CalendarProblemBanner(message: error.message)
+            if let failure = windowRead.failure {
+                LoadWarnings(failure) { await store.refresh(window) }
                     .frame(maxWidth: mode == .agenda ? 680 : .infinity, alignment: .leading)
                     .padding(.horizontal, Design.Space.gutter)
                     .padding(.top, Design.Space.s12)
@@ -216,8 +223,8 @@ private struct CalendarAgendaScreen: View {
                         Color.clear.frame(height: 0).id("calendar-agenda-top")
                         if let listing = store.listing, store.loadedWindow == window {
                             agenda(listing)
-                        } else if store.loadError == nil {
-                            ProgressView().frame(maxWidth: .infinity)
+                        } else if windowRead.isPending(hasRows: false) {
+                            LoadPending("Loading calendar…")
                         }
                     }
                     .frame(maxWidth: 680, alignment: .leading)
@@ -233,12 +240,11 @@ private struct CalendarAgendaScreen: View {
 
         case .week:
             if let listing = store.listing, store.loadedWindow == window {
-                CalendarWeekView(listing: listing, selectedDate: date, actions: actions) {
+                CalendarWeekView(listing: listing, selectedDate: date, actions: actions, read: windowRead) {
                     access = true
                 }
-            } else if store.loadError == nil {
-                ProgressView()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if windowRead.isPending(hasRows: false) {
+                LoadPending("Loading calendar…")
             } else {
                 Spacer(minLength: 0)
             }
@@ -307,15 +313,21 @@ private struct CalendarAgendaScreen: View {
 
     @ViewBuilder
     private func agenda(_ listing: CalendarListing) -> some View {
+        let days = window.days(in: listing)
+        let hasRows = !days.isEmpty
+        let read = windowRead
+        if read.isUpdating(hasRows: hasRows) {
+            LoadUpdating()
+        }
         ForEach(listing.problems, id: \.account) { problem in
             CalendarProblemBanner(message: "\(problem.account) · \(problem.message)")
         }
-        if listing.accounts == 0 {
+        if read.isPending(hasRows: hasRows) {
+            LoadPending("Loading calendar…")
+        } else if read.confirmed && listing.problems.isEmpty && listing.accounts == 0 {
             CalendarNoAccountView { access = true }
                 .frame(maxWidth: .infinity)
-        }
-        let days = window.days(in: listing)
-        if days.isEmpty && listing.accounts > 0 {
+        } else if read.isEmpty(hasRows: hasRows) && listing.problems.isEmpty && listing.accounts > 0 {
             ContentUnavailableView("No Events", systemImage: "calendar",
                                    description: Text("This two-week window has no events."))
                 .frame(maxWidth: .infinity)
