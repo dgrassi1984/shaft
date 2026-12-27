@@ -1,0 +1,76 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "Allow Always location access to get arrival reminders on time.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Consenti sempre l’accesso alla posizione per ricevere puntualmente i promemoria di arrivo."
+          }
+        }
+      }
+    },
+    "Arrival reminders can’t fire on time.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I promemoria di arrivo non possono scattare in tempo."
+          }
+        }
+      }
+    },
+    "Not Now": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non ora"
+          }
+        }
+      }
+    },
+    "Open Settings": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apri Impostazioni"
+          }
+        }
+      }
+    },
+    "Turn On": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attiva"
+          }
+        }
+      }
+    },
+    "Turn on Share my location to get arrival reminders on time.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attiva «Condividi la mia posizione» per ricevere puntualmente i promemoria di arrivo."
+          }
+        }
+      }
+    },
+    "Your iPhone can't tell when you arrive": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il tuo iPhone non riesce a rilevare quando arrivi"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

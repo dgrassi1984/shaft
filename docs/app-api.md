@@ -3521,10 +3521,15 @@ deletion blocks these reports.
 
 ### `GET /app/v1/location`
 
-Returns `{last, instances, days, places}`: the last report kept (or `null`), the instances whose switch is on, the
-days kept, and the circles `{id, latitude, longitude, radius_m}` of the place reminders still waiting for his arrival
-(only those of instances whose switch is on). The iPhone app watches them with iOS region monitoring (the nearest 20)
-and, on entering one, sends a `moved` report at once: the circle's centre, with its radius as the accuracy.
+Returns `{last, instances, days, places, background}` with the last report kept (or `null`), the instances whose
+switch is on, the days kept, and the circles `{id, latitude, longitude, radius_m}` of the place reminders still
+waiting for his arrival (only those of instances whose switch is on). The iPhone app watches the nearest 20 circles
+with iOS region monitoring and sends a `moved` report when iOS reports entry, using the circle's centre with its radius
+as the accuracy. iOS typically reports entry within a few minutes, not at once, and after a
+restart only once the iPhone has been unlocked.
+
+`background` is `null` if no status is known. Otherwise it is `{state, at, device}` from the last iPhone to post
+its status. `at` is the server's receipt time in ISO-8601 with an offset, and `device` is the paired device's name.
 
 ### `POST /app/v1/location`
 
@@ -3545,9 +3550,17 @@ An iPhone report (`arrived` or `moved`, observed within the last 30 minutes, acc
 a waiting place reminder's circle fires it. A place reminder made while his last iPhone report was inside fires only
 after a departure or a report surely outside.
 
+### `POST /app/v1/location/background`
+
+Accepts exactly `{"state": S}` from a device paired as `ios`. Use `"on"` when **Share my location** is on and iOS
+location permission is **Always**, `"off"` when sharing is switched off, or `"permission"` when sharing is on
+and **Always** permission is missing. Any other body or paired platform returns `400 bad_request`. Returns
+`200` with the same object as `GET /app/v1/location`.
+
 ### `DELETE /app/v1/location`
 
-Deletes every report (the iPhone's sharing switched off). Returns `{forgotten, last, instances, days}`.
+Deletes every location report and keeps the background-sharing status. Returns the `GET` object plus
+`forgotten`, the number of reports deleted.
 
 ## 23. Mailbox key
 

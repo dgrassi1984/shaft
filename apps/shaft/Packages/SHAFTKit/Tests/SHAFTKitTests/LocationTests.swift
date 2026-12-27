@@ -5,6 +5,68 @@ import Testing
 struct LocationTests {
     private let time = Date(timeIntervalSince1970: 0)
 
+    @Test func arrivalDetectionNeedsBothOptInAndAlways() {
+        #expect(ArrivalDetection(isEnabled: false, isAlways: false) == .off)
+        #expect(ArrivalDetection(isEnabled: false, isAlways: true) == .off)
+        #expect(ArrivalDetection(isEnabled: true, isAlways: false) == .permission)
+        #expect(ArrivalDetection(isEnabled: true, isAlways: true) == .on)
+    }
+
+    @Test func arrivalDetectionReportsChangesAndRenewsAfterADay() {
+        let last = (state: ArrivalDetection.on, date: time)
+        #expect(ArrivalDetection.shouldReport(.on, last: nil, now: time))
+        #expect(ArrivalDetection.shouldReport(.permission, last: last, now: time))
+        #expect(!ArrivalDetection.shouldReport(.on, last: last, now: time.addingTimeInterval(86_400)))
+        #expect(ArrivalDetection.shouldReport(.on, last: last, now: time.addingTimeInterval(86_401)))
+    }
+
+    @Test func arrivalDetectionIsOfferedAtSetupAndForNewWaitingReminders() {
+        #expect(ArrivalDetection.shouldOffer(.off, hasAccess: true, setupOffered: false,
+                                            waiting: [], offered: [], isDemo: false))
+        #expect(!ArrivalDetection.shouldOffer(.off, hasAccess: false, setupOffered: false,
+                                             waiting: [], offered: [], isDemo: false))
+        #expect(!ArrivalDetection.shouldOffer(.off, hasAccess: true, setupOffered: true,
+                                             waiting: [], offered: [], isDemo: false))
+        #expect(ArrivalDetection.shouldOffer(.permission, hasAccess: true, setupOffered: true,
+                                            waiting: ["first", "second"], offered: ["first"], isDemo: false))
+        #expect(!ArrivalDetection.shouldOffer(.permission, hasAccess: true, setupOffered: true,
+                                             waiting: ["first", "second"], offered: ["first", "second"], isDemo: false))
+        #expect(!ArrivalDetection.shouldOffer(.off, hasAccess: true, setupOffered: false,
+                                             waiting: ["first"], offered: [], isDemo: true))
+        #expect(!ArrivalDetection.shouldOffer(.on, hasAccess: true, setupOffered: false,
+                                             waiting: ["first"], offered: [], isDemo: false))
+    }
+
+    @Test func backgroundStateMayBeMissingOrNull() throws {
+        let decoder = SHAFTJSON.decoder()
+        for background in ["", #","background":null"#] {
+            let json = #"{"last":null,"instances":[],"days":7\#(background)}"#
+            let state = try decoder.decode(LocationState.self, from: Data(json.utf8))
+            #expect(state.background == nil)
+        }
+    }
+
+    @Test func arrivalDetectionPostUsesTheContractAndDecodesBackground() async throws {
+        let server = StubServer { _ in
+            .json(200, """
+                {"last":null,"instances":[],"days":7,
+                 "places":[{"id":"first","latitude":1,"longitude":2,"radius_m":50}],
+                 "background":{"state":"permission","at":"1970-01-01T00:00:00Z","device":"phone"}}
+                """)
+        }
+        let state = try await server.client.reportLocationBackground(.permission)
+        let background = try #require(state.background)
+        #expect(background.state == .permission)
+        #expect(background.at == time)
+        #expect(background.device == "phone")
+        #expect(state.places?.map(\.id) == ["first"])
+        #expect(server.requests.count == 1)
+        let request = try #require(server.requests.first)
+        #expect(request.method == "POST")
+        #expect(request.path == "/app/v1/location/background")
+        #expect(request.json as? [String: String] == ["state": "permission"])
+    }
+
     @Test func movementUsesDistanceOrTimeSinceTheLastSend() {
         let first = moved(latitude: 0)
         let last = LocationFilter.SentPoint(report: first, sentAt: time)
@@ -131,6 +193,10 @@ struct LocationTests {
         let server = StubServer { _ in .json(404, #"{"error":{"code":"not_found","message":"Not found"}}"#) }
         let error = await #expect(throws: APIError.self) { _ = try await server.client.location() }
         #expect(error?.status == 404)
+        let noBackgroundRoute = await #expect(throws: APIError.self) {
+            _ = try await server.client.reportLocationBackground(.off)
+        }
+        #expect(noBackgroundRoute?.status == 404)
 
         let base = """
             "instance":"example","browser":{"run":false},"web_search":false,"telegram":false,

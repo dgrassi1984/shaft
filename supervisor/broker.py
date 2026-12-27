@@ -5448,7 +5448,27 @@ class Broker:
         row = reminders.create(self.name, title, None, body=body, by=self.name, source=self._reminder_source(),
                                at_place=reminders.place(latitude, longitude, radius_m, place),
                                notify_operator=for_operator)
-        return self._reminder_line("set", row) + self._already_there(row["place"])
+        return self._place_reminder_set(row)
+
+    def _place_reminder_set(self, row: dict) -> str:
+        return self._reminder_line("set", row) + self._already_there(row["place"]) + self._arrival_warning()
+
+    def _arrival_warning(self) -> str:
+        from . import location
+        state = (location.background(self.as_of) or {}).get("state")
+        if state not in ("off", "permission"):
+            return ""
+        fix = ("turn on Share my location with Always permission" if state == "off" else
+               "set the iOS location permission to Always")
+        return (" His iPhone cannot detect arrivals now, so a waiting place reminder fires only if he writes from "
+                "it when there. Tell him now to open SHAFT on the iPhone › Settings › Location and " + fix + ".")
+
+    def _list_arrival_warning(self, rows: list[dict]) -> str:
+        from . import reminders
+        if any(r["status"] in reminders.ACTIVE and reminders._waiting(r) for r in rows):
+            warning = self._arrival_warning()
+            return "\n" + warning.lstrip() if warning else ""
+        return ""
 
     def _already_there(self, circle: dict) -> str:
         """A warning when his last iPhone report is inside the circle already: it fires on his next arrival only."""
@@ -5508,7 +5528,7 @@ class Broker:
             if r.get("body"):
                 line += "\n  " + r["body"][:300]
             out.append(line)
-        return "\n".join(out)
+        return "\n".join(out) + self._list_arrival_warning(rows)
 
     def _reminder_update(self, id: str = "", title=None, body=None, due_at=None, timezone: str = "") -> str:  # noqa: A002
         from . import reminders
@@ -7611,7 +7631,7 @@ class ReplayBroker(Broker):
         import secrets as _secrets
         row = {"id": f"r-{self.as_of:%Y%m%d}-{_secrets.token_hex(4)}", "title": " ".join(str(title).split()),
                "fire_at": None, "place": circle, "notify_operator": for_operator}
-        return self._reminder_line("set", row) + self._already_there(circle)
+        return self._place_reminder_set(row)
 
     def _outbox_new(self, app: str, **fields) -> dict:
         """Checked as a live draft is, kept in the run only: a replay neither stores nor shows a draft."""
@@ -7663,7 +7683,7 @@ class ReplayBroker(Broker):
             raise reminders.Refused(f"status must be active, all or one of {', '.join(reminders.STATUSES)}")
         rows = [r for r in self._replay_reminders() if status == "all" or (
             r["status"] in reminders.ACTIVE if status == "active" else r["status"] == status)]
-        return "\n".join(self._reminder_list_line(r) for r in rows) \
+        return ("\n".join(self._reminder_list_line(r) for r in rows) + self._list_arrival_warning(rows)) \
             or f"No {status} reminders."
 
     def _replay_active(self, id: str) -> dict:   # noqa: A002

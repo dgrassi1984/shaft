@@ -3,6 +3,7 @@ arriving inside a circle, only while that instance may see his location."""
 from __future__ import annotations
 
 import io
+import threading
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta
 from unittest import mock
@@ -66,6 +67,52 @@ class PlaceRemindersTest(test_app_api.AppTest):
             r = self.broker.call("reminder_on_arrival", {"title": "x", "place": "y", **SHOP, **bad})
             self.assertFalse(r["ok"], bad)
         self.assertEqual(reminders.listing(), [])
+
+    def test_creation_warns_only_when_background_detection_is_unavailable(self):
+        self.on()
+        for state, fix in ((None, ""), ("on", ""), ("off", "turn on Share my location with Always"),
+                           ("permission", "set the iOS location permission to Always")):
+            with self.subTest(state=state):
+                if state:
+                    location.set_background(state, "phone")
+                r = self.broker.call("reminder_on_arrival", {"title": "x", "place": "the shop", **SHOP})
+                self.assertTrue(r["ok"], r)
+                if fix:
+                    self.assertIn("cannot detect arrivals now", r["result"])
+                    self.assertIn("only if he writes from it when there", r["result"])
+                    self.assertIn("SHAFT on the iPhone › Settings › Location", r["result"])
+                    self.assertIn(fix, r["result"])
+                else:
+                    self.assertNotIn("cannot detect arrivals", r["result"])
+        self.assertEqual(len(reminders.listing(INSTANCE)), 4)
+
+    def test_list_warns_once_at_the_end_only_for_waiting_places(self):
+        self.on()
+        location.set_background("off", "phone")
+        self.assertNotIn("cannot detect arrivals", self.broker.call("reminder_list", {})["result"])
+        self.make()
+        self.make(title="Also buy bread")
+        said = self.broker.call("reminder_list", {})["result"]
+        self.assertEqual(said.count("cannot detect arrivals now"), 1)
+        self.assertIn("cannot detect arrivals now", said.splitlines()[-1])
+        self.report(NEAR)
+        self.assertNotIn("cannot detect arrivals", self.broker.call("reminder_list", {})["result"])
+
+    def test_replay_creation_and_list_use_background_as_of_and_do_not_create(self):
+        self.on()
+        self.make()
+        location.set_background("permission", "phone")
+        at = datetime.fromisoformat(location.background()["at"])
+        replay = broker.ReplayBroker(INSTANCE, self.sup, {}, self.sup / "replay.log",
+                                     state_root=self.inst / INSTANCE, start_commit="", as_of=at,
+                                     cache={}, cache_lock=threading.Lock(), billed=INSTANCE,
+                                     tools_log=self.sup / "tools.log")
+        for as_of, warning in ((at - timedelta(microseconds=1), False), (at, True)):
+            replay.as_of = as_of
+            self.assertEqual("cannot detect arrivals now" in replay._reminder_on_arrival("x", "the shop", **SHOP),
+                             warning)
+            self.assertEqual("cannot detect arrivals now" in replay._reminder_list(), warning)
+        self.assertEqual(len(reminders.listing(INSTANCE)), 1)
 
     # -- firing --------------------------------------------------------------------------------------------------------
     def test_regression_an_arrival_inside_fires_it_at_once_for_the_web_pass(self):

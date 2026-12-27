@@ -14,8 +14,13 @@ struct IOSRoot: View {
     let recorder: IOSMeetingRecorder
     @Binding var pendingInvitation: ContactInvitationLink?
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(LocationSharing.self) private var locationSharing: LocationSharing?
     @AppStorage("notifications.timeSensitiveOffered") private var timeSensitiveOffered = false
-    @State private var offeringTimeSensitive = false
+    private enum PermissionOffer {
+        case timeSensitive, arrival
+    }
+    @State private var permissionOffer: PermissionOffer?
     @State private var settings = false
     @State private var place = SidebarPlace.chat
 
@@ -56,36 +61,89 @@ struct IOSRoot: View {
         }
         .onChange(of: model.openApproval, initial: true) { _, approval in if approval != nil { place = .approvals } }
         .onChange(of: model.openReminder, initial: true) { _, reminder in if reminder != nil { place = .reminders } }
-        .onChange(of: model.notificationAuthorization, initial: true) { checkTimeSensitiveOffer() }
-        .onChange(of: model.timeSensitiveSetting, initial: true) { checkTimeSensitiveOffer() }
-        .onChange(of: model.session?.isPaired, initial: true) { checkTimeSensitiveOffer() }
-        .onChange(of: settings) { if !settings { checkTimeSensitiveOffer() } }
-        .alert("Allow Time Sensitive Notifications", isPresented: $offeringTimeSensitive) {
-            Button("Open Notification Settings") {
-                if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
+        .task(id: permissionOfferCheck) {
+            guard permissionOfferCheck.canPresent else { return }
+            // Give Settings or the previous alert time to dismiss before presenting the next alert.
+            do { try await Task.sleep(for: .milliseconds(400)) }
+            catch { return }
+            checkPermissionOffers()
+        }
+        .alert(permissionOffer == .arrival ? Text(LocationSharing.arrivalWarningTitle)
+               : Text("Allow Time Sensitive Notifications"), isPresented: showingPermissionOffer,
+               presenting: permissionOffer) { offer in
+            switch offer {
+            case .timeSensitive:
+                Button("Open Notification Settings") {
+                    if let url = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(url) }
+                }
+            case .arrival:
+                if let locationSharing {
+                    Button(locationSharing.arrivalFixTitle) {
+                        Task {
+                            if await locationSharing.fixArrivalDetection(), let url = LocationSharing.settingsURL {
+                                openURL(url)
+                            }
+                        }
+                    }
+                }
             }
-            Button("Not Now", role: .cancel) {}
-        } message: {
-            Text("Turn on Time Sensitive Notifications for SHAFT so urgent alerts you ask for in chat can pass a Focus. Also allow Time Sensitive Notifications in Settings → Focus.")
+            Button(String(localized: "Not Now", table: "ArrivalDetection"), role: .cancel) {}
+        } message: { offer in
+            switch offer {
+            case .timeSensitive:
+                Text("Turn on Time Sensitive Notifications for SHAFT so urgent alerts you ask for in chat can pass a Focus. Also allow Time Sensitive Notifications in Settings → Focus.")
+            case .arrival:
+                Text(locationSharing?.arrivalWarningMessage ?? "")
+            }
         }
     }
 
-    private func checkTimeSensitiveOffer() {
-        let isDemo = model.session?.isDemo == true
-        guard !isDemo else { return }
+    private var showingPermissionOffer: Binding<Bool> {
+        Binding(get: { permissionOffer != nil }, set: { if !$0 { permissionOffer = nil } })
+    }
+
+    private struct PermissionOfferCheck: Equatable {
+        let canPresent: Bool
+        let client: ObjectIdentifier?
+        let notifications: UNAuthorizationStatus?
+        let timeSensitive: UNNotificationSetting?
+        let arrival: ArrivalDetection?
+        let hasLocationAccess: Bool
+        let waitingPlaces: [String]
+    }
+
+    private var permissionOfferCheck: PermissionOfferCheck {
+        let session = model.session
+        let canPresent = !settings && scenePhase == .active && permissionOffer == nil && session?.isDemo != true
+        let canOfferArrival = showsChats && locationSharing?.supportsMessageLocation == true
+            && locationSharing?.isUnsupported == false && locationSharing?.deletionPending == false
+            && locationSharing?.arrivalPermissionPending == false
+        return PermissionOfferCheck(
+            canPresent: canPresent, client: session?.store.map { ObjectIdentifier($0.client) },
+            notifications: model.notificationAuthorization, timeSensitive: model.timeSensitiveSetting,
+            arrival: canOfferArrival ? locationSharing?.arrivalDetection : nil,
+            hasLocationAccess: locationSharing?.instances?.isEmpty == false,
+            waitingPlaces: locationSharing?.waitingPlaces ?? [])
+    }
+
+    private func checkPermissionOffers() {
+        guard permissionOfferCheck.canPresent else { return }
         if let auth = model.notificationAuthorization,
            auth == .authorized || auth == .provisional || auth == .ephemeral,
            model.timeSensitiveSetting == .enabled {
             timeSensitiveOffered = true
+        }
+        if AppModel.shouldOfferTimeSensitive(authorization: model.notificationAuthorization,
+                                             setting: model.timeSensitiveSetting,
+                                             alreadyOffered: timeSensitiveOffered, isDemo: false) {
+            timeSensitiveOffered = true
+            permissionOffer = .timeSensitive
             return
         }
-        guard !settings,
-              AppModel.shouldOfferTimeSensitive(authorization: model.notificationAuthorization,
-                                                setting: model.timeSensitiveSetting,
-                                                alreadyOffered: timeSensitiveOffered,
-                                                isDemo: isDemo) else { return }
-        timeSensitiveOffered = true
-        offeringTimeSensitive = true
+        guard permissionOfferCheck.arrival != nil, let session = model.session, session.isPaired,
+              let client = session.store?.client,
+              locationSharing?.takeArrivalOffer(using: client, isDemo: session.isDemo) == true else { return }
+        permissionOffer = .arrival
     }
 }
 
