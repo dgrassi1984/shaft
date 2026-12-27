@@ -64,6 +64,10 @@ struct ArtifactWindow: View {
             if !presenting {
                 ArtifactComments(slug: ref.slug, artifacts: artifacts, selection: nil, deck: deck,
                                  readOnly: ref.readOnly == true)
+                    .environment(\.openCommentDocument, { @MainActor @Sendable path in
+                        LinkWindows.open(path, instance: ref.instance, cid: nil, archived: ref.readOnly == true,
+                                         using: openWindow)
+                    })
             }
         }
         .navigationTitle(title)

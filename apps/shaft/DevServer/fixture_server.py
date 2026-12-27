@@ -2150,6 +2150,9 @@ def seed(base: Path, web, web_chat, messages) -> None:
     report = "# October report\n\n**Net** totals, rounded *once*.\n\n- [x] operating\n- [ ] reserve\n\n| account | total |\n" \
              "| --- | ---: |\n| operating | 12401.19 |\n\n```python\nprint(sum(totals))\n```\n"
     (inst / "tundra" / "attachments" / "report.md").write_text(report)
+    private_notes = inst / "tundra" / "notes" / "private"
+    private_notes.mkdir(exist_ok=True)
+    (private_notes / "Presentation.txt").write_text("October reconciliation summary.\n")
     docs_dir = inst / "tundra" / "notes" / "docs"
     (docs_dir / "ledger.md").write_text(
         "# Ledger\n\nNet daily totals are rounded once, at the end.\n\n## October\n\n| Account | Total |\n|---|---:|\n"
@@ -2185,7 +2188,9 @@ def seed(base: Path, web, web_chat, messages) -> None:
          "note_kind": "model", "note_retry": True, "retry_text": "Rerun the report for October.", "retried": True},
         {"role": "user", "ts": ts(19), "content": "Rerun the report for October.",
          "shown": "Rerun the report for October.", "mid": "seed-2", "edits": ["ledger.md"]},
-        {"role": "assistant", "ts": ts(18), "content": "Done: October is rerun and **214** accounts reconciled.",
+        {"role": "assistant", "ts": ts(18), "content": "Done: October is rerun and **214** accounts reconciled.\n\n"
+                    "[Presentation](/i/tundra/file?path=notes/private/Presentation.txt&open=1) and "
+                    "[Report](/i/tundra/file?path=attachments/report.md).",
          "activity": ["run report --month 2026-10"]},
         {"role": "user", "ts": ts(11), "content": "Show me everything that has to scroll.",
          "shown": "Show me everything that has to scroll.", "mid": "seed-w"},

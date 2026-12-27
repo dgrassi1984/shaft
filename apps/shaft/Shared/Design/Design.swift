@@ -2,9 +2,18 @@ import SHAFTKit
 import SwiftUI
 #if os(iOS)
 import UIKit
+#elseif os(macOS)
+import AppKit
 #endif
 
-/// Chat opens documents and artifacts here and web links outside; the web shows other links as text.
+/// The base URL's web page for a path (`/i/tundra/activity`, `/services`): failure links open in the browser.
+extension ServerCredential {
+    func webURL(_ path: String) -> URL? {
+        URL(string: path, relativeTo: baseURL)?.absoluteURL
+    }
+}
+
+/// Links in an instance's Markdown can open documents, artifacts, files and web pages.
 ///
 /// An instance links what it wrote in more than one way, and every one of them opens in the app:
 /// - a document by its path in the instance's folder, `notes/docs/<path>.md` (also `./notes/…` or `/notes/…`);
@@ -83,12 +92,13 @@ enum ChatLink {
         return nil
     }
 
-    /// Whether a link is drawn as one: what opens in the app, what opens outside, and in a document (`inDocument`) a
-    /// relative path the document resolves when its link is clicked.
-    static func isLink(_ url: URL, inDocument: Bool = false) -> Bool {
-        if document(url) != nil || opensOutside(url) { return true }
-        guard inDocument, url.scheme == nil, url.host == nil else { return false }
-        return url.path(percentEncoded: false).lowercased().hasSuffix(".md")
+    /// Draw links even when following them will show a refusal; a comment passage is the document view's own mark.
+    static func isLink(_ url: URL) -> Bool {
+        !isFragment(url) && CommentHighlight.threads(in: url) == nil
+    }
+
+    private static func isFragment(_ url: URL) -> Bool {
+        url.relativeString.hasPrefix("#")
     }
 
     /// Only the schemes the web allows may open outside the chat, and a phone number, which the system offers to call.
@@ -100,35 +110,103 @@ enum ChatLink {
 extension ChatLink {
     enum Route: Equatable {
         case document(String)
+        case file(String)
+        case page(String)
         case outside
         case discard
     }
 
-    /// Where a link in an instance's Markdown goes: into the app, out to the system, or nowhere.
     static func route(_ url: URL, instance: String?, from: String?) -> Route {
-        if let path = document(url, instance: instance, from: from) { return .document(path) }
-        return opensOutside(url) ? .outside : .discard
+        if opensOutside(url) { return .outside }
+        guard url.scheme == nil, url.host == nil, !isFragment(url) else { return .discard }
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return .discard }
+        let path = components.path
+        if path.hasPrefix("/i/") {
+            let page = path.hasSuffix("/") ? String(path.dropLast()) : path
+            guard let instance, page == "/i/\(instance)" || page.hasPrefix("/i/\(instance)/"),
+                  validFilePath(String(page.dropFirst())) else { return .discard }
+            if page == "/i/\(instance)/file" {
+                // The web query parser reads a bare + as a space.
+                let query = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%20")
+                let items = URLComponents(string: "?" + (query ?? ""))?.queryItems
+                guard let target = items?.first(where: { $0.name == "path" })?.value,
+                      validFilePath(target) else { return .discard }
+                if let target = inFolder(target) { return .document(target) }
+                return .file(target)
+            }
+            if let target = document(url, instance: instance, from: from) { return .document(target) }
+            return .page(url.relativeString)
+        }
+        if let target = document(url, instance: instance, from: from) { return .document(target) }
+        guard instance != nil else { return .discard }
+        let rooted = path.hasPrefix("/")
+        var target = rooted ? String(path.dropFirst()) : path
+        if target.hasPrefix("./") { target.removeFirst(2) }
+        guard validFilePath(target) else { return .discard }
+        if let from, !rooted, !target.hasPrefix("notes/") {
+            let folder = from.split(separator: "/").dropLast().joined(separator: "/")
+            target = "notes/docs/" + (folder.isEmpty ? "" : folder + "/") + target
+        }
+        return validFilePath(target) ? .file(target) : .discard
     }
 
-    /// The link handler for Markdown that shows an instance's text outside a chat's own text view: a document or an
-    /// artifact goes to `open` (nil: nothing opens it here), a web link to the system, anything else nowhere. Without
-    /// one, SwiftUI hands a relative link to the system, which fails with "The application can't be opened. -50".
+    private static func validFilePath(_ path: String) -> Bool {
+        !path.isEmpty && !path.contains("\0") && path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy(safeSegment)
+    }
+
     @MainActor
-    static func action(instance: String?, from: String? = nil,
+    static func action(instance: String?, from: String? = nil, client: APIClient? = nil, preview: FilePreview? = nil,
                        open: (@MainActor @Sendable (String) -> Void)?) -> OpenURLAction {
         OpenURLAction { url in
-            switch route(url, instance: instance, from: from) {
-            case .document(let path):
-                guard let open else { return .discarded }
-                open(path)
+            if follow(url, instance: instance, from: from, client: client, preview: preview, open: open) {
                 return .handled
-            case .outside:
-                if let shape = MapLinks.shape(url) { NSLog("SHAFT Maps: text %@", shape) }
-                return .systemAction
-            case .discard:
-                return .discarded
             }
+            return .systemAction
         }
+    }
+
+    /// True when the app took the link. Outside an instance, the caller can still let the system open web links.
+    @MainActor
+    static func follow(_ url: URL, instance: String?, from: String? = nil, client: APIClient?,
+                       preview: FilePreview?, open: (@MainActor (String) -> Void)?) -> Bool {
+        @MainActor func refused() {
+            preview?.error = String(localized: "This link can't be opened here: \(url.relativeString)")
+        }
+        @MainActor func browser(_ destination: URL) {
+            #if os(macOS)
+            if !NSWorkspace.shared.open(destination) { refused() }
+            #elseif os(iOS)
+            Task { if !(await UIApplication.shared.open(destination)) { refused() } }
+            #endif
+        }
+
+        switch route(url, instance: instance, from: from) {
+        case .document(let path):
+            if let open { open(path) } else { refused() }
+        case .file(let path):
+            if let instance, let client, let preview {
+                preview.openInstanceFile(path, instance: instance, client: client)
+            } else {
+                refused()
+            }
+        case .page(let path):
+            if let destination = client?.credential.webURL(path) {
+                if PairingLoss.isLoopback(destination) {
+                    preview?.error = String(localized: "The web interface is unavailable on this connection: \(path)")
+                } else {
+                    browser(destination)
+                }
+            } else {
+                refused()
+            }
+        case .outside:
+            if let shape = MapLinks.shape(url) { NSLog("SHAFT Maps: text %@", shape) }
+            guard preview != nil else { return false }
+            browser(url)
+        case .discard:
+            if !isFragment(url) { refused() }
+        }
+        return true
     }
 }
 

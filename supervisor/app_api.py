@@ -1766,6 +1766,17 @@ def _message_file(req: Request, file: str, j: str) -> Response:
     return r
 
 
+def _instance_file(req: Request, n: str) -> Response:
+    try:
+        r = web._instance_file(n, req.query.get("path", ""))
+    except SystemExit:
+        raise Refusal(404, "not_found", f"No instance named {n}.") from None
+    if r.status != 200:
+        raise Refusal(r.status, "too_big" if r.status == 413 else "forbidden", r.body.decode())
+    r.headers["Cache-Control"] = "no-store"
+    return r
+
+
 # -- feedback (§9) ----------------------------------------------------------------------------------------------------
 def _feedback(req: Request, n: str) -> Response:
     from . import feedback, receipts
@@ -4753,6 +4764,7 @@ ROUTES: list[tuple[str, dict]] = [
      {"POST": _group_context}),
     (rf"/from/{N}", {"GET": _from}),
     (rf"/file/chat/{CID}/(?P<k>\d+)/(?P<j>\d+)", {"GET": _chat_file}),
+    (rf"/file/instance/{N}", {"GET": _instance_file}),
     (r"/file/message/(?P<file>[^/]+)/(?P<j>\d+)", {"GET": _message_file}),
     (rf"/feedback/{N}", {"POST": _feedback}),
     (rf"/chat/{N}/react", {"POST": _react}),

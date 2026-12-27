@@ -2309,35 +2309,73 @@ def _message(file: str) -> dict | None:
     return next((m for m in messages.history() if m["file"] == file), None)
 
 
-def _instance_files(name: str, tab: str, qs: dict, names: list[str], csrf: str) -> Response:
-    """Browse or open below an instance with the attachment reader's no-follow descriptor walk."""
-    from .core import instance_root, open_beneath, reserved
-    from . import web_views as v
-    raw = qs.get("path", "")
+def _files_path(name: str, raw: str) -> tuple[Path, Path] | None:
+    from .core import instance_root, reserved
+
     rel = Path(raw)
     root = instance_root(name)
     if (rel.is_absolute() or ".." in rel.parts or "\0" in raw
             or FILE_EXCLUSIONS.intersection(p.casefold() for p in rel.parts)
             or reserved(root, rel.as_posix(), FILE_EXCLUSIONS)):   # by the folder itself, whatever its spelling
-        return Response(403, b"This path is not available in Files.", {"Content-Type": "text/plain; charset=utf-8"})
+        return None
+    return root, rel
+
+
+def _files_unavailable() -> Response:
+    return Response(403, b"This path is not available in Files.", {"Content-Type": "text/plain; charset=utf-8"})
+
+
+def _files_error(raw: str, e: UnsafePath | OSError) -> Response:
+    # in words, never the host's paths: a link, a missing file, a folder that cannot be read
+    msg = str(e)
+    why = ("it does not exist" if isinstance(e, FileNotFoundError) else
+           "Permission denied" if isinstance(e, PermissionError) else
+           "it is a link, or it leaves the instance's folder" if "is not a plain path below" in msg else
+           msg if os.sep not in msg else msg.rsplit(": ", 1)[-1])    # open_beneath: "<root>: <strerror>"
+    return Response(403, f"Cannot open {raw or 'this folder'}: {why}.".encode(),
+                    {"Content-Type": "text/plain; charset=utf-8"})
+
+
+def _instance_file(name: str, raw: str, *, open_text: bool = False) -> Response:
+    from .core import open_beneath
+
+    found = _files_path(name, raw)
+    if found is None:
+        return _files_unavailable()
+    root, rel = found
     try:
-        if tab == "file":
-            # Nonblocking prevents a named pipe from hanging before the regular-file check.
-            fd = open_beneath(root, rel.parts, os.O_RDONLY | os.O_NONBLOCK)
-            with os.fdopen(fd, "rb") as f:
-                st = os.fstat(f.fileno())
-                if not stat.S_ISREG(st.st_mode):
-                    raise UnsafePath("Only regular files can be downloaded.")
-                if st.st_size > FILE_MAX:
-                    return Response(413, (f"{rel.name} is {st.st_size / 2**20:.0f} MB, over the {FILE_MAX // 2**20} MB "
-                                          "the web UI serves: copy it in a terminal.").encode(),
-                                    {"Content-Type": "text/plain; charset=utf-8"})
-                data = f.read()
-            inline = qs.get("open") == "1" and rel.suffix.lower() in TEXT_TYPES
-            disposition = ("inline" if inline else "attachment") + "; filename*=UTF-8''"
-            return Response(200, data, {
-                "Content-Type": "text/plain; charset=utf-8" if inline else "application/octet-stream",
-                "Content-Disposition": disposition + urllib.parse.quote(rel.name, safe="")})
+        # Nonblocking prevents a named pipe from hanging before the regular-file check.
+        fd = open_beneath(root, rel.parts, os.O_RDONLY | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                raise UnsafePath("Only regular files can be downloaded.")
+            if st.st_size > FILE_MAX:
+                return Response(413, (f"{rel.name} is {st.st_size / 2**20:.0f} MB, over the {FILE_MAX // 2**20} MB "
+                                      "the web UI serves: copy it in a terminal.").encode(),
+                                {"Content-Type": "text/plain; charset=utf-8"})
+            data = f.read()
+        inline = open_text and rel.suffix.lower() in TEXT_TYPES
+        disposition = ("inline" if inline else "attachment") + "; filename*=UTF-8''"
+        return Response(200, data, {
+            "Content-Type": "text/plain; charset=utf-8" if inline else "application/octet-stream",
+            "Content-Disposition": disposition + urllib.parse.quote(rel.name, safe="")})
+    except (UnsafePath, OSError) as e:
+        return _files_error(raw, e)
+
+
+def _instance_files(name: str, tab: str, qs: dict, names: list[str], csrf: str) -> Response:
+    """Browse or open below an instance with the attachment reader's no-follow descriptor walk."""
+    from .core import open_beneath
+    from . import web_views as v
+    raw = qs.get("path", "")
+    if tab == "file":
+        return _instance_file(name, raw, open_text=qs.get("open") == "1")
+    found = _files_path(name, raw)
+    if found is None:
+        return _files_unavailable()
+    root, rel = found
+    try:
         fd = (open_beneath(root, rel.parts, os.O_RDONLY | os.O_DIRECTORY) if rel.parts
               else os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
         entries = []
@@ -2358,14 +2396,7 @@ def _instance_files(name: str, tab: str, qs: dict, names: list[str], csrf: str) 
         finally:
             os.close(fd)
     except (UnsafePath, OSError) as e:
-        # in words, never the host's paths: a link, a missing file, a folder that cannot be read
-        msg = str(e)
-        why = ("it does not exist" if isinstance(e, FileNotFoundError) else
-               "Permission denied" if isinstance(e, PermissionError) else
-               "it is a link, or it leaves the instance's folder" if "is not a plain path below" in msg else
-               msg if os.sep not in msg else msg.rsplit(": ", 1)[-1])    # open_beneath: "<root>: <strerror>"
-        return Response(403, f"Cannot open {raw or 'this folder'}: {why}.".encode(),
-                        {"Content-Type": "text/plain; charset=utf-8"})
+        return _files_error(raw, e)
     entries.sort(key=lambda e: (not e["directory"], e["name"].casefold(), e["name"]))
     try:
         page = max(1, int(qs.get("page", "1")))

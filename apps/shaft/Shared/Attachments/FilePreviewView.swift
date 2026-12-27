@@ -1,3 +1,4 @@
+import SHAFTKit
 import SwiftUI
 #if os(macOS)
 import Quartz
@@ -7,10 +8,28 @@ import QuickLook
 
 extension View {
     /// The file `preview` holds: a Markdown page, or the system's preview.
-    func filePreview(_ preview: FilePreview) -> some View {
+    func filePreview(_ preview: FilePreview, wordClient: APIClient? = nil) -> some View {
         systemPreview(Binding(get: { preview.url }, set: { preview.url = $0 }))
             .sheet(item: Binding(get: { preview.page }, set: { preview.page = $0 })) { page in
                 MarkdownFileSheet(page: page).uxScreen("file.markdown.preview")
+            }
+            .overlay(alignment: .bottom) {
+                if preview.downloadingLink, let name = preview.loading {
+                    ProgressView("Opening \(name)…")
+                        .padding(Design.Space.s12)
+                        .background(.regularMaterial, in: .rect(cornerRadius: Design.Radius.card))
+                        .padding(Design.Space.s12)
+                        .allowsHitTesting(false)
+                }
+            }
+            .alert(preview.error ?? "", isPresented: Binding(get: { preview.error != nil },
+                                                             set: { if !$0 { preview.error = nil } })) {
+                if let wordClient, let attachment = preview.wordFallback {
+                    Button { preview.open(attachment, client: wordClient) } label: {
+                        Text("Preview", tableName: "Deck")
+                    }
+                }
+                Button("OK", role: .cancel) {}
             }
     }
 

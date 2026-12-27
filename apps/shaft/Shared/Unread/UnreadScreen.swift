@@ -50,10 +50,6 @@ struct UnreadScreen: View {
         #endif
         .environment(preview)
         .filePreview(preview)
-        .alert(preview.error ?? "", isPresented: Binding(get: { preview.error != nil },
-                                                         set: { if !$0 { preview.error = nil } })) {
-            Button("OK", role: .cancel) {}
-        }
         // Kept behind another tab, it waits; shown again, it asks at once.
         .task(id: pageChrome == .hidden ? nil : ObjectIdentifier(client)) {
             guard pageChrome != .hidden else { return }
@@ -108,7 +104,7 @@ struct UnreadScreen: View {
                         .frame(maxWidth: .infinity)
                 }
                 ForEach(store.conversations) { conversation in
-                    UnreadConversationCard(conversation: conversation,
+                    UnreadConversationCard(conversation: conversation, client: client,
                                            chat: instances.replyChat(for: conversation),
                                            open: { open(conversation) },
                                            openDocument: documentOpener(conversation),
@@ -213,6 +209,8 @@ enum UnreadLabels {
 /// the answer being written, Mark as Read.
 private struct UnreadConversationCard: View {
     let conversation: UnreadConversation
+    let client: APIClient
+    @Environment(FilePreview.self) private var preview
     /// Where an answer goes; nil once the thread has ended (no Reply then).
     let chat: ChatStore?
     let open: () -> Void
@@ -310,7 +308,8 @@ private struct UnreadConversationCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         #else
         MarkdownText(source: reply.text)
-            .environment(\.openURL, ChatLink.action(instance: conversation.instance, open: openDocument))
+            .environment(\.openURL, ChatLink.action(instance: conversation.instance, client: client,
+                                               preview: preview, open: openDocument))
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
         #endif

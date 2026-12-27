@@ -55,6 +55,8 @@ struct MessageTextView: NSViewRepresentable {
     @Environment(\.documentZoom) private var zoom
     @Environment(ChatScreenModel.self) private var screen: ChatScreenModel?
     @Environment(DocumentsStore.self) private var docs: DocumentsStore?
+    @Environment(InstancesStore.self) private var instances: InstancesStore?
+    @Environment(FilePreview.self) private var preview: FilePreview?
     @Environment(\.openWindow) private var openWindow
 
     func makeNSView(context: Context) -> MessageNSView {
@@ -67,6 +69,8 @@ struct MessageTextView: NSViewRepresentable {
     func updateNSView(_ view: MessageNSView, context: Context) {
         context.coordinator.screen = screen
         context.coordinator.docs = docs
+        context.coordinator.client = instances?.client
+        context.coordinator.preview = preview
         context.coordinator.openWindow = openWindow
         context.coordinator.menu = menu
         context.coordinator.quoteSource = quoteSource
@@ -96,6 +100,8 @@ struct MessageTextView: NSViewRepresentable {
         /// The chat screen and the message's menu, as of the last update.
         var screen: ChatScreenModel?
         var docs: DocumentsStore?
+        var client: APIClient?
+        var preview: FilePreview?
         var openWindow: OpenWindowAction
         var menu: MessageMenuContext?
         var quoteSource = ""
@@ -168,27 +174,28 @@ struct MessageTextView: NSViewRepresentable {
                 document.opens(threads)
                 return true
             }
-            if let path = ChatLink.document(url, instance: document != nil ? document?.instance
-                                                          : screen?.instance ?? inPlace?.instance,
-                                            from: document?.path) {
-                if let document {
-                    let click = LinkClick.of(flags)
-                    if click != .tab, let instance = document.instance {
-                        LinkWindows.follow(path, instance: instance, cid: docs?.cid, archived: document.actions.archived,
-                                           click: click, using: openWindow)
+            let instance = document?.instance ?? inPlace?.instance ?? screen?.instance
+            let open: (@MainActor (String) -> Void)? = if document != nil || screen != nil || inPlace != nil {
+                { [self] path in
+                    if let document {
+                        let click = LinkClick.of(flags)
+                        if click != .tab, let instance = document.instance {
+                            LinkWindows.follow(path, instance: instance, cid: docs?.cid, archived: document.actions.archived,
+                                               click: click, using: openWindow)
+                        } else {
+                            document.actions.openDocument(path)
+                        }
+                    } else if let inPlace {
+                        inPlace.openDocument(path)
                     } else {
-                        document.actions.openDocument(path)
+                        screen?.openClickedTarget(path, using: openWindow, flags: flags)
                     }
-                } else if let screen {
-                    screen.openClickedTarget(path, using: openWindow, flags: flags)
-                } else {
-                    inPlace?.openDocument(path)
                 }
-                return true
+            } else {
+                nil
             }
-            guard ChatLink.opensOutside(url) else { return true }
-            if let shape = MapLinks.shape(url) { NSLog("SHAFT Maps: text %@", shape) }
-            return false
+            return ChatLink.follow(url, instance: instance, from: document?.path, client: client,
+                                   preview: preview, open: open)
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {

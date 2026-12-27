@@ -1308,6 +1308,62 @@ class FeedTest(AppTest):
                                 "excerpt": "What did October look like?", "messages": 1}])
 
 
+class InstanceFileTest(AppTest):
+    path = "/app/v1/file/instance/wisp"
+
+    def file(self, path, **kwargs):
+        return self.api(self.path + "?path=" + urllib.parse.quote(path, safe="") + "&open=1", **kwargs)
+
+    def test_bytes_and_utf8_attachment_name_match_web_download(self):
+        folder = self.inst / "wisp" / "notes"
+        for name, data in (("normal.bin", b"\0\x01"), ("plain.txt", b"Some text\n"), ("caffè + tea & 100%.txt", b"OK")):
+            with self.subTest(name=name):
+                (folder / name).write_bytes(data)
+                path = "notes/" + name
+                r = self.file(path)
+                web_file = web._instance_files("wisp", "file", {"path": path}, ["wisp"], "")
+                self.assertEqual((r.status, r.body), (200, data))
+                self.assertEqual((r.status, r.body), (web_file.status, web_file.body))
+                self.assertEqual(r.headers["Content-Type"], "application/octet-stream")
+                self.assertEqual(r.headers["Content-Disposition"],
+                                 "attachment; filename*=UTF-8''" + urllib.parse.quote(name, safe=""))
+                self.assertEqual(r.headers["Cache-Control"], "no-store")
+
+    def test_uses_web_refusals_for_missing_unsafe_and_excluded_paths(self):
+        root = self.inst / "wisp"
+        for folder in ("secrets", "mail", ".git"):
+            (root / folder).mkdir(exist_ok=True)
+            (root / folder / "sample.txt").write_text("private")
+        (root / "config.env").write_text("private")
+        (root / "notes" / "sample.txt").write_text("hello")
+        (root / "link").symlink_to(root / "notes" / "sample.txt")
+        (root / "folder-link").symlink_to(root / "notes", target_is_directory=True)
+        for path in ("missing.txt", "notes/../sample.txt", "/sample.txt", "invalid\0.txt", "link", "folder-link/sample.txt",
+                     "notes", "config.env", "CONFIG.ENV", "secrets/sample.txt", "SECRETS/sample.txt",
+                     "mail/sample.txt", "MAIL/sample.txt", ".git/sample.txt", ".GIT/sample.txt"):
+            with self.subTest(path=path):
+                message = self.error(self.file(path), 403, "forbidden")["message"]
+                web_file = web._instance_files("wisp", "file", {"path": path}, ["wisp"], "")
+                if path == "notes":    # fdopen may include the descriptor number for a directory
+                    self.assertIn("Is a directory", message)
+                    self.assertIn("Is a directory", web_file.body.decode())
+                else:
+                    self.assertEqual(message, web_file.body.decode())
+                self.assertNotIn(str(root), message)
+        self.assertIn("it does not exist", self.error(self.file("missing.txt"), 403, "forbidden")["message"])
+
+    def test_size_limit(self):
+        with mock.patch.object(web, "FILE_MAX", 2**20):
+            with (self.inst / "wisp" / "large.bin").open("wb") as file:
+                file.truncate(2 * 2**20)
+            message = self.error(self.file("large.bin"), 413, "too_big")["message"]
+        self.assertIn("large.bin is 2 MB, over the 1 MB", message)
+
+    def test_requires_a_paired_device_and_a_known_instance(self):
+        self.error(self.file("notes/sample.txt", bearer=False), 401, "unpaired")
+        self.error(self.api("/app/v1/file/instance/unknown?path=notes/sample.txt"), 404, "not_found")
+
+
 class PinnedCardTest(AppTest):
     def test_from_card_action_updates_the_feed_without_saving_the_chat(self):
         from supervisor import pinned_cards

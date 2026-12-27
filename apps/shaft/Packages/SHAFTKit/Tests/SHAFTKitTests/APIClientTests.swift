@@ -217,6 +217,24 @@ struct APIClientTests {
         #expect(request.header("Authorization") == "Bearer 8c1f4e2a9b07d3e5.s3cret")
     }
 
+    @Test func anInstanceFilePathIsEncodedAsOneQueryValueAndEachOpenFetchesIt() async throws {
+        let server = StubServer { _ in
+            .init(status: 200, headers: ["Content-Type": "application/octet-stream"], body: Data("sample".utf8))
+        }
+        let path = "notes/private/café + tea & cake.txt"
+        let client = server.client
+        let first = try await client.instanceFile("tundra", path: path)
+        let second = try await client.instanceFile("tundra", path: path)
+        #expect(first.data == Data("sample".utf8))
+        #expect(second == first)
+        #expect(server.requests.count == 2)
+        let request = try #require(server.requests.first)
+        #expect(request.path == "/app/v1/file/instance/tundra")
+        #expect(request.query("path") == path)
+        #expect(request.url.absoluteString.contains("caf%C3%A9%20%2B%20tea%20%26%20cake.txt"))
+        #expect(request.header("Authorization") == "Bearer 8c1f4e2a9b07d3e5.s3cret")
+    }
+
     @Test func aDocumentPathWithAPlusIsEncoded() async throws {
         let server = StubServer { _ in .json(404, #"{"error": {"code": "not_found", "message": "no such document"}}"#) }
         _ = try? await server.client.doc("tundra", path: "c++ notes.md")
