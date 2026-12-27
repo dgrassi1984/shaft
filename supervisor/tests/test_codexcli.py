@@ -729,10 +729,32 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual(self.after(mark)["usage"]["shaft_session"], "kept")
         self.assertEqual(len(self.requests("turn/interrupt")), 0)
 
-    def test_a_tool_call_nobody_ran_is_dropped_with_the_stopped_turn(self):
+    def test_a_reply_stopped_after_its_tools_ran_is_gone_on_from(self):
+        """What the tools did is in the session: opened again, the model was not told of it."""
+        self.use([[{"text": "one"}, {"finish": "completed"}], [{"call": 1}], [{"text": "half"}],
+                  [{"text": "three"}, {"finish": "completed"}]], hang=True)
+        first = body()
+        self.thread = [*first["messages"], assistant(self.channel.complete(first))]
+        asked = body([*self.thread, {"role": "user", "content": "second"}])
+        called = self.channel.complete(asked)
+        self.channel._select(self.extend(asked, called, [("call-1", "done")]))
+        self.assertEqual(self.after(codex.planchannel.asked_mark("second"))["usage"]["shaft_session"], "kept")
+        self.assertEqual(len(self.requests("thread/start")), 1)
+
+    def test_the_session_a_stopped_reply_opened_is_gone_on_from(self):
+        """Bug guarded: only a kept session was: stopped again and again, he had it all read again each time."""
+        self.use([[{"text": "half"}], [{"text": "three"}, {"finish": "completed"}]], hang=True)
+        self.thread = [*body()["messages"], {"role": "assistant", "content": "said elsewhere"}]
+        self.channel._select(body([*self.thread, {"role": "user", "content": "second"}]))
+        marks = " ".join(codex.planchannel.asked_mark(m) for m in ("second", "never got here"))
+        self.assertEqual(self.after(marks)["usage"]["shaft_session"], "kept")
+
+    def test_a_session_waiting_for_a_tools_result_is_not_gone_on_from(self):
+        """Bug guarded (Codex review): the tool may have run, and its result been on its way when the reply was stopped:
+        gone on from, the session was never told, and could have it done twice."""
         mark = self.stopped([{"call": 1}])
         self.old.event.wait(5)
-        self.assertEqual(self.after(mark)["usage"]["shaft_session"], "kept")
+        self.assertNotEqual(self.after(mark)["usage"]["shaft_session"], "kept")
         self.assertEqual(len(self.requests("turn/interrupt")), 1)
         self.assertFalse(any(r.get("id") == 1001 for r in self.rows()))
 
@@ -748,6 +770,15 @@ class ChannelTest(unittest.TestCase):
                 self.assertEqual(len(self.requests("thread/start")), before + 1)
                 self.doCleanups()
                 self.setUp()
+
+    def test_a_conversation_changed_further_back_is_read_all_again(self):
+        """Bug guarded (Codex review): only the last answer is compared here; the same words after another question went on
+        in a session that had never read it."""
+        self.use([[{"text": "OK"}], [{"text": "new"}]])
+        first = self.channel.complete(body())
+        self.assertEqual(self.channel.complete(self.extend(body(), first, users=["more"]) | {"shaft_fresh": True})
+                         ["usage"]["shaft_session"], "history")
+        self.assertEqual(len(self.requests("thread/start")), 2)
 
     def test_a_turn_that_does_not_end_is_left_behind(self):
         mark = self.stopped([{"text": "half"}], hang=True, deaf=True)
