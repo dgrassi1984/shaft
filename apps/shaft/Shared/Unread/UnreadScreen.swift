@@ -87,15 +87,21 @@ struct UnreadScreen: View {
     private func scrolled(_ store: UnreadStore) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Design.Space.s16) {
-                if let error = store.error {
+                let hasRows = !store.conversations.isEmpty
+                if let failure = store.listRead.failure {
+                    LoadWarnings(failure) { await store.refresh() }
+                }
+                if let error = store.actionError, error != store.listRead.failure {
                     Label(error, systemImage: "exclamationmark.triangle")
                         .font(.footnote)
                         .foregroundStyle(Color.warning)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                if !store.loaded && store.error == nil {
-                    ProgressView().frame(maxWidth: .infinity)
-                } else if store.loaded && store.conversations.isEmpty {
+                if store.listRead.isPending(hasRows: hasRows) {
+                    LoadPending("Loading unread conversations…")
+                } else if store.listRead.isUpdating(hasRows: hasRows) {
+                    LoadUpdating()
+                } else if store.listRead.isEmpty(hasRows: hasRows) {
                     // The leading stack would otherwise place the empty state on the left.
                     ContentUnavailableView("All Caught Up", systemImage: "checkmark.circle",
                                            description: Text("Replies you have not read yet, from every instance and thread, appear here."))
@@ -408,6 +414,7 @@ private struct UnreadConversationCard: View {
 /// The sidebar's Unread row: every conversation with replies not read yet, across instances, one click away.
 struct UnreadRow: View {
     let count: Int
+    var loading = false
     var open: () -> Void
 
     var body: some View {
@@ -415,7 +422,9 @@ struct UnreadRow: View {
             HStack {
                 Label("Unread", systemImage: count > 0 ? "tray.full" : "tray")
                 Spacer()
-                if count > 0 {
+                if loading {
+                    ProgressView().controlSize(.mini).accessibilityLabel("Loading unread count")
+                } else if count > 0 {
                     Text("\(count)")
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(Color.onAccent)

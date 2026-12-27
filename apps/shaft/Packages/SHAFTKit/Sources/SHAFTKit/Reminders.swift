@@ -201,6 +201,7 @@ public final class RemindersStore {
     public private(set) var enabled: [String] = []
     public private(set) var groups: [String: [WorkGroupRef]] = [:]
     public private(set) var loaded = false
+    public private(set) var listRead = ReadState()
     public var error: APIError?
     /// Reminders with an action on its way: their buttons show it and take no second tap.
     public private(set) var working: Set<String> = []
@@ -242,9 +243,11 @@ public final class RemindersStore {
                 self.etag = etag
             }
             loaded = true
+            listRead.succeed()
             error = nil
         } catch {
-            if request == generation, let error = APIError.from(error) { self.error = error }
+            guard request == generation, !Task.isCancelled else { return }
+            listRead.fail(error)
         }
     }
 

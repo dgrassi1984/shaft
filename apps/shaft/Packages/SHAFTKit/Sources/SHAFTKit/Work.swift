@@ -1074,7 +1074,8 @@ public final class WorkStore {
     public private(set) var detail: WorkDetail?
     public private(set) var detailKey: WorkKey?
     public private(set) var detailLoading = false
-    public private(set) var detailError: String?
+    public private(set) var detailRead = ReadState()
+    public var detailError: String? { detailRead.failure }
     public var actionError: String?
     private let groupChanges = WorkGroupChanges()
     public var changingGroup: Set<String> { groupChanges.changingGroup }
@@ -1352,6 +1353,9 @@ public final class WorkStore {
             let errorDescription: String?
         }
         let client = client
+        if !instances.isEmpty, instances.allSatisfy({ fallbackInstances.contains($0) }) {
+            throw ReadFailure(errorDescription: String(localized: "This needs a newer SHAFT server."))
+        }
         return try await withThrowingTaskGroup(of: [WorkEntry].self) { group in
             for name in instances where !fallbackInstances.contains(name) {
                 group.addTask {
@@ -1513,7 +1517,7 @@ public final class WorkStore {
         detailETag = nil
         detail = nil
         detailLoading = false
-        detailError = nil
+        detailRead.reset()
     }
 
     /// Fetch `GET /app/v1/work/<instance>/<id>`. Follows a merged id to the target work returned by the server.
@@ -1522,7 +1526,11 @@ public final class WorkStore {
         let requestGen = detailGeneration
         let switched = detailKey != key
         detailKey = key
-        if switched { detail = nil; detailETag = nil; detailError = nil }
+        if switched {
+            detail = nil
+            detailETag = nil
+            detailRead.reset()
+        }
         detailLoading = true
         defer { if detailGeneration == requestGen { detailLoading = false } }
 
@@ -1544,10 +1552,10 @@ public final class WorkStore {
                     detailKey = WorkKey(instance: key.instance, id: loadedDetail.id)
                 }
             }
-            detailError = nil
+            detailRead.succeed()
         } catch {
             guard !Task.isCancelled, detailGeneration == requestGen else { return }
-            if let error = APIError.from(error) { detailError = error.message }
+            detailRead.fail(error)
         }
     }
 

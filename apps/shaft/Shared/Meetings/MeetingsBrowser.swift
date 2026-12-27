@@ -31,8 +31,6 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
     @State private var store: MeetingsStore
     /// The meetings chosen in the list: one is shown beside it; several are deleted together.
     @State private var selection: Set<String> = []
-    /// A tab waits for the list's first answer before saying its meeting is gone.
-    @State private var singleListAnswered = false
     /// The requested meeting until the list answers successfully.
     @State private var opening: String?
     /// The meeting pushed over the list (`.stack`).
@@ -40,8 +38,6 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
     /// A requested meeting scrolls to its speakers once its detail has loaded.
     @State private var speakerFocus: String?
     @State private var columns = NavigationSplitViewVisibility.all
-    @State private var aliases: [String]?
-    @State private var accountError: String?
     /// The meetings waiting for the operator to confirm their deletion.
     @State private var deleting: [String]?
     /// The confirmation starts at Whole meeting, voices learned in them included: old meetings swept up by age.
@@ -160,7 +156,7 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
             }
             #endif
             .task(id: active) {
-                if active { await loadAccounts() }
+                if active { await store.loadAccounts() }
             }
             .task(id: active ? refreshID : nil) {
                 if active { await refresh() }
@@ -308,21 +304,16 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
     private func singleColumn(_ id: String) -> some View {
         let meeting = store.meetings.first { $0.id == id }
         return VStack(spacing: 0) {
-            if let error = store.listError {
-                MeetingNotice(icon: "exclamationmark.circle.fill", tint: .danger, text: error, actionTitle: "Retry") {
-                    startRefresh { await refresh() }
+            if meeting != nil {
+                if let failure = store.listRead.failure {
+                    LoadWarnings(failure) { await refresh() }.padding(Design.Space.s12)
                 }
-                .disabled(store.loading)
-                .padding(Design.Space.s12)
+                if store.listRead.isUpdating(hasRows: true) { LoadUpdating().padding(Design.Space.s8) }
             }
             #if os(macOS)
-            if let error = store.actionError { errorLine(error) }
+            if let error = store.actionError, error != store.listRead.failure { errorLine(error) }
             #endif
-            if meeting != nil || (singleListAnswered && store.listError == nil && !store.loading) {
-                detailColumn
-            } else if store.loading || store.listError == nil {
-                ProgressView()
-            }
+            detail(id)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: meeting?.displayTitle, initial: true) { _, title in
@@ -332,16 +323,14 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
 
     private func refresh() async {
         await store.refresh()
-        if case .single = layout, !Task.isCancelled, store.listError == nil, !store.loading {
-            singleListAnswered = true
+        if case .single = layout, !Task.isCancelled, store.listRead.confirmed, !store.loading {
             await store.loadProposals()
         }
     }
 
     private func settleOpening() {
-        guard active, let id = opening, !store.loading, store.listError == nil else { return }
+        guard active, let id = opening, !store.loading, store.listRead.confirmed else { return }
         opening = nil
-        if case .single = layout { singleListAnswered = true }
         if let meeting = store.meetings.first(where: { $0.id == id }) {
             speakerFocus = meeting.state == "ready" && meeting.namesLeft != true
                 && (meeting.unnamedSpeakers ?? 1) > 0 ? id : nil
@@ -357,8 +346,11 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
     private var listColumn: some View {
         VStack(spacing: 0) {
             controls()
-            if let error = store.listError { errorLine(error) }
-            if let error = store.actionError { errorLine(error) }
+            if let failure = store.listRead.failure {
+                LoadWarnings(failure) { await refresh() }.padding(Design.Space.s12)
+            }
+            if let error = store.actionError, error != store.listRead.failure { errorLine(error) }
+            if store.listRead.isUpdating(hasRows: !filtered.isEmpty) { LoadUpdating().padding(Design.Space.s8) }
             #if os(macOS)
             if layout == .pane {
                 // Keep the list's identity when its tab is hidden or moves beside the chat.
@@ -414,16 +406,19 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
                     Button("Open in New Tab") { openInTab(meeting) }
                     Divider()
                 }
-                if let aliases, !aliases.isEmpty {
+                if !store.accountsRead.confirmed {
+                    MeetingAccountStatus(read: store.accountsRead, retry: store.loadAccounts)
+                }
+                if !store.aliases.isEmpty {
                     Menu("File Under") {
                         if meeting.account == nil, let suggestion = meeting.accountSuggestion,
-                           aliases.contains(suggestion.account) {
+                           store.aliases.contains(suggestion.account) {
                             Button("File Under \(suggestion.account) (Suggested)") {
                                 Task { await store.file(meeting.id, account: suggestion.account, title: nil) }
                             }
                             Divider()
                         }
-                        ForEach(aliases, id: \.self) { alias in
+                        ForEach(store.aliases, id: \.self) { alias in
                             Button {
                                 Task { await store.file(meeting.id, account: alias, title: nil) }
                             } label: {
@@ -464,15 +459,15 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         .environment(\.editMode, $editMode)
         #endif
         .overlay {
-            if store.meetings.isEmpty {
-                if store.loading && !store.listLoaded {
-                    ProgressView()
-                } else if store.listError == nil {
+            if store.listRead.isPending(hasRows: !filtered.isEmpty) {
+                LoadPending("Loading meetings…").allowsHitTesting(false)
+            } else if store.listRead.isEmpty(hasRows: !filtered.isEmpty) {
+                if store.meetings.isEmpty {
                     ContentUnavailableView("No Meetings Yet", systemImage: "waveform",
                                            description: Text("A meeting you record shows here once it is sent."))
+                } else {
+                    ContentUnavailableView.search(text: filter)
                 }
-            } else if filtered.isEmpty {
-                ContentUnavailableView.search(text: filter)
             }
         }
     }
@@ -538,7 +533,7 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
                 guard !Task.isCancelled else { return }
                 await store.loadProposals()
                 guard !Task.isCancelled else { return }
-                await loadAccounts()
+                await store.loadAccounts()
             }
         } label: {
             Label("Refresh Meetings", systemImage: "arrow.clockwise")
@@ -635,7 +630,7 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
     }
 
     private func detail(_ id: String) -> some View {
-        MeetingDetailLookup(id: id, store: store, saver: saver, aliases: aliases, accountError: accountError,
+        MeetingDetailLookup(id: id, store: store, saver: saver,
                             clipPlaybackAllowed: clipPlaybackAllowed, usesPageActions: usesPageActions,
                             speakerFocus: $speakerFocus, delete: { askDelete([id]) })
     }
@@ -661,17 +656,6 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
         if !ordered.isEmpty {
             deletingWhole = whole
             deleting = ordered
-        }
-    }
-
-    private func loadAccounts() async {
-        do {
-            let result = try await client.meetingAccountAliases()
-            guard !usesPageActions || !Task.isCancelled else { return }
-            aliases = result
-            accountError = nil
-        } catch {
-            if !usesPageActions || !Task.isCancelled { accountError = APIError.from(error)?.message }
         }
     }
 
@@ -829,6 +813,20 @@ struct MeetingsBrowser<RefreshID: Equatable, Controls: View>: View {
     }
 }
 
+private struct MeetingAccountStatus: View {
+    let read: ReadState
+    let retry: @MainActor () async -> Void
+
+    var body: some View {
+        if let failure = read.failure {
+            Button {} label: { Text(verbatim: failure) }.disabled(true)
+            Button("Try Again") { Task { await retry() } }
+        } else {
+            Button("Loading accounts…") {}.disabled(true)
+        }
+    }
+}
+
 /// The meeting `id` as the store has it now. Its own view, so its body reads `store.meetings`: a page pushed with
 /// navigationDestination is not rebuilt when only the list view's reads change, and a pushed meeting stayed at its
 /// first progress, and never showed its transcript once ready, until the operator went back (bug 2026-12-02).
@@ -836,8 +834,6 @@ private struct MeetingDetailLookup: View {
     let id: String
     let store: MeetingsStore
     let saver: DocumentSaver
-    let aliases: [String]?
-    let accountError: String?
     let clipPlaybackAllowed: Bool
     let usesPageActions: Bool
     @Binding var speakerFocus: String?
@@ -845,12 +841,17 @@ private struct MeetingDetailLookup: View {
 
     var body: some View {
         if let meeting = store.meetings.first(where: { $0.id == id }) {
-            MeetingDetail(meeting: meeting, store: store, saver: saver, aliases: aliases, accountError: accountError,
+            MeetingDetail(meeting: meeting, store: store, saver: saver,
                           clipPlaybackAllowed: clipPlaybackAllowed, usesPageActions: usesPageActions,
                           speakerFocus: $speakerFocus, delete: delete)
                 .id(meeting.id)
-        } else {
+        } else if store.listRead.isEmpty(hasRows: false) {
             ContentUnavailableView("This meeting is no longer here", systemImage: "waveform")
+        } else if store.listRead.isPending(hasRows: false) {
+            LoadPending("Loading meeting…")
+        } else {
+            LoadWarnings(store.listRead.failure) { await store.refresh() }
+                .padding(Design.Space.s12)
         }
     }
 }
@@ -862,8 +863,6 @@ private struct MeetingDetail: View {
     let store: MeetingsStore
     /// The browser's: it outlives this page, so a download finishing after the operator moved on is still saved.
     let saver: DocumentSaver
-    let aliases: [String]?
-    let accountError: String?
     let clipPlaybackAllowed: Bool
     let usesPageActions: Bool
     @Binding var speakerFocus: String?
@@ -893,6 +892,10 @@ private struct MeetingDetail: View {
         return store.detail?.transcript
     }
 
+    private var detailRead: ReadState {
+        store.requestedID == meeting.id ? store.detailRead : ReadState()
+    }
+
     private var focusReady: Bool {
         active && speakerFocus == meeting.id && transcript != nil && !store.loadingDetail
     }
@@ -903,6 +906,12 @@ private struct MeetingDetail: View {
                 LazyVStack(alignment: .leading, spacing: Design.Space.s16) {
                     header
                     notices
+                    if let failure = detailRead.failure {
+                        LoadWarnings(failure) { await store.load(meeting.id) }
+                    }
+                    if detailRead.isPending(hasRows: store.detail?.id == meeting.id) {
+                        LoadPending("Loading meeting…")
+                    }
                     if let transcript {
                         if meeting.state == "ready" {
                             speakers(transcript)
@@ -910,8 +919,6 @@ private struct MeetingDetail: View {
                                 .id("speakers")
                         }
                         transcriptSection(transcript)
-                    } else if store.loadingDetail {
-                        ProgressView().frame(maxWidth: .infinity)
                     }
                 }
                 .frame(maxWidth: Design.measure, alignment: .leading)
@@ -1046,18 +1053,24 @@ private struct MeetingDetail: View {
 
     private var accountMenu: some View {
         Menu {
-            Picker("Account", selection: Binding(get: { meeting.account ?? "" }, set: { chosen in
-                Task { await store.file(meeting.id, account: chosen.isEmpty ? nil : chosen, title: nil) }
-            })) {
-                Text("Unfiled").tag("")
-                if let current = meeting.account, aliases?.contains(current) != true {
-                    Text(current).tag(current)
-                }
-                ForEach(aliases ?? [], id: \.self) { alias in Text(alias).tag(alias) }
+            if !store.accountsRead.confirmed {
+                MeetingAccountStatus(read: store.accountsRead, retry: store.loadAccounts)
             }
-            .pickerStyle(.inline)
-            Section {
-                Text("An unfiled meeting can be read by instances with an unfiled grant.")
+            if store.accountsRead.answered {
+                Picker("Account", selection: Binding(get: { meeting.account ?? "" }, set: { chosen in
+                    Task { await store.file(meeting.id, account: chosen.isEmpty ? nil : chosen, title: nil) }
+                })) {
+                    Text("Unfiled").tag("")
+                    if let current = meeting.account, !store.aliases.contains(current) {
+                        Text(current).tag(current)
+                    }
+                    ForEach(store.aliases, id: \.self) { alias in Text(alias).tag(alias) }
+                }
+                .pickerStyle(.inline)
+                .disabled(store.mutating)
+                Section {
+                    Text("An unfiled meeting can be read by instances with an unfiled grant.")
+                }
             }
         } label: {
             Label(meeting.account ?? "Unfiled", systemImage: meeting.account == nil ? "tray" : "folder")
@@ -1066,7 +1079,7 @@ private struct MeetingDetail: View {
         .buttonStyle(.bordered)
         .controlSize(.small)
         .fixedSize()
-        .disabled(aliases == nil || store.mutating)
+        .disabled(store.accountsRead.confirmed && store.mutating)
         .help(meeting.account.map { "Filed under \($0). Choose another account." }
               ?? "Unfiled: instances with an unfiled grant can read this transcript. Choose an account to file it.")
         .accessibilityLabel("Account: \(meeting.account ?? "Unfiled")")
@@ -1133,16 +1146,17 @@ private struct MeetingDetail: View {
                           text: state + " The transcript shows here when it is ready.")
         }
         #if os(iOS)
-        if let error = store.actionError { MeetingNotice(icon: "exclamationmark.circle.fill", tint: .danger, text: error) }
+        if let error = store.actionError, error != detailRead.failure {
+            MeetingNotice(icon: "exclamationmark.circle.fill", tint: .danger, text: error)
+        }
         #endif
-        if let error = store.detailError { MeetingNotice(icon: "exclamationmark.circle.fill", tint: .danger, text: error) }
-        if let accountError { MeetingNotice(icon: "exclamationmark.circle.fill", tint: .danger, text: accountError) }
     }
 
     // MARK: Speakers
 
     private func speakers(_ transcript: MeetingTranscript) -> some View {
         let labels = transcript.speakers.keys.sorted()
+        let proposals = store.proposals.filter { $0.meeting == meeting.id && labels.contains($0.speaker) }
         let unnamed = labels.filter { transcript.speakers[$0]?.name == nil }.count
         // More far-end voices than the invitation has other people: likely one voice split in two. Said, not merged:
         // two people can share one invitation (review 2026-11-27).
@@ -1163,13 +1177,13 @@ private struct MeetingDetail: View {
                     .disabled(store.mutating)
                 }
             }
-            if let error = store.peopleError {
-                MeetingNotice(icon: "exclamationmark.circle.fill", tint: .danger, text: error, actionTitle: "Retry") {
-                    Task {
-                        await store.loadPeople()
-                        await store.loadProposals()
-                    }
-                }
+            if let failure = store.proposalsRead.failure {
+                LoadWarnings(failure) { await store.loadProposals() }
+            }
+            if store.proposalsRead.isPending(hasRows: !proposals.isEmpty) {
+                LoadPending("Loading proposed names…")
+            } else if store.proposalsRead.isUpdating(hasRows: !proposals.isEmpty) {
+                LoadUpdating()
             }
             if let playbackError { MeetingNotice(icon: "speaker.slash", tint: .danger, text: playbackError) }
             if invited > 0, far > invited, meeting.others == nil {
@@ -1182,7 +1196,8 @@ private struct MeetingDetail: View {
                 ForEach(Array(labels.enumerated()), id: \.element) { index, label in
                     if let speaker = transcript.speakers[label] {
                         if index > 0 { Divider().padding(.leading, 44) }
-                        speakerRow(label, speaker, transcript: transcript, labels: labels)
+                        speakerRow(label, speaker, transcript: transcript, labels: labels,
+                                   proposals: proposals.filter { $0.speaker == label })
                     }
                 }
             }
@@ -1192,18 +1207,18 @@ private struct MeetingDetail: View {
         }
         .task(id: active) {
             guard active else { return }
-            await store.loadPeople()
-            guard !usesPageActions || !Task.isCancelled else { return }
-            await store.loadProposals()
+            async let people: Void = store.loadPeople()
+            async let proposals: Void = store.loadProposals()
+            _ = await (people, proposals)
         }
     }
 
     private func speakerRow(_ label: String, _ speaker: MeetingTranscript.Speaker, transcript: MeetingTranscript,
-                            labels: [String]) -> some View {
+                            labels: [String], proposals: [MeetingSpeakerProposal]) -> some View {
         MeetingSpeakerRow(label: label, speaker: speaker, transcript: transcript,
                           color: SpeakerPalette.color(label, in: labels),
-                          otherLabels: labels.filter { $0 != label }, people: store.people,
-                          proposals: store.proposals.filter { $0.meeting == meeting.id && $0.speaker == label },
+                          otherLabels: labels.filter { $0 != label }, store: store,
+                          proposals: proposals,
                           playbackAllowed: clipPlaybackAllowed && meeting.audioDeleted == nil,
                           loadingClip: clipLabel == label, playingClip: ReadAloudPlayer.shared.playing == clipID(label),
                           play: { toggleClip(label) },
@@ -1537,7 +1552,7 @@ private struct MeetingSpeakerRow: View {
     let transcript: MeetingTranscript
     let color: Color
     let otherLabels: [String]
-    let people: [SpeakerPerson]
+    let store: MeetingsStore
     let proposals: [MeetingSpeakerProposal]
     let playbackAllowed: Bool
     let loadingClip: Bool
@@ -1606,7 +1621,7 @@ private struct MeetingSpeakerRow: View {
                 }
             }
             .popover(isPresented: $naming, arrowEdge: .bottom) {
-                SpeakerNamingPopover(label: label, current: speaker.name, transcript: transcript, people: people) { name in
+                SpeakerNamingPopover(label: label, current: speaker.name, transcript: transcript, store: store) { name in
                     save(name)
                     naming = false
                 } cancel: { naming = false }
@@ -1691,7 +1706,7 @@ private struct SpeakerNamingPopover: View {
     let label: String
     let current: String?
     let transcript: MeetingTranscript
-    let people: [SpeakerPerson]
+    let store: MeetingsStore
     let save: (String) -> Void
     let cancel: () -> Void
     @State private var name = ""
@@ -1700,6 +1715,7 @@ private struct SpeakerNamingPopover: View {
     var body: some View {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         // The event's invitees first (review 2026-11-27), then everyone the gallery knows.
+        let people = store.people
         let known = Set(people.map { $0.name.lowercased() })
         let invited = transcript.attendees.filter { !known.contains($0.lowercased()) }
         let matches = (invited + people.map(\.name).sorted { $0.localizedStandardCompare($1) == .orderedAscending })
@@ -1710,6 +1726,14 @@ private struct SpeakerNamingPopover: View {
                 .textFieldStyle(.roundedBorder)
                 .focused($focused)
                 .onSubmit { if !trimmed.isEmpty { save(trimmed) } }
+            if let failure = store.peopleRead.failure {
+                LoadWarnings(failure) { await store.loadPeople() }
+            }
+            if store.peopleRead.isPending(hasRows: !matches.isEmpty) {
+                LoadPending("Loading names…")
+            } else if store.peopleRead.isUpdating(hasRows: !matches.isEmpty) {
+                LoadUpdating()
+            }
             if !matches.isEmpty {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {

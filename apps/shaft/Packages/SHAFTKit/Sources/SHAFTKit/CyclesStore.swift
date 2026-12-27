@@ -11,11 +11,19 @@ public final class CyclesStore {
     public private(set) var next: String?
     public private(set) var open: CycleDetail?
     public private(set) var loading = false
-    /// The day list is being fetched (the plan may still be loading after it): what the panel's spinner waits on.
+    /// The first day page is being fetched independently of the plan.
     public private(set) var pageLoading = false
-    /// A day page has arrived at least once (an empty one included).
+    /// A day page is available, including an empty page restored from disk.
     public private(set) var pageLoaded = false
-    public private(set) var error: APIError?
+    public private(set) var planRead = ReadState()
+    public private(set) var pageRead = ReadState()
+    public private(set) var earlierRead = ReadState()
+    public var error: APIError? { pageError ?? planError ?? earlierError }
+    private var planError: APIError?
+    private var pageError: APIError?
+    private var earlierError: APIError?
+    public private(set) var detailID: String?
+    public private(set) var detailRead = ReadState()
     public private(set) var detailLoading = false
     public private(set) var detailError: APIError?
     public private(set) var ratingError: APIError?
@@ -48,8 +56,7 @@ public final class CyclesStore {
         self.instance = instance
     }
 
-    /// The plan and the first day page load side by side, and each shows as soon as it arrives: the day list never
-    /// waits for the slower plan (it used to, behind a spinner).
+    /// The plan and the first day page publish their answers independently.
     public func refresh() async {
         generation += 1
         let requestedGeneration = generation
@@ -57,44 +64,37 @@ public final class CyclesStore {
         let requestedRatingRevision = ratingRevision
         loading = true
         defer { if generation == requestedGeneration { loading = false } }
-        let outcomes = await withTaskGroup(of: (any Error)?.self) { group in
-            group.addTask { await self.loadPlan(generation: requestedGeneration) }
-            group.addTask {
-                await self.loadPage(generation: requestedGeneration, filter: requestedFilter,
-                                    ratingRevision: requestedRatingRevision)
-            }
-            var errors: [(any Error)?] = []
-            for await outcome in group { errors.append(outcome) }
-            return errors
-        }
-        guard generation == requestedGeneration else { return }
-        if let failure = outcomes.compactMap({ $0 }).first, let apiError = APIError.from(failure) {
-            error = apiError
-        } else if outcomes.allSatisfy({ $0 == nil }) {
-            error = nil
-        }
+        async let plan: Void = loadPlan(generation: requestedGeneration)
+        async let page: Void = loadPage(generation: requestedGeneration, filter: requestedFilter,
+                                       ratingRevision: requestedRatingRevision)
+        _ = await (plan, page)
     }
 
-    private func loadPlan(generation requestedGeneration: Int) async -> (any Error)? {
+    private func loadPlan(generation requestedGeneration: Int) async {
         do {
             await client.restoreCached("/app/v1/plan/\(instance)", as: CyclePlan.self,
                                        if: { plan == nil && generation == requestedGeneration }) { value, tag in
                 plan = value
                 planETag = tag
             }
-            guard generation == requestedGeneration, !Task.isCancelled else { return nil }
+            guard generation == requestedGeneration, !Task.isCancelled else { return }
             let result = try await client.plan(instance, etag: planETag)
-            guard generation == requestedGeneration else { return nil }
+            guard generation == requestedGeneration, !Task.isCancelled else { return }
             if case .value(let value, let etag) = result {
                 plan = value
                 planETag = etag
             }
-            return nil
-        } catch { return error }
+            planRead.succeed()
+            planError = nil
+        } catch {
+            guard generation == requestedGeneration, !Task.isCancelled, let failure = APIError.from(error) else { return }
+            planRead.fail(failure)
+            planError = failure
+        }
     }
 
     private func loadPage(generation requestedGeneration: Int, filter requestedFilter: String,
-                          ratingRevision requestedRatingRevision: Int) async -> (any Error)? {
+                          ratingRevision requestedRatingRevision: Int) async {
         pageLoading = true
         defer { if generation == requestedGeneration { pageLoading = false } }
         do {
@@ -107,9 +107,9 @@ public final class CyclesStore {
                 pageETag = savedRatings.isEmpty ? tag : nil
                 pageLoaded = true
             }
-            guard generation == requestedGeneration, !Task.isCancelled else { return nil }
+            guard generation == requestedGeneration, !Task.isCancelled else { return }
             let result = try await client.cycles(instance, filter: requestedFilter, etag: pageETag)
-            guard generation == requestedGeneration else { return nil }
+            guard generation == requestedGeneration, !Task.isCancelled else { return }
             if case .value(let value, let etag) = result {
                 judgeError = value.judgeError
                 days = keepingNewerRatings(in: value.days, since: requestedRatingRevision)
@@ -117,8 +117,15 @@ public final class CyclesStore {
                 pageETag = ratingRevision == requestedRatingRevision ? etag : nil
             }
             pageLoaded = true
-            return nil
-        } catch { return error }
+            pageRead.succeed()
+            pageError = nil
+            earlierRead.reset()
+            earlierError = nil
+        } catch {
+            guard generation == requestedGeneration, !Task.isCancelled, let failure = APIError.from(error) else { return }
+            pageRead.fail(failure)
+            pageError = failure
+        }
     }
 
     public func loadEarlier() async {
@@ -128,24 +135,40 @@ public final class CyclesStore {
         let requestedGeneration = generation
         let requestedFilter = filter
         let requestedRatingRevision = ratingRevision
-        await run(generation: requestedGeneration) { [self] in
+        loading = true
+        defer { if generation == requestedGeneration { loading = false } }
+        do {
             if case .value(let value, _) = try await client.cycles(instance, before: next, filter: requestedFilter) {
-                guard generation == requestedGeneration else { return }
+                guard generation == requestedGeneration, !Task.isCancelled else { return }
                 judgeError = value.judgeError
                 days.append(contentsOf: keepingNewerRatings(in: value.days, since: requestedRatingRevision))
                 self.next = value.next
             }
+            guard generation == requestedGeneration, !Task.isCancelled else { return }
+            earlierRead.succeed()
+            earlierError = nil
+        } catch {
+            guard generation == requestedGeneration, !Task.isCancelled, let failure = APIError.from(error) else { return }
+            earlierRead.fail(failure)
+            earlierError = failure
         }
     }
 
     public func setFilter(_ value: String) async {
-        generation += 1
-        loading = true
-        filter = value
-        days = []
-        pageLoaded = false
-        next = nil
-        pageETag = nil
+        if filter != value {
+            generation += 1
+            loading = true
+            filter = value
+            days = []
+            pageLoaded = false
+            next = nil
+            pageETag = nil
+            pageRead.reset()
+            pageError = nil
+            earlierRead.reset()
+            earlierError = nil
+            judgeError = ""
+        }
         await refresh()
     }
 
@@ -153,6 +176,11 @@ public final class CyclesStore {
         detailGeneration += 1
         let requestedGeneration = detailGeneration
         let requestedRatingRevision = ratingRevision
+        if detailID != ts {
+            detailID = ts
+            detailRead.reset()
+            detailError = nil
+        }
         detailLoading = true
         defer { if detailGeneration == requestedGeneration { detailLoading = false } }
         await client.restoreCached("/app/v1/cycles/\(instance)/\(ts)", as: CycleDetail.self,
@@ -161,22 +189,26 @@ public final class CyclesStore {
             if let saved = savedRatings[ts] { detail.rating = saved.rating }
             open = detail
             cachedDetail = true
-            detailError = nil
         }
         guard detailGeneration == requestedGeneration, !Task.isCancelled else { return }
         do {
             var detail = try await client.cycle(instance, ts: ts)
-            guard detailGeneration == requestedGeneration else { return }
+            guard detailGeneration == requestedGeneration, !Task.isCancelled else { return }
             if let saved = savedRatings[ts], saved.revision > requestedRatingRevision {
                 detail.rating = saved.rating
             }
             open = detail
             cachedDetail = false
+            detailRead.succeed()
             detailError = nil
         } catch {
-            guard detailGeneration == requestedGeneration, let apiError = APIError.from(error) else { return }
-            if open?.id == ts, let saved = savedRatings[ts], saved.revision > requestedRatingRevision { return }
+            guard detailGeneration == requestedGeneration, !Task.isCancelled, let apiError = APIError.from(error) else { return }
+            if open?.id == ts, let saved = savedRatings[ts], saved.revision > requestedRatingRevision {
+                detailRead.fail(apiError)        // the copy just rated stays, and says its reload failed
+                return
+            }
             if open?.id == ts, !cachedDetail { open = nil }   // a kept store must not show the last copy over the failure
+            detailRead.fail(apiError)
             detailError = apiError
         }
     }
@@ -269,18 +301,5 @@ public final class CyclesStore {
             }
         }
         return days
-    }
-
-    private func run(generation requestedGeneration: Int, _ action: @MainActor () async throws -> Void) async {
-        loading = true
-        defer { if generation == requestedGeneration { loading = false } }
-        do {
-            try await action()
-            guard generation == requestedGeneration else { return }
-            error = nil
-        } catch {
-            guard generation == requestedGeneration, let apiError = APIError.from(error) else { return }
-            self.error = apiError
-        }
     }
 }

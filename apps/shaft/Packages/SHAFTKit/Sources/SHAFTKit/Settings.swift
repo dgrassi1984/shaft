@@ -15,6 +15,7 @@ public final class InstanceSettingsStore {
     public private(set) var usage: InstanceUsage?
     public private(set) var usageError: String?
     public private(set) var usageMissing = false
+    public private(set) var usageRead = ReadState()
     /// A text setting's edit not yet saved, and why it was refused: kept by the store, not the row, so moving to
     /// another pane of the settings (which drops the row) keeps both on screen when the pane comes back.
     public var drafts: [SettingField: String] = [:]
@@ -24,6 +25,9 @@ public final class InstanceSettingsStore {
     @ObservationIgnored private weak var owner: InstancesStore?
     @ObservationIgnored private var pausing = false
     @ObservationIgnored private var usageGeneration = 0
+    @ObservationIgnored private var usageModel: [String?] = []
+
+    private var usageModelKey: [String?] { [settings?.model.value, settings?.model.backend] }
 
     init(instance: String, owner: InstancesStore) {
         self.instance = instance
@@ -45,25 +49,39 @@ public final class InstanceSettingsStore {
     }
 
     public func loadUsage() async {
-        await client.restoreCached("/app/v1/usage/\(instance)", as: InstanceUsage.self,
-                                   if: { usage == nil && usageGeneration == 0 }) { value, _ in
-            usage = value
+        let model = settings?.model.value
+        let key = usageModelKey
+        // The settings arriving is not a change of model: the figures shown from the disk stay.
+        if usageGeneration > 0, usageModel != key, usageModel != [nil, nil] {
+            usage = nil
+            usageError = nil
+            usageMissing = false
+            usageRead.reset()
         }
-        guard !Task.isCancelled else { return }
+        usageModel = key
         usageGeneration += 1
         let request = usageGeneration
+        if request == 1 {
+            await client.restoreCached("/app/v1/usage/\(instance)", as: InstanceUsage.self,
+                                       if: { usage == nil && usageGeneration == request && key == usageModelKey }) { value, _ in
+                if model == nil || value.model == model { usage = value }
+            }
+        }
+        guard !Task.isCancelled, request == usageGeneration, key == usageModelKey else { return }
         do {
             let answer = try await client.usage(instance)
-            guard request == usageGeneration, !Task.isCancelled else { return }
+            guard request == usageGeneration, !Task.isCancelled, key == usageModelKey else { return }
             usage = answer
             usageError = nil
             usageMissing = false
+            usageRead.succeed()
         } catch {
             guard let error = APIError.from(error) else { return }
-            guard request == usageGeneration, !Task.isCancelled else { return }
+            guard request == usageGeneration, !Task.isCancelled, key == usageModelKey else { return }
             // A server before the usage route answers "Nothing at /app/v1/usage/…": the section is left out, not failed.
             usageMissing = error.status == 404 && error.message.contains("Nothing at")
             usageError = usageMissing ? nil : error.message
+            usageRead.fail(error)
             if error.isUnpaired { owner?.report(error) }
         }
     }
@@ -122,6 +140,7 @@ public final class InstanceSettingsStore {
 @MainActor
 public final class ServicesStore {
     public private(set) var services: [ServiceStatus] = []
+    public private(set) var servicesRead = ReadState()
     public private(set) var serverVersion: String?
     public private(set) var loadError: APIError?
     public private(set) var unsupported = false
@@ -167,7 +186,8 @@ public final class ServicesStore {
                 }
             }
         } catch {
-            guard generation == self.generation, let error = APIError.from(error) else { return }
+            guard !Task.isCancelled, generation == self.generation, let error = APIError.from(error) else { return }
+            servicesRead.fail(error)
             report(error)
         }
     }
@@ -245,6 +265,7 @@ public final class ServicesStore {
     private func apply(_ answer: ServicesResponse) {
         services = answer.services
         serverVersion = answer.version
+        servicesRead.succeed()
         loadError = nil
         unsupported = false
     }

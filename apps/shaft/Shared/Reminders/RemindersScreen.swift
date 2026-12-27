@@ -24,7 +24,7 @@ struct RemindersScreen: View {
             if let store {
                 RemindersList(store: store, focus: focus, openThread: showThread) { composing = true }
             } else {
-                ProgressView()
+                LoadPending("Loading reminders…")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -105,15 +105,8 @@ private struct RemindersList: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Design.Space.s24) {
-                    if let error = store.error {
-                        Label(error.message, systemImage: "exclamationmark.triangle")
-                            .font(.footnote)
-                            .foregroundStyle(Color.warning)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(Design.Space.s12)
-                            .background(Color.warning.opacity(0.10), in: RoundedRectangle(cornerRadius: Design.Radius.card))
-                    }
-                    if store.loaded && store.reminders.isEmpty {
+                    loadStatus
+                    if store.listRead.isEmpty(hasRows: hasRows) {
                         emptyState.frame(maxWidth: .infinity)
                     }
                     section("Due", store.due, tint: .danger)
@@ -131,11 +124,8 @@ private struct RemindersList: View {
         }
         #else
         List {
-            if let error = store.error {
-                Label(error.message, systemImage: "exclamationmark.triangle")
-                    .font(.footnote).foregroundStyle(Color.warning)
-            }
-            if store.loaded && store.reminders.isEmpty {
+            loadStatus
+            if store.listRead.isEmpty(hasRows: hasRows) {
                 emptyState
             }
             section("Due", store.due)
@@ -151,6 +141,25 @@ private struct RemindersList: View {
             await store.refresh()
         }
         #endif
+    }
+
+    private var hasRows: Bool { !store.reminders.isEmpty }
+
+    @ViewBuilder
+    private var loadStatus: some View {
+        if let failure = store.listRead.failure {
+            LoadWarnings(failure) { await store.refresh() }
+        }
+        if let error = store.error, error.message != store.listRead.failure {
+            Label(error.message, systemImage: "exclamationmark.triangle")
+                .font(.footnote).foregroundStyle(Color.warning)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if store.listRead.isPending(hasRows: hasRows) {
+            LoadPending("Loading reminders…")
+        } else if store.listRead.isUpdating(hasRows: hasRows) {
+            LoadUpdating()
+        }
     }
 
     private var emptyState: some View {
@@ -548,10 +557,20 @@ private struct NewReminderForm: View {
                         Text("No").tag("")
                         ForEach(instances.instances.map(\.name), id: \.self) { Text($0).tag($0) }
                     }
+                    if instances.instances.isEmpty {
+                        if let error = instances.error {
+                            LoadWarnings(error.message) { await instances.refresh() }
+                        } else if !instances.listConfirmed {
+                            LoadPending("Loading instances…")
+                        }
+                    }
                 }
                 if let error = store.error {
                     Text(error.message).font(.footnote).foregroundStyle(Color.warning)
                 }
+            }
+            .task(id: hasDate) {
+                if hasDate && !instances.listConfirmed && instances.error == nil { await instances.refresh() }
             }
             .uxScreen("reminder.new")
             .navigationTitle("New reminder")

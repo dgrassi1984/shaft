@@ -13,7 +13,7 @@ struct EmptyStateCenteringTests {
         ("Approvals/ApprovalsScreen.swift", "ContentUnavailableView(\"No Approvals\""),
         ("Calendar/CalendarScreen.swift", "ContentUnavailableView(\"No Events\""),
         ("Calendar/CalendarScreen.swift", "CalendarNoAccountView { access = true }"),
-        ("Reminders/RemindersScreen.swift", "if store.loaded && store.reminders.isEmpty {"),
+        ("Reminders/RemindersScreen.swift", "if store.listRead.isEmpty(hasRows: hasRows) {"),
         ("Root/WhatsNew.swift", "ContentUnavailableView(\"No release notes yet\""),
     ]
 

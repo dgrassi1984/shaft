@@ -9,12 +9,12 @@ final class CalendarStore {
     let instance: String
     private(set) var listing: CalendarListing?
     private(set) var loadedWindow: AgendaWindow?
-    private(set) var loadError: APIError?
+    private(set) var windowRead = ReadState()
     var actionMessage: String?
     var actionFix: GoogleFix?
     var notice: String?
     var working = false
-    private var requestedWindow: AgendaWindow?
+    private(set) var requestedWindow: AgendaWindow?
     private var generation = 0
 
     init(client: APIClient, instance: String) {
@@ -24,8 +24,12 @@ final class CalendarStore {
 
     func refresh(_ window: AgendaWindow) async {
         guard !Task.isCancelled else { return }
-        if requestedWindow != window { loadError = nil }
-        requestedWindow = window
+        if requestedWindow != window {
+            requestedWindow = window
+            listing = nil
+            loadedWindow = nil
+            windowRead.reset()
+        }
         generation += 1
         let request = generation
         let query = [URLQueryItem(name: "from", value: window.from), URLQueryItem(name: "to", value: window.to)]
@@ -40,10 +44,10 @@ final class CalendarStore {
             guard request == generation, !Task.isCancelled else { return }
             listing = answer
             loadedWindow = window
-            loadError = nil
+            windowRead.succeed()
         } catch {
             guard request == generation, !Task.isCancelled else { return }
-            loadError = APIError.from(error)
+            windowRead.fail(error)
         }
     }
 

@@ -159,9 +159,12 @@ struct ArtifactsLibraryTests {
         await store.refresh(instances: ["first", "second"])
         #expect(store.items.contains { $0.instance == "second" })
         #expect(store.failures == ["second": "documents: Documents unavailable."])
+        #expect(store.state(instances: ["second"], filter: .artifacts).confirmed)
+        #expect(!store.state(instances: ["second"], filter: .all).confirmed)
         await store.refresh(instances: ["first"])
         #expect(store.items == (try ArtifactsLibrary.merged([rows("first")])))
         #expect(store.failures.isEmpty)
+        #expect(store.state(instances: ["second"], filter: .all) == ReadState())
         #expect(server.requests.count == 6)
         await store.refresh(instances: [])
         #expect(store.loaded && store.items.isEmpty && store.failures.isEmpty)
@@ -186,12 +189,15 @@ struct ArtifactsLibraryTests {
         }
         let reply = held
         server.setAnswer { request in
-            request.path.hasPrefix("/app/v1/artifacts/") ? .json(200, Self.emptyArtifacts) : reply
+            if request.path.hasPrefix("/app/v1/artifacts/") { throw URLError(.cancelled) }
+            return reply
         }
-        let task = Task { await store.refresh(instances: ["second"]) }
+        let task = Task { await store.refresh(instances: ["first"]) }
         for await _ in began.stream { break }
         task.cancel()
         await task.value
         #expect(store.loaded && store.items == previous && store.failures == failures)
+        #expect(!store.state(instances: ["first"], filter: .artifacts).answered)
+        #expect(store.state(instances: ["first"], filter: .documents).confirmed)
     }
 }

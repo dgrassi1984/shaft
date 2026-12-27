@@ -27,19 +27,22 @@ struct UsagePane: View {
                 }
                 .listRowBackground(Color.elevated)
             } else if let usage = store.usage {
-                // A reload that failed (after a backend switch, say) must not pass the old numbers off as current.
-                if let error = store.usageError {
+                if let error = store.usageRead.failure {
+                    let date = usage.generatedAt.formatted(.relative(presentation: .named))
                     Section {
-                        Label("Could not refresh: \(error). The figures below are from \(usage.generatedAt.formatted(.relative(presentation: .named))).",
-                              systemImage: "exclamationmark.triangle.fill")
-                            .font(.footnote).foregroundStyle(Color.warning)
+                        LoadWarnings(String(localized: "Could not refresh: \(error). The figures below are from \(date).")) {
+                            await store.loadUsage()
+                        }
                     }
                     .listRowBackground(Color.elevated)
+                } else if store.usageRead.isUpdating(hasRows: true) {
+                    Section { LoadUpdating() }
+                        .listRowBackground(Color.elevated)
                 }
                 ForEach(Array(usage.shownAllowances.enumerated()), id: \.offset) { _, a in
                     PlanSection(allowance: a)
                 }
-                if usage.shownAllowances.isEmpty {
+                if store.usageRead.isEmpty(hasRows: !usage.shownAllowances.isEmpty) {
                     Section("Allowance") {
                         Text("This provider reports no allowance to SHAFT.").foregroundStyle(Color.textSecondary)
                     }
@@ -48,16 +51,17 @@ struct UsagePane: View {
                 consumption(usage)
             } else {
                 Section("Usage") {
-                    if let error = store.usageError {
-                        Text(error).font(.footnote).foregroundStyle(Color.warning)
-                    } else {
-                        ProgressView().frame(maxWidth: .infinity)
+                    if store.usageRead.isPending(hasRows: false) {
+                        LoadPending("Loading usage…")
                     }
+                    LoadWarnings(store.usageRead.failure) { await store.loadUsage() }
                 }
                 .listRowBackground(Color.elevated)
             }
         }
-        .task(id: [store.instance, store.settings?.model.value ?? ""]) { await store.loadUsage() }
+        .task(id: [store.instance, store.settings?.model.value ?? "", store.settings?.model.backend ?? ""]) {
+            await store.loadUsage()
+        }
         .refreshable {
             UXLog.shared.record(.control, "refresh", at: UXPlace(file: #fileID, line: #line, function: #function))
             await store.loadUsage()

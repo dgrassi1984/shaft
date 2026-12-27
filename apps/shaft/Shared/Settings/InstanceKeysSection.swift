@@ -27,16 +27,13 @@ struct InstanceKeysSection: View {
 
     var body: some View {
         Section {
-            if let error = store.loadError {
-                Text(error)
-                    .foregroundStyle(store.unsupported ? Color.textSecondary : Color.warning)
-                if !store.unsupported {
-                    Button("Try again") { Task { await store.load() } }
-                        .foregroundStyle(Color.brand)
-                }
+            if store.unsupported, let error = store.loadError {
+                Text(error).foregroundStyle(Color.textSecondary)
+            } else {
+                LoadWarnings(store.loadError) { await store.load() }
             }
             if let keys = store.keys {
-                if keys.isEmpty {
+                if keys.isEmpty && store.loadError == nil {
                     Text("No keys yet.")
                         .foregroundStyle(Color.textSecondary)
                 } else {
@@ -48,7 +45,7 @@ struct InstanceKeysSection: View {
                     .foregroundStyle(Color.brand)
                     .disabled(store.saving || store.deleting != nil)
             } else if store.loadError == nil {
-                ProgressView("Loading keys…")
+                LoadPending("Loading keys…")
             }
         } header: {
             Text("Keys")

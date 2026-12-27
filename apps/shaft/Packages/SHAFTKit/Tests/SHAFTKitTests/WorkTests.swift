@@ -1021,6 +1021,14 @@ struct WorkTests {
         #expect(WorkFact(kind: "artifact", ref: "summary").ref == "summary")
     }
 
+    /// Bug: All work said "No work yet" of a server that has no work list to ask.
+    @Test func historyOfAnOlderServerIsNotEmpty() async throws {
+        let server = StubServer { _ in .json(404, #"{"error":{"code":"not_found","message":"Nothing at this path"}}"#) }
+        let store = WorkStore(client: server.client)
+        await store.refresh(instances: ["example"])
+        await #expect(throws: (any Error).self) { try await store.history(instances: ["example"]) }
+    }
+
     @Test func historyRequestsAllAndSortsStoppedRows() async throws {
         let server = StubServer { request in
             guard request.query("all") == "1" else { return .json(400, "{}") }

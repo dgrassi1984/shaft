@@ -132,6 +132,7 @@ struct DocsListView: View {
         let showingFavorites = offersFavorites && favoritesOnly
         let level = showingFavorites ? DocsTree.favorites(entries, sort: order, ascending: ascending)
             : DocsTree.level(entries, in: folder, sort: order, ascending: ascending)
+        let hasRows = !level.folders.isEmpty || !level.docs.isEmpty
         List {
             if screen.archived {
                 Text("Current files — not as they were in this chat")
@@ -140,9 +141,13 @@ struct DocsListView: View {
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
             }
-            if let error = docs.error, docs.list == nil {
-                Text(error.message)
-                    .foregroundStyle(Color.danger)
+            if docs.listRead.isUpdating(hasRows: hasRows) {
+                LoadUpdating()
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+            if let failure = docs.listRead.failure {
+                LoadWarnings(failure) { await docs.refresh() }
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
             }
@@ -157,9 +162,9 @@ struct DocsListView: View {
         .scrollContentBackground(.hidden)
         .background(Color.elevated)
         .overlay {
-            if docs.list == nil && docs.error == nil {
-                ProgressView()
-            } else if docs.list != nil && level.folders.isEmpty && level.docs.isEmpty {
+            if docs.listRead.isPending(hasRows: hasRows) {
+                LoadPending("Loading documents…")
+            } else if docs.listRead.isEmpty(hasRows: hasRows) {
                 if showingFavorites {
                     ContentUnavailableView("No favorites yet", systemImage: "star",
                                            description: Text("Star a document to find it here."))

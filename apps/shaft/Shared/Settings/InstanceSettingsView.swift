@@ -109,6 +109,8 @@ struct InstanceSettingsView: View {
     @State private var access: AccessResponse?
     @State private var telegramStatus: TelegramStatus?
     @State private var accessError: String?
+    /// Moves with every grant written: an access read begun before one must not put the older answer over it.
+    @State private var accessRevision = 0
     @State private var accessChangeError: String?
     @State private var confirmingRestart: String?
     /// The sheet's, not a pane's: a change still running when its pane is left keeps the others locked out, and the
@@ -334,7 +336,7 @@ struct InstanceSettingsView: View {
             case .access:
                 InstanceAccessSection(client: instances.client, instance: store.instance,
                                       sshStore: currentSSHStore, sshSheet: $sshSheet,
-                                      access: $access, error: $accessError, saving: $accessSaving,
+                                      access: $access, revision: $accessRevision, error: $accessError, saving: $accessSaving,
                                       changeError: $accessChangeError, telegramStatus: telegramStatus,
                                       load: reloadAccess)
             case .keys:
@@ -562,11 +564,14 @@ struct InstanceSettingsView: View {
     }
 
     private func loadAccess() async {
-        accessError = nil
+        let revision = accessRevision
         do {
-            access = try await instances.client.access(store.instance)
+            let answer = try await instances.client.access(store.instance)
+            guard !Task.isCancelled else { return }
+            if revision == accessRevision { access = answer }   // else a grant answered meanwhile, with newer access
+            accessError = nil
         } catch {
-            accessError = APIError.from(error)?.message
+            if !Task.isCancelled, let failure = APIError.from(error) { accessError = failure.message }
         }
     }
 
@@ -643,6 +648,7 @@ private struct InstanceAccessSection: View {
     let sshStore: InstanceSSHStore?
     @Binding var sshSheet: InstanceSSHSheetTarget?
     @Binding var access: AccessResponse?
+    @Binding var revision: Int
     @Binding var error: String?
     @Binding var saving: Bool
     @Binding var changeError: String?
@@ -691,7 +697,7 @@ private struct InstanceAccessSection: View {
             if let appleReminders = access.appleReminders { appleRemindersSection(appleReminders) }
             if let tabs = access.browserTabs {
                 Section {
-                    BrowserTabAccessRows(tabs: tabs, client: client, setGrant: setGrant,
+                    BrowserTabAccessRows(tabs: tabs, client: client, showEmpty: error == nil, setGrant: setGrant,
                                          updateLinked: { self.access?.browserTabs?.linked = $0 })
                         .disabled(saving)
                 } header: {
@@ -722,12 +728,8 @@ private struct InstanceAccessSection: View {
             if let sshStore { InstanceSSHSection(store: sshStore, sheet: $sshSheet) }
         } else {
             Section {
-                if let error {
-                    Text(error).foregroundStyle(Color.warning)
-                    Button("Try again") { Task { await load() } }
-                } else {
-                    ProgressView("Loading access…")
-                }
+                LoadWarnings(error) { await load() }
+                if error == nil { LoadPending("Loading access…") }
             }
             .listRowBackground(Color.elevated)
         }
@@ -739,14 +741,14 @@ private struct InstanceAccessSection: View {
         let empty = AccessChanges.accounts(current: access).isEmpty
         if empty || error != nil {
             Section {
-                if empty {
+                if empty && error == nil {
                     #if os(macOS)
                     Text("No Google accounts are signed in.").foregroundStyle(Color.textSecondary)
                     #else
                     Text(Self.addOnServer).foregroundStyle(Color.textSecondary)
                     #endif
                 }
-                if let error { Text(error).foregroundStyle(Color.warning) }
+                LoadWarnings(error) { await load() }
             } header: {
                 accountsHeader
             }
@@ -1147,7 +1149,7 @@ private struct InstanceAccessSection: View {
                 .disabled(saving || (!ready && !appleReminders.all))
             }
             if !appleReminders.all {
-                if ready, shownLists.isEmpty {
+                if ready, shownLists.isEmpty, error == nil {
                     Text("No lists in Reminders.").foregroundStyle(Color.textSecondary)
                 }
                 ForEach(shownLists) { list in
@@ -1194,7 +1196,7 @@ private struct InstanceAccessSection: View {
     /// The server Mac's printers, one switch each: the instance prints only on the ones switched on.
     private func printersSection(_ printers: [AccessResponse.Printer], problem: String?) -> some View {
         Section {
-            if printers.isEmpty, problem == nil {
+            if printers.isEmpty, problem == nil, error == nil {
                 Text("No printers on the server Mac.").foregroundStyle(Color.textSecondary)
             }
             ForEach(printers) { printer in
@@ -1222,7 +1224,7 @@ private struct InstanceAccessSection: View {
     private func shortcutsSection(_ access: AccessResponse, available: [AccessResponse.Shortcut]) -> some View {
         Section {
             let rows = shortcutRows(available, granted: access.shortcuts ?? [])
-            if rows.isEmpty, access.shortcutsProblem == nil {
+            if rows.isEmpty, access.shortcutsProblem == nil, error == nil {
                 Text("No shortcuts on the server Mac.").foregroundStyle(Color.textSecondary)
             }
             ForEach(rows, id: \.id) { shortcut in
@@ -1309,7 +1311,7 @@ private struct InstanceAccessSection: View {
 
     @ViewBuilder
     private func sharedFolders(_ folders: [AccessResponse.SharedFolder]) -> some View {
-        if folders.isEmpty {
+        if folders.isEmpty, error == nil {
             Text("No shared folders.").foregroundStyle(Color.textSecondary)
         }
         ForEach(folders, id: \.label) { folder in
@@ -1393,6 +1395,7 @@ private struct InstanceAccessSection: View {
         let changesAppleReminders = grants.contains { $0.grant == "apple_reminders" }
         if changesAppleReminders { appleRemindersGrantVersion += 1 }
         saving = true
+        revision += 1
         changeError = nil
         Task {
             defer {
@@ -1402,6 +1405,7 @@ private struct InstanceAccessSection: View {
             do {
                 for grant in grants {
                     access = try await client.grantAccess(instance, grant)
+                    revision += 1
                 }
                 onSuccess?()
             } catch {

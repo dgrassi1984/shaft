@@ -7,14 +7,11 @@ struct InstanceUrgentAlertsSection: View {
 
     var body: some View {
         Section {
-            if let error = store.loadError {
-                Text(error)
-                    .foregroundStyle(store.unsupported ? Color.textSecondary : Color.warning)
-                if !store.unsupported {
-                    Button("Try again") { Task { await store.load() } }
-                        .foregroundStyle(Color.brand)
-                        .disabled(store.busy)
-                }
+            if store.unsupported, let error = store.loadError {
+                Text(error).foregroundStyle(Color.textSecondary)
+            } else {
+                LoadWarnings(store.loadError) { await store.load() }
+                    .disabled(store.busy)
             }
             if let alerts = store.alerts {
                 if let note = store.deviceNote {
@@ -22,7 +19,7 @@ struct InstanceUrgentAlertsSection: View {
                         .font(.footnote)
                         .foregroundStyle(Color.warning)
                 }
-                if alerts.isEmpty {
+                if alerts.isEmpty && store.loadError == nil {
                     Text("No urgent alerts in force. Ask \(store.instance) in chat to tell you at once when something happens.")
                         .foregroundStyle(Color.textSecondary)
                 } else {
@@ -31,7 +28,7 @@ struct InstanceUrgentAlertsSection: View {
                     }
                 }
             } else if store.loadError == nil {
-                ProgressView("Loading urgent alerts…")
+                LoadPending("Loading urgent alerts…")
             }
             if let error = store.unlistedCancelError {
                 Text("Couldn't cancel \(error.id): \(error.message)")

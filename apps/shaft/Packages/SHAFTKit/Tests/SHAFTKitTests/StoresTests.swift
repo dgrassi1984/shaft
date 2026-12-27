@@ -11,6 +11,16 @@ struct StoresTests {
                        drafts: DraftStore(directory: folder.appending(path: "drafts")))
     }
 
+    @Test func sharedFoldersRequireAClient() async throws {
+        let folder = try temporaryFolder("folders-client")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = StubServer { _ in .json(200, "{}") }
+        var owner: InstancesStore? = try makeStore(server, folder: folder)
+        let chat = try #require(owner).chat("wisp")
+        owner = nil
+        await #expect(throws: APIError.notPaired) { try await chat.sharedFolders() }
+    }
+
     /// Bug: a push left badge 1 on the icon while the app already had 0 unread.
     @Test func aStalePushBadgeIsClearedByEveryAnswerEvenWhenZeroIsUnchanged() async throws {
         let folder = try temporaryFolder("badge")
@@ -489,6 +499,37 @@ struct CycleRatingTests {
         #expect(store.days.first?.rows.first?.rating?.id == "new")
     }
 
+    /// Bug: a rating saved while a reload was failing left the open cycle on "Updating…" for good.
+    @Test func aReloadThatFailsAfterARatingSaysSo() async {
+        let began = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        defer {
+            began.continuation.finish()
+            release.continuation.finish()
+        }
+        let server = StubServer { _ in Self.detail("null") }
+        let store = CyclesStore(client: server.client, instance: "example")
+        await store.load("current")
+        server.setAnswer { request in
+            if request.method == "POST" {
+                return .json(200, #"{"said":"Saved","id":"rating","rating":\#(Self.kept)}"#)
+            }
+            var response = StubServer.Response.json(500, #"{"error":{"code":"internal","message":"Read failed"}}"#)
+            response.beforeReply = {
+                began.continuation.yield(())
+                for await _ in release.stream { break }
+            }
+            return response
+        }
+        let load = Task { await store.load("current") }
+        for await _ in began.stream { break }
+        #expect(await store.rate(ts: "current", thumb: "down", reason: "More detail") == "rating")
+        release.continuation.yield(())
+        await load.value
+        #expect(store.open?.rating?.id == "rating")
+        #expect(store.detailRead.failure == "Read failed")
+    }
+
     @Test func stalePageAndDetailCannotOverwriteASavedRating() async {
         let pageBegan = AsyncStream<Void>.makeStream()
         let detailBegan = AsyncStream<Void>.makeStream()
@@ -597,6 +638,8 @@ struct CyclesStoresTests {
         #expect(store.plan == nil)
         #expect(!store.pageLoading)          // the panel's spinner waits on the page only
         #expect(store.pageLoaded)
+        #expect(store.pageRead.confirmed)
+        #expect(store.planRead.isPending(hasRows: false))
         release.continuation.yield(())
         await refresh.value
         #expect(store.plan != nil)
@@ -780,7 +823,7 @@ struct CyclesStoresTests {
         earlierRelease.continuation.yield(())
         await earlier.value
         #expect(store.loading)
-        #expect(store.error?.message == "List failed")
+        #expect(store.error == nil)     // the failure was the previous filter's
         #expect(store.days.isEmpty)
         #expect(store.next == nil)
         refreshRelease.continuation.yield(())
@@ -873,7 +916,7 @@ struct CyclesStoresTests {
             await older.value
             #expect(store.detailLoading)
             #expect(store.open == nil)
-            #expect(store.detailError?.message == "Initial failed")
+            #expect(store.detailError == nil)   // the failure was another cycle's
             newerRelease.continuation.yield(())
             await newer.value
         }

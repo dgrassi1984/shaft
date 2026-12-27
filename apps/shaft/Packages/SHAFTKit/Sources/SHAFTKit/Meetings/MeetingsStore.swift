@@ -8,6 +8,7 @@ public final class MeetingsStore {
     public private(set) var detail: Meeting?
     public private(set) var segments: [MeetingTranscript.Segment] = []
     public private(set) var people: [SpeakerPerson] = []
+    public private(set) var aliases: [String] = []
     /// Pending names instances proposed for speakers, every meeting's.
     public private(set) var proposals: [MeetingSpeakerProposal] = []
     public private(set) var loading = false
@@ -16,9 +17,14 @@ public final class MeetingsStore {
     public private(set) var mutating = false
     public private(set) var copyingTranscript = false
     public private(set) var downloadingTranscript = false
-    public private(set) var listError: String?
-    public private(set) var detailError: String?
-    public private(set) var peopleError: String?
+    public private(set) var listRead = ReadState()
+    public private(set) var detailRead = ReadState()
+    public private(set) var peopleRead = ReadState()
+    public private(set) var proposalsRead = ReadState()
+    public private(set) var accountsRead = ReadState()
+    public var listError: String? { listRead.failure }
+    public var detailError: String? { detailRead.failure }
+    public var peopleError: String? { ReadState.all([peopleRead, proposalsRead]).failure }
     public private(set) var actionError: String?
 
     /// The app refreshes its sidebar counts after a successful change.
@@ -29,7 +35,8 @@ public final class MeetingsStore {
     @ObservationIgnored private var detailGeneration = 0
     @ObservationIgnored private var peopleGeneration = 0
     @ObservationIgnored private var proposalsGeneration = 0
-    @ObservationIgnored private var requestedID: String?
+    @ObservationIgnored private var accountsGeneration = 0
+    public private(set) var requestedID: String?
 
     public init(client: APIClient) {
         self.client = client
@@ -59,10 +66,10 @@ public final class MeetingsStore {
             guard listGeneration == generation, !Task.isCancelled else { return }
             meetings = result
             listLoaded = true
-            listError = nil
+            listRead.succeed()
         } catch {
-            guard listGeneration == generation, !Task.isCancelled, let error = APIError.from(error) else { return }
-            listError = error.message
+            guard listGeneration == generation, !Task.isCancelled else { return }
+            listRead.fail(error)
         }
     }
 
@@ -78,7 +85,7 @@ public final class MeetingsStore {
             } catch is CancellationError {
                 return
             } catch {
-                listError = error.localizedDescription
+                listRead.fail(error)
                 return
             }
             guard needsPolling else { return }
@@ -87,7 +94,10 @@ public final class MeetingsStore {
     }
 
     public func load(_ id: String) async {
-        requestedID = id
+        if requestedID != id {
+            requestedID = id
+            detailRead.reset()
+        }
         detailGeneration += 1
         let generation = detailGeneration
         if detail?.id != id {
@@ -95,7 +105,6 @@ public final class MeetingsStore {
             segments = []
         }
         loadingDetail = true
-        detailError = nil
         defer { if detailGeneration == generation { loadingDetail = false } }
 
         do {
@@ -127,9 +136,10 @@ public final class MeetingsStore {
             guard detailGeneration == generation, !Task.isCancelled else { return }
             detail = result
             segments = rows
+            detailRead.succeed()
         } catch {
-            guard detailGeneration == generation, !Task.isCancelled, let error = APIError.from(error) else { return }
-            detailError = error.message
+            guard detailGeneration == generation, !Task.isCancelled else { return }
+            detailRead.fail(error)
         }
     }
 
@@ -140,14 +150,13 @@ public final class MeetingsStore {
             let result = try await client.speakers()
             guard peopleGeneration == generation, !Task.isCancelled else { return }
             people = result
-            peopleError = nil
+            peopleRead.succeed()
         } catch {
-            guard peopleGeneration == generation, !Task.isCancelled, let error = APIError.from(error) else { return }
-            peopleError = error.message
+            guard peopleGeneration == generation, !Task.isCancelled else { return }
+            peopleRead.fail(error)
         }
     }
 
-    /// A failed load keeps the last list and says why in `peopleError` (both feed the speakers section).
     public func loadProposals() async {
         proposalsGeneration += 1
         let generation = proposalsGeneration
@@ -155,10 +164,24 @@ public final class MeetingsStore {
             let result = try await client.meetingProposals()
             guard proposalsGeneration == generation, !Task.isCancelled else { return }
             proposals = result
-            peopleError = nil
+            proposalsRead.succeed()
         } catch {
-            guard proposalsGeneration == generation, !Task.isCancelled, let error = APIError.from(error) else { return }
-            peopleError = error.message
+            guard proposalsGeneration == generation, !Task.isCancelled else { return }
+            proposalsRead.fail(error)
+        }
+    }
+
+    public func loadAccounts() async {
+        accountsGeneration += 1
+        let generation = accountsGeneration
+        do {
+            let result = try await client.meetingAccountAliases()
+            guard accountsGeneration == generation, !Task.isCancelled else { return }
+            aliases = result
+            accountsRead.succeed()
+        } catch {
+            guard accountsGeneration == generation, !Task.isCancelled else { return }
+            accountsRead.fail(error)
         }
     }
 
@@ -304,7 +327,7 @@ public final class MeetingsStore {
                 detail = nil
                 segments = []
                 loadingDetail = false
-                detailError = nil
+                detailRead.reset()
             }
         }
     }

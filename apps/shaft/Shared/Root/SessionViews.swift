@@ -489,6 +489,8 @@ struct InstancesList: View {
     /// The sidebar's search: thread titles and last lines of every instance, and its archived threads.
     @State private var query = ""
     @State private var archived: [String: [ChatSummary]] = [:]
+    @State private var archiveReads: [String: ReadState] = [:]
+    @State private var archiveGeneration = 0
     @State private var archiveSheet: ArchiveSheet?
     @State private var closing: ChatSelection?
     @State private var renaming: ChatSelection?
@@ -532,7 +534,9 @@ struct InstancesList: View {
         #else
         .uxSearchable(text: $query, placement: .sidebar, prompt: Text("Search threads"))
         #endif
-        .task(id: searching) { if searching { await loadArchived() } }
+        .task(id: searching ? searchInstances : nil) {
+            if searching { await loadArchived(reset: true) }
+        }
         .task(id: pinnedArtifactInstances) { await loadArtifactRenameCapabilities() }
         .task(id: pinnedDocumentInstances) { await loadDocumentRenameCapabilities() }
         .promptPageRename($pageRenameTarget, rename: renamePinnedPage)
@@ -565,7 +569,6 @@ struct InstancesList: View {
         .environment(\.defaultMinListRowHeight, 28)
         .background(QuietListSelection())
         #endif
-        .overlay { if !store.loaded && store.error == nil { ProgressView() } }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 HeartbeatFooter(sidebarVisible: sidebarVisible)
@@ -660,7 +663,9 @@ struct InstancesList: View {
     /// The sidebar as it is browsed: destinations, pinned artifacts, then each instance with its threads in groups.
     @ViewBuilder private var browseRows: some View {
             if let unread {
-                UnreadRow(count: store.instances.unreadConversations, open: unread)
+                UnreadRow(count: store.instances.unreadConversations,
+                          loading: !store.loaded && store.listRead.isPending(hasRows: false) && store.error == nil,
+                          open: unread)
                     .listRowInsets(SidebarMetrics.rowInsets)
                     .listRowSeparator(.hidden)
                     .listRowBackground(rowFill(selected: place == .unread))
@@ -732,10 +737,6 @@ struct InstancesList: View {
                         if let meetingsWindow { Button("Open in New Window", action: meetingsWindow) }
                     }
             }
-            if store.loaded, let error = store.error {
-                Label(error.message, systemImage: "exclamationmark.triangle")
-                    .font(.footnote).foregroundStyle(Color.warning)
-            }
             if openArtifact != nil, !store.pins.isEmpty {
                 Section {
                     ForEach(store.pins) { pin in pinRow(pin) }
@@ -752,13 +753,22 @@ struct InstancesList: View {
             #else
             instanceRows
             #endif
-            if store.loaded && store.instances.isEmpty {
-                Text("No instances yet. They are created from the terminal with `shaft new <name>`.")
-                    .foregroundStyle(Color.textSecondary)
-            }
     }
 
-    private var instanceRows: some View {
+    @ViewBuilder private var instanceRows: some View {
+        let hasRows = !store.instances.isEmpty
+        // Known rows stand as they are while a newer list comes: a line above them would move them at every launch.
+        if store.loaded { LoadWarnings(store.listRead.failure) { await store.refresh() } }
+        if store.loaded, let error = store.error, error.message != store.listRead.failure {
+            Label(error.message, systemImage: "exclamationmark.triangle")
+                .font(.footnote).foregroundStyle(Color.warning)
+        }
+        if store.listRead.isPending(hasRows: hasRows) {
+            LoadPending("Loading instances…")
+        } else if store.listRead.isEmpty(hasRows: hasRows) && store.error == nil {
+            Text("No instances yet. They are created from the terminal with `shaft new <name>`.")
+                .foregroundStyle(Color.textSecondary)
+        }
         ForEach(store.instances) { row in
             #if os(iOS)
             Section { instanceContents(row) }
@@ -770,8 +780,22 @@ struct InstancesList: View {
 
     @ViewBuilder private func instanceContents(_ row: InstanceRow) -> some View {
         instanceRow(row)
-        if isExpanded(row.name), let threads = store.threads(row.name) {
-            threadRows(row.name, threads)
+        if isExpanded(row.name), store.threadsState(row.name) != .unsupported {
+            let threads = store.threads(row.name)
+            let read = store.threadsRead[row.name] ?? ReadState()
+            if read.failure != store.listRead.failure {              // a server that is away is said once, above
+                LoadWarnings(read.failure) { await store.refreshThreads(row.name) }
+                    .listRowInsets(SidebarMetrics.threadInsets)
+            }
+            if let threads {
+                threadRows(row.name, threads)
+            } else if read.isPending(hasRows: false) {
+                HStack {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                    Text("Loading threads…").font(.footnote).foregroundStyle(Color.textSecondary)
+                }
+                .listRowInsets(SidebarMetrics.threadInsets)
+            }
         }
     }
 
@@ -1129,11 +1153,24 @@ struct InstancesList: View {
         let closed = store.instances.flatMap { row in
             (archived[row.name] ?? []).filter { ThreadSearch.matches(query, $0.shownTitle, $0.excerpt) }.map { (row.name, $0) }
         }
-        if open.isEmpty && closed.isEmpty {
-            Text(archived.isEmpty ? "Searching…" : "No thread matches \u{201C}\(query)\u{201D}.")
+        let reads = searchInstances.map { name in
+            let archive = archiveReads[name] ?? ReadState()
+            return store.threadsState(name) == .unsupported
+                ? archive : ReadState.all([store.threadsRead[name] ?? ReadState(), archive])
+        }
+        let state = ReadState.all([store.listRead] + reads)
+        let hasHits = !open.isEmpty || !closed.isEmpty
+        let failures = searchFailures(reads)
+        LoadWarnings(failures: failures, showInstance: true) { await retrySearch() }
+        if state.isEmpty(hasRows: hasHits) {
+            Text("No thread matches \u{201C}\(query)\u{201D}.")
                 .foregroundStyle(Color.textSecondary)
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
+        } else if state.isPending(hasRows: hasHits) {
+            LoadPending("Searching…")
+        } else if state.isUpdating(hasRows: hasHits) {
+            LoadUpdating()
         }
         ForEach(open, id: \.0) { name, hits in
             Section {
@@ -1168,20 +1205,48 @@ struct InstancesList: View {
         }
     }
 
-    /// Every instance's archived threads, read when a search begins (a closed thread changes rarely). A search ended
-    /// meanwhile stores nothing: its cancelled reads would come back empty over a later search's (review 2026-12-15).
-    private func loadArchived() async {
-        archived = [:]
-        var found: [String: [ChatSummary]] = [:]
-        let client = store.client
-        await withTaskGroup(of: (String, [ChatSummary]).self) { group in
-            for name in store.instances.map(\.name) {
-                group.addTask { (name, (try? await client.chats(name).chats) ?? []) }
-            }
-            for await (name, chats) in group { found[name] = chats }
+    private var searchInstances: [String] { store.instances.map(\.name).sorted() }
+
+    private func searchFailures(_ reads: [ReadState]) -> [String: String] {
+        var failures = Dictionary(uniqueKeysWithValues: zip(searchInstances, reads).compactMap { name, read in
+            read.failure.map { (name, $0) }
+        })
+        failures[""] = store.listRead.failure
+        return failures
+    }
+
+    private func retrySearch() async {
+        async let archives: Void = loadArchived(reset: false)
+        if store.listRead.failure != nil { await store.refresh() }
+        await store.refreshMovedThreads(all: true)
+        await archives
+    }
+
+    private func loadArchived(reset: Bool) async {
+        archiveGeneration += 1
+        let generation = archiveGeneration
+        if reset {
+            archived = [:]
+            archiveReads = [:]
         }
-        guard !Task.isCancelled else { return }
-        archived = found
+        let client = store.client
+        await withTaskGroup(of: (String, [ChatSummary]?, String?).self) { group in
+            for name in searchInstances {
+                group.addTask {
+                    do { return (name, try await client.chats(name).chats, nil) }
+                    catch { return (name, nil, APIError.from(error)?.message) }
+                }
+            }
+            for await (name, chats, failure) in group {
+                guard !Task.isCancelled, generation == archiveGeneration else { return }
+                if let chats {
+                    archived[name] = chats
+                    archiveReads[name, default: ReadState()].succeed()
+                } else if let failure {
+                    archiveReads[name, default: ReadState()].fail(failure)
+                }
+            }
+        }
     }
 
     private func threadRow(_ name: String, _ thread: ThreadRow, in group: ThreadGroup?, home: Bool,

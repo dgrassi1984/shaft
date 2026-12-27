@@ -16,7 +16,13 @@ final class PageFind: NSObject, WKScriptMessageHandler {
 
     /// The bar shows.
     private(set) var shown = false
-    var query = ""
+    var query = "" {
+        didSet {
+            guard oldValue != query else { return }
+            searching?.cancel()
+            searched = nil
+        }
+    }
     /// Matches of `query` in the page, and which one is current (0-based; -1: none).
     private(set) var count = 0
     private(set) var index = -1
@@ -31,7 +37,8 @@ final class PageFind: NSObject, WKScriptMessageHandler {
     @ObservationIgnored var engine: (any FindEngine)?
     @ObservationIgnored private var searching: Task<Void, Never>?
     /// The query the engine's matches are for (nil: none).
-    @ObservationIgnored private var searched: String?
+    private var searched: String?
+    var hasCurrentCount: Bool { searched == query }
 
     /// The engine and the keys, in a web view about to be made: one finder per web view.
     func install(in configuration: WKWebViewConfiguration) {
@@ -90,16 +97,15 @@ final class PageFind: NSObject, WKScriptMessageHandler {
         let query = query
         searching = Task { [weak self] in
             if !now { try? await Task.sleep(for: .milliseconds(120)) }
-            guard !Task.isCancelled, let self, self.shown, let engine = self.engine else { return }
+            guard !Task.isCancelled, let self, self.shown, self.query == query, let engine = self.engine else { return }
             if query.isEmpty {
                 engine.clear()
-                self.searched = nil
-                self.apply(FindState(count: 0, index: -1), for: query)
+                self.count = 0
+                self.index = -1
                 return
             }
             let state = await engine.search(query)
-            guard !Task.isCancelled else { return }
-            self.searched = query
+            guard !Task.isCancelled, self.engine === engine else { return }
             self.apply(state, for: query)
         }
     }
@@ -119,19 +125,19 @@ final class PageFind: NSObject, WKScriptMessageHandler {
         // The field changed and its search has not run yet: searching it is the first step.
         guard searched == query else { return search(now: true) }
         let query = query
-        Task { apply(await engine.step(forward: forward), for: query) }
+        Task {
+            let state = await engine.step(forward: forward)
+            guard self.engine === engine else { return }
+            apply(state, for: query)
+        }
     }
 
     /// The engine's answer for `query`, unless the field has moved on since.
     private func apply(_ state: FindState?, for query: String) {
-        guard query == self.query else { return }
-        apply(state)
-    }
-
-    private func apply(_ state: FindState?) {
-        guard shown, let state else { return }
+        guard shown, query == self.query, let state else { return }
         count = state.count
         index = state.index
+        searched = query
     }
 
     nonisolated func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -145,7 +151,7 @@ final class PageFind: NSObject, WKScriptMessageHandler {
                 case "close": close()
                 default: break
                 }
-            } else if shown, let count = (body["count"] as? NSNumber)?.intValue,
+            } else if shown, hasCurrentCount, let count = (body["count"] as? NSNumber)?.intValue,
                       let index = (body["index"] as? NSNumber)?.intValue {
                 // The page changed under the open bar (typing, a newer version): the engine searched again.
                 self.count = count
@@ -198,9 +204,10 @@ final class WebFindEngine: FindEngine {
 
     private func run(_ call: String) async -> FindState? {
         guard let view, let state = try? await view.evaluateJavaScript("window.ShaftFind ? \(call) : null")
-                as? [String: Any] else { return nil }
-        return FindState(count: (state["count"] as? NSNumber)?.intValue ?? 0,
-                         index: (state["index"] as? NSNumber)?.intValue ?? -1)
+                as? [String: Any],
+              let count = (state["count"] as? NSNumber)?.intValue,
+              let index = (state["index"] as? NSNumber)?.intValue else { return nil }
+        return FindState(count: count, index: index)
     }
 
     /// A JavaScript string literal for `text`.
@@ -247,17 +254,17 @@ struct FindBar: View {
                 Text(summary)
                     .font(.callout)
                     .monospacedDigit()
-                    .foregroundStyle(find.count == 0 ? Color.danger : .secondary)
+                    .foregroundStyle(find.hasCurrentCount && find.count == 0 ? Color.danger : .secondary)
                     .accessibilityIdentifier("find.count")
             }
             Button { find.previous() } label: { Image(systemName: "chevron.up") }
                 .buttonStyle(.borderless)
-                .disabled(find.count == 0)
+                .disabled(!find.hasCurrentCount || find.count == 0)
                 .help(String(localized: "Previous match (⇧⌘G)"))
                 .accessibilityLabel(String(localized: "Previous match"))
             Button { find.next() } label: { Image(systemName: "chevron.down") }
                 .buttonStyle(.borderless)
-                .disabled(find.count == 0)
+                .disabled(!find.hasCurrentCount || find.count == 0)
                 .help(String(localized: "Next match (⌘G)"))
                 .accessibilityLabel(String(localized: "Next match"))
             Button(String(localized: "Done")) { find.close() }
@@ -272,7 +279,8 @@ struct FindBar: View {
     }
 
     private var summary: String {
-        find.count == 0 ? String(localized: "No matches")
+        guard find.hasCurrentCount else { return String(localized: "Searching…") }
+        return find.count == 0 ? String(localized: "No matches")
             : String(localized: "\(find.index + 1) of \(find.count)")
     }
 }

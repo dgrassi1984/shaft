@@ -39,6 +39,66 @@ struct MeetingsStoreTests {
               : #"{"channel":2,"seconds":7.25,"clips":[[1.25,8.5]]}"#
     }
 
+    @Test func detailKeepsTheSameMeetingOnFailureAndResetsForAnotherMeeting() async throws {
+        let server = StubServer { _ in .json(200, Self.metadata("ready", transcript: Self.transcript(named: false))) }
+        let store = MeetingsStore(client: server.client)
+        await store.load(Self.id)
+        #expect(store.detailRead.confirmed)
+        let detail = try #require(store.detail)
+        let segments = store.segments
+        #expect(!segments.isEmpty)
+
+        server.setAnswer { _ in .json(500, #"{"error":{"code":"internal","message":"Detail failed."}}"#) }
+        await store.load(Self.id)
+        #expect(store.detailRead.failure == "Detail failed.")
+        #expect(store.detail == detail && store.segments == segments)
+
+        server.setAnswer { _ in throw URLError(.cancelled) }
+        await store.load(Self.secondID)
+        #expect(store.requestedID == Self.secondID)
+        #expect(store.detailRead.isPending(hasRows: false))
+        #expect(store.detail == nil && store.segments.isEmpty)
+
+        server.setAnswer { _ in .json(200, Self.metadata("ready", id: Self.secondID)) }
+        await store.load(Self.secondID)
+        #expect(store.detailRead.confirmed && store.detail?.id == Self.secondID)
+    }
+
+    @Test func galleryAndProposalsKeepIndependentReadFailures() async {
+        let server = StubServer { request in
+            if request.path == Self.gallery {
+                return .json(500, #"{"error":{"code":"internal","message":"Gallery failed."}}"#)
+            }
+            return .json(200, #"{"proposals":[]}"#)
+        }
+        let store = MeetingsStore(client: server.client)
+        await store.loadPeople()
+        await store.loadProposals()
+        #expect(store.peopleRead.failure == "Gallery failed.")
+        #expect(store.proposalsRead.isEmpty(hasRows: !store.proposals.isEmpty))
+
+        server.setAnswer { request in
+            if request.path == Self.gallery { return .json(200, #"{"people":[]}"#) }
+            return .json(500, #"{"error":{"code":"internal","message":"Proposals failed."}}"#)
+        }
+        await store.loadProposals()
+        await store.loadPeople()
+        #expect(store.proposalsRead.failure == "Proposals failed.")
+        #expect(store.peopleRead.isEmpty(hasRows: !store.people.isEmpty))
+    }
+
+    @Test func accountInventoryCanRetryAfterFailure() async {
+        let server = StubServer { _ in .json(500, #"{"error":{"code":"internal","message":"Accounts failed."}}"#) }
+        let store = MeetingsStore(client: server.client)
+        #expect(store.accountsRead.isPending(hasRows: false))
+        await store.loadAccounts()
+        #expect(store.accountsRead.failure == "Accounts failed.")
+
+        server.setAnswer { _ in .json(200, #"{"instances":[],"badge":0}"#) }
+        await store.loadAccounts()
+        #expect(store.accountsRead.isEmpty(hasRows: !store.aliases.isEmpty))
+    }
+
     /// Review 2026-12-01: the title, saved as its field lost the keyboard, went with the account the screen showed
     /// (`null` when unfiled), undoing a filing made meanwhile and Listen's pending one. A rename sends the title only.
     @Test func renameSendsTheTitleOnly() async throws {

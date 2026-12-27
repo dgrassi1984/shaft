@@ -19,10 +19,9 @@ struct VoicePicker: View {
     /// What the server's own voices speak in this language.
     @State private var server: [VoicesResponse.AvailableVoice] = []
     @State private var current: String?
-    @State private var loaded = false
-    /// This device's own voices are known.
-    @State private var listed = false
-    @State private var loadError: String?
+    @State private var serverRead = ReadState()
+    @State private var installedRead = ReadState()
+    @State private var voiceKey: [String] = []
     @State private var errors: [String: String] = [:]
     @State private var saving = false
     @State private var preview = VoicePreview()
@@ -40,23 +39,38 @@ struct VoicePicker: View {
             }
         }
         .uxScreen("voice.picker")
-        .task {
-            await load()                  // the server's voices first: listing this device's can take long
-            installed = await InstalledVoices.report().filter {
+        .task(id: [instance, language.rawValue]) {
+            let key = [instance, language.rawValue]
+            if voiceKey != key {
+                voiceKey = key
+                current = nil
+                installed = []
+                server = []
+                installedRead.reset()
+                serverRead.reset()
+            }
+            async let remote: Void = load()
+            let voices = await InstalledVoices.report().filter {
                 $0.language.lowercased() == language.rawValue || $0.language.lowercased().hasPrefix(language.rawValue + "-")
             }
-            listed = true
+            if !Task.isCancelled {
+                installed = voices
+                installedRead.succeed()
+            }
+            await remote
         }
         .onDisappear { preview.stop() }
     }
 
     private var list: some View {
             List {
-                if let loadError {
-                    Text(loadError).foregroundStyle(Color.warning)
-                    Button("Try again") { Task { await load() } }
-                } else if !loaded {
-                    ProgressView("Loading voices…")
+                LoadWarnings(serverRead.failure) { await load() }
+                let read = ReadState.all([serverRead, installedRead])
+                let hasRows = !installed.isEmpty || !server.isEmpty
+                if read.isPending(hasRows: hasRows) {
+                    LoadPending("Loading voices…")
+                } else if read.isUpdating(hasRows: hasRows) {
+                    LoadUpdating()
                 }
                 if !server.isEmpty {
                     Section {
@@ -75,9 +89,7 @@ struct VoicePicker: View {
                         }
                     }
                 }
-                if !listed {
-                    ProgressView("Loading this device's voices…")
-                } else if installed.isEmpty && server.isEmpty {
+                if read.isEmpty(hasRows: hasRows) {
                     Text("No voices for this language are installed.").foregroundStyle(Color.textSecondary)
                 }
                 Section {} footer: {
@@ -115,7 +127,7 @@ struct VoicePicker: View {
                 }
                 .accessibilityLabel(previewing ? "Stop preview of \(voice.name)" : "Preview \(voice.name)")
                 Button { choose(voice) } label: { Text("Choose").quietHitArea() }
-                    .disabled(!loaded || saving)
+                    .disabled(!serverRead.answered || saving)
                     .accessibilityLabel("Choose \(voice.name)")
             }
             if let error = errors[voice.identifier] {
@@ -128,13 +140,16 @@ struct VoicePicker: View {
     }
 
     private func load() async {
+        let key = [instance, language.rawValue]
         do {
             let answer = try await client.voices(instance)
+            guard !Task.isCancelled, voiceKey == key else { return }
             current = answer.voices[language.rawValue].flatMap { $0 }?.identifier
             server = (answer.available["server"] ?? []).filter { $0.language.hasPrefix(language.rawValue) }
-            loaded = true
-            loadError = nil
-        } catch { loadError = APIError.from(error)?.message }
+            serverRead.succeed()
+        } catch {
+            if !Task.isCancelled, voiceKey == key { serverRead.fail(error) }
+        }
     }
 
     private func choose(_ voice: VoicesResponse.AvailableVoice) {

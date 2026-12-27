@@ -58,7 +58,8 @@ public final class ApprovalsStore {
     public private(set) var approvals: [Approval] = []
     public private(set) var loaded = false
     public private(set) var working: Set<String> = []
-    public private(set) var refreshError: String?
+    public private(set) var listRead = ReadState()
+    public var refreshError: String? { listRead.failure }
     public private(set) var actionError: String?
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private var etag: String?
@@ -83,16 +84,16 @@ public final class ApprovalsStore {
         let request = generation
         do {
             let response = try await client.approvals(etag: etag)
-            guard request == generation else { return }
+            guard request == generation, !Task.isCancelled else { return }
             if case .value(let answer, let etag) = response {
                 approvals = answer.approvals
                 self.etag = etag
             }
             loaded = true
-            refreshError = nil
+            listRead.succeed()
         } catch {
-            guard request == generation, let error = APIError.from(error) else { return }
-            refreshError = error.message
+            guard request == generation, !Task.isCancelled else { return }
+            listRead.fail(error)
         }
     }
 

@@ -11,7 +11,8 @@ struct ShareWindowSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var access: AccessResponse.Screen?
     @State private var windows: [SharedWindow.Choice]?
-    @State private var problem: String?
+    @State private var read = ReadState()
+    @State private var grantError: String?
     @State private var allowed = CGPreflightScreenCaptureAccess()
     @State private var turningOn = false
 
@@ -32,7 +33,9 @@ struct ShareWindowSheet: View {
                     }
                 } else if let windows {
                     Section {
-                        if windows.isEmpty { Text("No window is open.").foregroundStyle(Color.textSecondary) }
+                        if read.isEmpty(hasRows: !windows.isEmpty) {
+                            Text("No window is open.").foregroundStyle(Color.textSecondary)
+                        }
                         ForEach(windows) { window in
                             Button { share(window) } label: { row(window) }.buttonStyle(.plain)
                         }
@@ -42,13 +45,11 @@ struct ShareWindowSheet: View {
                         Text("\(instance) sees only this window, and can outline a text in it. It cannot click or type. The picture goes to the model's provider and SHAFT keeps no copy. A panel stays on screen until you press Stop.")
                             .foregroundStyle(Color.textSecondary)
                     }
-                } else if problem == nil {
-                    ProgressView()
+                } else if read.isPending(hasRows: false) {
+                    LoadPending("Loading windows…")
                 }
-                if let problem {
-                    Text(problem).foregroundStyle(Color.warning)
-                    Button("Try again") { Task { await load() } }
-                }
+                LoadWarnings(read.failure) { await load() }
+                if let grantError { Text(grantError).foregroundStyle(Color.warning) }
             }
             .formStyle(.grouped)
             .navigationTitle("Share a Window")
@@ -82,26 +83,39 @@ struct ShareWindowSheet: View {
     }
 
     private func load() async {
-        problem = nil
-        guard shared.isSupported, allowed else { return }
+        guard shared.isSupported, allowed else {
+            access = nil
+            windows = nil
+            read.reset()
+            return
+        }
         do {
-            let screen = try await client.access(instance).screen
-            access = screen
-            if let screen, screen.on { windows = try await SharedWindow.choices(never: Set(screen.never)) }
+            let answer = try await client.access(instance).screen
+            guard !Task.isCancelled else { return }
+            guard let answer else {
+                read.fail(String(localized: "The server did not report screen access."))
+                return
+            }
+            access = answer
+            let choices = answer.on ? try await SharedWindow.choices(never: Set(answer.never)) : nil
+            guard !Task.isCancelled else { return }
+            windows = choices
+            read.succeed()
         } catch {
-            problem = APIError.from(error)?.message ?? error.localizedDescription
+            if !Task.isCancelled { read.fail(error) }
         }
     }
 
     private func turnOn() {
         turningOn = true
+        grantError = nil
         Task {
             defer { turningOn = false }
             do {
                 access = try await client.grantAccess(instance, .screen(on: true)).screen
                 await load()
             } catch {
-                problem = APIError.from(error)?.message ?? error.localizedDescription
+                grantError = APIError.from(error)?.message
             }
         }
     }

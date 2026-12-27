@@ -88,6 +88,29 @@ struct ApprovalsTests {
     }
 
     @MainActor
+    @Test func aDecisionAndItsRefreshCanFailIndependently() async throws {
+        let server = StubServer { _ in .json(200, Self.list) }
+        let store = ApprovalsStore(client: server.client)
+        await store.refresh()
+        let approval = try #require(store.pending.first)
+        server.setAnswer { request in
+            if request.method == "POST" {
+                return .json(409, #"{"error":{"code":"refused","message":"Decision refused."}}"#)
+            }
+            return .json(500, #"{"error":{"code":"internal","message":"Read failed."}}"#)
+        }
+        #expect(await !store.act(approval, .approve))
+        #expect(store.actionError == "Decision refused.")
+        #expect(store.listRead.failure == "Read failed.")
+        #expect(store.pending == [approval])
+
+        server.setAnswer { _ in .json(200, Self.list) }
+        await store.refresh()
+        #expect(store.listRead.confirmed)
+        #expect(store.actionError == "Decision refused.")
+    }
+
+    @MainActor
     @Test func aFailedSubmissionKeepsTheReturnedReason() async throws {
         let server = StubServer { request in
             request.method == "POST" ? .json(200, Self.decided(.failed, result: "The event changed in Google Calendar."))

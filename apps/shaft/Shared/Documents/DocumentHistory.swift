@@ -14,16 +14,18 @@ struct DocumentHistory: View {
     @State private var preview = Preview.document
     @State private var confirming = false
     @State private var restoring = false
-    @State private var problem: String?
+    @State private var versionsRead = ReadState()
+    @State private var restoreProblem: String?
     @State private var previewProblem: String?
 
     var body: some View {
         NavigationStack {
             VStack(spacing: Design.Space.s8) {
                 if let versions {
-                    if versions.isEmpty {
+                    if versionsRead.isEmpty(hasRows: !versions.isEmpty) {
                         Text("No versions.").padding()
-                    } else {
+                    } else if !versions.isEmpty {
+                        if versionsRead.isUpdating(hasRows: true) { LoadUpdating() }
                         List(versions) { version in
                             Button { selected = version.id } label: { row(version) }
                                 .buttonStyle(.plain)
@@ -31,9 +33,11 @@ struct DocumentHistory: View {
                         }
                         .frame(maxHeight: 200)
                     }
-                } else if problem == nil {
-                    ProgressView().padding()
+                } else if versionsRead.isPending(hasRows: false) {
+                    LoadPending("Loading document history…")
                 }
+                LoadWarnings(versionsRead.failure) { await loadVersions() }
+                    .padding(.horizontal, Design.Space.s16)
                 if let detail, detail.version.id == selected {
                     Picker("Preview", selection: $preview) {
                         Text("Document").tag(Preview.document)
@@ -63,15 +67,17 @@ struct DocumentHistory: View {
                     }
                     .id(detail.version.id)
                     .readingTextSize()
-                    if detail.version.id != versions?.first?.id {
+                    if versionsRead.confirmed, detail.version.id != versions?.first?.id {
                         Button("Restore this version", role: .destructive) { confirming = true }
                             .disabled(restoring || docs.loading)
                     }
                 } else if selected != nil && previewProblem == nil {
-                    ProgressView().frame(maxHeight: .infinity)
+                    LoadPending("Loading document version…")
                 }
-                if let message = problem ?? previewProblem {
-                    Text(message).foregroundStyle(Color.danger).padding(.horizontal, Design.Space.s16)
+                LoadWarnings(previewProblem) { await loadSelection() }
+                    .padding(.horizontal, Design.Space.s16)
+                if let restoreProblem {
+                    Text(restoreProblem).foregroundStyle(Color.danger).padding(.horizontal, Design.Space.s16)
                 }
                 if restoring { ProgressView().controlSize(.small) }
             }
@@ -127,10 +133,9 @@ struct DocumentHistory: View {
             guard !Task.isCancelled else { return }
             versions = rows
             selected = rows.first?.id
+            versionsRead.succeed()
         } catch {
-            if let message = APIError.from(error)?.message {
-                problem = [problem, message].compactMap { $0 }.joined(separator: "\n")
-            }
+            if !Task.isCancelled { versionsRead.fail(error) }
         }
     }
 
@@ -151,17 +156,17 @@ struct DocumentHistory: View {
         guard !restoring, let current = versions?.first, let selected,
               selected != current.id, detail?.version.id == selected else { return }
         restoring = true
-        problem = nil
+        restoreProblem = nil
         Task {
             defer { restoring = false }
             if await docs.restore(path: path, id: selected, sha: current.sha) {
                 dismiss()
             } else if let error = docs.error {
-                problem = error.message
+                restoreProblem = error.message
                 if error.code == "stale" {
                     self.selected = nil
                     detail = nil
-                    versions = nil
+                    versionsRead.reset()
                     await loadVersions()
                 }
             }

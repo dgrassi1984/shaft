@@ -22,16 +22,24 @@ struct NotificationsPane: View {
                 if let push {
                     LabeledContent("Push", value: push.on ? "on (\(push.env ?? "?"))" : "off")
                 }
-                let notes = PushStatus.notes(push, loadProblem: pushProblem, registered: session.pushStatus)
+                let notes = PushStatus.notes(push, loadProblem: nil, registered: session.pushStatus)
                 ForEach(notes, id: \.self) { note in
                     Text(note).font(.footnote).foregroundStyle(Color.textSecondary)
                 }
-                if push == nil && notes.isEmpty && !session.isDemo { ProgressView() }
-                if let error = model.pushError, !notes.contains(error) {
+                if push == nil && pushProblem == nil && session.isPaired && !session.isDemo {
+                    LoadPending("Checking push notifications…")
+                }
+                LoadWarnings(pushProblem) { await loadPush() }
+                if let error = model.pushError, error != pushProblem, !notes.contains(error) {
                     Text(error).font(.footnote).foregroundStyle(Color.warning)
                 }
                 NotificationPermissionRow(model: model)
-                if timing.hours == nil { feedback }
+                if timing.hours == nil {
+                    if timing.read.isPending(hasRows: false), session.isPaired, !session.isDemo {
+                        LoadPending("Loading notification rules…")
+                    }
+                    feedback
+                }
             } footer: {
                 Text("Each instance chooses which of its messages notify you. Allow notifications on this device to receive them.")
                     .foregroundStyle(Color.textSecondary)
@@ -65,17 +73,22 @@ struct NotificationsPane: View {
             }
         }
         .settingsForm()
-        .task {
-            guard session.isPaired, !session.isDemo else { return }
-            do {
-                push = try await client.pushStatus()
-            } catch {
-                pushProblem = APIError.from(error)?.message
-            }
-        }
+        .task { await loadPush() }
         .task {
             guard session.isPaired, !session.isDemo else { return }
             await timing.load(client)
+        }
+    }
+
+    private func loadPush() async {
+        guard session.isPaired, !session.isDemo else { return }
+        do {
+            let answer = try await client.pushStatus()
+            guard !Task.isCancelled else { return }
+            push = answer
+            pushProblem = nil
+        } catch {
+            if !Task.isCancelled, let failure = APIError.from(error) { pushProblem = failure.message }
         }
     }
 
@@ -200,9 +213,8 @@ struct NotificationsPane: View {
         if let error = timing.changeError {
             Text(error).font(.footnote).foregroundStyle(Color.warning)
         }
-        if let error = timing.loadError, !timing.saving {
-            Text(error).font(.footnote).foregroundStyle(Color.warning)
-            Button("Try again") { Task { await timing.load(client) } }
+        if !timing.saving {
+            LoadWarnings(timing.loadError) { await timing.load(client) }
         }
     }
 }

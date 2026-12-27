@@ -335,7 +335,12 @@ struct SettingsView: View {
                 }
             case .serverKeys:
                 #if os(macOS)
-                if let serverKeys { ServerKeysSection(keys: serverKeys).settingsForm().id(ObjectIdentifier(serverKeys)) }
+                if let serverKeys {
+                    ServerKeysSection(keys: serverKeys)
+                        .settingsForm()
+                        .task(id: serverKeys.reach) { if serverKeys.reach == .here { await serverKeys.load() } }
+                        .id(ObjectIdentifier(serverKeys))
+                }
                 #else
                 EmptyView()
                 #endif
@@ -583,7 +588,12 @@ private struct InstancesPane: View {
             if let store = session.store {
                 Section {
                     let all = rows(store)
-                    if all.isEmpty {
+                    LoadWarnings(store.listRead.failure) { await store.refresh() }
+                    if store.listRead.isPending(hasRows: !all.isEmpty) {
+                        LoadPending("Loading instances…")
+                    } else if store.listRead.isUpdating(hasRows: !all.isEmpty) {
+                        LoadUpdating()
+                    } else if store.listRead.isEmpty(hasRows: !all.isEmpty) && store.error == nil {
                         Text("No instances yet.").foregroundStyle(Color.textSecondary)
                     }
                     ForEach(all, id: \.name) { row in
@@ -617,7 +627,7 @@ private struct InstancesPane: View {
                             .accessibilityLabel("More for \(row.name)")
                         }
                     }
-                    if let error = store.error {
+                    if let error = store.error, error.message != store.listRead.failure {
                         Text(error.message).font(.footnote).foregroundStyle(Color.danger)
                     }
                     if let deleted {
