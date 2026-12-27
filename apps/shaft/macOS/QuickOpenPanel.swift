@@ -17,9 +17,9 @@ struct QuickOpenPanel: View {
 
     @State private var query = ""
     @State private var selectedID: String?
-    @State private var contents: [Entry] = []
-    @State private var missing: [String] = []
-    @State private var loading = true
+    @State private var contents: [String: [Entry]] = [:]
+    @State private var contentReads: [String: ReadState] = [:]
+    @State private var loadGeneration = 0
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(ContactsStore.self) private var contacts
@@ -58,7 +58,8 @@ struct QuickOpenPanel: View {
     }
 
     var body: some View {
-        let entries = chats + places + contents
+        let entries = chats + places + sourceLabels.flatMap { contents[$0] ?? [] }
+        let state = readState
         let hits = QuickOpen.matches(query, in: entries.map(\.item), recent: recent)
         let selected = hits.first { $0.id == selectedID } ?? hits.first
         let shape = RoundedRectangle(cornerRadius: Design.Radius.bubble, style: .continuous)
@@ -96,12 +97,12 @@ struct QuickOpenPanel: View {
             .padding(16)
 
             Rectangle().fill(Color.hairline).frame(height: 1)
-            if hits.isEmpty {
+            if state.isEmpty(hasRows: !hits.isEmpty) {
                 Text("No matches.")
                     .foregroundStyle(Color.textSecondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(20)
-            } else {
+            } else if !hits.isEmpty {
                 ScrollViewReader { reader in
                     ScrollView {
                         LazyVStack(spacing: 2) {
@@ -126,14 +127,13 @@ struct QuickOpenPanel: View {
                 }
             }
 
-            if let status {
-                Rectangle().fill(Color.hairline).frame(height: 1)
-                Text(status)
-                    .font(.caption)
-                    .foregroundStyle(Color.textSecondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
+            if state.failure != nil {
+                LoadWarnings(state.failure) { await load(retry: true) }
+                    .padding(16)
+            } else if state.isPending(hasRows: !hits.isEmpty) {
+                LoadPending("Searching…")
+            } else if state.isUpdating(hasRows: !hits.isEmpty) {
+                LoadUpdating().padding(8)
             }
         }
         .frame(width: 560)
@@ -147,7 +147,7 @@ struct QuickOpenPanel: View {
             UXLog.shared.record(.notice, "window", ["kind": .word("quick_open")])
             focused = true
         }
-        .task { await load() }
+        .task(id: instanceNames) { await load() }
     }
 
     private func row(_ item: QuickOpenItem, selected: Bool, action: @escaping () -> Void) -> some View {
@@ -201,53 +201,86 @@ struct QuickOpenPanel: View {
         close()
     }
 
-    private var status: String? {
-        let chatsMissing = store.instances.compactMap { row in
-            store.threadsError[row.name] == nil ? nil : "Threads for \(row.name)"
-        }
-        let failures = (missing + chatsMissing).sorted()
-        if !failures.isEmpty { return "Could not load: \(failures.joined(separator: ", "))." }
-        return loading ? "Loading documents, artifacts and meetings…" : nil
+    private var instanceNames: [String] { store.instances.map(\.name).sorted() }
+
+    private var sourceLabels: [String] {
+        ["Meetings"] + instanceNames.flatMap { ["Documents for \($0)", "Artifacts for \($0)"] }
+    }
+
+    private var readState: ReadState {
+        var contactsRead = ReadState()
+        if contacts.response != nil { contactsRead.succeed() }
+        if let message = contacts.loadError { contactsRead.fail(message) }
+        return ReadState.all([store.listRead, contactsRead]
+                             + instanceNames.filter { store.threadsState($0) != .unsupported }
+                                 .map { store.threadsRead[$0] ?? ReadState() }
+                             + sourceLabels.map { contentReads[$0] ?? ReadState() })
     }
 
     private enum Listing: Sendable {
         case documents(String, [DocEntry])
         case artifacts(String, [ArtifactEntry])
         case meetings([Meeting])
-        case failed(String)
+        case failed(String, String)
+        case cancelled
     }
 
-    /// Keep chats available while each independent server list comes back.
-    private func load() async {
+    /// Keep chats and completed lists available while the remaining sources answer.
+    private func load(retry: Bool = false) async {
+        loadGeneration += 1
+        let generation = loadGeneration
+        if !retry {
+            let current = Set(sourceLabels)
+            contents = contents.filter { current.contains($0.key) }
+            contentReads = contentReads.filter { current.contains($0.key) }
+        }
         let client = store.client
+        async let sidebar: Void = refreshSidebar(retry: retry)
         await withTaskGroup(of: Listing.self) { group in
-            for instance in store.instances {
-                let name = instance.name
+            for name in instanceNames {
                 group.addTask {
                     do { return .documents(name, try await client.docs(name).docs) }
-                    catch { return .failed("Documents for \(name)") }
+                    catch {
+                        guard let message = APIError.from(error)?.message else { return .cancelled }
+                        return .failed("Documents for \(name)", message)
+                    }
                 }
                 group.addTask {
                     do { return .artifacts(name, try await client.artifacts(name).artifacts) }
-                    catch { return .failed("Artifacts for \(name)") }
+                    catch {
+                        guard let message = APIError.from(error)?.message else { return .cancelled }
+                        return .failed("Artifacts for \(name)", message)
+                    }
                 }
             }
             group.addTask {
                 do { return .meetings(try await client.meetings()) }
-                catch { return .failed("Meetings") }
+                catch {
+                    guard let message = APIError.from(error)?.message else { return .cancelled }
+                    return .failed("Meetings", message)
+                }
             }
             for await list in group {
-                guard !Task.isCancelled else { return }
-                append(list)
+                guard !Task.isCancelled, generation == loadGeneration else { return }
+                apply(list)
             }
         }
-        if !Task.isCancelled { loading = false }
+        await sidebar
     }
 
-    private func append(_ list: Listing) {
+    private func refreshSidebar(retry: Bool) async {
+        if retry || contacts.response == nil { await contacts.refresh() }
+        guard retry || !store.listRead.answered else { return }       // the sidebar keeps its own lists current
+        await store.refresh()
+        await store.refreshMovedThreads(all: retry)
+    }
+
+    private func apply(_ list: Listing) {
         switch list {
         case .documents(let name, let docs):
-            contents += docs.map { doc in
+            let label = "Documents for \(name)"
+            contentReads[label, default: ReadState()].succeed()
+            contents[label] = docs.map { doc in
                 let content = TabPageContent.document(instance: name, path: doc.path)
                 let path = doc.path as NSString
                 let title = doc.title
@@ -258,14 +291,17 @@ struct QuickOpenPanel: View {
                 return Entry(item: item, choice: .content(content, title: title))
             }
         case .artifacts(let name, let artifacts):
-            contents += artifacts.map { artifact in
+            let label = "Artifacts for \(name)"
+            contentReads[label, default: ReadState()].succeed()
+            contents[label] = artifacts.map { artifact in
                 let content = TabPageContent.artifact(instance: name, slug: artifact.slug)
                 let item = QuickOpenItem(id: content.id, kind: .artifact, title: artifact.title,
                                          detail: name, date: artifact.mtime)
                 return Entry(item: item, choice: .content(content, title: artifact.title))
             }
         case .meetings(let meetings):
-            contents += meetings.map { meeting in
+            contentReads["Meetings", default: ReadState()].succeed()
+            contents["Meetings"] = meetings.map { meeting in
                 let content = TabPageContent.meeting(id: meeting.id)
                 let title = meeting.displayTitle
                 let detail = meeting.account ?? "Unfiled"
@@ -273,8 +309,10 @@ struct QuickOpenPanel: View {
                                          detail: detail, date: meeting.started)
                 return Entry(item: item, choice: .content(content, title: title))
             }
-        case .failed(let label):
-            missing.append(label)
+        case .failed(let label, let message):
+            contentReads[label, default: ReadState()].fail("\(label): \(message)")
+        case .cancelled:
+            break
         }
     }
 }

@@ -13,17 +13,15 @@ struct ServerSection: View {
 
     var body: some View {
         Section {
-            if store.unsupported {
-                Text("This needs a newer SHAFT server.").foregroundStyle(Color.textSecondary)
-            } else {
-                if let error = store.loadError {
-                    Text(error.message).foregroundStyle(Color.warning)
-                    Button("Try again") { Task { await store.load() } }.foregroundStyle(Color.brand)
-                }
-                if store.services.isEmpty && store.loadError == nil { ProgressView() }
-                ForEach(store.services.filter { ["api", "scheduler"].contains($0.name) }, id: \.name) { service in
-                    serviceRow(service)
-                }
+            let services = store.services.filter { ["api", "scheduler"].contains($0.name) }
+            let problem = store.unsupported ? String(localized: "This needs a newer SHAFT server.")
+                : store.servicesRead.failure ?? store.loadError?.message
+            LoadWarnings(problem) { await store.load() }
+            if store.servicesRead.isPending(hasRows: !services.isEmpty) && problem == nil {
+                LoadPending("Loading services…")
+            }
+            ForEach(services, id: \.name) { service in
+                serviceRow(service)
             }
             VStack(alignment: .leading, spacing: Design.Space.s8) {
                 HStack(spacing: Design.Space.s16) {

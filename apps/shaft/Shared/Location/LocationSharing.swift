@@ -267,7 +267,6 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         #endif
         prepareManager()
         requestPermissionIfNeeded()
-        loadError = nil
         do {
             let state = try await client.location()
             guard client === pairedClient(), !Task.isCancelled, !deletionPending else { return }

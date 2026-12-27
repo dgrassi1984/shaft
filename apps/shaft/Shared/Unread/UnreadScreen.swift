@@ -408,6 +408,7 @@ private struct UnreadConversationCard: View {
 /// The sidebar's Unread row: every conversation with replies not read yet, across instances, one click away.
 struct UnreadRow: View {
     let count: Int
+    var loading = false
     var open: () -> Void
 
     var body: some View {
@@ -415,7 +416,9 @@ struct UnreadRow: View {
             HStack {
                 Label("Unread", systemImage: count > 0 ? "tray.full" : "tray")
                 Spacer()
-                if count > 0 {
+                if loading {
+                    ProgressView().controlSize(.mini).accessibilityLabel("Loading unread count")
+                } else if count > 0 {
                     Text("\(count)")
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(Color.onAccent)

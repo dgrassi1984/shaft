@@ -37,6 +37,7 @@ final class ServerKeys {
     private(set) var reach: Reach
     private(set) var set: Set<String> = []
     private(set) var loadError: String?
+    private(set) var read = ReadState()
     private(set) var saving: String?
     private(set) var outcome: [String: Outcome] = [:]
 
@@ -71,6 +72,10 @@ final class ServerKeys {
             client = { found }
             reach = .here
         } else {
+            loadGeneration += 1
+            read.reset()
+            loadError = nil
+            set = []
             client = nil
             reach = .elsewhere
         }
@@ -88,14 +93,17 @@ final class ServerKeys {
         let generation = loadGeneration
         do {
             let answer = try await client().setupSecrets()
-            guard generation == loadGeneration else { return }
+            guard !Task.isCancelled, generation == loadGeneration else { return }
             set = Set(answer.names)
             loadError = nil
+            read.succeed()
         } catch {
-            guard generation == loadGeneration, !APIError.isCancellation(error) else { return }
+            guard !Task.isCancelled, generation == loadGeneration, !APIError.isCancellation(error) else { return }
             // A server from before this route answers 404: say so rather than "not found".
-            loadError = APIError.from(error)?.status == 404 ? "This needs a newer SHAFT server."
+            let message = APIError.from(error)?.status == 404 ? "This needs a newer SHAFT server."
                 : APIError.from(error)?.message ?? error.localizedDescription
+            loadError = message
+            read.fail(message)
         }
     }
 

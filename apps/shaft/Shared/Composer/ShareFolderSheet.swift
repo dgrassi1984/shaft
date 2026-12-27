@@ -9,7 +9,7 @@ struct ShareFolderSheet: View {
     let instance: String
     @Environment(\.dismiss) private var dismiss
     @State private var folders: [AccessResponse.SharedFolder]?
-    @State private var loadError: String?
+    @State private var read = ReadState()
     @State private var path = ""
     @State private var sharing = false
     @State private var shareError: String?
@@ -20,10 +20,14 @@ struct ShareFolderSheet: View {
         NavigationStack {
             Form {
                 Section {
+                    LoadWarnings(read.failure) { await load() }
+                    let hasRows = folders?.isEmpty == false
+                    if read.isEmpty(hasRows: hasRows) {
+                        Text("No shared folders yet.").foregroundStyle(Color.textSecondary)
+                    } else if read.isPending(hasRows: hasRows) {
+                        LoadPending("Loading shared folders…")
+                    }
                     if let folders {
-                        if folders.isEmpty {
-                            Text("No shared folders yet.").foregroundStyle(Color.textSecondary)
-                        }
                         ForEach(folders, id: \.label) { folder in
                             Button { mention(folder) } label: {
                                 VStack(alignment: .leading, spacing: Design.Space.s4) {
@@ -35,11 +39,6 @@ struct ShareFolderSheet: View {
                             }
                             .buttonStyle(.borderless)
                         }
-                    } else if let loadError {
-                        Text(loadError).foregroundStyle(Color.warning)
-                        Button("Try again") { Task { await load() } }
-                    } else {
-                        ProgressView()
                     }
                 } header: {
                     Text("Shared with \(instance)")
@@ -83,11 +82,13 @@ struct ShareFolderSheet: View {
     }
 
     private func load() async {
-        loadError = nil
         do {
-            folders = try await chat.sharedFolders() ?? []
+            let answer = try await chat.sharedFolders() ?? []
+            guard !Task.isCancelled else { return }
+            folders = answer
+            read.succeed()
         } catch {
-            loadError = APIError.from(error)?.message ?? error.localizedDescription
+            if !Task.isCancelled { read.fail(error) }
         }
     }
 

@@ -1,4 +1,5 @@
 #if os(macOS)
+import SHAFTKit
 import SwiftUI
 
 struct ServerKeysSection: View {
@@ -6,18 +7,14 @@ struct ServerKeysSection: View {
 
     var body: some View {
         Section {
-            if let message = keys.loadError {
-                Text(message).font(.footnote).foregroundStyle(Color.danger)
-                Button("Try again") { Task { await keys.load() } }
-                    .foregroundStyle(Color.brand)
+            LoadWarnings(keys.read.failure) { await keys.load() }
+            if keys.read.isPending(hasRows: false) {
+                LoadPending("Loading server keys…")
             }
-            ForEach(ServerKeys.rows.indices, id: \.self) { index in
-                let row = ServerKeys.rows[index]
-                let keyRow = ServerKeyRow(keys: keys, name: row.name, label: row.label, help: row.help, link: row.link)
-                if index == ServerKeys.rows.startIndex {
-                    keyRow.task { await keys.load() }
-                } else {
-                    keyRow
+            if keys.read.answered {
+                ForEach(ServerKeys.rows.indices, id: \.self) { index in
+                    let row = ServerKeys.rows[index]
+                    ServerKeyRow(keys: keys, name: row.name, label: row.label, help: row.help, link: row.link)
                 }
             }
         } header: {

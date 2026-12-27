@@ -9,7 +9,8 @@ struct ModelPickerView: View {
     @Environment(InstancesStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var menu: ChatModelMenu?
-    @State private var error: String?
+    @State private var loadError: String?
+    @State private var saveError: String?
     @State private var once = true
     @State private var model = ""
     @State private var effort = ""
@@ -55,11 +56,12 @@ struct ModelPickerView: View {
                 .disabled(saving)
                 Text("The whole conversation goes along. \(chat.instance)'s own setting, its cycles and its other conversations do not change.")
                     .font(.footnote).foregroundStyle(Color.textSecondary)
-            } else if error == nil {
-                ProgressView()
+            } else if loadError == nil {
+                LoadPending("Loading models…")
             }
-            if let error {
-                Text(error).font(.footnote).foregroundStyle(Color.textSecondary)
+            LoadWarnings(loadError) { await load() }
+            if let saveError {
+                Text(saveError).font(.footnote).foregroundStyle(Color.textSecondary)
             }
             HStack {
                 Button("Cancel") { dismiss() }
@@ -68,10 +70,11 @@ struct ModelPickerView: View {
                 Spacer()
                 Button("Use") {
                     saving = true
+                    saveError = nil
                     let back = once && model.isEmpty && chat.content?.chat?.model != nil ? menu?.own : nil
                     Task {
                         if await chat.setModel(back?.model ?? model, effort: back == nil ? effort : "", once: once) { dismiss() }
-                        else { error = chat.actionError?.message }
+                        else { saveError = chat.actionError?.message }
                         saving = false
                     }
                 }
@@ -85,14 +88,19 @@ struct ModelPickerView: View {
         .padding(.top, Design.Space.s12)            // clear of the sheet's grabber
         #endif
         .uxScreen("compose.model_picker")
-        .task {
-            do {
-                menu = try await store.client.chatModels(chat.instance)
-                once = chat.content?.chat?.model == nil
-                selectCurrent()
-            } catch {
-                if let failure = APIError.from(error) { self.error = failure.message }
-            }
+        .task { await load() }
+    }
+
+    private func load() async {
+        do {
+            let answer = try await store.client.chatModels(chat.instance)
+            guard !Task.isCancelled else { return }
+            menu = answer
+            loadError = nil
+            once = chat.content?.chat?.model == nil
+            selectCurrent()
+        } catch {
+            if !Task.isCancelled, let failure = APIError.from(error) { loadError = failure.message }
         }
     }
 

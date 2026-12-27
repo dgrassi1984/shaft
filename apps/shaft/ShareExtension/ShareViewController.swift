@@ -128,14 +128,19 @@ private final class ShareModel {
             }
             let client = APIClient(credential: credential)
             self.client = client
-            if case .value(let response, _) = try await client.instances() {
-                instances = response.instances
+            let result = try await client.instances()
+            guard !Task.isCancelled else { return }
+            guard case .value(let response, _) = result else {
+                error = "Could not read the instances."
+                return
             }
+            instances = response.instances
             let previous = UserDefaults.standard.string(forKey: "lastSharedInstance")
             selected = instances.first(where: { $0.name == previous })?.name ?? instances.first?.name ?? ""
             if instances.isEmpty { error = "No instances available. Open SHAFT to create one." }
         } catch {
-            self.error = APIError.from(error).map { $0.isUnpaired ? "Open SHAFT and pair it first" : $0.message }
+            guard !Task.isCancelled, let failure = APIError.from(error) else { return }
+            self.error = failure.isUnpaired ? "Open SHAFT and pair it first" : failure.message
         }
     }
 
@@ -213,6 +218,8 @@ private struct ShareCard: View {
                 ForEach(Array(model.content.refusalMessages.enumerated()), id: \.offset) { _, message in
                     Text(message).foregroundStyle(.red)
                 }
+            } else if model.instances.isEmpty {
+                if model.error == nil { ProgressView("Loading instances…") }
             } else {
                 Picker("To:", selection: $model.selected) {
                     ForEach(model.instances) { instance in Text(instance.name).tag(instance.name) }

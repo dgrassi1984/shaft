@@ -87,8 +87,7 @@ private struct ContactDocumentPicker: View {
     @State private var selected: [ContactTopicInput.Document]
     @State private var documents: [DocEntry]?
     @State private var search = ""
-    @State private var error: String?
-    @State private var retry = 0
+    @State private var read = ReadState()
     @Environment(\.dismiss) private var dismiss
 
     init(instance: String, client: APIClient, selected: [ContactTopicInput.Document],
@@ -108,12 +107,15 @@ private struct ContactDocumentPicker: View {
                 }
                 .listRowBackground(Color.elevated)
                 Section {
-                    if let documents {
-                        let matches = documents.filter { search.isEmpty || $0.path.localizedStandardContains(search) }
-                        if matches.isEmpty {
-                            Text(search.isEmpty ? "No Documents" : "No Matching Documents")
-                                .foregroundStyle(Color.textSecondary)
-                        }
+                    let matches = (documents ?? []).filter { search.isEmpty || $0.path.localizedStandardContains(search) }
+                    LoadWarnings(read.failure) { await load() }
+                    if read.isEmpty(hasRows: !matches.isEmpty) {
+                        Text(search.isEmpty ? "No Documents" : "No Matching Documents")
+                            .foregroundStyle(Color.textSecondary)
+                    } else if read.isPending(hasRows: !matches.isEmpty) {
+                        LoadPending("Loading documents…")
+                    }
+                    if !matches.isEmpty {
                         ForEach(matches) { document in
                             let included = selected.contains { $0.path == document.path }
                             Toggle(isOn: Binding(get: { included }, set: { on in
@@ -129,11 +131,6 @@ private struct ContactDocumentPicker: View {
                             }
                             .disabled(!included && (document.tooBig || selected.count >= 10))
                         }
-                    } else if let error {
-                        Text(verbatim: error).foregroundStyle(Color.warning)
-                        Button("Try Again") { retry += 1 }
-                    } else {
-                        ProgressView("Loading documents…")
                     }
                 }
                 .listRowBackground(Color.elevated)
@@ -152,13 +149,17 @@ private struct ContactDocumentPicker: View {
             }
         }
         .sheetFrame(minWidth: 360, minHeight: 360)
-        .task(id: retry) {
-            error = nil
-            do {
-                documents = try await client.docs(instance).docs
-            } catch {
-                if !Task.isCancelled { self.error = APIError.from(error)?.message ?? error.localizedDescription }
-            }
+        .task(id: instance) { await load() }
+    }
+
+    private func load() async {
+        do {
+            let answer = try await client.docs(instance).docs
+            guard !Task.isCancelled else { return }
+            documents = answer
+            read.succeed()
+        } catch {
+            if !Task.isCancelled { read.fail(error) }
         }
     }
 }

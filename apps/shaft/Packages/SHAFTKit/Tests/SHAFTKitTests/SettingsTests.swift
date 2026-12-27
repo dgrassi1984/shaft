@@ -311,6 +311,51 @@ struct SettingsTests {
         #expect(!owner.services.unsupported && owner.services.loadError == nil)
     }
 
+    @Test func usageFailureAndModelChangeClearEmptyAllowance() async throws {
+        let folder = try temporaryFolder("usage-read")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let usage = #"{"instance":"wisp","model":"new-model","periods":[],"cap":{"daily_usd":8},"unreadable_rows":0,"generated_at":"2026-12-10T16:00:00Z"}"#
+        let server = StubServer { request in
+            .json(200, request.path.hasPrefix("/app/v1/usage/") ? usage : settingsExample)
+        }
+        let owner = try makeOwner(server, folder: folder)
+        let store = owner.settings("wisp")
+        await store.load()
+        await store.loadUsage()
+        #expect(store.usageRead.isEmpty(hasRows: store.usage?.shownAllowances.isEmpty == false))
+
+        server.setAnswer { _ in .json(503, #"{"error":{"code":"down","message":"Offline"}}"#) }
+        await store.loadUsage()
+        #expect(store.usageRead.failure == "Offline")
+        #expect(!store.usageRead.isEmpty(hasRows: false))
+        #expect(store.usage?.model == "new-model")
+
+        server.setAnswer { request in
+            if request.path.hasPrefix("/app/v1/usage/") { throw URLError(.cancelled) }
+            return .json(200, settingsExample.replacingOccurrences(of: "new-model", with: "other-model"))
+        }
+        await store.load()
+        await store.loadUsage()
+        #expect(store.usage == nil)
+        #expect(store.usageRead == ReadState())
+    }
+
+    @Test func servicesDistinguishCancelledEmptyAndFailedReads() async {
+        let server = StubServer { _ in throw URLError(.cancelled) }
+        let store = ServicesStore(client: server.client)
+        await store.load()
+        #expect(store.servicesRead == ReadState())
+
+        server.setAnswer { _ in .json(200, #"{"services":[]}"#) }
+        await store.load()
+        #expect(store.servicesRead.isEmpty(hasRows: !store.services.isEmpty))
+
+        server.setAnswer { _ in .json(503, #"{"error":{"code":"down","message":"Offline"}}"#) }
+        await store.load()
+        #expect(store.servicesRead.failure == "Offline")
+        #expect(!store.servicesRead.isEmpty(hasRows: !store.services.isEmpty))
+    }
+
     @Test func servicesLoadExposesServerAndServiceVersions() async {
         let server = StubServer { _ in .json(200, serviceExample()) }
         let store = ServicesStore(client: server.client)
