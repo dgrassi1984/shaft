@@ -562,8 +562,8 @@ class Channel:
                 reuse = "kept" if extend else self._why_reopened(parts, old)
                 if old:
                     if not extend and not old.event.is_set():
-                        # Closed, not failed: whoever asked is gone (a Stop) or replaced. Reported as the plan's
-                        # failure, it sent the rest of the conversation to the fallback model (four times, 12-22..26).
+                        # Closed, not failed: whoever asked is gone (a Stop) or replaced. It was reported as
+                        # the plan's failure (four times, 12-22..26), which marks the plan down for the conversation.
                         old.error = self._failure(f"{self.label} step abandoned on rebuild", self.closed_error)
                         self._finish(old)
                 if old:
