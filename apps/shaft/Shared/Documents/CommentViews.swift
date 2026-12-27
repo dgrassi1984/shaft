@@ -88,7 +88,8 @@ struct CommentThreadView: View {
                 }
             }
             ForEach(thread.posts) { post in
-                PostView(post: post)
+                PostView(post: post, instance: (docs as? DocumentsStore)?.instance ?? (docs as? ArtifactsStore)?.instance,
+                         from: docs is DocumentsStore ? thread.doc : nil)
                 // The operator's own suggestions too: the instance decides them, and so may he.
                 if let store = docs as? DocumentsStore {
                     ForEach(post.suggestions) { suggestion in
@@ -276,10 +277,19 @@ struct QuotedPassage: View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var openCommentDocument: (@MainActor @Sendable (String) -> Void)? = nil
+}
+
 /// One post: who, when, how it went, its Markdown.
 struct PostView: View {
     let post: CommentPost
+    let instance: String?
+    let from: String?
     @Environment(ChatScreenModel.self) private var screen: ChatScreenModel?
+    @Environment(InstancesStore.self) private var instances: InstancesStore?
+    @Environment(FilePreview.self) private var preview: FilePreview?
+    @Environment(\.openCommentDocument) private var openDocument
 
     var status: String? {
         if post.mineUnsent { return String(localized: "not sent") }
@@ -310,11 +320,10 @@ struct PostView: View {
             .foregroundStyle(post.mineUnsent ? Color.warning : Color.textSecondary)
     }
 
-    /// A link to a document or an artifact in a post opens in the chat's side panel (a tab on the Mac); none opens
-    /// without a chat.
     private var opener: (@MainActor @Sendable (String) -> Void)? {
-        guard let screen else { return nil }
-        return { path in screen.openLinked(path) }
+        if let openDocument { return openDocument }
+        if let screen { return { path in screen.openLinked(path) } }
+        return nil
     }
 
     var body: some View {
@@ -323,7 +332,8 @@ struct PostView: View {
             Text("\(author) \(time)\(state)")
             if !post.text.isEmpty {
                 MarkdownText(source: post.text)
-                    .environment(\.openURL, ChatLink.action(instance: screen?.instance, open: opener))
+                    .environment(\.openURL, ChatLink.action(instance: instance, from: from, client: instances?.client,
+                                                       preview: preview, open: opener))
             }
         }
         .accessibilityElement(children: .contain)
@@ -409,6 +419,7 @@ struct CommentThreadsSheet: View {
     @Environment(DocumentsStore.self) private var docs
     @Environment(\.dismiss) private var dismiss
     @State private var composing: CommentDraft?
+    @State private var preview = FilePreview()
 
     private var threads: [CommentThread] { (docs.open?.threads ?? []).filter { ids.contains($0.id) } }
 
@@ -440,6 +451,8 @@ struct CommentThreadsSheet: View {
                 if let error = docs.error { DocumentStatus(text: error.message, color: Color.danger) }
             }
         }
+        .environment(preview)
+        .filePreview(preview)
         .sheetFrame()
         .presentationDetents([.medium, .large])
         .sheet(item: $composing) { draft in

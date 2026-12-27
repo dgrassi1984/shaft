@@ -1509,6 +1509,17 @@ instance's folder or the operator's inbox attachments, read without following a 
   file).
 - There are no server-side thumbnails: the app downsizes the image itself (`bytes` says what it will fetch).
 
+### `GET /app/v1/file/instance/<n>?path=<path>`
+
+The current bytes of a file in the instance's folder. Send the relative path as a URL-encoded query value.
+This route uses the web Files reader (`web._instance_file`), including the same exclusions, no-follow lookup,
+regular-file check and 100 MiB size limit.
+
+- **Response 200:** the bytes as `application/octet-stream` with `Content-Disposition: attachment`, the file's
+  URL-encoded name (`filename*=UTF-8''…`) and `Cache-Control: no-store`.
+- **Errors:** `403 forbidden` (the path is unavailable, including a missing file), `404 not_found` (unknown
+  instance) or `413 too_big`.
+
 ## 9. Feedback
 
 ### `POST /app/v1/feedback/<n>`

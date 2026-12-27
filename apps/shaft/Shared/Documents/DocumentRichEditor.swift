@@ -341,7 +341,7 @@ struct DocumentRichEditorView: PlatformViewRepresentable {
       const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
       if (!link || link.closest('[contenteditable="true"]')) return;
       const href = link.getAttribute('href') || '';
-      if (/^(https?|mailto|tel):/i.test(href) || href.startsWith('#')) return;
+      if (href.startsWith('#')) return;
       event.preventDefault();
       event.stopPropagation();
       window.webkit.messageHandlers.shaftEditor.postMessage({ type: 'link', href\(linkModifiers) });
@@ -443,6 +443,8 @@ struct DocumentSurface: View {
     /// Another document or an artifact a link in the page names (`ChatLink.document`).
     var openDocument: (String) -> Void = { _ in }
     @Environment(DocumentsStore.self) private var docs
+    @Environment(InstancesStore.self) private var instances
+    @Environment(FilePreview.self) private var preview
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
     @Environment(\.pageChrome) private var chrome
@@ -562,26 +564,11 @@ struct DocumentSurface: View {
                 }
                 bridge.onThreads = opened
                 bridge.onDecide = { id, accept in decide(id, accept: accept) }
-                bridge.onLink = { href in
-                    guard let target = linkTarget(href) else { return }
-                    #if os(macOS)
-                    if LinkWindows.click == .window {
-                        LinkWindows.open(target, instance: docs.instance, cid: docs.cid, archived: archived,
-                                         using: openWindow)
-                        return
-                    }
-                    #endif
-                    openDocument(target)
-                }
+                bridge.onLink = { href in followLink(href) }
             }
             #if os(macOS)
             .onChange(of: archived, initial: true) { _, archived in
-                bridge.onCommandLink = { href in
-                    if let target = linkTarget(href) {
-                        LinkWindows.follow(target, instance: docs.instance, cid: docs.cid, archived: archived,
-                                           click: .background, using: openWindow)
-                    }
-                }
+                bridge.onCommandLink = { href in followLink(href, background: true, archived: archived) }
             }
             #endif
             .confirmationDialog("Drop your changes to \(path)?", isPresented: Binding(
@@ -644,11 +631,27 @@ struct DocumentSurface: View {
         }
     }
 
-    /// What a link in the page opens in the app (`ChatLink.document`), resolved against this document.
-    private func linkTarget(_ href: String) -> String? {
-        let url = URL(string: href)
-            ?? href.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed).flatMap(URL.init(string:))
-        return url.flatMap { ChatLink.document($0, instance: docs.instance, from: path) }
+    private func followLink(_ href: String, background: Bool = false, archived: Bool? = nil) {
+        guard let url = URL(string: href)
+            ?? href.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed).flatMap(URL.init(string:)) else {
+            preview.error = String(localized: "This link can't be opened here: \(href)")
+            return
+        }
+        _ = ChatLink.follow(url, instance: docs.instance, from: path, client: instances.client, preview: preview) { target in
+            #if os(macOS)
+            if background {
+                LinkWindows.follow(target, instance: docs.instance, cid: docs.cid, archived: archived ?? self.archived,
+                                   click: .background, using: openWindow)
+                return
+            }
+            if LinkWindows.click == .window {
+                LinkWindows.open(target, instance: docs.instance, cid: docs.cid, archived: self.archived,
+                                 using: openWindow)
+                return
+            }
+            #endif
+            openDocument(target)
+        }
     }
 
     /// A comment on the text selected in the editor, anchored where it starts in the rendered text.

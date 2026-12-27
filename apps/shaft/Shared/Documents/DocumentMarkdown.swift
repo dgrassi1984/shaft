@@ -18,6 +18,10 @@ struct DocumentMarkdown: View {
     /// ⌘F in the document: the Mac searches this text (its MessageTextView).
     var find: PageFind? = nil
     @State private var marked: (sha: String, source: String)?
+    #if os(iOS)
+    @Environment(InstancesStore.self) private var instances
+    @Environment(FilePreview.self) private var preview
+    #endif
     #if os(macOS)
     @State private var problem: String?
     #endif
@@ -80,12 +84,9 @@ struct DocumentMarkdown: View {
                     opens(threads)
                     return .handled
                 }
-                // Another document or an artifact opens in the app, as a chat's link does; a relative path from here
-                if let path = ChatLink.document(url, instance: instance, from: doc.path) {
-                    actions.openDocument(path)
-                    return .handled
-                }
-                return ChatLink.opensOutside(url) ? .systemAction : .discarded
+                let followed = ChatLink.follow(url, instance: instance, from: doc.path, client: instances.client,
+                                               preview: preview, open: actions.openDocument)
+                return followed ? .handled : .discarded
             })
         #endif
     }

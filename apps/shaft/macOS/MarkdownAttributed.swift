@@ -444,7 +444,7 @@ enum MarkdownAttributed {
                 attributes[.link] = link
                 attributes[.backgroundColor] = MacColor.passage
                 attributes[.foregroundColor] = MacColor.textPrimary
-            } else if let link, ChatLink.isLink(link, inDocument: comments) {
+            } else if let link, ChatLink.isLink(link) {
                 attributes[.link] = link
                 if comments {
                     attributes[.foregroundColor] = MacColor.brand

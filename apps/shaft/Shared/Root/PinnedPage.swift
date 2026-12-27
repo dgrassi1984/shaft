@@ -34,6 +34,9 @@ struct PinnedPage: View {
             } else {
                 PinnedArtifact(client: store.client, instance: pin.instance, slug: pin.slug, archived: archived,
                                thread: thread, titled: titled, popOut: popOut)
+                    .environment(\.openCommentDocument, { @MainActor @Sendable path in
+                        open(SidebarPin.linked(path, instance: pin.instance))
+                    })
             }
         }
         .id(pin.id)

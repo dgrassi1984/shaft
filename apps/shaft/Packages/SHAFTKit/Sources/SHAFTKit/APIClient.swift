@@ -712,6 +712,15 @@ public final class APIClient: Sendable {
         return DownloadedFile(data: data, filename: Self.filename(response), mimeType: response.mimeType)
     }
 
+    public func instanceFile(_ instance: String, path: String) async throws -> DownloadedFile {
+        let route = "/app/v1/file/instance/\(instance)"
+        var request = makeRequest("GET", route, query: [URLQueryItem(name: "path", value: path)])
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = 300
+        let (data, response) = try await send(request, path: route)
+        return DownloadedFile(data: data, filename: Self.filename(response), mimeType: response.mimeType)
+    }
+
     // MARK: Feedback (§9)
 
     public func feedback(_ instance: String, _ body: FeedbackRequest) async throws -> FeedbackResponse {

@@ -87,6 +87,18 @@ class FixtureThreadRepliesTest(unittest.TestCase):
         return self.request(f"/app/v1/chat/{name}/send", body=body.encode(),
                             content_type="multipart/form-data; boundary=fixture")
 
+    def test_seeded_file_links_open_through_the_app_api(self):
+        paths = (("notes/private/Presentation.txt", b"October reconciliation summary."),
+                 ("attachments/report.md", b"# October report"))
+        items = self.request(f"/app/v1/chat/tundra/{THREAD}")["items"]
+        self.assertTrue(any(all(f"/i/tundra/file?path={path}" in (item.get("content") or "") for path, _ in paths)
+                            for item in items))
+        for path, first_line in paths:
+            response = self.web.respond(self.web.Request("GET", f"/app/v1/file/instance/tundra?path={path}", {
+                "host": "127.0.0.1:8899", "authorization": "Bearer " + self.token}))
+            self.assertEqual(response.status, 200, response.body)
+            self.assertTrue(response.body.startswith(first_line))
+
     def test_the_cycle_answer_shows_in_its_thread_and_not_in_from(self):
         answer = self.sent(f"/app/v1/chat/tundra/{THREAD}")["March reconciles: 3 lines moved."]
         self.assertIs(answer["from_cycle"], True)

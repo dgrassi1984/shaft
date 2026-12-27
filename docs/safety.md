@@ -601,6 +601,8 @@ never waited on. The policies below describe those helpers; they do not establis
 
 - **What goes out** (an attachment, an image for `describe_image`, a file the coder reads, a judge's evidence):
   a link anywhere on the way is refused, even one that stays inside the folder. To that reader a link is no file.
+- **Instance Files** (the web Files page and the native app's instance file route): both use
+  `web._instance_file`, which applies the web Files exclusions and opens regular files through `open_beneath`.
 - **A copy** (a battery exam's, a gate's scratch copy): a link that stays inside the copy, relative, its `..`
   first and no more of them than its folder is deep, is copied as the link it is, so the copy runs the code the
   instance runs; any other link is left out. The supervisor reads no link while copying; the copy's folders are

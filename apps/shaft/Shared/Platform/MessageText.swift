@@ -47,10 +47,13 @@ extension EnvironmentValues {
 struct MessageMarkdown: View {
     let source: String
     @Environment(ChatScreenModel.self) private var screen
+    @Environment(InstancesStore.self) private var instances: InstancesStore?
+    @Environment(FilePreview.self) private var preview: FilePreview?
 
     var body: some View {
         MarkdownText(source: source)
-            .environment(\.openURL, ChatLink.action(instance: screen.instance) { screen.openDocument($0) })
+            .environment(\.openURL, ChatLink.action(instance: screen.instance, client: instances?.client,
+                                               preview: preview) { screen.openDocument($0) })
     }
 }
 

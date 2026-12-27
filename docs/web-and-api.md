@@ -800,6 +800,7 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   the current bytes; `&open=1` opens recognized text types. Empty files download normally; unreadable paths
   show the reason. `secrets/`, `config.env`, `.git/`, `mail/` and `.browser/` are hidden and refused at every
   depth. Links, absolute paths and `..` are refused. Both routes require the tailnet login and paired browser.
+  The native apps read linked files with the same checks through their [Files API](app-api.md#8-files).
   Folder zip downloads are not available),
   **Commitments** (`/i/<name>/commitments`: scheduled plugin jobs with their frequency,
   last and next run, state, failures with back-off and last error, recent runs, open and overdue promises to the

@@ -265,6 +265,58 @@ struct ChatLinkTests {
         }
     }
 
+    /// The bug: a tap on a web Files link did nothing on iOS, and macOS drew it as plain text.
+    @Test func webFilesLinksOpenTheirInstanceFiles() throws {
+        for (link, path) in [
+            ("/i/tundra/file?path=notes/private/x/Presentation.txt&open=1", "notes/private/x/Presentation.txt"),
+            ("/i/tundra/file?path=notes/private/x/Essay.pdf", "notes/private/x/Essay.pdf"),
+        ] {
+            let url = try #require(URL(string: link))
+            #expect(ChatLink.route(url, instance: "tundra", from: nil) == .file(path))
+            #expect(ChatLink.isLink(url))
+        }
+    }
+
+    @Test func fileLinksResolveWithinTheirInstanceAndDocumentFolder() throws {
+        let cases: [(String, String?, ChatLink.Route)] = [
+            ("notes/private/a.pdf", nil, .file("notes/private/a.pdf")),
+            ("./notes/a.txt", nil, .file("notes/a.txt")),
+            ("/notes/a.pdf", nil, .file("notes/a.pdf")),
+            ("./figures/a.pdf", "plans/a.md", .file("notes/docs/plans/figures/a.pdf")),
+            ("notes/private/a.pdf", "plans/a.md", .file("notes/private/a.pdf")),
+            ("/i/tundra/file?path=notes%2Fdocs%2Fa.md&doc=ignored.md", nil, .document("a.md")),
+            ("/i/tundra/file?path=notes/artifacts/deck/index.html", nil, .document("notes/artifacts/deck/")),
+            ("/i/tundra/file?path=notes/private/r%C3%A9sum%C3%A9+%2B%26.pdf", nil,
+             .file("notes/private/résumé +&.pdf")),
+            ("/i/tundra/cycles?sort=recent#latest", nil, .page("/i/tundra/cycles?sort=recent#latest")),
+            ("/i/other/cycles", nil, .discard),
+            ("/i/other/file?path=notes/a.txt", nil, .discard),
+            ("/i/tundra/file?path=/notes/a.txt", nil, .discard),
+            ("/i/tundra/file?path=notes//a.txt", nil, .discard),
+            ("/i/tundra/file?path=notes/", nil, .discard),
+            ("/i/tundra/file?path=notes/%2E%2E/a.txt", nil, .discard),
+            ("/i/tundra/file?open=1", nil, .discard),
+            ("/i/tundra/file?path=notes/a%00.txt", nil, .discard),
+            ("notes//a.txt", nil, .discard),
+            ("../a.pdf", "plans/b.md", .discard),
+            ("#heading", "plans/b.md", .discard),
+        ]
+        for (link, from, expected) in cases {
+            let url = try #require(URL(string: link))
+            #expect(ChatLink.route(url, instance: "tundra", from: from) == expected, "\(link)")
+        }
+    }
+
+    @MainActor @Test func aDiscardedLinkExplainsItsDestinationAndAFragmentDoesNothing() throws {
+        let preview = FilePreview()
+        let action = ChatLink.action(instance: "tundra", preview: preview, open: nil)
+        action(try #require(URL(string: "#heading")))
+        #expect(preview.error == nil)
+        let destination = "/i/other/file?path=notes/a.txt"
+        action(try #require(URL(string: destination)))
+        #expect(preview.error?.contains(destination) == true)
+    }
+
     /// The Unread screen's replies had no link handler: a click on a document link went to the system, which showed
     /// "The application can't be opened. -50". The handler opens it in the app and hands the system only web links.
     @MainActor @Test func theUnreadLinkHandlerOpensDocumentsInTheAppNeverTheSystem() throws {
@@ -350,8 +402,8 @@ struct ChatLinkTests {
         }
         // In a chat there is no document to resolve against
         #expect(ChatLink.document(try #require(URL(string: "b.md"))) == nil)
-        #expect(ChatLink.isLink(try #require(URL(string: "../b.md")), inDocument: true))
-        #expect(!ChatLink.isLink(try #require(URL(string: "../b.md"))))
+        #expect(ChatLink.isLink(try #require(URL(string: "../b.md"))))
+        #expect(!ChatLink.isLink(try #require(URL(string: "#heading"))))
         #expect(ChatLink.isLink(try #require(URL(string: "/i/tundra/artifacts?a=x"))))
     }
 
@@ -365,14 +417,16 @@ struct ChatLinkTests {
         }
     }
 
-    @Test @MainActor func unsupportedChatLinksRenderAsPlainText() throws {
+    @Test @MainActor func chatLinksRenderAsClickableEvenIfFollowingThemWouldBeRefused() throws {
         let rendered = MarkdownAttributed.render(
-            "[x](notes/journal.md) and [y](notes/docs/a.md) and [z](https://example.com)", scale: 1)
-        for (word, target) in [("x", nil), ("y", "notes/docs/a.md"), ("z", "https://example.com")] {
+            "[file](notes/journal.md) [doc](notes/docs/a.md) [web](https://example.com) "
+                + "[page](/i/tundra/cycles) [other](/i/other/cycles)", scale: 1)
+        for (word, target) in [("file", "notes/journal.md"), ("doc", "notes/docs/a.md"), ("web", "https://example.com"),
+                               ("page", "/i/tundra/cycles"), ("other", "/i/other/cycles")] {
             let range = (rendered.text.string as NSString).range(of: word)
             try #require(range.location != NSNotFound)
             let link = rendered.text.attribute(.link, at: range.location, effectiveRange: nil) as? URL
-            #expect(link == target.flatMap { URL(string: $0) })
+            #expect(link == URL(string: target))
         }
     }
 }

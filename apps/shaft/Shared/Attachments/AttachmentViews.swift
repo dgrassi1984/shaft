@@ -108,6 +108,15 @@ final class AttachmentLoader {
         return local
     }
 
+    /// An instance can edit a linked file between taps.
+    func instanceFile(_ path: String, instance: String, client: APIClient) async throws -> URL {
+        let generation = generation
+        let file = try await client.instanceFile(instance, path: path)
+        guard generation == self.generation else { throw CancellationError() }
+        let name = file.filename ?? (path as NSString).lastPathComponent
+        return try Self.write(file.data, name: name, key: UUID().uuidString)
+    }
+
     static func safeName(_ name: String) -> String {
         let safe = name.replacingOccurrences(of: "/", with: "_")
         return safe.isEmpty || safe == "." || safe == ".." ? "file" : safe
@@ -133,12 +142,14 @@ final class FilePreview {
     var url: URL?
     var page: MarkdownPage?
     var loading: String?
+    private(set) var downloadingLink = false
     var error: String? { didSet { wordFallback = nil } }
     private(set) var wordFallback: Attachment?
 
     var showing: Bool { url != nil || page != nil }
 
     func open(_ attachment: Attachment, client: APIClient) {
+        guard !downloadingLink else { return }
         loading = attachment.name
         Task {
             do {
@@ -149,6 +160,24 @@ final class FilePreview {
                 if let failure = APIError.from(error) { self.error = "Could not open \(attachment.name): \(failure.message)" }
             }
             loading = nil
+        }
+    }
+
+    func openInstanceFile(_ path: String, instance: String, client: APIClient) {
+        guard loading == nil, !showing else { return }
+        loading = (path as NSString).lastPathComponent
+        downloadingLink = true
+        error = nil
+        Task {
+            defer {
+                loading = nil
+                downloadingLink = false
+            }
+            do {
+                show(try await AttachmentLoader.shared.instanceFile(path, instance: instance, client: client))
+            } catch {
+                if let failure = APIError.from(error) { self.error = failure.message }
+            }
         }
     }
 

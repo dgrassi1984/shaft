@@ -1,4 +1,3 @@
-import SHAFTKit
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -97,13 +96,6 @@ struct StatusLine: View {
         .padding(.horizontal, Design.Space.gutter)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isError ? [] : .updatesFrequently)
-    }
-}
-
-/// The base URL's web page for a path (`/i/tundra/activity`, `/services`): failure links open in the browser.
-extension ServerCredential {
-    func webURL(_ path: String) -> URL? {
-        URL(string: path, relativeTo: baseURL)?.absoluteURL
     }
 }
 

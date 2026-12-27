@@ -248,7 +248,7 @@ struct ChatScreen: View {
             }
         }
         #endif
-        .filePreview(preview)
+        .filePreview(preview, wordClient: store.client)
         .alert(screen.confirmRetry?.confirm ?? "", isPresented: Binding(
             get: { screen.confirmRetry != nil }, set: { if !$0 { screen.confirmRetry = nil } })) {
             Button("Send it again") {
@@ -256,15 +256,6 @@ struct ChatScreen: View {
                 screen.confirmRetry = nil
             }
             Button("Cancel", role: .cancel) { screen.confirmRetry = nil }
-        }
-        .alert(preview.error ?? "", isPresented: Binding(get: { preview.error != nil },
-                                                         set: { if !$0 { preview.error = nil } })) {
-            if let attachment = preview.wordFallback {
-                Button { preview.open(attachment, client: store.client) } label: {
-                    Text("Preview", tableName: "Deck")
-                }
-            }
-            Button("OK", role: .cancel) {}
         }
         .threadGroupPrompts(groupActions)
         .alert("Rename the thread", isPresented: $renaming) {

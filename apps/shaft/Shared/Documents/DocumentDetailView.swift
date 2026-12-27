@@ -8,7 +8,7 @@ struct DocumentActions {
     var openThread: Binding<String?> = .constant(nil)
     var hasQuotes: () -> Bool = { false }
     var reply: (String) -> Void
-    var openDocument: (String) -> Void = { _ in }
+    var openDocument: @MainActor @Sendable (String) -> Void = { _ in }
 
     var quoteTitle: String {
         hasQuotes() ? String(localized: "+ Quote") : String(localized: "\u{21A9}\u{FE0E} Reply")
@@ -43,6 +43,7 @@ struct DocumentDetailView: View {
     @Environment(InstancesStore.self) private var instances
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var preview = FilePreview()
     @State private var renameTarget: PageRenameTarget?
     @State private var renameProblem: String?
     @State private var editing = false
@@ -306,6 +307,9 @@ struct DocumentDetailView: View {
                     .transition(.move(edge: .trailing))
             }
         }
+        .environment(preview)
+        .environment(\.openCommentDocument, actions.openDocument)
+        .filePreview(preview)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { outerWidth = $0 }
         .uxScreen(uxName, visible: active && !poppedOutOnPhone)
         .navigationTitle(windowTitle ?? title)
@@ -430,6 +434,7 @@ struct DocumentDetailView: View {
         .sheet(item: $tapped) { tapped in
             CommentThreadsSheet(ids: tapped.ids, rendered: rendered, archived: actions.archived)
                 .environment(docs)
+                .environment(\.openCommentDocument, actions.openDocument)
         }
         .sheet(isPresented: $history) { DocumentHistory(path: path, docs: docs) }
         .confirmationDialog("Accept all applicable suggestions?", isPresented: $confirmAcceptAll, titleVisibility: .visible) {

@@ -1,4 +1,5 @@
 import Foundation
+import SHAFTKit
 import Testing
 
 @MainActor
@@ -24,6 +25,22 @@ struct FilePreviewTests {
         #expect(preview.url == url)
         #expect(preview.page == nil)
         #expect(preview.showing)
+    }
+
+    @Test func aDoubleTapDownloadsOnceAndShowsTheServerRefusal() async throws {
+        let server = SetupStub()
+        server.answer { _ in .init(403, #"{"error":{"code":"forbidden","message":"It is no longer available."}}"#) }
+        let client = APIClient(credential: server.credential, session: server.session)
+        let preview = FilePreview()
+        let path = "notes/private/report.md"
+        preview.openInstanceFile(path, instance: "tundra", client: client)
+        preview.openInstanceFile(path, instance: "tundra", client: client)
+        #expect(preview.loading == "report.md")
+        for _ in 0..<400 where preview.downloadingLink { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(server.requests.count == 1)
+        #expect(preview.loading == nil)
+        #expect(preview.error?.contains("It is no longer available.") == true)
+        #expect(!preview.showing)
     }
 
     @Test func closingLeavesNothingShowing() throws {

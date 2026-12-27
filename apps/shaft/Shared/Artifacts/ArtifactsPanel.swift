@@ -665,6 +665,7 @@ struct ArtifactComments: View {
     var openThread: Binding<String?>? = nil
     @Environment(ChatScreenModel.self) private var screen: ChatScreenModel?
     @State private var expanded = false
+    @State private var preview = FilePreview()
     @State private var composing: CommentDraft?
     @State private var scrollTo: String?
 
@@ -775,6 +776,8 @@ struct ArtifactComments: View {
             }
         }
         .background(Color.elevated)
+        .environment(preview)
+        .filePreview(preview)
         .sheet(item: $composing) { draft in
             CommentComposer(draft: draft, docs: artifacts, target: slug)
         }
