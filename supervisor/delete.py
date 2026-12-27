@@ -195,6 +195,24 @@ def _all(*fns):
     return fn
 
 
+def _telegram_edits(name: str) -> list[Edit]:
+    from . import telegram
+
+    def telegram_state(data):
+        taken = _all(_pop("bots", name), _pop("offsets", name), _pop("pending", name), _pop("requests", name), _pop("failures", name),
+                     _pop("quarantined", name))(data) or []
+        if isinstance(data, dict):
+            for key in ("questions", "replies"):
+                refs = data.get(key) or {}
+                gone = {k: refs.pop(k) for k in [k for k in refs if k.partition(":")[0] == name]}
+                if gone:
+                    taken.append({key: gone})
+        return taken or None
+
+    return [Edit(SUP_DIR / file, _json(telegram_state), telegram.editing_lock)
+            for file in (telegram.BACKUP, telegram.STATE)]
+
+
 def shared_edits(name: str) -> list[Edit]:
     from . import autonomy, battery, consult, jobs, reminders
     s = SUP_DIR
@@ -206,13 +224,6 @@ def shared_edits(name: str) -> list[Edit]:
             data["reported"] = [n for n in data["reported"] if n != name]
             taken.append({"reported": name})
         return taken or None
-
-    def telegram_state(data):
-        taken = _all(_pop("bots", name), _pop("offsets", name), _pop("pending", name), _pop("requests", name), _pop("failures", name),
-                     _pop("quarantined", name))(data) or []
-        qs = data.get("questions") or {}
-        gone = {k: qs.pop(k) for k in [k for k in qs if k.split(":")[0] == name]}
-        return taken + ([{"questions": gone}] if gone else []) or None
 
     def dismissed(data):
         if not isinstance(data, list):
@@ -259,7 +270,7 @@ def shared_edits(name: str) -> list[Edit]:
              Edit(s / "battery" / "schedule.json", _json(_pop(name)), battery.schedule_lock),
              Edit(s / "recaps.json", _json(_pop(name))),
              Edit(s / "evals" / "surprise-baseline.json", _json(_pop("instances", name))),
-             Edit(s / "telegram.json", _json(telegram_state)),
+             *_telegram_edits(name),
              Edit(s / "top_dismissed.json", _json(dismissed)),
              Edit(s / "web" / "artifact-pins.json", _json(pins), lambda: order._lock),
              # its reminders (reminders.py): a later instance of the same name never gets the deleted one's
@@ -451,7 +462,7 @@ Its Telegram bot token is not here: `shaft telegram token {name}` sets one again
 
 def delete(name: str, *, keep_archive: bool = True, say=print) -> int:
     """Remove the instance (refusals raise Refused). The caller has asked for the confirmation."""
-    from . import browser, kill, mind, pinned_cards, work
+    from . import browser, kill, mind, pinned_cards, telegram, work
     from .runner import Busy, end_warm, run_lock
     if not NAME_RE.match(name) or name == "operator":
         raise Refused(f"not an instance name: {name!r}")
@@ -478,8 +489,16 @@ def delete(name: str, *, keep_archive: bool = True, say=print) -> int:
                 + (f"; archived to {_shown(where)}" if where else "; no archive (--no-archive)"))
             if found.folder:
                 browser.sweep(found.folder)   # no orphaned Chromium keeps its profile open
+            telegram_edits = _telegram_edits(name)
+            telegram_paths = {e.path for e in telegram_edits}
             for edit, _ in found.edits:
-                _edit(edit, apply=True)
+                if edit.path not in telegram_paths:
+                    _edit(edit, apply=True)
+            if any(path.exists() for path in telegram_paths):
+                # Recheck both under one lock: a new save may have populated the backup since find().
+                with telegram.editing_lock():
+                    for edit in telegram_edits:
+                        _edit(edit, apply=True)
             if found.token:
                 _env_drop(_env_key(name))
             for p in found.files:

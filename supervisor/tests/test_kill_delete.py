@@ -383,7 +383,9 @@ class DeleteTest(unittest.TestCase):
         (s / "supervisor.log").write_text("[2026-10-20 10:00:00] kdx: start live\n[2026-10-20 10:00:01] kdx-2: start\n"
                                           "[2026-10-20 10:00:02] web: chat with kdx\n")
         (s / "telegram.json").write_text(json.dumps({"bots": {"kdx": "kbot", "kdx-2": "k2"}, "offsets": {"kdx": 3},
-                                                     "questions": {"kdx:4": "f", "kdx-2:5": "g"}, "paired": {}}))
+                                                     "questions": {"kdx:4": "f", "kdx-2:5": "g"},
+                                                     "replies": {"kdx:4": "f", "kdx-2:5": "g"}, "paired": {}}))
+        shutil.copyfile(s / "telegram.json", s / "telegram.json.bak")
         (s / "schedule.json").write_text(json.dumps({"wakes": {"kdx": "t", "kdx-2": "t"}, "sleep": "t"}))
         (s / "recaps.json").write_text(json.dumps({"kdx": {}, "kdx-2": {}}))
         (s / "top_dismissed.json").write_text(json.dumps(["cap:kdx:usd:2026-10-20", "cap:kdx-2:usd:2026-10-20",
@@ -392,13 +394,14 @@ class DeleteTest(unittest.TestCase):
             st.update({"jobs": {"kdx": {}, "kdx-2": {}}, "wake": {"kdx": {}}, "reported": ["kdx", "kdx-2"]})
         (self.project / ".env").write_text("OTHER=1\nTELEGRAM_TOKEN_KDX=secret\nTELEGRAM_TOKEN_KDX_2=s2\n")
         for shared in ("cloud_usage.jsonl", "judge_usage.jsonl", "messages.jsonl", "trial_usage.jsonl", "supervisor.log",
-                       "telegram.json", "schedule.json", "recaps.json", "top_dismissed.json"):
+                       "telegram.json", "telegram.json.bak", "schedule.json", "recaps.json", "top_dismissed.json"):
             self.theirs.append(s / shared)
 
     def rows(self, f: str) -> list:
         return [json.loads(l) for l in (self.sup / f).read_text().splitlines() if l.startswith("{")]
 
     def test_delete_removes_every_trace_and_keeps_an_archive(self):
+        """Deleting an instance used to leave its Telegram entries in the backup, ready to be restored."""
         said = []
         self.assertEqual(delete.delete("kdx", say=said.append), 0)
         # gone: folder, branch, mind store, every file of its, its rows and entries, its token
@@ -416,6 +419,8 @@ class DeleteTest(unittest.TestCase):
         self.assertTrue(lines[2].endswith("delete kdx: done") or "delete kdx by operator" in lines[2])   # the record
         tg = json.loads((self.sup / "telegram.json").read_text())
         self.assertEqual((tg["bots"], tg["offsets"], tg["questions"]), ({"kdx-2": "k2"}, {}, {"kdx-2:5": "g"}))
+        self.assertEqual(json.loads((self.sup / "telegram.json.bak").read_text()), tg)
+        self.assertEqual(tg["replies"], {"kdx-2:5": "g"})
         self.assertEqual(json.loads((self.sup / "schedule.json").read_text())["wakes"], {"kdx-2": "t"})
         self.assertEqual(json.loads((self.sup / "recaps.json").read_text()), {"kdx-2": {}})
         self.assertEqual(json.loads((self.sup / "top_dismissed.json").read_text()),
