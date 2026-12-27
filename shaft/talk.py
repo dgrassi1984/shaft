@@ -398,6 +398,43 @@ LEANT = re.compile(r"((`{3,}|~{3,}).*?(?:\2|\Z)|(`{1,2})(?!`)[^\n]*?(?<!`)\3(?!`
 
 
 OPERATORS = {"drive", "corrections"}   # of prompts.sources: what the operator wants of me, never left out of a prompt
+SOURCE_LABELS = ("self_model", "personality", "skills", "facts", "digests", "goals", "improvement",
+                 "projects", "corrections", "drive", "surprises", "promises", "sleep")
+
+
+def _lost(held: dict, reason: str, **details) -> None:
+    """Note why the open model session, or its prompt, is given up: the next spoken reply reports it with its timings
+    (view.prepared), so a slow first word can be explained. Fixed labels, roles and lengths, never words."""
+    pending = held.setdefault("lost", [])
+    if len(pending) < 8:
+        entry = {"reason": reason, **details}
+        if entry not in pending:
+            pending.append(entry)
+
+
+def _prompt_lost(held: dict, was: tuple, now: tuple) -> None:
+    """The kept prompt is written again: which parts of it changed."""
+    if was[0] != now[0]:
+        try:
+            before, after = json.loads(was[0]), json.loads(now[0])
+            details = {}
+            for name, old, new in zip(("voice", "cowork", "tones", "app", "app_rules", "specs"), before, after):
+                if old == new:
+                    continue
+                details[name] = True
+                if name == "app_rules":
+                    details.update(old_rules_len=len(old), new_rules_len=len(new))
+                elif name == "specs":
+                    old_specs = {spec["function"]["name"]: spec for spec in old}
+                    new_specs = {spec["function"]["name"]: spec for spec in new}
+                    details["specs_changed"] = sum(old_specs.get(k) != new_specs.get(k)
+                                                   for k in old_specs.keys() | new_specs.keys())
+            _lost(held, "asked", **details)
+        except (ValueError, RecursionError, TypeError, KeyError):
+            _lost(held, "asked")
+    sections = [k for k in SOURCE_LABELS if was[1].get(k) != now[1].get(k)]
+    for i in range(0, len(sections), 11):
+        _lost(held, "sources", **dict.fromkeys(sections[i:i + 11], True))
 
 
 def _session_open(cfg, held: dict) -> bool:
@@ -437,6 +474,7 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
             held["changed"] = changed
             return held["system"]
         held.pop("changed", None)
+        _prompt_lost(held, was, now)
 
     at = clock.now() if held is not None else None
     mode = prompts.API_MODE.format(operator=cfg.OPERATOR_NAME, app=app,
@@ -525,8 +563,12 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
             # already ranked stale. Recorded whatever they met: the operator said it.
             state.append_episode({"kind": "talk", "talk_id": talk_id, "role": "user", "content": asked,
                                   "via": app, **spoken, **({"manner": manner} if manner else {})})
+        lost = held.get("lost") if voice and held is not None else None
         view.prepared(**{name: round(b - a, 2) for name, a, b in zip(("context_s", "recall_s", "corrections_s"),
-                                                                     laps, laps[1:])})
+                                                                     laps, laps[1:])},
+                      **({"lost": lost} if lost else {}))
+        if lost:
+            held.pop("lost")
     turn = [{"role": "system", "content": system}, *_opened(held, system, toolbox, dialogue)]
     log_start = len(toolbox.log)
     interjections = Interjections(cfg, state, talk_id, app, view)
@@ -535,11 +577,13 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
     if held is not None and (reply is None or reply.tool_calls or toolbox.reply_plan.get("cut")):
         held["open"] = None      # stopped half way, at a tool call, or ended with fewer tools: not one to go on from
         held.pop("changed_said", None)
+        _lost(held, "stopped" if reply is None else "tool_calls" if reply.tool_calls else "cut")
     elif held is not None and _session_open(cfg, held):
         held["thread"] = [*said_before, ("assistant", (reply.said or reply.content or "").strip())]      # _own_words
         if view.reopened and held.pop("changed_said", None):
             held["open"] = None  # the model started again from the conversation, without the changes earlier messages
             #                      told it: the prompt is written again, and its session opened, before the next one
+            _lost(held, "reopened_after_changes")
     if reply is not None:
         archive_read_inbox(state, toolbox.log[log_start:])
         said = TONE_MARK.sub("", reply.content or "") if voice else reply.content
@@ -646,6 +690,7 @@ def _open(cfg, client: Client, toolbox: Toolbox, request: dict, held: dict) -> N
                           tools=_offered(toolbox),
                           **({"reasoning_effort": effort} if (effort := cfg.VOICE_REASONING_EFFORT) else {}))
     if reply.tool_calls:          # it did something else: the next request starts a session of its own, as before
+        _lost(held, "opening_tool_calls")
         return
     held.pop("thread", None)
     held.update(open=key, opening=([ask, {"role": "assistant", "content": reply.content}], _words(so_far)))
@@ -660,6 +705,15 @@ def _words(dialogue: list[dict]) -> list[tuple[str, str]]:
     return [(m["role"], m["content"].strip()) for m in dialogue]
 
 
+def _history_lost(held: dict, reason: str, old: list[tuple[str, str]], new: list[tuple[str, str]]) -> None:
+    """Where the conversation the session knows (`old`) and the one asked about (`new`) stop agreeing: no words of it."""
+    at = next((i for i, (a, b) in enumerate(zip(old, new)) if a != b), min(len(old), len(new)))
+    (old_role, old_text), (new_role, new_text) = ((side[at] if at < len(side) else ("none", "")) for side in (old, new))
+    _lost(held, reason, same_first=at, old_items=len(old), new_items=len(new), old_role=old_role, new_role=new_role,
+          old_len=len(old_text), new_len=len(new_text), only_spaces=old_role == new_role
+          and "".join(old_text.split()) == "".join(new_text.split()))
+
+
 def _goes_on(held: dict, dialogue: list[dict]) -> None:
     """Forget the open model session when this conversation cannot go on in it (something before my last answer reads
     otherwise, or was said since it was opened): it is read all again anyway, so the prompt is written again too, and
@@ -672,6 +726,12 @@ def _goes_on(held: dict, dialogue: list[dict]) -> None:
     held["open"] = None
     for name in ("prepared", "changed_said"):
         held.pop(name, None)
+    if opening:
+        _history_lost(held, "opening_differs", opening[1], now)
+    elif thread:
+        _history_lost(held, "thread_differs", thread, now)
+    else:
+        _lost(held, "no_thread")
 
 
 def _own_words(thread: list[tuple[str, str]], as_shown: str | None, dialogue: list[dict]) -> list[dict]:
@@ -705,7 +765,13 @@ def _opened(held: dict | None, system: str, toolbox: Toolbox, dialogue: list[dic
     key = hash((system, json.dumps(_offered(toolbox), default=str)))
     opening, so_far = held.pop("opening", None) or (None, None)
     thread, shown = held.pop("thread", None), held.pop("shown", None)
-    if held.get("open") != key or so_far != _words(dialogue[:-1]):
+    opened_key = held.get("open")
+    if opened_key != key or so_far != (now := _words(dialogue[:-1])):
+        if opening and opened_key is not None:  # an earlier reset already recorded its reason
+            if opened_key != key:
+                _lost(held, "opening_key")
+            else:
+                _history_lost(held, "opening_differs", so_far, now)
         opening = None
         if held.get("open") == key and thread:
             dialogue = _own_words(thread, shown, dialogue)
@@ -720,11 +786,13 @@ def prepare(cfg, state: State, request: dict, held: dict, client: Client | None 
     heard, so the reply finds them ranked (memory._rankings); when nothing is being said yet, the model session is
     opened too (_open). It consumes nothing that is said once (_turn_context).
     Returns the new `held`: one that failed or was stopped half way leaves the old one as it was."""
+    held.setdefault("lost", [])  # A failed warm-up leaves its diagnostics for the reply.
     ready = {k: v for k, v in held.items() if k != "prepared"}
     talk_id = str(request.get("talk_id") or "")
     toolbox = _answer_toolbox(cfg, state, talk_id)
     if request.get("changed") is True and not ready.get("thread"):
         ready["open"] = None      # the open model session still holds the unheard answer
+        _lost(ready, "changed")
     if (so_far := _dialogue(request)) and _session_open(cfg, ready):
         _goes_on(ready, so_far)   # an answer cut where he interrupted it is told with the next message (_own_words)
     with surprises.parsed_once(keep=True):
@@ -739,8 +807,9 @@ def prepare(cfg, state: State, request: dict, held: dict, client: Client | None 
         try:
             _open(cfg, client, toolbox, request, ready)
         except KeyboardInterrupt:     # the operator's message came first: the rest is ready for it
-            pass
+            _lost(ready, "opening_stopped")
         except Exception as e:        # the reply opens it, as before
+            _lost(ready, "opening_error")
             print(f"voice warm-up: model session not opened ({type(e).__name__}: {e})", file=sys.stderr)
     return ready
 
