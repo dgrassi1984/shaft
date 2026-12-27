@@ -91,14 +91,13 @@ struct ContactConversation: View {
                                  by: \.waitingReplyParent)
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: Design.Space.s16) {
-                if let error = store.loadError {
-                    Text(verbatim: error).foregroundStyle(Color.warning)
-                    Button("Try Again") { Task { await store.refresh() } }
-                }
-                if store.answer == nil && store.loadError == nil {
-                    ProgressView("Loading Conversation…")
-                }
-                if store.answer != nil, messages.isEmpty {
+                LoadWarnings(store.messagesRead.failure) { await store.retry() }
+                    .disabled(store.refreshing || store.busy)
+                if store.messagesRead.isPending(hasRows: !messages.isEmpty) {
+                    LoadPending("Loading Conversation…")
+                } else if store.messagesRead.isUpdating(hasRows: !messages.isEmpty) {
+                    LoadUpdating()
+                } else if store.messagesRead.isEmpty(hasRows: !messages.isEmpty) {
                     Text("No messages yet.").foregroundStyle(Color.textSecondary)
                         .frame(maxWidth: .infinity)
                 }

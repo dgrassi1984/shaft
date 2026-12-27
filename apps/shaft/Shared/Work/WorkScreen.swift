@@ -320,7 +320,9 @@ struct WorkScreen: View {
         }
         .task(id: selection) {
             guard case .work(let key) = selection else { return }
-            if store.detailKey != key { await store.loadDetail(key) }
+            if store.detailKey != key || store.detailRead.isPending(hasRows: false) {
+                await store.loadDetail(key)
+            }
             if !Task.isCancelled, selection == .work(key),
                let resolved = store.detailKey, resolved != key {
                 selection = .work(resolved)
@@ -1370,40 +1372,35 @@ private struct WorkHistoryView: View {
     @State private var retry = 0
     @State private var activeRequest: Request?
     @State private var loadGeneration = 0
-    @State private var phase: Phase = .loading
+    @State private var entries: [WorkEntry] = []
+    @State private var read = ReadState()
+
+    private struct Scope: Hashable {
+        let store: ObjectIdentifier
+        let instances: [String]
+    }
 
     private struct Request: Hashable {
-        let instances: [String]
+        let scope: Scope
         let retry: Int
     }
 
-    private enum Phase {
-        case loading, idle
-        case loaded([WorkEntry])
-        case failed(String)
-    }
-
     var body: some View {
-        let request = Request(instances: instances, retry: retry)
+        let scope = Scope(store: ObjectIdentifier(store), instances: instances)
+        let request = Request(scope: scope, retry: retry)
+        let state = activeRequest == request ? read : ReadState()
         VStack {
             TextField("Search all work", text: $query)
                 .padding()
             if let inventoryError {
-                LoadWarnings(failures: ["": inventoryError], showInstance: false, retry: retryInventory)
+                LoadWarnings(inventoryError, retry: retryInventory)
                     .padding(.horizontal)
             }
-            switch activeRequest == request ? phase : .loading {
-            case .loading:
-                LoadPending("Loading work…")
-            case .idle:
-                EmptyView()
-            case .failed(let message):
-                LoadWarnings(failures: ["": message], showInstance: false) { retry += 1 }
+            if let failure = state.failure {
+                LoadWarnings(failure) { retry += 1 }
                     .padding(.horizontal)
-                Spacer()
-            case .loaded(let entries):
-                historyList(entries)
             }
+            historyList(activeRequest?.scope == scope ? entries : [], read: state)
         }
         .uxScreen("work.all")
         .navigationTitle("All work")
@@ -1411,23 +1408,27 @@ private struct WorkHistoryView: View {
     }
 
     @ViewBuilder
-    private func historyList(_ entries: [WorkEntry]) -> some View {
+    private func historyList(_ entries: [WorkEntry], read: ReadState) -> some View {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let matches = entries.filter { entry in
             search.isEmpty || [entry.instance, entry.row.title, entry.row.change, entry.row.why, entry.row.group?.name ?? ""].contains {
                 $0.localizedCaseInsensitiveContains(search)
             }
         }
-        if matches.isEmpty && inventoryPending {
+        let hasRows = !matches.isEmpty
+        if read.isPending(hasRows: hasRows) || (!hasRows && inventoryPending && read.failure == nil) {
             LoadPending("Loading work…")
         } else {
-            historyRows(matches, showEmpty: inventoryError == nil, searching: !search.isEmpty)
+            if read.isUpdating(hasRows: hasRows) || (hasRows && inventoryPending && read.failure == nil) {
+                LoadUpdating()
+            }
+            historyRows(matches, showEmpty: read.isEmpty(hasRows: hasRows) && inventoryError == nil, searching: !search.isEmpty)
         }
     }
 
     private func historyRows(_ matches: [WorkEntry], showEmpty: Bool, searching: Bool) -> some View {
         List {
-            if matches.isEmpty && showEmpty {
+            if showEmpty {
                 Text(searching ? "No work matches your search." : "No work yet.")
                     .foregroundStyle(Color.textSecondary)
                     .listRowBackground(Color.clear)
@@ -1477,18 +1478,17 @@ private struct WorkHistoryView: View {
         guard !Task.isCancelled else { return }
         loadGeneration += 1
         let generation = loadGeneration
+        if activeRequest?.scope != request.scope { entries = [] }
         activeRequest = request
-        phase = .loading
+        read.reset()
         do {
-            let entries = try await store.history(instances: request.instances)
-            if loadGeneration == generation { phase = Task.isCancelled ? .idle : .loaded(entries) }
+            let loaded = try await store.history(instances: request.scope.instances)
+            guard !Task.isCancelled, loadGeneration == generation else { return }
+            entries = loaded
+            read.succeed()
         } catch {
-            guard loadGeneration == generation else { return }
-            if !Task.isCancelled, let error = APIError.from(error) {
-                phase = .failed(error.message)
-            } else {
-                phase = .idle
-            }
+            guard !Task.isCancelled, loadGeneration == generation else { return }
+            read.fail(error)
         }
     }
 }

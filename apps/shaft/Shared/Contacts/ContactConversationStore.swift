@@ -14,7 +14,13 @@ final class ContactConversationStore {
     private(set) var hasEarlier = false
     private(set) var refreshing = false
     private(set) var busy = false
-    private(set) var loadError: String?
+    private(set) var messagesRead = ReadState()
+    private var failedRead: (earlier: Bool, force: Bool)?
+
+    func retry() async {
+        guard let failedRead else { return }
+        await refresh(earlier: failedRead.earlier, force: failedRead.force)
+    }
 
     init(client: APIClient, id: String) {
         self.client = client
@@ -68,10 +74,16 @@ final class ContactConversationStore {
             self.etag = etag
             older = history
             hasEarlier = page.more
-            loadError = nil
+            // Polling the recent messages cannot resolve a failed request for more history.
+            if earlier || failedRead?.earlier != true {
+                messagesRead.succeed()
+                failedRead = nil
+            }
             return true
         } catch {
-            if revision == self.revision, !Task.isCancelled { loadError = APIError.from(error)?.message }
+            guard revision == self.revision, !Task.isCancelled, let failure = APIError.from(error) else { return false }
+            messagesRead.fail(failure)
+            failedRead = (earlier, force)
             return false
         }
     }
@@ -90,7 +102,10 @@ final class ContactConversationStore {
             hasEarlier = answer.more
         }
         self.answer = answer
-        loadError = nil
+        if failedRead?.earlier != true {
+            messagesRead.succeed()
+            failedRead = nil
+        }
     }
 }
 
