@@ -2606,7 +2606,7 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
         boxes = [] if reply.get("waiting") else maps.shown(chat["instance"], cid, reply.get("maps_started") or reply.get("started"))
         quiet = not boxes and not note and reaction_only(chat, reply, answer)
         chat["turns"].append({"role": "assistant", "content": answer.strip(), "ts": _now(), "reply_id": relay.id,
-                              **({"talk_closed": "before"} if talk_closed else {}),
+                              "talk_closed": "before" if talk_closed else "",
                               **({"delivery": how} if how else {}),
                               **({"tag": tag} if tag else {}), **({"marked": marked.strip()} if marked else {}),
                               **({"reaction_only": True} if quiet else {}),
@@ -2652,9 +2652,6 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
                 t.pop("deck_notice_block", None)
         for t in late:
             t["after"] = assistant_index          # read after this answer, by the reply that answers it (_dialogue)
-        if not talk_closed and (voiced or any(t.get("via") == "voice" and t.get("after") != assistant_index
-                                            for t in posted_turns + interjected)):
-            turn["talk_closed"] = ""
         queued = _flush_queue(chat, beside=late)
         if unheard or queued:                     # sent too late for this reply: answered by one of their own
             asked = ([i for i, t in enumerate(chat["turns"]) if any(t is x for x in late)]

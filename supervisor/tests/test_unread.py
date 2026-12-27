@@ -306,16 +306,6 @@ class VoiceUnreadTest(AppTest):
         self.voice("warm", over=True)
         self.assertEqual(web_chat.load(CID)["turns"][1]["talk_closed"], "after")
 
-    def test_finish_records_talk_for_a_spoken_interjection_to_a_typed_request(self):
-        self.chat([turn("user", FIRST, "Typed question"),
-                   turn("user", FIRST, "Spoken addition", via="voice", interjected=True)], state="replying",
-                  reply={"started": FIRST, "turn_start": 1})
-        relay = web_chat.Relay(CID)
-        relay.voiced = False
-        with mock.patch.object(web_chat, "_now", return_value=LAST):
-            web_chat._finish(relay, "Answer", [], None, 1)
-        self.assertEqual(web_chat.load(CID)["turns"][2].get("talk_closed"), "")
-
     def test_close_without_first_sound(self):
         self.exchange()
         self.voice("warm")
