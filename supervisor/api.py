@@ -258,6 +258,7 @@ class Timing:
         self.launched = self.ready = self.asked = self.answered = None
         self.worded: float | None = None                     # the reply's first text: what a listener hears first
         self.prepared: dict[str, float] = {}                 # the agent's own parts of `memory`
+        self.lost: list[dict] = []                           # why the model session was given up (template talk._lost)
         self.calls: list[tuple[float, float | None]] = []   # (seconds, first_token_s) of each model call
         self.session: str | None = None                     # the first call's model session: SESSIONS
         self.tools: dict[str, list[float]] = {}              # name -> seconds of each run
@@ -292,8 +293,33 @@ class Timing:
         elif t == "prepared":
             self.prepared = {k: round(float(v), 2) for k, v in ev.items()
                              if k in ("context_s", "recall_s", "corrections_s") and isinstance(v, (int, float))}
+            self.lost = self._lost(ev.get("lost"))
         elif t == "turn_end" and self.answered is None:
             self.answered = now
+
+    @staticmethod
+    def _lost(value) -> list[dict]:
+        """The agent's labels, held to short words and numbers: its code is its own, and this goes in a file."""
+        if type(value) is not list:
+            return []
+        token = re.compile(r"[A-Za-z0-9_.-]{1,40}").fullmatch
+        clean = []
+        for entry in value:
+            if type(entry) is not dict:
+                continue
+            fields = {}
+            for k, v in entry.items():
+                if type(k) is str and token(k) and (
+                    type(v) is bool or type(v) is int and -10**7 <= v <= 10**7 or type(v) is str and token(v)
+                ):
+                    fields[k] = v
+                    if len(fields) == 12:
+                        break
+            if fields:
+                clean.append(fields)
+                if len(clean) == 8:
+                    break
+        return clean
 
     def summary(self, now: float | None = None) -> dict:
         """The breakdown, in seconds (one decimal); phases the reply never reached are 0."""
@@ -323,6 +349,8 @@ class Timing:
             out["first_words_s"] = r(self.worded - self.waits.t0)
         if self.session is not None:
             out["session"] = self.session
+        if self.lost:
+            out["lost"] = self.lost
         out.update(self.prepared)
         known = sum(out[k] for k in ("waited_s", "startup_s", "prompt_s", "memory_s", "model_s", "tools_s",
                                      "finish_s"))
