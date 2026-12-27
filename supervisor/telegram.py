@@ -844,12 +844,16 @@ def poll(name: str, token: str, stop: threading.Event) -> None:
         _drop_request(name, int(key))
     requests = {k: r for k, r in _requests(st, name).items() if k in waiting}
     covered = {u for r in requests.values() for u in r["batch"][1:] + r["joined"]}   # answered with their request
+    workers: list[threading.Thread] = []
     for upd in sorted(_pending(st, name).values(), key=lambda u: u["update_id"]):
         if upd["update_id"] in covered:
             continue
         log(f"telegram: {name}: update {upd['update_id']} was taken but not answered before the service stopped — "
             "answering it now")
-        _dispatch(name, token, chat, upd)
+        if str(upd["update_id"]) in requests:    # a request of its own: joined to an earlier reply it would not be
+            for worker in workers:               # replayed, and what had joined it (covered) would lose its place
+                worker.join()
+        workers.append(_dispatch(name, token, chat, upd))
     while not stop.is_set():
         if name not in instance_names():   # deleted while the service runs (shaft delete): its bot answers no more
             log(f"telegram: {name} no longer exists — its bot stops")
@@ -1002,11 +1006,10 @@ def _quarantine(name: str) -> None:
             "(kept in .supervisor/telegram.json, \"quarantined\")")
 
 
-def _dispatch(name: str, token: str, chat: Chat, upd: dict) -> None:
-    """Wait for this update to join, claim a reply, or finish before poll hands over the next.
-
-    Network calls on that path have their own timeouts. A claimed reply runs in its worker.
-    """
+def _dispatch(name: str, token: str, chat: Chat, upd: dict) -> threading.Thread:
+    """Handle an update on a thread of its own, returned once it has joined a reply, begun one or ended: only then does
+    poll hand over the next, so messages keep the order they were sent in. Network calls before that point have their
+    own timeouts; the reply itself runs on in the thread."""
     placed = chat.placed = threading.Event()
 
     def handle() -> None:
@@ -1020,8 +1023,10 @@ def _dispatch(name: str, token: str, chat: Chat, upd: dict) -> None:
         finally:
             placed.set()
 
-    threading.Thread(target=handle, daemon=True).start()
+    worker = threading.Thread(target=handle, daemon=True)
+    worker.start()
     placed.wait()
+    return worker
 
 
 def _safe(fn, *args):
