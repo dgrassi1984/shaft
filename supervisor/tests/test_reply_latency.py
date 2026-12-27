@@ -96,6 +96,24 @@ class TimingTest(unittest.TestCase):
             t.event({"type": "usage", "seconds": 2, "first_token_s": 1, "session": "kept"})
             self.assertEqual(t.summary().get("session"), kept, told)
 
+    def test_prepared_loss_is_sanitised_and_bounded(self):
+        timing = api.Timing(api.Waits())
+        timing.event({"type": "prepared", "lost": {"reason": "not-a-list"}})
+        self.assertNotIn("lost", timing.summary())
+        good = {"reason": "opening_differs", "old.role": "user", "new-role": "none", "same": False,
+                "low": -10**7, "high": 10**7, "token": "a" * 40}
+        bad = {"line\nbreak": "user", "é": "user", "": 0, "space": "two words", "newline": "user\n",
+               "long": "a" * 41, "a" * 41: "user", "big": 10**7 + 1, "negative": -10**7 - 1,
+               "float": 1.0, "list": ["user"], "dict": {"role": "user"}, "null": None, "empty": ""}
+        fields = {f"k{i}": i for i in range(12)}
+        timing.event({"type": "prepared", "recall_s": 0.5,
+                      "lost": [None, bad, {**good, **bad}, {**fields, "extra": True}] + [good] * 8})
+        summary = timing.summary()
+        self.assertEqual(summary["lost"], [good, fields] + [good] * 6)
+        self.assertEqual(summary["recall_s"], 0.5)
+        timing.event({"type": "prepared", "recall_s": 1})
+        self.assertNotIn("lost", timing.summary())
+
     def test_a_reply_that_never_started_is_all_waiting(self):
         clock = iter([0.0, 0.0, 12.0])
         with mock.patch("supervisor.api.time.monotonic", lambda: next(clock)):

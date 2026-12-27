@@ -18,7 +18,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "template"))
 from shaft import commitments, config, projects, surprises, talk   # noqa: E402
-from shaft.llm import Client     # noqa: E402
+from shaft.llm import Client, Reply     # noqa: E402
 from shaft.state import State    # noqa: E402
 
 from supervisor.tests import test_codexcli as codex_fixtures   # noqa: E402
@@ -133,6 +133,59 @@ class WarmPreparationTest(unittest.TestCase):
 
     def events(self):
         return [json.loads(line)["type"] for line in self.out.getvalue().splitlines()]
+
+    def prepared(self):
+        return [event for event in map(json.loads, self.out.getvalue().splitlines()) if event["type"] == "prepared"]
+
+    def replies(self, *replies):
+        remaining = iter(replies)
+
+        def respond(client, cfg, toolbox, *args, **kwargs):
+            toolbox.reply_plan = {}
+            toolbox.loop_guard = mock.Mock(**{"record.return_value": {}})
+            return next(remaining)
+
+        self.respond.side_effect = respond
+
+    def test_kept_turn_has_no_loss(self):
+        self.replies(Reply("Sunny."), Reply("Cloudy."))
+        with mock.patch.object(talk, "SESSION_CHANNELS", ("fake",)):
+            inp = io.StringIO("".join(json.dumps(request(messages)) + "\n" for messages in (ASKED, AGAIN)))
+            talk.answer_loop(self.cfg, self.state, self.client, inp)
+        first, second = self.prepared()
+        self.assertNotIn("lost", first)
+        self.assertNotIn("lost", second)
+
+    def test_stopped_reply_is_reported_once_on_the_next_spoken_turn(self):
+        self.replies(None, Reply("Cloudy."), Reply("Rain."))
+        third = [*AGAIN, {"role": "assistant", "content": "Cloudy."}, {"role": "user", "content": "And Sunday?"}]
+        warm = {**request(AGAIN[:-1]), "type": "warm", "text": "And tomorrow?"}
+        turns = (request(ASKED), warm, request(AGAIN), request(third))
+        inp = io.StringIO("".join(json.dumps(turn) + "\n" for turn in turns))
+        with mock.patch.object(talk, "SESSION_CHANNELS", ("fake",)):
+            talk.answer_loop(self.cfg, self.state, self.client, inp)
+        first, second, third = self.prepared()
+        self.assertNotIn("lost", first)
+        self.assertEqual(second["lost"], [{"reason": "stopped"}])
+        self.assertNotIn("lost", third)
+
+    def test_changed_app_rules_are_reported_without_their_text(self):
+        self.replies(Reply("Sunny."), Reply("Cloudy."))
+        first, second = request(ASKED), request(AGAIN)
+        old_rules = first["messages"][0]["content"]
+        new_rules = "Mention apricots."
+        second["messages"][0]["content"] = new_rules
+        warm = {**second, "type": "warm", "messages": second["messages"][:-1], "text": "And tomorrow?"}
+        inp = io.StringIO("".join(json.dumps(turn) + "\n" for turn in (first, warm, warm, second)))
+        with mock.patch.object(talk, "SESSION_CHANNELS", ("fake",)), \
+                mock.patch.object(talk.memory, "search", side_effect=[RuntimeError("index failed"), []]), \
+                mock.patch.object(talk.memory, "recall", return_value=""):
+            talk.answer_loop(self.cfg, self.state, self.client, inp)
+        _, prepared = self.prepared()
+        self.assertEqual(prepared["lost"], [{"reason": "asked", "app_rules": True, "old_rules_len": len(old_rules),
+                                             "new_rules_len": len(new_rules)}])
+        for word in ("operator", "apricots", "Weather", "Sunny", "tomorrow"):
+            self.assertNotIn(word, json.dumps(prepared))
 
     def test_slim_history_preserves_the_prompt_fingerprint_and_unwritten_context(self):
         """Bug guarded: dropping episode fields changes the displayed history or invalidates the kept prompt."""
@@ -325,6 +378,12 @@ class WarmPreparationTest(unittest.TestCase):
         turn = self.respond.call_args.args[3]
         self.assertEqual([m["role"] for m in turn], ["system", "user", "assistant", "user"])
         self.assertEqual(turn[2]["content"], "Noted.")
+        (prepared,) = self.prepared()
+        self.assertEqual(prepared["lost"], [{"reason": "opening_differs", "same_first": 0, "old_items": 0, "new_items": 2,
+                                             "old_role": "none", "new_role": "user", "old_len": 0, "new_len": 14,
+                                             "only_spaces": False}])
+        for word in ("Noted", "The code is 42", "What is the code?"):
+            self.assertNotIn(word, json.dumps(prepared))
 
     def test_a_model_without_sessions_is_not_asked_to_open_one(self):
         talk.answer_loop(self.cfg, self.state, self.client, io.StringIO(json.dumps({**request([]), "type": "warm"}) + "\n"))
@@ -338,6 +397,8 @@ class WarmPreparationTest(unittest.TestCase):
             talk.answer_loop(self.cfg, self.state, self.client, inp)
         build.assert_called_once()
         self.assertEqual(len(self.respond.call_args.args[3]), 2)
+        (prepared,) = self.prepared()
+        self.assertEqual(prepared["lost"], [{"reason": "opening_error"}])
 
     def test_the_message_is_recorded_even_when_its_search_fails(self):
         """Bug guarded: recording the message after the searches loses it when one of them breaks."""
