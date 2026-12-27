@@ -1495,21 +1495,23 @@ FROM_NOTE = ("This is your main conversation with the operator. It also holds wh
 CLEARED_NOTE = ("The operator cleared this conversation at {at}: it starts fresh here. What was said before is no "
                 "longer part of it; read_thread still reads it, if they refer to it.")
 FROM_ITEM_CHARS = 3000      # one From message in a From reply's request: a cycle's report can be long
-FROM_CHARS = 60000          # a From reply's request: From never ends, and every cycle message is in it
+FROM_CHARS = 50000          # a From reply's request has at least the newest this much of it (From never ends, and every
+FROM_STEP_CHARS = 20000     # cycle message is in it) and at most this much more: its start moves by such steps
 
 
 def _from_window(items: list[tuple]) -> list[tuple]:
     """The From conversation as a reply reads it: each message routed in cut to FROM_ITEM_CHARS, and the newest
-    FROM_CHARS of it — never starting after the operator's last turn."""
+    of it — never starting after the operator's last turn. How much: FROM_CHARS, and up to FROM_STEP_CHARS more, so the
+    start stays where it is while that much is said. A start that moved with every message changed what a plan's model
+    session had read, and 44 of 100 requests made the model read it all again (2026-12-27)."""
     cut = [(ts, role, text if not rt or len(text) <= FROM_ITEM_CHARS else
             text[:FROM_ITEM_CHARS] + f" … [{len(text) - FROM_ITEM_CHARS} more characters cut]", rt, *rest)
            for ts, role, text, rt, *rest in items]
     last_user = max((k for k, it in enumerate(cut) if it[1] == "user" and not it[3]), default=len(cut))
-    total, start = 0, len(cut)
-    while start > 0 and (start > last_user or total + len(cut[start - 1][2]) <= FROM_CHARS):
-        start -= 1
-        total += len(cut[start][2])
-    return cut[start:]
+    before = list(itertools.accumulate((len(it[2]) for it in cut), initial=0))     # characters before each item
+    steps = max(0, before[-1] - FROM_CHARS) // FROM_STEP_CHARS
+    start = next(k for k, n in enumerate(before) if n >= steps * FROM_STEP_CHARS)
+    return cut[min(start, last_user):]
 
 
 def _pinned(chat: dict | None) -> list[dict]:

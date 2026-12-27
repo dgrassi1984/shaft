@@ -362,12 +362,12 @@ class Channel:
         return "history"             # the last answer is not in the request as the session gave it
 
     def _after_stop(self, body, messages, index, same: bool) -> bool:
-        """Whether the open session goes on after a reply the operator stopped: the request names it, was written for a
-        session that heard it (it says how the conversation reads now), and that reply had gone on in this session and
-        ran nothing. Its turn is over when this returns True. Anything else: the model reads it all again."""
+        """Whether the open session goes on after a reply the operator stopped: the request names it (or a few stopped in
+        a row, any of which may not have come this far) and was written for a session that heard it: it says how the
+        conversation reads now. Its turn is over when this returns True. Anything else: the model reads it all again."""
         old, stopped = self._step, body.get("shaft_stopped")
         if not (self.goes_on_after_stop and same and isinstance(stopped, str) and stopped and self._session and old
-                and old.turn and old.asked == stopped and old.reuse == "kept" and index >= 0
+                and old.turn and old.asked in stopped.split() and index >= 0
                 and old.base == _key(messages[index])
                 and index < len(messages) - 1 and all(m["role"] == "user" for m in messages[index + 1:])):
             return False
@@ -587,8 +587,11 @@ class Channel:
                 self._signature, self._parts = signature, parts
                 step = Step(body["model"], anchor)
                 step.reuse = reuse
-                step.base = _key(messages[index]) if index >= 0 else None
-                step.asked = asked_mark(_text(messages[-1].get("content"))) if messages and messages[-1]["role"] == "user" else ""
+                if extend and messages[index].get("tool_calls"):      # the same reply, its tools run
+                    step.base, step.asked = old.base, old.asked
+                else:
+                    step.base = _key(messages[index]) if index >= 0 else None
+                    step.asked = asked_mark(_text(messages[-1].get("content"))) if messages and messages[-1]["role"] == "user" else ""
                 self._step = step
                 delta = messages[index + 1:] if extend else messages
                 inputs = None
