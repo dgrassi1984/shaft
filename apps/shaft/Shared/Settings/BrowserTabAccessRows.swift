@@ -7,6 +7,7 @@ import AppKit
 struct BrowserTabAccessRows: View {
     let tabs: AccessResponse.BrowserTabs
     let client: APIClient
+    let showEmpty: Bool
     let setGrant: (AccessGrant, (() -> Void)?) -> Void
     let updateLinked: ([AccessResponse.BrowserTabs.LinkedBrowser]) -> Void
     @State private var confirming = false
@@ -85,7 +86,7 @@ struct BrowserTabAccessRows: View {
                 }
             }
         }
-        BrowserTabsStatus(linked: tabs.linked, act: tabs.on && tabs.act)
+        BrowserTabsStatus(linked: tabs.linked, act: tabs.on && tabs.act, showEmpty: showEmpty)
         #if os(macOS)
         Button("Connect a browser…") { connecting = true }
             .sheet(isPresented: $connecting) {
@@ -101,11 +102,12 @@ struct BrowserTabAccessRows: View {
 private struct BrowserTabsStatus: View {
     let linked: [AccessResponse.BrowserTabs.LinkedBrowser]
     let act: Bool
+    var showEmpty = true
 
     var body: some View {
         let allowed = Set(linked.filter(\.allSites).map(\.browser)).sorted()
         VStack(alignment: .leading, spacing: Design.Space.s4) {
-            if linked.isEmpty { AccessNote("No browser connected") }
+            if linked.isEmpty && showEmpty { AccessNote("No browser connected") }
             ForEach(allowed, id: \.self) { browser in
                 AccessNote("\(browser) connected")
             }
@@ -136,11 +138,13 @@ private struct BrowserConnectionSheet: View {
     let updateLinked: ([AccessResponse.BrowserTabs.LinkedBrowser]) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var installed: [BrowserLink.Browser] = []
+    @State private var scanned = false
     @State private var registered: Set<BrowserLink.Browser> = []
     @State private var refreshed: [AccessResponse.BrowserTabs.LinkedBrowser]?
     @State private var copied: BrowserLink.Browser?
     @State private var actionError: String?
-    @State private var refreshError: String?
+    @State private var connectionsRead = ReadState()
+    @State private var readGeneration = 0
     private let link = BrowserLink()
 
     private static let storeAddress: URL? = nil
@@ -148,16 +152,21 @@ private struct BrowserConnectionSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s12) {
             Text("Connect a browser").font(.title2.bold())
-            BrowserTabsStatus(linked: refreshed ?? linked, act: act)
-            if let refreshError {
-                Text("Couldn't check the browser connection. \(refreshError)")
-                    .foregroundStyle(Color.warning)
+            let browsers = refreshed ?? linked
+            BrowserTabsStatus(linked: browsers, act: act, showEmpty: connectionsRead.confirmed)
+            LoadWarnings(connectionsRead.failure) { await readConnections() }
+            if connectionsRead.isPending(hasRows: !browsers.isEmpty) {
+                LoadPending("Checking the browser connection…")
+            } else if connectionsRead.isUpdating(hasRows: !browsers.isEmpty) {
+                LoadUpdating()
             }
             if (refreshed ?? linked).contains(where: { !$0.allSites }) {
                 AccessNote("Open the SHAFT extension and choose Allow access to all tabs.")
             }
 
-            if installed.isEmpty {
+            if !scanned {
+                LoadPending("Checking for installed browsers…")
+            } else if installed.isEmpty {
                 AccessNote("No supported browser is installed on this Mac.")
             }
             ForEach(installed, id: \.self) { browser in
@@ -193,6 +202,7 @@ private struct BrowserConnectionSheet: View {
         .task {
             installed = BrowserLink.installed()
             registered = Set(installed.filter { FileManager.default.fileExists(atPath: link.manifestURL(for: $0).path) })
+            scanned = true
             await refreshStatus()
         }
     }
@@ -258,18 +268,23 @@ private struct BrowserConnectionSheet: View {
         NSWorkspace.shared.activateFileViewerSelecting([folder])
     }
 
+    private func readConnections() async {
+        readGeneration += 1
+        let generation = readGeneration
+        do {
+            let fresh = try await client.linkedBrowsers()
+            guard !Task.isCancelled, generation == readGeneration else { return }
+            refreshed = fresh
+            updateLinked(fresh)
+            connectionsRead.succeed()
+        } catch {
+            if !Task.isCancelled, generation == readGeneration { connectionsRead.fail(error) }
+        }
+    }
+
     private func refreshStatus() async {
         while !Task.isCancelled {
-            do {
-                let fresh = try await client.linkedBrowsers()
-                try Task.checkCancellation()
-                refreshed = fresh
-                updateLinked(fresh)
-                refreshError = nil
-            } catch {
-                if Task.isCancelled { return }
-                refreshError = APIError.from(error)?.message ?? error.localizedDescription
-            }
+            await readConnections()
             do {
                 try await Task.sleep(for: .seconds(2))
             } catch {

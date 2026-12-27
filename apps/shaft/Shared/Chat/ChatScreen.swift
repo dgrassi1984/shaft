@@ -993,7 +993,7 @@ struct ChatTitleDetails: View {
                 }
                 .font(.subheadline)
             }
-            if !notes.isEmpty || store.notesError[instance] != nil {   // a failed fetch still says why
+            if !notes.isEmpty || store.notesRead[instance]?.failure != nil || store.noteActionError[instance] != nil {
                 Divider()
                 PendingNotesView(instance: instance)
             }
@@ -1038,11 +1038,16 @@ private struct PendingNotesView: View {
                     .foregroundStyle(Color.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let error = store.notesError[instance] { Text(error.message).foregroundStyle(Color.warning) }
-            if (store.pendingNotes[instance] ?? []).isEmpty {
+            let notes = store.pendingNotes[instance] ?? []
+            let read = store.notesRead[instance] ?? ReadState()
+            LoadWarnings(read.failure) { await store.refreshNotes(instance) }
+            if let error = store.noteActionError[instance] { Text(error.message).foregroundStyle(Color.warning) }
+            if read.isPending(hasRows: !notes.isEmpty) {
+                LoadPending("Loading notes…")
+            } else if read.isEmpty(hasRows: !notes.isEmpty) {
                 Text("No notes waiting.").foregroundStyle(Color.textSecondary)
             }
-            ForEach(store.pendingNotes[instance] ?? []) { note in
+            ForEach(notes) { note in
                 VStack(alignment: .leading, spacing: Design.Space.s4) {
                     Text(note.title ?? instance).font(.caption.weight(.semibold)).foregroundStyle(Color.textSecondary)
                     Text(note.text ?? "").font(.subheadline).fixedSize(horizontal: false, vertical: true)

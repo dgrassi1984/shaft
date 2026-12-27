@@ -61,7 +61,7 @@ struct WhatsNewSheet: View {
     @State private var phase: Phase = .loading
     @State private var restartStatus: ServerRestart?
     @State private var loadGeneration = 0
-    @State private var refreshError: String?
+    @State private var releasesRead = ReadState()
 
     private var restarter: ServerRestarter? { store?.serverRestarter }
     private var restarted: Bool { (restarter?.completions ?? 0) > 0 }
@@ -113,7 +113,7 @@ struct WhatsNewSheet: View {
                 if let restarter, restarter.phase == .running {
                     ServerRestartFeedback(restarter: restarter)
                 } else {
-                    ProgressView()
+                    LoadPending("Loading release notes…")
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -128,10 +128,12 @@ struct WhatsNewSheet: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     restartRow
-                    if let refreshError {
-                        Text(refreshError).foregroundStyle(Color.warning).font(.footnote)
-                    }
-                    if releases.isEmpty {
+                    LoadWarnings(releasesRead.failure) { await load() }
+                    if releasesRead.isUpdating(hasRows: !releases.isEmpty) {
+                        LoadUpdating()
+                    } else if releasesRead.isPending(hasRows: !releases.isEmpty) {
+                        LoadPending("Loading release notes…")
+                    } else if releasesRead.isEmpty(hasRows: !releases.isEmpty) {
                         ContentUnavailableView("No release notes yet", systemImage: "sparkles",
                                                description: Text("The server has no tagged releases to describe."))
                             .frame(maxWidth: .infinity)
@@ -153,12 +155,12 @@ struct WhatsNewSheet: View {
         ScrollView {
             VStack(spacing: Design.Space.s16) {
                 ContentUnavailableView {
-                    Label("No release notes", systemImage: "sparkles")
+                    Label("Could not load release notes", systemImage: "sparkles")
                 } description: {
                     Text(message)
                 } actions: {
                     HStack(spacing: Design.Space.s12) {
-                        Button("Try Again") { Task { await load() } }
+                        LoadRetryButton { await load() }
                             .disabled(restarter?.phase == .running)
                         if let restarter { ServerRestartButton(restarter: restarter) }
                     }
@@ -212,10 +214,6 @@ struct WhatsNewSheet: View {
             phase = .failed("This device is not paired with a server.")
             return
         }
-        switch phase {
-        case .failed, .olderServer: phase = .loading
-        default: break
-        }
         loadGeneration += 1
         let request = loadGeneration
         await store.client.restoreCached("/app/v1/changelog", as: ChangelogResponse.self,
@@ -228,11 +226,11 @@ struct WhatsNewSheet: View {
             let releases = try await store.client.changelog().releases
             guard loadGeneration == request, !Task.isCancelled else { return }
             phase = .loaded(releases)
-            refreshError = nil
+            releasesRead.succeed()
         } catch {
             guard loadGeneration == request, !Task.isCancelled, let error = APIError.from(error) else { return }
-            if case .loaded = phase, error.status != 404 {
-                refreshError = error.message
+            if case .loaded = phase {
+                releasesRead.fail(error)
             } else {
                 phase = error.status == 404 && error.code == "not_found" ? .olderServer : .failed(error.message)
             }

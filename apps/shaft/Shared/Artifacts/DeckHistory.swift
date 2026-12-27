@@ -18,7 +18,9 @@ struct DeckHistory: View {
     @State private var position: DeckPosition?
     @State private var confirming = false
     @State private var restoring = false
-    @State private var problem: String?
+    @State private var versionsRead = ReadState()
+    @State private var previewRead = ReadState()
+    @State private var restoreProblem: String?
 
     private var live: String? { versions?.first?.version }
 
@@ -37,9 +39,10 @@ struct DeckHistory: View {
         NavigationStack {
             VStack(spacing: 0) {
                 if let versions {
-                    if versions.isEmpty {
+                    if versionsRead.isEmpty(hasRows: !versions.isEmpty) {
                         Text("No earlier versions.", tableName: "Deck").padding()
-                    } else {
+                    } else if !versions.isEmpty {
+                        if versionsRead.isUpdating(hasRows: true) { LoadUpdating() }
                         List(Array(versions.enumerated()), id: \.offset) { index, version in
                             Button {
                                 selected = index
@@ -69,9 +72,11 @@ struct DeckHistory: View {
                         }
                         .frame(maxHeight: 200)
                     }
-                } else if problem == nil {
-                    ProgressView().padding()
+                } else if versionsRead.isPending(hasRows: false) {
+                    LoadPending("Loading deck history…")
                 }
+                LoadWarnings(versionsRead.failure) { await loadVersions() }
+                    .padding(.horizontal)
                 if let preview, let previewPage, preview.version == selectedVersion {
                     ArtifactWebView(page: previewPage, rules: rules, openLink: { _ in },
                                     deckState: preview, deckHTMLVersion: preview.version, deckJump: jump,
@@ -79,13 +84,15 @@ struct DeckHistory: View {
                         if case .view(let current, _) = message { position = current }
                     }, deckCapabilities: DeckCapabilities(edit: false, history: false, google: false))
                     .id(preview.version)
-                } else if selected != nil && problem == nil {
-                    ProgressView().frame(maxHeight: .infinity)
+                } else if selected != nil && previewRead.isPending(hasRows: false) {
+                    LoadPending("Loading deck version…")
                 }
-                if let problem {
-                    Text(problem).foregroundStyle(.secondary).textSelection(.enabled).padding()
+                LoadWarnings(previewRead.failure) { await loadPreview() }
+                    .padding(.horizontal)
+                if let restoreProblem {
+                    Text(restoreProblem).foregroundStyle(.secondary).textSelection(.enabled).padding()
                 }
-                if let preview, preview.version == selectedVersion, writable, live != nil {
+                if let preview, preview.version == selectedVersion, writable, versionsRead.confirmed, live != nil {
                     HStack {
                         Button(String(localized: "Restore this slide", table: "Deck")) {
                             if let slide = previewSlide { restore(slide: slide) }
@@ -119,40 +126,49 @@ struct DeckHistory: View {
                 restore(slide: nil)
             }
         }
-        .task {
-            do {
-                let rows = try await artifacts.deckVersions(slug: page.slug)
-                versions = rows
-                selected = rows.isEmpty ? nil : 0
-            } catch {
-                problem = APIError.from(error)?.message
-            }
+        .task { await loadVersions() }
+        .task(id: selectedVersion) {
+            previewRead.reset()
+            await loadPreview()
         }
-        .task(id: selected) {
-            guard let selected, let version = selectedVersion else { return }
-            position = nil
-            preview = nil
-            problem = nil
-            do {
-                let state = try await artifacts.deckVersion(slug: page.slug, version: version)
-                guard !Task.isCancelled, self.selected == selected else { return }
-                guard let embedded = ArtifactWebView.embedding(state, in: page) else {
-                    problem = String(localized: "Could not open this deck version.", table: "Deck")
-                    return
-                }
-                previewPage = embedded
-                jump = initialSlide.map { DeckJump(slide: $0) }
-                preview = state
-            } catch {
-                if self.selected == selected { problem = APIError.from(error)?.message }
+    }
+
+    private func loadVersions() async {
+        do {
+            let rows = try await artifacts.deckVersions(slug: page.slug)
+            guard !Task.isCancelled else { return }
+            versions = rows
+            selected = rows.isEmpty ? nil : (selected ?? 0)
+            versionsRead.succeed()
+        } catch {
+            if !Task.isCancelled { versionsRead.fail(error) }
+        }
+    }
+
+    private func loadPreview() async {
+        guard let version = selectedVersion else { return }
+        position = nil
+        preview = nil
+        do {
+            let state = try await artifacts.deckVersion(slug: page.slug, version: version)
+            guard !Task.isCancelled, selectedVersion == version else { return }
+            guard let embedded = ArtifactWebView.embedding(state, in: page) else {
+                previewRead.fail(String(localized: "Could not open this deck version.", table: "Deck"))
+                return
             }
+            previewPage = embedded
+            jump = initialSlide.map { DeckJump(slide: $0) }
+            preview = state
+            previewRead.succeed()
+        } catch {
+            if !Task.isCancelled, selectedVersion == version { previewRead.fail(error) }
         }
     }
 
     private func restore(slide: String?) {
         guard writable, !restoring, let live, let version = selectedVersion, preview?.version == version else { return }
         restoring = true
-        problem = nil
+        restoreProblem = nil
         Task {
             defer { restoring = false }
             do {
@@ -161,11 +177,11 @@ struct DeckHistory: View {
             } catch APIError.server(409, let refusal) where refusal.code == "changed" {
                 selected = nil
                 preview = nil
-                problem = refusal.message
-                versions = nil
-                versions = try? await artifacts.deckVersions(slug: page.slug)
+                restoreProblem = refusal.message
+                versionsRead.reset()
+                await loadVersions()
             } catch {
-                problem = APIError.from(error)?.message ?? String(localized: "The deck cannot be edited right now.", table: "Deck")
+                restoreProblem = APIError.from(error)?.message ?? String(localized: "The deck cannot be edited right now.", table: "Deck")
             }
         }
     }

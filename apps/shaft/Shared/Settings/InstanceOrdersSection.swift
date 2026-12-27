@@ -48,17 +48,14 @@ struct InstanceOrdersSection: View {
         }
 
         Section {
-            if let error = store.loadError {
-                Text(error)
-                    .foregroundStyle(store.unsupported ? Color.textSecondary : Color.warning)
-                if !store.unsupported {
-                    Button("Try again") { Task { await store.load() } }
-                        .foregroundStyle(Color.brand)
-                        .disabled(store.busy)
-                }
+            if store.unsupported, let error = store.loadError {
+                Text(error).foregroundStyle(Color.textSecondary)
+            } else {
+                LoadWarnings(store.loadError) { await store.load() }
+                    .disabled(store.busy)
             }
             if let orders = store.orders {
-                if orders.isEmpty {
+                if orders.isEmpty && store.loadError == nil {
                     Text("No standing orders in force.")
                         .foregroundStyle(Color.textSecondary)
                 } else {
@@ -67,7 +64,7 @@ struct InstanceOrdersSection: View {
                     }
                 }
             } else if store.loadError == nil {
-                ProgressView("Loading standing orders…")
+                LoadPending("Loading standing orders…")
             }
             if let error = store.unlistedDropError {
                 Text("Couldn't drop \(error.id): \(error.message)")

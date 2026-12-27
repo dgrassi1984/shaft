@@ -182,7 +182,7 @@ struct NavigationTests {
         await store.refreshMovedThreads()
         #expect(store.threads("example")?.threads.first?.title == "Renamed")
         #expect(server.requests.filter { $0.path == "/app/v1/threads/example" }.count == count + 1)
-        #expect(store.notesError["example"] == nil)
+        #expect(store.notesRead["example"]?.failure == nil)
         #expect(store.pendingNotes["example"] == [])
         server.setAnswer { request in
             if request.path == "/app/v1/instances" {

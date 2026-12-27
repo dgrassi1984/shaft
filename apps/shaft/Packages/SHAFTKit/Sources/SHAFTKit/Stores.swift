@@ -28,7 +28,9 @@ public final class InstancesStore {
     public private(set) var error: APIError?
     public private(set) var loaded = false
     public private(set) var pendingNotes: [String: [PendingNote]] = [:]
-    public private(set) var notesError: [String: APIError] = [:]
+    public private(set) var notesRead: [String: ReadState] = [:]
+    public private(set) var noteActionError: [String: APIError] = [:]
+    @ObservationIgnored private var notesGeneration: [String: Int] = [:]
     public private(set) var moving: Set<String> = []
     /// What `GET /app/v1/version` said of the server (§19), nil until asked. `.needsNewerServer` takes the session's place.
     public private(set) var compatibility: ServerCompatibility.Verdict?
@@ -77,7 +79,8 @@ public final class InstancesStore {
     /// Threads read from the disk, until the server lists them: one missing from them may be new.
     private var provisionalThreads: Set<String> = []
     /// The server has answered for the instances shown, which may have come from the disk.
-    public private(set) var listConfirmed = false
+    public var listConfirmed: Bool { listRead.answered }
+    public private(set) var listRead = ReadState()
     @ObservationIgnored private var cachedBadge: Int?
     @ObservationIgnored private var unreadAt: [String: UnreadSignature]?
     @ObservationIgnored private var backgroundEnabled = true
@@ -92,6 +95,7 @@ public final class InstancesStore {
     @ObservationIgnored private var chats: [ChatKey: ChatStore] = [:]
     /// Each instance's open threads, as `GET /app/v1/threads/<n>` last answered (§3.1).
     public private(set) var threadStates: [String: ThreadsState] = [:]
+    public private(set) var threadsRead: [String: ReadState] = [:]
     /// Why an instance's threads could not be read the last time (the list keeps what it had).
     public private(set) var threadsError: [String: APIError] = [:]
     /// The rail row each instance's threads were last read at: a row that moved since asks for them again.
@@ -195,11 +199,12 @@ public final class InstancesStore {
                 reportBadge(answer.badge)
             }
             loaded = true
-            listConfirmed = true
+            listRead.succeed()
             error = nil
             await pageMarks.retryPending()
         } catch {
-            guard let error = APIError.from(error) else { return }
+            guard !Task.isCancelled, let error = APIError.from(error) else { return }
+            listRead.fail(error)
             report(error)
         }
     }
@@ -628,10 +633,11 @@ public final class InstancesStore {
             }
             threadStates[name] = .loaded(answer)
             threadsError[name] = nil
+            threadsRead[name, default: ReadState()].succeed()
             threadsReadAt[name] = row
             schedulePrefetch(name, answer: answer)
         } catch {
-            guard let apiError = APIError.from(error), threadsGeneration[name] == generation else { return }
+            guard !Task.isCancelled, let apiError = APIError.from(error), threadsGeneration[name] == generation else { return }
             if apiError.status == 404, apiError.code == "not_found", row != nil, listConfirmed,
                threads(name) == nil || provisionalThreads.contains(name) {
                 // An instance only the disk still lists was deleted: its 404 says nothing of the server's age.
@@ -639,9 +645,11 @@ public final class InstancesStore {
                 restoreLegacyCurrent(name)
                 threadStates[name] = .unsupported
                 threadsError[name] = nil
+                threadsRead[name] = nil
                 threadsReadAt[name] = row
                 await client.cache?.remove("/app/v1/threads/\(name)")
             } else {
+                threadsRead[name, default: ReadState()].fail(apiError)
                 threadsError[name] = apiError
                 if apiError.isUnpaired { report(apiError) }
             }
@@ -844,23 +852,34 @@ public final class InstancesStore {
     }
 
     public func refreshNotes(_ name: String) async {
+        let generation = (notesGeneration[name] ?? 0) + 1
+        notesGeneration[name] = generation
         do {
-            pendingNotes[name] = try await client.notes(name).notes ?? []
-            notesError[name] = nil
+            let notes = try await client.notes(name).notes ?? []
+            guard !Task.isCancelled, notesGeneration[name] == generation else { return }
+            pendingNotes[name] = notes
+            notesRead[name, default: ReadState()].succeed()
         } catch {
-            guard let error = APIError.from(error) else { return }
-            if error.status == 404 { pendingNotes[name] = []; notesError[name] = nil }
-            else { notesError[name] = error; if error.isUnpaired { report(error) } }
+            guard !Task.isCancelled, notesGeneration[name] == generation,
+                  let error = APIError.from(error) else { return }
+            if error.status == 404 {             // a server without the route has no notes waiting
+                pendingNotes[name] = []
+                notesRead[name, default: ReadState()].succeed()
+                return
+            }
+            notesRead[name, default: ReadState()].fail(error)
+            if error.isUnpaired { report(error) }
         }
     }
 
     public func cancelNote(_ name: String, note: PendingNote) async {
         guard note.cancellable == true, note.mid != nil || note.file != nil else { return }
+        noteActionError[name] = nil
         do {
             _ = try await client.uncycle(name, mid: note.mid, file: note.file)
             await refreshNotes(name)
         } catch {
-            if let error = APIError.from(error) { notesError[name] = error }
+            if let error = APIError.from(error) { noteActionError[name] = error }
         }
     }
 
@@ -1643,7 +1662,7 @@ public final class ChatStore {
 
     /// The folders this instance reads now (Settings → Access → Shared folders); nil when the server has none to tell.
     public func sharedFolders() async throws -> [AccessResponse.SharedFolder]? {
-        guard let client else { return nil }
+        guard let client else { throw APIError.notPaired }
         return try await client.access(instance).folders
     }
 

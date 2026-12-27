@@ -457,7 +457,7 @@ struct NativeChromePinTests {
         #expect(try !shared("Shared/Documents/DocumentDetailView.swift").contains(#"Button("Save")"#))
         #expect(try !shared("Shared/Documents/DocumentDetailView.swift").contains("StaleSaveSheet"))
         #expect(try shared("Shared/Chat/ChatSheets.swift").contains(".presentationBackground(Color.canvas)"))
-        #expect(try shared("Shared/Root/SessionViews.swift").contains("if store.loaded, let error = store.error {"))
+        #expect(try shared("Shared/Root/SessionViews.swift").contains("if let error = store.error, error.message != store.listRead.failure {"))
     }
 
     /// Bug: without the sidebar's toggle, documents open in portrait left the iPad no way back to its chats.
@@ -576,8 +576,8 @@ struct NativeChromePinTests {
         let details = try #require(source.range(of: "struct ChatTitleDetails: View"))
         #expect(source[details.lowerBound...].contains(#"Label("Settings for \(instance)", systemImage: "gearshape")"#))
         // The popover once showed "For next cycle" / "No pending notes." to everyone, read as an unexplained control:
-        // the notes section appears only when notes wait.
-        #expect(source[details.lowerBound...].contains("if !notes.isEmpty || store.notesError[instance] != nil {   // a failed fetch still says why\n                Divider()\n                PendingNotesView(instance: instance)"))
+        // the notes section appears when notes wait or there is a read or cancellation error.
+        #expect(source[details.lowerBound...].contains("if !notes.isEmpty || store.notesRead[instance]?.failure != nil || store.noteActionError[instance] != nil {\n                Divider()\n                PendingNotesView(instance: instance)"))
         #expect(source.contains(".sheet(isPresented: $screen.showInstanceSettings)"))
         #expect(source.contains("|| screen.showInstanceSettings ||"))
         #expect(try shared("Shared/Chat/ChatScreenModel.swift").contains("var showInstanceSettings = false"))

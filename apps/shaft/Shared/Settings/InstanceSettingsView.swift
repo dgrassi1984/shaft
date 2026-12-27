@@ -562,11 +562,13 @@ struct InstanceSettingsView: View {
     }
 
     private func loadAccess() async {
-        accessError = nil
         do {
-            access = try await instances.client.access(store.instance)
+            let answer = try await instances.client.access(store.instance)
+            guard !Task.isCancelled else { return }
+            access = answer
+            accessError = nil
         } catch {
-            accessError = APIError.from(error)?.message
+            if !Task.isCancelled, let failure = APIError.from(error) { accessError = failure.message }
         }
     }
 
@@ -691,7 +693,7 @@ private struct InstanceAccessSection: View {
             if let appleReminders = access.appleReminders { appleRemindersSection(appleReminders) }
             if let tabs = access.browserTabs {
                 Section {
-                    BrowserTabAccessRows(tabs: tabs, client: client, setGrant: setGrant,
+                    BrowserTabAccessRows(tabs: tabs, client: client, showEmpty: error == nil, setGrant: setGrant,
                                          updateLinked: { self.access?.browserTabs?.linked = $0 })
                         .disabled(saving)
                 } header: {
@@ -722,12 +724,8 @@ private struct InstanceAccessSection: View {
             if let sshStore { InstanceSSHSection(store: sshStore, sheet: $sshSheet) }
         } else {
             Section {
-                if let error {
-                    Text(error).foregroundStyle(Color.warning)
-                    Button("Try again") { Task { await load() } }
-                } else {
-                    ProgressView("Loading access…")
-                }
+                LoadWarnings(error) { await load() }
+                if error == nil { LoadPending("Loading access…") }
             }
             .listRowBackground(Color.elevated)
         }
@@ -739,14 +737,14 @@ private struct InstanceAccessSection: View {
         let empty = AccessChanges.accounts(current: access).isEmpty
         if empty || error != nil {
             Section {
-                if empty {
+                if empty && error == nil {
                     #if os(macOS)
                     Text("No Google accounts are signed in.").foregroundStyle(Color.textSecondary)
                     #else
                     Text(Self.addOnServer).foregroundStyle(Color.textSecondary)
                     #endif
                 }
-                if let error { Text(error).foregroundStyle(Color.warning) }
+                LoadWarnings(error) { await load() }
             } header: {
                 accountsHeader
             }

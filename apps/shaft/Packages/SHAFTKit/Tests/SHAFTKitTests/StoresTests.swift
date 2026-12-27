@@ -11,6 +11,16 @@ struct StoresTests {
                        drafts: DraftStore(directory: folder.appending(path: "drafts")))
     }
 
+    @Test func sharedFoldersRequireAClient() async throws {
+        let folder = try temporaryFolder("folders-client")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = StubServer { _ in .json(200, "{}") }
+        var owner: InstancesStore? = try makeStore(server, folder: folder)
+        let chat = try #require(owner).chat("wisp")
+        owner = nil
+        await #expect(throws: APIError.notPaired) { try await chat.sharedFolders() }
+    }
+
     /// Bug: a push left badge 1 on the icon while the app already had 0 unread.
     @Test func aStalePushBadgeIsClearedByEveryAnswerEvenWhenZeroIsUnchanged() async throws {
         let folder = try temporaryFolder("badge")

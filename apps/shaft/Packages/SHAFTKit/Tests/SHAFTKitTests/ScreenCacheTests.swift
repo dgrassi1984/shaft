@@ -57,6 +57,72 @@ struct ScreenCacheTests {
         await second.value
     }
 
+    @Test func cachedEmptyInstancesNeedALiveAnswer() async throws {
+        let folder = try temporaryFolder("empty-instances-cache")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = ResponseCache(directory: folder.appending(path: "cache"))
+        let path = "/app/v1/instances"
+        await cache.store(Data(#"{"instances":[],"badge":0}"#.utf8), etag: "old", for: path)
+        let server = StubServer { _ in throw URLError(.cancelled) }
+        let client = APIClient(credential: server.credential, session: server.session, cache: cache)
+        let store = InstancesStore(client: client, outbox: try Outbox(directory: folder.appending(path: "outbox")),
+                                   drafts: DraftStore(directory: folder.appending(path: "drafts")))
+
+        await store.restoreResponses()
+        #expect(store.loaded)
+        #expect(store.listRead.isPending(hasRows: !store.instances.isEmpty))
+        await store.refresh()
+        #expect(store.listRead == ReadState())
+        #expect(store.error == nil)
+
+        server.setAnswer { _ in .notModified }
+        await store.refresh()
+        #expect(store.listRead.isEmpty(hasRows: !store.instances.isEmpty))
+        #expect(server.requests.last { $0.path == path }?.header("If-None-Match") == "old")
+
+        server.setAnswer { _ in .json(503, #"{"error":{"code":"down","message":"Offline"}}"#) }
+        await store.refresh()
+        #expect(store.listRead.failure == "Offline")
+        #expect(!store.listRead.isEmpty(hasRows: !store.instances.isEmpty))
+    }
+
+    @Test func threadsAndNotesKeepReadStatePerInstance() async throws {
+        let folder = try temporaryFolder("threads-and-notes-reads")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = ResponseCache(directory: folder.appending(path: "cache"))
+        let instances = try DecodingTests.fixture("instances")
+        let threads = #"{"threads":[],"from":{"line":"","unread":false}}"#
+        await cache.store(instances, etag: "old", for: "/app/v1/instances")
+        await cache.store(Data(threads.utf8), etag: nil, for: "/app/v1/threads/wisp")
+        let server = StubServer { _ in throw URLError(.cancelled) }
+        let client = APIClient(credential: server.credential, session: server.session, cache: cache)
+        let store = InstancesStore(client: client, outbox: try Outbox(directory: folder.appending(path: "outbox")),
+                                   drafts: DraftStore(directory: folder.appending(path: "drafts")))
+
+        await store.restoreResponses()
+        #expect(store.threads("wisp")?.threads == [])
+        await store.refreshThreads("wisp")
+        await store.refreshNotes("wisp")
+        #expect(store.threadsRead["wisp"] == nil)
+        #expect(store.notesRead["wisp"] == nil)
+
+        server.setAnswer { request in
+            request.path.hasPrefix("/app/v1/threads/") ? .json(200, threads) : .json(200, #"{"notes":[]}"#)
+        }
+        await store.refreshThreads("wisp")
+        await store.refreshNotes("wisp")
+        #expect(store.threadsRead["wisp"]?.isEmpty(hasRows: store.threads("wisp")?.threads.isEmpty == false) == true)
+        #expect(store.notesRead["wisp"]?.isEmpty(hasRows: store.pendingNotes["wisp"]?.isEmpty == false) == true)
+
+        server.setAnswer { _ in .json(503, #"{"error":{"code":"down","message":"Offline"}}"#) }
+        await store.refreshThreads("wisp")
+        await store.refreshNotes("wisp")
+        #expect(store.threadsRead["wisp"]?.failure == "Offline")
+        #expect(store.notesRead["wisp"]?.failure == "Offline")
+        #expect(store.threadsRead["wisp"]?.isEmpty(hasRows: false) == false)
+        #expect(store.notesRead["wisp"]?.isEmpty(hasRows: false) == false)
+    }
+
     @Test func waiting() async throws {
         let cached = #"{"items":[{"kind":"question","id":"one","instance":"example","title":"Old"}],"count":1,"by_instance":{"example":1}}"#
         let live = #"{"items":[],"count":0,"by_instance":{}}"#
@@ -500,11 +566,17 @@ struct ScreenCacheTests {
         {"instance":"example","model":"Old","periods":[],"cap":{"daily_usd":8},"unreadable_rows":0,"generated_at":"2026-12-10T16:00:00Z"}
         """#
         try await check("/app/v1/usage/example", cached: cached,
-                        live: cached.replacingOccurrences(of: "Old", with: "Live"), before: "Old", after: "Live") { client, folder in
+                        live: cached.replacingOccurrences(of: "Old", with: "Live"), before: "Old pending",
+                        after: "Live confirmed") { client, folder in
             let owner = InstancesStore(client: client, outbox: try Outbox(directory: folder.appending(path: "outbox")),
                                        drafts: DraftStore(directory: folder.appending(path: "drafts")))
             let store = owner.settings("example")
-            return ({ await store.loadUsage() }, { store.usage?.model })
+            return ({ await store.loadUsage() }, {
+                store.usage.map { usage in
+                    let empty = store.usageRead.isEmpty(hasRows: !usage.shownAllowances.isEmpty)
+                    return "\(usage.model) \(empty ? "confirmed" : "pending")"
+                }
+            })
         }
     }
 

@@ -38,19 +38,16 @@ struct LocationSettingsPane: View {
                 } else if let time = sharing.lastSentAt {
                     LabeledContent("Last sent", value: time.formatted(date: .omitted, time: .shortened))
                 }
+                LoadWarnings(sharing.loadError) { await sharing.refresh() }
                 if let instances = sharing.instances {
-                    if instances.isEmpty {
+                    if !instances.isEmpty {
+                        LabeledContent("Instances with access", value: instances.formatted())
+                    } else if sharing.loadError == nil {
                         Text("No instance sees it yet: switch it on in an instance's Access settings")
                             .foregroundStyle(Color.textSecondary)
-                    } else {
-                        LabeledContent("Instances with access", value: instances.formatted())
                     }
-                }
-                if let error = sharing.loadError {
-                    Text(error).foregroundStyle(Color.warning)
-                    Button("Try again") { Task { await sharing.refresh() } }
-                } else if sharing.instances == nil && !sharing.deletionPending {
-                    ProgressView("Checking server…")
+                } else if sharing.loadError == nil && !sharing.deletionPending {
+                    LoadPending("Checking server…")
                 }
             }
         } header: {

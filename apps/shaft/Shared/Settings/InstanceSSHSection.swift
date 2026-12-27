@@ -33,15 +33,11 @@ struct InstanceSSHSection: View {
     @Binding var sheet: InstanceSSHSheetTarget?
 
     var body: some View {
-        if !store.unsupported, store.hosts != nil || store.loadError != nil {
+        if !store.unsupported {
             Section {
-                if let error = store.loadError {
-                    Text(verbatim: error).foregroundStyle(Color.warning)
-                    Button("Try again") { Task { await store.load() } }
-                        .foregroundStyle(Color.brand)
-                }
+                LoadWarnings(store.loadError) { await store.load() }
                 if let hosts = store.hosts {
-                    if hosts.isEmpty {
+                    if hosts.isEmpty && store.loadError == nil {
                         Text("No SSH hosts yet.").foregroundStyle(Color.textSecondary)
                     }
                     ForEach(hosts) { host in
@@ -51,6 +47,8 @@ struct InstanceSSHSection: View {
                     Button("Add Host…") { sheet = InstanceSSHSheetTarget(store: store, destination: .add) }
                         .foregroundStyle(Color.brand)
                         .disabled(store.busy)
+                } else if store.loadError == nil {
+                    LoadPending("Loading SSH hosts…")
                 }
             } header: {
                 Text("SSH hosts")
@@ -332,15 +330,19 @@ private struct SSHHostHistorySheet: View {
     let host: SSHHost
     @Environment(\.dismiss) private var dismiss
     @State private var runs: [SSHRun]?
-    @State private var error: String?
-    @State private var attempt = 0
+    @State private var read = ReadState()
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
+                    LoadWarnings(read.failure) { await load() }
+                    if read.isEmpty(hasRows: runs?.isEmpty == false) {
+                        Text("No runs yet.").foregroundStyle(Color.textSecondary)
+                    } else if read.isPending(hasRows: runs?.isEmpty == false) {
+                        LoadPending("Loading history…")
+                    }
                     if let runs {
-                        if runs.isEmpty { Text("No runs yet.").foregroundStyle(Color.textSecondary) }
                         ForEach(runs) { run in
                             VStack(alignment: .leading, spacing: Design.Space.s4) {
                                 SSHVerbatim(run.what)
@@ -357,11 +359,6 @@ private struct SSHHostHistorySheet: View {
                             }
                             .foregroundStyle(Color.textSecondary)
                         }
-                    } else if let error {
-                        Text(verbatim: error).foregroundStyle(Color.warning)
-                        Button("Try again") { attempt += 1 }
-                    } else {
-                        ProgressView("Loading history…")
                     }
                 } header: {
                     Text(verbatim: host.label)
@@ -374,11 +371,18 @@ private struct SSHHostHistorySheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
-            .task(id: attempt) {
-                error = nil
-                do { runs = try await store.log(id: host.id) }
-                catch { self.error = APIError.from(error)?.message }
-            }
+            .task(id: host.id) { await load() }
+        }
+    }
+
+    private func load() async {
+        do {
+            let answer = try await store.log(id: host.id)
+            guard !Task.isCancelled else { return }
+            runs = answer
+            read.succeed()
+        } catch {
+            if !Task.isCancelled { read.fail(error) }
         }
     }
 

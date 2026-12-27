@@ -5,6 +5,7 @@ import SHAFTKit
 @Observable
 final class NotificationSettings {
     private(set) var hours: NotificationHours?
+    private(set) var read = ReadState()
     private(set) var saving = false
     private(set) var said: String?
     private(set) var changeError: String?
@@ -23,16 +24,20 @@ final class NotificationSettings {
 
     func load(_ client: APIClient) async {
         do {
-            hours = NotificationHours(try await client.supervisorSettings().settings)
+            let answer = try await client.supervisorSettings()
+            guard !Task.isCancelled else { return }
+            hours = NotificationHours(answer.settings)
             loadError = nil
+            read.succeed()
         } catch {
-            guard let failure = APIError.from(error) else { return }
+            guard !Task.isCancelled, let failure = APIError.from(error) else { return }
             if failure.status == 404 {
                 hours = nil
                 loadError = nil
             } else {
                 loadError = failure.message
             }
+            read.fail(failure)
         }
     }
 
