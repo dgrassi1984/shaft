@@ -155,7 +155,9 @@ extension Array where Element == InstanceRow {
 public final class UnreadStore {
     public private(set) var conversations: [UnreadConversation] = []
     public private(set) var loaded = false
-    public private(set) var error: String?
+    public private(set) var listRead = ReadState()
+    public private(set) var actionError: String?
+    public var error: String? { actionError ?? listRead.failure }
     @ObservationIgnored var onUnpaired: (@MainActor (APIError) -> Void)?
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private var etag: String?
@@ -186,15 +188,16 @@ public final class UnreadStore {
             marking.subtract(ids)
             await refresh()
             if !answer.skipped.isEmpty {
-                error = answer.skipped.count == 1 ? "1 conversation could not be marked read."
-                                                  : "\(answer.skipped.count) conversations could not be marked read."
+                actionError = answer.skipped.count == 1
+                    ? "1 conversation could not be marked read."
+                    : "\(answer.skipped.count) conversations could not be marked read."
                 return false
             }
             return true
         } catch {
             marking.subtract(ids)
             await refresh()
-            self.error = APIError.from(error)?.message ?? "Could not mark them read: \(error.localizedDescription)"
+            actionError = APIError.from(error)?.message ?? "Could not mark them read: \(error.localizedDescription)"
             return false
         }
     }
@@ -221,10 +224,11 @@ public final class UnreadStore {
                 self.etag = marking.isEmpty ? etag : nil
             }
             loaded = true
-            error = nil
+            listRead.succeed()
+            actionError = nil
         } catch {
             guard !Task.isCancelled, request == generation, let error = APIError.from(error) else { return }
-            self.error = error.message
+            listRead.fail(error)
             if error.isUnpaired { onUnpaired?(error) }
         }
     }

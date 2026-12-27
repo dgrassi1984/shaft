@@ -119,6 +119,68 @@ struct ScreenCacheTests {
         }
     }
 
+    @Test(arguments: [
+        ("reminders", #"{"reminders":[],"due":0,"open":0,"enabled":[]}"#),
+        ("meetings", #"{"meetings":[]}"#),
+        ("unread", #"{"conversations":[]}"#),
+        ("approvals", #"{"approvals":[],"pending":0}"#),
+    ])
+    func cachedEmptyNeedsALiveAnswer(resource: String, empty: String) async throws {
+        let folder = try temporaryFolder("screen-empty-cache")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = ResponseCache(directory: folder)
+        let path = "/app/v1/\(resource)"
+        await cache.store(Data(empty.utf8), etag: "old", for: path)
+        let gate = ScreenCacheGate()
+        let server = StubServer { _ in
+            var response = StubServer.Response.json(200, empty)
+            response.beforeReply = { await gate.hold() }
+            return response
+        }
+        let client = APIClient(credential: server.credential, session: server.session, cache: cache)
+        let screen: (refresh: @MainActor () async -> Void, loaded: @MainActor () -> Bool,
+                     read: @MainActor () -> ReadState, hasRows: @MainActor () -> Bool)
+        switch resource {
+        case "reminders":
+            let store = RemindersStore(client: client)
+            screen = ({ await store.refresh() }, { store.loaded }, { store.listRead }, { !store.reminders.isEmpty })
+        case "meetings":
+            let store = MeetingsStore(client: client)
+            screen = ({ await store.refresh() }, { store.listLoaded }, { store.listRead }, { !store.meetings.isEmpty })
+        case "unread":
+            let store = UnreadStore(client: client)
+            screen = ({ await store.refresh() }, { store.loaded }, { store.listRead }, { !store.conversations.isEmpty })
+        case "approvals":
+            let store = ApprovalsStore(client: client)
+            screen = ({ await store.refresh() }, { store.loaded }, { store.listRead }, { !store.approvals.isEmpty })
+        default:
+            Issue.record("Unexpected resource \(resource)")
+            return
+        }
+
+        let first = Task { await screen.refresh() }
+        defer { first.cancel(); Task { await gate.release() } }
+        try #require(await eventually(within: .seconds(5)) { await gate.entered })
+        #expect(screen.loaded())
+        #expect(screen.read().isPending(hasRows: screen.hasRows()))
+        first.cancel()
+        await gate.release()
+        await first.value
+        #expect(screen.read() == ReadState())
+
+        server.setAnswer { _ in resource == "meetings" ? .json(200, empty) : .notModified }
+        await screen.refresh()
+        #expect(screen.read().isEmpty(hasRows: screen.hasRows()))
+        if resource != "meetings" {
+            #expect(server.requests.last?.header("If-None-Match") == "old")
+        }
+
+        server.setAnswer { _ in .json(500, #"{"error":{"code":"internal","message":"Read failed."}}"#) }
+        await screen.refresh()
+        #expect(screen.read().failure == "Read failed.")
+        #expect(!screen.read().isEmpty(hasRows: screen.hasRows()))
+    }
+
     @Test func documents() async throws {
         let cached = String(decoding: try DecodingTests.fixture("docs"), as: UTF8.self)
         try await check("/app/v1/docs/example", query: [URLQueryItem(name: "cid", value: "web-a")],

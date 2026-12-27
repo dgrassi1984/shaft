@@ -20,7 +20,7 @@ struct ApprovalsScreen: View {
             if let store {
                 approvalsList(store)
             } else {
-                ProgressView()
+                LoadPending("Loading approvals…")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -52,15 +52,21 @@ struct ApprovalsScreen: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: Design.Space.s12) {
-                    if let error = store.actionError ?? store.refreshError {
+                    let hasRows = !store.approvals.isEmpty
+                    if let failure = store.listRead.failure {
+                        LoadWarnings(failure) { await store.refresh() }
+                    }
+                    if let error = store.actionError, error != store.listRead.failure {
                         Label(error, systemImage: "exclamationmark.triangle")
                             .font(.footnote)
                             .foregroundStyle(Color.warning)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    if !store.loaded && store.refreshError == nil {
-                        ProgressView().frame(maxWidth: .infinity)
-                    } else if store.loaded && store.approvals.isEmpty {
+                    if store.listRead.isPending(hasRows: hasRows) {
+                        LoadPending("Loading approvals…")
+                    } else if store.listRead.isUpdating(hasRows: hasRows) {
+                        LoadUpdating()
+                    } else if store.listRead.isEmpty(hasRows: hasRows) {
                         ContentUnavailableView("No Approvals", systemImage: "checkmark.seal",
                                                description: Text("Calendar changes that need your approval appear here."))
                             .frame(maxWidth: .infinity)
