@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import http.client
+import bisect
 import itertools
 import json
 import os
@@ -1496,7 +1497,7 @@ CLEARED_NOTE = ("The operator cleared this conversation at {at}: it starts fresh
                 "longer part of it; read_thread still reads it, if they refer to it.")
 FROM_ITEM_CHARS = 3000      # one From message in a From reply's request: a cycle's report can be long
 FROM_CHARS = 50000          # a From reply's request has at least the newest this much of it (From never ends, and every
-FROM_STEP_CHARS = 20000     # cycle message is in it) and at most this much more: its start moves by such steps
+FROM_STEP_CHARS = 20000     # cycle message is in it) and about this much more at most: its start moves by such steps
 
 
 def _from_window(items: list[tuple]) -> list[tuple]:
@@ -1510,7 +1511,7 @@ def _from_window(items: list[tuple]) -> list[tuple]:
     last_user = max((k for k, it in enumerate(cut) if it[1] == "user" and not it[3]), default=len(cut))
     before = list(itertools.accumulate((len(it[2]) for it in cut), initial=0))     # characters before each item
     steps = max(0, before[-1] - FROM_CHARS) // FROM_STEP_CHARS
-    start = next(k for k, n in enumerate(before) if n >= steps * FROM_STEP_CHARS)
+    start = bisect.bisect_right(before, steps * FROM_STEP_CHARS) - 1      # the message the step falls in is whole
     return cut[min(start, last_user):]
 
 

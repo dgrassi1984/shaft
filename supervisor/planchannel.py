@@ -368,6 +368,7 @@ class Channel:
         old, stopped = self._step, body.get("shaft_stopped")
         if not (self.goes_on_after_stop and same and isinstance(stopped, str) and stopped and self._session and old
                 and old.turn and old.asked in stopped.split() and index >= 0
+                and not old.pending         # a tool that may have run: the session has no result of it
                 and old.base == _key(messages[index])
                 and index < len(messages) - 1 and all(m["role"] == "user" for m in messages[index + 1:])):
             return False
@@ -544,17 +545,19 @@ class Channel:
                 if self._closed:
                     raise self.closed_error(f"{self.label} channel closed")
                 old = self._step
-                if signature == self._signature and old and anchor == old.anchor:
+                # The agent found the conversation changed further back than its last answer, all that is compared here.
+                fresh = body.get("shaft_fresh") is True
+                if signature == self._signature and old and anchor == old.anchor and not fresh:
                     self.stats["repeats"] += 1
                     if old.error:
                         raise old.error
                     return old
                 self.asked_fast = False      # by this step: SHAFT's own stop, next, is no refusal
                 self._check_rate()
-                extend = (signature == self._signature and old and old.event.is_set() and not old.error
+                extend = (not fresh and signature == self._signature and old and old.event.is_set() and not old.error
                           and not (self.calls_need_turn and old.pending and old.turn_ended)
                           and index >= 0 and _key(messages[index]) == ([c["id"] for c in old.calls] if old.calls else old.text.strip()))
-                extend = extend or self._after_stop(body, messages, index, signature == self._signature)
+                extend = extend or not fresh and self._after_stop(body, messages, index, signature == self._signature)
                 if self._closed:
                     raise self.closed_error(f"{self.label} channel closed")
                 if self._fatal:

@@ -67,10 +67,13 @@ class FromConversationTest(unittest.TestCase):
         whole, kept = sizes[-1]
         self.assertLessEqual(len(set(starts)), 1 + whole // web_chat.FROM_STEP_CHARS)
         for whole, kept in sizes:
-            self.assertLessEqual(kept, web_chat.FROM_CHARS + web_chat.FROM_STEP_CHARS)
-            self.assertGreaterEqual(kept, min(whole, web_chat.FROM_CHARS) - 300)       # a message across the step's edge
+            self.assertLess(kept, web_chat.FROM_CHARS + web_chat.FROM_STEP_CHARS + 300)     # the message at the step's edge
+            self.assertGreaterEqual(kept, min(whole, web_chat.FROM_CHARS))
         long = [("a", "user", "x" * 10, False, {}), ("b", "user", "y" * 200000, False, {}), ("c", "assistant", "z", True, {})]
         self.assertEqual([i[0] for i in web_chat._from_window(long)], ["b", "c"])
+        edge = [(str(n), "assistant", "x" * n, False, {}) for n in (19999, 50000)] + [("last", "user", "?", False, {})]
+        self.assertEqual([i[0] for i in web_chat._from_window(edge)], ["50000", "last"])
+        self.assertEqual(web_chat._from_window([]), [])
 
     def test_a_message_written_in_from_is_answered_now_in_from_knowing_what_its_cycle_sent_there(self):
         """The bug: From's composer only queued for the next cycle — the message went to the inbox, no reply ran, and
