@@ -2095,15 +2095,17 @@ Stop widget pushes to this device. `{"removed": bool}`. Unpairing removes both r
 - Native apps and web browsers share one read state for the operator.
 - `.supervisor/web/seen.json` holds `{"operator": {instance: {cid: mark}}}`. `"from"` is Main's feed key.
   New marks contain `last`, `last_count` and `at`; native writes also retain `version`.
-  Legacy marks may omit `last_count`.
+  Legacy marks may omit `last_count`. The optional `unshown` key holds turn indexes that an Unread list mark
+  passed while Talk temporarily hid them. They can return to Unread if playback remains unconfirmed.
 - Each thread compares its own `web_chat.feed` last stamp and count with its mark. From compares
   `web_chat.from_feed` last stamp and count. A newer stamp, or more instance items at the same stamp, is unread.
   Marks without a count keep timestamp-only comparison. The operator's own messages do not make a feed unread.
   Stopped replies with no text, maps, documents, artifacts or attachments are excluded from the stamp and count.
   Failed replies count even when they have no text.
 - Replies heard aloud are left out of Unread, the sidebar counts and the badge. They still count toward read marks
-  and leave earlier unread replies in place. In Talk, a first sound followed by closing Talk, or a spoken follow-up,
-  can confirm playback. Replies that finish after Talk closes, are cut off by closing Talk, or lose sound stay unread.
+  and leave earlier unread replies in place. In Talk, a first sound followed by closing Talk can confirm playback.
+  A spoken follow-up can confirm playback on its own for replies that recorded whether Talk had closed.
+  Replies that finish after Talk closes, are cut off by closing Talk, or lose sound stay unread.
   A reply the operator talks over or stops counts as heard if some text played or the reply itself was stopped.
   Co-work uses the first sound and keeps its written notes unread. Watch uses a `shown` or `read` receipt from the
   Watch itself. A reply still waiting for a playback signal can be left out while voice is live. That temporary

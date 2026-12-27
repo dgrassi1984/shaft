@@ -2273,11 +2273,12 @@ def _voice_reply_heard(chat: dict, k: int, turn: dict, asked: list[dict], follow
     if closed == "after":
         return listened
     if following:
-        return following[0].get("via") == "voice" or listened
+        # A legacy answer may have arrived after Talk closed without a record of the close.
+        return listened or ("talk_closed" in turn and following[0].get("via") == "voice")
     return live
 
 
-def voice_heard_turns(chat: dict) -> set[int]:
+def voice_heard_turns(chat: dict, *, live: bool = True) -> set[int]:
     """Assistant turns to leave out of Unread, including while Talk is live. A reply answers the messages since the one
     before it, but one sent too late for a reply (`after`) is answered by the next (_finish)."""
     turns = [(k, t) for k, t in enumerate(chat["turns"])
@@ -2291,7 +2292,7 @@ def voice_heard_turns(chat: dict) -> set[int]:
             exchanges.append((k, turn, [t for t in asked if t.get("after") != k]))
             asked = late
     following = [e[2] for e in exchanges[1:]] + [asked]
-    live = time.monotonic() < _talk_live.get(chat["id"], 0)
+    live = live and time.monotonic() < _talk_live.get(chat["id"], 0)
     return {k for (k, turn, own), then in zip(exchanges, following)
             if any(t.get("via") == "voice" for t in own) and _voice_reply_heard(chat, k, turn, own, then, live)}
 
@@ -2651,6 +2652,9 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
                 t.pop("deck_notice_block", None)
         for t in late:
             t["after"] = assistant_index          # read after this answer, by the reply that answers it (_dialogue)
+        if not talk_closed and (voiced or any(t.get("via") == "voice" and t.get("after") != assistant_index
+                                            for t in posted_turns + interjected)):
+            turn["talk_closed"] = ""
         queued = _flush_queue(chat, beside=late)
         if unheard or queued:                     # sent too late for this reply: answered by one of their own
             asked = ([i for i, t in enumerate(chat["turns"]) if any(t is x for x in late)]
