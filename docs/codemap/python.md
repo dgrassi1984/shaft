@@ -121,7 +121,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/listen_setup.py` | `SetupFailed` | `python`, `missing`, `setup` |
 | `supervisor/listen_worker.py` | `Progress`, `Engines` | `hints`, `calendar_event`, `speaker_caps`, `recover`, `recorder_problems`, `process_next`, `main` |
 | `supervisor/localmodel.py` | — | `server_of`, `is_service`, `pinned_by`, `idle_exit_due`, `answers`, `plist`, `pack_problem`, `ensure`, `down_problem` |
-| `supervisor/location.py` | `Refused` | `check`, `record`, `forget`, `reports`, `state`, `text` |
+| `supervisor/location.py` | `Refused` | `check`, `record`, `forget`, `set_background`, `background`, `reports`, `state`, `text` |
 | `supervisor/logins.py` | `NotReady`, `Changed` | `is_login`, `recipe`, `digest`, `needs`, `uses`, `propose`, `fill`, `sound`, `state`, `shown`, `describe`, `secrets_of`, `mask_text`, `masked`, `packed`, `at`, `shape`, `ended`, `plain_http_allowed`, `session`, `stored`, `same_use`, `attach` |
 | `supervisor/loudness.py` | `Leveler` | — |
 | `supervisor/mail.py` | `NotVisible`, `HistoryExpired` | `labels`, `label_id`, `visible`, `get_thread`, `row`, `search`, `history_now`, `history`, `header`, `attachments`, `body_text`, `sender_line`, `render`, `pick_attachment`, `attachment_bytes`, `reply_defaults`, `build_message`, `create_draft`, `update_draft`, `label_message`, `draft_message_id`, `draft_message`, `draft_full`, `draft_thread_has_mail`, `draft_pages`, `read_draft`, `send_draft`, `find_sent`, `parse_addresses`, `draft_fields`, `draft_differences`, `draft_reply`, `draft_attachment_parts`, `draft_attachment_data`, `draft_attachment_name`, `draft_attachment_index`, `recipient_list`, `edit_draft` |
@@ -219,7 +219,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_anticipated.py` | `AnticipatedStorageTest`, `AnticipatedTest` | — |
 | `supervisor/tests/test_api.py` | `KeepingStringIO`, `FakeProc`, `InterruptedReplyTest`, `ReplyAdmissionTest`, `ApiTest`, `InterjectTest`, `LongReplyTest`, `InboxDoorbellTest`, `ConversationIdTest`, `StreamHeardTest`, `TailscaleLookupTest`, `OutsideTheGuiSessionTest` | `fake_run_agent`, `failed_turn` |
 | `supervisor/tests/test_apns.py` | `APNsTest` | `unb64`, `raw_to_der` |
-| `supervisor/tests/test_app_api.py` | `StubApns`, `AppTest`, `ChoiceAnswerTest`, `CyclesTest`, `CommitmentsTest`, `WorkApiTest`, `AuthTest`, `PairingTest`, `FeedTest`, `PinnedCardTest`, `MapsApiTest`, `LongPollTest`, `SendTest`, `SeenTest`, `FeedbackTest`, `DocsTest`, `PushTest`, `MailboxTest`, `FixturesTest` | `turn`, `html_keys`, `json_keys`, `write_or_check_fixtures` |
+| `supervisor/tests/test_app_api.py` | `StubApns`, `AppTest`, `ChoiceAnswerTest`, `CyclesTest`, `CommitmentsTest`, `WorkApiTest`, `AuthTest`, `PairingTest`, `FeedTest`, `InstanceFileTest`, `PinnedCardTest`, `MapsApiTest`, `LongPollTest`, `SendTest`, `SeenTest`, `FeedbackTest`, `DocsTest`, `PushTest`, `MailboxTest`, `FixturesTest` | `turn`, `html_keys`, `json_keys`, `write_or_check_fixtures` |
 | `supervisor/tests/test_app_api_delete.py` | `DeleteInstanceTest`, `SetupModelsTest` | — |
 | `supervisor/tests/test_app_api_google_login.py` | `GoogleLoginRouteTest`, `ConsoleUrlTest` | — |
 | `supervisor/tests/test_app_api_live_state.py` | `LiveStateTest`, `PausedSidebarTest` | — |
