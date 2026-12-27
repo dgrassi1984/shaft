@@ -325,6 +325,7 @@ targets:
       - path: Shared/Documents/PrintTextSize.swift
       - path: Shared/Documents/PageFind.swift
       - path: Shared/Contacts/ContactsStore.swift
+      - path: Shared/Contacts/ContactConversationStore.swift
       - path: Shared/Root/SidebarPlace.swift
       - path: Shared/Root/PageChrome.swift
       - path: Shared/Cards/CardsShown.swift
