@@ -457,7 +457,7 @@ struct NativeChromePinTests {
         #expect(try !shared("Shared/Documents/DocumentDetailView.swift").contains(#"Button("Save")"#))
         #expect(try !shared("Shared/Documents/DocumentDetailView.swift").contains("StaleSaveSheet"))
         #expect(try shared("Shared/Chat/ChatSheets.swift").contains(".presentationBackground(Color.canvas)"))
-        #expect(try shared("Shared/Root/SessionViews.swift").contains("if let error = store.error, error.message != store.listRead.failure {"))
+        #expect(try shared("Shared/Root/SessionViews.swift").contains("if store.loaded, let error = store.error, error.message != store.listRead.failure {"))
     }
 
     /// Bug: without the sidebar's toggle, documents open in portrait left the iPad no way back to its chats.
