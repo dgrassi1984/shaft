@@ -152,18 +152,10 @@ struct InstanceSettingsView: View {
                     }
                 }
             } else if let settings = store.settings {
-                VStack(spacing: 0) {
-                    if let error = store.loadError {
-                        LoadWarnings(error.message) { await store.load() }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(Design.Space.s12)
-                            .background(Color.canvas)
-                    }
-                    if accessOnly {
-                        stack { detail(.access, settings) }
-                    } else {
-                        panes(settings)
-                    }
+                if accessOnly {
+                    stack { detail(.access, settings) }
+                } else {
+                    panes(settings)
                 }
             } else {
                 stack { ProgressView("Loading settings…") }
@@ -323,6 +315,12 @@ struct InstanceSettingsView: View {
                 Section {} footer: {
                     Text(message).foregroundStyle(store.saveError == nil ? Color.textSecondary : Color.warning)
                 }
+            }
+            // On the panes these settings fill; the others say so of their own reads. A row, not a bar above the panes:
+            // there the title bar covers the first rows.
+            if let error = store.loadError, [.general, .model, .voice, .watches].contains(pane) {
+                Section { LoadWarnings(error.message) { await store.load() } }
+                    .listRowBackground(Color.elevated)
             }
             switch pane {
             case .general: general(settings)
