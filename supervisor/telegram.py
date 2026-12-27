@@ -381,6 +381,7 @@ class Chat:
         self.name, self.token = name, token
         self.history: list[dict] = []
         self.stop = threading.Event()               # the bot stopping, separate from the typing indicator
+        self.placed = threading.Event()             # the dispatched update has its place in the conversation
         self.last = 0.0
         self.mu = threading.Lock()                   # the history and the in-flight list; never held for a reply
         self.inflight: list[str] | None = None       # while a reply runs (one at a time): messages sent to it, in order
@@ -478,6 +479,7 @@ class Chat:
             self.inflight, self.inflight_ids = [], []
             self.key, self.accepting = update_id, False
             token = self.owner = object()
+        self.placed.set()
         try:
             delivered = self._converse(chat_id, msg["message_id"], update_id, token)
         except BaseException:
@@ -874,7 +876,8 @@ def poll(name: str, token: str, stop: threading.Event) -> None:
 # An update is taken (the offset that tells Telegram not to send it again moves past it) in the same state write that
 # keeps it as pending, and it stays pending until its handler has finished. The offset was saved before a daemon thread
 # handled the message, so a restart in between lost it (B11, review of 2026-10-24); now a restart handles it then.
-# Handlers stay one thread per update: a message sent while a reply runs must join that reply (Chat.handle).
+# Handlers stay one thread per update so messages can join a running reply. Poll hands them over in order,
+# waiting for each to take its place or finish before dispatching the next.
 def _pending(st: dict, name: str) -> dict[str, dict]:
     return (st.get("pending") or {}).get(name) or {}
 
@@ -1000,14 +1003,25 @@ def _quarantine(name: str) -> None:
 
 
 def _dispatch(name: str, token: str, chat: Chat, upd: dict) -> None:
+    """Wait for this update to join, claim a reply, or finish before poll hands over the next.
+
+    Network calls on that path have their own timeouts. A claimed reply runs in its worker.
+    """
+    placed = chat.placed = threading.Event()
+
     def handle() -> None:
-        got = _safe(handle_update, name, token, chat, upd)
-        if got is None and str(upd["update_id"]) in _pending(load(), name):  # commands: replies already acked
-            _done(name, upd["update_id"])
-        elif got is FAILED:              # the next start tries it again, up to QUARANTINE_AFTER times
-            _failed(name, upd["update_id"])
-        # "joined": the reply it joined marks it done; "pending": the next start delivers it
+        try:
+            got = _safe(handle_update, name, token, chat, upd)
+            if got is None and str(upd["update_id"]) in _pending(load(), name):  # commands: replies already acked
+                _done(name, upd["update_id"])
+            elif got is FAILED:          # the next start tries it again, up to QUARANTINE_AFTER times
+                _failed(name, upd["update_id"])
+            # "joined": the reply it joined marks it done; "pending": the next start delivers it
+        finally:
+            placed.set()
+
     threading.Thread(target=handle, daemon=True).start()
+    placed.wait()
 
 
 def _safe(fn, *args):
