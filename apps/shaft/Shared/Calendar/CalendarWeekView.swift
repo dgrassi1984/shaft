@@ -5,6 +5,7 @@ struct CalendarWeekView: View {
     let listing: CalendarListing
     let selectedDate: Date
     let actions: CalendarActions
+    let read: ReadState
     let openAccess: () -> Void
 
     private static let hourHeight: CGFloat = 48
@@ -23,6 +24,7 @@ struct CalendarWeekView: View {
 
     var body: some View {
         let weekGrid = grid
+        let hasRows = !weekGrid.allDay.isEmpty || weekGrid.timedByDay.contains { !$0.isEmpty }
         VStack(spacing: 0) {
             if !listing.problems.isEmpty {
                 VStack(spacing: Design.Space.s8) {
@@ -33,7 +35,7 @@ struct CalendarWeekView: View {
                 .padding(.horizontal, Design.Space.gutter)
                 .padding(.top, Design.Space.s12)
             }
-            if listing.accounts == 0 {
+            if read.confirmed && listing.problems.isEmpty && listing.accounts == 0 {
                 CalendarNoAccountView(openAccess: openAccess)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -57,6 +59,17 @@ struct CalendarWeekView: View {
                     } else {
                         weekContent(grid: weekGrid, totalWidth: totalWidth, dayWidth: dayWidth,
                                     height: geometry.size.height)
+                    }
+                }
+                .overlay(alignment: .top) {
+                    if read.isPending(hasRows: hasRows) {
+                        LoadPending("Loading calendar…")
+                            .allowsHitTesting(false)
+                    } else if read.isUpdating(hasRows: hasRows) {
+                        LoadUpdating()
+                            .padding(Design.Space.s8)
+                            .background(Color.elevated, in: RoundedRectangle(cornerRadius: 8))
+                            .allowsHitTesting(false)
                     }
                 }
             }

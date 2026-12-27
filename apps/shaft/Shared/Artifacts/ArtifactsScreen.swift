@@ -46,12 +46,6 @@ struct ArtifactsScreen: View {
         let instances: [String]
     }
 
-    private struct Failure: Identifiable {
-        let instance: String
-        let message: String
-        var id: String { instance }
-    }
-
     private var instanceNames: [String] { instances.instances.map(\.name) }
 
     private var activeInstance: String? {
@@ -59,26 +53,40 @@ struct ArtifactsScreen: View {
         return selectedInstance
     }
 
-    private var filteredItems: [ArtifactsLibraryItem] {
-        ArtifactsLibrary.filtered(library.items, filter: filter, instance: activeInstance, query: query)
+    private var scopedNames: [String] { activeInstance.map { [$0] } ?? instanceNames }
+
+    private var inventoryRead: ReadState {
+        var read = ReadState()
+        if instances.listConfirmed { read.succeed() }
+        if let error = instances.error { read.fail(error) }
+        return read
     }
 
-    private var sortedFailures: [Failure] {
-        library.failures.keys.sorted().compactMap { name in
-            library.failures[name].map { Failure(instance: name, message: $0) }
-        }
+    private func warningMessages(inventory: ReadState) -> [String: String] {
+        var failures = library.failures(instances: scopedNames, filter: filter)
+        failures[""] = inventory.failure
+        return failures
     }
 
     var body: some View {
-        let items = filteredItems
+        let names = Set(instanceNames)
+        let allItems = library.items.filter { names.contains($0.instance) }
+        let items = ArtifactsLibrary.filtered(allItems, filter: filter, instance: activeInstance, query: query)
         let pinnedIDs = Set(instances.pins.map(\.id))
-        let failures = sortedFailures
+        let inventory = inventoryRead
+        let read = ReadState.all([inventory, library.state(instances: scopedNames, filter: filter)])
+        let failures = warningMessages(inventory: inventory)
         VStack(spacing: 0) {
-            if !library.items.isEmpty {
+            if !allItems.isEmpty || filter != .all || activeInstance != nil {
                 filterBar
                 Divider()
             }
-            content(items: items, pinnedIDs: pinnedIDs, failures: failures)
+            if !failures.isEmpty {
+                LoadWarnings(failures: failures, showInstance: activeInstance == nil, retry: refresh)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(Design.Space.gutter)
+            }
+            content(items: items, pinnedIDs: pinnedIDs, read: read, hasAnyItems: !allItems.isEmpty)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .uxScreen("artifacts")
@@ -103,6 +111,7 @@ struct ArtifactsScreen: View {
             library = ArtifactsLibraryStore(client: client)
         }
         .onChange(of: instanceNames) { _, names in
+            library.retainInstances(names)
             if let selectedInstance, names.count <= 1 || !names.contains(selectedInstance) {
                 self.selectedInstance = nil
             }
@@ -123,10 +132,15 @@ struct ArtifactsScreen: View {
 
     private var refreshButton: some View {
         Button {
-            Task { await library.refresh(instances: instanceNames) }
+            Task { await refresh() }
         } label: {
             Label("Refresh", systemImage: "arrow.clockwise")
         }
+    }
+
+    private func refresh() async {
+        if !inventoryRead.confirmed { await instances.refresh() }
+        await library.refresh(instances: instanceNames)
     }
 
     private var filterBar: some View {
@@ -221,25 +235,24 @@ struct ArtifactsScreen: View {
     }
 
     @ViewBuilder
-    private func content(items: [ArtifactsLibraryItem], pinnedIDs: Set<String>, failures: [Failure]) -> some View {
-        if !library.loaded {
-            ProgressView()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if library.items.isEmpty {
-            emptyState(
-                title: "No artifacts yet",
-                message: "Pages, decks and documents from your instances show here.",
-                failures: failures
-            )
+    private func content(items: [ArtifactsLibraryItem], pinnedIDs: Set<String>, read: ReadState, hasAnyItems: Bool) -> some View {
+        if read.isPending(hasRows: !items.isEmpty) {
+            LoadPending("Loading artifacts…")
+        } else if read.isEmpty(hasRows: !items.isEmpty) {
+            if hasAnyItems {
+                emptyState(title: "No matches", message: "Try a different filter or search.")
+            } else {
+                emptyState(title: "No artifacts yet", message: "Pages, decks and documents from your instances show here.")
+            }
         } else if items.isEmpty {
-            emptyState(
-                title: "No matches",
-                message: "Try a different filter or search.",
-                failures: failures
-            )
+            Spacer(minLength: 0)
         } else {
             let showInstance = instanceNames.count > 1
             ScrollView {
+                if read.isUpdating(hasRows: true) {
+                    LoadUpdating()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 LazyVGrid(columns: columns, alignment: .leading, spacing: Design.Space.s20) {
                     ForEach(items) { item in
                         let pinned = pinnedIDs.contains(item.id)
@@ -259,50 +272,20 @@ struct ArtifactsScreen: View {
                         }
                     }
                 }
-                if !failures.isEmpty {
-                    VStack(alignment: .leading, spacing: Design.Space.s8) {
-                        ForEach(failures) { failure in
-                            failureRow(failure)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, Design.Space.s12)
-                }
             }
             .contentMargins(.horizontal, Design.Space.gutter)
             .contentMargins(.vertical, Design.Space.s12)
             .background(Color.canvas)
             .refreshable {
                 UXLog.shared.record(.control, "refresh", at: UXPlace(file: #fileID, line: #line, function: #function))
-                await library.refresh(instances: instanceNames)
+                await refresh()
             }
         }
     }
 
-    private func emptyState(title: LocalizedStringKey, message: LocalizedStringKey, failures: [Failure]) -> some View {
-        VStack(spacing: 0) {
-            MarkMessage(title, message: Text(message))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if !failures.isEmpty {
-                Divider()
-                VStack(alignment: .leading, spacing: Design.Space.s8) {
-                    ForEach(failures) { failure in
-                        failureRow(failure)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Design.Space.gutter)
-                .padding(.vertical, Design.Space.s12)
-                .background(Color.canvas)
-            }
-        }
-    }
-
-    private func failureRow(_ failure: Failure) -> some View {
-        Label("Couldn't read \(failure.instance): \(failure.message)", systemImage: "exclamationmark.triangle")
-            .font(.footnote)
-            .foregroundStyle(Color.warning)
-            .fixedSize(horizontal: false, vertical: true)
+    private func emptyState(title: LocalizedStringKey, message: LocalizedStringKey) -> some View {
+        MarkMessage(title, message: Text(message))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func pinButton(_ item: ArtifactsLibraryItem, pinned: Bool) -> some View {

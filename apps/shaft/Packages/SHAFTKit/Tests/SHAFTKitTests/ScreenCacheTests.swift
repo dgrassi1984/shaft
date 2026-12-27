@@ -138,6 +138,112 @@ struct ScreenCacheTests {
         }
     }
 
+    @Test func artifactPanelConfirmsEmptyOnlyOnSuccess() async throws {
+        let path = "/app/v1/artifacts/example"
+        let empty = #"{"dir":"notes/artifacts","artifacts":[]}"#
+        let folder = try temporaryFolder("artifact-panel-cache")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = ResponseCache(directory: folder)
+        await cache.store(Data(empty.utf8), etag: nil, for: path)
+        let gate = ScreenCacheGate()
+        let server = StubServer { _ in
+            var response = StubServer.Response.json(200, empty)
+            response.beforeReply = { await gate.hold() }
+            return response
+        }
+        let client = APIClient(credential: server.credential, session: server.session, cache: cache)
+        let store = ArtifactsStore(client: client, instance: "example")
+        let first = Task { await store.refresh() }
+        defer { first.cancel(); Task { await gate.release() } }
+        try #require(await eventually(within: .seconds(3)) { await gate.entered })
+        #expect(store.list?.artifacts.isEmpty == true)
+        #expect(store.listRead.isPending(hasRows: false))
+        await gate.release()
+        await first.value
+        #expect(store.listRead.isEmpty(hasRows: false))
+        server.setAnswer { _ in .json(500, #"{"error":{"code":"internal","message":"Unavailable."}}"#) }
+        await store.follow()
+        #expect(store.list?.artifacts.isEmpty == true)
+        #expect(store.listRead.failure == "Unavailable.")
+        #expect(!store.listRead.isEmpty(hasRows: false))
+        #expect(store.error == nil)
+        #expect(ArtifactsStore(client: client, instance: "other").listRead == ReadState())
+    }
+
+    @Test func artifactLibraryRestoresBothListsAndAppliesEachLiveAnswer() async throws {
+        let names = ["example"]
+        let artifactPath = "/app/v1/artifacts/example"
+        let docPath = "/app/v1/docs/example"
+        let folder = try temporaryFolder("artifact-library-cache")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = ResponseCache(directory: folder)
+        let cachedArtifacts = try DecodingTests.fixture("artifacts")
+        let cachedDocs = try DecodingTests.fixture("docs")
+        let liveArtifacts = String(decoding: cachedArtifacts, as: UTF8.self)
+            .replacingOccurrences(of: "Ledger board", with: "Updated board")
+        await cache.store(cachedArtifacts, etag: nil, for: artifactPath)
+        await cache.store(cachedDocs, etag: nil, for: docPath)
+        let artifactGate = ScreenCacheGate()
+        let docGate = ScreenCacheGate()
+        let server = StubServer { request in
+            let artifacts = request.path == artifactPath
+            var response = artifacts ? StubServer.Response.json(200, liveArtifacts)
+                : .json(200, #"{"dir":"notes/docs","max_bytes":262144,"docs":[]}"#)
+            response.beforeReply = { await (artifacts ? artifactGate : docGate).hold() }
+            return response
+        }
+        let client = APIClient(credential: server.credential, session: server.session, cache: cache)
+        let store = ArtifactsLibraryStore(client: client)
+        let first = Task { await store.refresh(instances: names) }
+        defer {
+            first.cancel()
+            Task { await artifactGate.release(); await docGate.release() }
+        }
+        try #require(await eventually(within: .seconds(2)) { await docGate.entered })
+        #expect(store.items.contains { $0.isArtifact && $0.title == "Ledger board" })
+        #expect(store.items.contains { !$0.isArtifact && $0.pin.id == "example/doc:ledger.md" })
+        #expect(store.state(instances: names, filter: .all).isUpdating(hasRows: true))
+
+        await artifactGate.release()
+        try #require(await eventually(within: .seconds(2)) { store.state(instances: names, filter: .artifacts).confirmed })
+        #expect(store.items.contains { $0.isArtifact && $0.title == "Updated board" })
+        #expect(store.items.contains { !$0.isArtifact })
+        #expect(store.state(instances: names, filter: .documents) == ReadState())
+        #expect(!store.loaded)
+        await docGate.release()
+        await first.value
+        #expect(store.state(instances: names, filter: .all).confirmed)
+        #expect(store.items.allSatisfy(\.isArtifact))
+
+        store.retainInstances([])
+        #expect(store.items.isEmpty)
+        #expect(store.state(instances: names, filter: .all) == ReadState())
+        let emptyGate = ScreenCacheGate()
+        server.setAnswer { request in
+            guard request.path == docPath else { return .json(200, liveArtifacts) }
+            var response = StubServer.Response.json(200, #"{"dir":"notes/docs","max_bytes":262144,"docs":[]}"#)
+            response.beforeReply = { await emptyGate.hold() }
+            return response
+        }
+        let second = Task { await store.refresh(instances: names) }
+        defer { second.cancel(); Task { await emptyGate.release() } }
+        try #require(await eventually(within: .seconds(2)) { await emptyGate.entered })
+        #expect(store.items.allSatisfy(\.isArtifact))
+        #expect(store.state(instances: names, filter: .documents).isPending(hasRows: false))
+        await emptyGate.release()
+        await second.value
+        #expect(store.state(instances: names, filter: .documents).isEmpty(hasRows: false))
+
+        server.setAnswer { request in
+            request.path == docPath
+                ? .json(500, #"{"error":{"code":"internal","message":"Unavailable."}}"#) : .json(200, liveArtifacts)
+        }
+        await store.refresh(instances: names)
+        #expect(store.state(instances: names, filter: .documents).failure == "Unavailable.")
+        #expect(!store.state(instances: names, filter: .documents).isEmpty(hasRows: false))
+        #expect(store.state(instances: names, filter: .artifacts).confirmed)
+    }
+
     @Test func planAndCycles() async throws {
         let plan = String(decoding: try DecodingTests.fixture("plan"), as: UTF8.self)
         let days = String(decoding: try DecodingTests.fixture("cycles"), as: UTF8.self)
