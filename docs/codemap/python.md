@@ -201,7 +201,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/talk_input.py` | `Draft` | `enter_sequences`, `other_modified_keys` |
 | `supervisor/talk_stats.py` | `Stats` | — |
 | `supervisor/talk_ui.py` | `Client` | `main` |
-| `supervisor/telegram.py` | `TelegramError`, `Chat`, `Interim` | `load`, `save`, `update`, `token_key`, `tokens`, `permanent`, `call`, `send`, `send_file`, `download`, `incoming_files`, `split_markdown`, `to_html`, `new_pairing_code`, `try_pair`, `paired_id`, `reachable`, `remember_bot`, `ask_api`, `interject_api`, `answer_question`, `handle_update`, `poll`, `forward_new`, `serve`, `command` |
+| `supervisor/telegram.py` | `StateUnreadable`, `TelegramError`, `Chat`, `Interim` | `editing_lock`, `load`, `save`, `update`, `token_key`, `tokens`, `permanent`, `call`, `send`, `send_file`, `download`, `incoming_files`, `split_markdown`, `to_html`, `new_pairing_code`, `try_pair`, `paired_id`, `reachable`, `remember_bot`, `ask_api`, `interject_api`, `answer_question`, `handle_update`, `poll`, `forward_new`, `serve`, `command` |
 | `supervisor/tests/bench_memory.py` | — | `generate`, `load_module`, `append_two`, `worker`, `main` |
 | `supervisor/tests/contacts_relay.py` | `Mailbox` | — |
 | `supervisor/tests/contacts_worker.py` | — | `keep_worker` |
@@ -504,7 +504,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_tailnet.py` | `TailnetTest` | — |
 | `supervisor/tests/test_talk_input.py` | `DraftKeys`, `PromptKeys`, `QueuedMessages` | `fed` |
 | `supervisor/tests/test_talk_status.py` | `StatusLineTest`, `UsageEventTest` | — |
-| `supervisor/tests/test_telegram.py` | `FakeBotAPI`, `RestartRefusalTest`, `PlannedStatusTest`, `InterimTest`, `InterjectionRetryTest`, `TelegramTest`, `ReplyIdentityTest`, `MarkdownTest`, `ToldTheyCanReachOperatorTest` | — |
+| `supervisor/tests/test_telegram.py` | `FakeBotAPI`, `RestartRefusalTest`, `PlannedStatusTest`, `TelegramStateTest`, `InterimTest`, `InterjectionRetryTest`, `TelegramTest`, `ReplyIdentityTest`, `MarkdownTest`, `ToldTheyCanReachOperatorTest` | — |
 | `supervisor/tests/test_template_client.py` | `StreamTest`, `ToolAnnouncementTest`, `LeakedThinkingTest`, `EmptyAnswerTest`, `FollowupBudgetTest`, `ReasoningEffortTest`, `RepeatGuardTest`, `ReasoningAcrossStepsTest`, `CallLedgerTest`, `FileToolsTest` | — |
 | `supervisor/tests/test_thread_groups.py` | `ThreadGroupsTest`, `ThreadGroupsAppTest` | — |
 | `supervisor/tests/test_thread_replies.py` | `ThreadRepliesTest`, `ThreadNoteRouteTest` | `turn` |
