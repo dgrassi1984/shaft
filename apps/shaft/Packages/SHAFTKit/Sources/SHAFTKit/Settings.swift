@@ -24,6 +24,8 @@ public final class InstanceSettingsStore {
     @ObservationIgnored private let client: APIClient
     @ObservationIgnored private weak var owner: InstancesStore?
     @ObservationIgnored private var pausing = false
+    /// Moves on when a change is answered: a read begun before it is older than what is shown.
+    @ObservationIgnored private var settingsRevision = 0
     @ObservationIgnored private var usageGeneration = 0
     @ObservationIgnored private var usageModel: [String?] = []
 
@@ -36,12 +38,15 @@ public final class InstanceSettingsStore {
     }
 
     public func load() async {
+        let revision = settingsRevision
         do {
-            settings = try await client.settings(instance)
+            let answer = try await client.settings(instance)
+            guard revision == settingsRevision else { return }
+            settings = answer
             loadError = nil
             unsupported = false
         } catch {
-            guard let error = APIError.from(error) else { return }
+            guard let error = APIError.from(error), revision == settingsRevision else { return }
             loadError = error
             unsupported = error.status == 404
             if error.isUnpaired { owner?.report(error) }
@@ -97,6 +102,7 @@ public final class InstanceSettingsStore {
             let answer = try await client.saveSetting(instance, field: field, value: value,
                                                        expect: settings.value(for: field))
             self.settings = answer.settings
+            settingsRevision += 1
             unsupported = false
             loadError = nil
             let applies = answer.applies == "next run" ? "Applies from the next run" : "Applies now"
@@ -105,7 +111,10 @@ public final class InstanceSettingsStore {
         } catch {
             guard let error = APIError.from(error) else { return false }
             if case .server(_, let body) = error, body.code == "stale" {
-                if let fresh = body.settings { self.settings = fresh }
+                if let fresh = body.settings {
+                    self.settings = fresh
+                    settingsRevision += 1
+                }
                 saveError = "This setting changed elsewhere. Review the current value before saving again."
             } else {
                 saveError = error.message
@@ -124,6 +133,7 @@ public final class InstanceSettingsStore {
         defer { pausing = false }
         do {
             settings = try await client.setPaused(instance, paused: paused)
+            settingsRevision += 1
             unsupported = false
             loadError = nil
             notice = "Applies now"

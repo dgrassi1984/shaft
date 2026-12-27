@@ -92,6 +92,7 @@ struct RemarkableSettingsPane: View {
             } else {
                 status = try await local.unpairRemarkable()
             }
+            readFailure = nil
         } catch {
             if !APIError.isCancellation(error) {
                 failure = APIError.from(error)?.message ?? error.localizedDescription

@@ -182,6 +182,37 @@ struct SettingsTests {
         #expect(request.json?["expect"] as? String == "the operator")
     }
 
+    @Test func aReadBegunBeforeASaveDoesNotPutTheOlderSettingsBack() async throws {
+        let folder = try temporaryFolder("settings-late-read")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let began = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        defer {
+            began.continuation.finish()
+            release.continuation.finish()
+        }
+        let fresh = settingsExample.replacingOccurrences(of: "the operator", with: "Saved name")
+        let server = StubServer { _ in .json(200, settingsExample) }
+        let owner = try makeOwner(server, folder: folder)
+        let store = owner.settings("wisp")
+        await store.load()
+        server.setAnswer { request in
+            if request.method == "POST" { return .json(200, #"{"settings":\#(fresh),"applies":"now"}"#) }
+            var response = StubServer.Response.json(200, settingsExample)
+            response.beforeReply = {
+                began.continuation.yield(())
+                for await _ in release.stream { break }
+            }
+            return response
+        }
+        let load = Task { await store.load() }
+        for await _ in began.stream { break }
+        #expect(await store.save(.operatorName, value: .string("Saved name")))
+        release.continuation.yield(())
+        await load.value
+        #expect(store.settings?.operatorName.value == "Saved name")
+    }
+
     @Test func voiceSettingsSaveTheirWireFieldsAndRefreshTheDisplayedValue() async throws {
         for (field, wire, before, after, applies) in [
             (SettingField.voiceMode, "voice_mode", "on", "off", "now"),

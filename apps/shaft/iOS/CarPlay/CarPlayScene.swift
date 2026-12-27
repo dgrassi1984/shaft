@@ -110,7 +110,10 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             guard self.voice == nil, !self.opening else { return }
             let names: [String]
             switch content {
-            case .cancelled: return
+            case .cancelled:
+                // Nothing on screen yet: a row to ask again, not "Loading…" with no read behind it.
+                if self.shownContent == nil { self.showList(.failed("The request was stopped.")) }
+                return
             case .failed(let problem):
                 if let shown = self.shownContent, case .instances = shown {
                     self.showList(shown, map: self.shownMap, problem: problem)
@@ -124,6 +127,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             case .instances(let instances):
                 names = instances
             }
+            // The route may be from an instance no longer listed.
+            if self.conversation == nil, self.shownContent != content { self.shownMap = nil }
             // The instances at once; the route's row when their newest answers have been read.
             self.showList(content, map: self.shownMap, problem: self.shownProblem)
             guard let route = await self.latestMap(names),

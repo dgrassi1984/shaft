@@ -474,6 +474,7 @@ struct InstanceSettingsView: View {
                                 defer { forgettingRoad = false }
                                 do {
                                     usualRoads = try await instances.client.forgetUsualRoad(store.instance, name: road.name).usual
+                                    usualRoadsRead.succeed()
                                 } catch {
                                     roadError = APIError.from(error)?.message
                                 }
