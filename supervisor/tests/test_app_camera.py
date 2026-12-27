@@ -28,6 +28,12 @@ class AppCameraTest(unittest.TestCase):
         camera = (APP / "Shared" / "Attachments" / "CameraCapture.swift").read_text()
         self.assertTrue(camera.startswith("#if os(iOS)\n") and camera.rstrip().endswith("#endif"))
 
+    def test_issue_527_voice_camera_framing_and_flash(self):
+        camera = (APP / "Shared" / "Voice" / "VoiceCamera.swift").read_text()
+        self.assertRegex(camera, r"(?m)\.videoGravity = \.resizeAspect$")
+        self.assertNotIn(".resizeAspectFill", camera)
+        self.assertRegex(camera, r"supportedFlashModes\.contains\(mode\)\s*\{\s*settings\.flashMode = mode")
+
 
 if __name__ == "__main__":
     unittest.main()
