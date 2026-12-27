@@ -595,6 +595,51 @@ class OpenSessionTest(unittest.TestCase):
             self.two(held, lambda root, state: self.assertNotIn("changed_said", held))
         self.assertIsNone(held["open"])
 
+    def test_a_place_told_in_a_stopped_message_is_told_or_withdrawn_in_the_next(self):
+        """Bug guarded (Codex review): shared in the stopped message and switched off before the next, the place stayed
+        current for the session, which had read it."""
+        gone = talk.prompts.LOCATION_GONE.format(operator="")[-40:]
+        for before, during, after, told in (("", "Rome", "", gone), ("Rome", "Milan", "Rome", "Rome"), ("", "", "", None), (None, "", "", None),
+                                            ("Rome", "Rome", "Rome", None)):
+            with self.subTest((before, during, after)), tempfile.TemporaryDirectory() as folder, \
+                    mock.patch.dict(talk.__dict__, {"SESSION_CHANNELS": ("fake",)}), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO), \
+                    mock.patch.object(talk.prompts, "location_line", side_effect=lambda _: place), \
+                    mock.patch.object(talk.prompts, "location_key", side_effect=lambda where: where):
+                root = Path(folder)
+                for name in ("self", "memory", "inbox"):
+                    (root / name).mkdir()
+                cfg = config.load(root, environ={"LLM_BASE_URL": "http://127.0.0.1:1/v1", "LLM_MODEL": "fake"})
+                held, place = {} if before is None else {"location": before}, during
+                with mock.patch.object(talk, "_respond", return_value=None):
+                    talk.answer(cfg, State(root), None, request(ASKED), held)
+                    talk.answer(cfg, State(root), None, request(ASKED), held)      # two stops in a row
+                place = after
+                said = talk._turn_context(cfg, State(root), "api-voice1", held)
+                if told:
+                    self.assertIn(told, said)
+                else:
+                    self.assertNotIn("Rome", said)
+                    self.assertNotIn(gone, said)
+
+    def test_what_changed_is_told_before_a_message_with_an_image_too(self):
+        """Bug guarded (Codex review): the note was added to the message's text as if it had no image: a TypeError."""
+        parts = [{"type": "text", "text": "look"}, {"type": "image_url", "image_url": {"url": "data:,"}}]
+        dialogue = [*AGAIN[:1], {"role": "assistant", "content": "Sun"}, {"role": "user", "content": parts}]
+        noted = talk._own_words([("user", "Weather in Rome?"), ("assistant", "Sunny.")], None, dialogue)[-1]["content"]
+        self.assertEqual(noted[1:], parts)
+        self.assertIn("how this conversation reads now", noted[0]["text"])
+        self.assertEqual(talk._mark(parts), codex_fixtures.codex.planchannel.asked_mark("look"))
+
+    def test_the_client_names_the_stopped_message_to_the_supervisor(self):
+        fake = FakeLLM([{"content": "Rain."}, {"content": "Rain."}])
+        self.addCleanup(fake.close)
+        with tempfile.TemporaryDirectory() as folder:
+            client = Client(fake.url, "m", "", 30, Path(folder) / "usage.jsonl")
+            client.stream(ASKED, 100, "talk", stopped="abc")
+            client.stream(ASKED, 100, "talk")
+        self.assertEqual([r.get("shaft_stopped") for r in fake.requests], ["abc", None])
+
     def test_a_fact_changed_back_is_said_again(self):
         """The message said the new text replaces the prompt's: unsaid, the model would go on believing it."""
         with tempfile.TemporaryDirectory() as folder, mock.patch.dict(talk.__dict__, {"SESSION_CHANNELS": ("fake",)}):
@@ -667,6 +712,86 @@ class WarmCodexSessionTest(unittest.TestCase):
         tool = {"type": "function", "function": {"name": "t", "parameters": {"type": "object"}}}
         ask("S2", [*second, {"role": "assistant", "content": "Four."}, user("e")], [tool])
         self.assertEqual(seen, ["new", "kept", "prompt", "history", "tools"])
+
+    def spoken(self, turns, opened=False):
+        """Spoken turns of one conversation, the instance's side and the plan's channel together. Each: (the messages,
+        whether it is stopped while the model answers, what changes before it). Returns (sessions, bodies sent)."""
+        channel, seen, sent = self.channel, [], []
+
+        class Plan:
+            stop = False
+
+            def stream(self, messages, max_tokens, purpose, tools=None, stopped="", **_):
+                body = {"model": "codex/gpt-6-astra", "messages": json.loads(json.dumps(messages)), "tools": tools or [],
+                        **({"shaft_stopped": stopped} if stopped else {})}
+                sent.append(body)
+                if self.stop:
+                    channel._select(body)
+                    raise KeyboardInterrupt
+                done = channel.complete(body)
+                if purpose == "talk":
+                    seen.append(done["usage"]["shaft_session"])
+                return Reply(content=done["choices"][0]["message"]["content"], max_tokens=max_tokens, usage=done["usage"])
+
+        with tempfile.TemporaryDirectory(prefix="shaft-stop-") as folder, \
+                mock.patch("sys.stdout", new_callable=io.StringIO), mock.patch("sys.stderr", new_callable=io.StringIO):
+            root = Path(folder)
+            for name in ("self", "memory", "inbox"):
+                (root / name).mkdir()
+            cfg = config.load(root, environ={"LLM_BASE_URL": "http://127.0.0.1:1/v1", "LLM_MODEL": "codex/gpt-6-astra"})
+            with mock.patch.dict(os.environ, {"SHAFT_ROOT": str(root)}, clear=True):
+                state, plan, held = State(root), Plan(), {}
+                if opened:
+                    held = talk.prepare(cfg, state, request(turns[0][0][:-1]), held, plan)
+                for messages, stop, change in turns:
+                    if change:
+                        change(root, state)
+                    plan.stop = stop
+                    held = talk.prepare(cfg, state, {**request(messages[:-1]), "text": "and"}, held, plan)
+                    talk.answer(cfg, state, plan, request(messages), held)
+        return seen, sent
+
+    STOPPED = [{"role": "user", "content": "And tomorrow?"},
+               {"role": "assistant", "content": "[Interrupted here: the operator talked over me before any of it was heard.]"}]
+
+    def test_he_goes_on_speaking_after_his_message_was_sent(self):
+        """Bug guarded: the reply stopped a second after it began, and his next words made the model read the whole
+        conversation again (2026-12-27)."""
+        self.use([[{"text": "Sunny."}], [{"text": "Unheard."}], [{"text": "Unheard too."}], [{"text": "Rain."}], [{"text": "Bye."}]])
+        first = [*ASKED, {"role": "assistant", "content": "Sunny."}]
+        third = [*first, *self.STOPPED, {"role": "user", "content": "I mean in Milan"}]
+        fourth = [*third, self.STOPPED[1], {"role": "user", "content": "on Sunday"}]
+        fifth = [*fourth, {"role": "assistant", "content": "Rain."}, {"role": "user", "content": "Thanks"}]
+        facts = lambda root, state: (root / "memory" / "facts.md").write_text("- FACT-MARKER\n")   # noqa: E731
+        seen, sent = self.spoken([(ASKED, False, None), ([*first, self.STOPPED[0]], True, facts), (third, True, None),
+                                  (fourth, False, None), (fifth, False, None)])
+        self.assertEqual(seen, ["new", "kept", "kept"])
+        self.assertEqual(len(self.requests("thread/start")), 1)
+        said = self.requests("turn/start")[3]["params"]["input"][0]["text"]
+        for words in ("[operator]\nAnd tomorrow?", "before any of it was heard", "[operator]\nI mean in Milan", "on Sunday",
+                      "FACT-MARKER"):                 # what the stopped message was the first to say is said again
+            self.assertIn(words, said)
+        self.assertNotIn("Weather in Rome?", said)
+        self.assertNotIn("how this conversation reads now", self.requests("turn/start")[4]["params"]["input"][0]["text"])
+
+    def test_stopped_right_after_the_session_was_opened(self):
+        self.use([[{"text": "ok"}], [{"text": "Unheard."}], [{"text": "Rain."}], [{"text": "Bye."}]])
+        begun = [*ASKED, {"role": "assistant", "content": "Sunny."}]
+        third = [*begun, *self.STOPPED, {"role": "user", "content": "in Milan"}]
+        seen, _ = self.spoken([([*begun, self.STOPPED[0]], True, None), (third, False, None),
+                               ([*third, {"role": "assistant", "content": "Rain."}, {"role": "user", "content": "Thanks"}], False, None)],
+                              opened=True)
+        self.assertEqual(seen, ["kept", "kept"])
+        self.assertEqual(len(self.requests("thread/start")), 1)
+
+    def test_a_stopped_message_the_conversation_no_longer_has_starts_afresh(self):
+        """The session heard words that were taken back: nothing in the request would tell it so."""
+        self.use([[{"text": "Sunny."}], [{"text": "Unheard."}], [{"text": "Rain."}]])
+        first = [*ASKED, {"role": "assistant", "content": "Sunny."}]
+        seen, sent = self.spoken([(ASKED, False, None), ([*first, self.STOPPED[0]], True, None),
+                                  ([*first, {"role": "user", "content": "And Milan?"}], False, None)])
+        self.assertEqual(seen, ["new", "history"])
+        self.assertNotIn("shaft_stopped", sent[-1])
 
     def test_rebuilt_prompts_open_a_new_codex_session_each_turn(self):
         """Control: the measuring instrument of the test above sees the bug when it is there (cold prompts)."""
