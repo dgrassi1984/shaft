@@ -9,7 +9,8 @@ final class ContactsStore {
     private(set) var response: ContactsResponse?
     private(set) var refreshing = false
     private(set) var busy = false
-    private(set) var loadError: String?
+    private(set) var contactsRead = ReadState()
+    var loadError: String? { contactsRead.failure }
     var actionError: String?
     private var etag: String?
     private var writeRevision = 0
@@ -47,13 +48,13 @@ final class ContactsStore {
                 response = answer
                 etag = tag
             }
-            loadError = nil
+            contactsRead.succeed()
         } catch {
             guard !Task.isCancelled, revision == writeRevision, read == reads else { return }
-            let api = APIError.from(error)
-            loadError = api?.status == 404
+            guard let api = APIError.from(error) else { return }
+            contactsRead.fail(api.status == 404
                 ? String(localized: "Contacts needs a newer SHAFT server. Update it in Settings → Server.")
-                : api?.message ?? error.localizedDescription
+                : api.message)
         }
     }
 
@@ -67,7 +68,7 @@ final class ContactsStore {
             let answer = try await action(client)
             response = answer
             etag = nil
-            loadError = nil
+            contactsRead.succeed()
             return answer
         } catch {
             actionError = APIError.from(error)?.message ?? error.localizedDescription

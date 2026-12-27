@@ -4,7 +4,6 @@ import SwiftUI
 struct ContactSheet: View {
     let route: ContactSheetRoute
     let store: ContactsStore
-    let instances: [String]
     let isDemo: Bool
     let show: (ContactSheetRoute?) -> Void
 
@@ -15,16 +14,21 @@ struct ContactSheet: View {
                 case .paste:
                     PasteContactInvitation(show: show)
                 case .invite:
-                    CreateContactInvitation(store: store, instances: instances, isDemo: isDemo, show: show)
+                    CreateContactInvitation(store: store, isDemo: isDemo, show: show)
                 case .accept(let link):
-                    AcceptContactInvitation(link: link, store: store, instances: instances, show: show)
+                    AcceptContactInvitation(link: link, store: store, show: show)
                 case .contact(let id), .topic(let id, _):
-                    if let contact = store.response?.contacts.first(where: { $0.id == id }) {
-                        ContactDetail(contact: contact, store: store, instances: instances, isDemo: isDemo, show: show,
+                    let contact = store.response?.contacts.first { $0.id == id }
+                    LoadWarnings(store.loadError) { await store.refresh() }
+                        .disabled(store.refreshing || store.busy)
+                        .padding(.horizontal, Design.Space.s12)
+                    if let contact {
+                        if store.contactsRead.isUpdating(hasRows: true) { LoadUpdating() }
+                        ContactDetail(contact: contact, store: store, isDemo: isDemo, show: show,
                                       initialTopic: route.initialTopic)
-                    } else if store.response == nil && store.loadError == nil {
-                        ProgressView("Checking server…")
-                    } else {
+                    } else if store.contactsRead.isPending(hasRows: false) {
+                        LoadPending("Checking server…")
+                    } else if store.contactsRead.isEmpty(hasRows: false) {
                         Text("This contact is unavailable.").foregroundStyle(Color.textSecondary)
                     }
                 }
@@ -126,8 +130,12 @@ struct ContactFields {
 
 struct ContactFieldsSection: View {
     @Binding var fields: ContactFields
-    let instances: [String]
     var isInvitation = false
+    @Environment(InstancesStore.self) private var inventory
+
+    private var instances: [String] {
+        Set(inventory.instances.map(\.name) + inventory.paused.map(\.name)).sorted()
+    }
 
     var body: some View {
         Section {
@@ -141,12 +149,20 @@ struct ContactFieldsSection: View {
                 TextField("Name", text: $fields.name)
             }
             TextField("Person", text: $fields.person)
-            Picker(isInvitation ? LocalizedStringKey("Your Instance") : "Instance", selection: $fields.instance) {
-                Text("Choose an Instance").tag("")
-                if !fields.instance.isEmpty, !instances.contains(fields.instance) {
-                    Text(fields.instance).tag(fields.instance)
+            if let error = inventory.error {
+                LoadWarnings(error.message) { await inventory.refresh() }
+            } else if !inventory.listConfirmed {
+                if instances.isEmpty { LoadPending("Loading instances…") }
+                else { LoadUpdating() }
+            }
+            if inventory.listConfirmed || !instances.isEmpty {
+                Picker(isInvitation ? LocalizedStringKey("Your Instance") : "Instance", selection: $fields.instance) {
+                    Text("Choose an Instance").tag("")
+                    if !fields.instance.isEmpty, !instances.contains(fields.instance) {
+                        Text(fields.instance).tag(fields.instance)
+                    }
+                    ForEach(instances, id: \.self) { Text($0).tag($0) }
                 }
-                ForEach(instances, id: \.self) { Text($0).tag($0) }
             }
         } footer: {
             if fields.trimmedName.unicodeScalars.count > 60 {
@@ -162,7 +178,6 @@ struct ContactFieldsSection: View {
 
 private struct CreateContactInvitation: View {
     let store: ContactsStore
-    let instances: [String]
     let isDemo: Bool
     let show: (ContactSheetRoute?) -> Void
     @State private var fields = ContactFields()
@@ -171,7 +186,7 @@ private struct CreateContactInvitation: View {
 
     var body: some View {
         Group {
-            ContactFieldsSection(fields: $fields, instances: instances, isInvitation: true)
+            ContactFieldsSection(fields: $fields, isInvitation: true)
             FirstContactTopic(topic: $firstTopic, instance: fields.instance, client: store.client)
             Section {
                 LabeledContent("Your Name") {
@@ -212,7 +227,6 @@ private struct CreateContactInvitation: View {
 private struct AcceptContactInvitation: View {
     let link: ContactInvitationLink
     let store: ContactsStore
-    let instances: [String]
     let show: (ContactSheetRoute?) -> Void
     @State private var fields = ContactFields()
     @State private var firstTopic: ContactTopicFields?
@@ -243,7 +257,7 @@ private struct AcceptContactInvitation: View {
             }
             .listRowBackground(Color.elevated)
             if preview != nil {
-                ContactFieldsSection(fields: $fields, instances: instances, isInvitation: true)
+                ContactFieldsSection(fields: $fields, isInvitation: true)
                 FirstContactTopic(topic: $firstTopic, instance: fields.instance, client: store.client)
             }
             Section {

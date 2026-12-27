@@ -4,7 +4,6 @@ import SwiftUI
 struct ContactDetail: View {
     let contact: Contact
     let store: ContactsStore
-    let instances: [String]
     let isDemo: Bool
     let show: (ContactSheetRoute?) -> Void
     @State private var topicEditor: ContactTopicEditorRoute?
@@ -12,15 +11,15 @@ struct ContactDetail: View {
     @State private var never: String
     @State private var confirmation: Confirmation?
     @State private var limits: ContactMessageLimits?
-    @State private var limitsError: String?
+    @State private var limitsRead = ReadState()
+    @State private var limitsGeneration = 0
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.pageChrome) private var pageChrome
 
-    init(contact: Contact, store: ContactsStore, instances: [String], isDemo: Bool,
+    init(contact: Contact, store: ContactsStore, isDemo: Bool,
          show: @escaping (ContactSheetRoute?) -> Void, initialTopic: String? = nil) {
         self.contact = contact
         self.store = store
-        self.instances = instances
         self.isDemo = isDemo
         self.show = show
         _topicEditor = State(initialValue: initialTopic.map(ContactTopicEditorRoute.edit))
@@ -84,7 +83,7 @@ struct ContactDetail: View {
                 replySettings(level)
             }
 
-            ContactFieldsSection(fields: $fields, instances: instances)
+            ContactFieldsSection(fields: $fields)
                 .disabled(isDemo)
 
             Section {
@@ -123,17 +122,10 @@ struct ContactDetail: View {
                 .id(contact.instance)
         }
         // Retain the form and its limits while a tab is hidden.
-        .task(id: pageChrome == .hidden ? nil : scenePhase) {
+        .task(id: pageChrome == .hidden || contact.level == nil ? nil : scenePhase) {
             guard contact.level != nil, scenePhase != .background, pageChrome != .hidden else { return }
             while !Task.isCancelled {
-                do {
-                    if case let .value(answer, _) = try await store.client.contactMessages(contact.id) {
-                        limits = answer.limits
-                        limitsError = nil
-                    }
-                } catch {
-                    limitsError = APIError.from(error)?.message
-                }
+                await readLimits()
                 do { try await Task.sleep(for: .seconds(30)) } catch { return }
             }
         }
@@ -234,13 +226,28 @@ struct ContactDetail: View {
                 LabeledContent("Received Today", value: "\(limits.incoming) of \(limits.perDay)")
                 LabeledContent("Sent Today", value: "\(limits.outgoing) of \(limits.perDay)")
                 LabeledContent("Automatic Messages in a Row", value: "\(limits.auto) of \(limits.autoRun)")
-            } else if let limitsError {
-                Text(verbatim: limitsError).foregroundStyle(Color.warning)
+            } else if limitsRead.isPending(hasRows: false) {
+                LoadPending("Loading reply limits…")
             }
+            LoadWarnings(limitsRead.failure) { await readLimits() }
         } header: {
             Text("Replies and Limits")
         }
         .listRowBackground(Color.elevated)
+    }
+
+    private func readLimits() async {
+        limitsGeneration += 1
+        let request = limitsGeneration
+        do {
+            let result = try await store.client.contactMessages(contact.id)
+            guard !Task.isCancelled, limitsGeneration == request else { return }
+            if case let .value(answer, _) = result { limits = answer.limits }
+            limitsRead.succeed()
+        } catch {
+            guard !Task.isCancelled, limitsGeneration == request else { return }
+            limitsRead.fail(error)
+        }
     }
 
     @ViewBuilder

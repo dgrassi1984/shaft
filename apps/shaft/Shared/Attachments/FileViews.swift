@@ -50,13 +50,14 @@ struct Thumbnail: View {
     @Environment(\.displayScale) private var scale
     @State private var image: CGImage?
     @State private var failed: String?
+    @State private var thumbnailURL: String?
     static let side: CGFloat = 220
 
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous) }
 
     var body: some View {
         Group {
-            if let image {
+            if thumbnailURL == attachment.url, let image {
                 let size = AttachmentLoader.thumbnailSize(width: image.width, height: image.height, side: Self.side)
                 Image(decorative: image, scale: scale)
                     .resizable()
@@ -65,7 +66,7 @@ struct Thumbnail: View {
                     .clipShape(shape)
                     .overlay { shape.strokeBorder(Color.hairline) }
                     .contentShape(shape)        // a sliver's margins, or a clear pixel, open it too
-            } else if let failed {
+            } else if thumbnailURL == attachment.url, let failed {
                 FileChip(name: attachment.name, bytes: attachment.bytes, busy: false, note: failed)
             } else {
                 shape.fill(Color.elevated)
@@ -74,10 +75,21 @@ struct Thumbnail: View {
             }
         }
         .task(id: attachment.url) {
+            guard !Task.isCancelled else { return }
+            let url = attachment.url
+            if thumbnailURL != url {
+                image = nil
+                failed = nil
+                thumbnailURL = url
+            }
             do {
-                image = try await AttachmentLoader.shared.thumbnail(attachment.url, client: store.client, side: Self.side,
-                                                                    scale: scale)
+                let thumbnail = try await AttachmentLoader.shared.thumbnail(url, client: store.client, side: Self.side,
+                                                                             scale: scale)
+                guard !Task.isCancelled, thumbnailURL == url else { return }
+                image = thumbnail
+                failed = nil
             } catch {
+                guard !Task.isCancelled, thumbnailURL == url else { return }
                 if let error = APIError.from(error) { failed = error.message }
             }
         }

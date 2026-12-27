@@ -191,6 +191,42 @@ struct ScreenCacheTests {
         }
     }
 
+    @Test func documentsAreEmptyOnlyOnceTheServerSaidSo() async throws {
+        let folder = try temporaryFolder("document-list-read")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = ResponseCache(directory: folder)
+        let path = "/app/v1/docs/example"
+        let empty = #"{"dir":"notes/docs","max_bytes":262144,"docs":[]}"#
+        let first = APIClient.cacheKey(path, query: [URLQueryItem(name: "cid", value: "first")])
+        await cache.store(Data(empty.utf8), etag: nil, for: first)
+
+        let gate = ScreenCacheGate()
+        let server = StubServer { _ in
+            var response = StubServer.Response.json(200, empty)
+            response.beforeReply = { await gate.hold() }
+            return response
+        }
+        let client = APIClient(credential: server.credential, session: server.session, cache: cache)
+        let store = DocumentsStore(client: client, instance: "example", cid: "first")
+        let initial = Task { await store.refresh() }
+        defer { initial.cancel(); Task { await gate.release() } }
+        try #require(await eventually(within: .seconds(3)) { await gate.entered })
+        #expect(store.list?.docs.isEmpty == true)
+        #expect(store.listRead.isPending(hasRows: false))
+        initial.cancel()
+        await gate.release()
+        await initial.value
+        #expect(store.listRead == ReadState())
+
+        await store.refresh()
+        #expect(store.listRead.isEmpty(hasRows: false))
+        server.setAnswer { _ in .json(500, #"{"error":{"code":"internal","message":"List failed"}}"#) }
+        await store.refresh()
+        #expect(!store.listRead.isEmpty(hasRows: false))
+        #expect(store.listRead.failure == "List failed")
+        #expect(store.error == nil)
+    }
+
     @Test func artifacts() async throws {
         let cached = String(decoding: try DecodingTests.fixture("artifacts"), as: UTF8.self)
         try await check("/app/v1/artifacts/example", cached: cached, live: #"{"dir":"notes/artifacts","artifacts":[]}"#,
@@ -325,6 +361,75 @@ struct ScreenCacheTests {
         }
     }
 
+    @Test func filteredCyclePageConfirmationFollowsTheFilter() async throws {
+        let folder = try temporaryFolder("cycles-page-read")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = ResponseCache(directory: folder)
+        let path = "/app/v1/cycles/example"
+        let empty = #"{"days":[],"next":null,"judge_error":""}"#
+        let first = APIClient.cacheKey(path, query: [URLQueryItem(name: "filter", value: "")])
+        let second = APIClient.cacheKey(path, query: [URLQueryItem(name: "filter", value: "yours")])
+        await cache.store(Data(empty.utf8), etag: "page", for: first)
+        await cache.store(try DecodingTests.fixture("cycles"), etag: "filtered", for: second)
+        let plan = String(decoding: try DecodingTests.fixture("plan"), as: UTF8.self)
+        let gate = ScreenCacheGate()
+        let server = StubServer { request in
+            guard request.path == path else { return .json(200, plan) }
+            var response = StubServer.Response.notModified
+            response.beforeReply = { await gate.hold() }
+            return response
+        }
+        let client = APIClient(credential: server.credential, session: server.session, cache: cache)
+        let store = CyclesStore(client: client, instance: "example")
+        let initial = Task { await store.refresh() }
+        defer { initial.cancel(); Task { await gate.release() } }
+        try #require(await eventually(within: .seconds(3)) { await gate.entered })
+        #expect(store.pageLoaded && store.days.isEmpty)
+        #expect(store.pageRead.isPending(hasRows: false))
+        initial.cancel()
+        await gate.release()
+        await initial.value
+        #expect(store.pageRead == ReadState())
+
+        await store.refresh()
+        #expect(store.pageRead.isEmpty(hasRows: false))
+        #expect(store.planRead.confirmed)
+
+        let heldPlan = ScreenCacheGate()
+        server.setAnswer { request in
+            if request.path == path {
+                return .json(500, #"{"error":{"code":"internal","message":"Page failed"}}"#)
+            }
+            var response = StubServer.Response.json(500, #"{"error":{"code":"internal","message":"Plan failed"}}"#)
+            response.beforeReply = { await heldPlan.hold() }
+            return response
+        }
+        let failing = Task { await store.refresh() }
+        defer { failing.cancel(); Task { await heldPlan.release() } }
+        try #require(await eventually(within: .seconds(3)) { store.pageRead.failure == "Page failed" })
+        #expect(!store.pageRead.isEmpty(hasRows: false))
+        #expect(store.planRead.confirmed)
+        await heldPlan.release()
+        await failing.value
+        #expect(store.planRead.failure == "Plan failed")
+
+        let filtered = ScreenCacheGate()
+        server.setAnswer { request in
+            guard request.path == path else { return .json(200, plan) }
+            var response = StubServer.Response.notModified
+            response.beforeReply = { await filtered.hold() }
+            return response
+        }
+        let switched = Task { await store.setFilter("yours") }
+        defer { switched.cancel(); Task { await filtered.release() } }
+        try #require(await eventually(within: .seconds(3)) { await filtered.entered })
+        #expect(store.days.first?.date == "2026-11-03")
+        #expect(store.pageRead.isUpdating(hasRows: true))
+        await filtered.release()
+        await switched.value
+        #expect(store.pageRead.confirmed)
+    }
+
     @Test func cycleDetail() async throws {
         let ts = "2026-11-03T13:58:40"
         let cached = String(decoding: try DecodingTests.fixture("cycle"), as: UTF8.self)
@@ -334,6 +439,60 @@ struct ScreenCacheTests {
             let store = CyclesStore(client: client, instance: "example")
             return ({ await store.load(ts) }, { store.open?.planned?.goal })
         }
+    }
+
+    @Test func workDetailCacheWaitsForAnAnswerForTheSelectedKey() async throws {
+        let folder = try temporaryFolder("work-detail-read")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = ResponseCache(directory: folder)
+        let first = WorkKey(instance: "example", id: "first")
+        let second = WorkKey(instance: "example", id: "second")
+        let path = "/app/v1/work/example/first"
+        let cached = #"{"id":"first","title":"Cached"}"#
+        await cache.store(Data(cached.utf8), etag: "old", for: path)
+        let gate = ScreenCacheGate()
+        let server = StubServer { _ in
+            var response = StubServer.Response.notModified
+            response.beforeReply = { await gate.hold() }
+            return response
+        }
+        let client = APIClient(credential: server.credential, session: server.session, cache: cache)
+        let store = WorkStore(client: client)
+        let initial = Task { await store.loadDetail(first) }
+        defer { initial.cancel(); Task { await gate.release() } }
+        try #require(await eventually(within: .seconds(3)) { await gate.entered })
+        #expect(store.detail?.row.title == "Cached")
+        #expect(store.detailRead.isUpdating(hasRows: true))
+        initial.cancel()
+        await gate.release()
+        await initial.value
+        #expect(store.detailKey == first)
+        #expect(store.detailRead == ReadState())
+        #expect(!store.detailLoading)
+
+        await store.loadDetail(first)
+        #expect(store.detailRead.confirmed)
+        server.setAnswer { _ in .json(500, #"{"error":{"code":"internal","message":"Detail failed"}}"#) }
+        await store.loadDetail(first)
+        #expect(store.detail?.row.title == "Cached")
+        #expect(store.detailRead.failure == "Detail failed")
+
+        let switched = ScreenCacheGate()
+        server.setAnswer { _ in
+            var response = StubServer.Response.json(200, #"{"id":"second","title":"Live"}"#)
+            response.beforeReply = { await switched.hold() }
+            return response
+        }
+        let incoming = Task { await store.loadDetail(second) }
+        defer { incoming.cancel(); Task { await switched.release() } }
+        try #require(await eventually(within: .seconds(3)) { await switched.entered })
+        #expect(store.detailKey == second)
+        #expect(store.detail == nil)
+        #expect(store.detailRead.isPending(hasRows: false))
+        await switched.release()
+        await incoming.value
+        #expect(store.detailRead.confirmed)
+        #expect(store.detail?.row.title == "Live")
     }
 
     @Test func usage() async throws {

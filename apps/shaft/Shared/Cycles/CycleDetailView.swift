@@ -16,23 +16,19 @@ struct CycleDetailView: View {
     private var detail: CycleDetail? { cycles.open.flatMap { $0.id == id ? $0 : nil } }
 
     var body: some View {
+        let read = cycles.detailID == id ? cycles.detailRead : ReadState()
         List {
+            LoadWarnings(read.failure) { await cycles.load(id) }
+                .textSelection(.disabled)
             if let detail {
-                if let error = cycles.detailError {
-                    Text(error.message).foregroundStyle(Color.danger)
-                    Button("Retry") { Task { await cycles.load(id) } }.textSelection(.disabled)
-                }
+                if read.isUpdating(hasRows: true) { LoadUpdating() }
                 if detail.kind == "cycle" { summary(detail) } else { other(detail) }
                 Section {
                     UXDisclosure { details(detail) } label: { Text("Details").textSelection(.disabled) }
                 }
-            } else if cycles.detailLoading {
-                ProgressView()
-            } else if let error = cycles.detailError {
-                Text(error.message).foregroundStyle(Color.danger)
-                Button("Retry") { Task { await cycles.load(id) } }
-                    .textSelection(.disabled)
-            } else { ProgressView() }
+            } else if read.isPending(hasRows: false) {
+                LoadPending("Loading cycle…")
+            }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)

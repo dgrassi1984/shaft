@@ -17,7 +17,16 @@ struct CyclesPanel: View {
     var body: some View {
         NavigationStack(path: $path.uxRows("cycles") { $1.count > $0.count }) {
             List {
-                if let error = cycles.error { Text(error.message).foregroundStyle(Color.danger) }
+                let listRead = ReadState.all([cycles.planRead, cycles.pageRead])
+                LoadWarnings(ReadState.all([listRead, cycles.earlierRead]).failure) {
+                    if listRead.failure != nil { await cycles.refresh() }
+                    else { await cycles.loadEarlier() }
+                }
+                if cycles.planRead.isPending(hasRows: cycles.plan != nil) {
+                    Section("Now") { LoadPending("Loading plan…") }
+                } else if listRead.isUpdating(hasRows: cycles.plan != nil || !cycles.days.isEmpty) {
+                    LoadUpdating()
+                }
                 if let plan = cycles.plan {
                     now(plan)
                     promised(plan)
@@ -34,13 +43,12 @@ struct CyclesPanel: View {
                 if !cycles.judgeError.isEmpty {
                     Text("verdicts could not be read: \(cycles.judgeError)").foregroundStyle(Color.danger)
                 }
-                if cycles.days.isEmpty {
-                    if !cycles.pageLoaded && (cycles.pageLoading || cycles.error == nil) {
-                        ProgressView()
-                    } else if cycles.error == nil {
-                        Text(cycles.filter.isEmpty ? "no cycles yet" : "no cycles match this filter")
-                            .foregroundStyle(Color.textSecondary)
-                    }
+                let hasDays = !cycles.days.isEmpty
+                if cycles.pageRead.isPending(hasRows: hasDays) {
+                    LoadPending("Loading cycles…")
+                } else if cycles.pageRead.isEmpty(hasRows: hasDays), cycles.earlierRead.failure == nil {
+                    Text(cycles.filter.isEmpty ? "no cycles yet" : "no cycles match this filter")
+                        .foregroundStyle(Color.textSecondary)
                 }
                 ForEach(cycles.days, id: \.date) { day in
                     Section {
@@ -75,7 +83,9 @@ struct CyclesPanel: View {
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case .plans:
-                    if let plan = cycles.plan { CyclePlansView(plan: plan, selecting: $selecting) }
+                    if let plan = cycles.plan {
+                        CyclePlansView(plan: plan, read: cycles.planRead, selecting: $selecting)
+                    }
                 case .cycle(let id):
                     CycleDetailView(id: id, target: $rating, selecting: $selecting)
                         .environment(cycles)
@@ -321,6 +331,8 @@ struct CycleOutcomeMark: View {
 /// goals and improvement plan.
 struct CyclePlansView: View {
     let plan: CyclePlan
+    let read: ReadState
+    @Environment(CyclesStore.self) private var cycles
     @Binding var selecting: ChatScreenModel.Selecting?
     #if os(macOS)
     @Environment(\.dismiss) private var dismiss
@@ -329,7 +341,11 @@ struct CyclePlansView: View {
 
     var body: some View {
         List {
-            Section("Left unfinished") { CycleLines(values: plan.unfinished, empty: "nothing recorded") }
+            LoadWarnings(read.failure) { await cycles.refresh() }
+            if read.isUpdating(hasRows: true) { LoadUpdating() }
+            if read.confirmed || !plan.unfinished.isEmpty {
+                Section("Left unfinished") { CycleLines(values: plan.unfinished, empty: "nothing recorded") }
+            }
             if let step = plan.nextStep {
                 Section("Its next step") {
                     Text(step.action)
@@ -341,11 +357,13 @@ struct CyclePlansView: View {
                 Section("Last skipped check") { Text(plan.check.skipped) }
             }
             Section(queueTitle) {
-                if plan.queue.state == "none" { Text("no task queue") }
+                if plan.queue.state == "none" {
+                    if read.confirmed { Text("no task queue") }
+                }
                 else if plan.queue.state == "unreadable" {
                     Text(plan.queue.error).foregroundStyle(Color.danger)
                 } else if plan.queue.rows.isEmpty {
-                    Text("no open tasks")
+                    if read.confirmed { Text("no open tasks") }
                 } else {
                     ForEach(plan.queue.rows, id: \.id) { row in
                         VStack(alignment: .leading, spacing: Design.Space.s4) {
@@ -360,16 +378,20 @@ struct CyclePlansView: View {
                 }
             }
             if let projects = plan.projects {
-                Section("Projects · \(projects.open) open") {
+                Section(read.confirmed || projects.open > 0 ? "Projects · \(projects.open) open" : "Projects") {
                     if !projects.error.isEmpty { Text(projects.error).foregroundStyle(Color.danger) }
-                    else if projects.rows.isEmpty { Text("no projects") }
+                    else if projects.rows.isEmpty {
+                        if read.confirmed { Text("no projects") }
+                    }
                     else { ForEach(projects.rows, id: \.id) { ProjectRow(project: $0) } }
                 }
             }
             Section {
                 UXDisclosure {
                     if !plan.goalsError.isEmpty { Text(plan.goalsError).foregroundStyle(Color.danger) }
-                    else if plan.goals.isEmpty { Text("nothing recorded") }
+                    else if plan.goals.isEmpty {
+                        if read.confirmed { Text("nothing recorded") }
+                    }
                     else { MessageMarkdown(source: plan.goals) }
                 } label: {
                     Text("Goals").textSelection(.disabled)
@@ -379,7 +401,7 @@ struct CyclePlansView: View {
                     else if let improvement = plan.improvement {
                         CycleLine(label: "From", value: improvement.at.map { Stamp.full($0) })
                         MessageMarkdown(source: improvement.text)
-                    } else { Text("no improvement plan recorded") }
+                    } else if read.confirmed { Text("no improvement plan recorded") }
                 } label: {
                     Text("Improvement plan").textSelection(.disabled)
                 }
@@ -422,6 +444,7 @@ struct CyclePlansView: View {
 
     private var queueTitle: String {
         guard plan.queue.state != "none", plan.queue.state != "unreadable" else { return "Task queue" }
+        guard read.confirmed || plan.queue.open > 0 else { return "Task queue" }
         return "Task queue · \(plan.queue.open) open" + (plan.queue.overdue > 0 ? " · \(plan.queue.overdue) overdue" : "")
     }
 

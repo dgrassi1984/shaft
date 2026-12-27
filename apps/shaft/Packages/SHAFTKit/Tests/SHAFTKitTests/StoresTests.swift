@@ -597,6 +597,8 @@ struct CyclesStoresTests {
         #expect(store.plan == nil)
         #expect(!store.pageLoading)          // the panel's spinner waits on the page only
         #expect(store.pageLoaded)
+        #expect(store.pageRead.confirmed)
+        #expect(store.planRead.isPending(hasRows: false))
         release.continuation.yield(())
         await refresh.value
         #expect(store.plan != nil)

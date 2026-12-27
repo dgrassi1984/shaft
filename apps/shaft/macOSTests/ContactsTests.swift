@@ -59,6 +59,55 @@ struct ContactsTests {
         #expect(!store.refreshing)
     }
 
+    @MainActor
+    @Test func failedContactReadDoesNotConfirmAnEmptyList() async {
+        let server = SetupStub()
+        server.answer { _ in .init(500, #"{"error":{"code":"internal","message":"Contacts failed"}}"#) }
+        let store = ContactsStore(client: APIClient(credential: server.credential, session: server.session))
+        await store.refresh()
+        #expect(store.response == nil)
+        #expect(store.contactsRead.failure == "Contacts failed")
+        #expect(!store.contactsRead.isEmpty(hasRows: false))
+
+        server.answer { _ in
+            .init(200, #"{"ready":true,"setting_up":false,"can_invite":false,"stopped":false,"contacts":[]}"#)
+        }
+        await store.refresh()
+        #expect(store.contactsRead.isEmpty(hasRows: false))
+    }
+
+    @MainActor
+    @Test func retryRequestsEarlierMessagesAfterAnEarlierReadFails() async {
+        let server = SetupStub()
+        let requests = Probes()
+        let contact = #"{"id":"contact","name":"Example","instance":"example","topics":[],"side":"host","state":"active","mailbox":"","created_at":"2026-12-10T00:00:00Z"}"#
+        let limits = #"{"day":"2026-12-10","in":1,"out":0,"per_day":10,"auto":0,"auto_run":5}"#
+        let recent = #"{"id":"recent","at":"2026-12-10T12:00:00Z","from":"them","state":"received","passed":false}"#
+        let earlier = #"{"id":"earlier","at":"2026-12-10T11:00:00Z","from":"them","state":"received","passed":false}"#
+        let recentPage = """
+            {"contact":\(contact),"limits":\(limits),"messages":[\(recent)],"more":true}
+            """
+        let earlierPage = """
+            {"contact":\(contact),"limits":\(limits),"messages":[\(earlier)],"more":false}
+            """
+        server.answer { _ in
+            requests.add()
+            switch requests.count {
+            case 2: return .init(500, #"{"error":{"code":"internal","message":"Earlier messages failed"}}"#)
+            case 5: return .init(200, earlierPage)
+            default: return .init(200, recentPage)
+            }
+        }
+        let store = ContactConversationStore(client: APIClient(credential: server.credential, session: server.session), id: "contact")
+        #expect(!(await store.refresh(earlier: true)))
+        #expect(store.messagesRead.failure == "Earlier messages failed")
+        #expect(await store.refresh())
+        #expect(store.messagesRead.failure == "Earlier messages failed")
+        await store.retry()
+        #expect(store.messages.map(\.id) == ["earlier", "recent"])
+        #expect(store.messagesRead.confirmed)
+    }
+
     @Test func newestInvitationWaitsAndReplacesTheOpenLink() throws {
         let first = try #require(ContactInvitationLink("shaft://invite#first"))
         let second = try #require(ContactInvitationLink("shaft://invite#second"))

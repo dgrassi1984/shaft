@@ -28,7 +28,8 @@ public final class DocumentsStore: CommentWriting {
     /// The chat the sheet is over (`in_chat` marks are about it); nil for the current one.
     public var cid: String?
     public private(set) var list: DocsList?
-    public private(set) var listConfirmed = false
+    public private(set) var listRead = ReadState()
+    public var listConfirmed: Bool { listRead.answered }
     public private(set) var open: DocumentDetail?
     /// Set when loading `path` answered `409 too_big`: its page still clears its "changed" mark at `"too-big"`.
     public private(set) var tooBigPath: String?
@@ -61,7 +62,7 @@ public final class DocumentsStore: CommentWriting {
     // MARK: Reading
 
     public func refresh() async {
-        await run { [self] in try await readList() }
+        await refreshList()
     }
 
     /// Open a document (§10.2). A document over the size limit answers `409 too_big`: `error` says so and the sheet
@@ -387,11 +388,6 @@ public final class DocumentsStore: CommentWriting {
     /// False when the server did not answer: what is listed then may be the last known list.
     @discardableResult
     public func refreshList() async -> Bool {
-        do { try await readList() } catch { return false }
-        return true
-    }
-
-    private func readList() async throws {
         listGeneration += 1
         let request = listGeneration
         let revision = favoriteRevision
@@ -402,26 +398,32 @@ public final class DocumentsStore: CommentWriting {
                                    if: { list == nil && request == listGeneration && revision == favoriteRevision && titles == titleRevision && cid == chat }) { value, _ in
             list = value
         }
-        guard request == listGeneration, !Task.isCancelled, cid == chat else { return }
-        var result = try await client.docs(instance, cid: chat)
-        // A read already in flight may predate a completed write. Polling reads again on its next pass.
-        guard revision == favoriteRevision, request == listGeneration, cid == chat, !Task.isCancelled else { return }
-        for index in result.docs.indices {
-            if let rename = renamedTitles[result.docs[index].path], rename.revision > titles {
-                result.docs[index].title = rename.title
+        guard request == listGeneration, !Task.isCancelled, cid == chat else { return false }
+        do {
+            var result = try await client.docs(instance, cid: chat)
+            // A read already in flight may predate a completed write. Polling reads again on its next pass.
+            guard revision == favoriteRevision, request == listGeneration, cid == chat, !Task.isCancelled else { return false }
+            for index in result.docs.indices {
+                if let rename = renamedTitles[result.docs[index].path], rename.revision > titles {
+                    result.docs[index].title = rename.title
+                }
             }
-        }
-        for index in result.docs.indices where result.docs[index].favoriteSupported {
-            if let on = pendingFavorites[result.docs[index].path] {
-                result.docs[index].favorite = on
+            for index in result.docs.indices where result.docs[index].favoriteSupported {
+                if let on = pendingFavorites[result.docs[index].path] {
+                    result.docs[index].favorite = on
+                }
             }
+            if result != list { list = result }
+            listRead.succeed()
+            return true
+        } catch {
+            guard revision == favoriteRevision, request == listGeneration, cid == chat, !Task.isCancelled else { return false }
+            listRead.fail(error)
+            return false
         }
-        if result != list { list = result }
-        listConfirmed = true
     }
 
-    /// Read the list and the open document again without a spinner or an error on a failure: the panel follows the
-    /// instance's writes and answers while it is on screen, as the web's documents panel does.
+    /// Follow the instance's list and the open document while the panel is on screen.
     public func follow() async {
         await refreshList()
         if let path = open?.path { await reload(path) }

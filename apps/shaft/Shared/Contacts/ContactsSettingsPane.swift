@@ -44,10 +44,6 @@ struct ContactsSettingsPane: View {
         _route = State(initialValue: initialRoute)
     }
 
-    private var instanceNames: [String] {
-        Set(instances.instances.map(\.name) + instances.paused.map(\.name)).sorted()
-    }
-
     private var pollInterval: Duration? {
         guard scenePhase != .background else { return nil }
         return store.pollInterval
@@ -102,17 +98,18 @@ struct ContactsSettingsPane: View {
                     if !response.ready {
                         ContactSetupRows(store: store)
                     }
-                    if response.contacts.isEmpty {
+                    if store.contactsRead.isEmpty(hasRows: !response.contacts.isEmpty) {
                         Text("A contact connects your instance to another person's instance on their own Mac.")
                             .foregroundStyle(Color.textSecondary)
                     }
-                } else if store.loadError == nil {
-                    ProgressView("Checking server…")
                 }
-                if let error = store.loadError {
-                    Text(error).foregroundStyle(Color.warning)
-                    Button("Try Again") { Task { await store.refresh() } }.disabled(store.refreshing || store.busy)
+                if store.contactsRead.isPending(hasRows: store.response != nil) {
+                    LoadPending("Checking server…")
+                } else if store.contactsRead.isUpdating(hasRows: store.response != nil) {
+                    LoadUpdating()
                 }
+                LoadWarnings(store.loadError) { await store.refresh() }
+                    .disabled(store.refreshing || store.busy)
                 if route == nil, let error = store.actionError {
                     Text(error).foregroundStyle(Color.warning)
                 }
@@ -157,7 +154,8 @@ struct ContactsSettingsPane: View {
     }
 
     private func sheet(_ route: ContactSheetRoute) -> some View {
-        ContactSheet(route: route, store: store, instances: instanceNames, isDemo: isDemo, show: show)
+        ContactSheet(route: route, store: store, isDemo: isDemo, show: show)
+            .environment(instances)
             .id(route)
             .interactiveDismissDisabled(store.busy)
     }
