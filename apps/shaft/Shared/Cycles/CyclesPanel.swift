@@ -24,7 +24,9 @@ struct CyclesPanel: View {
                 }
                 if cycles.planRead.isPending(hasRows: cycles.plan != nil) {
                     Section("Now") { LoadPending("Loading plan…") }
-                } else if listRead.isUpdating(hasRows: cycles.plan != nil || !cycles.days.isEmpty) {
+                }
+                if cycles.planRead.isUpdating(hasRows: cycles.plan != nil)
+                    || cycles.pageRead.isUpdating(hasRows: !cycles.days.isEmpty) {
                     LoadUpdating()
                 }
                 if let plan = cycles.plan {

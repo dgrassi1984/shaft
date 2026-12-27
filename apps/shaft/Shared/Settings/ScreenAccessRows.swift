@@ -6,6 +6,7 @@ import SwiftUI
 struct ScreenAccessRows: View {
     let instance: String
     let screen: AccessResponse.Screen
+    var showEmpty = true
     let setGrant: (AccessGrant, (() -> Void)?) -> Void
     @State private var confirming = false
     @State private var bundle = ""
@@ -69,15 +70,14 @@ struct ScreenAccessRows: View {
             }
         }
         // The Macs the server hears from now, as it knows them: what a look would reach.
-        if screen.linked.isEmpty {
+        if screen.linked.isEmpty && showEmpty {
             AccessNote("No Mac connected: open the SHAFT app on the Mac you work on.")
-        } else {
-            ForEach(screen.linked, id: \.device) { mac in
-                if mac.permission {
-                    AccessNote("\(mac.device) is connected.")
-                } else {
-                    AccessNote("\(mac.device) is connected, but Screen Recording is off for SHAFT there.")
-                }
+        }
+        ForEach(screen.linked, id: \.device) { mac in
+            if mac.permission {
+                AccessNote("\(mac.device) is connected.")
+            } else {
+                AccessNote("\(mac.device) is connected, but Screen Recording is off for SHAFT there.")
             }
         }
         ScreenRecordingPermissionRows()

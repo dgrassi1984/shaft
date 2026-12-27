@@ -21,11 +21,14 @@ final class PageFind: NSObject, WKScriptMessageHandler {
             guard oldValue != query else { return }
             searching?.cancel()
             searched = nil
+            failed = false
         }
     }
     /// Matches of `query` in the page, and which one is current (0-based; -1: none).
     private(set) var count = 0
     private(set) var index = -1
+    /// The page gave no answer for `query`: the bar says so and offers Try Again.
+    private(set) var failed = false
     /// Bumped to put the focus in the bar's field.
     private(set) var focusRequest = 0
 
@@ -86,6 +89,7 @@ final class PageFind: NSObject, WKScriptMessageHandler {
         engine?.shown(false)
         engine?.clear()
         searched = nil
+        failed = false
         count = 0
         index = -1
         engine?.focusContent()
@@ -94,19 +98,20 @@ final class PageFind: NSObject, WKScriptMessageHandler {
     /// `query` changed in the field: search a moment after the typing stops.
     func search(now: Bool = false) {
         searching?.cancel()
+        failed = false
         let query = query
         searching = Task { [weak self] in
             if !now { try? await Task.sleep(for: .milliseconds(120)) }
-            guard !Task.isCancelled, let self, self.shown, self.query == query, let engine = self.engine else { return }
+            guard !Task.isCancelled, let self, self.shown, self.query == query else { return }
+            let engine = self.engine
             if query.isEmpty {
-                engine.clear()
+                engine?.clear()
                 self.count = 0
                 self.index = -1
                 return
             }
-            let state = await engine.search(query)
-            guard !Task.isCancelled, self.engine === engine else { return }
-            self.apply(state, for: query)
+            let state = await engine?.search(query)
+            self.apply(state, for: query, from: engine)
         }
     }
 
@@ -121,23 +126,24 @@ final class PageFind: NSObject, WKScriptMessageHandler {
 
     private func step(forward: Bool) {
         if !shown { open() }
-        guard shown, !query.isEmpty, let engine else { return }
+        guard shown, !query.isEmpty else { return }
         // The field changed and its search has not run yet: searching it is the first step.
-        guard searched == query else { return search(now: true) }
+        guard searched == query, let engine else { return search(now: true) }
         let query = query
         Task {
             let state = await engine.step(forward: forward)
-            guard self.engine === engine else { return }
-            apply(state, for: query)
+            apply(state, for: query, from: engine)
         }
     }
 
     /// The engine's answer for `query`, unless the field has moved on since.
-    private func apply(_ state: FindState?, for query: String) {
-        guard shown, query == self.query, let state else { return }
-        count = state.count
-        index = state.index
-        searched = query
+    private func apply(_ state: FindState?, for query: String, from engine: (any FindEngine)?) {
+        guard !Task.isCancelled, shown, query == self.query else { return }
+        guard self.engine === engine else { return search(now: true) }
+        failed = state == nil
+        count = state?.count ?? 0
+        index = state?.index ?? -1
+        searched = state == nil ? nil : query
     }
 
     nonisolated func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -251,11 +257,19 @@ struct FindBar: View {
                 .onChange(of: find.query) { find.search() }
                 .accessibilityIdentifier("find.field")
             if !find.query.isEmpty {
-                Text(summary)
-                    .font(.callout)
-                    .monospacedDigit()
-                    .foregroundStyle(find.hasCurrentCount && find.count == 0 ? Color.danger : .secondary)
-                    .accessibilityIdentifier("find.count")
+                if find.failed {
+                    Text("Search failed")
+                        .font(.callout)
+                        .foregroundStyle(Color.warning)
+                    Button(String(localized: "Try Again")) { find.search(now: true) }
+                        .buttonStyle(.borderless)
+                } else {
+                    Text(summary)
+                        .font(.callout)
+                        .monospacedDigit()
+                        .foregroundStyle(find.hasCurrentCount && find.count == 0 ? Color.danger : .secondary)
+                        .accessibilityIdentifier("find.count")
+                }
             }
             Button { find.previous() } label: { Image(systemName: "chevron.up") }
                 .buttonStyle(.borderless)

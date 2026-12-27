@@ -708,7 +708,7 @@ private struct InstanceAccessSection: View {
             #if os(macOS)
             if let screen = access.screen {
                 Section {
-                    ScreenAccessRows(instance: instance, screen: screen, setGrant: setGrant)
+                    ScreenAccessRows(instance: instance, screen: screen, showEmpty: error == nil, setGrant: setGrant)
                         .disabled(saving)
                 } header: {
                     Text("Screen")

@@ -67,7 +67,13 @@ struct ContactDestination: View {
             ContactConversation(contact: contact, instances: instances, isDemo: isDemo)
                 .environment(store)
                 .id(id)
-        } else {
+        } else if store.contactsRead.isPending(hasRows: false) {
+            LoadPending("Loading contact…")
+        } else if let error = store.contactsRead.failure {
+            MarkMessage("Contacts Unavailable", message: Text(verbatim: error)) {
+                Button("Try Again") { Task { await store.refresh() } }.buttonStyle(ProminentAction())
+            }
+        } else if store.contactsRead.isEmpty(hasRows: false) {
             MarkMessage("Contact Unavailable", message: Text("This contact is no longer in the list."))
         }
     }
@@ -215,7 +221,9 @@ struct ContactsScreen: View {
             }
         }
         if let error = store.loadError {
-            notice(error, systemImage: "exclamationmark.triangle", tint: .warning) { EmptyView() }
+            notice(error, systemImage: "exclamationmark.triangle", tint: .warning) {
+                LoadRetryButton { await store.refresh() }
+            }
         }
         if sheet == nil, let error = store.actionError {
             notice(error, systemImage: "exclamationmark.triangle", tint: .warning) { EmptyView() }
