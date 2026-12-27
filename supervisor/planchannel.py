@@ -82,6 +82,7 @@ def label(model: str) -> str:
 
 
 # What the apps call each plan as a backend: the CLI SHAFT drives on the operator's own subscription.
+STOPPED_WAIT_S = 3      # for the turn of a stopped reply to end (0.1 s when probed); then the session is opened again
 BACKENDS = {"codex": "Codex plan", "claudecode": "Claude Code plan", "grok": "Grok plan", "antigravity": "Antigravity plan"}
 
 
@@ -298,6 +299,13 @@ class Step:
     late: str = ""
     text_separator: str = ""
     reuse: str = "new"           # "kept", or why the model session was opened again (_why_reopened)
+    base: list | str | None = None   # the last answer or calls it was asked after (_key), and
+    asked: str = ""              # the message it was asked with (asked_mark): what a request after a Stop names
+
+
+def asked_mark(text: str) -> str:
+    """How a request names the stopped one it comes after (`shaft_stopped`; the agent's talk.py makes the same)."""
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 class Channel:
@@ -310,6 +318,7 @@ class Channel:
     calls_need_turn = False
     _stream_text = False
     _carry_items = False
+    goes_on_after_stop = False   # Its session can take a message after an interrupted turn (_after_stop).
     replies_to_operator = False  # Only conversation replies can use the operator's weekly reserve.
     live_voice = False           # A live spoken conversation's channel: codexcli asks for the faster tier.
     asked_fast = False           # It did ask: a refusal is asked again at the normal speed (Broker._channel_slower).
@@ -349,6 +358,34 @@ class Channel:
         if self.calls_need_turn and old.pending and old.turn_ended:
             return "ended"           # its turn closed while a tool ran
         return "history"             # the last answer is not in the request as the session gave it
+
+    def _after_stop(self, body, messages, index, same: bool) -> bool:
+        """Whether the open session goes on after a reply the operator stopped: the request names it, was written for a
+        session that heard it (it says how the conversation reads now), and that reply had gone on in this session and
+        ran nothing. Its turn is over when this returns True. Anything else: the model reads it all again."""
+        old, stopped = self._step, body.get("shaft_stopped")
+        if not (self.goes_on_after_stop and same and isinstance(stopped, str) and stopped and self._session and old
+                and old.turn and old.asked == stopped and old.reuse == "kept" and index >= 0
+                and old.base == _key(messages[index])
+                and index < len(messages) - 1 and all(m["role"] == "user" for m in messages[index + 1:])):
+            return False
+        if not old.event.is_set():
+            old.error = self._failure(f"{self.label} step stopped by the operator", self.closed_error)
+            self._finish(old)
+        elif old.error:
+            return False
+        if not old.turn_ended:
+            try:
+                self._cancel_turn(old.turn)
+            except ChannelClosed:
+                raise
+            except ChannelFailure as exc:      # it may have ended by itself meanwhile: the wait below tells
+                self.log(f"{self.label}: {exc.reason}")
+            deadline = time.monotonic() + STOPPED_WAIT_S
+            while not (old.turn_ended or self._closed or self._fatal) and (left := deadline - time.monotonic()) > 0:
+                self._cv.wait(left)
+        self._record(old)
+        return old.turn_ended and not self._closed and not self._fatal
 
     def _failure(self, reason: str, cls=None):
         tail = self._stderr.decode(errors="replace")[-2000:].strip()
@@ -513,10 +550,17 @@ class Channel:
                 extend = (signature == self._signature and old and old.event.is_set() and not old.error
                           and not (self.calls_need_turn and old.pending and old.turn_ended)
                           and index >= 0 and _key(messages[index]) == ([c["id"] for c in old.calls] if old.calls else old.text.strip()))
+                extend = extend or self._after_stop(body, messages, index, signature == self._signature)
+                if self._closed:
+                    raise self.closed_error(f"{self.label} channel closed")
+                if self._fatal:
+                    raise self._fatal
                 reuse = "kept" if extend else self._why_reopened(parts, old)
                 if old:
                     if not extend and not old.event.is_set():
-                        old.error = self._failure(f"{self.label} step abandoned on rebuild")
+                        # Closed, not failed: whoever asked is gone (a Stop) or replaced. Reported as the plan's
+                        # failure, it sent the rest of the conversation to the fallback model (four times, 12-22..26).
+                        old.error = self._failure(f"{self.label} step abandoned on rebuild", self.closed_error)
                         self._finish(old)
                 if old:
                     self._record(old)
@@ -539,6 +583,8 @@ class Channel:
                 self._signature, self._parts = signature, parts
                 step = Step(body["model"], anchor)
                 step.reuse = reuse
+                step.base = _key(messages[index]) if index >= 0 else None
+                step.asked = asked_mark(_text(messages[-1].get("content"))) if messages and messages[-1]["role"] == "user" else ""
                 self._step = step
                 delta = messages[index + 1:] if extend else messages
                 inputs = None
