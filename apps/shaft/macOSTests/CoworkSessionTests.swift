@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import os
 import SHAFTKit
 import Testing
 
@@ -555,6 +556,50 @@ struct CoworkSessionTests {
         }
     }
 
+    /// The app aborted here in 1.12.0: the whole answer had arrived and Co-work was still saying it when the operator
+    /// pressed the Talk key (interruptLive read the live replies while it was writing them). A spoken "stop" takes
+    /// the same way.
+    @Test(arguments: [true, false])
+    func interruptionAfterTheWholeAnswerArrivedBecomesANote(byKey: Bool) async throws {
+        try await withLiveSession(mode: .auto) { session, system, feed in
+            try await sayFirstOfASavedAnswer(session, system: system, feed: feed)
+            if byKey {
+                session.hold(true)
+                session.cancelTalk()
+            } else {
+                system.transcriber.say("stop", at: VoiceClock.now())
+            }
+            try await waitUntil { session.answers.first?.route == .note }
+            #expect(system.sentences == ["First."])
+            #expect(system.wholeReplies.isEmpty)
+        }
+    }
+
+    @Test func interruptionBeforeAnySoundSaysTheSavedAnswerWhole() async throws {
+        try await withLiveSession { session, system, feed in
+            try await sayFirstOfASavedAnswer(session, system: system, feed: feed)
+            system.sentenceWasHeard = false          // as when the player was let in but made no sound
+            session.hold(true)
+            session.cancelTalk()
+            try await waitUntil { system.wholeReplies == ["First. Second."] && system.sentenceWasHeard }
+            system.finishSentence()
+            try await waitUntil { session.answers.first?.route == .voice }
+            #expect(system.sentences == ["First."])
+        }
+    }
+
+    /// Leaves Co-work saying the first sentence of an answer the feed has already delivered whole.
+    private func sayFirstOfASavedAnswer(_ session: CoworkSession, system: TestCoworkSystem, feed: LiveFeedStub) async throws {
+        let id = try await request(session, system: system, feed: feed)
+        system.emit(.draft, text: "[voice] First. Second.")
+        system.emit(.stepEnd, answer: true)
+        try await waitUntil { system.sentences == ["First."] && system.sentenceWasHeard }
+        #expect(!system.streamEnded)
+        feed.saved(id, body: "[voice] First. Second.")
+        try await waitUntil { system.streamEnded }   // the session drops the stream as it takes the saved answer
+        #expect(session.answers.isEmpty)
+    }
+
     @Test func failedStreamUsesTheSavedAnswer() async throws {
         try await withLiveSession { session, system, feed in
             let id = try await request(session, system: system, feed: feed)
@@ -857,6 +902,8 @@ private final class TestCoworkSystem: CoworkSystem {
     func acknowledge(_ cue: CoworkCue, instance: String, text: String) { cues.append(cue) }
     func endListening() { cues.append(.ended) }
     var stream: AsyncThrowingStream<ChatStreamEvent, Error>.Continuation?
+    private var streamEnd = OSAllocatedUnfairLock(initialState: false)
+    var streamEnded: Bool { streamEnd.withLock { $0 } }
     var sentences: [String] = []
     var wholeReplies: [String] = []
     var sentenceWasHeard = false
@@ -869,6 +916,8 @@ private final class TestCoworkSystem: CoworkSystem {
     func followReply(client: APIClient, target: ChatTarget) -> AsyncThrowingStream<ChatStreamEvent, Error> {
         let (events, continuation) = AsyncThrowingStream<ChatStreamEvent, Error>.makeStream()
         stream = continuation
+        streamEnd = OSAllocatedUnfairLock(initialState: false)
+        continuation.onTermination = { [streamEnd] _ in streamEnd.withLock { $0 = true } }
         return events
     }
 

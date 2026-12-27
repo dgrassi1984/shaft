@@ -54,6 +54,27 @@ class FromConversationTest(unittest.TestCase):
         return web._post(web.Request("POST", "/chat/wisp/send", {"content-type": ctype}, body), "device")
 
     # -- the request ------------------------------------------------------------------------------------------------
+    def test_a_long_conversation_keeps_its_start_while_it_goes_on(self):
+        """Bug guarded: cut to a fixed length, it started one message later at nearly every reply, and a plan's model
+        session, which goes on only from the words it has read, read it all again (44 of 100 requests, 2026-12-27)."""
+        items = [(f"t{n}", ("user", "assistant")[n % 2], str(n) * 100, False, {}) for n in range(1000)]
+        starts, sizes = [], []
+        for n in range(301, 1000, 2):
+            window = web_chat._from_window(items[:n])
+            self.assertEqual(window[-1], items[n - 1])
+            starts.append(window[0][0])
+            sizes.append((sum(len(i[2]) for i in items[:n]), sum(len(i[2]) for i in window)))
+        whole, kept = sizes[-1]
+        self.assertLessEqual(len(set(starts)), 1 + whole // web_chat.FROM_STEP_CHARS)
+        for whole, kept in sizes:
+            self.assertLess(kept, web_chat.FROM_CHARS + web_chat.FROM_STEP_CHARS + 300)     # the message at the step's edge
+            self.assertGreaterEqual(kept, min(whole, web_chat.FROM_CHARS))
+        long = [("a", "user", "x" * 10, False, {}), ("b", "user", "y" * 200000, False, {}), ("c", "assistant", "z", True, {})]
+        self.assertEqual([i[0] for i in web_chat._from_window(long)], ["b", "c"])
+        edge = [(str(n), "assistant", "x" * n, False, {}) for n in (19999, 50000)] + [("last", "user", "?", False, {})]
+        self.assertEqual([i[0] for i in web_chat._from_window(edge)], ["50000", "last"])
+        self.assertEqual(web_chat._from_window([]), [])
+
     def test_a_message_written_in_from_is_answered_now_in_from_knowing_what_its_cycle_sent_there(self):
         """The bug: From's composer only queued for the next cycle — the message went to the inbox, no reply ran, and
         nothing the operator wrote there was answered until a cycle came."""
@@ -151,7 +172,7 @@ class FromConversationTest(unittest.TestCase):
         api = web_chat._api_messages(web_chat.from_chat("wisp"))
         body = api[1:]
         self.assertTrue(body[-1]["content"].startswith("Summarise the last reports."))
-        self.assertLessEqual(sum(len(m["content"]) for m in body), web_chat.FROM_CHARS)
+        self.assertLessEqual(sum(len(m["content"]) for m in body), web_chat.FROM_CHARS + web_chat.FROM_STEP_CHARS)
         self.assertTrue(all(len(m["content"]) < web_chat.FROM_ITEM_CHARS + 100 for m in body))
         self.assertIn("Report 39", body[-2]["content"])
         self.assertNotIn("Report 0:", "".join(m["content"] for m in body))

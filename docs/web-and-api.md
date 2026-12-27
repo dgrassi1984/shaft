@@ -295,8 +295,10 @@ setting) is ended and a new one answers. The session ends after `SHAFT_VOICE_SES
 when its conversation ends (`/v1/chat/end`, or the idle write-up), when the instance is paused (a kill pauses it first),
 updated or deleted, when its process is killed, and with the API. Stop (the client hanging up) interrupts the turn,
 not the process; a turn that does not stop within 15 s ends the process and the next turn starts a new one. On a Codex plan model, a reply
-stopped before the instance ran any tool leaves the model session open: the next message goes on in it and tells how the
-conversation reads since (`talk._after_stop`, `planchannel._after_stop`); any other stop starts the session again. Typed
+stopped before the model was asked, or while it was answering, leaves the model session open: the next message goes on in
+it and tells how the conversation reads since (`talk._stopped`, `planchannel._after_stop`). Stopped while a tool ran, or
+written to meanwhile, the session starts again. The instance's main conversation, which never ends, is sent from a start
+that moves only every 20,000 characters (`web_chat._from_window`), so the session goes on between those. Typed
 turns, non-streamed requests, every turn of a paused instance and every turn with `SHAFT_VOICE_SESSION_IDLE_S=0` run in a
 process of their own, as before, and stream exactly as before. 
 While the operator is still speaking, the app sends the words heard so far (`/app/v1/chat/<n>/voice/warm`, `text`): a
@@ -501,6 +503,7 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   `inst`, `key` (thread id or `from` for Main), `last` (the visible item's time), and optional `count`, with the page's CSRF token.
   `count` is the number of visible instance items at `last`. It is a nonnegative integer and defaults to `0`.
   Stopped replies with no text, maps, documents, artifacts or attachments do not count.
+  Replies heard aloud leave the unread count without advancing the read mark or clearing earlier replies.
   The request advances only that conversation, bounded to actual instance items at or before `last`; at the feed's newest
   timestamp it records the feed's count. Existing `shaft.seen` browser marks migrate once and are then removed.
   The rail reads server unread attributes and refreshes through its existing poll after a seen write.

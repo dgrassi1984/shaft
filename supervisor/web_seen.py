@@ -113,9 +113,35 @@ def _beyond(ts: str, count: int, since: str, seen_count: int | None) -> bool:
     return ts > since or (ts == since and seen_count is not None and count > seen_count)
 
 
+def _unheard_replies(name: str, chat: dict, heard: set[int], since: str, seen_count: int | None) -> set[int | str]:
+    from . import web_chat
+
+    clear = web_chat._last_clear(chat)
+    turns = [{**t, "k": k} for k, t in enumerate(chat["turns"])
+             if not t.get("reaction_only") and not (t["role"] == "user" and (t.get("hidden") or t.get("retried")))]
+    sent = web_chat.sent_during(name, chat, chat.get("state") == "ended")
+    remaining = set()
+    count = 0
+    for item in web_chat.in_time(turns, sent, lambda item: item["ts"]):
+        if clear and not web_chat._after(item, clear):
+            continue
+        k = item.get("k")
+        if k is None:
+            if item.get("to") != "operator":
+                continue
+        elif item["role"] != "assistant" or (not item.get("retried") and web_chat.empty_stopped_reply(item)):
+            continue
+        ts = item["ts"]
+        if ts == since:
+            count += 1  # Heard replies and retried placeholders still occupy their positions in the mark.
+        if _beyond(ts, count, since, seen_count) and k not in heard and not (item.get("retried") or item.get("hidden")):
+            remaining.add(k if k is not None else item["file"])
+    return remaining
+
+
 def _unread_feeds(device: str, name: str, feeds: dict[str, dict]):
     """Yield unread feed keys with the boundary used to select their items."""
-    from . import web
+    from . import web, web_chat
     marks = _marks(device, name)
     paired = min((d["created"] for d in web.devices().values() if d.get("created")), default="")
     for cid, model in feeds.items():
@@ -123,12 +149,18 @@ def _unread_feeds(device: str, name: str, feeds: dict[str, dict]):
         since = (mark.get("last") or mark.get("at") or "") if mark else paired
         seen_count = mark.get("last_count") if mark else None
         if model and model.get("last") and _beyond(model["last"], model.get("last_count", 0), since, seen_count):
-            yield cid, since, seen_count
+            chat = web_chat.from_chat(name) if cid == "from" else web_chat.load(cid)
+            remaining = None
+            if chat and (heard := web_chat.voice_heard_turns(chat)):
+                remaining = _unheard_replies(name, chat, heard, since, seen_count)
+                if not remaining:
+                    continue
+            yield cid, since, seen_count, remaining
 
 
 def unread_feeds(device: str, name: str, feeds: dict[str, dict]) -> dict[str, bool]:
     """Compare shared marks; device is unused. Unmarked feeds use earliest pairing."""
-    unread = {cid for cid, _, _ in _unread_feeds(device, name, feeds)}
+    unread = {cid for cid, _, _, _ in _unread_feeds(device, name, feeds)}
     return {cid: cid in unread for cid in feeds}
 
 
@@ -146,7 +178,13 @@ def _reply_items(name: str, model: dict):
 def unread_items(device: str, name: str, feeds: dict[str, dict]) -> dict[str, list[dict]]:
     """Select unread replies from whole feeds, counting equal stamps in feed order."""
     out = {}
-    for cid, since, seen_count in _unread_feeds(device, name, feeds):
+    for cid, since, seen_count, remaining in _unread_feeds(device, name, feeds):
+        if remaining is not None:
+            replies = [i for i in feeds[cid]["items"] if (i["type"] == "assistant" and i["k"] in remaining)
+                       or (i["type"] == "sent" and i["file"] in remaining)]
+            if replies:
+                out[cid] = sorted(replies, key=lambda item: item["ts"])
+            continue
         replies = []
         count = 0
         for item in _reply_items(name, feeds[cid]):

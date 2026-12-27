@@ -220,3 +220,184 @@ class UnreadTest(AppTest):
                 self.error(self.api(READ, "POST", payload), 400, "bad_request")
         self.error(self.api(READ, "POST", body=b"[]"), 400, "bad_request")
         self.assertEqual(self.get(ROUTE)["count"], 1)
+
+
+class VoiceUnreadTest(AppTest):
+    def setUp(self):
+        super().setUp()
+        devices = web.devices()
+        devices[self.device]["created"] = PAIRED
+        web._write("devices.json", devices)
+        (self.inst / NAME / "config.env").write_text("VOICE_MODE=on\n")
+        self.enterContext(mock.patch.object(web_chat, "_talk_live", {}))
+        self.enterContext(mock.patch.object(web_chat, "_warm_requests", {}))
+        self.enterContext(mock.patch.object(web_chat, "_run_voice_warm"))
+
+    def voice(self, action, cid=CID, **fields):
+        response = self.api(f"/app/v1/chat/{NAME}/voice/{action}", "POST", {"cid": cid, **fields})
+        self.assertEqual(response.status, 202 if action == "warm" else 200, response.body)
+
+    def heard(self, cid=CID):
+        self.voice("heard", cid, mid="voice-1", turn_end_s=1, total_s=2)
+
+    def exchange(self, *, asked=None, answer=None, before=(), after=(), **chat):
+        return self.chat([*before, turn("user", FIRST, "Question", **{"via": "voice", "mid": "voice-1", **(asked or {})}),
+                          turn("assistant", LAST, "One. Two.", reply_id="reply-1", **(answer or {})), *after], **chat)
+
+    def assert_unread(self, *keys, cid=CID):
+        rows = self.get(ROUTE)["conversations"]
+        sidebar, = (summary := self.get("/app/v1/instances"))["instances"]
+        threads = self.get(f"/app/v1/threads/{NAME}")
+        flags = {t["id"]: t["unread"] for t in threads["threads"]}
+        self.assertEqual(flags.get(cid, threads["from"]["unread"]), bool(keys))
+        self.assertEqual(sidebar["unread_main"], cid == "from" and bool(keys))
+        self.assertEqual(sidebar["unread_threads"], int(cid != "from" and bool(keys)))
+        self.assertEqual(summary["badge"], int(bool(keys)))
+        self.assertEqual(web_seen.unread_conversations("", NAME)[cid], bool(keys))
+        self.assertEqual([row["cid"] for row in rows], [cid] if keys else [])
+        if keys:
+            self.assertEqual([reply["key"] for reply in rows[0]["replies"]], list(keys))
+        return rows
+
+    def test_close_after_first_sound(self):
+        self.exchange()
+        self.heard()
+        self.voice("warm", over=True)
+        self.assert_unread()
+        rail = self.req("/fragment/rail", cookie=self.paired())
+        self.assertEqual(rail.status, 200, rail.body)
+        self.assertIn(b'data-unread-main="0" data-unread-threads="0"', rail.body)
+
+    def test_close_after_first_sound_keeps_older_typed_reply_in_main(self):
+        self.exchange(kind="from", before=[turn("user", PAIRED, "Typed"), turn("assistant", FIRST, "Written")])
+        self.heard("from")
+        self.voice("warm", "from", over=True)
+        row, = self.assert_unread("a1", cid="from")
+        self.assertEqual(row["last"], app_api.stamp(FIRST))
+
+    def test_next_voice_turn_keeps_previous_reply_out_with_or_without_heard(self):
+        for heard in (True, False):
+            with self.subTest(heard=heard):
+                self.exchange(after=[turn("user", LATER, "Hidden", hidden=True),
+                                     turn("user", LATER, "Retried", retried=True)])
+                if heard:
+                    self.heard()
+                response = self.send(text="Continue", mid="voice-2", voice="1", cid=CID)
+                self.assertEqual(response.status, 200, response.body)
+                self.assert_unread()
+
+    def test_close_without_first_sound(self):
+        self.exchange()
+        self.voice("warm")
+        self.voice("warm", over=True)
+        self.assert_unread("a1")
+
+    def test_positions_before_close(self):
+        for why, heard, expected in (("end", "One.", ("a1",)), ("end", "One. Two.", ()),
+                                     ("sound", "One.", ("a1",)), ("speech", "One.", ()),
+                                     ("speech", "", ("a1",)), ("stop", "One.", ())):
+            with self.subTest(why=why, heard=heard):
+                self.exchange()
+                self.heard()
+                self.voice("position", reply="reply-1", why=why, heard=heard, before="", cut="", cut_heard="")
+                self.voice("warm", over=True)
+                self.assert_unread(*expected)
+
+    def test_close_during_reply_survives_reopen_and_followup(self):
+        self.chat([turn("user", FIRST, "Question", via="voice", mid="voice-1")], state="replying",
+                  reply={"started": FIRST, "turn_start": 1})
+        relay = web_chat.Relay(CID)
+        self.heard()
+        self.voice("warm", over=True)
+        self.voice("warm")
+        response = self.send(mode="queue", text="Continue", mid="voice-2", voice="1", cid=CID)
+        self.assertEqual(response.status, 200, response.body)
+        with mock.patch.object(web_chat, "_now", return_value=LAST):
+            web_chat._finish(relay, "First late answer", [], None, None)
+            web_chat._finish(web_chat.Relay(CID), "Second late answer", [], None, None)
+        self.assertEqual([t.get("talk_closed") for t in web_chat.load(CID)["turns"] if t["role"] == "assistant"],
+                         ["before", "before"])
+        with mock.patch.object(web_chat, "_now", return_value="2026-11-04T14:00:00"):
+            response = self.send(text="Next day", mid="voice-3", voice="1", cid=CID)
+            self.assertEqual(response.status, 200, response.body)
+        self.assert_unread("a1", "a3")
+
+    def test_close_during_the_next_reply_leaves_the_one_before_heard(self):
+        """Closing Talk while the next reply ran marked the answer already spoken over as never heard."""
+        self.exchange(after=[turn("user", LATER, "Go on", via="voice", mid="voice-2")], state="replying",
+                      reply={"started": LATER, "turn_start": 3})
+        self.voice("warm", over=True)
+        self.assert_unread()
+
+    def test_typed_interjection_does_not_hide_that_the_answer_was_heard(self):
+        """The answer to a spoken question, with a typed message added while it ran, stayed unread."""
+        self.chat([turn("user", FIRST, "Question", via="voice", mid="voice-1"),
+                   turn("user", FIRST, "Typed", mid="typed", interjected=True), turn("assistant", LAST, "Answer")])
+        self.heard()
+        self.voice("warm", over=True)
+        self.assert_unread()
+
+    def test_message_too_late_for_a_reply_belongs_to_the_next(self):
+        """Its answer is a second assistant turn in a row: both, heard, stayed unread."""
+        late = turn("user", FIRST, "And that?", via="voice", mid="voice-1", interjected=True, after=2)
+        self.chat([turn("user", FIRST, "Question", via="voice", mid="voice-0"), late,
+                   turn("assistant", LAST, "First"), turn("assistant", LATER, "Second")])
+        self.voice("warm", over=True)
+        self.assert_unread("a3")
+        self.heard()
+        self.assert_unread()
+
+    def test_live_expiry_and_restart(self):
+        self.exchange()
+        with mock.patch.object(web_chat.time, "monotonic", return_value=500) as now:
+            self.voice("warm")
+            self.assert_unread()
+            now.return_value = 620
+            self.assert_unread("a1")
+            self.voice("warm")
+            with mock.patch.object(web_chat, "_talk_live", {}):
+                self.assert_unread("a1")
+
+    def test_cowork_first_sound_notes_and_expiry(self):
+        for delivery, heard in (("voice", True), ("note", True), ("voice", False)):
+            with self.subTest(delivery=delivery, heard=heard):
+                self.exchange(answer={"delivery": delivery}, cowork="2026-11-03")
+                with mock.patch.object(web_chat.time, "monotonic", return_value=500) as now:
+                    self.voice("warm", text="Question")
+                    if heard:
+                        self.heard()
+                    self.assert_unread(*(("a1",) if delivery == "note" else ()))
+                    now.return_value = 620
+                    self.assert_unread(*(() if delivery == "voice" and heard else ("a1",)))
+
+    def test_watch_requires_a_watch_receipt_after_expiry(self):
+        with mock.patch.object(web_chat.time, "monotonic", return_value=500) as now:
+            self.exchange(asked={"mids": ["watch-1"]})
+            self.voice("warm")
+            self.assert_unread()
+            now.return_value = 620
+            self.assert_unread("a1")
+            receipt = {"cid": CID, "k": 1, "state": "shown"}
+            route = f"/app/v1/receipts/{NAME}"
+            self.assertEqual(self.api(route, "POST", {"events": [receipt]}).status, 200)
+            self.assert_unread("a1")
+            self.assertEqual(self.api(route, "POST", {"events": [{**receipt, "source": "watch"}]}).status, 200)
+            self.assert_unread()
+
+    def test_failure_and_sent_rows_stay_unread_and_ties_count_heard_turns(self):
+        self.chat([turn("assistant", LAST, "Already read")])
+        self.get(READ, method="POST", data={"conversations": [
+            {"instance": NAME, "cid": CID, "last": app_api.stamp(LAST)}]})
+        self.exchange(before=[turn("assistant", LAST, "Already read")])
+        self.heard()
+        self.voice("warm", over=True)
+        self.assert_unread()
+        self.get(READ, method="POST", data={"conversations": [
+            {"instance": NAME, "cid": CID, "last": app_api.stamp(LAST)}]})
+        chat = web_chat.load(CID)
+        chat["turns"].extend([turn("user", LAST, "Try again", via="voice"),
+                              turn("assistant", LAST, note="Timed out", note_kind="model", position_reported=True)])
+        web_chat.save(chat)
+        self.message(LAST, "cycle.md", "Sent during Talk", thread=CID)
+        self.assert_unread("a4", "scycle.md")
+        self.assertEqual(web_seen.shared_mark(NAME, CID)["last_count"], 2)
