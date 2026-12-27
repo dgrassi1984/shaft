@@ -782,7 +782,7 @@ struct CyclesStoresTests {
         earlierRelease.continuation.yield(())
         await earlier.value
         #expect(store.loading)
-        #expect(store.error?.message == "List failed")
+        #expect(store.error == nil)     // the failure was the previous filter's
         #expect(store.days.isEmpty)
         #expect(store.next == nil)
         refreshRelease.continuation.yield(())
@@ -875,7 +875,7 @@ struct CyclesStoresTests {
             await older.value
             #expect(store.detailLoading)
             #expect(store.open == nil)
-            #expect(store.detailError?.message == "Initial failed")
+            #expect(store.detailError == nil)   // the failure was another cycle's
             newerRelease.continuation.yield(())
             await newer.value
         }

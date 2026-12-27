@@ -157,6 +157,7 @@ public final class CyclesStore {
     public func setFilter(_ value: String) async {
         if filter != value {
             generation += 1
+            loading = true
             filter = value
             days = []
             pageLoaded = false
@@ -177,8 +178,6 @@ public final class CyclesStore {
         let requestedRatingRevision = ratingRevision
         if detailID != ts {
             detailID = ts
-            open = nil
-            cachedDetail = false
             detailRead.reset()
             detailError = nil
         }

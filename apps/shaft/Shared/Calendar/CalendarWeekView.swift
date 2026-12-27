@@ -68,7 +68,7 @@ struct CalendarWeekView: View {
                     } else if read.isUpdating(hasRows: hasRows) {
                         LoadUpdating()
                             .padding(Design.Space.s8)
-                            .background(Color.elevated, in: RoundedRectangle(cornerRadius: 8))
+                            .background(Color.elevated, in: RoundedRectangle(cornerRadius: Design.Radius.card))
                             .allowsHitTesting(false)
                     }
                 }

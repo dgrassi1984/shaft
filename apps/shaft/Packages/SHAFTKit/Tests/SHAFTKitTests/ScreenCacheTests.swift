@@ -311,7 +311,7 @@ struct ScreenCacheTests {
         await docGate.release()
         await first.value
         #expect(store.state(instances: names, filter: .all).confirmed)
-        #expect(store.items.allSatisfy(\.isArtifact))
+        #expect(store.items.allSatisfy { $0.isArtifact })
 
         store.retainInstances([])
         #expect(store.items.isEmpty)
@@ -326,7 +326,7 @@ struct ScreenCacheTests {
         let second = Task { await store.refresh(instances: names) }
         defer { second.cancel(); Task { await emptyGate.release() } }
         try #require(await eventually(within: .seconds(2)) { await emptyGate.entered })
-        #expect(store.items.allSatisfy(\.isArtifact))
+        #expect(store.items.allSatisfy { $0.isArtifact })
         #expect(store.state(instances: names, filter: .documents).isPending(hasRows: false))
         await emptyGate.release()
         await second.value
