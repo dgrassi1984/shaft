@@ -593,7 +593,7 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
             held["location"] = "?"   # the session may know another one, or none: the next message says how it is now
     if held is not None and never_asked:
         _as_before(held, unasked)
-    elif held is not None and reply is None and _session_open(cfg, held) and _stopped(held, toolbox, interjections, sent, after):
+    elif held is not None and reply is None and _session_open(cfg, held) and _stopped(held, toolbox, interjections, sent, after, fresh):
         # The next message goes on in the same session and says how the conversation reads now (_after_stop).
         held["changed_said"] = dict.fromkeys(held.get("changed_said") or {})    # each is told again, changed back too
     elif held is not None and (reply is None or reply.tool_calls or toolbox.reply_plan.get("cut")):
@@ -816,7 +816,7 @@ def _mark(content) -> str:
 
 
 def _stopped(held: dict, toolbox: Toolbox, interjections: Interjections, sent: list[dict],
-             earlier: str = "") -> bool:
+             earlier: str = "", fresh: bool = False) -> bool:
     """A reply stopped while the model was answering, no tool running: the open model session has read the message and the
     results of any tool that ran, and what it was writing was not heard, or only its beginning. Keep what the session knew before it (`sent`: the request, without the
     prompt), so the next message can go on there. The operator often goes on speaking a second after his message is sent:
@@ -828,7 +828,8 @@ def _stopped(held: dict, toolbox: Toolbox, interjections: Interjections, sent: l
         return False
     held["thread"] = _words(before)
     # Those stopped before it in a row too: this one may have been stopped on its way to the supervisor.
-    held["stopped"] = {"mark": " ".join([*earlier.split(), _mark(sent[-1]["content"])]), "opening": opening}
+    held["stopped"] = {"mark": " ".join([*earlier.split(), _mark(sent[-1]["content"])]), "opening": opening,
+                       "fresh": fresh}        # said again: it may not have come to the supervisor
     return True
 
 
@@ -859,7 +860,7 @@ def _opened(held: dict | None, system: str, toolbox: Toolbox, dialogue: list[dic
         noted = _after_stop(held, dialogue) if held.get("open") == key else None
         stopped = held.pop("stopped")
         if noted:
-            held["after"], held["opened_with"] = stopped["mark"], stopped["opening"]
+            held["after"], held["opened_with"], held["fresh"] = stopped["mark"], stopped["opening"], stopped["fresh"]
             return noted             # `thread` and `shown` stay: this reply may be stopped too
         held.pop("thread", None)
     opening, so_far = held.pop("opening", None) or (None, None)
