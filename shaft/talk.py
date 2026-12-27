@@ -17,6 +17,7 @@ request_done.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 import re
@@ -545,6 +546,7 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
         manner_note = "\n\n".join([*([prompts.MANNER_NOTE.format(lines=manner)] if manner else []),
                                    *([prompts.TONE_REMINDER] if voice and request.get("tones") is True else [])])
         laps = [time.monotonic()]
+        told = {k: held[k] for k in ONCE if k in held} if held is not None else {}
         try:
             if held is not None:
                 now = _turn_context(cfg, state, talk_id, held, _app_rules(request, held)[1], manner_note)
@@ -573,8 +575,16 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
     log_start = len(toolbox.log)
     interjections = Interjections(cfg, state, talk_id, app, view)
     reply = _respond(client, cfg, toolbox, turn, view, interjections,
-                     effort=getattr(cfg, "VOICE_REASONING_EFFORT", "") if voice else "")
-    if held is not None and (reply is None or reply.tool_calls or toolbox.reply_plan.get("cut")):
+                     effort=getattr(cfg, "VOICE_REASONING_EFFORT", "") if voice else "",
+                     **({"stopped": held.pop("after")} if held and held.get("after") else {}))
+    if held is not None and reply is None:
+        for k in ONCE:           # what this message was the first to say may not have reached the model: said again
+            held.pop(k, None)
+        held.update(told)
+    if held is not None and reply is None and _session_open(cfg, held) and _stopped(held, toolbox, interjections, turn[1:]):
+        # The next message goes on in the same session and says how the conversation reads now (_after_stop).
+        held["changed_said"] = dict.fromkeys(held.get("changed_said") or {})    # each is told again, changed back too
+    elif held is not None and (reply is None or reply.tool_calls or toolbox.reply_plan.get("cut")):
         held["open"] = None      # stopped half way, at a tool call, or ended with fewer tools: not one to go on from
         held.pop("changed_said", None)
         _lost(held, "stopped" if reply is None else "tool_calls" if reply.tool_calls else "cut")
@@ -692,7 +702,8 @@ def _open(cfg, client: Client, toolbox: Toolbox, request: dict, held: dict) -> N
     if reply.tool_calls:          # it did something else: the next request starts a session of its own, as before
         _lost(held, "opening_tool_calls")
         return
-    held.pop("thread", None)
+    for name in ("thread", "stopped"):
+        held.pop(name, None)
     held.update(open=key, opening=([ask, {"role": "assistant", "content": reply.content}], _words(so_far)))
 
 
@@ -719,12 +730,15 @@ def _goes_on(held: dict, dialogue: list[dict]) -> None:
     otherwise, or was said since it was opened): it is read all again anyway, so the prompt is written again too, and
     nothing told in that session counts as said."""
     now, opening, thread = _words(dialogue), held.get("opening"), held.get("thread")
-    if opening and opening[1] == now:
+    if held.get("stopped"):
+        if _after_stop(held, [*dialogue, {"role": "user", "content": ""}]):
+            return
+    elif opening and opening[1] == now:
         return
-    if thread and (now == thread or _own_words(thread, held.get("shown"), [*dialogue, {"role": "user", "content": ""}])[:-1] != dialogue):
+    elif thread and (now == thread or _own_words(thread, held.get("shown"), [*dialogue, {"role": "user", "content": ""}])[:-1] != dialogue):
         return
     held["open"] = None
-    for name in ("prepared", "changed_said"):
+    for name in ("prepared", "changed_said", "stopped"):
         held.pop(name, None)
     if opening:
         _history_lost(held, "opening_differs", opening[1], now)
@@ -748,11 +762,51 @@ def _own_words(thread: list[tuple[str, str]], as_shown: str | None, dialogue: li
     if now == thread or len(now) <= before or now[:before] != thread[:before]:
         return dialogue
     shown = now[before + 1:] if now[before] == thread[before] else now[before:]
-    says = "\n\n".join(f"[{'me' if role == 'assistant' else 'operator'}]\n{text}" for role, text in shown)
-    note = ("[SHAFT, how this conversation reads now, from my last answer on: it replaces what I remember of it]\n\n"
-            f"{says}\n\n[SHAFT, end of that: the new message follows]\n\n")
     return [*dialogue[:before], {"role": "assistant", "content": thread[before][1]},
-            {**dialogue[-1], "content": note + dialogue[-1]["content"]}]
+            {**dialogue[-1], "content": _reads_now(shown) + dialogue[-1]["content"]}]
+
+
+def _reads_now(shown: list[tuple[str, str]]) -> str:
+    says = "\n\n".join(f"[{'me' if role == 'assistant' else 'operator'}]\n{text}" for role, text in shown)
+    return ("[SHAFT, how this conversation reads now, from my last answer on: it replaces what I remember of it]\n\n"
+            f"{says}\n\n[SHAFT, end of that: the new message follows]\n\n")
+
+
+# What a message says once (_turn_context), by its name in `held`.
+ONCE = ("journal", "inbox", "unwritten", "location")
+
+
+def _mark(content) -> str:
+    """The name of a message for the supervisor (planchannel.asked_mark)."""
+    return hashlib.sha256(_text(content).encode()).hexdigest()
+
+
+def _stopped(held: dict, toolbox: Toolbox, interjections: Interjections, sent: list[dict]) -> bool:
+    """A reply stopped while its first model call was answering ran nothing: the open model session has read the message,
+    and whatever it was writing was not heard. Keep what the session knew before it (`sent`: the request, without the
+    prompt), so the next message can go on there. The operator often goes on speaking a second after his message is sent:
+    read all again, the conversation cost that message 2 s (2026-12-27). False: not such a stop."""
+    opening = held.pop("opened_with", None)
+    before = sent[:-3] if opening else sent[:-1]
+    if (not getattr(toolbox, "reply_plan", {}).get("stopped_asking") or interjections.heard
+            or not opening and (not before or before[-1]["role"] != "assistant")):
+        return False
+    held["thread"] = _words(before)
+    held["stopped"] = {"mark": _mark(sent[-1]["content"]), "opening": opening}
+    return True
+
+
+def _after_stop(held: dict, dialogue: list[dict]) -> list[dict] | None:
+    """The conversation for the session that heard a message whose reply was stopped: what it knew before, then the new
+    message, which says how the conversation reads since. None: it cannot go on from there."""
+    thread, opening = held.get("thread") or [], held["stopped"]["opening"]
+    if not opening:
+        noted = _own_words(thread, held.get("shown"), dialogue)
+        return noted if len(noted) == len(thread) + 1 and noted[-1] is not dialogue[-1] else None
+    now, n = _words(dialogue[:-1]), len(thread)
+    if now[:n] != thread or len(now) == n:
+        return None
+    return [*dialogue[:n], *opening, {**dialogue[-1], "content": _reads_now(now[n:]) + dialogue[-1]["content"]}]
 
 
 def _opened(held: dict | None, system: str, toolbox: Toolbox, dialogue: list[dict]) -> list[dict]:
@@ -763,8 +817,17 @@ def _opened(held: dict | None, system: str, toolbox: Toolbox, dialogue: list[dic
     if held is None:
         return dialogue
     key = hash((system, json.dumps(_offered(toolbox), default=str)))
+    held.pop("after", None)
+    held.pop("opened_with", None)
+    if held.get("stopped"):
+        noted = _after_stop(held, dialogue) if held.get("open") == key else None
+        stopped = held.pop("stopped")
+        if noted:
+            held["after"], held["opened_with"] = stopped["mark"], stopped["opening"]
+            return noted             # `thread` and `shown` stay: this reply may be stopped too
+        held.pop("thread", None)
     opening, so_far = held.pop("opening", None) or (None, None)
-    thread, shown = held.pop("thread", None), held.pop("shown", None)
+    thread, shown = held.pop("thread", None), held.get("shown")
     opened_key = held.get("open")
     if opened_key != key or so_far != (now := _words(dialogue[:-1])):
         if opening and opened_key is not None:  # an earlier reset already recorded its reason
@@ -775,7 +838,7 @@ def _opened(held: dict | None, system: str, toolbox: Toolbox, dialogue: list[dic
         opening = None
         if held.get("open") == key and thread:
             dialogue = _own_words(thread, shown, dialogue)
-    held["open"] = key
+    held["open"], held["opened_with"] = key, opening
     return [*dialogue[:-1], *opening, dialogue[-1]] if opening else dialogue
 
 
@@ -790,7 +853,7 @@ def prepare(cfg, state: State, request: dict, held: dict, client: Client | None 
     ready = {k: v for k, v in held.items() if k != "prepared"}
     talk_id = str(request.get("talk_id") or "")
     toolbox = _answer_toolbox(cfg, state, talk_id)
-    if request.get("changed") is True and not ready.get("thread"):
+    if request.get("changed") is True and not ready.get("thread") and not ready.get("stopped"):
         ready["open"] = None      # the open model session still holds the unheard answer
         _lost(ready, "changed")
     if (so_far := _dialogue(request)) and _session_open(cfg, ready):
@@ -872,11 +935,12 @@ def _offered(toolbox: Toolbox) -> list[dict]:
     return toolbox.specs() + [QUEUE_SPEC, PLAN_SPEC, background.SPEC]
 
 
-def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, interjections=None, effort: str = ""):
+def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, interjections=None, effort: str = "",
+             stopped: str = ""):
     """Stream one reply, reporting each phase to the view:
     waiting for the model → reading my memory (prompt %) → thinking → answer / tools.
     `effort`: this reply's reasoning effort for every model call, in place of the client's (a spoken reply's
-    VOICE_REASONING_EFFORT); "" keeps LLM_REASONING_EFFORT."""
+    VOICE_REASONING_EFFORT); "" keeps LLM_REASONING_EFFORT. `stopped`: Client.stream's, for the first model call."""
     began = getattr(toolbox, "reply_started", time.monotonic())
     first_logged = len(toolbox.log)
     when = getattr(toolbox, "conversation_when", clock.now())
@@ -936,6 +1000,7 @@ def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, 
                 "plan_reply": agent.Control(PLAN_SPEC, plan_reply, repeatable=True),
                 "background_work": agent.Control(background.SPEC, lambda args: background.control(
                     toolbox.root, toolbox.commit_talk_id, args), repeatable=True)}
+    asking: list[bool] = []      # one per model call: whether it is still answering
     tools = _offered(toolbox)
     toolbox.loop_guard = loopguard.Guard(cfg.LOOP_GUARD, cfg.LOOP_EFFECT_ROUNDS)
 
@@ -957,6 +1022,7 @@ def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, 
                            "The reply-first budget is used: no more tools, except queue_for_next_cycle for "
                            "the work you have not done."}]
         started, first = time.monotonic(), []
+        asking.append(True)
 
         def timed(f):   # notes when the first generated text arrives: before it, the prompt is being read
             def g(*a):
@@ -968,7 +1034,9 @@ def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, 
         reply = client.stream(msgs, cfg.MAX_TOKENS_TALK, purpose="talk", tools=t,
                               on_content=timed(view.content_chunk), on_reasoning=timed(view.reasoning_chunk),
                               on_retry=view.retry, on_progress=on_progress, on_tool_text=timed(on_tool_text),
-                              **({"reasoning_effort": effort} if effort else {}))
+                              **({"reasoning_effort": effort} if effort else {}),
+                              **({"stopped": stopped} if stopped and len(asking) == 1 else {}))
+        asking[-1] = False
         ended, u = time.monotonic(), reply.usage or {}
         out = u.get("completion_tokens") or 0
         gen_s = ended - first[0] if first else 0.0
@@ -1006,6 +1074,7 @@ def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, 
         view.turn_end(outcome.steps, outcome.ended_by)
         return outcome.reply
     except KeyboardInterrupt:
+        plan["stopped_asking"] = asking == [True]     # nothing ran in this reply: only its message was read (_stopped)
         view.interrupted()
     except LLMError as e:
         view.error(str(e))

@@ -109,15 +109,18 @@ class Client:
                on_retry: Callable[[int, int], None] | None = None,
                tools: list[dict] | None = None,
                on_progress: Callable[[int, int], None] | None = None, think: bool = True,
-               on_tool_text: Callable[[str, int], None] | None = None, reasoning_effort: str = "") -> Reply:
+               on_tool_text: Callable[[str, int], None] | None = None, reasoning_effort: str = "",
+               stopped: str = "") -> Reply:
         """on_progress(processed, total) reports prompt reading, where the server supports it;
         on_tool_text(name, chars) a tool call the model is still writing (SHAFT's server);
         reasoning_effort: this call's effort in place of the client's own (a spoken reply's VOICE_REASONING_EFFORT);
-        "" keeps the client's (LLM_REASONING_EFFORT)."""
+        "" keeps the client's (LLM_REASONING_EFFORT);
+        stopped: this request comes after a reply the operator stopped, named by talk._mark of its message: the plan's
+        model session, which holds that message, goes on from there (the supervisor's planchannel._after_stop)."""
         return self._with_retry(messages, max_tokens, purpose, stream=True, tools=tools,
                                 on_content=on_content, on_reasoning=on_reasoning,
                                 on_retry=on_retry, on_progress=on_progress, think=think,
-                                on_tool_text=on_tool_text, reasoning_effort=reasoning_effort)
+                                on_tool_text=on_tool_text, reasoning_effort=reasoning_effort, stopped=stopped)
 
     # -- internals ----------------------------------------------------------
     def _with_retry(self, messages, max_tokens, purpose, stream, on_retry=None, **callbacks) -> Reply:
@@ -168,7 +171,7 @@ class Client:
 
     def _call(self, messages, max_tokens, purpose, stream, tools=None,
               on_content=None, on_reasoning=None, on_progress=None, think=True, on_tool_text=None,
-              reasoning_effort="") -> Reply:
+              reasoning_effort="", stopped="") -> Reply:
         body = {"model": self.model, "messages": images.for_model(messages), "max_tokens": max_tokens}
         if self.presence_penalty:   # Qwen's advice for quantized models: curbs endless repetition
             body["presence_penalty"] = self.presence_penalty
@@ -190,6 +193,8 @@ class Client:
         body["chat_template_kwargs"] = kwargs
         if purpose == OPENING:
             body["shaft_opening"] = True     # the broker: this plan's session or nothing, never another model
+        if stopped:
+            body["shaft_stopped"] = stopped
         if tools:
             body["tools"] = tools
         if stream:
