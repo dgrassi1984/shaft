@@ -578,9 +578,12 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
                      effort=getattr(cfg, "VOICE_REASONING_EFFORT", "") if voice else "",
                      **({"stopped": held.pop("after")} if held and held.get("after") else {}))
     if held is not None and reply is None:
+        where = held.get("location")
         for k in ONCE:           # what this message was the first to say may not have reached the model: said again
             held.pop(k, None)
         held.update(told)
+        if (where or "") != (held.get("location") or ""):
+            held["location"] = "?"   # said or withdrawn in the message just stopped: the next one says how it is now
     if held is not None and reply is None and _session_open(cfg, held) and _stopped(held, toolbox, interjections, turn[1:]):
         # The next message goes on in the same session and says how the conversation reads now (_after_stop).
         held["changed_said"] = dict.fromkeys(held.get("changed_said") or {})    # each is told again, changed back too
@@ -590,6 +593,8 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
         _lost(held, "stopped" if reply is None else "tool_calls" if reply.tool_calls else "cut")
     elif held is not None and _session_open(cfg, held):
         held["thread"] = [*said_before, ("assistant", (reply.said or reply.content or "").strip())]      # _own_words
+        if view.reopened and held.get("location") and held["location"] == told.get("location"):
+            held.pop("location")     # told in an earlier message, which the new session was sent without: told again
         if view.reopened and held.pop("changed_said", None):
             held["open"] = None  # the model started again from the conversation, without the changes earlier messages
             #                      told it: the prompt is written again, and its session opened, before the next one
@@ -763,7 +768,7 @@ def _own_words(thread: list[tuple[str, str]], as_shown: str | None, dialogue: li
         return dialogue
     shown = now[before + 1:] if now[before] == thread[before] else now[before:]
     return [*dialogue[:before], {"role": "assistant", "content": thread[before][1]},
-            {**dialogue[-1], "content": _reads_now(shown) + dialogue[-1]["content"]}]
+            {**dialogue[-1], "content": _noted(_reads_now(shown), dialogue[-1]["content"])}]
 
 
 def _reads_now(shown: list[tuple[str, str]]) -> str:
@@ -772,13 +777,19 @@ def _reads_now(shown: list[tuple[str, str]]) -> str:
             f"{says}\n\n[SHAFT, end of that: the new message follows]\n\n")
 
 
+def _noted(note: str, content):
+    """A message's content with `note` before it: a text, or its parts when it comes with images (images.with_attached)."""
+    return note + content if isinstance(content, str) else [{"type": "text", "text": note}, *content]
+
+
 # What a message says once (_turn_context), by its name in `held`.
 ONCE = ("journal", "inbox", "unwritten", "location")
 
 
 def _mark(content) -> str:
-    """The name of a message for the supervisor (planchannel.asked_mark)."""
-    return hashlib.sha256(_text(content).encode()).hexdigest()
+    """The name of a message for the supervisor, made of its text as planchannel.asked_mark(_text) makes it."""
+    text = content if isinstance(content, str) else "".join(p["text"] for p in content if p.get("type") == "text")
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def _stopped(held: dict, toolbox: Toolbox, interjections: Interjections, sent: list[dict]) -> bool:
@@ -806,7 +817,7 @@ def _after_stop(held: dict, dialogue: list[dict]) -> list[dict] | None:
     now, n = _words(dialogue[:-1]), len(thread)
     if now[:n] != thread or len(now) == n:
         return None
-    return [*dialogue[:n], *opening, {**dialogue[-1], "content": _reads_now(now[n:]) + dialogue[-1]["content"]}]
+    return [*dialogue[:n], *opening, {**dialogue[-1], "content": _noted(_reads_now(now[n:]), dialogue[-1]["content"])}]
 
 
 def _opened(held: dict | None, system: str, toolbox: Toolbox, dialogue: list[dict]) -> list[dict]:
