@@ -45,6 +45,9 @@ message whose handling fails is tried again at the next start, three starts at m
 (`quarantined` in `.supervisor/telegram.json`) and logged as FAILED, an alert on the panel. Full text both ways: bot chats are not end-to-end encrypted, so Telegram's servers see them
 .
 
+SHAFT keeps the latest Telegram state in `telegram.json.bak` and preserves a damaged state file separately before restoring the backup or starting empty.
+SHAFT retries a temporary read failure and never treats it as empty state.
+
 Source: [Telegram transport and pairing](../supervisor/telegram.py).
 
 ## Where an instance reaches you (`shaft channel …`)

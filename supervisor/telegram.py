@@ -19,6 +19,8 @@ and logged; pairing again needs `shaft telegram unpair` in your terminal.
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import http.client
 import html
@@ -27,11 +29,13 @@ import os
 import re
 import secrets
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta
+from itertools import count
 from pathlib import Path
 
 from . import core
@@ -43,10 +47,13 @@ API_BASE, _ = knob(   # tests point it at a fake
     services=("telegram",), web=False)
 POLL_S = 30                      # long-poll timeout
 STATE = "telegram.json"          # pairing, update offsets, updates not handled yet, the outbound cursor, questions
+BACKUP = STATE + ".bak"
+READ_RETRY_S = (0.05, 0.2, 0.5)
 PAIR_MINUTES = 10
 MAX_TEXT = 4000                  # Telegram's limit is 4,096 characters per message, after formatting
 CHUNK = 3000                     # Markdown per message, before formatting (tags and escapes add some)
 _lock = threading.RLock()
+_edit_depth = 0
 
 
 # -- state ------------------------------------------------------------------------------------------------
@@ -54,25 +61,140 @@ def _path() -> Path:
     return SUP_DIR / STATE
 
 
+class StateUnreadable(OSError):
+    """Telegram state cannot be read safely now."""
+
+
+def _state_log(message: str) -> None:
+    try:
+        log(message)
+    except OSError:     # an exhausted descriptor table can also stop the log from opening
+        with contextlib.suppress(OSError):
+            print(message, file=sys.stderr)
+
+
+@contextlib.contextmanager
+def editing_lock():
+    """Serialize state edits across processes, including nested load recovery and save inside update."""
+    global _edit_depth
+    with _lock:
+        with contextlib.ExitStack() as stack:
+            if not _edit_depth:
+                SUP_DIR.mkdir(exist_ok=True)
+                lock = stack.enter_context((SUP_DIR / "telegram.lock").open("a"))
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            _edit_depth += 1
+            try:
+                yield
+            finally:
+                _edit_depth -= 1
+
+
+def _read(path: Path, waits: tuple = ()) -> bytes:
+    for delay in (*waits, None):
+        try:
+            return path.read_bytes()
+        except FileNotFoundError:
+            raise
+        except OSError as e:
+            if delay is None:
+                raise StateUnreadable(f"{path}: {e}") from e
+            time.sleep(delay)
+
+
+def _object(data: bytes) -> dict:
+    st = json.loads(data.decode("utf-8"))
+    if not isinstance(st, dict):
+        raise ValueError("state is not a JSON object")
+    return st
+
+
 def load() -> dict:
     with _lock:
         try:
-            return json.loads(_path().read_text())
-        except (OSError, ValueError):
-            return {}
+            return _object(_read(_path(), READ_RETRY_S))
+        except FileNotFoundError:
+            try:
+                (SUP_DIR / BACKUP).stat()
+            except FileNotFoundError:
+                return {}
+            except OSError as e:
+                raise StateUnreadable(f"{SUP_DIR / BACKUP}: {e}") from e
+        except ValueError:
+            pass
+        return _recover()
+
+
+@contextlib.contextmanager
+def _written(data: bytes, path: Path):
+    """Yield a complete private file on the same filesystem, ready to publish."""
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}-")
+    try:
+        with os.fdopen(fd, "wb") as file:
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        yield name
+    finally:
+        Path(name).unlink(missing_ok=True)
 
 
 def save(st: dict) -> None:
-    with _lock:
-        SUP_DIR.mkdir(exist_ok=True)
-        tmp = _path().with_suffix(".tmp")
-        tmp.write_text(json.dumps(st, indent=1))
-        tmp.chmod(0o600)
-        os.replace(tmp, _path())
+    data = json.dumps(st, indent=1).encode("utf-8")
+    with editing_lock():
+        # Publish the backup first so recovery cannot roll back a completed save.
+        for path in (SUP_DIR / BACKUP, _path()):
+            with _written(data, path) as tmp:
+                os.replace(tmp, path)
+
+
+def _keep_damaged(data: bytes, path: Path) -> Path:
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    try:
+        with _written(data, path) as tmp:
+            for attempt in count():
+                suffix = f"-{attempt}" if attempt else ""
+                kept = path.with_name(f"{path.name}.damaged-{stamp}{suffix}")
+                try:
+                    os.link(tmp, kept)    # publish without overwriting an earlier copy
+                except FileExistsError:
+                    continue
+                return kept
+    except OSError as e:
+        raise StateUnreadable(f"{path}: could not keep a damaged copy: {e}") from e
+
+
+def _recover() -> dict:
+    with editing_lock():
+        path, backup = _path(), SUP_DIR / BACKUP
+        damaged = damaged_backup = None
+        try:
+            damaged = _read(path)
+            return _object(damaged)      # another process may have repaired it while we waited for the lock
+        except (FileNotFoundError, ValueError) as e:
+            why = str(e)
+        try:
+            damaged_backup = _read(backup)
+            st = _object(damaged_backup)
+            damaged_backup = None
+            result = "restored from its last save"
+        except (FileNotFoundError, ValueError) as e:
+            if damaged is None and isinstance(e, FileNotFoundError):
+                return {}
+            st = {}
+            result = f"could not use {backup} ({e}), started empty. "
+            result += "Messages not answered yet are only in what is kept. The bots answer nobody until " \
+                      "`shaft telegram pair`"
+        kept = " and ".join(str(_keep_damaged(data, p)) for data, p in ((damaged, path), (damaged_backup, backup))
+                            if data is not None)
+        save(st)
+        _state_log(f"telegram: FAILED to read {path} ({why}); {result}"
+                   + (f"; damaged, kept as {kept}" if kept else ""))
+        return st
 
 
 def update(fn) -> dict:
-    with _lock:
+    with editing_lock():
         st = load()
         fn(st)
         save(st)
@@ -699,12 +821,12 @@ def _api(route: str, name: str, messages: list[dict], timeout: float, request_id
 
 def _planned(name: str, detail: str) -> None:
     """Announce a reply plan while the non-streaming Telegram request is still waiting."""
-    owner, token = paired_id(), tokens().get(name)
-    if owner is not None and token:
-        try:
+    try:
+        owner, token = paired_id(), tokens().get(name)
+        if owner is not None and token:
             send(token, owner, f"planned · {detail}")
-        except TelegramError as e:
-            log(f"telegram: could not announce {name}'s reply plan: {e}")
+    except (OSError, TelegramError) as e:
+        _state_log(f"telegram: could not announce {name}'s reply plan: {e}")
 
 
 class Interim:
@@ -837,9 +959,7 @@ def handle_update(name: str, token: str, chat: Chat, upd: dict) -> None:
     return chat.handle(msg, upd.get("update_id"))
 
 
-def poll(name: str, token: str, stop: threading.Event) -> None:
-    chat = Chat(name, token)
-    chat.stop = stop
+def _replay(name: str, token: str, chat: Chat) -> None:
     _quarantine(name)
     st = load()
     waiting = _pending(st, name)
@@ -853,38 +973,63 @@ def poll(name: str, token: str, stop: threading.Event) -> None:
     one_by_one = any(int(k) != replays[0]["update_id"] for k in _requests(st, name) if k in waiting)
     for upd in replays:
         if one_by_one:                       # what the replay before it answered, or gave up on, is known by now
-            now = load()
+            # The other reads are before dispatch. Retry this one in place: an earlier replay has ended,
+            # but it may have left its update pending for the next service start.
+            while not chat.stop.is_set():
+                try:
+                    now = load()
+                    break
+                except OSError as e:
+                    _state_log(f"telegram: {name}'s bot: {e}")
+                    chat.stop.wait(30)
+            else:
+                return
             if str(upd["update_id"]) not in _pending(now, name):
                 continue
             covered = _covered(now, name)
         if upd["update_id"] in covered:
             continue
-        log(f"telegram: {name}: update {upd['update_id']} was taken but not answered before the service stopped — "
-            "answering it now")
+        _state_log(f"telegram: {name}: update {upd['update_id']} was taken but not answered before the service stopped — "
+                   "answering it now")
         worker = _dispatch(name, token, chat, upd)
         if one_by_one:
             worker.join()
+
+
+def poll(name: str, token: str, stop: threading.Event) -> None:
+    chat = Chat(name, token)
+    chat.stop = stop
     while not stop.is_set():
-        if name not in instance_names():   # deleted while the service runs (shaft delete): its bot answers no more
-            log(f"telegram: {name} no longer exists — its bot stops")
-            update(lambda s: [(s.get(k) or {}).pop(name, None) for k in ("pending", "requests", "failures")])
-            return
-        st = load()
-        offset = (st.get("offsets") or {}).get(name, 0)
         try:
+            _replay(name, token, chat)
+            break
+        except OSError as e:
+            _state_log(f"telegram: {name}'s bot: {e}")
+            stop.wait(30)
+    while not stop.is_set():
+        try:
+            if name not in instance_names():   # deleted while the service runs: its bot answers no more
+                log(f"telegram: {name} no longer exists — its bot stops")
+                update(lambda s: [(s.get(k) or {}).pop(name, None) for k in ("pending", "requests", "failures")])
+                return
+            st = load()
+            offset = (st.get("offsets") or {}).get(name, 0)
             updates = call(token, "getUpdates", http_timeout=POLL_S + 15, offset=offset, timeout=POLL_S,
                            allowed_updates=["message"])
+            if name not in instance_names():
+                continue   # left at the top of the loop, without recording an offset for a deleted instance
+            for upd in updates or []:
+                if upd["update_id"] < offset or str(upd["update_id"]) in _pending(st, name):
+                    continue                             # had already: never handled twice
+                _take(name, upd)
+                _dispatch(name, token, chat, upd)
         except TelegramError as e:
             log(f"telegram: {name}'s bot: {e}")
             stop.wait(30)
-            continue
-        if name not in instance_names():
-            continue   # left at the top of the loop, without recording an offset for a deleted instance
-        for upd in updates or []:
-            if upd["update_id"] < offset or str(upd["update_id"]) in _pending(st, name):
-                continue                             # had already: never handled twice
-            _take(name, upd)
-            _dispatch(name, token, chat, upd)
+        except OSError as e:
+            # An update whose take failed is fetched again because its offset did not move.
+            _state_log(f"telegram: {name}'s bot: {e}")
+            stop.wait(30)
 
 
 # An update is taken (the offset that tells Telegram not to send it again moves past it) in the same state write that
@@ -1036,6 +1181,8 @@ def _dispatch(name: str, token: str, chat: Chat, upd: dict) -> threading.Thread:
             elif got is FAILED:          # the next start tries it again, up to QUARANTINE_AFTER times
                 _failed(name, upd["update_id"])
             # "joined": the reply it joined marks it done; "pending": the next start delivers it
+        except OSError as e:
+            _state_log(f"telegram: FAILED, kept for the next start: {type(e).__name__}: {e}")
         finally:
             placed.set()
 
@@ -1049,7 +1196,7 @@ def _safe(fn, *args):
     try:
         return fn(*args)
     except Exception as e:                       # one bad update must not stop the bot; say what went wrong
-        log(f"telegram: FAILED, kept for the next start: {type(e).__name__}: {e}")
+        _state_log(f"telegram: FAILED, kept for the next start: {type(e).__name__}: {e}")
         return FAILED
 
 
@@ -1132,24 +1279,39 @@ def serve() -> int:
     for name, token in toks.items():                 # the bots' names, for the instances' send_message tool
         try:
             remember_bot(name, call(token, "getMe").get("username", ""))
-        except TelegramError as e:
-            log(f"telegram: {name}'s bot: {e}")
-    record_service("telegram", {"bots": sorted(toks), "paired": bool(paired_id())})
+        except (OSError, TelegramError) as e:
+            _state_log(f"telegram: {name}'s bot: {e}")
+    settings = {"bots": sorted(toks)}
+    status = "pairing unknown"
+    try:
+        settings["paired"] = paired_id() is not None
+        status = "paired" if settings["paired"] else "NOT paired yet"
+    except OSError as e:
+        _state_log(f"telegram: could not read pairing: {e}")
+    record_service("telegram", settings)
     stop = threading.Event()
     for name, token in toks.items():
         threading.Thread(target=poll, args=(name, token, stop), daemon=True).start()
-    log(f"telegram: serving bots for {', '.join(sorted(toks))} ({'paired' if paired_id() else 'NOT paired yet'})")
+    _state_log(f"telegram: serving bots for {', '.join(sorted(toks))} ({status})")
     print(f"telegram: bots for {', '.join(sorted(toks))}")
     while True:
         try:
             forward_new(toks)
         except Exception as e:
-            log(f"telegram: forwarding: {type(e).__name__}: {e}")
+            _state_log(f"telegram: forwarding: {type(e).__name__}: {e}")
         time.sleep(5)
 
 
 # -- operator commands -------------------------------------------------------------------------------------------
 def command(action: str, name: str | None = None, as_json: bool = False, force: bool = False) -> int:
+    try:
+        return _command(action, name, as_json, force)
+    except StateUnreadable as e:
+        print(json.dumps({"ok": False, "error": str(e)}) if action == "pair" and as_json else e)
+        return 1
+
+
+def _command(action: str, name: str | None, as_json: bool, force: bool) -> int:
     from . import autonomy
     if force and action not in ("on", "restart"):
         print(f"--force goes with on or restart, not {action}", file=sys.stderr)

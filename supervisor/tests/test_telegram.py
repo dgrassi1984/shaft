@@ -2,15 +2,19 @@
 instances' messages to the operator forwarded from their own bot. Against a fake Bot API server."""
 from __future__ import annotations
 
+import errno
 import http.client
 import io
 import json
 import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
 import urllib.error
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -121,6 +125,196 @@ class PlannedStatusTest(unittest.TestCase):
                 mock.patch.object(telegram, "log") as log:
             telegram._planned("wisp", "up to 8 calls / 200 s: Read sources")
             log.assert_called_once()
+
+    def test_unreadable_state_does_not_discard_the_reply(self):
+        """A pairing or token read failure used to escape the plan notice and abort the reply."""
+        for read in ("paired_id", "tokens"):
+            with self.subTest(read=read), mock.patch.object(telegram, "paired_id", return_value=42), \
+                    mock.patch.object(telegram, read, side_effect=OSError("unreadable")), \
+                    mock.patch.object(telegram, "log") as log:
+                telegram._planned("wisp", "Read sources")
+                log.assert_called_once()
+
+
+class TelegramStateTest(unittest.TestCase):
+    def setUp(self):
+        sup = Path(self.enterContext(tempfile.TemporaryDirectory())) / "state"
+        self.enterContext(mock.patch.object(telegram, "SUP_DIR", sup))
+        self.sleep = self.enterContext(mock.patch.object(telegram.time, "sleep"))
+        self.log = self.enterContext(mock.patch.object(telegram, "log"))
+        self.main, self.backup = sup / "telegram.json", sup / "telegram.json.bak"
+        self.state = {"paired": {"user_id": 42}, "offsets": {"wisp": 8}, "pending": {"wisp": {"7": {"update_id": 7}}},
+                      "requests": {"wisp": {"7": {"batch": [7]}}}, "questions": {"wisp:1": "q.md"}}
+
+    def fail_reads(self, path, *errors):
+        real_open, failures = Path.open, iter(errors)
+
+        def open_file(p, mode="r", *args, **kwargs):
+            if p == path and mode in ("r", "rb") and (e := next(failures, None)):
+                raise e
+            return real_open(p, mode, *args, **kwargs)
+
+        return mock.patch.object(Path, "open", open_file)
+
+    def test_update_retries_a_failed_read(self):
+        """One failed read used to replace the entire state with the changed field alone."""
+        telegram.save(self.state)
+        with self.fail_reads(self.main, OSError(errno.EMFILE, "too many descriptors")):
+            telegram.update(lambda s: s.update(sent_offset=12))
+        self.sleep.assert_called_once()
+        self.assertEqual(telegram.load(), dict(self.state, sent_offset=12))
+        self.assertEqual(self.backup.read_bytes(), self.main.read_bytes())
+
+    def test_update_refuses_a_state_it_cannot_read(self):
+        """Persistent read errors used to look like empty state and let an update erase it."""
+        telegram.save(self.state)
+        before = self.main.read_bytes()
+        with self.fail_reads(self.main, *[OSError(errno.EIO, "read failed")] * 8):
+            for operation in (telegram.load, lambda: telegram.update(lambda s: s.clear())):
+                with self.assertRaisesRegex(OSError, r"telegram\.json.*read failed") as raised:
+                    operation()
+                self.assertIsInstance(raised.exception, telegram.StateUnreadable)
+        self.assertEqual(self.main.read_bytes(), before)
+        self.assertEqual(self.backup.read_bytes(), before)
+
+    def test_first_save_creates_private_main_and_backup(self):
+        """The first save used to leave no backup to recover from."""
+        self.assertEqual(telegram.load(), {})
+        self.assertFalse(self.main.parent.exists())
+        telegram.save(self.state)
+        self.assertEqual(self.main.read_bytes(), self.backup.read_bytes())
+        for path in (self.main, self.backup):
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def damaged(self):
+        return sorted(self.main.parent.glob("telegram.json.damaged-*"))
+
+    def test_damaged_main_is_preserved_and_restored(self):
+        """Truncated, empty, non-object and non-UTF-8 state used to bypass recovery."""
+        telegram.save(self.state)
+        before = self.main.read_bytes()
+        with mock.patch.object(telegram, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 12, 27, 12)
+            for damaged in (b'{"paired":', b"", b"[1]", b"\xff"):
+                with self.subTest(damaged=damaged):
+                    older = set(self.damaged())
+                    self.main.write_bytes(damaged)
+                    self.assertEqual(telegram.load(), self.state)
+                    kept, = set(self.damaged()) - older
+                    self.assertEqual(kept.read_bytes(), damaged)
+                    self.assertEqual(kept.stat().st_mode & 0o777, 0o600)
+                    self.assertEqual(self.main.read_bytes(), before)
+                    for message in ("FAILED", "restored from its last save", str(kept)):
+                        self.assertIn(message, self.log.call_args.args[0])
+
+    def test_both_damaged_start_empty_and_say_so(self):
+        """A damaged state used to look like first start without keeping the evidence or alerting the operator."""
+        telegram.save(self.state)
+        self.main.write_bytes(b"broken main")
+        self.backup.write_bytes(b"broken backup")
+        self.assertEqual(telegram.load(), {})
+        kept, = self.damaged()
+        self.assertEqual(kept.read_bytes(), b"broken main")
+        kept_backup, = self.main.parent.glob("telegram.json.bak.damaged-*")
+        self.assertEqual(kept_backup.read_bytes(), b"broken backup")
+        self.assertIn(str(kept_backup), self.log.call_args.args[0])
+        self.assertEqual(self.main.read_bytes(), b"{}")
+        self.assertEqual(self.backup.read_bytes(), b"{}")
+        for message in ("FAILED", str(kept), "not answered yet", "answer nobody until `shaft telegram pair`"):
+            self.assertIn(message, self.log.call_args.args[0])
+
+    def test_unreadable_backup_leaves_both_files_alone(self):
+        """The old fallback could erase a damaged main while the only good copy was temporarily unreadable."""
+        telegram.save(self.state)
+        before = self.backup.read_bytes()
+        self.main.write_bytes(b"broken")
+        with self.fail_reads(self.backup, OSError(errno.EIO, "backup read failed")):
+            with self.assertRaisesRegex(OSError, r"telegram\.json\.bak.*backup read failed"):
+                telegram.update(lambda s: s.clear())
+        self.assertEqual(self.main.read_bytes(), b"broken")
+        self.assertEqual(self.backup.read_bytes(), before)
+        self.assertEqual(self.damaged(), [])
+
+    def test_failed_damage_copy_leaves_both_files_alone(self):
+        """A damaged main used to be overwritten even when its original bytes could not be preserved."""
+        telegram.save(self.state)
+        before = self.backup.read_bytes()
+        self.main.write_bytes(b"broken")
+        with mock.patch.object(telegram.os, "link", side_effect=OSError(errno.ENOSPC, "disk full")):
+            with self.assertRaisesRegex(OSError, "could not keep a damaged copy"):
+                telegram.update(lambda s: s.clear())
+        self.assertEqual(self.main.read_bytes(), b"broken")
+        self.assertEqual(self.backup.read_bytes(), before)
+        self.assertEqual(self.damaged(), [])
+
+    def test_missing_main_restores_existing_backup(self):
+        """A missing main used to look like first start even when a backup was present."""
+        self.main.parent.mkdir()
+        self.backup.write_text(json.dumps(self.state))
+        self.assertEqual(telegram.load(), self.state)
+        self.assertEqual(self.main.read_bytes(), self.backup.read_bytes())
+        self.assertEqual(self.damaged(), [])
+
+    def test_concurrent_processes_do_not_lose_updates(self):
+        """Two processes used to race both the state read and the fixed temporary file."""
+        telegram.save({})
+        worker = """
+import sys
+import time
+from pathlib import Path
+from supervisor import telegram
+telegram.SUP_DIR = Path(sys.argv[1])
+def increment(state):
+    time.sleep(0.001)     # overlap the workers' read/modify/write transactions
+    key = sys.argv[2]
+    state[key] = state.get(key, 0) + 1
+for _ in range(50):
+    telegram.update(increment)
+"""
+        def run(key):
+            return subprocess.run([sys.executable, "-W", "ignore", "-c", worker, str(self.main.parent), key],
+                                  capture_output=True, text=True, timeout=120)      # a loaded Mac is slow, not wrong
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for result in pool.map(run, ("a", "b")):
+                self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(telegram.load(), {"a": 50, "b": 50})
+        self.assertEqual(self.main.read_bytes(), self.backup.read_bytes())
+
+    def test_poll_retries_start_and_an_update_it_could_not_take(self):
+        """An unreadable startup or intake state used to stop polling or lose the update."""
+        telegram.save({"offsets": {"wisp": 7}})
+        stop, offsets = threading.Event(), []
+        upd = {"update_id": 7}
+        real_load = telegram.load
+        errors = iter(("startup", None, None, "loop load", None, "take"))
+
+        def load():
+            # Startup retries, then quarantine and the replay snapshot read succeed. Fail the loop read
+            # and the read that takes the first fetched update. All later reads go through.
+            if why := next(errors, None):
+                raise OSError(errno.EIO, why)
+            return real_load()
+
+        def call(token, method, *, offset, **kwargs):
+            offsets.append(offset)
+            self.assertLessEqual(len(offsets), 3)
+            if offset == 8:
+                stop.set()
+                return []
+            return [upd]
+
+        with mock.patch.object(telegram, "load", side_effect=load), \
+                mock.patch.object(stop, "wait", return_value=False) as wait, \
+                mock.patch.object(telegram, "instance_names", return_value=["wisp"]), \
+                mock.patch.object(telegram, "call", side_effect=call), \
+                mock.patch.object(telegram, "handle_update", return_value=None) as handle:
+            telegram.poll("wisp", TOK["wisp"], stop)
+            self.assertEqual(wait.call_args_list, [mock.call(30)] * 3)
+            handle.assert_called_once()
+            self.assertEqual(handle.call_args.args[-1], upd)
+        self.assertEqual(offsets, [7, 7, 8])
+        self.assertEqual(telegram.load().get("pending"), {})
 
 
 class InterimTest(unittest.TestCase):
