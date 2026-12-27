@@ -67,7 +67,9 @@ struct CommentsSidebar: View {
                             }
                         }
                     }
-                    if open.isEmpty && resolved.isEmpty && pending.isEmpty {
+                    if let failure = docs.followFailure {
+                        LoadWarnings(failure) { await docs.followDocument(doc.path) }
+                    } else if open.isEmpty && resolved.isEmpty && pending.isEmpty {
                         Text(archived ? "No comments." : "No comments yet. Select text in the document to comment on it.")
                             .font(.subheadline)
                             .foregroundStyle(Color.textSecondary)

@@ -102,6 +102,8 @@ struct InstanceSettingsView: View {
     @Environment(\.instanceAccessOnly) private var accessOnly
     @Environment(\.scenePhase) private var scenePhase
     @State private var usualRoads: [UsualRoads.Entry] = []
+    @State private var usualRoadsRead = ReadState()
+    @State private var roadRevision = 0
     @State private var forgettingRoad = false
     @State private var roadError: String?
     @State private var confirmingPause = false
@@ -142,7 +144,7 @@ struct InstanceSettingsView: View {
                         Text("Update the server to change settings here.").foregroundStyle(Color.textSecondary)
                     }
                 }
-            } else if let error = store.loadError {
+            } else if let error = store.loadError, store.settings == nil {
                 stack {
                     VStack(spacing: Design.Space.s8) {
                         Text(error.message).foregroundStyle(Color.warning)
@@ -150,10 +152,18 @@ struct InstanceSettingsView: View {
                     }
                 }
             } else if let settings = store.settings {
-                if accessOnly {
-                    stack { detail(.access, settings) }
-                } else {
-                    panes(settings)
+                VStack(spacing: 0) {
+                    if let error = store.loadError {
+                        LoadWarnings(error.message) { await store.load() }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(Design.Space.s12)
+                            .background(Color.canvas)
+                    }
+                    if accessOnly {
+                        stack { detail(.access, settings) }
+                    } else {
+                        panes(settings)
+                    }
                 }
             } else {
                 stack { ProgressView("Loading settings…") }
@@ -359,10 +369,7 @@ struct InstanceSettingsView: View {
         .task(id: pane) {
             if pane == .orders { await loadOrders() }
             if pane == .urgentAlerts { await loadUrgentAlerts() }
-            if pane == .general, let response = try? await instances.client.usualRoads(store.instance),
-               !Task.isCancelled, !forgettingRoad {
-                usualRoads = response.usual
-            }
+            if pane == .general { await loadUsualRoads() }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active, pane == .orders {
@@ -382,6 +389,22 @@ struct InstanceSettingsView: View {
             }
         }
         #endif
+    }
+
+    private func loadUsualRoads() async {
+        guard !forgettingRoad else { return }
+        roadRevision += 1
+        let revision = roadRevision
+        do {
+            let response = try await instances.client.usualRoads(store.instance)
+            guard !Task.isCancelled, revision == roadRevision else { return }
+            usualRoads = response.usual
+            usualRoadsRead.succeed()
+        } catch {
+            guard !Task.isCancelled, revision == roadRevision, let error = APIError.from(error) else { return }
+            if error.status == 404 { usualRoadsRead.reset() }
+            else { usualRoadsRead.fail(error.message) }
+        }
     }
 
     @ViewBuilder
@@ -433,13 +456,18 @@ struct InstanceSettingsView: View {
             }
         }
         .listRowBackground(Color.elevated)
-        if !usualRoads.isEmpty {
+        if !usualRoads.isEmpty || usualRoadsRead.failure != nil {
             Section("Usual roads") {
+                if let failure = usualRoadsRead.failure {
+                    LoadWarnings(failure) { await loadUsualRoads() }
+                        .disabled(forgettingRoad)
+                }
                 ForEach(usualRoads) { road in
                     HStack {
                         Text(road.name).lineLimit(1)
                         Spacer(minLength: Design.Space.s8)
                         Button(role: .destructive) {
+                            roadRevision += 1
                             forgettingRoad = true
                             roadError = nil
                             Task {
@@ -1210,7 +1238,7 @@ private struct InstanceAccessSection: View {
                 .disabled(saving)
             }
             if let problem {
-                Text("Printers: \(problem)").foregroundStyle(Color.textSecondary)
+                LoadWarnings(String(localized: "Printers: \(problem)")) { await load() }
             }
         } header: {
             Text("Printers")
@@ -1238,7 +1266,7 @@ private struct InstanceAccessSection: View {
                 .disabled(saving)
             }
             if let problem = access.shortcutsProblem {
-                Text("Shortcuts: \(problem)").foregroundStyle(Color.textSecondary)
+                LoadWarnings(String(localized: "Shortcuts: \(problem)")) { await load() }
             }
         } header: {
             Text("Shortcuts")

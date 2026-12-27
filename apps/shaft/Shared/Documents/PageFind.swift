@@ -19,6 +19,7 @@ final class PageFind: NSObject, WKScriptMessageHandler {
     var query = "" {
         didSet {
             guard oldValue != query else { return }
+            operation += 1
             searching?.cancel()
             searched = nil
             failed = false
@@ -37,8 +38,16 @@ final class PageFind: NSObject, WKScriptMessageHandler {
         didSet { if let webView { engine = WebFindEngine(webView) } }
     }
     /// What is searched: the page of `webView`, or a native text (the Mac's document in the side panel).
-    @ObservationIgnored var engine: (any FindEngine)?
+    @ObservationIgnored var engine: (any FindEngine)? {
+        didSet {
+            guard shown, engine !== oldValue else { return }
+            engine?.shown(true)
+            contentChanged()
+        }
+    }
     @ObservationIgnored private var searching: Task<Void, Never>?
+    /// Moves on with each search, query and close: an answer to an earlier one is dropped.
+    @ObservationIgnored private var operation = 0
     /// The query the engine's matches are for (nil: none).
     private var searched: String?
     var hasCurrentCount: Bool { searched == query }
@@ -85,6 +94,7 @@ final class PageFind: NSObject, WKScriptMessageHandler {
     func close() {
         guard shown else { return }
         shown = false
+        operation += 1
         searching?.cancel()
         engine?.shown(false)
         engine?.clear()
@@ -97,8 +107,11 @@ final class PageFind: NSObject, WKScriptMessageHandler {
 
     /// `query` changed in the field: search a moment after the typing stops.
     func search(now: Bool = false) {
+        operation += 1
         searching?.cancel()
+        searched = nil
         failed = false
+        let operation = operation
         let query = query
         searching = Task { [weak self] in
             if !now { try? await Task.sleep(for: .milliseconds(120)) }
@@ -111,7 +124,7 @@ final class PageFind: NSObject, WKScriptMessageHandler {
                 return
             }
             let state = await engine?.search(query)
-            self.apply(state, for: query, from: engine)
+            self.apply(state, for: query, operation: operation)
         }
     }
 
@@ -129,17 +142,17 @@ final class PageFind: NSObject, WKScriptMessageHandler {
         guard shown, !query.isEmpty else { return }
         // The field changed and its search has not run yet: searching it is the first step.
         guard searched == query, let engine else { return search(now: true) }
+        let operation = operation
         let query = query
         Task {
             let state = await engine.step(forward: forward)
-            apply(state, for: query, from: engine)
+            apply(state, for: query, operation: operation)
         }
     }
 
-    /// The engine's answer for `query`, unless the field has moved on since.
-    private func apply(_ state: FindState?, for query: String, from engine: (any FindEngine)?) {
-        guard !Task.isCancelled, shown, query == self.query else { return }
-        guard self.engine === engine else { return search(now: true) }
+    /// The engine's answer for `query`, unless the bar has moved on since.
+    private func apply(_ state: FindState?, for query: String, operation: Int) {
+        guard operation == self.operation else { return }
         failed = state == nil
         count = state?.count ?? 0
         index = state?.index ?? -1
@@ -157,7 +170,8 @@ final class PageFind: NSObject, WKScriptMessageHandler {
                 case "close": close()
                 default: break
                 }
-            } else if shown, hasCurrentCount, let count = (body["count"] as? NSNumber)?.intValue,
+            } else if let webView, message.webView === webView, shown, hasCurrentCount,
+                      let count = (body["count"] as? NSNumber)?.intValue,
                       let index = (body["index"] as? NSNumber)?.intValue {
                 // The page changed under the open bar (typing, a newer version): the engine searched again.
                 self.count = count

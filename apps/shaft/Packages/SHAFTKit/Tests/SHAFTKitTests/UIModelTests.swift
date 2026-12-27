@@ -610,6 +610,30 @@ struct DocumentsStoreTests {
         #expect(store.error == nil)
     }
 
+    @Test func aSuccessfulFollowClearsTheFailureOnAnOpenDocument() async throws {
+        let server = StubServer { _ in
+            .json(200, fixtureText(try DecodingTests.fixture("doc-comments")))
+        }
+        let store = DocumentsStore(client: server.client, instance: "tundra")
+        await store.load("ledger.md")
+        let detail = try #require(store.open)
+
+        server.setAnswer { _ in
+            .json(500, #"{"error": {"code": "unavailable", "message": "Try again."}}"#)
+        }
+        await store.followDocument("ledger.md")
+        #expect(store.open == detail)
+        #expect(store.followFailure == "Try again.")
+        #expect(store.error == nil)
+
+        server.setAnswer { _ in
+            .json(200, fixtureText(try DecodingTests.fixture("doc-comments")))
+        }
+        await store.followDocument("ledger.md")
+        #expect(store.open == detail)
+        #expect(store.followFailure == nil)
+    }
+
     @Test func aPopoutDoesNotWriteThePanelsStore() async {
         let server = StubServer { request in
             let detail = fixtureText(try DecodingTests.fixture("doc-comments"))

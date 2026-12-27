@@ -14,7 +14,7 @@ struct InstanceUrgentAlertsSection: View {
                     .disabled(store.busy)
             }
             if let alerts = store.alerts {
-                if let note = store.deviceNote {
+                if let note = store.deviceNote, store.loadError == nil {
                     Label(note, systemImage: "exclamationmark.triangle")
                         .font(.footnote)
                         .foregroundStyle(Color.warning)

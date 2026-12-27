@@ -10,6 +10,7 @@ struct RemarkableSettingsPane: View {
     @State private var code = ""
     @State private var busy = false
     @State private var failure: String?
+    @State private var readFailure: String?
     @State private var confirmingUnpair = false
 
     private var localClient: APIClient? {
@@ -24,7 +25,7 @@ struct RemarkableSettingsPane: View {
             if let status {
                 if status.paired {
                     Text("Paired")
-                } else {
+                } else if readFailure == nil {
                     Text("Not paired")
                 }
                 if let localClient {
@@ -45,9 +46,10 @@ struct RemarkableSettingsPane: View {
             if busy { ProgressView().controlSize(.small) }
             if let failure {
                 Text(failure).font(.footnote).foregroundStyle(Color.danger)
-                if status == nil {
-                    Button("Try again") { Task { await load() } }.disabled(busy)
-                }
+            }
+            if let readFailure {
+                Text(readFailure).font(.footnote).foregroundStyle(Color.danger)
+                Button("Try again") { Task { await load() } }.disabled(busy)
             }
         }
         .listRowBackground(Color.elevated)
@@ -64,15 +66,17 @@ struct RemarkableSettingsPane: View {
     private func load() async {
         guard !busy else { return }
         busy = true
-        failure = nil
         defer { busy = false }
         do {
-            status = try await client.remarkableStatus()
+            let loaded = try await client.remarkableStatus()
+            guard !Task.isCancelled else { return }
+            status = loaded
+            readFailure = nil
+            failure = nil
         } catch {
-            if !APIError.isCancellation(error) {
-                failure = APIError.from(error)?.status == 404 ? String(localized: "This needs a newer SHAFT server.")
-                    : APIError.from(error)?.message ?? error.localizedDescription
-            }
+            guard !Task.isCancelled, let error = APIError.from(error) else { return }
+            failure = nil
+            readFailure = error.status == 404 ? String(localized: "This needs a newer SHAFT server.") : error.message
         }
     }
 

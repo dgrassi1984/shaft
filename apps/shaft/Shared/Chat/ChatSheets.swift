@@ -316,9 +316,11 @@ struct EarlierChatsSheet: View {
                         .scrollContentBackground(.hidden)
                     }
                 } else if let error {
-                    MarkMessage("Could not load the archive", message: Text(error))
+                    MarkMessage("Could not load the archive", message: Text(verbatim: error)) {
+                        Button("Try Again") { Task { await load() } }.buttonStyle(ProminentAction())
+                    }
                 } else {
-                    ProgressView()
+                    LoadPending("Loading archived threads…")
                 }
             }
             .alert("Could not reopen thread", isPresented: Binding(get: { reopenError != nil },
@@ -335,21 +337,32 @@ struct EarlierChatsSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
             }
             .background(Color.canvas.ignoresSafeArea())
-            .task {
-                do {
-                    chats = try await store.client.chats(instance).chats
-                    if let first = chats?.first,
-                       case .value(let feed, _) = try await store.client.feed(instance, ref: .earlier(first.id), watch: false) {
-                        canReopen = feed.content?.canReopen != nil
-                    }
-                } catch {
-                    if let error = APIError.from(error) { self.error = error.message }
-                }
-            }
+            .task { if chats == nil { await load() } }
         }
         .sheetFrame()
         .presentationDetents([.medium, .large])
         .presentationBackground(Color.canvas)       // nothing of the chat behind it shows through
+    }
+
+    private func load() async {
+        let previousError = error
+        error = nil
+        do {
+            let loaded = try await store.client.chats(instance).chats
+            guard !Task.isCancelled else {
+                error = previousError
+                return
+            }
+            chats = loaded
+        } catch {
+            self.error = Task.isCancelled ? previousError : APIError.from(error)?.message ?? previousError
+            return
+        }
+        if let first = chats?.first,
+           case .value(let feed, _) = try? await store.client.feed(instance, ref: .earlier(first.id), watch: false),
+           !Task.isCancelled {
+            canReopen = feed.content?.canReopen != nil
+        }
     }
 }
 
