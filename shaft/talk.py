@@ -573,6 +573,7 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
         if lost:
             held.pop("lost")
     turn = [{"role": "system", "content": system}, *_opened(held, system, toolbox, dialogue)]
+    sent = turn[1:]              # the reply adds its tool calls and their results to `turn`
     log_start = len(toolbox.log)
     interjections = Interjections(cfg, state, talk_id, app, view)
     after = (held.pop("after", None) or "") if held is not None else ""
@@ -589,7 +590,7 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
             held["location"] = "?"   # the session may know another one, or none: the next message says how it is now
     if held is not None and never_asked:
         _as_before(held, unasked)
-    elif held is not None and reply is None and _session_open(cfg, held) and _stopped(held, toolbox, interjections, turn[1:], after):
+    elif held is not None and reply is None and _session_open(cfg, held) and _stopped(held, toolbox, interjections, sent, after):
         # The next message goes on in the same session and says how the conversation reads now (_after_stop).
         held["changed_said"] = dict.fromkeys(held.get("changed_said") or {})    # each is told again, changed back too
     elif held is not None and (reply is None or reply.tool_calls or toolbox.reply_plan.get("cut")):
