@@ -412,15 +412,13 @@ class TelegramTest(unittest.TestCase):
         """B11 (review 2026-10-24): poll saved the next offset, then a daemon thread handled the message. A restart in
         between (the service updated, the Mac rebooted) lost it: Telegram never sent it again and nothing kept it."""
         self.pair()
-        real_call, real_handle, held = telegram.call, telegram.Chat.handle, threading.Event()
-        self.addCleanup(held.set)
+        real_call, real_handle = telegram.call, telegram.Chat.handle
         first = []
 
         def handle(chat, msg, update_id=None):
             if not first:                                  # the service stops while this one is being handled
                 first.append(msg)
-                held.wait(30)
-                return
+                raise SystemExit
             return real_handle(chat, msg, update_id)
 
         def service(updates):
@@ -787,6 +785,218 @@ class TelegramTest(unittest.TestCase):
                                        interject=lambda *_: False, until=lambda: len(asks) >= 2)
         self.assertEqual(at_restart, ["31", "32"])
         self.assertEqual(asks[2], ("and skip Friday\n\nand Monday", "telegram-wisp-31"), "the replay lost C")
+
+    def _slow_incoming_files(self, ready):
+        real = telegram.incoming_files
+
+        def incoming_files(msg):
+            if msg["message_id"] == 31:
+                ready.wait(1)
+            return real(msg)
+
+        return mock.patch.object(telegram, "incoming_files", incoming_files)
+
+    def test_a_batch_joins_a_running_reply_in_update_order(self):
+        self.pair()
+        asking, c_joined, both_joined = threading.Event(), threading.Event(), threading.Event()
+        asks, joined = [], []
+        real_join = telegram._record_join
+
+        def ask(name, history, request_id=""):
+            asks.append(history[-1]["content"])
+            if len(asks) == 1:
+                asking.set()
+                both_joined.wait(4)
+            return "answer", 0
+
+        def record_join(name, key, update_id):
+            real_join(name, key, update_id)
+            joined[:] = telegram._request(name, key)["joined"]
+            if update_id == 32:
+                c_joined.set()                    # B can proceed once C has actually joined
+            if len(joined) == 2:
+                both_joined.set()
+
+        def batch():
+            self.assertTrue(asking.wait(3))
+            return [_msg(ME, "B", mid=31), _msg(ME, "C", mid=32)]
+
+        with self._slow_incoming_files(c_joined), mock.patch.object(telegram, "_record_join", record_join):
+            self.services([[_msg(ME, "A", mid=30)], batch], ask,
+                          interject=lambda *_: False, until=lambda: not telegram._pending(telegram.load(), "wisp"))
+        self.assertEqual(joined, [31, 32])
+        self.assertEqual(asks, ["A", "B\n\nC"])
+
+    def _check_first_update_claims_reply(self, replay):
+        self.pair()
+        c_asking, joined = threading.Event(), threading.Event()
+        asks, joins = [], []
+        real_join = telegram._record_join
+        batch = [_msg(ME, "B", mid=31), _msg(ME, "C", mid=32)]
+
+        def ask(name, history, request_id=""):
+            asks.append((history[-1]["content"], request_id))
+            if len(asks) == 1:
+                if request_id == "telegram-wisp-32":
+                    c_asking.set()                # B can proceed once C has actually claimed the reply
+                joined.wait(4)
+            return "answer", 0
+
+        def record_join(name, key, update_id):
+            real_join(name, key, update_id)
+            joins.append((key, telegram._request(name, key)["joined"]))
+            joined.set()
+
+        if replay:
+            for upd in reversed(batch):           # replay orders by update ID, not insertion order
+                telegram._take("wisp", upd)
+        with self._slow_incoming_files(c_asking), mock.patch.object(telegram, "_record_join", record_join):
+            self.services([] if replay else [batch], ask,
+                          interject=lambda *_: False, until=lambda: not telegram._pending(telegram.load(), "wisp"))
+        self.assertEqual(asks, [("B", "telegram-wisp-31"), ("C", "telegram-wisp-32")])
+        self.assertEqual(joins, [(31, [32])])
+
+    def test_first_update_in_a_batch_claims_the_reply(self):
+        self._check_first_update_claims_reply(replay=False)
+
+    def test_first_pending_update_at_restart_claims_the_reply(self):
+        self._check_first_update_claims_reply(replay=True)
+
+    def _two_open_requests_at_a_restart(self, b_joined_a):
+        """A's answer was not delivered yet, B has a request of its own that C joined, and D arrives after the start."""
+        self.pair()
+        a, b, c, d = (_msg(ME, text, mid=mid) for text, mid in (("A", 30), ("B", 31), ("C", 32), ("D", 33)))
+        for upd in (a, b, c):
+            telegram._take("wisp", upd)
+        telegram._record_request("wisp", [30], [{"role": "user", "content": "A"}])
+        if b_joined_a:
+            telegram._record_join("wisp", 30, 31)
+        telegram._record_request("wisp", [31], [{"role": "user", "content": "A"},
+                                                {"role": "assistant", "content": "answer A"},
+                                                {"role": "user", "content": "B"}])
+        telegram._record_join("wisp", 31, 32)
+        asks, d_joined, real_join = [], threading.Event(), telegram._record_join
+
+        def ask(name, history, request_id=""):
+            asks.append((history[-1]["content"], request_id))
+            if request_id == "telegram-wisp-30":
+                d_joined.wait(1)                  # D gets ahead here if it is taken beside A's replay
+                return "answer A", 0, True
+            return "answer", 0
+
+        def record_join(name, key, update_id):
+            real_join(name, key, update_id)
+            if update_id == 33:
+                d_joined.set()
+
+        with mock.patch.object(telegram, "_record_join", record_join):
+            at_restart = self.services([[d]], ask, interject=lambda *_: False,
+                                       until=lambda: not telegram._pending(telegram.load(), "wisp"))
+        self.assertEqual(at_restart, [], "a message was left for the next start")
+        self.assertEqual(asks, [("A", "telegram-wisp-30"), ("B", "telegram-wisp-31"), ("C", "telegram-wisp-32"),
+                                ("D", "telegram-wisp-33")])
+        self.assertEqual(telegram._requests(telegram.load(), "wisp"), {})
+
+    def test_two_requests_replayed_at_a_restart_keep_their_messages_and_order(self):
+        """Grok, review of the order fix: B joined A's replay instead of being replayed itself, so C, skipped as
+        answered with B, came after the newer D."""
+        self._two_open_requests_at_a_restart(b_joined_a=False)
+
+    def test_a_follow_up_and_what_joined_it_keep_their_order_at_a_restart(self):
+        """Codex, second review: B, too late for A's answer, was its follow-up when the service stopped; D joined A's
+        replay, and B and D were answered before C."""
+        self._two_open_requests_at_a_restart(b_joined_a=True)
+
+    def _replay(self, plain, requests, fail=()):
+        """One start with updates 30, 31, 32 (A, B, C) pending and `requests` stored ({head: (batch, joined)}). Returns
+        what was asked, by text and request id. Nothing may be left for the next start."""
+        self.pair()
+        texts = {30: "A", 31: "B", 32: "C"}
+        for mid, text in texts.items():
+            telegram._take("wisp", _msg(ME, text, mid=mid))
+        for key, (batch, joined) in requests.items():
+            telegram._record_request("wisp", batch, [{"role": "user", "content": "\n\n".join(texts[i] for i in batch)}])
+            for i in joined:
+                telegram._record_join("wisp", key, i)
+        self.assertEqual({30, 31, 32} - set(requests) - {i for b, j in requests.values() for i in b + j}, set(plain))
+        asks, late = [], threading.Event()
+
+        def ask(name, history, request_id=""):
+            asks.append((history[-1]["content"], request_id))
+            if len(asks) == 1:
+                late.wait(0.5)                    # time for the others to join this one, where they are not held back
+            if request_id in fail:
+                raise telegram.TelegramError("no model")
+            return "answer", 0, any(request_id == f"telegram-wisp-{k}" for k in requests)
+
+        left = self.services([], ask, interject=lambda *_: False,
+                             until=lambda: not telegram._pending(telegram.load(), "wisp"))
+        self.assertEqual(left, [], "a message was left for the next start")
+        return asks
+
+    def test_a_request_behind_an_unrecorded_message_is_replayed_as_it_was(self):
+        """Codex, third review: B's request [B, C] joined the replay of A, which had none: B's kept answer was given for
+        other messages and C was left for the next start."""
+        self.assertEqual(self._replay([30], {31: ([31, 32], [])}),
+                         [("A", "telegram-wisp-30"), ("B\n\nC", "telegram-wisp-31")])
+
+    def test_a_last_request_is_not_merged_into_the_message_before_it(self):
+        """Codex, third review: C, with a kept answer, was run again under B's id."""
+        self.assertEqual(self._replay([30, 31], {32: ([32], [])}),
+                         [("A", "telegram-wisp-30"), ("B", "telegram-wisp-31"), ("C", "telegram-wisp-32")])
+
+    def test_a_message_left_out_of_a_request_is_answered_in_its_place(self):
+        """Codex, third review: C had joined A before the restart and B only joins it now: they were answered C, B."""
+        self.assertEqual(self._replay([31], {30: ([30], [32])}),
+                         [("A", "telegram-wisp-30"), ("B\n\nC", "telegram-wisp-31")])
+
+    def test_a_refused_follow_up_counts_all_its_messages(self):
+        """Codex, fourth review: a follow-up for [A, B, C] was refused and its notice spoke of one message."""
+        self.assertEqual(self._replay([], {30: ([30, 31, 32], [])}, fail={"telegram-wisp-30"}),
+                         [("A\n\nB\n\nC", "telegram-wisp-30")])
+        said = [p["text"] for _, p in self.api.sent() if "no answer" in p["text"]]
+        self.assertEqual(len(said), 1)
+        self.assertIn("nor to the 2 message(s)", said[0])
+
+    def test_a_refused_replay_says_what_it_leaves_unanswered_and_the_rest_goes_on(self):
+        """Codex, second and third review: A's replay was refused; B, which had joined it, was done without a word, and
+        C, joined to B, waited for the next start."""
+        asks = self._replay([], {30: ([30], [31]), 31: ([31], [32])}, fail={"telegram-wisp-30"})
+        self.assertEqual(asks, [("A", "telegram-wisp-30"), ("C", "telegram-wisp-32")])
+        said = [p["text"] for _, p in self.api.sent() if "no answer" in p["text"]]
+        self.assertEqual(len(said), 1)
+        self.assertIn("nor to the 1 message(s)", said[0])
+
+    def test_dispatch_returns_after_placement_while_the_reply_is_running(self):
+        self.pair()
+        prepared, asking, release = threading.Event(), threading.Event(), threading.Event()
+        polled = threading.Event()
+        returned = []
+
+        def incoming_files(msg):
+            polled.wait(1)
+            prepared.set()
+            return []
+
+        def ask(name, history, request_id=""):
+            asking.set()
+            release.wait(4)
+            return "answer", 0
+
+        def next_batch():
+            try:
+                returned.append(prepared.is_set())
+                polled.set()
+                self.assertTrue(asking.wait(3))
+                self.assertTrue(telegram._pending(telegram.load(), "wisp"))
+            finally:
+                release.set()
+            return []
+
+        with mock.patch.object(telegram, "incoming_files", incoming_files):
+            self.services([[_msg(ME, "A", mid=30)], next_batch], ask,
+                          until=lambda: not telegram._pending(telegram.load(), "wisp"))
+        self.assertEqual(returned, [True])
 
     def test_an_update_whose_handler_keeps_failing_is_quarantined_after_three_starts(self):
         """Codex on de2191f: a handler that kept failing was retried at every start, forever."""

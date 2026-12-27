@@ -26,7 +26,8 @@ Writing to a bot is a live conversation with its instance, through the API (`sha
 running cycle is paused only while the reply is written, and the conversation is written into the journal after
 `SHAFT_IDLE_MINUTES`. A message you send while it is still replying joins that reply at its next step (it
 does not wait for the reply to end); one that arrives once the answer is already being written is answered right
-after it. Replying to one of its messages quotes it, and answers it if it was a question. Files and
+after it. Messages reach the instance in the order you sent them, even when several arrive together.
+Replying to one of its messages quotes it, and answers it if it was a question. Files and
 photos you send a bot are saved in that instance's `attachments/from-operator/…` and the turn tells it where;
 files an instance attaches to a message for you arrive after its text (pictures as photos). `/new`
 starts a new conversation (not while a reply is running), `/wake` starts a cycle, `/status` says what it is doing. A message an

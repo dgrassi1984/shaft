@@ -381,6 +381,7 @@ class Chat:
         self.name, self.token = name, token
         self.history: list[dict] = []
         self.stop = threading.Event()               # the bot stopping, separate from the typing indicator
+        self.placed = threading.Event()             # the dispatched update has its place in the conversation
         self.last = 0.0
         self.mu = threading.Lock()                   # the history and the in-flight list; never held for a reply
         self.inflight: list[str] | None = None       # while a reply runs (one at a time): messages sent to it, in order
@@ -478,6 +479,7 @@ class Chat:
             self.inflight, self.inflight_ids = [], []
             self.key, self.accepting = update_id, False
             token = self.owner = object()
+        self.placed.set()
         try:
             delivered = self._converse(chat_id, msg["message_id"], update_id, token)
         except BaseException:
@@ -586,7 +588,9 @@ class Chat:
                 except TelegramError as e:
                     with self.mu:
                         self.history.pop()
-                        lost, lost_ids = len(self.inflight or []), self.inflight_ids
+                        lost_ids = self.inflight_ids
+                        lost = len(batch) - 1 + len(self.inflight or []) + len(   # all that _ack ends below: the rest
+                            [i for i in before if i in waiting and i not in lost_ids])   # of a follow-up, earlier joins
                         self.inflight, self.inflight_ids, self.key, self.owner = None, [], None, None
                     said = self._deliver(chat_id, f"(no answer: {e}" + (f" — nor to the {lost} message(s) you sent "
                                                                           f"meanwhile" if lost else "") + ")",
@@ -602,15 +606,16 @@ class Chat:
                         heard_ids = submitted_before[:heard]
                         late = [i for i in before if i not in heard_ids and i in waiting and i not in ids]
                         unheard = [(t, i) for t, i in zip(got, ids) if i not in heard_ids]
-                        rest_ids = late + [i for _, i in unheard]
-                        rest = [_text_of(self.name, i) for i in late] + [t for t, _ in unheard]
                         heard_texts = [got[ids.index(i)] if i in ids else _text_of(self.name, i) for i in heard_ids]
                     else:
                         heard = min(heard, self.submitted)
                         late = [i for i in before if i in waiting and i not in ids]   # joined a run never back
-                        heard_ids, rest_ids = ids[:heard], late + ids[heard:]
-                        rest = [_text_of(self.name, i) for i in late] + got[heard:]
+                        heard_ids, unheard = ids[:heard], list(zip(got, ids))[heard:]
                         heard_texts = got[:heard]
+                    if late:                         # in the order sent, whichever start they joined it in
+                        unheard = sorted([(_text_of(self.name, i), i) for i in late] + unheard,
+                                         key=lambda m: float("inf") if m[1] is None else m[1])
+                    rest, rest_ids = [t for t, _ in unheard], [i for _, i in unheard]
                     self.history += [{"role": "user", "content": t} for t in heard_texts]
                     self.history.append({"role": "assistant", "content": reply})
                     self.last = time.time()
@@ -840,14 +845,25 @@ def poll(name: str, token: str, stop: threading.Event) -> None:
     waiting = _pending(st, name)
     for key in [k for k in _requests(st, name) if k not in waiting]:   # delivered just before the stop: over
         _drop_request(name, int(key))
-    requests = {k: r for k, r in _requests(st, name).items() if k in waiting}
-    covered = {u for r in requests.values() for u in r["batch"][1:] + r["joined"]}   # answered with their request
-    for upd in sorted(_pending(st, name).values(), key=lambda u: u["update_id"]):
+    replays = sorted(waiting.values(), key=lambda u: u["update_id"])
+    covered = _covered(st, name)
+    # A request that is not the first thing to replay: each replay ends before the next one, and before new messages are
+    # taken. Beside an earlier replay that request would join it: its kept answer unused, and the messages kept with it
+    # answered after newer ones, or left for the next start.
+    one_by_one = any(int(k) != replays[0]["update_id"] for k in _requests(st, name) if k in waiting)
+    for upd in replays:
+        if one_by_one:                       # what the replay before it answered, or gave up on, is known by now
+            now = load()
+            if str(upd["update_id"]) not in _pending(now, name):
+                continue
+            covered = _covered(now, name)
         if upd["update_id"] in covered:
             continue
         log(f"telegram: {name}: update {upd['update_id']} was taken but not answered before the service stopped — "
             "answering it now")
-        _dispatch(name, token, chat, upd)
+        worker = _dispatch(name, token, chat, upd)
+        if one_by_one:
+            worker.join()
     while not stop.is_set():
         if name not in instance_names():   # deleted while the service runs (shaft delete): its bot answers no more
             log(f"telegram: {name} no longer exists — its bot stops")
@@ -874,7 +890,8 @@ def poll(name: str, token: str, stop: threading.Event) -> None:
 # An update is taken (the offset that tells Telegram not to send it again moves past it) in the same state write that
 # keeps it as pending, and it stays pending until its handler has finished. The offset was saved before a daemon thread
 # handled the message, so a restart in between lost it (B11, review of 2026-10-24); now a restart handles it then.
-# Handlers stay one thread per update: a message sent while a reply runs must join that reply (Chat.handle).
+# Handlers stay one thread per update so messages can join a running reply. Poll hands them over in order,
+# waiting for each to take its place or finish before dispatching the next.
 def _pending(st: dict, name: str) -> dict[str, dict]:
     return (st.get("pending") or {}).get(name) or {}
 
@@ -902,6 +919,12 @@ def _done(name: str, update_id: int) -> None:
 # done or answered with it.
 def _requests(st: dict, name: str) -> dict[str, dict]:
     return (st.get("requests") or {}).get(name) or {}
+
+
+def _covered(st: dict, name: str) -> set[int]:
+    """The updates answered with a request whose first update is still pending: not to be replayed on their own."""
+    waiting = _pending(st, name)
+    return {u for k, r in _requests(st, name).items() if k in waiting for u in r["batch"][1:] + r["joined"]}
 
 
 def _request(name: str, key: int) -> dict | None:
@@ -999,15 +1022,27 @@ def _quarantine(name: str) -> None:
             "(kept in .supervisor/telegram.json, \"quarantined\")")
 
 
-def _dispatch(name: str, token: str, chat: Chat, upd: dict) -> None:
+def _dispatch(name: str, token: str, chat: Chat, upd: dict) -> threading.Thread:
+    """Handle an update on a thread of its own, returned once it has joined a reply, begun one or ended: only then does
+    poll hand over the next, so messages keep the order they were sent in. Network calls before that point have their
+    own timeouts; the reply itself runs on in the thread."""
+    placed = chat.placed = threading.Event()
+
     def handle() -> None:
-        got = _safe(handle_update, name, token, chat, upd)
-        if got is None and str(upd["update_id"]) in _pending(load(), name):  # commands: replies already acked
-            _done(name, upd["update_id"])
-        elif got is FAILED:              # the next start tries it again, up to QUARANTINE_AFTER times
-            _failed(name, upd["update_id"])
-        # "joined": the reply it joined marks it done; "pending": the next start delivers it
-    threading.Thread(target=handle, daemon=True).start()
+        try:
+            got = _safe(handle_update, name, token, chat, upd)
+            if got is None and str(upd["update_id"]) in _pending(load(), name):  # commands: replies already acked
+                _done(name, upd["update_id"])
+            elif got is FAILED:          # the next start tries it again, up to QUARANTINE_AFTER times
+                _failed(name, upd["update_id"])
+            # "joined": the reply it joined marks it done; "pending": the next start delivers it
+        finally:
+            placed.set()
+
+    worker = threading.Thread(target=handle, daemon=True)
+    worker.start()
+    placed.wait()
+    return worker
 
 
 def _safe(fn, *args):

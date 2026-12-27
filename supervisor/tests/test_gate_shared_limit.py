@@ -99,24 +99,27 @@ class SharedLimitTest(unittest.TestCase):
 class OwnTestsLateTest(tg.SharedFixtureCase):
     """The real gate: an instance's own tests are recorded under its name, and running out of time is no finding."""
 
-    def own(self, body: str, timeout_s: int):
+    def own(self, body: str, **gate_options):
         (self.inst / "tests").mkdir()
         (self.inst / "tests" / "test_own.py").write_text(
             "import time, unittest\n\nclass T(unittest.TestCase):\n    def test_own(self):\n        " + body + "\n")
         sup = Path(tempfile.mkdtemp(prefix="shaft-own-late-"))
         self.addCleanup(shutil.rmtree, sup, True)
         with mock.patch.object(core, "SUP_DIR", sup), mock.patch("supervisor.core.log"):
-            ok, out = self.gate(timeout_s=timeout_s)
+            ok, out = self.gate(**gate_options)
         rows = [json.loads(line) for line in (sup / gate.PARTS_LOG).read_text().splitlines()]
         return ok, out, [(r["instance"], r["ok"], r["tests_run"]) for r in rows if r["part"] == gate.OWN]
 
     def test_a_pass_is_recorded_with_its_tests(self):
-        ok, out, rows = self.own("pass", 60)
+        ok, out, rows = self.own("pass", timeout_s=60)
         self.assertTrue(ok, out)
         self.assertEqual(rows, [(self.inst.name, True, 1)])
 
     def test_out_of_time_is_late_not_a_failure_found(self):
-        ok, out, rows = self.own("time.sleep(60)", 6)
+        # Only the sleeping own tests need a short limit.
+        real = gate.own_limit
+        with mock.patch.object(gate, "own_limit", side_effect=lambda instance, floor_s: real(instance, 6)):
+            ok, out, rows = self.own("time.sleep(60)")
         self.assertFalse(ok)
         self.assertTrue(out.late, out)
         self.assertEqual(out.cause, "candidate")                     # the instance's own change is still not kept
@@ -135,7 +138,7 @@ class OwnTestsLateTest(tg.SharedFixtureCase):
         self.assertEqual([r["limit_s"] for r in rows if r["part"] == gate.OWN], [3000])
 
     def test_a_failed_test_is_never_late(self):
-        ok, out, _ = self.own("self.fail('mine')", 60)
+        ok, out, _ = self.own("self.fail('mine')", timeout_s=60)
         self.assertFalse(ok)
         self.assertFalse(out.late)
 
@@ -147,8 +150,11 @@ class WaitsTest(tg.SharedFixtureCase):
         self.hang_flag.write_text("x")
         sup = Path(tempfile.mkdtemp(prefix="shaft-waits-"))
         self.addCleanup(shutil.rmtree, sup, True)
-        with mock.patch.object(core, "SUP_DIR", sup), mock.patch("supervisor.core.log"):
-            ok, out = self.gate(timeout_s=3)
+        # Only the deliberately hanging shared part needs a short limit.
+        real = gate.shared_limit
+        with mock.patch.object(core, "SUP_DIR", sup), mock.patch("supervisor.core.log"), \
+                mock.patch.object(gate, "shared_limit", side_effect=lambda floor_s: real(3)):
+            ok, out = self.gate()
         self.assertFalse(ok, out)
         rows = [json.loads(line) for line in (sup / gate.PARTS_LOG).read_text().splitlines()]
         self.assertEqual([(r["part"], r["ok"]) for r in rows][:1], [("shared", None)])   # the timeout is recorded
