@@ -503,6 +503,7 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   `inst`, `key` (thread id or `from` for Main), `last` (the visible item's time), and optional `count`, with the page's CSRF token.
   `count` is the number of visible instance items at `last`. It is a nonnegative integer and defaults to `0`.
   Stopped replies with no text, maps, documents, artifacts or attachments do not count.
+  Replies heard aloud leave the unread count without advancing the read mark or clearing earlier replies.
   The request advances only that conversation, bounded to actual instance items at or before `last`; at the feed's newest
   timestamp it records the feed's count. Existing `shaft.seen` browser marks migrate once and are then removed.
   The rail reads server unread attributes and refreshes through its existing poll after a seen write.
