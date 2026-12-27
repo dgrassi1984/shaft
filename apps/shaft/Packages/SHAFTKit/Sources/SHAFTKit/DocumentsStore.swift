@@ -30,7 +30,10 @@ public final class DocumentsStore: CommentWriting {
     public private(set) var list: DocsList?
     public private(set) var listRead = ReadState()
     public var listConfirmed: Bool { listRead.answered }
-    public private(set) var open: DocumentDetail?
+    public private(set) var open: DocumentDetail? {
+        didSet { if open == nil { followFailure = nil } }
+    }
+    public private(set) var followFailure: String?
     /// Set when loading `path` answered `409 too_big`: its page still clears its "changed" mark at `"too-big"`.
     public private(set) var tooBigPath: String?
     public private(set) var loading = false
@@ -73,7 +76,9 @@ public final class DocumentsStore: CommentWriting {
             let revision = titleRevision
             do {
                 let detail = try await client.doc(instance, path: path, cid: cid)
+                try Task.checkCancellation()
                 open = keepingRenamedTitle(detail, since: revision)
+                followFailure = nil
             } catch {
                 if APIError.from(error)?.code == "too_big" { tooBigPath = path }
                 throw error
@@ -92,6 +97,7 @@ public final class DocumentsStore: CommentWriting {
             guard !Task.isCancelled, !loading, open == previous else { return }
             if tooBigPath == path { tooBigPath = nil }
             if detail != open { open = detail }
+            followFailure = nil
             if previous?.path != path { error = nil }
         } catch {
             guard !Task.isCancelled, !loading, open == previous, let apiError = APIError.from(error) else { return }
@@ -101,6 +107,8 @@ public final class DocumentsStore: CommentWriting {
                 self.error = apiError
             } else if open == nil {
                 self.error = apiError
+            } else {
+                followFailure = apiError.message
             }
         }
     }
@@ -378,10 +386,11 @@ public final class DocumentsStore: CommentWriting {
 
     private func reload(_ path: String, onlyWhileOpen: Bool = false) async {
         let revision = titleRevision
-        if let response = try? await client.doc(instance, path: path, cid: cid),
+        if let response = try? await client.doc(instance, path: path, cid: cid), !Task.isCancelled,
            !onlyWhileOpen || open?.path == path {
             let detail = keepingRenamedTitle(response, since: revision)
             if detail != open { open = detail }
+            followFailure = nil
         }
     }
 

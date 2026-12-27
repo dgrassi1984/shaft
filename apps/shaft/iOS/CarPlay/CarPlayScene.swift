@@ -20,6 +20,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private var conversation: (instance: String, ref: ChatRef)?
     private var shownContent: CarInstances?
     private var shownMap: ChatMap?
+    private var shownProblem: String?
     /// A row was chosen and its conversation is not on screen yet: further choices wait (one modal at a time).
     private var opening = false
     private var connectedAt: TimeInterval?
@@ -54,6 +55,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         scene = nil
         shownContent = nil
         shownMap = nil
+        shownProblem = nil
         let shown = voice
         voice = nil
         opening = false
@@ -104,17 +106,37 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         loading = Task { [weak self] in
             let content = await CarInstances.load(AppDelegate.shared?.model)
             guard let self, !Task.isCancelled else { return }
-            // The instances at once; the route's row when their newest answers have been read.
-            if self.voice == nil, !self.opening { self.showList(content, map: self.shownMap) }
-            let map = await self.latestMap(content)
-            guard !Task.isCancelled else { return }
-            defer { self.loading = nil }
+            defer { if !Task.isCancelled { self.loading = nil } }
             guard self.voice == nil, !self.opening else { return }
-            self.showList(content, map: map)
+            let names: [String]
+            switch content {
+            case .cancelled:
+                // Nothing on screen yet: a row to ask again, not "Loading…" with no read behind it.
+                if self.shownContent == nil { self.showList(.failed("The request was stopped.")) }
+                return
+            case .failed(let problem):
+                if let shown = self.shownContent, case .instances = shown {
+                    self.showList(shown, map: self.shownMap, problem: problem)
+                } else {
+                    self.showList(content)
+                }
+                return
+            case .problem:
+                self.showList(content)
+                return
+            case .instances(let instances):
+                names = instances
+            }
+            // The route may be from an instance no longer listed.
+            if self.conversation == nil, self.shownContent != content { self.shownMap = nil }
+            // The instances at once; the route's row when their newest answers have been read.
+            self.showList(content, map: self.shownMap, problem: self.shownProblem)
+            guard let route = await self.latestMap(names),
+                  !Task.isCancelled, self.voice == nil, !self.opening else { return }
+            self.showList(content, map: route.map, problem: route.problem)
             #if DEBUG
             // SHAFT_DEV_CARPLAY_TALK=<instance>: choose it as a tap on its row would (a car screen no test can tap).
-            if case .instances(let names) = content,
-               let wanted = ProcessInfo.processInfo.environment["SHAFT_DEV_CARPLAY_TALK"], names.contains(wanted),
+            if let wanted = ProcessInfo.processInfo.environment["SHAFT_DEV_CARPLAY_TALK"], names.contains(wanted),
                self.voice == nil, self.devTalked == false {
                 self.devTalked = true
                 self.talk(to: wanted)
@@ -123,32 +145,42 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         }
     }
 
-    private func latestMap(_ content: CarInstances) async -> ChatMap? {
-        guard case .instances(let names) = content,
-              let client = AppDelegate.shared?.model.session?.store?.client else { return nil }
+    private func latestMap(_ names: [String]) async -> (map: ChatMap?, problem: String?)? {
+        guard let client = AppDelegate.shared?.model.session?.store?.client else { return nil }
         // Until a conversation has been chosen, Main for the most recently answered voice instance.
         let conversations = conversation.map { [$0] } ?? names.map { (instance: $0, ref: ChatRef.from) }
         var replies: [AssistantItem] = []
+        var problem: String?
         for conversation in conversations {
             guard !Task.isCancelled else { return nil }
-            guard case .value(let feed, _) = try? await client.feed(conversation.instance, ref: conversation.ref, watch: false)
-            else { continue }
-            for item in (feed.content?.items ?? []).reversed() {
-                if case .assistant(let reply) = item {
-                    replies.append(reply)
-                    break
+            do {
+                guard case .value(let feed, _) = try await client.feed(conversation.instance, ref: conversation.ref, watch: false)
+                else {
+                    problem = problem ?? "The server sent no conversation."
+                    continue
                 }
+                for item in (feed.content?.items ?? []).reversed() {
+                    if case .assistant(let reply) = item {
+                        replies.append(reply)
+                        break
+                    }
+                }
+            } catch {
+                if APIError.isCancellation(error) { return nil }
+                problem = problem ?? WatchTurn.describe(error)
             }
         }
-        return CarVoiceState.latestRoute(in: replies)
+        let route = CarVoiceState.latestRoute(in: replies)
+        return (route ?? (problem == nil ? nil : shownMap), problem)
     }
 
-    private func showList(_ content: CarInstances, map: ChatMap? = nil) {
+    private func showList(_ content: CarInstances, map: ChatMap? = nil, problem: String? = nil) {
         guard let list else { return }
         let route: ChatMap? = map.flatMap { $0.isExpired ? nil : $0 }
-        guard content != shownContent || route != shownMap else { return }
+        guard content != shownContent || route != shownMap || problem != shownProblem else { return }
         shownContent = content
         shownMap = route
+        shownProblem = problem
         switch content {
         case .instances(let names):
             NSLog("SHAFT CarPlay: list %@", names.joined(separator: ", "))
@@ -182,6 +214,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                 }
                 items.insert(item, at: 0)
             }
+            if let problem { items.append(retryItem(problem)) }
             list.emptyViewTitleVariants = ["No instance has voice mode on", "No voice instances"]
             list.emptyViewSubtitleVariants = ["Voice mode is an instance's setting."]
             list.updateSections(items.isEmpty ? [] : [CPListSection(items: items)])
@@ -190,7 +223,21 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             list.emptyViewTitleVariants = [title]
             list.emptyViewSubtitleVariants = [subtitle]
             list.updateSections([])
+        case .failed(let problem):
+            list.updateSections([CPListSection(items: [retryItem(problem)])])
+        case .cancelled:
+            break
         }
+    }
+
+    private func retryItem(_ problem: String) -> CPListItem {
+        let item = CPListItem(text: "Try Again", detailText: problem, image: nil)
+        item.handler = { @Sendable [weak self] _, done in
+            UXLog.shared.record(.control, "retry", surface: .carplay)
+            CarMain.run { self?.reload() }
+            done()
+        }
+        return item
     }
 
     // MARK: Voice
@@ -226,7 +273,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         loading = nil
         let ref = ChatRef(cid: model.cid) ?? .current
         if conversation?.instance != model.instance || conversation?.ref != ref {
-            if let shownContent { showList(shownContent) }
+            if let shownContent { showList(shownContent, problem: shownProblem) }
         }
         conversation = (model.instance, ref)
         let controller = CarVoiceController(model: model, interface: interface) { [weak self] done in
@@ -243,6 +290,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 enum CarInstances: Equatable {
     case instances([String])
     case problem(String, String)
+    case failed(String)
+    case cancelled
 
     @MainActor
     static func load(_ model: AppModel?) async -> CarInstances {
@@ -252,11 +301,12 @@ enum CarInstances: Equatable {
         guard let client = session.store?.client else { return notPaired }
         do {
             guard case .value(let list, _) = try await client.instances() else {
-                return .problem("The server sent no instance list", "Try again in a moment.")
+                return .failed("The server sent no instance list.")
             }
             return .instances(CarVoiceState.voiceInstances(list.instances))
         } catch {
-            return .problem("SHAFT could not reach the server", WatchTurn.describe(error))
+            if APIError.isCancellation(error) { return .cancelled }
+            return .failed(WatchTurn.describe(error))
         }
     }
 

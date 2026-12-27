@@ -19,13 +19,17 @@ final class PageFind: NSObject, WKScriptMessageHandler {
     var query = "" {
         didSet {
             guard oldValue != query else { return }
+            operation += 1
             searching?.cancel()
             searched = nil
+            failed = false
         }
     }
     /// Matches of `query` in the page, and which one is current (0-based; -1: none).
     private(set) var count = 0
     private(set) var index = -1
+    /// The page gave no answer for `query`: the bar says so and offers Try Again.
+    private(set) var failed = false
     /// Bumped to put the focus in the bar's field.
     private(set) var focusRequest = 0
 
@@ -34,8 +38,16 @@ final class PageFind: NSObject, WKScriptMessageHandler {
         didSet { if let webView { engine = WebFindEngine(webView) } }
     }
     /// What is searched: the page of `webView`, or a native text (the Mac's document in the side panel).
-    @ObservationIgnored var engine: (any FindEngine)?
+    @ObservationIgnored var engine: (any FindEngine)? {
+        didSet {
+            guard shown, engine !== oldValue else { return }
+            engine?.shown(true)
+            contentChanged()
+        }
+    }
     @ObservationIgnored private var searching: Task<Void, Never>?
+    /// Moves on with each search, query and close: an answer to an earlier one is dropped.
+    @ObservationIgnored private var operation = 0
     /// The query the engine's matches are for (nil: none).
     private var searched: String?
     var hasCurrentCount: Bool { searched == query }
@@ -82,10 +94,12 @@ final class PageFind: NSObject, WKScriptMessageHandler {
     func close() {
         guard shown else { return }
         shown = false
+        operation += 1
         searching?.cancel()
         engine?.shown(false)
         engine?.clear()
         searched = nil
+        failed = false
         count = 0
         index = -1
         engine?.focusContent()
@@ -93,20 +107,24 @@ final class PageFind: NSObject, WKScriptMessageHandler {
 
     /// `query` changed in the field: search a moment after the typing stops.
     func search(now: Bool = false) {
+        operation += 1
         searching?.cancel()
+        searched = nil
+        failed = false
+        let operation = operation
         let query = query
         searching = Task { [weak self] in
             if !now { try? await Task.sleep(for: .milliseconds(120)) }
-            guard !Task.isCancelled, let self, self.shown, self.query == query, let engine = self.engine else { return }
+            guard !Task.isCancelled, let self, self.shown, self.query == query else { return }
+            let engine = self.engine
             if query.isEmpty {
-                engine.clear()
+                engine?.clear()
                 self.count = 0
                 self.index = -1
                 return
             }
-            let state = await engine.search(query)
-            guard !Task.isCancelled, self.engine === engine else { return }
-            self.apply(state, for: query)
+            let state = await engine?.search(query)
+            self.apply(state, for: query, operation: operation)
         }
     }
 
@@ -121,23 +139,24 @@ final class PageFind: NSObject, WKScriptMessageHandler {
 
     private func step(forward: Bool) {
         if !shown { open() }
-        guard shown, !query.isEmpty, let engine else { return }
+        guard shown, !query.isEmpty else { return }
         // The field changed and its search has not run yet: searching it is the first step.
-        guard searched == query else { return search(now: true) }
+        guard searched == query, let engine else { return search(now: true) }
+        let operation = operation
         let query = query
         Task {
             let state = await engine.step(forward: forward)
-            guard self.engine === engine else { return }
-            apply(state, for: query)
+            apply(state, for: query, operation: operation)
         }
     }
 
-    /// The engine's answer for `query`, unless the field has moved on since.
-    private func apply(_ state: FindState?, for query: String) {
-        guard shown, query == self.query, let state else { return }
-        count = state.count
-        index = state.index
-        searched = query
+    /// The engine's answer for `query`, unless the bar has moved on since.
+    private func apply(_ state: FindState?, for query: String, operation: Int) {
+        guard operation == self.operation else { return }
+        failed = state == nil
+        count = state?.count ?? 0
+        index = state?.index ?? -1
+        searched = state == nil ? nil : query
     }
 
     nonisolated func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -151,7 +170,8 @@ final class PageFind: NSObject, WKScriptMessageHandler {
                 case "close": close()
                 default: break
                 }
-            } else if shown, hasCurrentCount, let count = (body["count"] as? NSNumber)?.intValue,
+            } else if let webView, message.webView === webView, shown, hasCurrentCount,
+                      let count = (body["count"] as? NSNumber)?.intValue,
                       let index = (body["index"] as? NSNumber)?.intValue {
                 // The page changed under the open bar (typing, a newer version): the engine searched again.
                 self.count = count
@@ -251,11 +271,19 @@ struct FindBar: View {
                 .onChange(of: find.query) { find.search() }
                 .accessibilityIdentifier("find.field")
             if !find.query.isEmpty {
-                Text(summary)
-                    .font(.callout)
-                    .monospacedDigit()
-                    .foregroundStyle(find.hasCurrentCount && find.count == 0 ? Color.danger : .secondary)
-                    .accessibilityIdentifier("find.count")
+                if find.failed {
+                    Text("Search failed")
+                        .font(.callout)
+                        .foregroundStyle(Color.warning)
+                    Button(String(localized: "Try Again")) { find.search(now: true) }
+                        .buttonStyle(.borderless)
+                } else {
+                    Text(summary)
+                        .font(.callout)
+                        .monospacedDigit()
+                        .foregroundStyle(find.hasCurrentCount && find.count == 0 ? Color.danger : .secondary)
+                        .accessibilityIdentifier("find.count")
+                }
             }
             Button { find.previous() } label: { Image(systemName: "chevron.up") }
                 .buttonStyle(.borderless)
