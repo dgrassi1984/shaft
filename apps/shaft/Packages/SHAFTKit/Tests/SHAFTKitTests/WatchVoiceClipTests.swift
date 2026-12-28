@@ -45,7 +45,8 @@ struct WatchVoiceClipTests {
         #expect(clips.take(first, at: now) == .more)
         #expect(clips.take(middle, at: now) == .more)
         #expect(clips.take(last, at: now) == .whole(Data([1, 2, 3, 4, 5, 6])))
-        #expect(clips.take(last, at: now) == .more)
+        #expect(clips.take(middle, at: now) == .more)
+        #expect(clips.take(last, at: now) == .again)            // its words did not reach the watch
     }
 
     @Test func aNewFirstPartReplacesAnUnfinishedUtterance() {
@@ -64,7 +65,7 @@ struct WatchVoiceClipTests {
         var clips = WatchVoiceClips()
         let part = makePart(0, last: true, pcm: Data())
         #expect(clips.take(part, at: now) == .whole(Data()))
-        #expect(clips.take(part, at: now.addingTimeInterval(60)) == .more)
+        #expect(clips.take(part, at: now.addingTimeInterval(60)) == .again)
     }
 
     @Test func outOfOrderOrInvalidPartsDropTheUtterance() {

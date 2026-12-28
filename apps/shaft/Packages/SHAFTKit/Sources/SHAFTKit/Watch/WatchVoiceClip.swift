@@ -64,6 +64,8 @@ public struct WatchVoiceClips: Sendable {
     public enum Taken: Equatable, Sendable {
         case more
         case whole(Data)
+        /// The last part of an utterance that is whole already: its words did not reach the watch.
+        case again
         case refused(String)
     }
 
@@ -96,7 +98,7 @@ public struct WatchVoiceClips: Sendable {
         }
 
         clip?.lastPart = now
-        if let next = clip?.next, part.index < next { return .more }
+        if let next = clip?.next, part.index < next { return clip?.pcm == nil && part.last ? .again : .more }
         guard part.index == clip?.next, let count = clip?.pcm?.count else {
             return refuse("The watch audio arrived out of order.")
         }

@@ -22,6 +22,10 @@ final class WatchVoiceSession {
     /// The last thing you said, as it was understood.
     private(set) var said: String?
     private(set) var problem: String?
+    /// The iPhone does not answer: what you say is kept, and sent when it does.
+    private(set) var phoneSilent = false
+    /// That is as much as one turn holds: nothing more is kept until the iPhone answers.
+    private(set) var full = false
 
     var isOpen: Bool { instance != nil }
     /// Send what was said, by the way every message goes.
@@ -43,23 +47,16 @@ final class WatchVoiceSession {
     @ObservationIgnored private var spokeAt = -TimeInterval.infinity
     /// The reply that came and was not begun: a pause before its first sentence must not lose it.
     @ObservationIgnored private var unread: WatchReplyPayload?
-    @ObservationIgnored private var utterance: Utterance?
-    @ObservationIgnored private var opening = 0
-
     /// What you are saying, sent to the iPhone while you say it.
-    private struct Utterance {
-        let id = UUID()
-        var pcm: Data
-        let over: Bool
-        var sent = 0
-        var index = 0
-        var ended = false
-        var sending = false
-    }
+    @ObservationIgnored private var utterance: WatchVoiceUpload?
+    /// Asking the iPhone again, after it did not answer.
+    @ObservationIgnored private var retry: Task<Void, Never>?
+    @ObservationIgnored private var opening = 0
 
     private static let bytesPerFrame = Int(WatchVoiceAudio.micRate * WatchVoiceTurn.frameS) * 2
     /// Nobody talks for this long: the microphone does not stay open by oversight.
     private static let idle: TimeInterval = 300
+    private static let retryAfter: Duration = .seconds(2)
 
     init(speaker: WatchSpeaker) { self.speaker = speaker }
 
@@ -92,7 +89,18 @@ final class WatchVoiceSession {
     }
 
     /// The app is on the screen again. watchOS gives the microphone back only there.
-    func becameActive() { Task { await resume() } }
+    func becameActive() {
+        askAgain()
+        Task { await resume() }
+    }
+
+    /// The iPhone may answer now: what waits is sent without waiting for the next try.
+    func askAgain() {
+        guard retry != nil else { return }
+        retry?.cancel()
+        retry = nil
+        send()
+    }
 
     private func openSound() async {
         let audio = self.audio ?? makeSound()
@@ -157,7 +165,7 @@ final class WatchVoiceSession {
         paused = false
         reopening = false
         unread = nil
-        utterance = nil
+        forgetUtterance()
         recent = Data()
         unmeasured = Data()
         turn = WatchVoiceTurn()
@@ -202,9 +210,8 @@ final class WatchVoiceSession {
             let frame = Data(unmeasured.prefix(Self.bytesPerFrame))
             unmeasured = Data(unmeasured.dropFirst(Self.bytesPerFrame))
             time += WatchVoiceTurn.frameS
-            if utterance?.ended == false {
-                utterance?.pcm += frame
-            } else {
+            utterance?.hear(frame)
+            if utterance?.ended != false {
                 // The reply's own voice is no beginning of yours.
                 recent = turn.deaf ? Data()
                     : Data((recent + frame).suffix(Int(WatchVoiceAudio.micRate * turn.before) * 2))
@@ -213,10 +220,13 @@ final class WatchVoiceSession {
             if turn.state == .speaking { spokeAt = time }
         }
         send()
-        if turn.state == .hearing || turn.state == .speaking { lastTurn = time }
+        // While the iPhone does not answer your turn stays open, and only your voice counts.
+        if turn.state == .speaking { lastTurn = time } else if let voicedAt = turn.voicedAt { lastTurn = max(lastTurn, voicedAt) }
         if time - lastTurn > Self.idle {
+            let unsent = utterance != nil
             end()
             problem = "The conversation closed after five quiet minutes."
+                + (unsent ? " Your iPhone never got the last thing you said." : "")
         }
     }
 
@@ -232,13 +242,14 @@ final class WatchVoiceSession {
         for action in actions {
             switch action {
             case .begin:
-                utterance = Utterance(pcm: recent, over: turn.overReply || time - spokeAt < 1)
+                utterance = WatchVoiceUpload(pcm: recent, over: turn.overReply || time - spokeAt < 1)
                 problem = nil
                 recent = Data()
             case .finish:
-                utterance?.ended = true
+                utterance?.end()
                 send()
-            case .drop: utterance = nil
+            case .goOn: utterance?.goOn()
+            case .drop: forgetUtterance()
             case .holdSpeech: audio?.hold(true)
             case .resumeSpeech: audio?.hold(false)
             case .stopSpeech: speaker.stop()
@@ -251,6 +262,10 @@ final class WatchVoiceSession {
     }
 
     private func show() {
+        if full != turn.stuck {
+            full = turn.stuck
+            if full { WKInterfaceDevice.current().play(.failure) }
+        }
         guard state != turn.state else { return }
         state = turn.state
         // Without looking: a tap on the wrist when it is your turn, and when your turn is taken.
@@ -261,25 +276,29 @@ final class WatchVoiceSession {
         }
     }
 
-    /// It opens again by itself. The reply goes on then, and what you were saying is lost.
+    /// It opens again by itself. The reply and what you were saying go on then.
     private func soundBroke() {
+        let again = reopening
         reopening = true
         recent = Data()
         unmeasured = Data()
         let talking = turn.state == .hearing
         act(turn.soundBroke())
-        if talking { problem = "The sound broke off. Say it again." }
+        guard talking else { return }
+        problem = turn.state == .hearing ? "The sound broke off for a moment: a word may be missing."
+            : "The sound broke off. Say it again."
+        if !again { WKInterfaceDevice.current().play(.retry) }
     }
 
     private func soundLost(_ why: String) {
         speaker.stop()
         act(turn.soundLost())
-        utterance = nil
         recent = Data()
         unmeasured = Data()
         speaker.output = nil
         reopening = false
-        problem = why
+        problem = turn.state == .hearing ? why + " What you said is kept: resume to go on." : why
+        if turn.state == .hearing { WKInterfaceDevice.current().play(.retry) }
         paused = true
     }
 
@@ -291,49 +310,85 @@ final class WatchVoiceSession {
         WCSession.default.transferUserInfo(report.dictionary)
     }
 
-    /// The next part of the utterance, once the one before was taken: a full part while you talk, what is left at the end.
+    /// The next part of the utterance, once the one before was taken.
     private func send() {
-        guard let current = utterance, !current.sending, let instance,
-              current.ended || current.pcm.count - current.sent >= WatchVoicePart.maxBytes else { return }
-        let end = min(current.pcm.count, current.sent + WatchVoicePart.maxBytes)
-        let part = WatchVoicePart(instance: instance, utterance: current.id, index: current.index,
-                                  last: current.ended && end == current.pcm.count,
-                                  pcm: current.pcm.subdata(in: current.sent..<end), over: current.over)
-        utterance?.sending = true
+        guard retry == nil, let instance, let part = utterance?.next(for: instance) else { return }
         Task {
             let answer = await Self.ask(part)
-            guard utterance?.id == part.utterance else { return }     // closed, or begun again
-            utterance?.sending = false
-            utterance?.sent = end
-            utterance?.index += 1
-            if answer.error == nil, !part.last { send(); return }
-            // Refused half-way: what is still being said is lost with it.
-            utterance = nil
-            problem = answer.error
-            if turn.state == .understanding {
-                act(turn.heard(answer.error == nil ? answer.text : nil))
-            } else {
-                speaker.stop()
-                act(turn.soundLost())
+            // Closed, or begun again: the answer is to nothing that is still being sent.
+            guard let outcome = utterance?.answered(part, answer), outcome != .stale else { return }
+            if outcome == .unanswered {
+                phoneIsSilent()
+                return
+            }
+            if phoneSilent {
+                phoneSilent = false
+                turn.phoneAnswered()
+                WKInterfaceDevice.current().play(.success)
+            }
+            switch outcome {
+            case .words(let text):
+                forgetUtterance()
+                act(turn.heard(text))
+            case .refused(let why):
+                problem = why
+                WKInterfaceDevice.current().play(.failure)
+                act(turn.refused())
+                forgetUtterance()
+            case .taken, .again:
+                show()
+                send()
+            case .unanswered, .stale: break
             }
         }
     }
 
-    /// The iPhone's answer. WatchConnectivity may take minutes to say that one was lost, so it has a time limit here.
-    private static func ask(_ part: WatchVoicePart) async -> WatchVoiceAnswer {
-        let (answers, out) = AsyncStream.makeStream(of: WatchVoiceAnswer.self)
+    /// Nothing said is lost with it: it is kept, you are told at once, and the iPhone is asked again until it answers.
+    private func phoneIsSilent() {
+        let (kept, actions) = turn.phoneSilent()
+        guard kept else {
+            // Perhaps the reply's own voice, or a cough: the held reply goes on.
+            forgetUtterance()
+            problem = "Your iPhone didn't answer. Say it again."
+            act(turn.heard(nil))
+            return
+        }
+        if !phoneSilent {
+            phoneSilent = true
+            WKInterfaceDevice.current().play(.retry)
+        }
+        retry = Task { [weak self] in
+            do { try await Task.sleep(for: Self.retryAfter) } catch { return }
+            self?.askAgain()
+        }
+        act(actions)
+    }
+
+    private func forgetUtterance() {
+        utterance = nil
+        retry?.cancel()
+        retry = nil
+        phoneSilent = false
+        full = false
+        turn.phoneAnswered()
+    }
+
+    /// The iPhone's answer, nil when none came. WatchConnectivity may take minutes to say that one was lost, so it has a
+    /// time limit here.
+    private static func ask(_ part: WatchVoicePart) async -> WatchVoiceAnswer? {
+        let (answers, out) = AsyncStream.makeStream(of: WatchVoiceAnswer?.self)
         // Called on WatchConnectivity's queue: @Sendable, never main-actor closures (see WatchModel.askPhone).
         WCSession.default.sendMessage(part.dictionary, replyHandler: { @Sendable reply in
             out.yield(WatchVoiceAnswer(reply))
         }, errorHandler: { @Sendable _ in
-            out.yield(WatchVoiceAnswer(text: nil, error: "Your iPhone didn't answer. Say it again."))
+            out.yield(nil)
         })
         let limit = Task {
             do { try await Task.sleep(for: .seconds(part.last ? 45 : 15)) } catch { return }
-            out.yield(WatchVoiceAnswer(text: nil, error: "Your iPhone took too long. Say it again."))
+            out.yield(nil)
         }
         defer { limit.cancel() }
         for await answer in answers { return answer }
-        return WatchVoiceAnswer(text: nil, error: "Your iPhone didn't answer. Say it again.")
+        return nil
     }
 }

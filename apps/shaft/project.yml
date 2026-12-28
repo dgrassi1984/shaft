@@ -617,6 +617,7 @@ targets:
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Watch/WatchProtocol.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Watch/WatchVoiceClip.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Watch/WatchVoiceTurn.swift
+      - path: Packages/SHAFTKit/Sources/SHAFTKit/Watch/WatchVoiceUpload.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Voice/SpokenNoise.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Watch/WatchSoundRecovery.swift
       - path: Packages/SHAFTKit/Sources/SHAFTKit/Watch/TimeStretch.swift
