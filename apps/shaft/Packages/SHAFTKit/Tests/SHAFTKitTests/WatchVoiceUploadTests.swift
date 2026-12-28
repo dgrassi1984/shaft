@@ -67,6 +67,10 @@ struct WatchVoiceUploadTests {
         upload.goOn()
         #expect(upload.answered(last, WatchVoiceAnswer(text: "late")) == .stale)
         upload.hear(sound(3, 1))
+        let first = try next(&upload)
+        #expect(upload.answered(last, WatchVoiceAnswer(text: "late")) == .stale)
+        #expect(clips.take(first, at: now) == .more)
+        #expect(upload.answered(first, WatchVoiceAnswer()) == .taken)
         upload.end()
         #expect(deliver(&upload, to: &clips) == sound(1, 1) + sound(2, 1) + sound(3, 1))
     }
@@ -110,9 +114,9 @@ struct WatchVoiceUploadTests {
     @Test func theLongestTurnStillFitsWhenItGoesOn() {
         var upload = WatchVoiceUpload(pcm: sound(1, 60), over: false), clips = WatchVoiceClips()
         upload.end()
-        for _ in 0..<100 { upload.hear(sound(2, 1)) }
+        for _ in 0..<5_000 { upload.hear(sound(2, WatchVoiceTurn.frameS)) }
         upload.goOn()
         upload.end()
-        #expect((deliver(&upload, to: &clips)?.count ?? 0) > 100 * 32_000)
+        #expect(deliver(&upload, to: &clips)?.count == Int((WatchVoiceTurn.longest + WatchVoiceTurn.preRoll) * 32_000))
     }
 }

@@ -280,7 +280,7 @@ final class WatchVoiceSession {
     private func soundBroke() {
         let again = reopening
         reopening = true
-        recent = Data()
+        if turn.state != .understanding { recent = Data() }     // you may have begun to go on
         unmeasured = Data()
         let talking = turn.state == .hearing
         act(turn.soundBroke())
@@ -293,7 +293,7 @@ final class WatchVoiceSession {
     private func soundLost(_ why: String) {
         speaker.stop()
         act(turn.soundLost())
-        recent = Data()
+        if turn.state != .understanding { recent = Data() }
         unmeasured = Data()
         speaker.output = nil
         reopening = false
@@ -321,20 +321,25 @@ final class WatchVoiceSession {
                 phoneIsSilent()
                 return
             }
+            var goesOn: [WatchVoiceTurn.Action] = []
             if phoneSilent {
+                if case .words = outcome { goesOn = turn.wordsBack() }
                 phoneSilent = false
                 turn.phoneAnswered()
                 WKInterfaceDevice.current().play(.success)
             }
             switch outcome {
+            case .words where !goesOn.isEmpty:
+                act(goesOn)
+                send()
             case .words(let text):
                 forgetUtterance()
                 act(turn.heard(text))
             case .refused(let why):
                 problem = why
                 WKInterfaceDevice.current().play(.failure)
-                act(turn.refused())
                 forgetUtterance()
+                act(turn.state == .understanding ? turn.heard(nil) : turn.refused())
             case .taken, .again:
                 show()
                 send()

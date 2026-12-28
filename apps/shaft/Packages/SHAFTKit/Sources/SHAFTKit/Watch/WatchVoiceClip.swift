@@ -81,6 +81,8 @@ public struct WatchVoiceClips: Sendable {
     /// A little over `WatchVoiceTurn.longest`, and under what the server transcribes at once (120 s).
     private static let maxClipBytes = 105 * 16_000 * 2
     private var clip: Clip?
+    /// Utterances the watch began again under another name: a part of theirs that comes late changes nothing.
+    private var replaced: [UUID] = []
 
     public init() {}
 
@@ -91,7 +93,11 @@ public struct WatchVoiceClips: Sendable {
         }
 
         let sameClip = clip?.utterance == part.utterance && clip?.instance == part.instance
+        if !sameClip, clip != nil, part.index != 0 || replaced.contains(part.utterance) {
+            return .refused("The watch audio arrived out of order.")
+        }
         if part.index == 0, !sameClip {
+            if let clip { replaced = replaced.suffix(7) + [clip.utterance] }
             clip = Clip(instance: part.instance, utterance: part.utterance, lastPart: now)
         } else if !sameClip || part.index < 0 {
             return refuse("The watch audio arrived out of order.")

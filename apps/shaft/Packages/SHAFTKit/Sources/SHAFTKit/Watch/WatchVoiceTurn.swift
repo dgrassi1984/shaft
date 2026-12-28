@@ -90,7 +90,9 @@ struct WatchVoiceTurn: Sendable {
         let voice = meter.voicedUntil == at
         switch state {
         case .understanding:
-            if voice {
+            if stuck {
+                next = nil
+            } else if voice {
                 if let last = next?.last, at - last > Self.gap, next?.voiced ?? 0 < Self.onsetOverSpeech { next = nil }
                 next = (next?.began ?? at, at, (next?.voiced ?? 0) + Self.frameS)
             }
@@ -149,17 +151,24 @@ struct WatchVoiceTurn: Sendable {
     /// When your voice was last heard in the turn under way.
     var voicedAt: TimeInterval? { state == .hearing ? last : nil }
 
-    private mutating func goOn() -> [Action] {
-        guard unanswered, state == .understanding, !doubtful, !isFull, let next, next.voiced >= Self.onset else { return [] }
+    /// The words of what did not get there are back, while you may just have begun to go on: those words are then not all.
+    mutating func wordsBack() -> [Action] {
+        guard let next else { return [] }
+        return goOn(after: now - next.last <= Self.gap ? 0 : Self.onset)
+    }
+
+    private mutating func goOn(after onset: TimeInterval = Self.onset) -> [Action] {
+        guard unanswered, state == .understanding, !doubtful, !isFull, let next, next.voiced >= onset else { return [] }
         last = next.last
         self.next = nil
         state = .hearing
         return [.goOn]
     }
 
-    /// The iPhone refused what was said: it is lost, and it is your turn again.
+    /// The iPhone refused what is being said (what was said is answered with `heard`): it is lost, and it is your turn
+    /// again.
     mutating func refused() -> [Action] {
-        guard state == .hearing || state == .understanding else { return [] }
+        guard state == .hearing else { return [] }
         let stop: [Action] = held ? [.stopSpeech] : []
         next = nil
         forget()
@@ -228,7 +237,6 @@ struct WatchVoiceTurn: Sendable {
     /// it. A voice over the reply that may be the reply's own is not.
     mutating func soundBroke() -> [Action] {
         meter = VoiceActivityMeter()
-        next = nil
         switch state {
         case .listening, .speaking: forget()
         case .understanding, .waiting: break
@@ -240,7 +248,7 @@ struct WatchVoiceTurn: Sendable {
             }
             last = now                      // the pause that ends it is counted in the sound that comes back
             guard held else { return [] }
-            held = false                    // the reply does not come back
+            replyOver = true                // it does not come back, even if this was only a cough
             return [.stopSpeech]
         }
         return []
@@ -262,7 +270,7 @@ struct WatchVoiceTurn: Sendable {
     }
 
     /// How much of the sound so far an utterance that begins now needs from before it.
-    var before: TimeInterval { Self.preRoll + (next.map { now - $0.began } ?? 0) }
+    var before: TimeInterval { Self.preRoll + min(next.map { now - $0.began } ?? 0, Self.longest) }
 
     private mutating func forget() {
         began = nil

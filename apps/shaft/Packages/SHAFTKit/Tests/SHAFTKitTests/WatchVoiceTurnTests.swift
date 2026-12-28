@@ -309,6 +309,50 @@ struct WatchVoiceTurnTests {
         #expect(talk.turn.heard(nil) == [.resumeSpeech])
     }
 
+    /// The retry brings the words back just as you begin to go on.
+    @Test func wordsThatComeBackWhileYouGoOnAreNotAll() {
+        var talk = Talk()
+        _ = talk.sound(0.001, 1) + talk.sound(0.05, 1) + talk.sound(0.001, 1.6)
+        #expect(talk.turn.phoneSilent().actions == [])
+        #expect(talk.sound(0.05, 0.08) == [])
+        #expect(talk.turn.wordsBack() == [.goOn])
+        #expect(talk.turn.state == .hearing)
+        // A click a while ago is no beginning.
+        talk = Talk()
+        _ = talk.sound(0.001, 1) + talk.sound(0.05, 1) + talk.sound(0.001, 1.6)
+        _ = talk.turn.phoneSilent()
+        #expect(talk.sound(0.05, 0.08) + talk.sound(0.001, 1) == [])
+        #expect(talk.turn.wordsBack() == [])
+    }
+
+    /// You went on, the sound broke off, and only then was it known that the iPhone is silent.
+    @Test func aBrokenSoundKeepsWhatYouWentOnSaying() {
+        for lost in [true, false] {
+            var talk = Talk()
+            _ = talk.sound(0.001, 1) + talk.sound(0.05, 1) + talk.sound(0.001, 1.6) + talk.sound(0.05, 1)
+            #expect((lost ? talk.turn.soundLost() : talk.turn.soundBroke()) == [])
+            #expect(talk.turn.phoneSilent().actions == [.goOn])
+        }
+    }
+
+    @Test func aCoughCutByABrokenSoundIsStillNoTurn() {
+        var talk = Talk()
+        talk.speaking("Domani piove tutto il giorno.")
+        #expect(talk.sound(0.05, 1.2) == [.holdSpeech, .begin])
+        #expect(talk.turn.soundBroke() == [.stopSpeech])
+        #expect(talk.sound(0.001, 1.6) == [.finish])
+        #expect(talk.turn.heard("Ehm.") == [.resumeSpeech])
+        #expect(talk.turn.state == .listening)
+    }
+
+    @Test func aFullTurnKeepsNoMoreSoundEither() {
+        var talk = Talk()
+        _ = talk.sound(0.001, 1) + talk.sound(0.05, 1)
+        _ = talk.turn.phoneSilent()
+        _ = talk.sound(0.05, WatchVoiceTurn.longest) + talk.sound(0.05, 60)
+        #expect(talk.turn.before == WatchVoiceTurn.preRoll)
+    }
+
     @Test func aRefusedTurnIsYourTurnAgain() {
         var talk = Talk()
         _ = talk.sound(0.001, 1) + talk.sound(0.05, 1)
