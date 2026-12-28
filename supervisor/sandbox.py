@@ -2,7 +2,8 @@
 
 An instance may write only inside its own directory (instances/<name>/), may
 not read anything else in the operator's home — including other instances
-and the supervisor's state — and may only connect to allowed localhost ports.
+and the supervisor's state — nor other processes' arguments and environment,
+and may only connect to allowed localhost ports.
 Its way to the internet is one of those ports: the run's egress proxy
 (supervisor/egress.py), which reaches only public addresses. Rules are
 evaluated last-match-wins.
@@ -58,6 +59,24 @@ def _operator_places_closed() -> list[str]:
     folder = user_folder()
     places = [folder, *OUTSIDE_HOME]
     return ["(deny file-read* file-write* " + " ".join(f"(subpath {_q(p)})" for p in places) + ")"]
+
+
+def _other_processes_closed() -> list[str]:
+    """Processes outside this sandbox: their arguments and environment, where other programs keep credentials, and their
+    memory. macOS opens them to other processes of the same user (2026-12-28). A process still inspects its own children.
+
+    Arguments and environment (KERN_PROCARGS2): the kernel lets the read through when EITHER sysctl-read or
+    process-info-pidinfo allows it, so each deny alone changes nothing. The name it checks ends with the process id
+    (kern.procargs2.<pid>), so only a prefix matches. `target others` would leave the caller's process group readable, and
+    a run started without a session of its own shares its parents'. sysmond is the system service pgrep and pkill ask: it
+    answers with every process's arguments, so they do not work in a sandbox, as ps never did.
+
+    Memory: Apple's heap, leaks, vmmap and sample opened the user's processes from inside the sandbox too.
+    Measured on macOS 27.0.1; tests/test_sandbox_processes.py says whether it still holds."""
+    return ['(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
+            "(deny process-info-pidinfo mach-task-read mach-priv-task-port)",
+            "(allow process-info-pidinfo mach-task-read mach-priv-task-port (target same-sandbox))",
+            '(deny mach-lookup (global-name "com.apple.sysmond"))']
 
 
 def _image_temp_names() -> list[str]:
@@ -143,6 +162,7 @@ def profile(instance_root: Path, home: Path, llm_ports: list[int], shared=None,
         "(version 1)",
         "(allow default)",
         *_operator_places_closed(),
+        *_other_processes_closed(),
         # Writes: only its own directory and terminal/null devices.
         "(deny file-write*)",
         f"(allow file-write* (subpath {_q(root)}) (literal \"/dev/null\") (literal \"/dev/tty\")"
@@ -258,6 +278,7 @@ def _command_profile(root: Path, home: Path, writable: str, shared, ports: list[
         "(version 1)",
         "(allow default)",
         *_operator_places_closed(),
+        *_other_processes_closed(),
         "(deny file-write*)",
         f'(allow file-write* {writable} (literal "/dev/null") (literal "/dev/tty") (subpath "/dev/fd"))',
         f"(deny file-read* (subpath {_q(home)}))",
