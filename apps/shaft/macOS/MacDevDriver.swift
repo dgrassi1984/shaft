@@ -132,6 +132,7 @@ import WebKit
 ///                                   with every row built, twice at most
 ///     feedmute <on|off>             take the last row's marker for silent: a landing must still settle
 ///     latest                        what a click on "↓ Latest" or "↓ New below" does
+///     eventcard <event id> | <name>  that event's popover in the Calendar, drawn on its own to <name>.png
 ///     dictation                     log the dictation last started (the composer's, a Reply card's, a comment's), else the
 ///                                   composer's: idle, starting, listening, downloading; and the draft
 ///     dictationwait <phase> <seconds>  wait up to <seconds> for that dictation to reach <phase>
@@ -835,6 +836,35 @@ enum MacDevDriver {
             }
             offscreen.orderOut(nil)
             offscreen.close()
+        case "eventcard":
+            // An event's popover in the Calendar, off every screen: `shot` misses a popover, a window of its own.
+            let parts = rest.components(separatedBy: " | ")
+            guard parts.count == 2, let instances = state.store, let name = state.selection?.instance else {
+                return log("eventcard <event id> | <name>, with a chat shown")
+            }
+            let calendar = CalendarStore(client: instances.client, instance: name)
+            await calendar.refresh(AgendaWindow.agenda(from: .now))
+            guard let event = calendar.listing?.events.first(where: { $0.eventId == parts[0] }) else {
+                return log("no event \(parts[0])")
+            }
+            let actions = CalendarActions(store: calendar, instances: instances, openThread: { _ in }, openMeeting: { _ in },
+                                          joinAndRecord: { _ in }, recording: false)
+            let card = NSHostingView(rootView: WeekEntryPopover(entry: .event(event), actions: actions) {}
+                .environment(instances)
+                .background(Color(nsColor: .windowBackgroundColor)))
+            let offscreen = NSWindow(contentRect: NSRect(origin: .zero, size: card.fittingSize), styleMask: .borderless,
+                                     backing: .buffered, defer: false)
+            offscreen.appearance = NSApp.effectiveAppearance
+            offscreen.contentView = card
+            try? await Task.sleep(for: .milliseconds(800))
+            offscreen.setContentSize(card.fittingSize)
+            card.layoutSubtreeIfNeeded()
+            try? await Task.sleep(for: .milliseconds(300))
+            guard let rep = card.bitmapImageRepForCachingDisplay(in: card.bounds) else { return log("no bitmap") }
+            card.cacheDisplay(in: card.bounds, to: rep)
+            let url = dir.appending(path: "\(parts[1]).png")
+            try? rep.representation(using: .png, properties: [:])?.write(to: url)
+            log("shot \(url.path) \(Int(card.bounds.width))x\(Int(card.bounds.height))")
         case "shotwindow":
             // The visible window with that title (Settings), drawn as `shot` draws the main one.
             guard let other = NSApp.windows.first(where: { $0.isVisible && $0.title == rest }),
