@@ -191,7 +191,7 @@ struct WorkTests {
         let works = rows.map { WorkEntry(instance: "example", row: $0) }
         let sections = WorkPage.sections(works: works, waiting: [], live: [], routines: [],
             fallbackPromises: [], upkeep: [], upkeepCount: 0, instance: nil, query: "", now: Self.now)
-        #expect(WorkSectionKind.allCases == [.waiting, .inProgress, .stuck, .open, .scheduled, .delivered])
+        #expect(WorkSectionKind.allCases == [.waiting, .meetings, .inProgress, .stuck, .open, .scheduled, .delivered])
         #expect(sections.waiting.compactMap(\.linkedWork).map(\.row.id) == ["waiting"])
         #expect(sections.inProgress.map(\.row.id) == ["working"])
         #expect(sections.stuckWorks.map(\.row.id) == ["stuck"])
@@ -388,6 +388,27 @@ struct WorkTests {
         #expect(sections.scheduled.map(\.row.id) == ["timed", "day", "tomorrow"])
         let promise = try decoder.decode(WorkPromise.self, from: Data(#"{"id":"p1","promise":"Check figures","due":"2026-12-28"}"#.utf8))
         #expect(promise.asCommitmentPromise.due == raw)
+    }
+
+    @Test func onlyItemsAnInstanceWaitsOnAppearInWorkWaiting() {
+        let reminder = WaitingItem(kind: "reminder", itemID: "r", instance: "example", title: "Call back")
+        let meeting = WaitingItem(kind: "meeting", itemID: "m", instance: nil, title: "Planning", detail: "1 voice to name")
+        let unknown = WaitingItem(kind: "new_kind", itemID: "x", instance: "other", title: "New item")
+
+        func sections(_ items: [WaitingItem], instance: String? = nil, query: String = "") -> WorkSections {
+            WorkPage.sections(works: [], waiting: items, live: [], routines: [], fallbackPromises: [],
+                              upkeep: [], upkeepCount: 0, instance: instance, query: query)
+        }
+
+        #expect(sections([reminder]).isEmpty)
+        #expect(!sections([meeting]).isEmpty)
+        let mixed = sections([reminder, meeting, unknown])
+        #expect(mixed.waiting == [.item(unknown, work: nil)])
+        #expect(mixed.meetings == [.item(meeting, work: nil)])
+        let filtered = sections([meeting, unknown], instance: "example", query: "voice")
+        #expect(filtered.meetings == mixed.meetings)
+        #expect(filtered.waiting.isEmpty)
+        #expect(sections([meeting], query: "missing").isEmpty)
     }
 
     @Test func waitingWorkIsNotListedTwice() throws {
@@ -1075,7 +1096,8 @@ struct WorkTests {
         await store.refresh(instances: ["tundra", "wisp", "ada"])
         #expect(store.loaded && store.fallbackInstances.isEmpty && store.failures.isEmpty)
         let sections = store.sections(instance: nil, query: "")
-        #expect(sections.waiting.count == 4)
+        #expect(sections.waiting.count == 3)
+        #expect(sections.meetings.count == 1)
         #expect(!sections.inProgress.isEmpty)
         #expect(!sections.stuckWorks.isEmpty)
         #expect(!sections.failingRoutines.isEmpty)

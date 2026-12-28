@@ -1,4 +1,4 @@
-"""Items waiting for the operator for the app sidebar."""
+"""Items that need the operator's attention and counts for the Work badge."""
 from __future__ import annotations
 
 import re
@@ -10,6 +10,10 @@ from urllib.parse import quote, unquote
 
 from . import core, messages, web_chat
 from .app_api import stamp
+
+
+# No instance waits on these items, and their sidebar rows have badges of their own.
+_NON_BLOCKING_KINDS = frozenset({"reminder", "meeting"})
 
 
 def _item(kind, ident, instance, title, *, detail=None, at=None, until=None, cid=None, key=None,
@@ -338,11 +342,15 @@ def _items(names, *, history=None, stores=None):
 
 
 def count_items(rows: list[dict]) -> dict:
+    count = 0
     by_instance = {}
     for row in rows:
+        if row["kind"] in _NON_BLOCKING_KINDS:
+            continue
+        count += 1
         if (name := row["instance"]) is not None:
             by_instance[name] = by_instance.get(name, 0) + 1
-    return {"count": len(rows), "by_instance": by_instance}
+    return {"count": count, "by_instance": by_instance}
 
 
 def counts(names: list[str]) -> dict:

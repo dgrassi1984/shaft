@@ -797,24 +797,24 @@ private final class DemoState: @unchecked Sendable {
     }
 
     private func waitingCountsJSON() -> [String: Any] {
+        var count = 0
         var byInstance: [String: Int] = [:]
-        for item in demoWaiting {
+        for item in demoWaiting where WaitingItem.instanceWaits(for: WaitingItem.Kind(rawValue: item.kind)) {
+            count += 1
             byInstance[item.instance, default: 0] += 1
         }
-        return ["count": demoWaiting.count + (demoMeetingWaits ? 1 : 0), "by_instance": byInstance]
+        return ["count": count, "by_instance": byInstance]
     }
 
     private func waitingResponse(request: URLRequest) -> DemoResponse {
-        var byInstance: [String: Int] = [:]
-        for item in demoWaiting {
-            byInstance[item.instance, default: 0] += 1
-        }
         var rows = demoWaiting.map(\.json)
         if demoMeetingWaits {
             let index = demoWaiting.firstIndex { $0.kind == "ask" || $0.kind == "draft" } ?? rows.count
             rows.insert(demoMeetingWaitingJSON(), at: index)
         }
-        return etagged(["items": rows, "count": rows.count, "by_instance": byInstance], request: request)
+        var payload = waitingCountsJSON()
+        payload["items"] = rows
+        return etagged(payload, request: request)
     }
 
     private func etagged(_ payload: Any, request: URLRequest) -> DemoResponse {

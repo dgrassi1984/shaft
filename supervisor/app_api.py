@@ -363,7 +363,7 @@ def _instances(req: Request) -> Response:
     side = order.sidebar(names)
     waiting_items = waiting.items(names + paused_names, history=history)
     meeting_counts = meetings.counts()
-    # Use the same snapshot for both badges if a meeting changed between the two reads.
+    # Use the same snapshot for the count and the rows if a meeting changed between the two reads.
     meeting_counts["waiting"] = sum(item["kind"] == "meeting" for item in waiting_items)
     return _etagged(req, {"instances": rows, "paused": paused, "instances_rev": order.instance_rev(),
                           "badge": sum(unread.values()), "pins": order.artifact_pins(side), "sidebar_pins": side,

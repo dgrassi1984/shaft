@@ -537,42 +537,8 @@ struct WorkScreen: View {
                 Text(showInstance ? "\(notice.instance): \(notice.message)" : notice.message)
                     .font(.footnote).foregroundStyle(Color.textSecondary)
             }
-            if !sections.waiting.isEmpty {
-                let shown = capped(sections.waiting, section: .waiting)
-                Section {
-                    ForEach(shown) { row in
-                        waitingRowView(row)
-                            .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
-                            .swipeActions(edge: .trailing) {
-                                if case .item(let item, _) = row, let ignore = waitingActions(for: item).ignore {
-                                    Button(WaitingLabels.ignoreActionTitle(item), systemImage: "xmark.circle", role: .destructive, action: ignore)
-                                }
-                            }
-                            .swipeActions(edge: .leading) {
-                                if case .item(let item, _) = row {
-                                    let acts = waitingActions(for: item)
-                                    if let review = acts.review {
-                                        Button("Review…", systemImage: "checkmark.seal", action: review)
-                                            .tint(Color.brand)
-                                    }
-                                    if let complete = acts.complete {
-                                        Button("Complete", systemImage: "checkmark.circle", action: complete)
-                                            .tint(Color.brand)
-                                    }
-                                }
-                            }
-                    }
-                    if sections.waiting.count > shown.count {
-                        showAllButton(total: sections.waiting.count, section: .waiting)
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
-                    }
-                } header: {
-                    sectionHeader("Waiting for you", count: sections.waiting.count)
-                }
-            }
+            waitingSection("Waiting for you", rows: sections.waiting, section: .waiting)
+            waitingSection("Meetings to name or file", rows: sections.meetings, section: .meetings)
             if sections.inProgressCount > 0 {
                 let shownLive = capped(sections.liveUnfiled, section: .inProgress)
                 let remainingBudget = expandedSections.contains(.inProgress)
@@ -717,8 +683,7 @@ struct WorkScreen: View {
             await instances.refresh()
         }
     }
-    #endif
-
+    #else
     private func macScrollList(_ sections: WorkSections) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Design.Space.s16) {
@@ -731,15 +696,8 @@ struct WorkScreen: View {
                     Text("\(unfiledCount) cycles still being sorted")
                         .font(.footnote).foregroundStyle(Color.textSecondary)
                 }
-                if !sections.waiting.isEmpty {
-                    let shown = capped(sections.waiting, section: .waiting)
-                    macSection("Waiting for you", count: sections.waiting.count) {
-                        ForEach(shown) { row in waitingRowView(row) }
-                        if sections.waiting.count > shown.count {
-                            showAllButton(total: sections.waiting.count, section: .waiting)
-                        }
-                    }
-                }
+                waitingSection("Waiting for you", rows: sections.waiting, section: .waiting)
+                waitingSection("Meetings to name or file", rows: sections.meetings, section: .meetings)
                 if sections.inProgressCount > 0 {
                     let shownLive = capped(sections.liveUnfiled, section: .inProgress)
                     let remainingBudget = expandedSections.contains(.inProgress)
@@ -828,6 +786,57 @@ struct WorkScreen: View {
             VStack(alignment: .leading, spacing: 2) {
                 content()
             }
+        }
+    }
+
+    #endif
+
+    @ViewBuilder
+    private func waitingSection(_ title: LocalizedStringKey, rows: [WorkWaitingRow],
+                                section: WorkSectionKind) -> some View {
+        if !rows.isEmpty {
+            #if os(iOS)
+            Section {
+                waitingSectionRows(rows, section: section)
+            } header: {
+                sectionHeader(title, count: rows.count)
+            }
+            #else
+            macSection(title, count: rows.count) {
+                waitingSectionRows(rows, section: section)
+            }
+            #endif
+        }
+    }
+
+    @ViewBuilder
+    private func waitingSectionRows(_ rows: [WorkWaitingRow], section: WorkSectionKind) -> some View {
+        let shown = capped(rows, section: section)
+        ForEach(shown) { row in
+            waitingRowView(row)
+                #if os(iOS)
+                .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                .swipeActions(edge: .trailing) {
+                    if case .item(let item, _) = row, let ignore = waitingActions(for: item).ignore {
+                        Button(WaitingLabels.ignoreActionTitle(item), systemImage: "xmark.circle", role: .destructive, action: ignore)
+                    }
+                }
+                .swipeActions(edge: .leading) {
+                    if case .item(let item, _) = row, let review = waitingActions(for: item).review {
+                        Button("Review…", systemImage: "checkmark.seal", action: review)
+                            .tint(Color.brand)
+                    }
+                }
+                #endif
+        }
+        if rows.count > shown.count {
+            showAllButton(total: rows.count, section: section)
+                #if os(iOS)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                #endif
         }
     }
 
@@ -1016,7 +1025,7 @@ struct WorkScreen: View {
     @ViewBuilder
     private func workGlyph(kind: WorkSectionKind, paused: Bool) -> some View {
         switch kind {
-        case .waiting:
+        case .waiting, .meetings:
             Circle().fill(Color.warning).frame(width: 7, height: 7)
         case .inProgress:
             if paused {
@@ -1173,7 +1182,7 @@ struct WorkScreen: View {
         switch chosen {
         case .work(let key):
             let linkedWaiting = store.waiting.filter {
-                $0.instance == key.instance && $0.work?.id == key.id
+                $0.instanceWaits && $0.instance == key.instance && $0.work?.id == key.id
             }
             WorkDetailView(
                 key: key,
@@ -1246,8 +1255,6 @@ struct WorkScreen: View {
             switch item.knownKind {
             case .approval:
                 return { model.openApproval = item.itemID }
-            case .reminder:
-                return { model.openReminder = item.itemID }
             case .meeting:
                 return { model.openMeeting = item.itemID }
             case .contact:
@@ -1263,19 +1270,12 @@ struct WorkScreen: View {
                 return { model.openChat = chat }
             case .draft:
                 return { openURL(WaitingLabels.gmailDraftsURL) }
-            case nil:
+            case .reminder, nil:
                 return nil
             }
         }()
 
         let review = item.knownKind == .approval ? openDestination : nil
-
-        let complete: (() -> Void)? = item.knownKind == .reminder ? {
-            Task {
-                await store.completeReminder(item)
-                await instances.refresh()
-            }
-        } : nil
 
         let ignore: (() -> Void)? = switch item.knownKind {
         case .question:
@@ -1292,7 +1292,7 @@ struct WorkScreen: View {
                     await instances.refresh()
                 }
             }
-        default:
+        case .approval, .reminder, .contact, .meeting, nil:
             nil
         }
 
@@ -1300,7 +1300,6 @@ struct WorkScreen: View {
             openWork: openWork,
             openDestination: openDestination,
             review: review,
-            complete: complete,
             ignore: ignore
         )
     }

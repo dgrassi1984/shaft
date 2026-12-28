@@ -188,7 +188,41 @@ class WaitingTest(AppTest):
             self.assertEqual((approval["rev"], reminder["rev"]), (None, due["rev"]))
             self.assertEqual((reminder["id"], reminder["at"], reminder["detail"]),
                              (due["id"], app_api.stamp(due["fire_at"]), "Bring notes"))
-            self.assertEqual(waiting.counts([NAME]), {"count": 3, "by_instance": {NAME: 2}})
+            self.assertEqual(waiting.counts([NAME]), {"count": 1, "by_instance": {NAME: 1}})
+
+    def test_work_badge_excludes_due_reminders_and_waiting_meetings(self):
+        now = datetime.now().astimezone()
+        fire_at = (now + timedelta(hours=1)).isoformat()
+        with mock.patch.object(reminders, "_now", return_value=now):
+            assigned = reminders.create(NAME, "Review agenda", fire_at, by=NAME)
+            unassigned = reminders.create(None, "Call back", fire_at, by="operator")
+        meeting = meetings.create({"mode": "inperson", "started": now.isoformat(), "device": "example", "ext": "caf"})
+        with meetings._locked(meeting["id"]) as (folder, metadata):
+            metadata.update(account=None, state="ready")
+            meetings._save(folder, metadata)
+
+        with mock.patch.object(reminders, "_now", return_value=now + timedelta(hours=2)):
+            rows = waiting.items([NAME])
+        self.assertCountEqual([(r["kind"], r["id"], r["instance"]) for r in rows], [
+            ("reminder", assigned["id"], NAME), ("reminder", unassigned["id"], None),
+            ("meeting", meeting["id"], None),
+        ])
+        self.assertEqual(waiting.count_items(rows), {"count": 0, "by_instance": {}})
+        blocking = [{"kind": kind, "instance": NAME}
+                    for kind in ("approval", "question", "ask", "draft", "contact", "new_kind")]
+        self.assertEqual(waiting.count_items(rows + blocking), {"count": 6, "by_instance": {NAME: 6}})
+
+    def test_sidebar_counts_due_reminder_only_on_reminders(self):
+        now = datetime.now().astimezone()
+        with mock.patch.object(reminders, "_now", return_value=now):
+            reminder = reminders.create(NAME, "Review agenda", (now + timedelta(hours=1)).isoformat(), by=NAME)
+        with mock.patch.object(reminders, "_now", return_value=now + timedelta(hours=2)):
+            sidebar = self.get("/app/v1/instances")
+            response = self.get(ROUTE)
+        self.assertEqual(sidebar["waiting"], {"count": 0, "by_instance": {}})
+        self.assertEqual(sidebar["reminders"]["due"], 1)
+        self.assertEqual((response["count"], response["by_instance"]), (0, {}))
+        self.assertEqual([(r["kind"], r["id"]) for r in response["items"]], [("reminder", reminder["id"])])
 
     def test_contacts_use_local_waiting_counts(self):
         self.assertEqual(waiting.items([NAME]), [])
@@ -232,7 +266,7 @@ class WaitingTest(AppTest):
         (self.sup / "meetings" / broken / "meeting.json").write_text("{")
         self.question("open.md")
         result = self.get(ROUTE)
-        self.assertEqual(result["count"], 5)
+        self.assertEqual(result["count"], 1)
         self.assertEqual(result["by_instance"], {NAME: 1})
         question, *rows = result["items"]
         self.assertEqual(question["kind"], "question")
@@ -247,7 +281,7 @@ class WaitingTest(AppTest):
         self.assertEqual(meetings.counts(), {"processing": 0, "unfiled": 2, "waiting": 4})
         sidebar = self.get("/app/v1/instances")
         self.assertEqual(sidebar["meetings"], meetings.counts())
-        self.assertEqual(sidebar["waiting"], {"count": 5, "by_instance": {NAME: 1}})
+        self.assertEqual(sidebar["waiting"], {"count": 1, "by_instance": {NAME: 1}})
 
         # An already cached meeting ages out without a metadata or transcript rewrite.
         with mock.patch.object(meetings, "datetime", wraps=datetime) as clock:

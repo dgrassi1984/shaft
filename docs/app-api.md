@@ -221,7 +221,7 @@ app offers Resume from Settings. Pause-all hides nothing.
   | `sidebar_pins` | list | artifacts (§10.9) and documents (§10.5.2) pinned to the sidebar, the last pinned first |
   | `pins` | list | the artifacts of `sidebar_pins` alone, `{"instance", "slug", "title", "version"}`, for apps before document pins (absent from a server before pins) |
   | `approvals` | object | `{pending, by_instance}`. Counts proposals awaiting a decision before expiry. `by_instance` maps instance names to nonzero pending counts. Reading the counts does not lock or change the approval journal. |
-  | `waiting` | object | `{count, by_instance}` from [Waiting for you](#241-waiting-for-you), including individually paused instances. |
+  | `waiting` | object | `{count, by_instance}` for the Work badge from [Waiting for you](#241-waiting-for-you). Counts items instances wait on, including those from individually paused instances. Reminders and meetings have separate counts. |
   | `reminders` | object | `{due, open, undated_open, kept, enabled}`. `due` counts active reminders at or past their fire time. `open` counts active reminders with a fire time. `undated_open` counts active reminders without one. `kept` counts every reminder the server still keeps, including those finished in the last 30 days. `enabled` is true when at least one instance has the Reminders grant. The apps show Reminders when `enabled` or `kept` is set. |
   | `meetings` | object | `{processing, unfiled, waiting}`. `processing` counts meetings queued for or in transcription. `unfiled` counts ready meetings without an account. `waiting` counts ready meetings that need an account or voices named (§24.1). The apps mark the Meetings row with a spinner and the waiting count. |
 
@@ -3395,7 +3395,8 @@ Changing the account on a ready meeting sends a watch note to eligible instances
 
 Send `{"leave_unnamed": true}` alone to leave the remaining voices unnamed. A meeting that is not ready or has no
 unnamed voices returns `409 refused`. Send `{"leave_unnamed": false}` alone to clear that choice and allow the
-voices to appear again in Waiting for you (§24.1). A non-boolean value or other fields in the same request return
+meeting to appear again in Work's **Meetings to name or file** section if it meets the rule in §24.1. A non-boolean
+value or other fields in the same request return
 `400 bad_request`. Both successful requests return updated metadata.
 
 `POST /meetings/<id>/reprocess` queues a ready or failed meeting and clears its error and crash count.
@@ -3653,9 +3654,10 @@ A ready meeting waits when `account` is null, at any age, or when it has unnamed
 and it became ready at most `SHAFT_WAITING_QUESTION_DAYS` days ago (default `7`). The time is `ready_at`, falling
 back to `ended` and then `created` for older meetings. A meeting with both reasons contributes one item.
 
-Within each kind, items appear oldest first, with unknown times last. `count` is the number of items.
-`by_instance` maps instance names to their nonzero counts. A reminder without an instance and a meeting each contribute only
-to `count`.
+Within each kind, items appear oldest first, with unknown times last. `count` counts approvals, questions, asks,
+drafts, contacts and any unknown kinds. `by_instance` maps instance names to their nonzero counts of these items.
+Due reminders and waiting meetings stay in `items` for the widget and the app. No instance waits on them, and
+the Reminders and Meetings sidebar rows have their own counts.
 
 | Item field | Type | Meaning |
 |---|---|---|
