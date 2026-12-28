@@ -192,7 +192,11 @@ class LiveCycleTest(Fixture, unittest.TestCase):
         fake = self.live([{"tool_calls": [("declare_intent", DECLARE)]}, {"tool_calls": [write]},
                           {"tool_calls": [("finish_cycle", FINISH)]}])
         ep = self.last()
-        self.assertEqual(ep["tools"][0]["result"], "intent recorded — now act")
+        # With the workspace off, the reply may go on with what memory holds on the declared goal.
+        reply, _, recalled = ep["tools"][0]["result"].partition("\n\n---\n")
+        self.assertEqual(reply, "intent recorded — now act")
+        if recalled:
+            self.assertIn("Fix the orchard survey stats", recalled)
         self.assertTrue(ep["tools"][1]["result"].startswith("ERROR: PermissionError"))   # not held
         self.assertEqual(ep["cards"], {"mode": "off", "held": []})
         self.assertNotIn("workspace", ep)
