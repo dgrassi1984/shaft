@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from collections import deque
 from typing import NamedTuple
 
 _NAMES = {"done": "done", "voice": "voice", "note": "note", "fatto": "done", "voce": "voice", "nota": "note"}
@@ -20,7 +21,8 @@ class Parts(NamedTuple):
 
 
 class _Scanner:
-    """Yield text and tags in order, waiting for one character after a possible tag."""
+    """Yield text and tags in order, waiting for one character after a possible tag. A tag after an open backtick
+    waits for the rest of its line: a matching backtick makes it code, the line's end makes it a tag."""
     def __init__(self):
         self.held = ""
         self.leading = True
@@ -28,26 +30,45 @@ class _Scanner:
         self.line = "start"
         self.sentence = ""
         self.fence = ""               # the marks that opened the code block being read
+        self.fence_line = False       # still on the line that opened it
         self.closing = False
         self.run = ""
-        self.run_at_start = False
+        self.run_at_start = self.run_escaped = self.escaped = False
+        self.open = []                # lengths of this line's backtick runs with no match yet
+        self.code = 0                 # length of the run that ends the inline code being read
+        self.waiting = ""             # a tag after an open backtick, and the text after it
+        self.rest = ""
+        self.ticks = 0                # backticks at the end of that text
 
     def _end_run(self):
         run, self.run = self.run, ""
+        if self.fence_line and run[0] == "`" == self.fence[0]:
+            self.open, self.fence, self.fence_line = [len(self.fence)], "", False      # ```code``` within a line
         if self.fence:
             self.closing = self.run_at_start and run[0] == self.fence[0] and len(run) >= len(self.fence)
         elif self.run_at_start and len(run) >= 3:
-            self.fence = run
+            self.fence, self.fence_line = run, True
+        elif run[0] == "`":
+            size = len(run)
+            if size == self.code:
+                self.code = 0
+            if size in self.open:
+                del self.open[self.open.index(size):]
+            elif size > self.run_escaped:
+                self.open.append(size - self.run_escaped)
 
     def _plain(self, char):
         if char in "`~":
             if not self.run:
                 self.run_at_start = self.line in ("start", "list", "marker")
+                self.run_escaped = self.escaped
             self.run += char
+        self.escaped = char == "\\" and not self.escaped
         if char == "\n":
             if self.closing:
                 self.fence, self.closing = "", False
             self.line, self.sentence = "start", ""
+            self.fence_line, self.open, self.code = False, [], 0
         else:
             if self.closing and not char.isspace():
                 self.closing = False
@@ -69,32 +90,57 @@ class _Scanner:
             self.leading = self.after_tag = False
 
     def scan(self, text, *, final=False):
-        for char in text:
+        queue = deque(text)
+        while queue or (final and (self.held or self.waiting)):
+            char = queue.popleft() if queue else ""
+            if self.waiting:
+                size = self.ticks
+                code = char != "`" and size in self.open
+                if char and char != "\n" and not code:
+                    self.rest += char
+                    self.ticks = self.ticks + 1 if char == "`" else 0
+                    continue
+                raw, rest, self.waiting, self.rest, self.ticks = self.waiting, self.rest, "", "", 0
+                queue.extendleft(reversed(rest + char))
+                if code:
+                    self.code = size
+                    yield self._literal(raw)
+                else:
+                    self.open = []
+                    yield self._tag(raw)
+                continue
             if self.held:
-                key = self.held.lower()
-                if key + char.lower() in _PREFIXES:
+                if char and self.held.lower() + char.lower() in _PREFIXES:
                     self.held += char
                     continue
-                yield self._resolve(char)
+                raw, self.held = self.held, ""
+                kind = _TAGS.get(raw.lower())
+                if not kind or char in _LINK or (kind == "done" and self.line == "list"):
+                    yield self._literal(raw)
+                elif self.open:
+                    self.waiting = raw
+                    queue.extendleft(char)
+                    continue
+                else:
+                    yield self._tag(raw)
+            if not char:
+                continue
             if self.run and char != self.run[0]:
                 self._end_run()
-            if (not self.fence and char in "[*" and
+            if (not self.fence and not self.code and char in "[*" and
                     (self.leading or self.after_tag or self.line in ("start", "list") or self.sentence == "space")):
                 self.held = char
             else:
                 self._plain(char)
                 yield char, None, False
-        if final and self.held:
-            yield self._resolve("")
 
-    def _resolve(self, following):
-        text, self.held = self.held, ""
-        kind = _TAGS.get(text.lower())
-        if kind and following not in _LINK and (kind != "done" or self.line != "list"):
-            leading = self.leading
-            self.leading, self.after_tag, self.sentence = False, True, ""
-            self.line = "start" if self.line == "start" else ""       # a fence may open right after the tag
-            return text, kind, leading
+    def _tag(self, text):
+        leading = self.leading
+        self.leading, self.after_tag, self.sentence = False, True, ""
+        self.line = "start" if self.line == "start" else ""       # a fence may open right after the tag
+        return text, _TAGS[text.lower()], leading
+
+    def _literal(self, text):
         for char in text:
             if self.run and char != self.run[0]:
                 self._end_run()
