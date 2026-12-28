@@ -3634,8 +3634,10 @@ instances, plus due reminders that have no instance and waiting meetings. Items 
 2. Unread questions with no recorded answer.
 3. Active reminders at or past their fire time.
 4. Contacts with outgoing messages in state `waiting` that need the operator's approval. Each contact contributes one item.
-5. Ready meetings that need an account or voices named (`meeting`).
-6. Questions found in delivered messages (`ask`) and unsent Gmail drafts (`draft`).
+5. Logins that need the operator to fill in credentials or approve a changed recipe (`login`).
+6. Granted SSH hosts with a changed host key (`ssh`).
+7. Ready meetings that need an account or voices named (`meeting`).
+8. Questions found in delivered messages (`ask`) and unsent Gmail drafts (`draft`).
 
 Open questions leave this list on their own without being archived or modified in two cases:
 
@@ -3653,23 +3655,26 @@ A draft item's `cid` opens the card's chat when known.
 A background refresh checks other drafts at most every two minutes. Unknown draft status is hidden.
 Reading the list never waits for Gmail.
 
+A login leaves the list when the operator fills it in, approves the change, or deletes the key.
+Failed sign-ins do not appear. An SSH host leaves the list when the operator trusts the key or removes the grant.
+
 A ready meeting waits when `account` is null, at any age, or when it has unnamed speakers, `names_left` is not true,
 and it became ready at most `SHAFT_WAITING_QUESTION_DAYS` days ago (default `7`). The time is `ready_at`, falling
 back to `ended` and then `created` for older meetings. A meeting with both reasons contributes one item.
 
 Within each kind, items appear oldest first, with unknown times last. `count` counts approvals, questions, asks,
-drafts, contacts and any unknown kinds. `by_instance` maps instance names to their nonzero counts of these items.
+drafts, contacts, logins, SSH hosts and any unknown kinds. `by_instance` maps instance names to their nonzero counts of these items.
 Due reminders and waiting meetings stay in `items` for the widget and the app. No instance waits on them, and
 the Reminders and Meetings sidebar rows have their own counts.
 
 | Item field | Type | Meaning |
 |---|---|---|
-| `kind` | str | `approval`, `question`, `reminder`, `contact`, `meeting`, `ask`, or `draft` |
-| `id` | str | Unique within the kind. A question uses its feed key, an ask its message filename, a draft its draft ID, a meeting its meeting ID. |
+| `kind` | str | `approval`, `question`, `reminder`, `contact`, `login`, `ssh`, `meeting`, `ask`, or `draft` |
+| `id` | str | Unique within the kind. A question uses its feed key, an ask its message filename, a draft its draft ID, a meeting its meeting ID. A login uses `<instance>:<key>` and an SSH host uses `<instance>:<host-id>`. |
 | `instance` | str or null | The associated instance, if any. Always null for a meeting. |
-| `title` | str | One line, up to 120 characters plus an ellipsis when cut. A meeting uses its title or `Untitled meeting` when blank. |
-| `detail` | str or null | The proposed event time, the reminder body's first line, or the number of contact messages to approve, when available. For a meeting, `Needs an account`, `1 voice to name` or `3 voices to name`, joined with ` · ` when both apply. |
-| `at` | timestamp or null | When the item started waiting, the time of the contact's latest message awaiting approval, or the time the meeting became ready. |
+| `title` | str | One line, up to 120 characters plus an ellipsis when cut. A login uses its key name, an SSH host its label, and a meeting its title or `Untitled meeting` when blank. |
+| `detail` | str or null | The proposed event time, reminder body's first line, or number of contact messages to approve, when available. A login shows the action and proposed hostnames. An SSH host says its host key changed and needs review. A meeting uses `Needs an account`, `1 voice to name` or `3 voices to name`, joined with ` · ` when both apply. |
+| `at` | timestamp or null | When the item started waiting, the time of the contact's latest message awaiting approval, or the time the meeting became ready. A login awaiting its first fill uses its creation time. Changed logins and SSH hosts use null. |
 | `until` | timestamp or null | The approval expiry, if any. |
 | `cid` | str or null | The app thread ID or `from` for Main, when the item opens a chat. A message shown in a thread that has since ended keeps that thread, read-only. |
 | `key` | str or null | The feed item key for a question. |

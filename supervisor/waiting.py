@@ -281,6 +281,38 @@ def _contacts(names):
             yield _item("contact", ident, name, contact["name"], detail=detail, at=at)
 
 
+def _logins(names):
+    from . import logins
+
+    for name in sorted(names):
+        for key, entry in core.read_secrets(core.INSTANCES / name).items():
+            if not logins.is_login(entry) or not logins.sound(entry):
+                continue
+            state = logins.state(entry)
+            if state not in {"waiting", "changed"}:
+                continue
+            hosts = entry["proposed"]["hosts"]
+            try:
+                if not hosts or any(host != core._key_host(host) for host in hosts):
+                    continue
+            except ValueError:
+                continue
+            action = "Fill in the login" if state == "waiting" else "Approve the changed login"
+            yield _item("login", f"{name}:{key}", name, key, detail=f"{action} for {', '.join(hosts)}",
+                        at=entry.get("created") if state == "waiting" else None)
+
+
+def _ssh_hosts(names, tool_settings):
+    from . import ssh
+
+    for name in sorted(names):
+        rows = ssh.hosts(name) if tool_settings is None else ssh._rows(tool_settings[name].get("ssh"))
+        for row in rows:
+            if row["changed"]:
+                yield _item("ssh", f"{name}:{row['id']}", name, row["label"],
+                            detail="Its host key changed. Nothing connects until you review it")
+
+
 def _meetings():
     from . import meetings
 
@@ -305,7 +337,7 @@ def items(names: list[str], *, history: list[dict] | None = None) -> list[dict]:
     return _items(names, history=history)
 
 
-def _items(names, *, history=None, stores=None):
+def _items(names, *, history=None, stores=None, tool_settings=None):
     from . import work
 
     included = set(names)
@@ -319,6 +351,8 @@ def _items(names, *, history=None, stores=None):
         ("question", _questions(included, history)),
         ("reminder", _reminders(included)),
         ("contact", _contacts(included)),
+        ("login", _logins(included)),
+        ("ssh", _ssh_hosts(included, tool_settings)),
         ("meeting", _meetings()),
     ):
         group = []

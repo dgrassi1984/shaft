@@ -56,6 +56,22 @@ struct WaitingTests {
         #expect(rows.map(\.instanceWaits) == [false, false, true, false])
     }
 
+    @Test func loginAndSSHDecodeAsInstanceWaitsInWork() throws {
+        let response = try SHAFTJSON.decoder().decode(WaitingResponse.self, from: Data(#"""
+        {"items":[
+          {"kind":"login","id":"example:reports","instance":"example","title":"reports"},
+          {"kind":"ssh","id":"example:h-1234abcd","instance":"example","title":"Example host"}
+        ]}
+        """#.utf8))
+        #expect(response.items.map(\.knownKind) == [.login, .ssh])
+        #expect(response.items.allSatisfy(\.instanceWaits))
+        #expect(response.count == 2)
+        let sections = WorkPage.sections(works: [], waiting: response.items, live: [], routines: [],
+            fallbackPromises: [], upkeep: [], upkeepCount: 0, instance: "example", query: "")
+        #expect(sections.waiting == response.items.map { .item($0, work: nil) })
+        #expect(sections.meetings.isEmpty)
+    }
+
     @Test func instanceCountsAreOptional() throws {
         let response = #"{"instances":[],"badge":0,"waiting":{"count":2,"by_instance":{"my_agent":2}}}"#
         let counts = try #require(SHAFTJSON.decoder().decode(InstancesResponse.self, from: Data(response.utf8)).waiting)

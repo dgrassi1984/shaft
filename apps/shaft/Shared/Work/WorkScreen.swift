@@ -98,6 +98,7 @@ struct WorkScreen: View {
     @State private var expandedSections: Set<WorkSectionKind> = []
     @State private var expandedInline: Set<String> = []
     @State private var ignoringOlder: Int?
+    @State private var settingsItem: WaitingItem?
     @State private var paneWidth: CGFloat = 0
     @Environment(\.workVisit) private var workVisit
     @State private var appliedWorkVisit: WorkVisit?
@@ -287,6 +288,17 @@ struct WorkScreen: View {
             }
         }
         #endif
+        .sheet(item: $settingsItem, onDismiss: {
+            Task {
+                await store.refresh(instances: instanceNames, manual: true)
+                await instances.refresh()
+            }
+        }) { item in
+            if let name = item.instance {
+                InstanceSettingsView(store: instances.settings(name), services: instances.services,
+                                     initialPane: item.knownKind == .login ? .keys : .access)
+            }
+        }
         .alert("Action failed", isPresented: Binding(
             get: { store.actionError != nil },
             set: { if !$0 { store.actionError = nil } }
@@ -1259,6 +1271,9 @@ struct WorkScreen: View {
                 return { model.openMeeting = item.itemID }
             case .contact:
                 return { model.openContacts = true }
+            case .login, .ssh:
+                guard item.instance != nil else { return nil }
+                return { settingsItem = item }
             case .question:
                 guard let chat = item.chat else { return nil }
                 return {
@@ -1292,7 +1307,7 @@ struct WorkScreen: View {
                     await instances.refresh()
                 }
             }
-        case .approval, .reminder, .contact, .meeting, nil:
+        case .approval, .reminder, .contact, .login, .ssh, .meeting, nil:
             nil
         }
 

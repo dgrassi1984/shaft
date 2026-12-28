@@ -1,11 +1,12 @@
 """Waiting items and sidebar counts from isolated supervisor stores."""
+import base64
 import json
 import time
 from datetime import datetime, timedelta
 from unittest import mock
 
-from supervisor import apns, app_api, calendar_proposals, contacts, contacts_messages, core, meetings, messages
-from supervisor import outbox, questions, reminders, waiting, web_chat, work
+from supervisor import apns, app_api, calendar_proposals, contacts, contacts_messages, core, logins, meetings, messages
+from supervisor import outbox, questions, reminders, ssh, waiting, web_chat, work
 from supervisor.tests.test_app_api import AppTest
 
 NAME = "wisp"
@@ -237,6 +238,81 @@ class WaitingTest(AppTest):
         self.assertEqual(sidebar["reminders"]["due"], 1)
         self.assertEqual((response["count"], response["by_instance"]), (0, {}))
         self.assertEqual([(r["kind"], r["id"]) for r in response["items"]], [("reminder", reminder["id"])])
+
+    def test_only_waiting_and_changed_logins_count_and_fill_clears_them(self):
+        root = self.inst / NAME
+        url = "https://new.example.test/private-path"
+        original = logins.recipe("old.example.test", send={"headers": {"Authorization": "Basic {{basic}}"}})
+        proposed = logins.recipe("new.example.test", login={"url": url, "form": {"auth": "{{basic}}"}},
+                                 tokens={"session": "sid"}, send={"headers": {"Authorization": "{{session}}"}})
+        username, password, token = "test-username", "test-password", "test-session-token"
+        logins.propose(root, "waiting", proposed)
+        for key in ("changed", "ready", "failed"):
+            logins.propose(root, key, original)
+            logins.fill(root, key, username, password, logins.digest(original))
+        logins.propose(root, "changed", proposed)
+
+        def mark_test_states(store):
+            store["failed"]["problem"] = "Sign-in failed"
+            store["changed"]["session"] = {"tokens": {"session": token}}
+        store = core._change_secrets(root, mark_test_states)
+
+        with mock.patch.object(core, "read_secrets", wraps=core.read_secrets) as read:
+            response = self.get(ROUTE)
+        read.assert_called_once_with(root)
+        self.assertEqual([(r["kind"], r["id"], r["instance"], r["title"], r["detail"], r["at"])
+                          for r in response["items"]], [
+            ("login", f"{NAME}:waiting", NAME, "waiting", "Fill in the login for new.example.test",
+             app_api.stamp(store["waiting"]["created"])),
+            ("login", f"{NAME}:changed", NAME, "changed", "Approve the changed login for new.example.test", None),
+        ])
+        for value in (username, password, token, url, "old.example.test"):
+            self.assertNotIn(value, json.dumps(response["items"]))
+        self.assertEqual(self.get("/app/v1/instances")["waiting"], {"count": 2, "by_instance": {NAME: 2}})
+        self.assertEqual((response["count"], response["by_instance"]), (2, {NAME: 2}))
+
+        logins.fill(root, "waiting", username, password, logins.digest(proposed))
+        self.assertEqual([r["id"] for r in self.get(ROUTE)["items"]], [f"{NAME}:changed"])
+        logins.fill(root, "changed", "", "", logins.digest(proposed))
+        self.assertEqual(self.get(ROUTE), {"count": 0, "by_instance": {}, "items": []})
+
+    def test_changed_ssh_host_counts_until_trusted(self):
+        def key(byte):
+            blob = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20" + byte * 32
+            return "ssh-ed25519 " + base64.b64encode(blob).decode()
+
+        ident = "h-1234abcd"
+        core._modify_tool_settings(NAME, lambda data: data.update(ssh=[
+            {"id": ident, "label": "Example host", "host": "ssh.example.test", "port": 22, "user": "example",
+             "mode": "ask", "host_key": key(b"a"), "public": "", "changed": True},
+        ]))
+        with mock.patch.object(ssh, "hosts", wraps=ssh.hosts) as hosts:
+            response = self.get(ROUTE)
+        hosts.assert_called_once_with(NAME)
+        row, = response["items"]
+        self.assertEqual((row["kind"], row["id"], row["instance"], row["title"], row["detail"], row["at"]),
+                         ("ssh", f"{NAME}:{ident}", NAME, "Example host",
+                          "Its host key changed. Nothing connects until you review it", None))
+        self.assertEqual((response["count"], response["by_instance"]), (1, {NAME: 1}))
+        with mock.patch.object(core, "_tool_settings", wraps=core._tool_settings) as settings:
+            sidebar = self.get("/app/v1/instances")
+        settings.assert_called_once_with(NAME)
+        self.assertEqual(sidebar["waiting"], {"count": 1, "by_instance": {NAME: 1}})
+        with mock.patch.object(ssh, "_refuse_this_mac"):
+            trusted = self.api(f"/app/v1/ssh/{NAME}/{ident}/trust", "POST", {"host_key": key(b"b")})
+        self.assertEqual(trusted.status, 200, trusted.body)
+        apns.refresh_widgets.assert_called_once()
+        self.assertEqual(self.get(ROUTE), {"count": 0, "by_instance": {}, "items": []})
+
+    def test_unreadable_login_store_leaves_other_instances_visible(self):
+        bad = self.inst / "broken-example"
+        bad.mkdir()
+        core._write_secrets(bad, {})
+        (bad / core.SECRETS_DIR / "secrets.json").write_text("{")
+        logins.propose(self.inst / NAME, "example",
+                       logins.recipe("example.test", send={"headers": {"Authorization": "{{password}}"}}))
+        rows = waiting.items(["broken-example", NAME])
+        self.assertEqual([(r["kind"], r["instance"]) for r in rows], [("login", NAME)])
 
     def test_held_unreadable_and_failed_contacts_only_count_in_contacts_summary(self):
         self.assertEqual(waiting.items([NAME]), [])

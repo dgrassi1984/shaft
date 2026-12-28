@@ -26,6 +26,8 @@ enum WaitingLabels {
         case .ask: String(localized: "Open Chat")
         case .draft: String(localized: "Open in Gmail")
         case .contact: String(localized: "Open Contacts")
+        case .login: String(localized: "Open Keys")
+        case .ssh: String(localized: "Review Host")
         case .meeting: (item.voices ?? 0) > 0 ? String(localized: "Name Voices") : String(localized: "File Meeting")
         case .reminder, nil: String(localized: "Open")
         }
@@ -38,6 +40,8 @@ enum WaitingLabels {
         case .ask: "bubble.left"
         case .draft: "envelope"
         case .contact: "person.2"
+        case .login: "key"
+        case .ssh: "terminal"
         case .meeting: (item.voices ?? 0) > 0 ? "person.crop.circle.badge.questionmark" : "tray.and.arrow.down"
         case .reminder, nil: "arrow.up.right"
         }
@@ -107,7 +111,7 @@ struct WaitingItemRow: View {
     }
 
     private var accessibilityText: String {
-        var parts = [item.kind, title]
+        var parts = [item.knownKind == .ssh ? String(localized: "SSH host") : item.kind, title]
         if item.title != title { parts.append(item.title) }
         if !subtitle.isEmpty { parts.append(subtitle) }
         if let stamp { parts.append(stamp) }

@@ -361,13 +361,15 @@ def _instances(req: Request) -> Response:
                      "voice_mode": opconfig.voice_mode(core.instance_config(n))})
     from . import calendar_proposals, reminders
     side = order.sidebar(names)
-    waiting_items = waiting.items(names + paused_names, history=history)
+    tool_settings = {n: core._tool_settings(n) for n in set(names + paused_names)}
+    waiting_items = waiting._items(names + paused_names, history=history, tool_settings=tool_settings)
+    reminders_enabled = any(tool_settings[n].get("reminders") is True for n in names)
     meeting_counts = meetings.counts()
     # Use the same snapshot for the count and the rows if a meeting changed between the two reads.
     meeting_counts["waiting"] = sum(item["kind"] == "meeting" for item in waiting_items)
     return _etagged(req, {"instances": rows, "paused": paused, "instances_rev": order.instance_rev(),
                           "badge": sum(unread.values()), "pins": order.artifact_pins(side), "sidebar_pins": side,
-                          "reminders": {**reminders.counts(), "enabled": any(core.reminders_enabled(n) for n in names)},
+                          "reminders": {**reminders.counts(), "enabled": reminders_enabled},
                           "meetings": meeting_counts, "approvals": calendar_proposals.counts(),
                           "waiting": waiting.count_items(waiting_items)})
 
@@ -4314,6 +4316,8 @@ def _keys_verb(req: Request, n: str, args: list[str], value: str | None = None) 
         status = {"bad_request": 400, "not_found": 404}.get(kind, 409)
         raise Refusal(status, kind if kind in ("bad_request", "not_found", "exists", "changed") else "refused",
                       _verb_said(rows))
+    if args[0] in {"login", "delete"}:
+        apns.refresh_widgets()
     return _json(200, {"keys": last["keys"], **({"warning": last["warning"]} if last.get("warning") else {})})
 
 
@@ -4419,6 +4423,8 @@ def _ssh_host(req: Request, n: str, ident: str, act: str) -> Response:
     except ssh.Refused as e:
         raise Refusal(409, "refused", str(e)) from None
     log(f"{_who(req)}: operator {act} {data.get('mode', '')} the SSH host {row['label']} of {n}")
+    if act in {"trust", "remove"}:
+        apns.refresh_widgets()
     return _ssh_hosts(n)
 
 

@@ -133,7 +133,7 @@ Give an instance screen access in that instance's **Settings → Access**.
 
 | Widget | Where | Shows |
 |---|---|---|
-| **Waiting for You** | Home Screen (small, medium), Lock Screen, StandBy | approvals, questions, asks, drafts, contacts, due reminders and meetings to name or file. Tapping the widget opens Work and the circle completes a reminder. |
+| **Waiting for You** | Home Screen (small, medium), Lock Screen, StandBy | approvals, questions, asks, drafts, contacts, logins, SSH hosts, due reminders and meetings to name or file. Tapping the widget opens Work and the circle completes a reminder. |
 | **Instance** | Home Screen (medium) | a chosen instance's state and last line, with **Write**, **Dictate** and **Talk** |
 | **Talk** | Lock Screen | opens voice mode with a chosen instance |
 | **Talk**, **Dictate**, **Write** | Control Center, Lock Screen, Action button | the same, as controls |

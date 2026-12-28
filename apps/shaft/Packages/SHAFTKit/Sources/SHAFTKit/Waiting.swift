@@ -48,7 +48,7 @@ public struct WaitingItem: Codable, Sendable, Equatable, Identifiable {
     public var id: String { "\(kind):\(itemID)" }
 
     public enum Kind: String, Sendable, CaseIterable {
-        case approval, question, ask, draft, reminder, contact, meeting
+        case approval, question, ask, draft, reminder, contact, login, ssh, meeting
     }
 
     public var knownKind: Kind? { Kind(rawValue: kind) }
@@ -59,7 +59,7 @@ public struct WaitingItem: Codable, Sendable, Equatable, Identifiable {
     static func instanceWaits(for kind: Kind?) -> Bool {
         switch kind {
         case .reminder, .meeting: false
-        case .approval, .question, .ask, .draft, .contact, nil: true
+        case .approval, .question, .ask, .draft, .contact, .login, .ssh, nil: true
         }
     }
 
