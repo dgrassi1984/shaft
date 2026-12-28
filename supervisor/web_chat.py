@@ -2181,7 +2181,7 @@ def _run(relay: Relay) -> None:
                 relay.conn.close()
         except OSError:
             pass
-    if voiced:
+    if voiced and not relay.stopped:
         flush_draft()
     # Older APIs put an error in the answer. Keep partial content, but remove the whole-answer error wrapper.
     if not relay.stopped:

@@ -897,6 +897,25 @@ class CoworkTest(VoiceTest):
         self.wait_idle(cid)
         self.assertIn({"role": "assistant", "content": written}, self.fake.bodies()[-1]["messages"])
 
+    def test_a_note_before_the_speech_is_not_streamed(self):
+        """Bug guarded: an answer that began with its note was read aloud note first in Talk; one that is only a note
+        must still be heard there."""
+        for n, (written, streamed, delivery) in enumerate((
+                ("[note] By appointment.\n\n[voice] It is available.", "[voice] It is available.", "voice"),
+                ("[note] By appointment.", "[note] By appointment.", "note"))):
+            cid = web_chat.new_thread("wisp", ME, "Other")["id"]
+            with web_chat._lock(cid):
+                chat = web_chat.load(cid)
+                chat["cowork"] = f"2026-11-0{n + 1}"
+                web_chat.save(chat)
+            self.fake.script = [event("draft", text=written[:4]), event("draft", text=written[4:]),
+                                event("step_end", answer=True), chunk({"content": written}), chunk({}, "stop"), DONE]
+            self.sent(self.send(text="Is it available?", mid=f"first-{n}", voice="1", cid=cid))
+            saved = self.wait_idle(cid)["turns"][-1]
+            drafts = [e["text"] for e in web_chat.stream_of(cid).events if e["type"] == "draft"]
+            self.assertEqual(("".join(drafts), saved["delivery"]), (streamed, delivery))
+            self.assertNotIn("[", saved["content"])
+
     def test_typed_reply_cleans_the_live_and_saved_answer(self):
         """Bug guarded: a typed Co-work reply displayed delivery tags while streaming and after it was saved."""
         cid = self.get("/app/v1/chat/wisp/cowork", method="POST", data={})["chat"]["id"]

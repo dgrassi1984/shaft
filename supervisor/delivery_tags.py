@@ -27,22 +27,17 @@ class _Scanner:
         self.after_tag = False
         self.line = "start"
         self.sentence = ""
-        self.code = ""
-        self.fenced = self.closing = False
+        self.fence = ""               # the marks that opened the code block being read
+        self.closing = False
         self.run = ""
         self.run_at_start = False
 
     def _end_run(self):
         run, self.run = self.run, ""
-        if self.fenced:
-            self.closing = self.run_at_start and run[0] == self.code[0] and len(run) >= len(self.code)
-        elif self.code:
-            if run == self.code:
-                self.code = ""
+        if self.fence:
+            self.closing = self.run_at_start and run[0] == self.fence[0] and len(run) >= len(self.fence)
         elif self.run_at_start and len(run) >= 3:
-            self.code, self.fenced = run, True
-        elif run[0] == "`":
-            self.code = run
+            self.fence = run
 
     def _plain(self, char):
         if char in "`~":
@@ -51,9 +46,7 @@ class _Scanner:
             self.run += char
         if char == "\n":
             if self.closing:
-                self.code, self.fenced, self.closing = "", False, False
-            elif not self.fenced:
-                self.code = ""        # inline code ends with its line (as in tones): a stray backtick hides no later tag
+                self.fence, self.closing = "", False
             self.line, self.sentence = "start", ""
         else:
             if self.closing and not char.isspace():
@@ -85,7 +78,7 @@ class _Scanner:
                 yield self._resolve(char)
             if self.run and char != self.run[0]:
                 self._end_run()
-            if (not self.code and char in "[*" and
+            if (not self.fence and char in "[*" and
                     (self.leading or self.after_tag or self.line in ("start", "list") or self.sentence == "space")):
                 self.held = char
             else:
@@ -124,8 +117,11 @@ def _sections(text, *, partial=False):
             kind = tag
         at = end
     sections.append((kind, text[start:at]))
-    if lead == "voice" and not any(kind != "note" and body.strip() for kind, body in sections):
-        lead = "note"                 # nothing to say before its note: the answer is that note
+    said = next((kind for kind, body in sections if kind != "note" and body.strip()), None)
+    if lead == "note" and said:
+        lead = said                   # a note first, then something to say: that is how it is delivered
+    elif lead and not said:
+        lead = "note"                 # nothing to say beside its note: the answer is that note
     return lead, sections
 
 
@@ -175,41 +171,51 @@ def shown_offset(text: str, aloud_chars: int) -> int:
 
 
 class Stream:
-    """Keep the first tag of each step for the Mac and omit notes that follow speech."""
+    """Keep the first tag of each step for the Mac and omit notes when the step has something to say. A note that
+    comes first waits: it is let through at the step's end, and only if nothing was to be said."""
     def __init__(self):
         self._reset()
 
     def _reset(self):
         self._scanner = _Scanner()
         self._kind = None
-        self._speech = self._muted = self._skip_space = False
-        self._opening = ""            # the leading tag, kept until its first word: "[voice] [note] ..." opens as a note
+        self._speech = self._skip_space = False
+        self._opening = ""            # the tag and spaces before the first word said
+        self._note = ""               # the note before it, with its tag
 
     def _read(self, text, *, final=False):
         out = []
-        for raw, tag, leading in self._scanner.scan(text, final=final):
+        for raw, tag, _ in self._scanner.scan(text, final=final):
             if tag:
-                if leading or self._opening:
-                    self._opening = raw
-                self._muted = tag == "note" and self._speech
+                self._skip_space = self._speech or (tag == "note" and bool(self._note))
+                if not self._speech:
+                    blank = "" if self._opening.strip() else self._opening
+                    if tag != "note":
+                        self._opening = blank + raw
+                    else:
+                        self._note = self._note or blank + raw
+                        self._opening = ""
                 self._kind = tag
-                self._skip_space = not self._opening
-            elif self._opening and not raw.strip():
+                continue
+            if self._skip_space:
+                raw = raw.lstrip(" \t")
+                self._skip_space = not raw
+            if self._kind == "note":
+                if not self._speech:
+                    self._note += raw
+            elif not self._speech and not raw.strip():
                 self._opening += raw
-            elif not self._muted:
-                out.append(self._opening)
-                self._opening = ""
-                if self._skip_space:
-                    raw = raw.lstrip(" \t")
-                    self._skip_space = not raw
-                out.append(raw)
-                self._speech = self._speech or (self._kind != "note" and bool(raw.strip()))
+            else:
+                out += [self._opening, raw]
+                self._opening, self._speech = "", True
         return "".join(out)
 
     def feed(self, piece: str) -> str:
         return self._read(piece)
 
     def finish(self) -> str:
-        out = self._read("", final=True) + self._opening
+        out = self._read("", final=True)
+        if not self._speech:
+            out += self._note or self._opening
         self._reset()
         return out

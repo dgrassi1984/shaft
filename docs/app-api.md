@@ -1430,15 +1430,16 @@ title and creation time. Otherwise the first call creates a thread. Later calls 
 is open. Response 200: `{"chat": {"id", "title"},
 "said": "today's Co-work thread"}`. A spoken (`voice=1`) message tells the instance it is in Co-work. The answer can
 begin with `[done]` for a short confirmation, `[voice]` for speech, or `[note]` for reading later. A later `[note]`
-starts a section for reading. A later `[voice]` or `[done]` resumes speech. A standalone leading `[note]` leaves the
-full text available if the operator chooses to hear it in Talk.
+starts a section for reading. A later `[voice]` or `[done]` resumes speech. An answer that is
+only a note is read in full in Talk and on the Watch, so that they are never silent.
 
 The running and saved answers show every section with the tags removed. The first tag sets `delivery` on a
-completed spoken reply. With no leading tag, short plain speech is `voice` and other answers are `note`. A bare tag
+completed spoken reply; a note before something to say does not count. With no leading tag, short plain speech is `voice` and other answers are `note`. A bare tag
 is `done`. A `[voice]` reply with only written details is `note`. Typed replies and partial replies also have their
 tags removed. Only completed spoken replies carry `delivery`.
 
-The spoken `draft` events keep the leading tag of each step for the Mac app and skip note sections after speech.
+The spoken `draft` events keep the leading tag of each step for the Mac app and skip note sections,
+before or after speech. A step that is only a note is sent whole when the step ends.
 The assistant item and the stream's final `answer` include `aloud` when the speech text differs from the display text.
 Messages queued while a reply runs become one user turn whose item lists each message's id in `mids`.
 The warm conversation stays up `SHAFT_COWORK_SESSION_IDLE_S` (1800) between requests.
