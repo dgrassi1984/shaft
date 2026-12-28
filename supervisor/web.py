@@ -57,7 +57,7 @@ import urllib.parse
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import BinaryIO, Callable
 
@@ -67,6 +67,7 @@ from .artifacts import TEXT_HEADER_POLICY as TEXT_ARTIFACT_CSP
 from .artifacts import HEADER_POLICY as ARTIFACT_CSP    # an artifact page's own policy (_secured, _artifact)
 from .web_views import TEXT_TYPES                  # files shown as text: Files, messages, the documents panel
 from .web_pages import Html
+from .httpserver import LocalServer
 from .core import EMBED_PORT, LLM_PORTS, SUP_DIR, UnsafePath, knob, on_off, port, log, read_beneath
 
 PORT, _ = knob(   # not 8782: that is the embed port, which runs reach
@@ -2667,7 +2668,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _pour(self, stream: Iterator[bytes], *, chunked: bool = False) -> None:
         """Write a streamed response piece by piece, flushed each time, on this request's own thread (the server is a
-        ThreadingHTTPServer: other requests go on meanwhile). It ends when the stream does or the client leaves: a
+        LocalServer: other requests go on meanwhile). It ends when the stream does or the client leaves: a
         write that fails, or a socket the client closed (readable with nothing to read) — then the stream is closed,
         so its `finally` runs at once."""
         from .speech import Unavailable
@@ -2743,7 +2744,7 @@ def serve() -> int:
     from . import event_threads, reminder_threads
     event_threads.start()                        # threads for upcoming calendar events, where chat files are written
     reminder_threads.start()                     # threads for due reminders
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    server = LocalServer(("127.0.0.1", PORT), Handler)
     server.daemon_threads = True
     if not allowed_hosts() and LOCAL:        # local only (shaft web on --local): the pages wait for a tailnet name
         log(f"web: local only — /app/v1 on 127.0.0.1:{PORT} for the Mac app; no tailnet name recorded, so the pages "

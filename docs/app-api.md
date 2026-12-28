@@ -4139,7 +4139,7 @@ returned when it is not one: the routes answer 404). `whole`: every turn (`?all=
 - `error(status: int, code: str, message: str, **extra) -> web.Response`.
 - The long-poll (§4): a loop on `web_chat.feed` every 0.5 s up to `wait`, refreshing `web_chat.watching` every 2 s only when `at` is supplied;
   without `at`, only the initial watching mark is made, so a later `/away` stays effective;
-  each held request is one thread of the web server's `ThreadingHTTPServer`.
+  each held request is one thread of the web server's `LocalServer` (`supervisor/httpserver.py`).
 - The stream (§6.1): `web_chat.Relay` keeps the reply's events (`emit`, `events_after`, `close_stream`) under a
   `threading.Condition`; the relay thread appends each `shaft_event` as its chunk arrives, and `answer` and `end` once
   the final turn is saved. `web_chat.stream_of(cid)` is the chat's latest relay, kept `STREAM_KEEP_S` after it ended.

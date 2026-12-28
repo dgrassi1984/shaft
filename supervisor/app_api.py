@@ -17,7 +17,7 @@ is then the only credential, the identity is the device's recorded login (_login
 refused (local_pair) — such a device is made by `shaft web pair --local`.
 
 The long-poll (§4): GET /app/v1/chat/<n>?since=&live=&wait= holds the request — one thread of the web server's
-ThreadingHTTPServer — until either revision of the feed moves (web_chat.build: `version`, `live`), woken by every
+LocalServer — until either revision of the feed moves (web_chat.build: `version`, `live`), woken by every
 web_chat.save() and looking again every LOOK_S, or `wait` seconds pass (304). A look compares the stamps of what the
 feed is made from (web_chat.inputs) and builds it again only when one moved, or every REBUILD_S. Held for the current chat, it marks the
 device as watching it (web_chat.watching). Only a poll with `at` refreshes that mark during the hold, so a later
