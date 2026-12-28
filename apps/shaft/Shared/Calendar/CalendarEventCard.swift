@@ -105,7 +105,6 @@ struct CalendarEventCard: View {
                 Link(destination: url) { Text("Join") }
                     .buttonStyle(.borderedProminent)
                     .tint(Color.brand)
-                    .foregroundStyle(Color.onAccent)
                 actions.joinAndRecordButton(event, onTrigger: dismiss)
                     .buttonStyle(.bordered)
             }
