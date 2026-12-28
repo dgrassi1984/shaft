@@ -915,6 +915,7 @@ def prepare(cfg, state: State, request: dict, held: dict, client: Client | None 
     return ready
 
 
+REQUEST_TAKEN = "request_taken"   # answer_loop: the request is read, and a Stop from here on is its own
 REQUEST_DONE = "request_done"   # answer_loop: one request's reply is over (answered, interrupted or failed)
 
 
@@ -924,7 +925,8 @@ def answer_loop(cfg, state: State, client: Client, inp=None, held: dict | None =
     line prepares the next reply (`prepare`) or answers as `answer` does, then emits `request_done`.
     EOF or {"type": "end"} ends it. The supervisor holds the instance during each request. A cycle may run in a
     pause, so the next reply checks for changes (State reads files, caches check revisions and _turn_context runs).
-    SIGINT stops the request in progress. A late SIGINT while waiting for the next request is ignored. A failed
+    SIGINT stops the request in progress. A late SIGINT while waiting for the next request is ignored, so a numbered
+    request is acknowledged (`request_taken`) and the supervisor holds its Stop until then. A failed
     warm-up leaves the process usable. An unhandled reply error ends it so the next reply starts a new process."""
     inp = inp or sys.stdin
     held = {} if held is None else held
@@ -947,6 +949,8 @@ def answer_loop(cfg, state: State, client: Client, inp=None, held: dict | None =
         warming = request.get("type") == "warm"
         before = dict(held)
         try:
+            if request.get("request") is not None:
+                view._emit(type=REQUEST_TAKEN, request=request["request"])
             if not warming:
                 answer(cfg, state, client, request, held)
             else:
@@ -1094,7 +1098,8 @@ def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, 
                    cached_tokens=(u.get("prompt_tokens_details") or {}).get("cached_tokens"),
                    seconds=round(ended - started, 2), first_token_s=round(first[0] - started, 2) if first else None,
                    tokens_per_s=round(out / gen_s, 1) if gen_s > 0.5 and out else None, cost=u.get("cost"),
-                   session=u.get("shaft_session"))      # a plan's model session: "kept", or why it was opened again
+                   session=u.get("shaft_session"),      # a plan's model session: "kept", or why it was opened again
+                   **({"session_why": u["shaft_session_why"]} if u.get("shaft_session_why") else {}))
         return reply
 
     # What each call writes in notes/docs/ and notes/artifacts/: the reply's cards are what its own calls wrote, never
