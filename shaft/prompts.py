@@ -661,7 +661,7 @@ SECTIONS = {
     "personality": (4000, "head", "read_file self/personality.md"),
     "skills": (6000, "head", "list_files skills"),
     "facts": (FACTS_SHOWN_CHARS, "lines", "search_memory"),
-    "digests": (3500, "tail", "read_file memory/digests.md"),
+    "digests": (2500, "tail", "read_file memory/digests.md"),
     "goals": (None, "sections", "read_file self/goals.md"),
     "journal": (None, "entries", "search_memory, or read_file memory/journal.md"),
     "sleep": (3000, "head", "search_memory, or read_file memory/journal.md"),
@@ -669,7 +669,7 @@ SECTIONS = {
     "promises": (3000, "head", "read_file memory/commitments.jsonl"),
     "projects": (3000, "head", "read_file memory/projects.jsonl"),
     "corrections": (3000, "head", "read_file memory/corrections.jsonl"),
-    "stats": (5500, "head", "read_file self/stats.md"),
+    "stats": (4000, "head", "read_file self/stats.md"),
 }
 
 

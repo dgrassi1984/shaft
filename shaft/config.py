@@ -57,9 +57,9 @@ FIELDS: dict[str, tuple[type, object]] = {
     "CURIOSITY_EVERY_CYCLES": (int, 5),   # one live cycle in this many follows a relevant outward surprise; 0 = never
     # docs/plans/PLAN-consciousness.md: each mechanism on, behind a knob its kill test flips (shaft experiment …)
     "OUTCOME_CARDS": (str, "on"),         # on/off: before a failing kind of action, what comparable ones led to
-    "WORKSPACE": (str, "relevance"),    # what wins a small space at the front of my live cycle
+    "WORKSPACE": (str, "off"),         # relevance ranks what goes in front of me during a live cycle
     "WORKSPACE_K": (int, 3),              # how many items it holds
-    "ATTENTION_SCHEMA": (str, "on"),      # declare_intent asks where I expect to look
+    "ATTENTION_SCHEMA": (str, "off"),    # on asks where I expect to look when I declare intent
     "COMMITMENTS": (str, "on"),           # commit_to, kept against my record
     "FORECAST": (str, "on"),              # what goals like mine have cost, when I declare one
     "GOAL_SLATE": (str, "on"),            # live step 1: up to 6 candidate goals from my records, each with a judged value
