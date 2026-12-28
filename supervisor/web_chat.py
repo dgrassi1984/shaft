@@ -2042,6 +2042,7 @@ def _reply_turns(chat: dict) -> list[dict]:
 
 
 def _reply_surface(chat: dict) -> dict:
+    """The screen of the last message this reply answers, where the answer is wanted; unknown when it named none."""
     turns = _reply_turns(chat)
     return (turns[-1].get("surface") if turns else None) or dict(screens.UNKNOWN)
 
