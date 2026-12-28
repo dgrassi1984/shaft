@@ -23,8 +23,11 @@ public struct MessageSurface: Codable, Sendable, Equatable {
 
     private static let appCapabilities: [Capability] = [.cards, .documents, .directions]
 
-    /// The voice screen in the car has no route button yet; add `.directions` when it gets one.
-    public static let carplay = MessageSurface(on: .carplay, can: [])
+    /// The voice screen in the car has a Route button from iOS 26.4 (CarVoiceController), and no cards or documents.
+    public static let carplay: MessageSurface = {
+        if #available(iOS 26.4, *) { return MessageSurface(on: .carplay, can: [.directions]) }
+        return MessageSurface(on: .carplay, can: [])
+    }()
     /// The watch reply map has "Open in Maps".
     public static let watch = MessageSurface(on: .watch, can: [.directions])
     /// The screen is not known (for example, a notification action or a Shortcut).
