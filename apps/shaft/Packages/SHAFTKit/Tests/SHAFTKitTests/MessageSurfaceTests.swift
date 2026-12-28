@@ -18,7 +18,12 @@ struct MessageSurfaceTests {
     }
 
     @Test func staticsEncodeWithSortedKeysAndExpectedCapabilities() throws {
-        #expect(try encode(.carplay) == #"{"can":[],"on":"carplay"}"#)
+        // The Route button of the car's voice screen needs iOS 26.4 (#558).
+        if #available(iOS 26.4, *) {
+            #expect(try encode(.carplay) == #"{"can":["directions"],"on":"carplay"}"#)
+        } else {
+            #expect(try encode(.carplay) == #"{"can":[],"on":"carplay"}"#)
+        }
         #expect(try encode(.watch) == #"{"can":["directions"],"on":"watch"}"#)
         #expect(try encode(.unknown) == #"{"on":"unknown"}"#)
         #expect(MessageSurface.device.can == [.cards, .documents, .directions])
@@ -88,7 +93,7 @@ struct MessageSurfaceTests {
             expectedDevice,
             expectedDevice,
             expectedDevice,
-            #"{"can":[],"on":"carplay"}"#,
+            try encode(.carplay),
             #"{"on":"unknown"}"#,
         ])
     }
