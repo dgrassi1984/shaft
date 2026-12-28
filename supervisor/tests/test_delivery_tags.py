@@ -60,6 +60,12 @@ class DeliveryTagsTest(unittest.TestCase):
             self.assertEqual(delivery_tags.split(text), (None, text, text))
             self.assert_stream(text, text)
 
+    def test_a_stray_backtick_does_not_hide_the_note(self):
+        """Bug guarded: one unclosed backtick in the spoken part made the note's tag literal, and it was read aloud."""
+        answer = "[voice] Press the ` key.\n\n[note] Details."
+        self.assertEqual(delivery_tags.split(answer), ("voice", "Press the ` key.\n\nDetails.", "Press the ` key."))
+        self.assert_stream(answer, "[voice] Press the ` key.\n\n")
+
     def test_releases_text_and_resets_each_step(self):
         """Bug guarded: the stream held back finished speech or discarded a failed tag candidate."""
         stream = delivery_tags.Stream()

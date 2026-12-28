@@ -52,6 +52,8 @@ class _Scanner:
         if char == "\n":
             if self.closing:
                 self.code, self.fenced, self.closing = "", False, False
+            elif self.line == "start" and not self.fenced:
+                self.code = ""        # inline code ends with its paragraph: a stray backtick must not hide a later tag
             self.line, self.sentence = "start", ""
         else:
             if self.closing and not char.isspace():
