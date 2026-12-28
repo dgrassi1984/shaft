@@ -370,26 +370,19 @@ class WarmRunTest(WarmFixture, unittest.TestCase):
     def stopped_unread(self, s) -> list[str]:
         """The events of a reply whose Stop comes when its line is written and the agent has not read it yet."""
         self.ask(s, "hello")
-        pid, stops, pipe = s.proc.pid, [], s.proc.stdin
+        pid, stops, send = s.proc.pid, [], s._send
 
-        class Written:
-            def __getattr__(self, name):
-                return getattr(pipe, name)
-
-            def write(self, line):
-                os.kill(pid, signal.SIGSTOP)
-                pipe.write(line)
-
-            def flush(self):
-                pipe.flush()
+        def unread(line):
+            os.kill(pid, signal.SIGSTOP)
+            try:
+                sent = send(line)
                 stops[0]()
+            finally:
                 os.kill(pid, signal.SIGCONT)
+            return sent
 
-        s.proc.stdin = Written()
-        try:
+        with mock.patch.object(s, "_send", unread):
             code, got = self.ask(s, "slow", on_start=stops.append)
-        finally:
-            s.proc.stdin = pipe
         self.assertIsNone(code, self.logged)
         self.assertEqual(s.proc.pid, pid)
         self.assertEqual(self.said(self.ask(s, "go on")[1]), f"pid {pid} turn 3: go on")
@@ -452,6 +445,72 @@ class WarmRunTest(WarmFixture, unittest.TestCase):
         self.assertIsNone(s.proc)
         self.assertFalse(runner.is_busy(self.name))
         self.assertIn("turn 1: next", self.said(self.ask(s, "next")[1]))
+
+    LONG = "x" * 400_000                                       # more than a pipe holds
+
+    def long_unread(self, s, then, grace) -> tuple:
+        """A reply whose line does not fit in the pipe, to an agent that is not reading: `then(stop, pid)` runs
+        half a second into it. (finished in time, its exit code, its events)"""
+        self.ask(s, "hello")
+        pid, stops, out = s.proc.pid, [], []
+        os.kill(pid, signal.SIGSTOP)
+        self.addCleanup(lambda: alive(pid) and os.kill(pid, signal.SIGKILL))
+        with mock.patch.object(runner, "WARM_STOP_GRACE_S", grace), mock.patch.object(runner, "WARM_END_S", 0.5):
+            t = threading.Thread(target=lambda: out.extend(self.ask(s, self.LONG, on_start=stops.append)), daemon=True)
+            t.start()
+            self.assertTrue(wait_for(lambda: stops))
+            time.sleep(0.5)
+            then(stops[0], pid)
+            t.join(10)
+            over = not t.is_alive()
+            if not over:                                       # the old code: let the write go, so the test ends
+                os.kill(pid, signal.SIGKILL)
+                t.join(10)
+        return (over, *out)
+
+    def test_a_stop_ends_a_request_the_agent_never_reads(self):
+        """Bug guarded (Gemini review): the write of a long request waited for the agent for ever; its Stop was held for a
+        request never sent, its time never looked at, and the instance stayed held."""
+        s = self.warm()
+        over, code, got = self.long_unread(s, lambda stop, pid: stop(), grace=0.5)
+        self.assertTrue(over)
+        self.assertIsNotNone(code)
+        self.assertEqual(got, [])
+        self.assertFalse(runner.is_busy(self.name))
+        self.assertIn("turn 1: next", self.said(self.ask(s, "next")[1]))
+
+    def test_a_stop_while_a_long_request_is_written_reaches_it_once_read(self):
+        """The agent only slow to read: the whole line arrives, then the Stop, and the process is kept."""
+        s = self.warm()
+        self.ask(s, "hello")
+        pid = s.proc.pid
+
+        def go_on(stop, pid):
+            stop()
+            os.kill(pid, signal.SIGCONT)
+        over, code, got = self.long_unread(s, go_on, grace=8)
+        self.assertTrue(over)
+        self.assertIsNone(code, self.logged)
+        self.assertEqual(s.proc.pid, pid)
+        self.assertTrue(s.signalled)
+        sent = json.loads((self.root / ".tmp/requests.jsonl").read_text().splitlines()[-1])
+        self.assertEqual(sent["messages"][-1]["content"], self.LONG)
+        self.assertEqual(self.said(self.ask(s, "go on")[1]), f"pid {pid} turn 4: go on")
+
+    def test_a_reply_that_fails_midway_leaves_nothing_for_the_next(self):
+        """Bug guarded (Gemini review): an event the API could not take (a content without its text) ended the reply and
+        let the instance go with the agent still writing: the next reply was given the rest of this one."""
+        s = self.warm()
+
+        def fail(ev):
+            if ev["type"] == "content":
+                raise KeyError("text")
+        with mock.patch.object(runner, "WARM_END_S", 0.5), self.assertRaises(KeyError):
+            self.ask(s, "slow", fail)
+        self.assertFalse(runner.is_busy(self.name))
+        _, got = self.ask(s, "next")
+        self.assertIn("turn 1: next", self.said(got))
+        self.assertNotIn("thinking", self.said(got))
 
     def test_the_api_going_away_ends_a_quiet_warm_agent(self):
         """Bug guarded: a stopped API service leaving the agents of its voice sessions running (they are between

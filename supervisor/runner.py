@@ -25,6 +25,7 @@ import json
 import os
 import queue
 import re
+import select
 import signal
 import subprocess
 import sys
@@ -2991,15 +2992,15 @@ class Warm:
                         return None
                     self.requests += 1
                 try:
-                    self.proc.stdin.write(json.dumps({**request, "request": self.requests}) + "\n")
-                    self.proc.stdin.flush()
-                    self.sent_at = time.monotonic()
-                except OSError:                     # it ended in the pause, after the check above
-                    return self._ended()
-                try:
-                    return self._pump(on_event)
-                finally:
-                    _note_fallback(self.model, self.broker)
+                    if not self._send(json.dumps({**request, "request": self.requests}) + "\n"):
+                        return self.proc_code
+                    try:
+                        return self._pump(on_event)
+                    finally:
+                        _note_fallback(self.model, self.broker)
+                except BaseException:               # its agent is still replying: the next reply would read this one's
+                    self._end_process("its reply failed")   # events, and end at its request_done
+                    raise
             except RunRefused as e:                 # at launch: nothing ran, nothing to check (as _conversation)
                 if self.proc is None:
                     self.turn.release()
@@ -3111,6 +3112,40 @@ class Warm:
         except OSError as e:
             log(f"{self.name}: warm {self.talk_id}: its Stop could not be delivered ({e})")
 
+    def _send(self, line: str) -> bool:
+        """Write the request's line; False when the process ended instead. A line longer than the pipe holds waits for
+        the agent to read, so it goes in pieces: a Stop's time runs meanwhile, and an agent that never reads is ended."""
+        proc, data = self.proc, memoryview(line.encode())
+        fd = proc.stdin.fileno()
+        os.set_blocking(fd, False)
+        room = select.poll()
+        room.register(fd, select.POLLOUT)
+        while data:
+            if self._overdue():
+                return False
+            if proc.poll() is not None:             # it ended in the pause, or before it had read it all
+                self._ended()
+                return False
+            if room.poll(500):
+                try:
+                    data = data[os.write(fd, data):]
+                except BlockingIOError:
+                    continue
+                except OSError:
+                    self._ended()
+                    return False
+        self.sent_at = time.monotonic()
+        return True
+
+    def _overdue(self) -> bool:
+        """A stopped reply has had its time: its process is ended."""
+        if self.stopped_at is None or time.monotonic() - self.stopped_at <= WARM_STOP_GRACE_S:
+            return False
+        log(f"{self.name}: warm {self.talk_id} did not finish its stopped reply in {WARM_STOP_GRACE_S}s; "
+            "its process is ended (the next reply starts a new one)")
+        self._end_process("its stopped reply did not end")
+        return True
+
     def _pump(self, on_event):
         while True:
             try:
@@ -3127,10 +3162,7 @@ class Warm:
                                             bool(ev) and not self.says_taken)
                 self._stop_taken()
             # Looked at beside an event too: a reply that goes on writing never leaves the queue empty.
-            if self.stopped_at is not None and time.monotonic() - self.stopped_at > WARM_STOP_GRACE_S:
-                log(f"{self.name}: warm {self.talk_id} did not finish its stopped reply in {WARM_STOP_GRACE_S}s; "
-                    "its process is ended (the next reply starts a new one)")
-                self._end_process("its stopped reply did not end")
+            if self._overdue():
                 return self.proc_code
             if ev and not word:
                 on_event(ev)
