@@ -25,6 +25,7 @@ import json
 import os
 import queue
 import re
+import select
 import signal
 import subprocess
 import sys
@@ -2934,6 +2935,7 @@ class Warm:
                 self.wanted -= 1
 
     def _reply(self, request, on_event, on_start, on_wait, cancelled, warming, waited):
+        asked = None                                # the preparation stopped for this reply
         while not self.lock.acquire(timeout=0 if warming else 0.5):
             if warming:
                 return Warm.BUSY
@@ -2942,8 +2944,8 @@ class Warm:
             # What a preparation does the reply would do itself, so it may finish; one that hangs (the embedding service)
             # must not hold the reply it is for.
             stop, over = self.stop_preparing, time.monotonic() - waited > WARM_PREPARE_GRACE_S
-            if stop and over:
-                self.stop_preparing = None
+            if stop and over and stop is not asked:
+                asked = stop                        # never cleared here: by now it may be the next preparation's
                 log(f"{self.name}: warm {self.talk_id}: its preparation is stopped, a reply waits for it")
                 stop()
         try:
@@ -2991,15 +2993,20 @@ class Warm:
                         return None
                     self.requests += 1
                 try:
-                    self.proc.stdin.write(json.dumps({**request, "request": self.requests}) + "\n")
-                    self.proc.stdin.flush()
-                    self.sent_at = time.monotonic()
-                except OSError:                     # it ended in the pause, after the check above
-                    return self._ended()
-                try:
-                    return self._pump(on_event)
-                finally:
-                    _note_fallback(self.model, self.broker)
+                    if not self._send(json.dumps({**request, "request": self.requests}) + "\n"):
+                        return self.proc_code
+                    try:
+                        return self._pump(on_event)
+                    finally:
+                        _note_fallback(self.model, self.broker)
+                except BaseException:               # its agent is still replying: the next reply would read this one's
+                    try:                            # events, and end at its request_done
+                        self._end_process("its reply failed")
+                    except Exception as e:          # said here: what is raised is why the reply failed
+                        with contextlib.suppress(Exception):
+                            log(f"{self.name}: warm {self.talk_id}: its failed reply's clean-up FAILED: "
+                                f"{type(e).__name__}: {e}")
+                    raise
             except RunRefused as e:                 # at launch: nothing ran, nothing to check (as _conversation)
                 if self.proc is None:
                     self.turn.release()
@@ -3019,9 +3026,13 @@ class Warm:
 
     def close(self, why: str, wait: bool = True) -> bool:
         """End the session: its process, broker, code copy and registration. Never under a reply: with `wait` False a
-        session that is replying is left as it is (False); with it, the reply is waited for."""
-        if not self.lock.acquire(blocking=wait):
-            return False
+        session that is replying is left as it is (False); with it, the reply is waited for, a preparation stopped: it
+        is for a session that is over, and one that hangs would hold the reply its caller is about to make."""
+        while not self.lock.acquire(timeout=0.5 if wait else 0):
+            if not wait:
+                return False
+            if stop := self.stop_preparing:
+                stop()
         try:
             self.closed = True
             self._end_process(why)
@@ -3111,6 +3122,40 @@ class Warm:
         except OSError as e:
             log(f"{self.name}: warm {self.talk_id}: its Stop could not be delivered ({e})")
 
+    def _send(self, line: str) -> bool:
+        """Write the request's line; False when the process ended instead. A line longer than the pipe holds waits for
+        the agent to read, so it goes in pieces: a Stop's time runs meanwhile, and an agent that never reads is ended."""
+        proc, data = self.proc, memoryview(line.encode())
+        fd = proc.stdin.fileno()
+        os.set_blocking(fd, False)
+        room = select.poll()
+        room.register(fd, select.POLLOUT)
+        while data:
+            if self._overdue():
+                return False
+            if proc.poll() is not None:             # it ended in the pause, or before it had read it all
+                self._ended()
+                return False
+            if room.poll(500):
+                try:
+                    data = data[os.write(fd, data):]
+                except BlockingIOError:
+                    continue
+                except OSError:
+                    self._ended()
+                    return False
+        self.sent_at = time.monotonic()
+        return True
+
+    def _overdue(self) -> bool:
+        """A stopped reply has had its time: its process is ended."""
+        if self.stopped_at is None or time.monotonic() - self.stopped_at <= WARM_STOP_GRACE_S:
+            return False
+        log(f"{self.name}: warm {self.talk_id} did not finish its stopped reply in {WARM_STOP_GRACE_S}s; "
+            "its process is ended (the next reply starts a new one)")
+        self._end_process("its stopped reply did not end")
+        return True
+
     def _pump(self, on_event):
         while True:
             try:
@@ -3127,10 +3172,7 @@ class Warm:
                                             bool(ev) and not self.says_taken)
                 self._stop_taken()
             # Looked at beside an event too: a reply that goes on writing never leaves the queue empty.
-            if self.stopped_at is not None and time.monotonic() - self.stopped_at > WARM_STOP_GRACE_S:
-                log(f"{self.name}: warm {self.talk_id} did not finish its stopped reply in {WARM_STOP_GRACE_S}s; "
-                    "its process is ended (the next reply starts a new one)")
-                self._end_process("its stopped reply did not end")
+            if self._overdue():
                 return self.proc_code
             if ev and not word:
                 on_event(ev)
