@@ -1275,9 +1275,12 @@ set by `SHAFT_APP_API_FIXTURES`.
   Chat menu has **Threads by Latest Message**. In this view the group headers and commands and the hand-order
   commands are hidden or disabled. Switching back to Groups restores the hand order and group folding.
   **Show Co-work in the sidebar** is off by default. In either list style it adds a **Co-work** row right after
-  **Unread**, at the same level, for each instance with an open Co-work thread for the device's local day, in
-  instance order.
-  The web list is unchanged. Each instance ends with an **Archived threads** row: its archived threads,
+  **Unread**, at the same level. It opens today's thread or starts it when tapped. If several instances already
+  have today's Co-work thread, they each get a row, in instance order. Before any has one, the row appears once
+  at least one instance's thread list has loaded. It uses the Mac's chosen Co-work instance if available, then
+  the instance with the most recent Co-work day, then the first instance in sidebar order.
+  Empty Co-work threads stay out of the regular thread lists and search. On the web, an empty Co-work thread
+  appears in the thread switcher while that thread is on screen. Each instance ends with an **Archived threads** row: its archived threads,
   searchable, read-only until reopened. **Search threads** at the top of the sidebar finds open threads by title or last line across
   instances, and archived ones by title or first line. Reminder threads archive themselves once done and quiet; meeting
   threads 12 hours after the event when nobody wrote in them, else once the event is over and they have been quiet a week ([app-api.md §3.1](app-api.md)).

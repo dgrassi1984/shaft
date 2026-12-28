@@ -36,7 +36,7 @@ struct QuickOpenPanel: View {
             let main = QuickOpenItem(id: "chat:\(name)/main", kind: .chat, title: name, detail: "Main chat",
                                      date: threads?.from.last ?? instance.last)
             return [Entry(item: main, choice: .chat(ChatSelection(name, store.defaultRef(name))))] +
-                (threads?.threads ?? []).map { thread in
+                (threads?.threads ?? []).filter { !$0.isEmptyCowork }.map { thread in
                     let item = QuickOpenItem(id: "chat:\(name)/\(thread.id)", kind: .chat, title: thread.title,
                                              detail: name, date: thread.updated ?? thread.last ?? thread.created)
                     return Entry(item: item, choice: .chat(ChatSelection(name, .thread(thread.id))))

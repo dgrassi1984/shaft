@@ -280,6 +280,7 @@ public struct ThreadRow: Codable, Sendable, Equatable, Identifiable {
     public var artifact: String? = nil
     /// The Co-work day (YYYY-MM-DD). Nil for other threads and on older servers.
     public var cowork: String? = nil
+    public var isEmptyCowork: Bool { cowork != nil && empty == true }
     /// The custom group it belongs to (`group_id`); nil when it is in none, or from a server before groups. An id the
     /// list no longer has counts as none (ThreadGroups): the thread stays in its automatic section.
     public var groupID: String? = nil

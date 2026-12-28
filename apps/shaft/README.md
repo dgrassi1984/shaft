@@ -125,7 +125,8 @@ The Reminders row checks authorization on that Mac once the app can identify it 
 
 The setup wizard's **Permissions and voice** step offers notifications, microphone, speech recognition and
 screen permissions, and shows where to check system audio. Co-work listening and meeting recording suggestions
-are optional and off by default. The separate Co-work sidebar switch only shows the sidebar section.
+are optional and off by default. **Show Co-work in the sidebar** adds a row after Unread on Mac, iPhone and iPad.
+Tap it to open today's Co-work thread or start it. The sidebar switch is separate from Co-work listening.
 Give an instance screen access in that instance's **Settings → Access**.
 
 ## Widgets and controls

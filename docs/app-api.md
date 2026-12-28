@@ -434,9 +434,11 @@ The Thread list choice on the same device defaults to Groups. Latest message com
 one list, with pins in the server's order and the rest by `updated`, falling back to `last` then `created`,
 newest first. Ties keep the server's order. Group headers, folding, moving threads and group commands are
 absent in this view. The server's hand order and group membership stay intact. The instance row's menu also
-has Sort by Latest Message. The web list is unchanged: ungrouped threads appear under Other threads below
-the custom groups. In either app style, Show Co-work in the sidebar moves matching `cowork` rows to
-top-level Co-work rows right after Unread for the device's local day.
+has Sort by Latest Message. The web lists ungrouped threads under Other threads below the custom groups.
+In either app style, Show Co-work in the sidebar puts today's Co-work rows right after Unread for the
+device's local day. If there are none for today, the app offers one row once it has loaded a thread list.
+Tapping it calls the Co-work endpoint (§7.7a). The app API lists open Co-work threads even while empty.
+Empty Co-work threads stay out of the regular thread lists and search, and contribute no unread count.
 
 #### Group context
 
@@ -980,8 +982,9 @@ Use `cid: "from"` for seen and away (§7.5, §7.6).
 
 ### `GET /app/v1/chats/<n>`
 
-The instance's archived threads (`state` `"ended"`), newest first (the web's "Archived threads", all of them, including auto-archived meeting and
-reminder threads from §3.1). Open one with `GET /app/v1/chat/<n>/<cid>`; reopen it with `POST /app/v1/chat/<n>/reopen` (§7.3a).
+The instance's archived threads (`state` `"ended"`), newest first, including auto-archived meeting and reminder
+threads from §3.1. The app and web archive lists omit empty Co-work threads. Open an archived thread with
+`GET /app/v1/chat/<n>/<cid>` or reopen it with `POST /app/v1/chat/<n>/reopen` (§7.3a).
 
 | Field | Type | |
 |---|---|---|
@@ -1416,8 +1419,10 @@ An unknown instance answers `404 not_found`.
 
 ### 7.7a `POST /app/v1/chat/<n>/cowork`
 
-No fields. Today's Co-work thread (the Mac's always-listening mode): one open thread a day, titled "Co-work 14 Dec",
-made by the day's first call and returned again for the rest of the day. Response 200: `{"chat": {"id", "title"},
+No fields. Returns the instance's open Co-work thread for the server's local day, titled "Co-work 14 Dec".
+The day's first call reuses an open, empty Co-work thread from an earlier day if one exists, updating its day,
+title and creation time. Otherwise the first call creates a thread. Later calls return the same thread while it
+is open. Response 200: `{"chat": {"id", "title"},
 "said": "today's Co-work thread"}`. A spoken (`voice=1`) message in it tells the instance it is in Co-work: its answer
 begins with a delivery tag, `[done]` (it did it; one line to show), `[voice]` (one or two sentences to speak) or
 `[note]` (to read later). The tag is stripped from the recorded answer and from the reply shown while it streams, and
