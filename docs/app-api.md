@@ -4207,12 +4207,16 @@ recorded expired-login outage gives `expired`. A recorded missing-login outage g
 applies. With no stored token or recorded login outage, an interactive CLI sign-in gives `ok` with
 `long_lived: false` and `expires: null`. The server caches the CLI check for 60 seconds and waits at most
 two seconds for a fresh result. Until the first check finishes, it can report `missing`.
-`problem` is a short display string or null. It can describe a provider outage even with `login: "ok"`.
+`problem` is null for `missing`. For `expired`, it reports "Claude refused the stored sign-in." if there is an
+expired-login outage, or "The estimated expiry date has passed." if the date has passed alone. It can describe
+a provider outage even with `login: "ok"`.
 
 Start with an empty body or `{}`. Start waits up to 20 seconds for the authorize URL. Open it in the device's
 browser and poll GET for progress. There is one attempt for the whole server. A concurrent start returns
 `409 refused`, including while the previous attempt is opening or checking. Send `{"restart":true}` to cancel
 that attempt and start a fresh one. An attempt lasts up to ten minutes from start, including verification.
+When the app has no local attempt, it checks GET for a shared attempt in `waiting` or `checking` and resumes
+polling. For `waiting`, it validates the URL and offers to open it.
 
 If the browser shows a code, POST `{"code":"<copied code>"}` and continue polling. Paste the code verbatim
 as one line of printable ASCII without spaces (1–1024 characters). The app can trim surrounding copy-and-paste

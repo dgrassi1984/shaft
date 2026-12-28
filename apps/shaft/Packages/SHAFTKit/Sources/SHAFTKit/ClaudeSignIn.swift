@@ -40,7 +40,22 @@ public final class ClaudeSignIn {
 
     public func refresh() async {
         guard phase == .idle else { return }
-        await readPlan(for: attempt)
+        let current = attempt
+        await readPlan(for: current)
+        guard current == attempt, phase == .idle, available, !Task.isCancelled,
+              let status = try? await client.claudeLogin() else { return }
+        guard current == attempt, phase == .idle, !Task.isCancelled else { return }
+        switch status.state {
+        case .waiting:
+            guard let url = status.url, Self.isAuthorizeURL(url) else { return }
+            phase = .waiting(url)
+        case .checking:
+            phase = .checking
+        case .none, .done, .failed:
+            return
+        }
+        attempt += 1
+        codeSubmitted = false
     }
 
     private func readPlan(for current: Int) async {

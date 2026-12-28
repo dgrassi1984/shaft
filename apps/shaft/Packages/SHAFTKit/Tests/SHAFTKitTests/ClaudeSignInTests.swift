@@ -15,6 +15,7 @@ struct ClaudeSignInTests {
     @Test func followsCheckingToDoneAndRefreshesThePlan() async {
         let server = StubServer { request in
             if request.path == Self.plan { return Self.missing }
+            if request.method == "GET" { return .json(200, #"{"state":"none"}"#) }
             return Self.startResponse
         }
         let signIn = ClaudeSignIn(client: server.client)
@@ -37,18 +38,20 @@ struct ClaudeSignInTests {
         #expect(signIn.plan?.expires == "2027-12-28")
     }
 
-    @Test func submitsTrimmedCodeOnceThenRefreshesThePlan() async throws {
+    @Test func adoptsWaitingAndSubmitsTrimmedCodeOnce() async throws {
         let server = StubServer { request in
             switch (request.method, request.path) {
-            case ("POST", Self.login): Self.startResponse
             case ("POST", Self.login + "/code"): .json(200, #"{"state":"waiting"}"#)
-            case ("GET", Self.login): .json(200, #"{"state":"done"}"#)
-            case ("GET", Self.plan): Self.signedIn
+            case ("GET", Self.login): .json(200, #"{"state":"waiting","url":"\#(Self.authorize)"}"#)
+            case ("GET", Self.plan): Self.missing
             default: Self.notFound
             }
         }
         let signIn = ClaudeSignIn(client: server.client)
-        _ = await signIn.start()
+        await signIn.refresh()
+        #expect(signIn.phase == .waiting(URL(string: Self.authorize)!))
+        #expect(signIn.isPolling)
+        #expect(server.requests.map(\.method) == ["GET", "GET"])
         await signIn.submit(code: " example-code\n")
         #expect(signIn.codeSubmitted)
         await signIn.submit(code: "example-code")
@@ -57,8 +60,74 @@ struct ClaudeSignInTests {
         #expect(requests.count == 1)
         #expect(request.json?["code"] as? String == "example-code")
         #expect(request.url.query == nil)
+        server.setAnswer { request in
+            request.path == Self.plan ? Self.signedIn : .json(200, #"{"state":"done"}"#)
+        }
         await signIn.poll()
         #expect(signIn.plan?.login == .ok)
+    }
+
+    @Test func adoptsCheckingAndPollsToDone() async {
+        let server = StubServer { request in
+            request.path == Self.plan ? Self.missing : .json(200, #"{"state":"checking"}"#)
+        }
+        let signIn = ClaudeSignIn(client: server.client)
+        await signIn.refresh()
+        #expect(signIn.phase == .checking)
+        #expect(signIn.isPolling)
+        server.setAnswer { request in
+            request.path == Self.plan ? Self.signedIn : .json(200, #"{"state":"done"}"#)
+        }
+        await signIn.poll()
+        #expect(signIn.phase == .idle)
+        #expect(signIn.plan?.login == .ok)
+    }
+
+    @Test(arguments: [
+        #"{"state":"none"}"#, #"{"state":"done"}"#, #"{"state":"failed","error":"Code refused."}"#,
+        #"{"state":"waiting","url":"https://claude.ai.example/authorize"}"#,
+    ])
+    func ignoresInactiveOrUntrustedAttempts(_ body: String) async {
+        let server = StubServer { request in
+            request.path == Self.plan ? Self.missing : .json(200, body)
+        }
+        let signIn = ClaudeSignIn(client: server.client)
+        await signIn.refresh()
+        #expect(signIn.phase == .idle)
+        #expect(signIn.problem == nil)
+        #expect(signIn.plan?.login == .missing)
+    }
+
+    @Test(arguments: [404, 503])
+    func loginLookupFailureKeepsThePlanVisible(_ status: Int) async {
+        let server = StubServer { request in
+            request.path == Self.plan ? Self.missing : .json(status, "{}")
+        }
+        let signIn = ClaudeSignIn(client: server.client)
+        await signIn.refresh()
+        #expect(signIn.phase == .idle)
+        #expect(signIn.problem == nil)
+        #expect(signIn.showsPanel)
+        #expect(signIn.plan?.login == .missing)
+    }
+
+    @Test func startWinsAgainstAnInFlightRefresh() async throws {
+        let release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
+        var held = StubServer.Response.json(200, #"{"state":"checking"}"#)
+        held.beforeReply = { for await _ in release.stream { break } }
+        let checking = held
+        let server = StubServer { request in
+            if request.path == Self.plan { return Self.missing }
+            return request.method == "POST" ? Self.startResponse : checking
+        }
+        let signIn = ClaudeSignIn(client: server.client)
+        let refresh = Task { await signIn.refresh() }
+        try #require(await eventually(within: .seconds(3)) { server.requests.contains { $0.path == Self.login } })
+        #expect(await signIn.start()?.absoluteString == Self.authorize)
+        release.continuation.yield(())
+        await refresh.value
+        #expect(signIn.phase == .waiting(URL(string: Self.authorize)!))
     }
 
     @Test func refusedCodeShowsTheServerFailureAndAllowsTryingAgain() async {

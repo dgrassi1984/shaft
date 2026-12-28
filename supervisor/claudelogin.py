@@ -98,10 +98,12 @@ def plan_status() -> dict:
     except (OSError, ValueError):
         outage = None
     reason = str(outage.get("reason", "")) if isinstance(outage, dict) else ""
-    if (expires and expires < date.today()) or reason.startswith("Claude login expired"):
-        login, problem = "expired", "Claude sign-in expired. Renew it in the app’s Settings."
+    if reason.startswith("Claude login expired"):
+        login, problem = "expired", "Claude refused the stored sign-in."
+    elif expires and expires < date.today():
+        login, problem = "expired", "The estimated expiry date has passed."
     elif reason.startswith("Claude login missing") or (not long_lived and not _interactive_login.logged_in_now()):
-        login, problem = "missing", "Sign in to Claude in the app’s Settings."
+        login, problem = "missing", None
     else:
         login = "ok"
         problem = "Claude calls are currently unavailable." if outage else None

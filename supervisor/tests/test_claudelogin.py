@@ -225,7 +225,7 @@ class ClaudePlanRoutesTest(ClaudeFixture, AppTest):
                 mock.patch.object(claudecli, "login_status", return_value={"loggedIn": False}):
             self.assertEqual(self.get(self.plan), {
                 "login": "missing", "long_lived": False, "expires": None,
-                "problem": "Sign in to Claude in the app’s Settings.",
+                "problem": None,
             })
         claudecli.set_oauth_token(OLD_TOKEN)
         expiry = date.today() + timedelta(days=364)
@@ -234,10 +234,12 @@ class ClaudePlanRoutesTest(ClaudeFixture, AppTest):
                 "login": "ok", "long_lived": True, "expires": expiry.isoformat(), "problem": None,
             })
             planchannel.report_failure(planchannel.ChannelFailure("Claude login expired"), mock.Mock(), "claudecode")
-            self.assertEqual(self.get(self.plan)["login"], "expired")
+            status = self.get(self.plan)
+            self.assertEqual((status["login"], status["problem"]), ("expired", "Claude refused the stored sign-in."))
         planchannel.report_success(mock.Mock(), "claudecode")
         with mock.patch.object(claudecli, "token_expiry", return_value=date.today() - timedelta(days=1)):
-            self.assertEqual(self.get(self.plan)["login"], "expired")
+            status = self.get(self.plan)
+            self.assertEqual((status["login"], status["problem"]), ("expired", "The estimated expiry date has passed."))
 
     def test_interactive_plan_status_is_cached_and_yields_to_login_outages(self):
         with mock.patch.object(claudelogin, "_interactive_login", claudelogin._InteractiveLogin()), \
@@ -246,10 +248,11 @@ class ClaudePlanRoutesTest(ClaudeFixture, AppTest):
                 self.assertEqual(self.get(self.plan), {
                     "login": "ok", "long_lived": False, "expires": None, "problem": None,
                 })
-            for state in ("missing", "expired"):
+            for state, problem in (("missing", None), ("expired", "Claude refused the stored sign-in.")):
                 planchannel.report_failure(
                     planchannel.ChannelFailure(f"Claude login {state}"), mock.Mock(), "claudecode")
-                self.assertEqual(self.get(self.plan)["login"], state)
+                plan = self.get(self.plan)
+                self.assertEqual((plan["login"], plan["problem"]), (state, problem))
             status.assert_called_once_with()
 
     def test_slow_interactive_status_can_finish_after_the_plan_response(self):
