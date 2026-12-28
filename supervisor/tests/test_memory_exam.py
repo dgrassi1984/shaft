@@ -61,6 +61,10 @@ class MemoryExamTest(unittest.TestCase):
         self.assertTrue(tied["hit_at_20"])
         split = memory_exam.score(ROW, "- [a] Tuesday\n- [b] Thursday", [], ("", ""))
         self.assertFalse(split["auto_recall"])   # the outdated value alone comes first
+        header = "\n\n---\n(Recalled for this, not on Tuesday:)\n- [Tuesday, notes] Thursday"
+        self.assertTrue(memory_exam.score(ROW, header, [], ("", ""))["auto_recall"])   # only what was recalled counts
+        apart = memory_exam.score({**ROW, "expected": ["pickup.*thursday"]}, "", [], ("- pickup\n- see you Thursday", ""))
+        self.assertFalse(apart["in_context"])   # two unrelated lines are not one fact
         wrapped = memory_exam.score({**ROW, "expected": ["pickup on thursday"], "stale": ["pickup on tuesday"]}, "",
                                     [["notes", "The PICKUP\n  on Thursday"]], ("", ""))
         self.assertEqual(wrapped["first_rank"], 1)   # neither case nor a line break hides an answer
@@ -198,6 +202,9 @@ class MemoryExamTest(unittest.TestCase):
             self.assertTrue(memory_exam.due(NAME, now.replace(day=16)))
             (self.path.parent / "results.jsonl").write_text('{"at":"2026-01-15T01:00:00","status":"invalid"}\n')
             self.assertFalse(memory_exam.due(NAME, now))   # once a night
+            with (self.path.parent / "results.jsonl").open("a") as out:
+                out.write('{}\n{"status":"scored","at":null}\n')
+            self.assertFalse(memory_exam.due(NAME, now))   # a damaged row is passed over
             self.assertTrue(memory_exam.due(NAME, now.replace(day=16)))   # not a week without a score
         with mock.patch.object(memory_exam, "EVERY_DAYS", 0):
             self.assertFalse(memory_exam.due(NAME, now))

@@ -155,6 +155,13 @@ def _ranks(row: dict, passages: list[str]) -> tuple[int | None, int | None]:
     return first, old
 
 
+def _recalled(recall: str) -> list[str]:
+    """The passages of an automatic recall, one a line, without the line that introduces them or their sources. An
+    instance that lays its recall out its own way has every line read."""
+    lines = recall.splitlines()
+    return [re.sub(r"^- \[[^\]]*\] ", "", line) for line in lines if line.startswith("- [")] or lines
+
+
 def _before(expected: int | None, stale: int | None) -> bool:
     return expected is not None and (stale is None or expected < stale)
 
@@ -164,10 +171,10 @@ def score(row: dict, recall: str, hits: list, context: tuple[str, str]) -> dict:
     passed = _before(first, old)
     return {
         "id": row["id"], "first_rank": first, "stale_rank": old,
-        "auto_recall": _before(*_ranks(row, recall.splitlines())),   # one recalled passage a line
+        "auto_recall": _before(*_ranks(row, _recalled(recall))),
         "hit_at_5": passed and first <= 5, "hit_at_20": passed,
         "stale_first": old is not None and not passed,
-        "in_context": any(_found(row["expected"], text) for text in context),
+        "in_context": any(_found(row["expected"], line) for text in context for line in text.splitlines()),
     }
 
 
@@ -301,7 +308,10 @@ def run(name: str, label: str = "", drafts: bool = False, *, scheduled: bool = F
                 context = tuple(safe_read(root, path, "", errors="replace")
                                 for path in ("memory/facts.md", "self/self.md"))
                 data = _returned(_launch(root, real, [q["question"] for q in questions], check), len(questions))
-                outcomes = [score(q, recall, hits, context) for q, (recall, hits) in zip(questions, data)]
+                outcomes = []
+                for q, (recall, hits) in zip(questions, data):
+                    check()
+                    outcomes.append(score(q, recall, hits, context))
             finally:
                 _remove(root)
             result.update(status="scored", outcomes=outcomes, counts=_counts(questions, outcomes))
@@ -318,7 +328,8 @@ def _elapsed(name: str, now: datetime) -> bool:
         return False
     def days(status=None):
         last = next((r for r in reversed(results(name))
-                     if not r.get("drafts") and (status is None or r["status"] == status)), None)
+                     if not r.get("drafts") and (status is None or r.get("status") == status)
+                     and isinstance(r.get("at"), str)), None)
         return None if last is None else (now.date() - datetime.fromisoformat(last["at"]).date()).days
     scored, tried = days("scored"), days()   # an invalid run is tried again the next night, not a week later
     return (scored is None or scored >= EVERY_DAYS) and (tried is None or tried >= 1)

@@ -663,8 +663,8 @@ def serve(poll_s: int = 30) -> int:
                 log(f"scheduler: night replays skipped this tick: {type(e).__name__}: {e}")
             try:
                 _memory_exams(children, now, sleep_due(now, st))
-            except (OSError, ValueError) as e:
-                log(f"scheduler: memory exams skipped this tick: {e}")
+            except Exception as e:   # as above: an unreadable results file never stops the loop
+                log(f"scheduler: memory exams skipped this tick: {type(e).__name__}: {e}")
             if sleep_due(now, st) and "sleep" not in children:
                 children["sleep"] = (_start(["sleep", "--all"]), time.monotonic())
             names = [n for n in instance_names() if not paused(n) and not updating(n, children)]   # not skipped:
@@ -1019,7 +1019,8 @@ def battery_jobs(children: dict, now: datetime, sleeping_due: bool, names: list[
     _, end = battery.window(now)
     stop = [job for job in children if job.startswith("battery ") and (now >= end or sleeping_due)]
     start = [] if sleeping_due else [n for n in names if f"battery {n}" not in children
-                                     and f"night-replay {n}" not in children and due(n, now) and not awake_of(n)]
+                                     and f"night-replay {n}" not in children and f"memory-exam {n}" not in children
+                                     and due(n, now) and not awake_of(n)]
     return stop, start
 
 
@@ -1049,7 +1050,8 @@ def night_replay_jobs(children: dict, now: datetime, sleeping_due: bool, names: 
     _, end = battery.window(now)
     stop = [job for job in children if job.startswith("night-replay ") and (now >= end or sleeping_due)]
     start = [] if sleeping_due else [n for n in names if f"night-replay {n}" not in children
-                                     and f"battery {n}" not in children and not battery_due(n, now)
+                                     and f"battery {n}" not in children and f"memory-exam {n}" not in children
+                                     and not battery_due(n, now)
                                      and due(n, now) and not awake_of(n)]
     return stop, start
 
