@@ -389,6 +389,8 @@ public struct VoiceTurn: Sendable {
         var until: TimeInterval? { audio?.upperBound }
         /// Where its last words are in it, for what the sound was then: a result can cover seconds before them.
         var said: ClosedRange<TimeInterval>?
+        /// Some of the last result was its own voice: speech in the sound may be that.
+        var withOwnVoice = false
         /// When its words last changed.
         var lastSpeechAt: TimeInterval = 0
         /// Started while the instance thought or spoke.
@@ -496,6 +498,7 @@ public struct VoiceTurn: Sendable {
         heard.audio = event.audio
         heard.said = event.words.first.map { min($0.said.lowerBound, event.words.last!.said.upperBound)...event.words.last!.said.upperBound }
             ?? event.audio.map { max($0.lowerBound, $0.upperBound - Self.lastWordS)...$0.upperBound }
+        heard.withOwnVoice = match.matched > 0
         // The transcriber adds a full stop, and confirms its words as final, seconds after you stopped (Italian,
         // 2026-12-10: the final came 2.8 to 4.7 s after the last word): only new words say you are still talking.
         let newWords = Self.normalized(text) != Self.normalized(heard.volatile)
@@ -630,10 +633,12 @@ public struct VoiceTurn: Sendable {
         return noise.noise >= sure
     }
 
-    /// The transcriber's final result hardly heard its one word.
+    /// The transcriber's final result hardly heard its one word, and the sound was not speech either: "Piove", said clearly,
+    /// came at 0.38.
     private var isHardlyHeard: Bool {
         heard.volatile.isEmpty && likelyYours.count < tuning.bargeWords && !likelyYours.contains(where: Self.interrupting.contains)
             && heard.confidence.map { $0 < Self.hardlyHeard } == true
+            && (heard.withOwnVoice || heard.said.map { HeardSound.isSpeech(in: sounds, during: $0) } != true)
     }
 
     /// As things stand, what the speech is held for is no word of yours: none was written down, or one that its final

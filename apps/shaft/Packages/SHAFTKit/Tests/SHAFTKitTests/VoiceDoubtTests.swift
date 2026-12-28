@@ -579,6 +579,15 @@ struct VoiceDoubtTests {
         #expect(turn.handle(.tick(at: 4.1)).contains(.stopReply))
     }
 
+    /// Measured: a word said clearly came with a confidence of 0.38, and the speech went on over it.
+    @Test func aWordHardlyHeardThatSoundsLikeSpeechStopsIt() {
+        var turn = speaking()
+        _ = run(&turn, sound(3.4...3.5, noise: 0.1, speech: 0.9))
+        #expect(turn.handle(heard("Piove.", 4, final: true, sure: 0.38)).contains(.stopReply))
+        var unsure = speaking()
+        #expect(unsure.handle(heard("Piove.", 4, final: true, sure: 0.38)) == [.holdSpeaking(true)])
+    }
+
     /// The result covers three seconds; the cough was at their beginning, the word at their end.
     @Test(arguments: [true, false])
     func aCoughLongBeforeTheWordInTheSameResultSaysNothing(timed: Bool) {

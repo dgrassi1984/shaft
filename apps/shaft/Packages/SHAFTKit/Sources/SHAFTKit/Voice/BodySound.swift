@@ -32,11 +32,18 @@ public struct HeardSound: Sendable, Equatable {
     /// They are kept this long: a final result comes up to 4.2 s after the sound.
     public static let keptS: TimeInterval = 10
 
+    /// Whether somebody was talking during `audio`.
+    static func isSpeech(in sounds: [HeardSound], during audio: ClosedRange<TimeInterval>) -> Bool {
+        near(audio, sounds).contains { $0.speech >= talking }
+    }
+
+    private static func near(_ audio: ClosedRange<TimeInterval>, _ sounds: [HeardSound]) -> [HeardSound] {
+        sounds.filter { $0.during.upperBound > audio.lowerBound - margin && $0.during.lowerBound < audio.upperBound + margin }
+    }
+
     /// The surest of these sounds heard during `audio`; nil when there was none, or somebody was talking.
     static func noise(in sounds: [HeardSound], during audio: ClosedRange<TimeInterval>) -> HeardSound? {
-        let then = sounds.filter {
-            $0.during.upperBound > audio.lowerBound - margin && $0.during.lowerBound < audio.upperBound + margin
-        }
+        let then = near(audio, sounds)
         guard !then.contains(where: { $0.speech >= talking }) else { return nil }
         return then.filter { $0.noise >= likely && $0.speech < noSpeech }.max { $0.noise < $1.noise }
     }
