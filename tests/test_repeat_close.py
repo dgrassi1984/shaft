@@ -1,12 +1,26 @@
 """A live cycle that makes the same call three times in a row still gets a turn to finish."""
+import importlib
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from shaft import agent
-from shaft.llm import Reply
-from shaft.tools import Toolbox
+
+def setUpModule():
+    # Another test of an instance may leave a stand-in for the package in sys.modules.
+    global agent, Reply, Toolbox
+    modules = mock.patch.dict(sys.modules)
+    modules.start()
+    unittest.addModuleCleanup(modules.stop)
+    for name in list(sys.modules):
+        if name == "shaft" or name.startswith("shaft."):
+            del sys.modules[name]
+    agent = importlib.import_module("shaft.agent")
+    Reply = importlib.import_module("shaft.llm").Reply
+    Toolbox = importlib.import_module("shaft.tools").Toolbox
+
 
 LIST = ("list_files", {"path": "."})
 FINISH = ("finish_cycle", {})

@@ -1,11 +1,24 @@
+import importlib
 import json
+import sys
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from shaft import corrections, memory
+
+def setUpModule():
+    # Another test of an instance may leave a stand-in for the package in sys.modules.
+    global corrections, memory
+    modules = patch.dict(sys.modules)
+    modules.start()
+    unittest.addModuleCleanup(modules.stop)
+    for name in list(sys.modules):
+        if name == "shaft" or name.startswith("shaft."):
+            del sys.modules[name]
+    corrections = importlib.import_module("shaft.corrections")
+    memory = importlib.import_module("shaft.memory")
 
 
 NOW = datetime(2026, 12, 17, 9)
