@@ -37,6 +37,12 @@ struct ModelStepView: View {
                 .textFieldStyle(.roundedBorder)
                 .disabled(steps.saving.running || steps.testing.running)
 
+            if let store = session.store, store.claudeSignIn.showsPanel {
+                ClaudeSignInView(signIn: store.claudeSignIn, optional: true)
+                    .id(ObjectIdentifier(store))
+                    .disabled(steps.busy)
+            }
+
             HStack(spacing: Design.Space.s12) {
                 Button(action: save) {
                     HStack(spacing: Design.Space.s8) {
@@ -71,6 +77,7 @@ struct ModelStepView: View {
                 checkBlock(check)
             }
         }
+        .modifier(ClaudePlanRefresh(signIn: session.store?.claudeSignIn))
         .onAppear {
             // Reopened on this step: the card chosen before, saved and tested again (nothing of a check is kept).
             if steps.saved == nil, let kept = setup.state.provider.flatMap(ProviderKind.init(rawValue:)) {

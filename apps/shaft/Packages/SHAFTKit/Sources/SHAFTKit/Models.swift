@@ -1601,6 +1601,28 @@ public struct GoogleClients: Codable, Sendable, Equatable {
 }
 
 /// How the last login started from the app went (`GET /google/<alias>/login`): none, waiting, done or failed.
+public struct ClaudePlanStatus: Decodable, Sendable, Equatable {
+    public enum Login: String, Decodable, Sendable {
+        case ok, expired, missing
+    }
+
+    public let login: Login
+    public let longLived: Bool
+    /// Estimated expiry as a local calendar date (YYYY-MM-DD).
+    public let expires: String?
+    public let problem: String?
+}
+
+public struct ClaudeLoginStatus: Decodable, Sendable, Equatable {
+    public enum State: String, Decodable, Sendable {
+        case none, waiting, checking, done, failed
+    }
+
+    public let state: State
+    public let url: URL?
+    public let error: String?
+}
+
 public struct GoogleLoginState: Codable, Sendable, Equatable {
     public var state: String
     public var granted: [String]?

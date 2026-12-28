@@ -89,7 +89,7 @@ what to do where it can; it is never empty. A few codes carry one or two more fi
 | 403 | `host` | `Host` is not in `web.allowed_hosts()` | — |
 | 403 | `pair_expired` | The pairing token is unknown, used, or older than 10 minutes | — |
 | 403 | `local_pair` | `POST /app/v1/pair` on loopback (§1.2): pair with `shaft web pair --local` | — |
-| 403 | `local_only` | A tailnet device called an instance deletion (§3.3) or setup route (§18) that requires loopback | — |
+| 403 | `local_only` | A tailnet device called a route that requires loopback, such as instance deletion (§3.3), setup (§18), or Claude sign-in (§31) | — |
 | 404 | `not_found` | No such route, instance, chat, turn, attachment, document | — |
 | 405 | `method` | The route exists, the method does not | — |
 | 409 | `refused` | Voice mode off (§6.2), malformed comment post or thread ids, unavailable ratings, or a settings writer, service command, setup verb (§18) or action that refused the request: `web_chat.Refused`, `doc_comments.Refused`, `docs.Refused`, `voices.Refused` (§17), a feedback `ValueError`. The message says why ("it is still replying: stop the reply first") | `POST /setup/instance`: `done`, the steps already completed (§18.1) |
@@ -4186,6 +4186,63 @@ The iPhone also records a `notice` named `watch_sound` each time the Apple Watch
 
 The server adds the platform, version and build as `p`, `v` and `b`. Reports read daily files by local arrival
 date and deduplicate by `(s, q)`. See [interaction log safety](safety.md#native-app-interaction-log).
+
+## 31. Claude plan sign-in
+
+These routes require a paired bearer. `GET /plans/claude` works on loopback and over the tailnet so iPhone, iPad
+and other Macs can show the sign-in state and estimated expiry. All methods on `/plans/claude/login` and
+`/plans/claude/login/code` require loopback on the Mac that runs SHAFT. A tailnet device gets `403 local_only`.
+Paths below are relative to `/app/v1`. All responses have `Cache-Control: no-store`.
+
+| Method | Path | Successful response |
+|---|---|---|
+| GET | `/plans/claude` | 200, `{"login":"ok","long_lived":true,"expires":"2027-12-28","problem":null}` |
+| POST | `/plans/claude/login` | 200, `{"url":"https://claude.ai/oauth/authorize?…"}` |
+| GET | `/plans/claude/login` | 200, `{"state":"waiting","url":"https://claude.ai/oauth/authorize?…","error":null}` |
+| POST | `/plans/claude/login/code` | 200, `{"state":"waiting"}` |
+| DELETE | `/plans/claude/login` | 200, `{"state":"none"}` |
+
+`GET /plans/claude` describes the server’s Claude plan sign-in. `login` is `ok`, `missing`, or `expired`.
+`long_lived` reports whether a stored token is present, even if its login is expired. `expires` is the estimated
+expiry as a local calendar date (`YYYY-MM-DD`), or null when the saved date is unavailable. A past date or a
+recorded expired-login outage gives `expired`. A recorded missing-login outage gives `missing` if no expiry
+applies. With no stored token or recorded login outage, an interactive CLI sign-in gives `ok` with
+`long_lived: false` and `expires: null`. The server caches the CLI check for 60 seconds and waits at most
+two seconds for a fresh result. Until the first check finishes, it can report `missing`.
+`problem` is null for `missing`. For `expired`, it reports "Claude refused the stored sign-in." if there is an
+expired-login outage, or "The estimated expiry date has passed." if the date has passed alone. It can describe
+a provider outage even with `login: "ok"`.
+
+Start with an empty body or `{}`. The worker gives the authorize URL 20 seconds to appear. If the worker
+has not answered within 30 seconds, the request cancels the attempt and returns `409 refused`. Open the URL
+in the server Mac's browser and poll GET for progress. There is one attempt for the whole server.
+A concurrent start returns `409 refused`, including while the previous attempt is opening or checking. Send `{"restart":true}` to cancel
+that attempt and start a fresh one. An attempt lasts up to ten minutes from start, including verification.
+When the app has no local attempt, it checks GET for a shared attempt in `waiting` or `checking` and resumes
+polling. For `waiting`, it validates the URL and offers to open it.
+
+If the browser shows a code, POST `{"code":"<copied code>"}` and continue polling. Paste the code verbatim
+as one line of printable ASCII without spaces (1–1024 characters). The app can trim surrounding copy-and-paste
+whitespace. The server rejects values containing the token prefix `sk-ant-oat`. A successful POST means delivery
+is queued. The browser may complete through a local callback when
+it runs on the server Mac, in which case the app can poll without submitting a code.
+
+| State | `url` | `error` | Meaning |
+|---|---|---|---|
+| `none` | null | null | No attempt is visible, including while its URL is being prepared. |
+| `waiting` | string | null | Complete browser sign-in. The server may also be processing a submitted code. |
+| `checking` | null | null | The server is verifying the new token with one plan turn. |
+| `done` | null | null | The verified token was saved. Refresh `GET /plans/claude`. |
+| `failed` | null | string | Display the error and offer a fresh start. |
+
+DELETE clears the attempt and stops any work still in progress. A restart of the web service also clears
+the attempt. A failed verification leaves the previous token in place. The code and token never appear in a
+response. Treat the authorize URL, including its query, as sensitive and keep it out of app logs.
+
+Malformed payloads return `400 bad_request`, and bodies over 4 KiB return `413 too_large`. Start returns
+`409 refused` if it is already in progress, is cancelled, or cannot provide a URL. Code submission returns
+`409 refused` when no attempt is waiting or a code has already been submitted. A code rejected by Claude
+appears as `failed` in the next GET. Errors use the envelope in §1.5.
 
 ## Appendix A. Implementation notes
 

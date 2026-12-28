@@ -31,6 +31,7 @@ PREFIX = 'claudecode/'
 OAUTH_TOKEN = 'CLAUDE_CODE_OAUTH_TOKEN'
 OAUTH_TOKEN_FD = OAUTH_TOKEN + '_FILE_DESCRIPTOR'
 _REPLACE_TOKEN = 'run claude setup-token, then shaft secrets set ' + OAUTH_TOKEN
+_IN_APP = 'sign in from SHAFT’s Settings on the Mac that runs SHAFT, or '
 
 
 def has_oauth_token() -> bool:
@@ -38,7 +39,9 @@ def has_oauth_token() -> bool:
 
 
 def login_help() -> str:
-    return _REPLACE_TOKEN if has_oauth_token() else 'run shaft claude login'
+    return _IN_APP + (_REPLACE_TOKEN if has_oauth_token() else 'run shaft claude login')
+
+
 
 
 def _token_record(path: Path) -> tuple[dict, date | None]:
@@ -99,8 +102,8 @@ def warn_token_expiry(today: date | None = None) -> None:
         core.log(f'Claude token warning could not be recorded: {e}')
         return
     title = 'Claude token probably expired' if days < 0 else 'Claude token expiring'
-    notify_provider(title, f'Estimated expiry: {expiry.isoformat()}. Run claude setup-token, then '
-                    f'shaft secrets set {OAUTH_TOKEN}.', 'claudecode', core.log)
+    notify_provider(title, f'Estimated expiry: {expiry.isoformat()}. To renew, {_IN_APP}{_REPLACE_TOKEN}.',
+                    'claudecode', core.log)
 
 
 def serves(model):
@@ -124,7 +127,7 @@ def _percent(value):
 HOME, _ = knob("SHAFT_CLAUDE_HOME", str(SUP_DIR / 'claude-home'), Path,
     'private Claude Code configuration and login directory', group='Claude', services=('runs', 'api'))
 BIN, _ = knob("SHAFT_CLAUDE_BIN", str(Path.home() / '.local/bin/claude'), str,
-    'Claude Code CLI executable', group='Claude', services=('runs', 'api'))
+    'Claude Code CLI executable', group='Claude', services=('runs', 'api', 'web'))
 MODELS, _ = knob("SHAFT_CLAUDE_MODELS", 'claudecode/claude-opus-5-5,claudecode/claude-sonnet-5-5', _models,
     'Claude models offered to instances through the Claude plan, comma separated', group='Claude', services=('runs', 'api'))
 WEEKLY_PCT, _ = knob("SHAFT_CLAUDE_WEEKLY_PCT", '85', _percent,

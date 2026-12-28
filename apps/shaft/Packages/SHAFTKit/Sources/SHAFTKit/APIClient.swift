@@ -1466,6 +1466,32 @@ public final class APIClient: Sendable {
         try await get("/app/v1/google/\(alias)/calendars")
     }
 
+    public func claudePlan() async throws -> ClaudePlanStatus {
+        try await get("/app/v1/plans/claude")
+    }
+
+    public func startClaudeLogin(restart: Bool = false) async throws -> URL {
+        struct Response: Decodable { let url: URL }
+        let fields = restart ? ["restart": true] : [:]
+        // Allow the server's 30-second startup refusal time to reach the app.
+        let response: Response = try await post("/app/v1/plans/claude/login", json: fields, timeout: 35)
+        return response.url
+    }
+
+    public func claudeLogin() async throws -> ClaudeLoginStatus {
+        try await get("/app/v1/plans/claude/login")
+    }
+
+    public func submitClaudeLoginCode(_ code: String) async throws -> ClaudeLoginStatus {
+        try await post("/app/v1/plans/claude/login/code", json: ["code": code])
+    }
+
+    public func cancelClaudeLogin() async throws -> ClaudeLoginStatus {
+        let path = "/app/v1/plans/claude/login"
+        let (data, _) = try await send(makeRequest("DELETE", path), path: path)
+        return try Self.decode(data, path: path)
+    }
+
     public func googleClients() async throws -> GoogleClients {
         try await get("/app/v1/google/clients")
     }

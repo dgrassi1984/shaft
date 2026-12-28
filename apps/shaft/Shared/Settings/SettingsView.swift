@@ -796,11 +796,17 @@ private struct ServerPane: View {
                 }
                 .listRowBackground(Color.elevated)
             }
+            if let store = session.store, store.claudeSignIn.showsPanel {
+                ClaudeSignInView(signIn: store.claudeSignIn)
+                    .id(ObjectIdentifier(store))
+                    .listRowBackground(Color.elevated)
+            }
             if let services, let restarter = session.store?.serverRestarter {
                 ServerSection(store: services, restarter: restarter, confirming: $confirmingRestart)
             }
         }
         .settingsForm()
+        .modifier(ClaudePlanRefresh(signIn: session.store?.claudeSignIn))
         .modifier(ServiceSettingsControls(store: services, confirming: $confirmingRestart))
     }
 }

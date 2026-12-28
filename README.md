@@ -125,6 +125,9 @@ Settings lets you turn the check off.
    (0 for a server of your own), so the daily budgets can count it. The app points every model SHAFT uses at that
    provider (`shaft provider use`) and tests each one. If the provider cannot serve a function such as image
    descriptions, that function stays off and the app says why.
+   The step also offers optional [Claude plan sign-in](docs/local-model.md#claude-plan-routing). Select and test
+   one of the three setup providers to continue. After setup, sign in or renew in **Settings → Server → Claude**
+   on the Mac that runs SHAFT. iPhone, iPad and other Macs show the sign-in state and any estimated expiry.
 5. **Your instance**: its name, your name, and its drive (what it is for), started from one of four presets you can
    edit. It is created paused.
 6. **Access**: optional grants cover a folder, the browser, web search (a ScrapeBadger key), a Telegram bot,

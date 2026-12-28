@@ -2078,6 +2078,18 @@ private final class DemoState: @unchecked Sendable {
         return .json(workGroupFields(name, work: work).merging(["work": work]) { _, new in new })
     }
 
+    private func claudeResponse(_ method: String, route: [String]) -> DemoResponse {
+        switch (method, route) {
+        case ("GET", []):
+            let expiry = Calendar.current.date(byAdding: .year, value: 1, to: now) ?? now
+            return .json(["login": "ok", "long_lived": true, "expires": DemoData.day(expiry), "problem": NSNull()])
+        case ("GET", ["login"]), ("POST", ["login"]), ("DELETE", ["login"]), ("POST", ["login", "code"]):
+            return .error(403, code: "local_only", message: "Do this on the Mac that runs SHAFT.")
+        default:
+            return .unavailable
+        }
+    }
+
     func handle(_ request: URLRequest, body: Data) -> DemoResponse {
         lock.withLock {
             completeReplies()
@@ -2087,6 +2099,11 @@ private final class DemoState: @unchecked Sendable {
             let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             func value(_ name: String) -> String? { query.first { $0.name == name }?.value }
             let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
+            if parts.starts(with: ["plans", "claude"]) {
+                var response = claudeResponse(method, route: Array(parts.dropFirst(2)))
+                response.headers["Cache-Control"] = "no-store"
+                return response
+            }
             // Always the api this app needs, so a later app never finds its own demo "too old".
             if parts == ["version"], method == "GET" {
                 return .json(["server": "demo", "api": max(1, ServerCompatibility.minimumServerAPI)])

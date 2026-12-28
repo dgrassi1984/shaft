@@ -196,7 +196,7 @@ struct SetupStepsTests {
                                  opened.add(url)
                                  return opensURL
                              }))
-            server = SetupStub(loopback: loopback)
+            server = SetupStub(loopback: loopback, port: loopback ? 8091 : 8090)
             store = InstancesStore(client: APIClient(credential: server.credential, session: server.session),
                                    outbox: try Outbox(directory: root.appending(path: "outbox")),
                                    drafts: DraftStore(directory: root.appending(path: "drafts")))
@@ -227,6 +227,56 @@ struct SetupStepsTests {
         steps.openLoginPage()
         #expect(f.opened.all == [page, page])
         #expect(steps.loginOpened == false)
+    }
+
+    @Test(arguments: [false, true])
+    func optionalClaudeSignInDoesNotSaveOrCheckTheWizardProvider(loopback: Bool) async throws {
+        let f = try Fixture(step: .model, loopback: loopback)
+        let plan = "/app/v1/plans/claude"
+        let login = plan + "/login"
+        let local = loopback ? f.server : SetupStub(host: "127.0.0.1")
+        f.server.version = .init(200, #"{"api":1,"server":"v0.60.0","local_port":8090,"local_id":"example"}"#)
+        let localAnswer: @Sendable (SetupStub.Request) -> SetupStub.Answer = { request in
+            switch (request.method, request.path) {
+            case ("GET", "/app/v1/local"): .init(200, #"{"local_id":"example"}"#)
+            case ("POST", login): .init(200, #"{"url":"https://claude.ai/oauth/authorize?state=example"}"#)
+            case ("GET", login): .init(200, #"{"state":"done"}"#)
+            case ("GET", plan): .init(200, #"{"login":"ok","long_lived":true}"#)
+            default: .init(404, #"{"error":{"code":"not_found","message":"Not found."}}"#)
+            }
+        }
+        local.answer(localAnswer)
+        if !loopback {
+            f.server.answer { request in
+                request.path == plan ? localAnswer(request) : .init(403, #"{"error":{"code":"local_only","message":"Use loopback."}}"#)
+            }
+        }
+        let steps = f.setup.steps
+        steps.form = ProviderForm(kind: .codex)
+        let signIn = f.store.claudeSignIn
+        await signIn.refresh()
+        #expect(await signIn.start()?.host() == "claude.ai")
+        #expect(!steps.busy)
+        // The stub completes on the first poll. Bound the test if a change prevents completion.
+        let polling = Task { await signIn.follow() }
+        for _ in 0..<200 where signIn.isPolling { try await Task.sleep(for: .milliseconds(5)) }
+        polling.cancel()
+        await polling.value
+        #expect(signIn.plan?.login == .ok)
+        if loopback {
+            #expect(f.server.requests.map(\.path) == [plan, login, login, login, plan])
+        } else {
+            #expect(f.server.requests.map(\.path) == [plan, plan])
+            #expect(local.requests.map(\.path) == ["/app/v1/local", login, login, login])
+            #expect(local.requests.first?.authorization == nil)
+            #expect(local.requests.dropFirst().allSatisfy { $0.authorization == "Bearer d-1.s" })
+        }
+        #expect(try steps.form.request().get() == ProviderRequest(provider: "codex"))
+        #expect(steps.saved == nil)
+        #expect(steps.checked == nil)
+        #expect(!SetupContinue.enabled(.model, SetupContinue.Context(
+            saved: steps.saved, checked: steps.checked, checkPassed: steps.check?.ok == true,
+            current: try steps.form.request().get())))
     }
 
     @Test func theKeyGoesFirstAndIsNeverKept() async throws {
@@ -829,18 +879,21 @@ final class SetupStub: @unchecked Sendable {
     private static let registry = NSLock()
     nonisolated(unsafe) private static var servers: [String: SetupStub] = [:]
     let host: String
+    private let port: Int
+    private var registryKey: String { host == "localhost" ? "\(host):\(port)" : host }
     private let lock = NSLock()
     private var log: [Request] = []
     private var handler: @Sendable (Request) -> Answer = { _ in Answer(404, #"{"error": {"code": "not_found", "message": "no"}}"#) }
 
-    init(loopback: Bool = false) {
-        host = loopback ? "localhost" : "setup-\(UUID().uuidString.lowercased()).test"
-        Self.registry.withLock { Self.servers[host] = self }
+    init(loopback: Bool = false, host: String? = nil, port: Int = 8090) {
+        self.host = host ?? (loopback ? "localhost" : "setup-\(UUID().uuidString.lowercased()).test")
+        self.port = port
+        Self.registry.withLock { Self.servers[registryKey] = self }
     }
-    deinit { Self.registry.withLock { Self.servers[host] = nil } }
+    // No deinit that takes `registry`: a stub that replaces another at the same host frees it with the lock held.
 
     var credential: ServerCredential {
-        ServerCredential(baseURL: URL(string: "http://\(host):8090")!, device: "d-1", secret: "s", name: "mac-app",
+        ServerCredential(baseURL: URL(string: "http://\(host):\(port)")!, device: "d-1", secret: "s", name: "mac-app",
                          login: "local@mac")
     }
 
@@ -854,9 +907,10 @@ final class SetupStub: @unchecked Sendable {
 
     func answer(_ handler: @escaping @Sendable (Request) -> Answer) { lock.withLock { self.handler = handler } }
 
-    fileprivate static func server(for host: String?) -> SetupStub? {
-        guard let host else { return nil }
-        return registry.withLock { servers[host] }
+    fileprivate static func server(for url: URL?) -> SetupStub? {
+        guard let url, let host = url.host else { return nil }
+        let key = host == "localhost" ? "\(host):\(url.port ?? 80)" : host
+        return registry.withLock { servers[key] }
     }
 
     /// `GET /app/v1/version`, answered here and not logged: a server with the setup routes (api 1), which the wizard
@@ -878,11 +932,11 @@ final class SetupStub: @unchecked Sendable {
 }
 
 final class SetupStubProtocol: URLProtocol, @unchecked Sendable {
-    override class func canInit(with request: URLRequest) -> Bool { SetupStub.server(for: request.url?.host) != nil }
+    override class func canInit(with request: URLRequest) -> Bool { SetupStub.server(for: request.url) != nil }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
-        guard let url = request.url, let server = SetupStub.server(for: url.host) else {
+        guard let url = request.url, let server = SetupStub.server(for: url) else {
             client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
             return
         }
