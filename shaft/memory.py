@@ -39,9 +39,11 @@ STOP = set("the and for that this with you are was have not but from they his he
            "what when who will would there their about which into can all one had has were been "
            "di che il la le lo gli una per con non sono del della".split())
 CHUNK = 900
+HIT_CHARS = 1200     # how much of a passage a search shows: a piece of a long message is never longer
 INDEX = Path(".tmp") / "memory-index.json"   # derived from my memory; rebuilt if missing
 BINARY_INDEX = INDEX.with_suffix(".bin")
 CORPUS_CACHE = Path(".tmp/memory-corpus")
+CORPUS_FORMAT = 2     # what the cached passages of a file are made of: another number makes them again
 _VECTOR_RECORD = struct.Struct("<20sI")  # SHA1 bytes, number of native float32 values
 RRF_K = 60                                    # reciprocal rank fusion constant (the usual 60)
 semantic_error = ""                           # why the last search was words-only, if it was
@@ -69,6 +71,28 @@ def _chunks(text: str) -> list[str]:
     if cur:
         out.append(cur)
     return [c.strip() for c in out if c.strip()]
+
+
+def _pieces(text: str, size: int = HIT_CHARS) -> list[str]:
+    """A message whole when it fits, otherwise all of it in pieces of at most `size`, cut between paragraphs or words.
+    A long message was indexed by its first 1,800 characters only: what was said after them could not be found."""
+    if len(text) <= size:
+        return [text]
+    out = []
+    for chunk in _chunks(text):
+        while len(chunk) > size:
+            at = max(chunk.rfind(" ", size // 2, size), chunk.rfind("\n", size // 2, size))
+            at = at if at > 0 else size
+            out.append(chunk[:at].strip())
+            chunk = chunk[at:].strip()
+        if chunk:
+            out.append(chunk)
+    return out
+
+
+def _backup(path: Path) -> bool:
+    """In a folder I named as a backup: copies of notes I still have, or meant to put away. read_file opens them."""
+    return any("backup" in part.casefold() for part in path.parts[:-1])
 
 
 def verdict_rows(root: Path) -> list[dict]:
@@ -222,7 +246,7 @@ def _file_docs(root: Path, path: Path, verdicts: dict, rows: list[dict]) -> list
         for rec in rows:
             if rec.get("kind") == "talk" and rec.get("content"):
                 who = (rec.get("speaker") or "the operator") if rec.get("role") == "user" else "me"
-                docs.append((f"conversation {rec.get('ts', '')} ({who})", rec["content"][:CHUNK * 2]))
+                docs += [(f"conversation {rec.get('ts', '')} ({who})", piece) for piece in _pieces(rec["content"])]
             elif rec.get("kind") == "live":
                 # Never re-index finish.what_happened or finish.learned: my prose can repeat confabulation.
                 intent = rec.get("intent") or {}
@@ -269,7 +293,7 @@ def corpus(root: Path) -> list[tuple[str, str]]:
         _corpus_root = root
     paths = [root / "memory" / name for name in ("journal.md", "facts.md", "facts-archive.md", "digests.md")]
     for folder in ("notes", "skills", "memory/people"):
-        paths.extend(sorted((root / folder).rglob("*.md")))
+        paths.extend(p for p in sorted((root / folder).rglob("*.md")) if not _backup(p.relative_to(root)))
     episodes = sorted((root / "memory" / "episodes").glob("*.jsonl"))
     paths.extend(episodes)
     episode_paths = set(episodes)
@@ -309,6 +333,8 @@ def corpus(root: Path) -> list[tuple[str, str]]:
                 saved = json.loads(shard.read_text())
             except (OSError, ValueError):
                 saved = {}
+            if saved.get("format") != CORPUS_FORMAT:
+                saved = {}
             if saved.get("revision") == repr(key) or (is_episode and saved.get("size")
                                                       and saved.get("verdicts") == repr(verdict_revision)):
                 # An episode file that has grown since keeps an older key here: what was added is read below.
@@ -341,7 +367,7 @@ def corpus(root: Path) -> list[tuple[str, str]]:
                                *surprises.whole_lines(raw))
             _files[path] = cached   # in one step: an interrupted search leaves the file as it was, or as it is
             if not cached.shard_size or not cached.size or cached.size - cached.shard_size > SHARD_STEP:
-                saved = {"revision": repr(key), "docs": cached.docs, "words": cached.words,
+                saved = {"format": CORPUS_FORMAT, "revision": repr(key), "docs": cached.docs, "words": cached.words,
                          "fold_rows": cached.fold_rows, "verdicts": repr(verdict_revision), "size": cached.size,
                          "digest": cached.digest}
                 try:
@@ -665,9 +691,12 @@ def _rankings(root: Path, docs: list[tuple[str, str]], query: str) -> tuple[list
     return found
 
 
-def search(root: Path, query: str, k: int = 5, where=None, agree: bool = False) -> list[Hit]:
+def search(root: Path, query: str, k: int = 5, where=None, agree: bool = False, meaning: float = 1,
+           chars: int | None = HIT_CHARS) -> list[Hit]:
     """`where(source)`: only documents whose source it accepts, ranked among themselves (search_corrections).
-    `agree`: only those that words and meaning both put among their first k, which can be none."""
+    `agree`: only those that words and meaning both put among their first k, which can be none.
+    `meaning`: how much the ranking by meaning weighs beside the one by words. The same text is one hit, however many
+    files hold a copy of it, under the operator's name when he said it. `chars`: how much of a passage a hit holds."""
     global mode
     mode = ""                                 # nothing searched: no claim either way
     root = Path(root)
@@ -677,16 +706,33 @@ def search(root: Path, query: str, k: int = 5, where=None, agree: bool = False) 
     rankings = _rankings(root, docs, query)
     if where is not None:
         rankings = tuple([i for i in ranking if where(docs[i][0])] for ranking in rankings)
-    fused: dict[int, float] = {}
-    for ranking in (rankings[0][:50], rankings[1][:50]):
-        for rank, i in enumerate(ranking):
-            fused[i] = fused.get(i, 0.0) + 1 / (RRF_K + rank + 1)
+    shown_as: dict[str, str] = {}
+    rankings = tuple(_unlike(docs, ranking, shown_as, max(50, k)) for ranking in rankings)
+    fused: dict[str, float] = {}
+    for ranking, weight in ((rankings[0][:50], 1), (rankings[1][:50], meaning)):
+        for rank, text in enumerate(ranking):
+            fused[text] = fused.get(text, 0.0) + weight / (RRF_K + rank + 1)
     if agree and not semantic_error:
         both = set(rankings[0][:k]) & set(rankings[1][:k])
-        fused = {i: score for i, score in fused.items() if i in both}
+        fused = {text: score for text, score in fused.items() if text in both}
     mode = f"words only: semantic search is unavailable — {semantic_error}" if semantic_error else "words + meaning"
     best = sorted(fused.items(), key=lambda kv: -kv[1])[:k]
-    return [Hit(docs[i][0], docs[i][1][:1200], round(score * 1000, 2)) for i, score in best]
+    return [Hit(shown_as[text], text[:chars], round(score * 1000, 2)) for text, score in best]
+
+
+def _unlike(docs: list[tuple[str, str]], ranking: list[int], shown_as: dict[str, str], k: int) -> list[str]:
+    """The first `k` different texts of a ranking, so copies of one do not fill it. `shown_as`: the source each text is
+    shown under, the operator's own when he said it."""
+    out: dict[str, None] = {}
+    for i in ranking:
+        source, text = docs[i]
+        if text not in out:
+            if len(out) == k:
+                break
+            out[text] = None
+        if text not in shown_as or OPERATOR_SAID.search(source) and not OPERATOR_SAID.search(shown_as[text]):
+            shown_as[text] = source
+    return list(out)
 
 
 def _query_hits(root: Path, queries: list[str], shown: str, k: int):
@@ -711,15 +757,61 @@ def _query_hits(root: Path, queries: list[str], shown: str, k: int):
             yield hit
 
 
-def recall(root: Path, query: str | list[str], shown: str = "", k: int = 4, max_chars: int = 1800) -> str:
-    """Recall material absent from my context. A list shares one budget across independently ranked queries."""
+OPERATOR_SAID = re.compile(r"^conversation .*\(the operator\)$|^fact, src operator\b")
+
+
+def _excerpt(text: str, query: set[str], width: int = 400) -> str:
+    """The `width` characters of a passage that hold most of the query's words; its start when none does better."""
+    text = " ".join(text.split())
+    if len(text) <= width:
+        return text
+    starts = [0]
+    for word in WORD.finditer(text):
+        if word[0].lower() in query and word.start() > starts[-1] + width // 8:   # a little of what leads to the word
+            at = max(0, min(word.start() - width // 8, len(text) - width))
+            starts.append(text.rfind(" ", at, word.start()) + 1 or at)
+    start = max(starts[:200], key=lambda at: len(query.intersection(_tokens(text[at:at + width]))))   # the first of equals
+    return ("…" if start else "") + text[start:start + width] + ("…" if start + width < len(text) else "")
+
+
+def _recall_message(root: Path, query: str, shown: str, k: int, max_chars: int, own: int = 2) -> list[str]:
+    """What I remember about a message someone just wrote: `k` short excerpts, each around the message's own words, with
+    `own` places kept for what the operator said himself. A message is a sentence, not a list of keywords, so the
+    ranking by meaning weighs double here."""
+    hits, seen = [], set()
+    for hit in search(root, query, k=50, meaning=2, chars=None):
+        probe = " ".join(hit.text.split()).casefold()
+        if probe and probe not in seen and hit.text.strip()[:120] not in shown:
+            seen.add(probe)
+            hits.append(hit)
+    kept = [i for i, hit in enumerate(hits) if OPERATOR_SAID.search(hit.source)][:min(own, k)]
+    kept += [i for i in range(len(hits)) if i not in kept][:max(0, k - len(kept))]
+    words, picked = set(_tokens(query)), []
+    for i in sorted(kept):
+        line = f"- [{hits[i].source}] {_excerpt(hits[i].text, words)}"
+        if len(line) <= max_chars:
+            max_chars -= len(line)
+            picked.append(line)
+    return picked
+
+
+def recall(root: Path, query: str | list[str], shown: str = "", k: int | None = None,
+           max_chars: int | None = None) -> str:
+    """Recall material absent from my context: for one message up to 10 excerpts, for a list (a cycle's messages) up to
+    4, sharing one budget across independently ranked queries."""
+    if isinstance(query, str):
+        picked = _recall_message(Path(root), query, shown, k or 10, max_chars or 5000)
+    else:
+        picked = _recall_list(Path(root), query, shown, k or 4, max_chars or 1800)
+    if not picked:
+        return ""
+    return ("\n\n---\n(Recalled automatically from my memory for this — possibly relevant, possibly not; "
+            "search_memory finds more:)\n" + "\n".join(picked))
+
+
+def _recall_list(root: Path, queries: list[str], shown: str, k: int, max_chars: int) -> list[str]:
     picked, used = [], 0
-    single = isinstance(query, str)
-    hits = search(Path(root), query, k=k + 8) if single else _query_hits(Path(root), query, shown, k + 8)
-    for h in hits:
-        probe = h.text.strip()[:120]
-        if single and probe and probe in shown:   # keep the single-string recall's original context check
-            continue
+    for h in _query_hits(root, queries, shown, k + 8):
         piece = " ".join(h.text.split())
         piece = piece[:400] + ("…" if len(piece) > 400 else "")
         if used + len(piece) > max_chars:
@@ -728,7 +820,4 @@ def recall(root: Path, query: str | list[str], shown: str = "", k: int = 4, max_
         used += len(piece)
         if len(picked) >= k:
             break
-    if not picked:
-        return ""
-    return ("\n\n---\n(Recalled automatically from my memory for this — possibly relevant, possibly not; "
-            "search_memory finds more:)\n" + "\n".join(picked))
+    return picked

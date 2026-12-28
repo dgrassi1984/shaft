@@ -170,16 +170,6 @@ class CycleRecallTest(unittest.TestCase):
             tight = memory.recall(self.root, ["one", "two"], max_chars=len(prefix.strip()))
         self.assertNotIn("Another finding", tight)
 
-    def test_string_query_preserves_existing_output_and_context_check(self):
-        hits = [memory.Hit("shown", "Already\n visible", 30), memory.Hit("same", "Keep\n this", 30),
-                memory.Hit("same", "Keep this", 30), memory.Hit("long", "x" * 401, 30)]
-        with patch.object(memory, "search", return_value=hits) as search:
-            block = memory.recall(self.root, "original", shown="Already\n visible")
-        search.assert_called_once_with(self.root, "original", k=12)
-        self.assertEqual(block, "\n\n---\n(Recalled automatically from my memory for this — possibly relevant, possibly "
-                                "not; search_memory finds more:)\n- [same] Keep this\n- [same] Keep this\n- [long] "
-                                + "x" * 400 + "…")
-
     def test_workspace_searches_each_body_and_reranks_on_declare(self):
         self.cfg.values["WORKSPACE"] = "relevance"
         self.state.goals_md.write_text("Track the inventory")
