@@ -456,13 +456,13 @@ class WarmRunTest(WarmFixture, unittest.TestCase):
             out.extend((s.reply({"messages": [{"role": "user", "content": self.LONG}, {"role": "user", "content": "slow"}]},
                                 got.append, stops.append), got))
         self.ask(s, "hello")
-        pid, stops, out = s.proc.pid, [], []
+        pid, before, stops, out = s.proc.pid, s.requests, [], []
         os.kill(pid, signal.SIGSTOP)
         self.addCleanup(lambda: alive(pid) and os.kill(pid, signal.SIGKILL))
         with mock.patch.object(runner, "WARM_STOP_GRACE_S", grace), mock.patch.object(runner, "WARM_END_S", 0.5):
             t = threading.Thread(target=ask, daemon=True)
             t.start()
-            self.assertTrue(wait_for(lambda: s.requests == 2))   # past the last look before the write
+            self.assertTrue(wait_for(lambda: s.requests == before + 1))   # past the last look before the write
             time.sleep(0.5)
             then(stops[0], pid)
             t.join(10)
