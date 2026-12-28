@@ -820,6 +820,7 @@ extension WatchModel: WCSessionDelegate {
             if reachable, self.instances.isEmpty { self.refreshInstances() }
             self.retryReceipts()
             self.checkWaiting(immediately: true)
+            if reachable { self.voice.askAgain() }
         }
     }
 

@@ -15,6 +15,8 @@ final class WatchRelay: NSObject {
     private let meetings: IOSMeetingRecorder
     private let uploadMeetings: @MainActor () async -> Void
     private var voiceClips = WatchVoiceClips()
+    /// The last utterance's words, for the watch that asks again because they did not reach it.
+    private var voiceWords: Task<WatchVoiceAnswer, Never>?
     /// How the last thing said on the watch to each instance was said, until those very words come back to be sent.
     private var mannerListeners: [String: MannerListener] = [:]
     private var lastManner: [String: (text: String, manner: SpokenManner)] = [:]
@@ -119,6 +121,10 @@ final class WatchRelay: NSObject {
             answer(WatchVoiceAnswer(error: error))
             return
         }
+        if taken == .again, let voiceWords {
+            Task { answer(await voiceWords.value) }
+            return
+        }
         if part.index == 0 {
             lastManner[part.instance] = nil
             Task { await client.warmTranscription() }
@@ -131,12 +137,13 @@ final class WatchRelay: NSObject {
 
         let background = BackgroundTask(name: "Watch transcription")
         let instance = part.instance
-        let transcribe = Task { @MainActor in
+        let transcribe = Task { @MainActor () -> WatchVoiceAnswer in
             defer {
                 background.onExpiration = nil
                 background.end()
             }
-            guard !Task.isCancelled else { return }
+            let late = WatchVoiceAnswer(error: "Your iPhone ran out of time.")
+            guard !Task.isCancelled else { return late }
             var clip = DictationClip()
             let samples = pcm.withUnsafeBytes { bytes in
                 stride(from: 0, to: bytes.count, by: 2).map {
@@ -146,7 +153,7 @@ final class WatchRelay: NSObject {
             clip.append(int16: samples)
             guard let wav = clip.wavData() else {
                 answer(WatchVoiceAnswer(text: ""))
-                return
+                return WatchVoiceAnswer(text: "")
             }
             let result: WatchVoiceAnswer
             do {
@@ -167,8 +174,11 @@ final class WatchRelay: NSObject {
                 result = WatchVoiceAnswer(error: "Could not transcribe the watch recording.")
             }
             // Expiration already answered if it cancelled this task.
-            if !Task.isCancelled { answer(result) }
+            guard !Task.isCancelled else { return late }
+            answer(result)
+            return result
         }
+        voiceWords = transcribe
         background.onExpiration = {
             transcribe.cancel()
             answer(WatchVoiceAnswer(error: "Your iPhone ran out of time."))

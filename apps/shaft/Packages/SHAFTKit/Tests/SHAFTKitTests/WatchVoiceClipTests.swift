@@ -45,7 +45,8 @@ struct WatchVoiceClipTests {
         #expect(clips.take(first, at: now) == .more)
         #expect(clips.take(middle, at: now) == .more)
         #expect(clips.take(last, at: now) == .whole(Data([1, 2, 3, 4, 5, 6])))
-        #expect(clips.take(last, at: now) == .more)
+        #expect(clips.take(middle, at: now) == .more)
+        #expect(clips.take(last, at: now) == .again)            // its words did not reach the watch
     }
 
     @Test func aNewFirstPartReplacesAnUnfinishedUtterance() {
@@ -64,15 +65,11 @@ struct WatchVoiceClipTests {
         var clips = WatchVoiceClips()
         let part = makePart(0, last: true, pcm: Data())
         #expect(clips.take(part, at: now) == .whole(Data()))
-        #expect(clips.take(part, at: now.addingTimeInterval(60)) == .more)
+        #expect(clips.take(part, at: now.addingTimeInterval(60)) == .again)
     }
 
     @Test func outOfOrderOrInvalidPartsDropTheUtterance() {
-        var otherUtterance = makePart(1)
-        otherUtterance.utterance = UUID()
-        var otherInstance = makePart(1)
-        otherInstance.instance = "other"
-        let invalid = [makePart(-1), makePart(2), otherUtterance, otherInstance, makePart(1, pcm: Data([1])),
+        let invalid = [makePart(-1), makePart(2), makePart(1, pcm: Data([1])),
                        makePart(1, pcm: Data(count: WatchVoicePart.maxBytes + 2))]
         for part in invalid {
             var clips = WatchVoiceClips()
@@ -80,6 +77,20 @@ struct WatchVoiceClipTests {
             #expect(isRefused(clips.take(part, at: now)))
             #expect(isRefused(clips.take(makePart(1, last: true), at: now)))
         }
+    }
+
+    /// The watch gave up on it and began again: a late part of it must not cost the new one (issue 557).
+    @Test func aLatePartOfAnotherUtteranceChangesNothing() {
+        var clips = WatchVoiceClips()
+        #expect(clips.take(makePart(0, pcm: Data([9, 9])), at: now) == .more)
+        var new = makePart(0, pcm: Data([1, 2]))
+        new.utterance = UUID()
+        #expect(clips.take(new, at: now) == .more)
+        #expect(isRefused(clips.take(makePart(1), at: now)))
+        #expect(isRefused(clips.take(makePart(0), at: now)))
+        new.index = 1
+        new.last = true
+        #expect(clips.take(new, at: now) == .whole(Data([1, 2, 1, 2])))
     }
 
     /// The longest turn the watch sends has to fit.
