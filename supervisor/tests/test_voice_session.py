@@ -449,14 +449,18 @@ class WarmRunTest(WarmFixture, unittest.TestCase):
     LONG = "x" * 400_000                                       # more than a pipe holds
 
     def long_unread(self, s, then, grace) -> tuple:
-        """A reply whose line does not fit in the pipe, to an agent that is not reading: `then(stop, pid)` runs
+        """A "slow" reply whose line does not fit in the pipe, to an agent that is not reading: `then(stop, pid)` runs
         half a second into it. (finished in time, its exit code, its events)"""
+        def ask():
+            got = []
+            out.extend((s.reply({"messages": [{"role": "user", "content": self.LONG}, {"role": "user", "content": "slow"}]},
+                                got.append, stops.append), got))
         self.ask(s, "hello")
         pid, stops, out = s.proc.pid, [], []
         os.kill(pid, signal.SIGSTOP)
         self.addCleanup(lambda: alive(pid) and os.kill(pid, signal.SIGKILL))
         with mock.patch.object(runner, "WARM_STOP_GRACE_S", grace), mock.patch.object(runner, "WARM_END_S", 0.5):
-            t = threading.Thread(target=lambda: out.extend(self.ask(s, self.LONG, on_start=stops.append)), daemon=True)
+            t = threading.Thread(target=ask, daemon=True)
             t.start()
             self.assertTrue(wait_for(lambda: stops))
             time.sleep(0.5)
@@ -492,9 +496,9 @@ class WarmRunTest(WarmFixture, unittest.TestCase):
         self.assertTrue(over)
         self.assertIsNone(code, self.logged)
         self.assertEqual(s.proc.pid, pid)
-        self.assertTrue(s.signalled)
+        self.assertEqual(got[-1]["type"], "interrupted")
         sent = json.loads((self.root / ".tmp/requests.jsonl").read_text().splitlines()[-1])
-        self.assertEqual(sent["messages"][-1]["content"], self.LONG)
+        self.assertEqual(sent["messages"][0]["content"], self.LONG)
         self.assertEqual(self.said(self.ask(s, "go on")[1]), f"pid {pid} turn 4: go on")
 
     def test_a_reply_that_fails_midway_leaves_nothing_for_the_next(self):
@@ -511,6 +515,46 @@ class WarmRunTest(WarmFixture, unittest.TestCase):
         _, got = self.ask(s, "next")
         self.assertIn("turn 1: next", self.said(got))
         self.assertNotIn("thinking", self.said(got))
+
+    def test_a_failed_replys_error_is_not_hidden_by_its_clean_up(self):
+        """Bug guarded (Codex review): the clean-up's own error was raised in place of why the reply failed."""
+        s = self.warm()
+        end, failed = s._end_process, []
+
+        def once(why):
+            if not failed:
+                failed.append(why)
+                raise OSError("disk full")
+            end(why)
+        with mock.patch.object(runner, "WARM_END_S", 0.5), mock.patch.object(s, "_end_process", once), \
+                self.assertRaises(KeyError):
+            self.ask(s, "hello", lambda ev: {}["text"])
+        self.assertTrue(any("disk full" in line for line in self.logged))
+        self.assertFalse(runner.is_busy(self.name))
+
+    def test_closing_a_session_stops_a_preparation_that_hangs(self):
+        """Bug guarded (Codex review): with another model picked, the next turn closed this session first, and waited for
+        as long as its preparation hung: that one's Stop had no other caller."""
+        s = self.warm()
+        self.ask(s, "hello")
+        pid = s.proc.pid
+        os.kill(pid, signal.SIGSTOP)
+        self.addCleanup(lambda: alive(pid) and os.kill(pid, signal.SIGKILL))
+        with mock.patch.object(runner, "WARM_STOP_GRACE_S", 0.5), mock.patch.object(runner, "WARM_END_S", 0.5):
+            t = threading.Thread(target=lambda: s.reply({"type": "warm", "again": True, "messages": []}, lambda ev: None),
+                                 daemon=True)
+            t.start()
+            self.assertTrue(wait_for(lambda: s.stop_preparing))
+            closing = threading.Thread(target=lambda: s.close("the chat's model changed"), daemon=True)
+            closing.start()
+            closing.join(8)
+            over = not closing.is_alive()
+            if not over:
+                os.kill(pid, signal.SIGKILL)
+            t.join(10)
+            closing.join(10)
+        self.assertTrue(over)
+        self.assertTrue(s.closed)
 
     def test_the_api_going_away_ends_a_quiet_warm_agent(self):
         """Bug guarded: a stopped API service leaving the agents of its voice sessions running (they are between

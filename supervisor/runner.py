@@ -2999,7 +2999,12 @@ class Warm:
                     finally:
                         _note_fallback(self.model, self.broker)
                 except BaseException:               # its agent is still replying: the next reply would read this one's
-                    self._end_process("its reply failed")   # events, and end at its request_done
+                    try:                            # events, and end at its request_done
+                        self._end_process("its reply failed")
+                    except Exception as e:          # said here: what is raised is why the reply failed
+                        with contextlib.suppress(Exception):
+                            log(f"{self.name}: warm {self.talk_id}: its failed reply's clean-up FAILED: "
+                                f"{type(e).__name__}: {e}")
                     raise
             except RunRefused as e:                 # at launch: nothing ran, nothing to check (as _conversation)
                 if self.proc is None:
@@ -3020,9 +3025,13 @@ class Warm:
 
     def close(self, why: str, wait: bool = True) -> bool:
         """End the session: its process, broker, code copy and registration. Never under a reply: with `wait` False a
-        session that is replying is left as it is (False); with it, the reply is waited for."""
-        if not self.lock.acquire(blocking=wait):
-            return False
+        session that is replying is left as it is (False); with it, the reply is waited for, a preparation stopped: it
+        is for a session that is over, and one that hangs would hold the reply its caller is about to make."""
+        while not self.lock.acquire(timeout=0.5 if wait else 0):
+            if not wait:
+                return False
+            if stop := self.stop_preparing:
+                stop()
         try:
             self.closed = True
             self._end_process(why)
