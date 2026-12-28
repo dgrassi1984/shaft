@@ -127,6 +127,187 @@ class ListingTest(CalendarBase):
         self.assertEqual(cv.window(None, None, date(2026, 12, 4)), (date(2026, 12, 4), date(2026, 12, 17)))
 
 
+class EventDetailsTest(unittest.TestCase):
+    def row(self, **fields):
+        return cv._row("work", ME, WORK_CALS[0], event(**fields))
+
+    def test_operator_response_is_mapped_once(self):
+        for status, expected in [("tentative", "maybe"), ("needsAction", "not answered"), ("declined", "declined"),
+                                 ("accepted", "accepted"), ("unknown", None)]:
+            with self.subTest(status=status):
+                row = self.row(attendees=[{"email": ME, "self": True, "responseStatus": status}])
+                self.assertEqual(row["response"], expected)
+        self.assertIsNone(self.row(attendees=[])["response"])
+        self.assertIsNone(self.row(attendees=[], organizer={"email": ME, "self": True})["response"])
+
+    def test_guests_sorted_before_the_cap_and_all_people_counted(self):
+        guests = [{"email": f"guest{i}@example.com", "displayName": f"Guest {i:03}", "responseStatus": "accepted"}
+                  for i in reversed(range(144))]
+        guests.extend([{"displayName": "Zed", "responseStatus": "tentative"},
+                       {"displayName": "betty", "responseStatus": "tentative", "optional": True},
+                       {"displayName": "Cara", "responseStatus": "needsAction"},
+                       {"displayName": "Devon", "responseStatus": "declined"},
+                       {"email": ME.upper(), "responseStatus": "declined"},
+                       {"email": "lead@example.com", "responseStatus": "unrecognized"}])
+        organizer = {"email": "LEAD@example.com", "displayName": "Lead"}
+        row = self.row(attendees=guests, organizer=organizer)
+        self.assertEqual(len(row["attendees"]), 100)
+        self.assertEqual(row["attendee_counts"], dict(total=150, accepted=144, declined=2, maybe=2, not_answered=1))
+        self.assertEqual(row["organizer"], dict(name="Lead", email="LEAD@example.com", me=False))
+        self.assertEqual(row["attendees"][:2], [
+            dict(name=None, email="lead@example.com", response=None, organizer=True, optional=False, me=False),
+            dict(name=None, email=ME.upper(), response="declined", organizer=False, optional=False, me=True),
+        ])
+        self.assertEqual([a["name"] for a in row["attendees"][2:]], [f"Guest {i:03}" for i in range(98)])
+        self.assertEqual(row["people"], [f"Guest {i:03}" for i in reversed(range(124, 144))])
+        tail = self.row(attendees=guests[-6:] + [{"displayName": "Alex", "responseStatus": "unrecognized"}],
+                        organizer=organizer)["attendees"][2:]
+        self.assertEqual([(a["name"], a["response"], a["optional"]) for a in tail],
+                         [("betty", "maybe", True), ("Zed", "maybe", False), ("Cara", "not answered", False),
+                          ("Alex", None, False), ("Devon", "declined", False)])
+
+    def test_rooms_are_separate_and_hidden_flags_respect_the_organizer(self):
+        rooms = [{"email": "room@example.com", "displayName": "Blue Room", "resource": True},
+                 *[{"email": f"room{i}@example.com", "resource": True} for i in range(12)]]
+        row = self.row(attendees=rooms, guestsCanSeeOtherGuests=False)
+        self.assertEqual(row["rooms"], ["Blue Room"] + [f"room{i}@example.com" for i in range(9)])
+        self.assertEqual((row["attendees"], row["attendee_counts"]["total"], row["people"]), ([], 0, []))
+        self.assertTrue(row["attendees_hidden"])
+        own = dict(organizer={"email": ME.upper()}, guestsCanSeeOtherGuests=False)
+        row = self.row(**own)
+        self.assertEqual(row["organizer"], dict(name=None, email=ME.upper(), me=True))
+        self.assertFalse(row["attendees_hidden"])
+        self.assertTrue(self.row(attendeesOmitted=True, **own)["attendees_hidden"])
+
+    def test_outside_text_is_cleaned_and_bounded(self):
+        marks = "\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\x00\x1f\x7f\x85"
+        row = self.row(summary=f"  A{marks}  {'t' * 200}", location=f"  B{marks}  {'l' * 300}",
+                       organizer={"displayName": f"  A{marks}  B "},
+                       attendees=[{"displayName": f"C{marks}  D", "email": f"e{marks}@example.com"},
+                                  {"resource": True, "displayName": f"Meeting{marks}  Room"}],
+                       attachments=[{"title": f"Plan{marks}  👩‍💻", "fileUrl": "https://example.com/plan"}],
+                       description=f"Keep{marks}\tthis\nline")
+        self.assertEqual((row["title"], row["location"]), ("A " + "t" * 198, "B " + "l" * 298))
+        self.assertEqual(row["organizer"], dict(name="A B", email=None, me=False))
+        self.assertEqual((row["attendees"][0]["email"], row["people"], row["rooms"]),
+                         ("e@example.com", ["C D"], ["Meeting Room"]))
+        self.assertEqual(row["attachments"], [{"title": "Plan 👩‍💻", "url": "https://example.com/plan"}])
+        self.assertEqual(row["description"], "Keep\tthis\nline")
+
+    def test_description_formats_html_and_shows_actual_destinations(self):
+        row = self.row(description='<p>One &amp; two</p><script>hidden</script><style>hidden</style>'
+                                   '<ul><li><a href="http://example.com/actual">https://example.com/other</a></li>'
+                                   '<li><a href="https://example.com/">https://example.com/</a> and '
+                                   '<a href="javascript:alert(1)">label</a></li></ul><br><br><br>Done')
+        self.assertEqual(row["description"], "One & two\n• https://example.com/other (http://example.com/actual)"
+                                             "\n• https://example.com/ and label\n\nDone")
+        self.assertFalse(row["description_cut"])
+        self.assertFalse(self.row(description="x" * 4000)["description_cut"])
+        row = self.row(description="<p>" + ("x" * 4001) + "</p>")
+        self.assertEqual((row["description"], row["description_cut"]), ("x" * 4000, True))
+
+    def test_links_are_checked_without_expanding_join_services(self):
+        meet = "https://meet.google.com/abc-defg-hij"
+        other = "https://video.example.com/meeting"
+        page = "https://calendar.google.com/calendar/event?eid=fixture"
+        row = self.row(conferenceData={"entryPoints": [{"entryPointType": "video", "uri": other}]}, htmlLink=page,
+                       attachments=[{"fileUrl": f"https://example.com/{i}"} for i in range(12)])
+        self.assertEqual((row["join_url"], row["meeting_url"], row["event_url"]), (None, other, page))
+        self.assertEqual(row["attachments"], [dict(title="example.com", url=f"https://example.com/{i}") for i in range(10)])
+        row = self.row(hangoutLink=other, location=meet)
+        self.assertEqual((row["join_url"], row["meeting_url"]), (meet, meet))
+        for url in ("javascript:alert(1)", "http://www.google.com/calendar/event",
+                    "https://user:pass@www.google.com/calendar/event", "https://www.google.com/a\x00b",
+                    "https://www.google.com/a b", "https://www.google.com\\a", "https://www.google.com:bad/a",
+                    "https://[broken", "https:///no-host", "https://www.google.com/" + "a" * 2048):
+            with self.subTest(url=url):
+                row = self.row(hangoutLink=url, htmlLink=url, attachments=[{"fileUrl": url}])
+                self.assertEqual((row["meeting_url"], row["event_url"], row["attachments"]), (None, None, []))
+        self.assertIsNone(self.row(htmlLink="https://www.google.com.example.com/calendar/event")["event_url"])
+
+
+class MalformedEventTest(CalendarBase):
+    def test_wrong_types_in_one_event_leave_it_and_other_events_visible(self):
+        self.events[("work", "me@example.com")].append(
+            event("odd", summary=17, location=["room"], description={"text": "invalid"}, organizer=["invalid"],
+                  attendees=[None, "invalid", {"email": ["invalid"], "displayName": "Sam", "responseStatus": {}}],
+                  conferenceData={"entryPoints": [42, {"entryPointType": "video", "uri": []}]},
+                  hangoutLink=42, htmlLink=["invalid"], attachments={"bad": "type"}, originalStartTime="invalid",
+                  end={"dateTime": "invalid"}))
+        self.events[("work", "me@example.com")].append(
+            {**event("empty", attendees={"bad": "type"}, organizer={"email": {"bad": "type"}},
+                     conferenceData=["invalid"]), "start": "invalid"})
+        listing = self.listing()
+        self.assertIn("e1", [row["event_id"] for row in listing["events"]])
+        row = self.row(listing, "odd")
+        self.assertEqual((row["title"], row["end"]), ("(no title)", row["start"]))
+        for key in ("organizer", "response", "join_url", "meeting_url", "event_url", "description", "location"):
+            self.assertIsNone(row[key], key)
+        self.assertEqual(row["attendees"], [dict(name="Sam", email=None, response=None,
+                                                 organizer=False, optional=False, me=False)])
+        self.assertEqual((row["attachments"], row["description_cut"]), ([], False))
+        empty = self.row(listing, "empty")
+        self.assertEqual((empty["start"], empty["attendees"], empty["organizer"]), ("", [], None))
+
+
+class SharedCalendarTest(unittest.TestCase):
+    def test_on_a_shared_calendar_the_operator_is_their_address_not_the_calendar(self):
+        team = "team@group.calendar.google.com"
+        ev = event("t", organizer={"email": team, "self": True}, guestsCanSeeOtherGuests=False, attendees=[
+            {"email": team, "displayName": "Team", "self": True, "responseStatus": "accepted"},
+            {"email": ME, "responseStatus": "declined"}])
+        row = cv._row("work", ME, WORK_CALS[1], ev)
+        self.assertEqual((row["response"], row["organizer"]["me"], row["attendees_hidden"]), ("declined", False, True))
+        self.assertEqual([(a["email"], a["me"]) for a in row["attendees"]], [(team, False), (ME, True)])
+        self.assertEqual(row["people"], [])
+
+
+class DescriptionTest(unittest.TestCase):
+    def test_addresses_in_angle_brackets_are_kept_not_read_as_tags(self):
+        url = "https://teams.microsoft.com/l/meetup-join/19%3a?a=1"
+        self.assertEqual(cv._description(f"Join<{url}>\nAnn <ann@example.com>")[0],
+                         f"Join<{url}>\nAnn <ann@example.com>")
+        self.assertEqual(cv._description(f"<p>Join <{url}></p>")[0], f"Join <{url}>")
+
+    def test_a_link_shows_where_a_browser_would_go(self):
+        evil, good = "https://evil.example/a", "https://good.example/b"
+        for html, text in [
+                (f'<a href="{evil}" href="{good}">{good}</a>', f"{good} ({evil})"),
+                (f'<a href=" {evil} ">{good}</a>', f"{good} ({evil})"),
+                (f'<p><a href="{evil}"></a>See</p>', f"{evil} See"),
+                (f"<table><tr><td>{evil}</td><td>{good}</td></tr></table>", f"{evil} {good}"),
+                ("<p>https://example.com/a?x=1&region=eu&copy=2</p>", "https://example.com/a?x=1&region=eu&copy=2")]:
+            with self.subTest(html=html):
+                self.assertEqual(cv._description(html)[0], text)
+
+    def test_a_join_link_keeps_a_parameter_that_looks_like_an_entity(self):
+        url = "https://us02web.zoom.us/j/81234567890?region=eu&copy=2"
+        row = cv._row("work", ME, WORK_CALS[0], event("z", description=f"Join: {url}"))
+        self.assertEqual((row["join_url"], row["meeting_url"]), (url, url))
+
+    def test_words_in_angle_brackets_are_not_html(self):
+        for text in ("Deploy the <script> tag, then check logs", "Read the <notes> and bring <agenda>"):
+            self.assertEqual(cv._description(text)[0], text)
+
+    def test_an_address_too_long_to_keep_whole_is_left_out(self):
+        self.assertEqual(cv._description("Join https://example.com/" + "a" * 8000), ("Join", True))
+
+    def test_a_cut_never_leaves_half_an_address(self):
+        url = "https://example.com/" + "a" * 300
+        text, cut = cv._description("x " * 1995 + url + " tail")
+        self.assertTrue(cut and text.endswith(url))
+        self.assertEqual(cv._cut(url + " tail", 300), url)
+        self.assertEqual(cv._cut("ab cd", 3), "ab")
+
+    def test_a_plain_address_keeps_parameters_that_look_like_entities(self):
+        text = "https://example.com/a?x=1&region=eu&copy=2"
+        self.assertEqual(cv._description(text)[0], text)
+        self.assertEqual(cv._description("Q&amp;A &lt;3")[0], "Q&A <3")
+
+    def test_a_location_on_two_lines_keeps_its_words_apart(self):
+        self.assertEqual(cv._line("1 High Street\nLondon\tUK"), "1 High Street London UK")
+
+
 class ThreadTest(CalendarBase):
     def test_opening_an_event_records_it_like_the_pass_and_the_pass_never_opens_a_second(self):
         out = cv.open_thread("wisp", "work", "me@example.com", "e1", False)
