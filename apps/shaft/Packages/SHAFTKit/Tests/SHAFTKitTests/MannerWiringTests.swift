@@ -268,10 +268,10 @@ struct MannerWiringTests {
         #expect(said.answeringSpeechEndedAt == nil)
     }
 
-    @Test func takeSaidExcludesADroppedBackchannelFromTheNextSend() throws {
+    @Test func takeSaidExcludesADroppedNoiseFromTheNextSend() throws {
         var turn = try speakingTurn()
-        let backchannel = turn.run(transcript("okay", at: 3.5, audio: 3.3...3.5), .tick(at: 4.5))
-        #expect(backchannel.isEmpty)
+        let noise = turn.run(transcript("ehm", at: 3.5, audio: 3.3...3.5), .tick(at: 4.5))
+        #expect(noise == [.holdSpeaking(true), .holdSpeaking(false)])
         let nothing = turn.takeSaid()
         #expect(nothing == nil)
 

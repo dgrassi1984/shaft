@@ -107,6 +107,15 @@ public struct TranscriptEvent: Sendable, Equatable {
         self.words = words
         self.confidence = confidence
     }
+
+    /// The first words of `text` were left out: their times go too, so that `count` words are left, each with its own.
+    mutating func keepLast(_ count: Int) {
+        var left = words.reduce(0) { $0 + VoiceTurn.wordCount($1.text) }
+        while left > count, let first = words.first {
+            left -= VoiceTurn.wordCount(first.text)
+            words.removeFirst()
+        }
+    }
 }
 
 /// What the voice screen shows, each with its earcon: listening → you're talking → thinking → speaking → listening.

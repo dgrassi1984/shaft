@@ -16,6 +16,8 @@ struct SpokenTimeline: Sendable {
         var end: TimeInterval?
         /// How long it was held in all.
         var held: TimeInterval = 0
+        /// When it was, each time.
+        var pauses: [ClosedRange<TimeInterval>] = []
     }
 
     struct Match: Equatable {
@@ -34,6 +36,8 @@ struct SpokenTimeline: Sendable {
         /// Those of them that are not the beginning or the end of a longer word playing then either: how a leak is often
         /// misheard ("mor" for "morbido"). A word people interrupt with always counts.
         var strangers: [String] = []
+        /// Those that may be the same word being played, though it is not known closely enough when it was.
+        var doubtful: Set<String> = []
         var longestOther = 0
         var otherIndices: [Int] = []
 
@@ -89,6 +93,7 @@ struct SpokenTimeline: Sendable {
         guard let since = heldAt else { return }
         heldAt = nil
         for index in utterances.indices where utterances[index].end == nil {
+            utterances[index].pauses.append(since...max(since, at))
             let said = (since - utterances[index].start - utterances[index].held) / (pace ?? Self.usualPace)
             for word in utterances[index].words.indices where utterances[index].words[word].at > said {
                 utterances[index].words[word].held += at - since
@@ -113,12 +118,22 @@ struct SpokenTimeline: Sendable {
     }
 
     /// When it was playing, up to `now`, with the time a leak takes to be heard: sound then may be its own.
+    /// Nothing was while it was held: what you said then is yours alone.
     func played(until now: TimeInterval) -> [ClosedRange<TimeInterval>] {
-        utterances.map { $0.start...max($0.start, min(now, ($0.end ?? now) + Self.latest)) }
+        utterances.flatMap { utterance in
+            var pauses = utterance.pauses
+            if let heldAt, utterance.end == nil { pauses.append(heldAt...max(heldAt, now)) }
+            var from = utterance.start, ranges: [ClosedRange<TimeInterval>] = []
+            for pause in pauses {
+                ranges.append(from...max(from, min(now, pause.upperBound, pause.lowerBound + Self.latest)))
+                from = pause.upperBound
+            }
+            if from < now || ranges.isEmpty {
+                ranges.append(from...max(from, min(now, (utterance.end ?? now) + Self.latest)))
+            }
+            return ranges
+        }
     }
-
-    /// `word` is one of the last things played.
-    func says(_ word: String) -> Bool { utterances.suffix(2).contains { $0.words.contains { $0.text == word } } }
 
     /// How a transcriber's result compares with what was playing while it was said.
     /// The last word of a volatile result may be the start of a played word, except for "no" and commands.
@@ -186,11 +201,13 @@ struct SpokenTimeline: Sendable {
             }
         }
         match.others.reverse()
-        match.strangers = match.others.filter { word in
-            VoiceTurn.interrupting.contains(word) || !played.contains {
+        for index in match.otherIndices {
+            let word = heard[index], said = times?[index] ?? min(from, until)...until
+            let then = played.filter { said.upperBound >= $0.from - Self.earliest && said.lowerBound <= $0.to + Self.latest }
+            if then.contains(where: { $0.text == word }) { match.doubtful.insert(word) }
+            if VoiceTurn.interrupting.contains(word) || !then.contains(where: {
                 $0.text.count > word.count && ($0.text.hasPrefix(word) || $0.text.hasSuffix(word))
-                    && until >= $0.from - Self.earliest && min(from, until) <= $0.to + Self.latest
-            }
+            }) { match.strangers.append(word) }
         }
         match.otherIndices.reverse()
         // Every one of the first words found, up to the first that is not.

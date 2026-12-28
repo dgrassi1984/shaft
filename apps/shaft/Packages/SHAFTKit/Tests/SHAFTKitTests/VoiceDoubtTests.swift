@@ -276,6 +276,80 @@ struct VoiceDoubtTests {
         #expect(noise.handle(.captureReset) == [.holdSpeaking(false)])
     }
 
+    // MARK: Codex review of the fixes
+
+    @Test func aStopCutOffByACaptureResetIsNotATurn() {
+        var turn = speaking()
+        _ = turn.handle(heard("stop", 4))
+        #expect(turn.handle(.captureReset).contains(.stopReply))
+        #expect(run(&turn, ticks(4.1...8)) == [])
+        #expect(turn.state == .listening)
+    }
+
+    @Test func aWordHardlyHeardStaysSoAfterACaptureReset() {
+        var turn = speaking()
+        _ = turn.handle(heard("Roma.", 4, final: true, sure: 0.3))
+        #expect(turn.handle(.captureReset) == [.holdSpeaking(false)])
+    }
+
+    /// The times of the words left out went astray: "domani", said long after it was played, was taken for its own.
+    @Test func theWordsAfterAHumKeepTheirTimes() {
+        var turn = speaking()
+        let words = [TranscriptEvent.Word(text: "Ehm ", said: 3.4...3.6), .init(text: "domani", said: 4.1...4.3)]
+        #expect(turn.handle(heard("Ehm domani", 4.6, final: true, sure: 0.95, said: 3.4...4.3, words: words)).contains(.stopSpeaking))
+    }
+
+    @Test func aPieceIsJudgedByItsOwnTime() {
+        var turn = speaking()
+        let words = [TranscriptEvent.Word(text: "Domani ", said: 3.1...3.3), .init(text: "mani", said: 4.1...4.3)]
+        let actions = turn.handle(heard("Domani mani", 4.6, final: true, sure: 0.8, said: 3.1...4.3, words: words))
+        #expect(actions.contains(.stopSpeaking))
+    }
+
+    @Test func theSameWordAgainDoesNotLengthenTheWait() {
+        var turn = speaking()
+        _ = turn.handle(heard("stop", 4))
+        #expect(turn.handle(heard("stop.", 4.5, said: 3.4...3.7)) == [])
+        #expect(turn.handle(.tick(at: 4.65)).contains(.stopSpeaking))
+    }
+
+    @Test func aHumLeftOutDoesNotComeBackWithTheFinal() {
+        var turn = speaking()
+        #expect(turn.handle(heard("Ehm no", 4)).contains(.showTranscript("no")))
+        #expect(turn.handle(heard("Ehm no.", 4.4, final: true, said: 3.4...3.7)) == [.showTranscript("no.")])
+        #expect(run(&turn, ticks(4.5...7)).contains(.send(text: "no.")))
+    }
+
+    /// One result can cover the turn already sent and the noise after it.
+    @Test func aNoiseAfterASentTurnDoesNotSendItAgain() {
+        var turn = VoiceTurn(tuning: testTuning, language: .it, instanceName: "Tundra", chunker: { SpeechChunker(language: .it) })
+        _ = turn.run(.start(at: 0), heard("Roma", 0.8, said: 0.2...0.7), .submit(at: 1),
+                     stream(.draft, 2, text: "Domani hai la riunione con il gruppo alle nove, poi il pranzo. Altro."),
+                     .speechStarted(id: 1, at: 3), .tick(at: 3.9))
+        #expect(turn.handle(heard("Roma Ehm", 4, said: 0.2...3.7)) == [.holdSpeaking(true)])
+        #expect(run(&turn, ticks(4.1...4.8)) == [.holdSpeaking(false)])
+        #expect(turn.handle(heard("Roma Ehm.", 5, final: true, sure: 0.95, said: 0.2...3.7)) == [])
+        #expect(turn.state == .speaking)
+    }
+
+    /// The word comes much later in the reply: no reason to wait for the final.
+    @Test func aWordTheSpeechSaysLaterStopsItAtOnce() {
+        var turn = VoiceTurn(tuning: testTuning, language: .it, instanceName: "Tundra", chunker: { SpeechChunker(language: .it) })
+        _ = turn.run(.start(at: 0), heard("Cosa ho domani", 0.8, final: true), .submit(at: 1),
+                     stream(.draft, 2, text: "Domani hai la riunione con il gruppo alle nove, poi dimmi no. Altro."),
+                     .speechStarted(id: 1, at: 3), .tick(at: 3.9))
+        #expect(turn.handle(heard("no", 4)).contains(.stopSpeaking))
+    }
+
+    @Test func nothingIsPlayedWhileItIsHeld() {
+        var timeline = SpokenTimeline()
+        timeline.started(1, text: "Domani hai la riunione con il gruppo alle nove.", at: 3)
+        timeline.hold(true, at: 4)
+        #expect(timeline.played(until: 6.5) == [3...4.7])
+        timeline.hold(false, at: 6.5)
+        #expect(timeline.played(until: 7) == [3...4.7, 6.5...7])
+    }
+
     @Test func withoutAutoSendANoiseIsForgottenAndAWordStops() {
         var turn = speaking(autoSend: false)
         _ = turn.handle(heard("Ehm", 4))
