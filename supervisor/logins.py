@@ -457,8 +457,12 @@ def _drop_session(entry: dict) -> None:
 
 def _drop_pending(entry: dict) -> None:
     """Forget the code that was asked for; what its answer gave stays masked."""
-    kept = [v for v in (entry.pop("pending", None) or {}).get("kept", {}).values() if len(v) >= KEPT_SECRET]
-    if kept:
+    _keep_masked(entry, (entry.pop("pending", None) or {}).get("kept", {}).values())
+
+
+def _keep_masked(entry: dict, values) -> None:
+    """Values a request around the sign-in gave, masked from now on where they are long enough to be secrets."""
+    if kept := [v for v in values if len(v) >= KEPT_SECRET]:
         entry["seen"] = list(dict.fromkeys([*kept, *entry.get("seen", [])]))[:SEEN_MAX]
 
 
@@ -540,12 +544,16 @@ def secrets_of(entry: dict) -> set[str]:
             for n, how in _places([_parts(r) if rec["login"] else r for r in _carriers(rec)] if rec else []):
                 if n in ("password", "basic"):
                     out.add(_render("{{" + "|".join((n, *how)) + "}}", _credentials(entry)))
+    recipes = [rec for rec in (entry.get("recipe"), entry.get("proposed")) if rec and rec["login"]] if sound(entry) else []
+    chains = {how for rec in recipes for r in _requests(rec["login"]) for n, how in _places(_parts(r))
+              if how and n not in (*CREDENTIALS, "nonce")}      # how a code or a kept value is sent
     pending = [v for v in (entry.get("pending") or {}).get("kept", {}).values() if len(v) >= KEPT_SECRET]
     for token in [*((entry.get("session") or {}).get("tokens") or {}).values(), *cloud_values(entry), *pending,
                   *entry.get("seen", [])]:
         out |= {token, *(f(token) for f in TRANSFORMS.values())}
-        for rec in (entry.get("recipe"), entry.get("proposed")) if sound(entry) else ():
-            for n, how in _places(rec["send"]) if rec and rec["login"] else ():
+        out |= {_render("{{value|" + "|".join(how) + "}}", {"value": token}) for how in chains}
+        for rec in recipes:
+            for n, how in _places(rec["send"]):
                 if n in rec["tokens"]:
                     out.add(_render("{{" + "|".join((n, *how)) + "}}", {n: token}))
     return {v for v in out if v}
@@ -834,6 +842,13 @@ def send_code(name: str, root: Path, key: str) -> None:
         _paused(key, entry)
         if 0 <= time.time() - entry.get("code_at", 0) < MIN_AGE_S:
             raise TooSoon("a code was asked for less than a minute ago: wait for it, or ask again in a minute")
+
+        def asked(store: dict):                  # before it is sent: an answer that never comes may still be a code sent
+            if not is_login(now := store.get(key)) or not same_use(entry, now):
+                return False
+            now["code_at"] = time.time()
+            return True
+        core._change_secrets(root, asked)
         with _logged(name, entry):
             status, rh, raw = _exchange(name, key, entry, ask, {**_credentials(entry), "nonce": secrets.token_hex(8)}, TIMEOUT_S)
         kept, problem, form = _read(entry, ask, status, rh, raw)
@@ -846,8 +861,8 @@ def send_code(name: str, root: Path, key: str) -> None:
                 return False
             for k in ("problem", "answer", "retry_at"):
                 now.pop(k, None)
-            now["code_at"] = time.time()
             if problem:                          # a code sent before this one may still work
+                _keep_masked(now, kept.values())
                 now.update(problem=problem, answer=form, **_pause(status, rh))
             else:
                 _drop_pending(now)
@@ -936,7 +951,10 @@ def _exchange(name: str, key: str, entry: dict, request: dict, values: dict[str,
 
 def _probe(entry: dict, values: dict[str, str]) -> dict:
     """The entry with what this sign-in alone holds, the one-time code too, to mask what is said about it."""
-    more = [v for k, v in values.items() if k == "code" or k not in (*CREDENTIALS, *MADE) and len(v) >= TOKEN_MIN]
+    more = [v for k, v in values.items() if k not in (*CREDENTIALS, *MADE) and len(v) >= TOKEN_MIN]
+    if code := values.get("code"):               # a service may change its case, or read it as a number
+        short = code.lstrip("0")
+        more += {f(c) for c in (code, *([short] if len(short) >= PART_MIN else [])) for f in (str, str.upper, str.lower)}
     return {**entry, "seen": [*more, *entry.get("seen", [])]}
 
 
@@ -975,20 +993,33 @@ def _sign_in(name: str, root: Path, key: str, entry: dict, code: str = "") -> di
     values = {**_credentials(entry), "nonce": secrets.token_hex(8), "code": code, **(entry.get("pending") or {}).get("kept", {})}
     deadline = time.monotonic() + TIMEOUT_S
     left = lambda: max(1.0, deadline - time.monotonic())
+    given: list[str] = []                        # what the preparing requests gave: masked from now on
+
+    def ask(request: dict) -> tuple[int, object, bytes]:
+        try:
+            return _exchange(name, key, entry, request, values, left())
+        except NotReady:                         # no outcome to record, but what was given stays masked
+            if given:
+                core._change_secrets(root, lambda store: is_login(now := store.get(key)) and _keep_masked(now, given) is None)
+            raise
     for request in login.get("before", []):
-        status, rh, raw = _exchange(name, key, entry, request, values, left())
+        status, rh, raw = ask(request)
         kept, problem, form = _read(entry, request, status, rh, raw, values)
+        given += kept.values()
         if problem:
             problem = f"{urllib.parse.urlsplit(request['url']).path}: {problem}"
-            _fail(root, key, entry, status, rh, problem, form)
+            _fail(root, key, entry, status, rh, problem, form, given)
         values |= kept
-    status, rh, raw = _exchange(name, key, entry, login, values, left())
+    status, rh, raw = ask(login)
     answer = _json(raw)
     found = {n: _token(where, rh, answer, PART_MIN if rec.get("mqtt") else TOKEN_MIN) for n, where in rec["tokens"].items()}
     tokens = found if status < 400 else {}       # a refusal's are only masked
     typed = {v for v in secrets_of({**entry, "session": None, "pending": None, "seen": []})}
     if values["password"] and any(v in t for t in tokens.values() for v in typed):   # it would then go in every request
         tokens = {n: "" if any(v in t for v in typed) else t for n, t in tokens.items()}
+    if code:                                     # nor is a code repeated in the answer a session; a short one may be in it by chance
+        used = secrets_of(_probe({"recipe": rec, "hosts": rec["hosts"]}, {"code": code}))
+        tokens = {n: "" if any(v == t or len(v) >= TOKEN_MIN and v in t for v in used) else t for n, t in tokens.items()}
     at_ = time.time()
     if tokens and all(tokens.values()):
         life = rec["lifetime"]
@@ -1000,21 +1031,21 @@ def _sign_in(name: str, root: Path, key: str, entry: dict, code: str = "") -> di
         except (TypeError, ValueError):
             until = None
         new = {"tokens": tokens, "at": at_, **({"until": until} if until and math.isfinite(until) else {})}
-        return _record(root, key, entry, session=new)
+        return _record(root, key, entry, session=new, given=given)
     probe = _probe(entry, values)
     probe["seen"] = [*[v for v in found.values() if v], *probe["seen"]]
     problem, form = _told(probe, status, raw, [rec["tokens"][n] for n, v in tokens.items() if not v])
-    _fail(root, key, entry, status, rh, problem, form)
+    _fail(root, key, entry, status, rh, problem, form, given)
 
 
-def _fail(root: Path, key: str, entry: dict, status: int, rh, problem: str, form: str) -> None:
+def _fail(root: Path, key: str, entry: dict, status: int, rh, problem: str, form: str, given: list[str]) -> None:
     _record(root, key, entry, problem=problem, answer=form, tried=time.time(), count=status != 429 and status < 500,
-            retry_at=_pause(status, rh).get("retry_at", 0))
+            retry_at=_pause(status, rh).get("retry_at", 0), given=given)
     raise NotReady(f"login {key!r} did not work: {problem}. The answer's shape: {form}")
 
 
 def _record(root: Path, key: str, used: dict, *, session: dict | None = None, problem: str = "", answer: str = "",
-            tried: float = 0, count: bool = False, retry_at: float = 0) -> dict:
+            tried: float = 0, count: bool = False, retry_at: float = 0, given: list[str] = ()) -> dict:
     """Write a sign-in's outcome, unless it was changed, filled in again or deleted meanwhile (`used`: as it was).
     Returns the entry to use."""
     out: dict = {}
@@ -1024,6 +1055,7 @@ def _record(root: Path, key: str, used: dict, *, session: dict | None = None, pr
         if not is_login(entry) or not same_use(used, entry):
             return False
         _drop_session(entry)
+        _keep_masked(entry, given)
         for k in ("problem", "answer", "retry_at"):
             entry.pop(k, None)
         if session:

@@ -120,7 +120,7 @@ struct InstanceKeysTests {
         #expect(!form.hasStoredPassword)
         #expect(!form.canSave(saving: false))
         #expect(form.codeInstructions == "api.petshop.example has sent you a code, usually by email or text message.")
-        #expect(server.requests.map(.path) == ["/app/v1/keys/wisp/login"])
+        #expect(server.requests.map(\.path) == ["/app/v1/keys/wisp/login"])
 
         server.answer { _ in
             .init(200, Self.loginJSON(state: "code", code: sent, needs: needs, problem: #""Code 000000 refused.""#))

@@ -876,6 +876,17 @@ class CloudTest(unittest.TestCase):
             self.assertEqual(logins.state(core.read_secrets(self.root)[KEY]), "code")
         self.assertEqual(len(self.https.requests), signed_in)      # nothing was asked of the service
 
+    def test_refusals_of_an_earlier_session_do_not_count_against_a_new_one(self):
+        self.ready()
+        cloud.ready("wisp", self.root, KEY)
+        old = time.time() - cloud.RENEW_S - 1
+        self.change(lambda e: (e["session"].update(at=old), e.update(server_refused={
+            "n": logins.TRIES, "session": old - 100, "at": old, "why": "refused"})))
+        with mock.patch.object(logins, "by_code", return_value=True), self.server("refuse"):
+            self.action(reply_status="unavailable")
+        entry = core.read_secrets(self.root)[KEY]
+        self.assertEqual((entry["server_refused"]["n"], logins.state(entry)), (1, "ready"))
+
     def test_failed_steps_are_bounded(self):
         self.ready()
         self.https.step_status = 503

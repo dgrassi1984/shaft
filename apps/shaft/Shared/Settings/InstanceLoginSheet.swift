@@ -134,6 +134,7 @@ struct InstanceLoginSheet: View {
                             .autocorrectionDisabled()
                             #if os(iOS)
                             .textInputAutocapitalization(.never)
+                            .keyboardType(.numbersAndPunctuation)
                             #endif
                     }
                     .disabled(store.saving)

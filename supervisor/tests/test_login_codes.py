@@ -26,6 +26,7 @@ class CodeService:
     def __init__(self):
         self.asked, self.session, self.send_says, self.down, self.n = [], None, 200, False, 0
         self.said = "invalid code"
+        self.good = lambda sent: sent.get("code") == CODE
         fake = self
 
         class H(BaseHTTPRequestHandler):
@@ -36,7 +37,9 @@ class CodeService:
                 parts = urllib.parse.urlsplit(self.path)
                 raw = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
                 sent = dict(urllib.parse.parse_qsl(parts.query)) | dict(urllib.parse.parse_qsl(raw))
-                fake.asked.append((parts.path, sent, dict(self.headers)))
+                fake.asked.append((parts.path, sent, {k.lower(): v for k, v in self.headers.items()}))
+                if fake.down == "silent":
+                    return
                 status, out = fake.answer(parts.path, sent, self.headers)
                 body = json.dumps(out).encode()
                 self.send_response(status)
@@ -60,18 +63,19 @@ class CodeService:
         if path == "/agreement":
             return 200, {"code": 200, "data": {"majorVersion": 14, "country": "Exampleland"}}
         if path == "/login/code":
-            good = (sent.get("code") == CODE and sent.get("email") == USER and sent.get("major") == "14"
+            good = (self.good(sent) and sent.get("email") == USER and sent.get("major") == "14"
                     and headers.get("x-k") == "signed-" + headers.get("x-ks", "?"))
             if not good:
                 return 200, {"code": 2018, "msg": f"{self.said} {sent.get('code')}"}
             self.n += 1
             self.session = f"sess-{self.n}-abcdef0123456789"
-            return 200, {"code": 200, "data": {"token": self.session}}
+            return 200, {"code": 200, "data": {"token": self.session, "echo": f"for-{sent.get('code')}"}}
         if path == "/forbidden":
             return 401, {"code": 1, "msg": "not for you"}
         if headers.get("X-Session") != self.session:
             return 200, {"code": 2010, "msg": "session over"}
-        return 200, {"food": 1, "note": "Exampleland", "challenge": CHALLENGE}
+        signed = next((h["x-k"] for p, _, h in reversed(self.asked) if p == "/login/code" and "x-k" in h), "")
+        return 200, {"food": 1, "note": "Exampleland", "challenge": CHALLENGE, "signed": signed}
 
     def paths(self):
         return [p for p, _, _ in self.asked]
@@ -156,6 +160,96 @@ class OneTimeCodeTest(CodeCase):
         self.send()
         self.enter()
         self.assertIn('"food": 1', self.get())
+
+    def test_what_a_preparing_request_gave_is_masked_in_every_later_answer(self):
+        self.ready()
+        self.send()
+        self.enter()
+        signed = next(h["x-k"] for p, _, h in self.codes.asked if p == "/login/code")
+        self.assertGreater(len(signed), logins.KEPT_SECRET)
+        said = self.get()
+        self.assertIn("signed", said)            # the service did repeat it
+        self.assertNotIn(signed, said)
+        self.assertIn("Exampleland", said)       # a short one is no secret
+
+    def test_a_code_repeated_in_the_answer_is_never_stored_as_a_session(self):
+        self.ready(tokens={"session": "data.echo"})
+        self.send()
+        with self.assertRaises(logins.NotReady):
+            self.enter()
+        self.assertNotIn(CODE, json.dumps(self.entry()))
+        self.assertIsNone(self.entry().get("session"))
+
+    def test_a_code_is_masked_however_it_was_sent_or_is_repeated(self):
+        rec = self.recipe()
+        rec["login"]["form"]["code"] = "{{code|md5|base64}}"
+        self.ready(login=rec["login"])
+        self.send()
+        with self.assertRaises(logins.NotReady):
+            self.enter()
+        sent = self.codes.asked[-1][1]["code"]
+        self.assertIn(self.codes.said, self.entry()["problem"])
+        self.assertNotIn(sent, json.dumps(self.entry()))
+        probe = logins._probe(self.entry(), {"code": "00ab12"})
+        self.assertNotRegex(logins.mask_text(probe, "00AB12 / ab12 / AB12"), "(?i)ab12")
+
+    def test_a_code_repeated_as_it_was_sent_is_no_session_either(self):
+        rec = self.recipe()
+        rec["login"]["form"]["code"] = "{{code|md5|base64}}"
+        self.ready(login=rec["login"], tokens={"session": "data.echo"})
+        self.codes.good = lambda sent: True
+        self.send()
+        with self.assertRaises(logins.NotReady):
+            self.enter()
+        self.assertNotIn(self.codes.asked[-1][1]["code"], json.dumps(self.entry()))
+        self.assertIsNone(self.entry().get("session"))
+
+    def test_what_a_preparing_request_gave_stays_masked_when_the_next_one_has_no_answer(self):
+        self.ready()
+        self.send()
+        exchange = logins._exchange
+
+        def lost(name, key, entry, request, *a):
+            if request["url"].endswith("/login/code"):
+                raise logins.NoAnswer("lost")
+            return exchange(name, key, entry, request, *a)
+        with mock.patch.object(logins, "_exchange", lost), self.assertRaises(logins.NoAnswer):
+            self.enter()
+        signed = "signed-" + next(s["s"] for p, s, _ in self.codes.asked if p == "/key/sign")
+        self.assertIn(signed, logins.secrets_of(self.entry()))
+        self.enter()                             # nothing counted, and the code still works
+        self.assertEqual(self.state(), "ready")
+
+    def test_a_failed_code_request_keeps_what_it_gave_masked(self):
+        self.codes.send_says = 9002
+        rec = self.recipe()
+        rec["login"]["code"]["keep"] = {"challenge": "data.challenge"}
+        rec["login"]["form"]["challenge"] = "{{challenge}}"
+        self.ready(login=rec["login"])
+        with self.assertRaises(logins.NotReady):
+            self.send()
+        self.assertIn(CHALLENGE, logins.secrets_of({**self.entry(), "pending": None}))
+
+    def test_a_minute_passes_between_codes_even_when_no_answer_came_or_the_login_was_saved_meanwhile(self):
+        self.ready()
+        self.codes.down = "silent"
+        with self.assertRaises(logins.NoAnswer):
+            self.send()
+        self.codes.down = False
+        with self.assertRaises(logins.TooSoon):
+            self.send()
+        self.assertEqual(self.codes.paths(), ["/code/send"])
+        self.later()
+        exchange = logins._exchange
+
+        def saved_meanwhile(*a, **k):
+            core._change_secrets(self.root, lambda s: s["petshop"].update(filled="another device"))
+            return exchange(*a, **k)
+        with mock.patch.object(logins, "_exchange", saved_meanwhile), self.assertRaises(logins.NotReady):
+            self.send()
+        with self.assertRaises(logins.TooSoon):
+            self.send()
+        self.assertEqual(self.codes.paths(), ["/code/send"] * 2)
 
     def test_a_lifetime_over_waits_for_the_operator(self):
         self.ready(lifetime=3600)

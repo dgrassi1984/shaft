@@ -292,7 +292,7 @@ struct FixtureTests {
         """#.utf8)
         let decoder = SHAFTJSON.decoder()
         let listed = try decoder.decode(InstanceKeys.self, from: payload)
-        #expect(listed.keys.map(.name) == ["lightbulb", "null-code", "malformed-code"])
+        #expect(listed.keys.map(\.name) == ["lightbulb", "null-code", "malformed-code"])
         let login = try #require(listed.keys.first?.login)
         #expect(login.state == "code")
         #expect(login.needs == ["username"])
