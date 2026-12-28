@@ -168,7 +168,11 @@ extension ChatLink {
 
     @MainActor
     private static func mapsDestination(_ url: URL) -> URL {
+        #if os(iOS)
         let destination = UXApp.mapsURL(url)
+        #else
+        let destination = url                        // UXApp is not in the Mac test target
+        #endif
         if let shape = MapLinks.shape(destination) { NSLog("SHAFT Maps: text %@", shape) }
         return destination
     }
