@@ -691,12 +691,13 @@ def _query_hits(root: Path, queries: list[str], shown: str, k: int):
     sources, passages = set(), set()
     for row in zip_longest(*rankings):
         for hit in row:
-            if hit is None or hit.source in sources:
+            if hit is None or hit.source in sources:   # one passage per file or cycle, but every fact is its own
                 continue
             probe = " ".join(hit.text.split()).casefold()[:120]
             if not probe or probe in passages or probe in shown_flat:
                 continue
-            sources.add(hit.source)
+            if ", src " not in hit.source:
+                sources.add(hit.source)
             passages.add(probe)
             yield hit
 

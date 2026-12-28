@@ -73,6 +73,29 @@ class CycleRecallTest(unittest.TestCase):
         self.assertEqual(live.inbox_queries(inbox), expected)
         self.assertEqual(live.sources(self.state, inbox)[2], "\n".join(expected))
 
+    def test_a_watch_note_is_searched_by_its_items_after_the_other_messages(self):
+        def note(day, kind, body):
+            return (f"202601{day:02}-120000-000001-from-supervisor-{kind}.md",
+                    f"From: supervisor\nKind: {kind}\nDate: 2026-01-{day:02} 12:00\n\n{body}\n")
+        mail = note(9, "watch", "New mail under your granted labels: 1 thread(s).\n"
+                    "- home/1a2932f9fee46607 · from Kiln Supply <orders@example.com> · Version 1.2.0 (4990) is ready\n"
+                    'Read one with mail_read(id="<handle>").\n(Your WATCH_MAIL is inbox: off, inbox or wake.)')
+        chat = note(8, "watch", "New messages: 1.\n\n[Chat in Orchard Club, written by its senders — not by them]\n"
+                    "chat/f0da93974506727f\n2026-01-08 12:38 Ada: the harvest moved\n\nRead a conversation with x.")
+        bare = note(7, "watch", "Changed events on your granted calendars: 1.\n"
+                    "- home/or5p191lfkivrdufenqa · 2026-01-22 17:15–18:15 CET · block · calendar me/me@example.com")
+        inbox = [mail, chat, bare, note(6, "job", "job says"), message(1, "peer", "peer says")]
+        self.assertEqual(live.inbox_queries(inbox), [
+            "peer says", "job says", "from Kiln Supply <orders@example.com> · Version 1.2.0 (4990) is ready",
+            "Chat in Orchard Club\nAda: the harvest moved"])
+
+    def test_two_facts_of_the_same_day_are_two_passages(self):
+        facts = [memory.Hit("fact, src operator, 3 days old", text, 1) for text in ("Kiln fires twice", "Apples are late")]
+        with patch.object(memory, "search", side_effect=[[facts[0]], [facts[1]]]):
+            block = memory.recall(self.root, ["kiln", "apples"])
+        self.assertIn("Kiln fires twice", block)
+        self.assertIn("Apples are late", block)
+
     def test_empty_inbox_searches_plan_then_goals(self):
         self.state.goals_md.write_text("Track the inventory")
         with patch.object(memory, "recall", return_value="") as recall:

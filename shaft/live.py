@@ -331,10 +331,32 @@ def opening(cfg, state: State, toolbox: Toolbox) -> str:
     return system
 
 
+WATCH_ITEM = re.compile(r"- |\[|\d{4}-\d\d-\d\d ")   # a watch note's own lines; the others say how to read one
+WATCH_NOISE = re.compile(r", written by its senders\b.*|\b\w+/[\w/]*\w{8,}|\bcalendar \S+@\S+"
+                         r"|\b\d{4}-\d\d-\d\d\b|\b\d\d:\d\d(?:–\d\d:\d\d)?(?: CES?T)?\b")
+
+
+def _subject(kind: str, body: str) -> str:
+    """What a message is about, for a search. A watch note is one sentence of frame, the same every time, around a sender
+    and a title: searched whole it finds only my earlier notes about watch notes. Its items stay, without their
+    handles and times; one with nothing else to say is not searched."""
+    if kind != "watch":
+        return body
+    lines = (" ".join(WATCH_NOISE.sub(" ", line).split()) for line in body.splitlines() if WATCH_ITEM.match(line))
+    text = "\n".join(dict.fromkeys(line.strip(" -·[") for line in lines))   # a moved series says its title once
+    return text if len(re.findall(r"[^\W\d_]{3,}", text)) >= 2 else ""
+
+
 def inbox_queries(inbox: list[tuple[str, str]]) -> list[str]:
-    """Up to four nonempty bodies, operator messages first and newest first within each group."""
-    ordered = sorted(inbox, key=lambda message: (from_operator(message[0]), message[0]), reverse=True)
-    return [body for _, text in ordered if (body := headers(text)[1])][:4]
+    """What up to four messages are about: the operator's first, then what others and I wrote, then my jobs' and the
+    watches' notes, newest first within each."""
+    found = []
+    for name, text in inbox:
+        fields, body = headers(text)
+        kind = dict(fields).get("Kind", "")
+        if body := _subject(kind, body):
+            found.append((3 if from_operator(name) else {"job": 1, "watch": 0}.get(kind, 2), name, body))
+    return [body for _, _, body in sorted(found, reverse=True)[:4]]
 
 
 def _cycle_sources(state: State, inbox: list[tuple[str, str]]) -> tuple[str, str, list[str]]:
