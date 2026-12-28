@@ -31,7 +31,7 @@ PREFIX = 'claudecode/'
 OAUTH_TOKEN = 'CLAUDE_CODE_OAUTH_TOKEN'
 OAUTH_TOKEN_FD = OAUTH_TOKEN + '_FILE_DESCRIPTOR'
 _REPLACE_TOKEN = 'run claude setup-token, then shaft secrets set ' + OAUTH_TOKEN
-_IN_APP = 'sign in from the app’s Settings, or '
+_IN_APP = 'sign in from SHAFT’s Settings on the Mac that runs SHAFT, or '
 
 
 def has_oauth_token() -> bool:

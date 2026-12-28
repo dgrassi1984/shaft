@@ -1,12 +1,12 @@
 import Foundation
 import Observation
 
-/// Sign in to the paired server's Claude plan. The view owns the polling task so it can pause in the background.
+/// Read the paired server's Claude plan and sign in through its verified loopback connection.
 @MainActor
 @Observable
 public final class ClaudeSignIn {
     public enum Phase: Equatable {
-        case idle, starting, waiting(URL), checking, cancelling, confirmRestart, failed
+        case elsewhere, idle, starting, waiting(URL), checking, cancelling, confirmRestart, failed
     }
 
     public enum Problem: Equatable {
@@ -16,20 +16,36 @@ public final class ClaudeSignIn {
 
     public private(set) var plan: ClaudePlanStatus?
     public private(set) var available = true
-    public private(set) var phase: Phase = .idle
+    public private(set) var phase: Phase
     public private(set) var problem: Problem?
     public private(set) var submitting = false
     public private(set) var codeSubmitted = false
 
     @ObservationIgnored private let client: APIClient
+    @ObservationIgnored private let locate: (@MainActor () async -> APIClient?)?
+    private var loginClient: APIClient?
     @ObservationIgnored private var attempt = 0
     @ObservationIgnored private var polling = false
 
-    public init(client: APIClient) {
+    public convenience init(client: APIClient) {
+        #if os(macOS)
+        self.init(client: client, locate: {
+            if PairingLoss.isLoopback(client.credential.baseURL) { return client }
+            return await LocalServer.loopback(credential: client.credential, client: client, transport: client.session)
+        })
+        #else
+        self.init(client: client, locate: nil)
+        #endif
+    }
+
+    init(client: APIClient, locate: (@MainActor () async -> APIClient?)?) {
         self.client = client
+        self.locate = locate
+        phase = locate == nil ? .elsewhere : .idle
     }
 
     public var showsPanel: Bool { available && (plan != nil || problem != nil) }
+    public var canSignIn: Bool { loginClient != nil }
 
     public var isPolling: Bool {
         switch phase {
@@ -39,11 +55,27 @@ public final class ClaudeSignIn {
     }
 
     public func refresh() async {
-        guard phase == .idle else { return }
+        guard phase == .idle || phase == .elsewhere else { return }
         let current = attempt
         await readPlan(for: current)
-        guard current == attempt, phase == .idle, available, !Task.isCancelled,
-              let status = try? await client.claudeLogin() else { return }
+        // "elsewhere" is asked again: the server on this Mac may only have been restarting.
+        guard let locate, current == attempt, phase == .idle || phase == .elsewhere,
+              available, plan != nil, !Task.isCancelled else { return }
+        let local = await locate()
+        guard current == attempt, phase == .idle || phase == .elsewhere, !Task.isCancelled else { return }
+        guard let local else {
+            moveElsewhere()
+            return
+        }
+        loginClient = local
+        phase = .idle
+        let status: ClaudeLoginStatus
+        do {
+            status = try await local.claudeLogin()
+        } catch {
+            if current == attempt, phase == .idle, !Task.isCancelled { _ = handleLocalOnly(error) }
+            return
+        }
         guard current == attempt, phase == .idle, !Task.isCancelled else { return }
         switch status.state {
         case .waiting:
@@ -79,8 +111,15 @@ public final class ClaudeSignIn {
         phase = .starting
         problem = nil
         codeSubmitted = false
+        let local: APIClient?
+        if let loginClient { local = loginClient } else { local = await locate?() }
+        guard let local else {
+            moveElsewhere()
+            return nil
+        }
+        loginClient = local
         do {
-            let url = try await client.startClaudeLogin(restart: restart)
+            let url = try await local.startClaudeLogin(restart: restart)
             guard Self.isAuthorizeURL(url) else {
                 fail(.invalidPage)
                 return nil
@@ -88,7 +127,7 @@ public final class ClaudeSignIn {
             phase = .waiting(url)
             return url
         } catch {
-            if hideIfUnsupported(error) { return nil }
+            if handleLocalOnly(error) || hideIfUnsupported(error) { return nil }
             if !restart, let api = APIError.from(error), api.status == 409 {
                 if case .server = api { problem = .server(api.message) }
                 phase = .confirmRestart
@@ -117,12 +156,12 @@ public final class ClaudeSignIn {
     }
 
     func poll() async {
-        guard isPolling, !polling, !submitting, !Task.isCancelled else { return }
+        guard let loginClient, isPolling, !polling, !submitting, !Task.isCancelled else { return }
         polling = true
         defer { polling = false }
         let current = attempt
         do {
-            let status = try await client.claudeLogin()
+            let status = try await loginClient.claudeLogin()
             guard current == attempt, isPolling, !Task.isCancelled else { return }
             if problem == .progress { problem = nil }
             switch status.state {
@@ -146,7 +185,8 @@ public final class ClaudeSignIn {
                 fail(.lost)
             }
         } catch {
-            guard current == attempt, isPolling, !Task.isCancelled, !hideIfUnsupported(error) else { return }
+            guard current == attempt, isPolling, !Task.isCancelled else { return }
+            if handleLocalOnly(error) || hideIfUnsupported(error) { return }
             if APIError.from(error)?.isRetryable == true {
                 if problem == nil { problem = .progress }
             } else {
@@ -156,7 +196,7 @@ public final class ClaudeSignIn {
     }
 
     public func submit(code: String) async {
-        guard case .waiting = phase, !submitting, !codeSubmitted else { return }
+        guard let loginClient, case .waiting = phase, !submitting, !codeSubmitted else { return }
         let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (1...1024).contains(trimmed.utf8.count),
               trimmed.utf8.allSatisfy({ (0x21...0x7e).contains($0) }),
@@ -168,28 +208,28 @@ public final class ClaudeSignIn {
         problem = nil
         defer { submitting = false }
         do {
-            _ = try await client.submitClaudeLoginCode(trimmed)
+            _ = try await loginClient.submitClaudeLoginCode(trimmed)
             codeSubmitted = true
         } catch {
             // A refused POST can have raced a browser callback. Polling still determines the final result.
-            if !hideIfUnsupported(error), case .waiting = phase { problem = .code }
+            if !handleLocalOnly(error), !hideIfUnsupported(error), case .waiting = phase { problem = .code }
         }
     }
 
     public func cancel() async {
-        guard isPolling, !submitting else { return }
+        guard let loginClient, isPolling, !submitting else { return }
         let previous = phase
         attempt += 1
         phase = .cancelling
         problem = nil
         do {
-            _ = try await client.cancelClaudeLogin()
+            _ = try await loginClient.cancelClaudeLogin()
             codeSubmitted = false
             // The token may already have been saved before the server processed DELETE.
             await readPlan(for: attempt)
             phase = .idle
         } catch {
-            if !hideIfUnsupported(error) {
+            if !handleLocalOnly(error), !hideIfUnsupported(error) {
                 phase = previous
                 problem = .cancel
             }
@@ -201,12 +241,25 @@ public final class ClaudeSignIn {
         phase = .failed
     }
 
+    private func moveElsewhere() {
+        loginClient = nil
+        problem = nil
+        codeSubmitted = false
+        phase = .elsewhere
+    }
+
+    private func handleLocalOnly(_ error: any Error) -> Bool {
+        guard let api = APIError.from(error), api.status == 403, api.code == "local_only" else { return false }
+        moveElsewhere()
+        return true
+    }
+
     private func hideIfUnsupported(_ error: any Error) -> Bool {
         guard APIError.from(error)?.status == 404 else { return false }
         available = false
         plan = nil
         problem = nil
-        phase = .idle
+        if phase != .elsewhere { phase = .idle }
         return true
     }
 

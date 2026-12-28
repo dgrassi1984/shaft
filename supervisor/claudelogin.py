@@ -170,16 +170,25 @@ class Login:
                 raise Refused("The web service is stopping.")
             with self._lock:
                 active = self._worker is not None and self._worker.is_alive()
+                if active and self._attempt.stop.is_set():
+                    raise Refused("Claude sign-in is still stopping. Try again.")
                 busy = active and self._attempt.state not in ("done", "failed")
             if busy and not restart:
-                raise Refused("Claude sign-in is already in progress, possibly on another device.")
+                raise Refused("Claude sign-in is already in progress.")
             self._cancel()
             row = _Attempt()
             with self._lock:
                 self._attempt = row
                 self._worker = threading.Thread(target=self._run, args=(row,), daemon=True, name="claude-login")
                 self._worker.start()
-        row.ready.wait()
+        if not row.ready.wait(URL_WAIT_S + 10):
+            message = "Claude sign-in did not open. Try again."
+            with self._lock:
+                # Stop this attempt only. The worker may still be unwinding.
+                row.stop.set()
+                row.code = row.url = None
+                row.state, row.error = "failed", message
+            raise Refused(message)
         with self._lock:
             if row.stop.is_set():
                 raise Refused("Claude sign-in was cancelled.")
@@ -247,8 +256,9 @@ class Login:
             return
         except Exception as exc:
             with self._lock:
-                row.error = str(exc) if isinstance(exc, _Failed) else "Claude sign-in could not finish. Try again."
-                row.state = "failed"
+                if not row.stop.is_set():
+                    row.error = str(exc) if isinstance(exc, _Failed) else "Claude sign-in could not finish. Try again."
+                    row.state = "failed"
         finally:
             with self._lock:
                 row.code = None
@@ -313,6 +323,8 @@ class Login:
                 match = URL.search(clean)
                 if match and TOKEN_PREFIX not in match[0] and (match.end() < len(clean) or complete):
                     with self._lock:
+                        if row.stop.is_set():
+                            raise _Cancelled
                         row.url = match[0].decode("ascii")
                         row.state = "waiting"
                         row.ready.set()

@@ -360,6 +360,8 @@ to open the relayed `url` once and shows the page link and `code` with copy cont
 while waiting. If the page is still missing after 20 seconds, it shows a notice and the executable path from `codex`.
 A final `ok` reports success or carries an `error`. Cancel terminates the command, which stops Codex.
 The Model step also offers optional Claude sign-in. Continue after saving and testing the chosen setup provider.
+After setup, sign in or renew in **Settings → Server → Claude** on the Mac that runs SHAFT. iPhone, iPad and
+other Macs show the sign-in state and estimated expiry when available.
 The Access step grants the
 non-Google rows through `/access/<n>`, `/setup/secret` and `/setup/telegram*`. The optional **Signal and WhatsApp**
 row guides the operator through Full Disk Access for SHAFT and **Always Allow** for Signal on the server Mac.

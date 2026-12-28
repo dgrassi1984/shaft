@@ -190,8 +190,9 @@ web UI pages keep every tailnet check, and answer no one until `shaft web on` re
   an inherited pipe. Only the pipe's descriptor number appears in the child environment. The Google client's JSON
   goes on the stdin of `shaft google client`,
   which the app runs as a local process.
-- **Claude plan sign-in.** Any paired device can start or renew Claude plan sign-in through
-  [the app API](docs/app-api.md#31-claude-plan-sign-in). The server tests the token with one tool-free plan
+- **Claude plan sign-in.** Starting or renewing Claude sign-in through
+  [the app API](docs/app-api.md#31-claude-plan-sign-in) requires a paired bearer on loopback. iPhone, iPad
+  and other Macs can read the sign-in state and estimated expiry. The server tests the token with one tool-free plan
   turn before replacing `CLAUDE_CODE_OAUTH_TOKEN` and recording its save date. It clears the Claude outage
   through the provider recovery path. The app receives the authorize URL and can submit a one-time code.
   The token stays on the server.

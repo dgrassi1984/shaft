@@ -89,7 +89,7 @@ what to do where it can; it is never empty. A few codes carry one or two more fi
 | 403 | `host` | `Host` is not in `web.allowed_hosts()` | — |
 | 403 | `pair_expired` | The pairing token is unknown, used, or older than 10 minutes | — |
 | 403 | `local_pair` | `POST /app/v1/pair` on loopback (§1.2): pair with `shaft web pair --local` | — |
-| 403 | `local_only` | A tailnet device called an instance deletion (§3.3) or setup route (§18) that requires loopback | — |
+| 403 | `local_only` | A tailnet device called a route that requires loopback, such as instance deletion (§3.3), setup (§18), or Claude sign-in (§31) | — |
 | 404 | `not_found` | No such route, instance, chat, turn, attachment, document | — |
 | 405 | `method` | The route exists, the method does not | — |
 | 409 | `refused` | Voice mode off (§6.2), malformed comment post or thread ids, unavailable ratings, or a settings writer, service command, setup verb (§18) or action that refused the request: `web_chat.Refused`, `doc_comments.Refused`, `docs.Refused`, `voices.Refused` (§17), a feedback `ValueError`. The message says why ("it is still replying: stop the reply first") | `POST /setup/instance`: `done`, the steps already completed (§18.1) |
@@ -4189,8 +4189,10 @@ date and deduplicate by `(s, q)`. See [interaction log safety](safety.md#native-
 
 ## 31. Claude plan sign-in
 
-These routes require a paired bearer and work on loopback and over the tailnet. Paths below are relative to
-`/app/v1`. All responses have `Cache-Control: no-store`.
+These routes require a paired bearer. `GET /plans/claude` works on loopback and over the tailnet so iPhone, iPad
+and other Macs can show the sign-in state and estimated expiry. All methods on `/plans/claude/login` and
+`/plans/claude/login/code` require loopback on the Mac that runs SHAFT. A tailnet device gets `403 local_only`.
+Paths below are relative to `/app/v1`. All responses have `Cache-Control: no-store`.
 
 | Method | Path | Successful response |
 |---|---|---|
@@ -4211,9 +4213,10 @@ two seconds for a fresh result. Until the first check finishes, it can report `m
 expired-login outage, or "The estimated expiry date has passed." if the date has passed alone. It can describe
 a provider outage even with `login: "ok"`.
 
-Start with an empty body or `{}`. Start waits up to 20 seconds for the authorize URL. Open it in the device's
-browser and poll GET for progress. There is one attempt for the whole server. A concurrent start returns
-`409 refused`, including while the previous attempt is opening or checking. Send `{"restart":true}` to cancel
+Start with an empty body or `{}`. The worker gives the authorize URL 20 seconds to appear. If the worker
+has not answered within 30 seconds, the request cancels the attempt and returns `409 refused`. Open the URL
+in the server Mac's browser and poll GET for progress. There is one attempt for the whole server.
+A concurrent start returns `409 refused`, including while the previous attempt is opening or checking. Send `{"restart":true}` to cancel
 that attempt and start a fresh one. An attempt lasts up to ten minutes from start, including verification.
 When the app has no local attempt, it checks GET for a shared attempt in `waiting` or `checking` and resumes
 polling. For `waiting`, it validates the URL and offers to open it.

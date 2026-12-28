@@ -797,7 +797,7 @@ private struct ServerPane: View {
                 .listRowBackground(Color.elevated)
             }
             if let store = session.store, store.claudeSignIn.showsPanel {
-                ClaudeSignInView(signIn: store.claudeSignIn, demo: session.isDemo)
+                ClaudeSignInView(signIn: store.claudeSignIn)
                     .id(ObjectIdentifier(store))
                     .listRowBackground(Color.elevated)
             }

@@ -255,13 +255,13 @@ class ChannelTest(unittest.TestCase):
 
     def test_missing_login_fails_before_launch(self):
         self.login.return_value = {'loggedIn': False}
-        with self.assertRaisesRegex(planchannel.ChannelFailure, 'Claude login missing; sign in from the app'):
+        with self.assertRaisesRegex(planchannel.ChannelFailure, 'Claude login missing; sign in from SHAFT’s Settings on the Mac that runs SHAFT, '):
             self.channel.complete(body())
         self.assertEqual(self.wire(), [])
 
     def test_login_error_result(self):
         self.scenario(mode='login')
-        with self.assertRaisesRegex(planchannel.ChannelFailure, 'Claude login missing; sign in from the app'):
+        with self.assertRaisesRegex(planchannel.ChannelFailure, 'Claude login missing; sign in from SHAFT’s Settings on the Mac that runs SHAFT, '):
             self.channel.complete(body())
 
     def test_stored_token_login_errors_instruct_replacement(self):
@@ -289,8 +289,8 @@ class ChannelTest(unittest.TestCase):
                     with self.assertRaises(planchannel.ChannelFailure) as caught:
                         c.complete(body())
                     self.assertEqual(str(caught.exception),
-                        f'Claude login expired; sign in from the app’s Settings, or run claude setup-token, '
-                        f'then shaft secrets set {name}')
+                        'Claude login expired; sign in from SHAFT’s Settings on the Mac that runs SHAFT, '
+                        f'or run claude setup-token, then shaft secrets set {name}')
                     launch = [row for row in self.wire() if 'argv' in row][-1]
                     self.assertNotIn(name, launch['env'])
                     self.assertTrue(any(row.get('received_token') for row in self.wire()))
@@ -921,8 +921,10 @@ else:
         self.assertIn(f'shaft secrets unset {name}', err.getvalue())
         self.assertEqual(out.getvalue().splitlines()[0], 'Claude login: present (long-lived token)')
         self.assertIn('Estimated token expiry: 2027-12-28', out.getvalue())
-        self.assertIn(f'Claude login: missing; sign in from the app’s Settings, or run claude setup-token, then shaft secrets set {name}', out.getvalue())
-        self.assertIn('Claude login: missing; sign in from the app’s Settings, or run shaft claude login', out.getvalue())
+        self.assertIn('Claude login: missing; sign in from SHAFT’s Settings on the Mac that runs SHAFT, '
+                      f'or run claude setup-token, then shaft secrets set {name}', out.getvalue())
+        self.assertIn('Claude login: missing; sign in from SHAFT’s Settings on the Mac that runs SHAFT, '
+                      'or run shaft claude login', out.getvalue())
 
     def test_parent_closes_pipe_on_failed_launch(self):
         folder = Path('/unused')
@@ -1038,7 +1040,7 @@ print(json.dumps([inspect(pid) for pid in sys.argv[1:]]))
             self.assertEqual(json.loads(record.read_text())['warned'], [14, 3])
             self.assertEqual(push.call_args.args[0]['tag'], 'provider:claudecode')
             self.assertIn('2027-12-28', push.call_args.args[0]['body'])
-            self.assertIn('sign in from the app’s Settings', push.call_args.args[0]['body'])
+            self.assertIn('sign in from SHAFT’s Settings on the Mac that runs SHAFT', push.call_args.args[0]['body'])
             self.assertIn('claude setup-token', push.call_args.args[0]['body'])
             record.write_text(json.dumps({'date': '2026-12-29'}))
             claude.warn_token_expiry(date(2027, 12, 26))

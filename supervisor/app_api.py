@@ -3478,9 +3478,9 @@ ALIAS = r"(?!clients/)(?P<alias>[a-z][a-z0-9-]{0,30})"        # google.ALIAS_RE
 
 def _local_only(req: Request) -> None:
     """The routes that change where every model call goes or what holds a key (the provider keys and preset, the
-    custom endpoint, a Telegram bot and its service), and deleting an instance, answer only the Mac app on the Mac that
-    runs SHAFT (loopback): a device paired over the tailnet could otherwise point every instance's model traffic at a
-    server of its choosing, or remove an instance."""
+    custom endpoint, Claude sign-in, a Telegram bot and its service), and deleting an instance, answer only the Mac app
+    on the Mac that runs SHAFT (loopback): a device paired over the tailnet could otherwise point every instance's model
+    traffic at a server of its choosing, or remove an instance."""
     if not req.local:
         log(f"app api refused a local-only request from a tailnet device ({req.method} {req.path})")
         raise Refusal(403, "local_only", "Do this on the Mac that runs SHAFT.")
@@ -4120,6 +4120,7 @@ def _claude_login_body(req: Request) -> dict:
 
 
 def _claude_login(req: Request) -> Response:
+    _local_only(req)
     from .claudelogin import Refused, login
     if req.method == "GET":
         return _json(200, login.status())
@@ -4137,6 +4138,7 @@ def _claude_login(req: Request) -> Response:
 
 
 def _claude_login_code(req: Request) -> Response:
+    _local_only(req)
     from .claudelogin import Refused, login
     body = _claude_login_body(req)
     code = body.get("code")

@@ -151,16 +151,6 @@
         }
       }
     },
-    "Finish Demo Sign-In": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Completa l’accesso nella demo"
-          }
-        }
-      }
-    },
     "Finish in the browser": {
       "localizations": {
         "it": {
@@ -367,6 +357,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Accedi"
+          }
+        }
+      }
+    },
+    "Sign in or renew in SHAFT on the Mac that runs it.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accedi o rinnova l’accesso a Claude in SHAFT sul Mac che lo esegue."
           }
         }
       }

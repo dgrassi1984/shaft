@@ -14,8 +14,7 @@ import unittest
 from unittest import mock
 
 from supervisor import app_api, claudecli, claudelogin, core, planchannel, sandbox, web
-from supervisor.tests.test_app_api import AppTest
-from supervisor.tests.test_web import HOST, ME
+from supervisor.tests.test_web_local import LocalTest
 
 URL = "https://claude.ai/oauth/authorize?state=example-private-state&client_id=example"
 CODE = "example-pasted-code"
@@ -198,6 +197,27 @@ class ClaudeLoginTest(ClaudeFixture, unittest.TestCase):
         self.assertEqual(self.saved, {})
         self.assert_clean()
 
+    def test_start_refuses_and_stops_an_attempt_when_the_worker_does_not_answer(self):
+        row = claudelogin._Attempt()
+        release = threading.Event()
+        with mock.patch.object(claudelogin, "_Attempt", return_value=row), \
+                mock.patch.object(row.ready, "wait", return_value=False) as wait, \
+                mock.patch.object(self.login, "_setup", side_effect=lambda *_: release.wait(5) and TOKEN):
+            try:
+                message = "Claude sign-in did not open. Try again."
+                with self.assertRaises(claudelogin.Refused) as refused:
+                    self.login.start()
+                self.assertEqual(str(refused.exception), message)
+                wait.assert_called_once_with(claudelogin.URL_WAIT_S + 10)
+                self.assertTrue(row.stop.is_set())
+                self.assertEqual(self.login.status(), {"state": "failed", "url": None, "error": message})
+                with self.assertRaisesRegex(claudelogin.Refused, "still stopping"):
+                    self.login.start(restart=True)
+            finally:
+                release.set()
+                self.login.cancel()
+        self.assertEqual(self.saved, {})
+
     def test_service_stop_cancels_the_check(self):
         self.fake("check_wait")
         self.assertEqual(self.login.start(), URL)
@@ -215,7 +235,7 @@ class ClaudeLoginTest(ClaudeFixture, unittest.TestCase):
         self.assert_clean()
 
 
-class ClaudePlanRoutesTest(ClaudeFixture, AppTest):
+class ClaudePlanRoutesTest(ClaudeFixture, LocalTest):
     plan = "/app/v1/plans/claude"
     attempt = plan + "/login"
     code = attempt + "/code"
@@ -274,32 +294,51 @@ class ClaudePlanRoutesTest(ClaudeFixture, AppTest):
             self.assertEqual(self.get(self.plan)["login"], "ok")
             status.assert_called_once_with()
 
-    def test_paired_devices_can_poll_restart_submit_and_cancel(self):
+    def test_tailnet_device_can_read_plan_but_cannot_access_login(self):
+        claudecli.set_oauth_token(OLD_TOKEN)
+        with mock.patch.object(claudecli, "token_expiry", return_value=date.today() + timedelta(days=364)):
+            self.assertEqual(self.get(self.plan)["login"], "ok")
+        for path, method, data in (
+            (self.attempt, "POST", {"restart": True}),
+            (self.attempt, "GET", None),
+            (self.code, "POST", {"code": CODE}),
+            (self.attempt, "DELETE", None),
+        ):
+            with self.subTest(path=path, method=method):
+                self.error(self.api(path, method, data), 403, "local_only")
+                self.assertIsNone(self.login._attempt)
+        self.launches.assert_not_called()
+        self.assertEqual(self.saved[claudecli.OAUTH_TOKEN], OLD_TOKEN)
+
+    def test_two_loopback_clients_can_poll_restart_submit_and_cancel(self):
         self.fake("wait")
-        self.error(self.api(self.attempt, bearer=False), 401, "unpaired")
-        self.assertEqual(self.get(self.attempt), {"state": "none", "url": None, "error": None})
-        self.assertEqual(self.get(self.attempt, method="POST"), {"url": URL})
-        device, secret = self.pair_app("second-app")
+        self.error(self.local_api(self.attempt, bearer=False), 401, "unpaired")
+        self.assertEqual(json.loads(self.local_api(self.attempt).body), {"state": "none", "url": None, "error": None})
+        self.assertEqual(json.loads(self.local_api(self.attempt, "POST").body), {"url": URL})
+        device, secret = self.pair_app("second-app", platform="macos")
         second = f"Bearer {device}.{secret}"
-        response = self.api(self.attempt, bearer=second)
+        response = self.local_api(self.attempt, bearer=second)
         self.assertEqual(json.loads(response.body), {"state": "waiting", "url": URL, "error": None})
         self.assertEqual(response.headers["Cache-Control"], "no-store")
-        err = self.error(self.api(self.attempt, "POST", bearer=second), 409, "refused")
+        err = self.error(self.local_api(self.attempt, "POST", bearer=second), 409, "refused")
         self.assertIn("another device", err["message"])
-        self.assertEqual(self.get(self.attempt, method="POST", data={"restart": True}, bearer=second), {"url": URL})
+        loopback = {"host": self.local, "login": None}
+        self.assertEqual(self.get(self.attempt, method="POST", data={"restart": True}, bearer=second, **loopback),
+                         {"url": URL})
         self.assertFalse(self.launches.call_args_list[0].kwargs["cwd"].exists())
-        self.assertEqual(self.get(self.code, method="POST", data={"code": CODE}, bearer=second), {"state": "waiting"})
-        self.assertEqual(self.get(self.attempt, method="DELETE"), {"state": "none"})
-        self.error(self.api(self.code, "POST", {"code": CODE}), 409, "refused")
+        self.assertEqual(self.get(self.code, method="POST", data={"code": CODE}, bearer=second, **loopback),
+                         {"state": "waiting"})
+        self.assertEqual(json.loads(self.local_api(self.attempt, "DELETE").body), {"state": "none"})
+        self.error(self.local_api(self.code, "POST", data={"code": CODE}), 409, "refused")
         self.assert_clean()
 
     def test_bad_code_bodies_do_not_echo_or_log_their_contents(self):
         for body in (f'{{"code": "{CODE}', f'{{"code": "{TOKEN}"}}', f'["{URL}"]'):
-            response = self.api(self.code, "POST", body=body.encode())
+            response = self.local_api(self.code, "POST", body=body.encode())
             self.error(response, 400, "bad_request")
             for secret in (CODE, TOKEN, URL):
                 self.assertNotIn(secret.encode(), response.body)
-        self.error(self.api(self.code, "POST", body=b" " * 4097), 413, "too_large")
+        self.error(self.local_api(self.code, "POST", body=b" " * 4097), 413, "too_large")
         app_api.log.assert_not_called()
         self.assert_clean()
 
@@ -309,9 +348,8 @@ class ClaudePlanRoutesTest(ClaudeFixture, AppTest):
         handler.path, handler.requestline = self.code, f"POST {self.code} HTTP/1.1"
         handler.request_version, handler.client_address = "HTTP/1.1", ("127.0.0.1", 0)
         handler.headers = Message()
-        handler.headers["Host"] = HOST
-        handler.headers["Tailscale-User-Login"] = ME
-        handler.headers["Authorization"] = f"Bearer {self.device}.{self.secret}"
+        handler.headers["Host"] = self.local
+        handler.headers["Authorization"] = f"Bearer {self.dev}.{self.sec}"
         handler.headers["Content-Length"] = str(len(body))
         handler.rfile, handler.wfile = io.BytesIO(body), io.BytesIO()
         with mock.patch.object(sys, "stderr", new_callable=io.StringIO) as stderr:

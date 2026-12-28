@@ -200,10 +200,11 @@ at most once every ten minutes. See [configuration](configuration.md).
 Install Claude Code on the server Mac first. The default executable is `~/.local/bin/claude`.
 `SHAFT_CLAUDE_BIN` overrides it.
 
-On a paired Mac, iPhone, or iPad, open **Settings → Server → Claude** and choose **Sign In** or
+On the Mac that runs SHAFT, open **Settings → Server → Claude** and choose **Sign In** or
 **Renew**. Finish in the browser. If Claude shows a code, paste it into SHAFT. The server checks the
 new token with a single Haiku turn before saving it. The row shows the sign-in state, any known problem,
-and the estimated expiry when available. It appears on servers with the [Claude sign-in API](app-api.md#31-claude-plan-sign-in).
+and the estimated expiry when available. On iPhone, iPad and other Macs the row shows the state and any estimated
+expiry. The row appears on servers with the [Claude sign-in API](app-api.md#31-claude-plan-sign-in).
 
 The Mac setup wizard also offers optional Claude sign-in in its **Model** step. Choose and test
 OpenRouter, ChatGPT (Codex), or Custom to continue setup. After setup, choose the Claude Code backend in
@@ -215,7 +216,7 @@ stdin to `bin/shaft secrets set CLAUDE_CODE_OAUTH_TOKEN`. SHAFT stores the token
 The child environment holds only the descriptor number in `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR`.
 SHAFT estimates expiry at one year from the day the operator saves the token. The scheduler uses the same
 notification path as a Claude outage to warn the operator 14 days and 3 days before that estimate, and once after it passes.
-Renew the token in **Settings → Server → Claude** or from the terminal when it is due to expire.
+Renew the token in **Settings → Server → Claude** or from the terminal on the Mac that runs SHAFT when it is due to expire.
 
 The stored token takes precedence over interactive login. To switch, run
 `bin/shaft secrets unset CLAUDE_CODE_OAUTH_TOKEN` before `bin/shaft claude login`.

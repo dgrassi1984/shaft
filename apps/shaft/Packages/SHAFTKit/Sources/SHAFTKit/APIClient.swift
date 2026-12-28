@@ -1473,7 +1473,8 @@ public final class APIClient: Sendable {
     public func startClaudeLogin(restart: Bool = false) async throws -> URL {
         struct Response: Decodable { let url: URL }
         let fields = restart ? ["restart": true] : [:]
-        let response: Response = try await post("/app/v1/plans/claude/login", json: fields, timeout: 30)
+        // Allow the server's 30-second startup refusal time to reach the app.
+        let response: Response = try await post("/app/v1/plans/claude/login", json: fields, timeout: 35)
         return response.url
     }
 

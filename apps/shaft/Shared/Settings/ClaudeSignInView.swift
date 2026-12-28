@@ -16,24 +16,14 @@ struct ClaudePlanRefresh: ViewModifier {
 struct ClaudeSignInView: View {
     let signIn: ClaudeSignIn
     var optional = false
-    var demo = false
     @Environment(\.openURL) private var openURL
-    @Environment(\.scenePhase) private var scenePhase
     @State private var code = ""
     @State private var confirmRestart = false
-
-    private var canPoll: Bool {
-        #if os(iOS)
-        scenePhase == .active
-        #else
-        true
-        #endif
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s8) {
             Text("Claude", tableName: "Fix").font(.headline)
-            if optional {
+            if optional && signIn.phase != .elsewhere {
                 Text("Optional sign-in for Claude Code routing.", tableName: "Fix")
                     .font(.footnote).foregroundStyle(Color.textSecondary)
             }
@@ -43,18 +33,18 @@ struct ClaudeSignInView: View {
                     Text("Estimated expiry: \(expires)", tableName: "Fix")
                         .font(.footnote).foregroundStyle(Color.textSecondary)
                 }
-                if let problem = plan.problem {
+                if signIn.phase != .elsewhere, let problem = plan.problem {
                     Text(verbatim: problem).font(.footnote).foregroundStyle(Color.textSecondary)
                 }
             }
-            if let problem = signIn.problem {
+            if signIn.phase != .elsewhere, let problem = signIn.problem {
                 Text(message(problem)).font(.footnote).foregroundStyle(Color.danger)
             }
             actions
         }
         .buttonStyle(.borderless)
-        .task(id: canPoll && signIn.isPolling) {
-            if canPoll { await signIn.follow() }
+        .task(id: signIn.isPolling) {
+            if signIn.isPolling { await signIn.follow() }
         }
         .onChange(of: signIn.phase) { _, phase in
             if case .waiting = phase { return }
@@ -72,32 +62,28 @@ struct ClaudeSignInView: View {
     @ViewBuilder
     private var actions: some View {
         switch signIn.phase {
+        case .elsewhere:
+            Text("Sign in or renew in SHAFT on the Mac that runs it.", tableName: "Fix")
+                .font(.footnote).foregroundStyle(Color.textSecondary)
         case .idle:
             if signIn.problem == .readPlan {
                 Button(String(localized: "Try Again", table: "Fix")) { Task { await signIn.refresh() } }
-            } else if let plan = signIn.plan {
+            } else if signIn.canSignIn, let plan = signIn.plan {
                 Button(plan.login == .missing ? String(localized: "Sign In", table: "Fix")
                        : String(localized: "Renew", table: "Fix")) { start() }
             }
         case .starting:
             ProgressView { Text("Opening Claude sign-in…", tableName: "Fix") }.controlSize(.small)
         case .waiting(let url):
-            if demo {
-                Button(String(localized: "Finish Demo Sign-In", table: "Fix")) {
-                    Task { await signIn.submit(code: "example") }
-                }
-                .disabled(signIn.submitting || signIn.codeSubmitted)
-            } else {
-                Text("Finish in the browser", tableName: "Fix")
-                Button(String(localized: "Open Claude in Browser", table: "Fix")) { openURL(url) }
-                if !signIn.codeSubmitted {
-                    SecureField(String(localized: "Code (only if Claude shows one)", table: "Fix"), text: $code)
-                        .textFieldStyle(.roundedBorder)
-                        .disabled(signIn.submitting)
-                        .onSubmit(submit)
-                    Button(String(localized: "Submit Code", table: "Fix"), action: submit)
-                        .disabled(code.isEmpty || signIn.submitting)
-                }
+            Text("Finish in the browser", tableName: "Fix")
+            Button(String(localized: "Open Claude in Browser", table: "Fix")) { openURL(url) }
+            if !signIn.codeSubmitted {
+                SecureField(String(localized: "Code (only if Claude shows one)", table: "Fix"), text: $code)
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(signIn.submitting)
+                    .onSubmit(submit)
+                Button(String(localized: "Submit Code", table: "Fix"), action: submit)
+                    .disabled(code.isEmpty || signIn.submitting)
             }
             if signIn.submitting || signIn.codeSubmitted {
                 ProgressView { Text("Waiting for Claude…", tableName: "Fix") }.controlSize(.small)
@@ -122,7 +108,7 @@ struct ClaudeSignInView: View {
 
     private func start(restart: Bool = false) {
         Task {
-            if let url = await signIn.start(restart: restart), !demo { openURL(url) }
+            if let url = await signIn.start(restart: restart) { openURL(url) }
             if signIn.phase == .confirmRestart { confirmRestart = true }
         }
     }
