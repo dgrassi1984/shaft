@@ -208,9 +208,11 @@ replay and bake-off arms accept `grok/` models, including reasoning effort (for 
 grok/grok-4.7@high`). Trials fail without fallback. `shaft grok status` does not start the model process; the
 weekly pool is unavailable.
 
-For a Claude plan model, run `shaft claude login`, then
-`shaft config <name> set LLM_MODEL=claudecode/claude-opus-5-5`. `shaft claude status`
-shows login, offered models, any outage and the last observed weekly allowance.
+For unattended Claude plan calls, run `claude setup-token` and supply the token on stdin
+to `shaft secrets set CLAUDE_CODE_OAUTH_TOKEN`. `shaft claude login` starts an interactive
+login. Set the model with `shaft config <name> set LLM_MODEL=claudecode/claude-opus-5-5`.
+`shaft claude status` shows `present (long-lived token)` for a token login, along with
+offered models, any outage and the last observed weekly allowance.
 Trial replays and bake-off arms accept `claudecode/` models and fail without fallback.
 See [Claude plan routing](local-model.md#claude-plan-routing).
 

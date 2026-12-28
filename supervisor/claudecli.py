@@ -1,8 +1,8 @@
 """Claude Code (`claude -p`) backend for retained plan sessions, on the operator's own Claude subscription.
 
-The unmodified `claude` binary does all of the authentication: `shaft claude login` runs `claude auth login`
-with a private config directory, and SHAFT never reads, copies or stores the resulting credential. Nothing
-here calls Anthropic's API directly with subscription credentials.
+The unmodified `claude` binary handles authentication. It can use its own login from `shaft claude login`
+or a long-lived token the operator stores in SHAFT's .env. Nothing here calls Anthropic's API directly
+with subscription credentials.
 """
 from __future__ import annotations
 
@@ -23,10 +23,11 @@ import threading
 import time
 import uuid
 
-from . import cloudllm, planchannel, sandbox
+from . import cloudllm, core, planchannel, sandbox
 from .core import SUP_DIR, cloud_model, knob, positive_int
 
 PREFIX = 'claudecode/'
+OAUTH_TOKEN = 'CLAUDE_CODE_OAUTH_TOKEN'
 
 
 def serves(model):
@@ -83,7 +84,7 @@ def child_env(config_dir: Path, folder: Path) -> dict:
     HOME stays the operator's: Claude Code finds its login in the login keychain through HOME (probe 2026-11-12:
     HOME=<run folder> reads as "Not logged in"). The sandbox still closes the home folder except that keychain file.
     """
-    return dict(HOME=str(Path.home()), USER=os.environ.get('USER', ''), PATH='/usr/bin:/bin:/usr/sbin:/sbin',
+    env = dict(HOME=str(Path.home()), USER=os.environ.get('USER', ''), PATH='/usr/bin:/bin:/usr/sbin:/sbin',
                 # Claude Code keeps its own temp root (/tmp/claude-<uid>) apart from TMPDIR; the sandbox closes /tmp.
                 TMPDIR=str(folder), CLAUDE_CODE_TMPDIR=str(folder), LANG='en_US.UTF-8', CLAUDE_CONFIG_DIR=str(config_dir),
                 DISABLE_AUTOUPDATER='1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
@@ -92,13 +93,16 @@ def child_env(config_dir: Path, folder: Path) -> dict:
                 # With many long MCP tool definitions Claude Code defers them behind a server-side tool search
                 # (bake-off 2026-11-12: a server_tool_use failed a cycle). Every tool stays loaded, as on the other paths.
                 ENABLE_TOOL_SEARCH='false')
+    if token := core.secrets_env().get(OAUTH_TOKEN):
+        env[OAUTH_TOKEN] = token
+    return env
 
 
 def login_status() -> dict:
     """`claude auth status` for the private config dir. Never contains the credential itself."""
     config_dir = home()
-    env = child_env(config_dir, config_dir)
     try:
+        env = child_env(config_dir, config_dir)
         out = subprocess.run([str(Path(BIN).expanduser()), 'auth', 'status'], env=env,
                              capture_output=True, text=True, timeout=60)
         return json.loads(out.stdout)
@@ -284,8 +288,8 @@ class Channel(planchannel.Channel):
         self._folder = Path(tempfile.mkdtemp(prefix='sc-', dir='/tmp')).resolve()
         (self._folder / '.git').mkdir()  # Stop upward CLAUDE.md discovery.
         binary = str(Path(BIN).expanduser().resolve())
-        env = child_env(config_dir, self._folder)
         try:
+            env = child_env(config_dir, self._folder)
             prompt = self._folder / 'system.md'
             prompt.write_text(system)
             # Partial messages carry each response's final usage (message_delta); the assistant lines do not.
@@ -540,9 +544,18 @@ class Channel(planchannel.Channel):
                 if not (turn['cancelling'] and message.get('subtype') == 'error_during_execution'):
                     # Classify only; never echo the result text (it can quote the prompt).
                     text = str(message.get('result', '')).lower()
-                    reason = ('Claude login missing; run shaft claude login' if 'not logged in' in text
-                              else 'Claude usage limit reached' if 'usage limit' in text or 'limit reached' in text
-                              else 'Claude turn failed')
+                    if 'not logged in' in text:
+                        reason = 'Claude login missing; run shaft claude login'
+                    elif 'usage limit' in text:
+                        reason = 'Claude usage limit reached'
+                    elif ('failed to authenticate' in text or 'oauth' in text
+                          or (re.search(r'\blog ?in\b', text) and
+                              any(word in text for word in ('expir', 'time limit', 'cannot be renewed')))):
+                        reason = 'Claude login expired; run claude setup-token, then shaft secrets set ' + OAUTH_TOKEN
+                    elif 'limit reached' in text:
+                        reason = 'Claude usage limit reached'
+                    else:
+                        reason = 'Claude turn failed'
                     raise self.failure(reason)
             elif not turn['initialized']:
                 raise self.failure('Claude result before init')

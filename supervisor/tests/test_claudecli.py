@@ -1,4 +1,6 @@
 """Claude stream-json mapping with a fake CLI and the production MCP bridge."""
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 import queue
@@ -74,7 +76,7 @@ def prompt(number):
                           'seven_day':{'utilization':.5 if mode=='warning' else .996 if mode=='nearly' else .87,'resetsAt':int(time.time())+86400}}}})
  if mode == 'limit': finish(True,'Claude AI usage limit reached|1795032000 private prompt'); return
  if mode == 'native': assistant([{'type':'tool_use','name':'Bash','input':{'command':'private prompt'}}],'a'); return
- if mode == 'error': finish(True,'private prompt'); return
+ if mode == 'error': finish(True,scenario.get('error','private prompt')); return
  if mode in ('calls','parallel','cycle_end') and names:
   count = 2 if mode == 'parallel' else 1
   for n in range(count):
@@ -140,6 +142,7 @@ class ChannelTest(unittest.TestCase):
         self.enterContext(mock.patch.object(claude, 'TIMEOUT_S', 60))
         self.enterContext(mock.patch.object(claude, 'WEEKLY_PCT', 85))
         self.enterContext(mock.patch.object(claude.STATE, 'rate', None))
+        self.secrets = self.enterContext(mock.patch.object(core, 'secrets_env', return_value={}))
         self.login = self.enterContext(mock.patch.object(claude, 'login_status', return_value={'loggedIn': True}))
         self.record = self.enterContext(mock.patch.object(planchannel.cloudllm, '_record'))
         self.enterContext(mock.patch.object(claude, '_Bridge', DummyBridge))
@@ -254,6 +257,28 @@ class ChannelTest(unittest.TestCase):
         self.scenario(mode='login')
         with self.assertRaisesRegex(planchannel.ChannelFailure, 'Claude login missing; run shaft claude login'):
             self.channel.complete(body())
+
+    def test_expired_login_reports_setup_token_without_echoing_diagnostics(self):
+        name, token = 'CLAUDE_CODE_OAUTH_TOKEN', 'example-oauth-credential'
+        self.secrets.return_value = {name: token}
+        for error in ('Failed to authenticate: this login reached its time limit and cannot be renewed',
+                      'Failed to authenticate. API Error: 401 OAuth access token has expired',
+                      "Failed to refresh OAuth token: can't save to the Keychain",
+                      'Your log in has expired'):
+            with self.subTest(error=error):
+                self.scenario(mode='error', error=f'{error}: {token}')
+                c = claude.Channel('example', 'example', mock.Mock())
+                try:
+                    with self.assertRaises(planchannel.ChannelFailure) as caught:
+                        c.complete(body())
+                    self.assertEqual(str(caught.exception),
+                        f'Claude login expired; run claude setup-token, then shaft secrets set {name}')
+                    launch = [row for row in self.wire() if 'argv' in row][-1]
+                    self.assertEqual(launch['env'][name], token)
+                    self.assertNotIn(token, str(launch['argv']))
+                    self.assertNotIn(token, str(c.log.call_args_list))
+                finally:
+                    c.close()
 
     def test_security_failures_and_safe_errors(self):
         for mode, error, reason in (('native', planchannel.ChannelSecurity, 'native tool forbidden'),
@@ -825,6 +850,47 @@ class MappingTest(unittest.TestCase):
             self.assertIn('; closed places', profile)
             for path in (root, root / 'config'):
                 self.assertIn('(allow file-read* file-write* (subpath '+json.dumps(str(path))+'))', profile)
+
+
+class AuthenticationTest(unittest.TestCase):
+    def test_child_environment_reads_token_each_time_and_omits_empty_values(self):
+        name = 'CLAUDE_CODE_OAUTH_TOKEN'
+        folder = Path('/unused')
+        with mock.patch.object(core, 'secrets_env', side_effect=[{name: 'example-oauth-credential'}, {}, {name: ''}]):
+            self.assertEqual(claude.child_env(folder, folder)[name], 'example-oauth-credential')
+            self.assertNotIn(name, claude.child_env(folder, folder))
+            self.assertNotIn(name, claude.child_env(folder, folder))
+
+    def test_status_uses_token_and_interactive_login_drops_it(self):
+        from supervisor.__main__ import cmd_claude
+        name, token = 'CLAUDE_CODE_OAUTH_TOKEN', 'example-oauth-credential'
+        status = subprocess.CompletedProcess([], 0, '{"loggedIn":true,"authMethod":"oauth_token"}')
+        with mock.patch.object(core, 'secrets_env', return_value={name: token}), \
+                mock.patch.object(claude, 'home', return_value=Path('/unused')), \
+                mock.patch.object(claude.subprocess, 'run', return_value=status) as run, \
+                mock.patch.object(planchannel, 'saved_rate', return_value=None), \
+                mock.patch.object(planchannel, 'outage', return_value=None), redirect_stdout(StringIO()) as out:
+            self.assertEqual(cmd_claude('status'), 0)
+            self.assertEqual(cmd_claude('login'), 0)
+        status_call, login_call = run.call_args_list
+        self.assertEqual(status_call.args[0][-2:], ['auth', 'status'])
+        self.assertEqual(status_call.kwargs['env'][name], token)
+        self.assertEqual(login_call.args[0][-2:], ['auth', 'login'])
+        self.assertNotIn(name, login_call.kwargs['env'])
+        self.assertNotIn(token, str(status_call.args + login_call.args))
+        self.assertEqual(out.getvalue().splitlines()[0], 'Claude login: present (long-lived token)')
+
+    def test_secret_commands_accept_token_and_redact_its_value(self):
+        from supervisor import opsecrets, redact
+        name, token = 'CLAUDE_CODE_OAUTH_TOKEN', 'example-oauth-credential'
+        with mock.patch.object(core, 'secrets_env', return_value={name: token}), \
+                mock.patch.object(core, 'set_secret_env') as save, mock.patch('sys.stdin', StringIO(token + '\n')), \
+                mock.patch.object(redact.mailbox, 'read_key', return_value=None), redirect_stdout(StringIO()) as out:
+            self.assertEqual(opsecrets.command('set', name), 0)
+            save.assert_called_once_with(name, token)
+            self.assertEqual(opsecrets.command('list', None), 0)
+            self.assertEqual(redact.scrub(token, redact.secret_values()), (f'[redacted:{name}]', 1))
+        self.assertEqual(out.getvalue().splitlines(), [name + ' saved', name])
 
 
 class WiringTest(unittest.TestCase):

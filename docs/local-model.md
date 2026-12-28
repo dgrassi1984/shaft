@@ -194,15 +194,23 @@ at most once every ten minutes. See [configuration](configuration.md).
 ## Claude plan routing
 
 Install Claude Code first. The default executable is `~/.local/bin/claude`;
-`SHAFT_CLAUDE_BIN` overrides it. Run `bin/shaft claude login`, then
+`SHAFT_CLAUDE_BIN` overrides it. For unattended runs, run `claude setup-token` outside
+the sandbox. Supply the token as one line on stdin to
+`bin/shaft secrets set CLAUDE_CODE_OAUTH_TOKEN`. SHAFT stores it in the supervisor's
+`.env` and passes it in the environment for new Claude plan processes and the status check.
+Replace it the same way if it expires.
+
+The operator can also use `bin/shaft claude login` for an interactive login.
+Claude Code uses that login when no token is configured. The sandbox allows Claude Code
+to read its login from the keychain, but prevents it from saving a refreshed credential.
+Set the instance model with
 `bin/shaft config <name> set LLM_MODEL=claudecode/claude-opus-5-5`.
-`bin/shaft claude status` shows login, offered models, any outage and the last
-observed weekly percentage.
+`bin/shaft claude status` shows `present (long-lived token)` when Claude Code reports
+token login. It also shows offered models, any outage and the last observed weekly percentage.
 
 The channel runs the unmodified `claude` binary in headless stream-json mode
 with the operator's own Claude subscription for personal use. Claude Code handles
-login and authentication. SHAFT never reads, copies, stores or passes the credential,
-and never calls Anthropic's API with subscription credentials.
+login and authentication. SHAFT never calls Anthropic's API with subscription credentials.
 
 Each retained session has one process. Native tools, imported settings and slash
 commands are disabled. Only SHAFT tools are allowed through the standalone MCP
@@ -213,8 +221,8 @@ Held tool calls receive results through the bridge. Interrupts end the current t
 
 The child's sandbox denies the operator's home except for its configuration
 directory, required executable files and read access to the literal
-`~/Library/Keychains/login.keychain-db`. The CLI needs that keychain file and the
-operator's real `HOME` to find its login. SHAFT does not open the keychain file.
+`~/Library/Keychains/login.keychain-db`. The CLI uses that file and the operator's
+real `HOME` to find its interactive login. SHAFT does not open the keychain file.
 The child can write its run folder and configuration directory. Its run folder has
 an empty `.git` directory to stop upward project instruction discovery.
 

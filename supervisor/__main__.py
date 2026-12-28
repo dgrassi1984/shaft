@@ -2852,12 +2852,16 @@ def cmd_claude(action: str) -> int:
         try:
             config_dir = claudecli.home()
             env = claudecli.child_env(config_dir, config_dir)
+            env.pop(claudecli.OAUTH_TOKEN, None)
             return subprocess.run([str(Path(claudecli.BIN).expanduser()), "auth", "login"], env=env).returncode
         except OSError as e:
             print(f"Claude login failed: {e}", file=sys.stderr)
             return 1
     status = claudecli.login_status()
-    print("Claude login: " + (f"present ({status.get('authMethod', 'unknown')})" if status.get("loggedIn")
+    method = status.get("authMethod", "unknown")
+    if method == "oauth_token":
+        method = "long-lived token"
+    print("Claude login: " + (f"present ({method})" if status.get("loggedIn")
                               else "missing; run shaft claude login"))
     rate = planchannel.saved_rate("claudecode")
     print("Weekly allowance: " + (f"{rate['used_percent']}% used" if rate is not None else "not observed yet"))

@@ -42,6 +42,7 @@ Source: [supervisor/core.py](../supervisor/core.py).
 | Key | Purpose | Source |
 |---|---|---|
 | `ANTHROPIC_API_KEY` | Every `claude-…` model: instance models, and the supervisor's judges, coding, recaps, work and image descriptions when their knobs name one | [cloudllm.py](../supervisor/cloudllm.py), [modelcall.py](../supervisor/modelcall.py) |
+| `CLAUDE_CODE_OAUTH_TOKEN` | Long-lived token from `claude setup-token` for Claude plan processes and the login status check | [claudecli.py](../supervisor/claudecli.py) |
 | `OPENROUTER_API_KEY` | Every `openrouter/…` model: instance models, decision models, consultations, and judges, coding, recaps, work and image descriptions when their knobs name one | [cloudllm.py](../supervisor/cloudllm.py), [modelcall.py](../supervisor/modelcall.py) |
 | `SHAFT_CUSTOM_API_KEY` | The bearer for the `custom/` endpoint (`SHAFT_CUSTOM_BASE_URL`); a `custom/` model is refused without it, so a server that checks none still needs a placeholder value | [cloudllm.py](../supervisor/cloudllm.py), [modelcall.py](../supervisor/modelcall.py) |
 | `SCRAPEBADGER_API_KEY` | Web search | [broker.py](../supervisor/broker.py) |
@@ -644,8 +645,8 @@ trial replays and bake-offs fail without fallback. Outages persist separately in
 ### Claude plan channel
 
 Instance models in `SHAFT_CLAUDE_MODELS` use `LLM_BASE_URL="broker"`.
-Run `shaft claude login` first. Claude Code uses the operator's own subscription.
-SHAFT never reads or passes the credential. These models are not accepted for
+Claude Code uses the operator's own subscription. Set `CLAUDE_CODE_OAUTH_TOKEN` for
+unattended runs or run `shaft claude login` to sign in interactively. These models are not accepted for
 supervisor cloud jobs such as judging, image descriptions, consults or recaps.
 
 | Setting | Default | Purpose |
