@@ -106,11 +106,13 @@ public struct VoiceTurn: Sendable {
     private var promotedAdded = false
     /// They were no words of yours (`goOn`): only what follows them is.
     private var promotedDismissed = false
-    /// With `promotedDismissed`: the words before those, already sent.
     /// What was dismissed was written as a word, but sounded like a cough: its final result may still say it was one.
     private var dismissedBySound = false
+    /// When it was said: a later result for it may come without times.
+    private var dismissedSaid: ClosedRange<TimeInterval>?
     /// What the last seconds sounded like.
     private var sounds: [HeardSound] = []
+    /// With `promotedDismissed`: the words before those, already sent.
     private var sentBefore: String?
     /// The speech is held while it is not known whether what was heard over it is you.
     private var doubt: Doubt?
@@ -420,6 +422,7 @@ public struct VoiceTurn: Sendable {
         var text = event.text.trimmingCharacters(in: .whitespacesAndNewlines)
         var moreAdded = false                  // the rest of words already added to the reply
         var dismissed = false                  // the same sound was taken for a noise before
+        let before = (word: promoted, said: dismissedSaid)
         if let promoted {
             // Later results for the audio of a turn already sent (or of its first part): only words said since are
             // new. Heard whole, the turn would go twice (M2 end-to-end: "…by the" then "…by the door?").
@@ -492,12 +495,15 @@ public struct VoiceTurn: Sendable {
                 && (Self.isStopWord(yours) || Self.isStopWord(first) || Self.addsToReply(first) == true) { text = yours }
         }
         // A final result for a short echo can arrive after the speech has finished.
-        if !heard.visible, queued.isEmpty, let speechEndedAt, let audio = event.audio,
+        // Not one sure of a word that was taken for a cough while it spoke, and that it did not say itself.
+        let provedWord = dismissed && event.isFinal && event.confidence ?? 0 >= Self.surelyHeard && !match.others.isEmpty
+        if !heard.visible, !provedWord, queued.isEmpty, let speechEndedAt, let audio = event.audio,
            Self.wordCount(text) < tuning.bargeWords, !isPastSpeech(text, audio: audio, endedAt: speechEndedAt) { return }
         let wasEmpty = heard.isEmpty
         heard.audio = event.audio
         heard.said = event.words.first.map { min($0.said.lowerBound, event.words.last!.said.upperBound)...event.words.last!.said.upperBound }
             ?? event.audio.map { max($0.lowerBound, $0.upperBound - Self.lastWordS)...$0.upperBound }
+        if dismissed, event.words.isEmpty, let said = before.said, Self.normalized(text) == before.word { heard.said = said }
         heard.withOwnVoice = match.matched > 0
         // The transcriber adds a full stop, and confirms its words as final, seconds after you stopped (Italian,
         // 2026-12-10: the final came 2.8 to 4.7 s after the last word): only new words say you are still talking.
@@ -530,6 +536,10 @@ public struct VoiceTurn: Sendable {
         }
         if !heard.visible && !heard.isEmpty {
             if state == .listening {
+                if dismissed, event.isFinal, isHardlyHeard || soundsLikeNoise() {     // the reply ended meanwhile: still no turn of yours
+                    heard = Heard()
+                    return
+                }
                 becomeVisible()
             } else if state == .thinking || state == .speaking {
                 switch moreAdded ? true : Self.addsToReply(heard.live) {
@@ -673,11 +683,12 @@ public struct VoiceTurn: Sendable {
         guard let was = doubt else { return }
         log(.resume, heard.live, was.match, at: at, held: at - was.heldAt, confidence: heard.confidence, bySound: bySound)
         if !heard.volatile.isEmpty {
-            let sent = promotedDismissed ? sentBefore : promoted
+            let sent = promotedDismissed ? sentBefore : promoted, said = heard.said
             forgetPromoted()
             promoteVolatile()
             promotedDismissed = true
             dismissedBySound = !Self.isOnlyNoise(heard.finalText)
+            dismissedSaid = said
             sentBefore = sent
         }
         heard = Heard()
@@ -853,6 +864,7 @@ public struct VoiceTurn: Sendable {
             promoted = sentBefore
             promotedDismissed = false
             dismissedBySound = false
+            dismissedSaid = nil
             sentBefore = nil
         }
         promoted = [promoted, Self.normalized(heard.volatile)].compactMap { $0 }.joined(separator: " ")
@@ -870,6 +882,7 @@ public struct VoiceTurn: Sendable {
         promotedAdded = false
         promotedDismissed = false
         dismissedBySound = false
+        dismissedSaid = nil
         sentBefore = nil
     }
 
