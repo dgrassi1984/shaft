@@ -188,6 +188,7 @@ def judgments(name: str) -> list[dict]:
     from . import metrics
     path = SUP_DIR / "judgments" / f"{name}.jsonl"
     seconds = SUP_DIR / "judgments" / f"{name}-second.jsonl"
+    later = [SUP_DIR / "use_regrade" / f"{name}.jsonl", SUP_DIR / "matured" / f"{name}.jsonl"]
 
     def read():
         out = []
@@ -200,7 +201,7 @@ def judgments(name: str) -> list[dict]:
                 v = None
             out.append({**j, "achieved": None if v is None else 5 * v})
         return out
-    return cached(f"judgments:{name}", [path, seconds], read)
+    return cached(f"judgments:{name}", [path, seconds, *later], read)
 
 
 def traits(name: str) -> dict | None:

@@ -4040,6 +4040,7 @@ class Broker:
             rows = [json.loads(l) for l in _tail_lines(path, 100000)]
             return [r for r in rows if known(str(r.get(field, "")).replace("T", " "))][-limit:]
         if kind == "judgments":
+            from . import matured
             from .metrics import judgments, unsampled_rows
             if since:
                 # A minute means its start: 10:00:30 is strictly after 10:00, not equal to it.
@@ -4057,10 +4058,13 @@ class Broker:
             for r in rows:   # a replay sees a second verdict only if it existed then
                 if isinstance(r.get("second"), dict) and not known(str(r["second"].get("judged_at", "")).replace("T", " ")):
                     del r["second"]
+                followed = matured.undo(r)   # nor what became of its work since
                 # nor a grade on use from after it (#15): seven days on, it would tell whether the work got used
                 if isinstance(r.get("use"), dict) and not known(str(r["use"].get("regraded_at", "")).replace("T", " ")):
                     r["value"] = r.pop("value_provisional", r.get("value"))
                     del r["use"]
+                matured.apply(r, {d: f for d, f in followed.items()
+                                  if known(str(f.get("looked_at", "")).replace("T", " "))})
             if since:
                 rows = [r for r in rows if since < _reviewed_at(r) < settled]
             # Returned whole, never cut like the other kinds below: the sleep reads it through broker.call, and a

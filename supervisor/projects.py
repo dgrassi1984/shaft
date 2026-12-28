@@ -152,9 +152,9 @@ _USAGE_MEMO: dict[str, tuple] = {}
 
 
 def _panel_usage(name: str, opened: list[tuple[str, dict]]) -> dict:
-    from . import use_regrade
+    from . import matured, use_regrade
 
-    paths = (metrics._judgments_path(name), metrics._seconds_path(name), use_regrade.path(name))
+    paths = (metrics._judgments_path(name), metrics._seconds_path(name), use_regrade.path(name), matured.path(name))
     key = (tuple(pid for pid, _ in opened), metrics.INSTANCES, metrics._episode_files_key(name),
            tuple((p, core.file_stamp(p)) for p in paths))
     hit = _USAGE_MEMO.get(name)

@@ -523,7 +523,14 @@ the file is in `notes/docs/`, or it is runtime code or `config.env`. Kept and us
 not used, 1; nothing written, the grade stands. The re-grade goes to `use_regrade/<name>.jsonl`; a trial replay before
 it was recorded sees the provisional grade, and `shaft judge value-regrade` compares with the judge's own grade; `metrics.judgments()` shows it as `value` and keeps the judge's as
 `value_provisional`, and the stats' value section counts the re-grades. Verdicts without `value_uncapped` (judged
-before it existed) are never re-graded. `shaft judge value-regrade` re-asks only value fields on selected historical cycles and
+before it existed) are never re-graded.
+
+Every cycle's work is also followed 7 and 30 days on (`supervisor/matured.py`, model-free, one pass a day): the files it
+wrote are idle, resumed (a later cycle read or continued one), delivered (named in a message to the operator, or read by
+a cycle that delivered) or helped (opened in a conversation, or named in a message the operator answered, commented on or
+rated). The grade is only ever raised: at least 2 for resumed or delivered, 3 for helped, and `value_uncapped` for the
+instance's own-capability or own-record work that was delivered or helped; idle work is counted in the stats and never
+lowered. Rows are in `matured/<name>.jsonl`; deleting that file undoes every such grade. `shaft judge value-regrade` re-asks only value fields on selected historical cycles and
 prints a comparison without changing stored verdicts. See [CLI](cli.md).
 An internal ledger or book the operator does not read or act on is `own_record`, even when described as for them.
 
