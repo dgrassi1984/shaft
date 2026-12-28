@@ -68,6 +68,36 @@ class DeliveryTagsTest(unittest.TestCase):
         self.assert_stream("[voice] Press the ` key.\n[note] Details.", "[voice] Press the ` key.\n")
         self.assert_stream("[voice] Press the ` key. [note] Details.", "[voice] Press the ` key. ")
 
+    def test_a_tag_inside_code_is_text(self):
+        """Bug guarded: a tag after a full stop in inline code vanished from the chat and the voice skipped the rest."""
+        for text in (
+            "Write `x. [note] y` there.",
+            "Write `x. [note] y`",
+            "Write `x. [note]` there.",
+            "Write ``x ` y. [note] z. *[voice]* w`` there.",
+            "Write `x. [note] ``y`` z. [note] w` there.",
+            "Write ```x. [note] y``` there.",
+            "```x. [note] y``` there.",
+            "- `x. [note] y`\n> `x! [voce] y`",
+            "Look:\n\n```\nx. [note] y\n[note] z\n```\nDone.",
+            "~~~ text\nx. [note] y `\n~~~",
+            "- ```\n  x. [note] y\n  ```",
+        ):
+            with self.subTest(text):
+                self.assertEqual(delivery_tags.split(text), (None, text, text))
+                self.assert_stream(text, text)
+
+    def test_a_note_after_code_is_a_note(self):
+        """Bug guarded: ```code``` on one line opened a block that never closed, so the note after it was read aloud."""
+        for said in ("Run `x. y`. ", "Run `x. [note] y`. ", "```x``` runs. ", "```x``` runs.\n\n",
+                     "Press the \\` key, not `x`. ", "Press the ` key, or ``. ", "Run ``x ` y``. "):
+            with self.subTest(said):
+                answer = f"[voice] {said}[note] Details."
+                self.assertEqual(delivery_tags.split(answer), ("voice", f"{said}Details.", said.strip()))
+                self.assert_stream(answer, f"[voice] {said}")
+        answer = "[voice] Press the \\` key. [note] Use `x`."
+        self.assertEqual(delivery_tags.split(answer).aloud, "Press the \\` key.")
+
     def test_a_note_before_the_spoken_part(self):
         """Bug guarded: Talk read the note when it came before [voice], and Co-work then said nothing."""
         for note in ("[note] Details.", "[note] Details.\n\n[nota] More.", "[note]\n- One.\n- Two."):
