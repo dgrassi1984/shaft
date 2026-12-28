@@ -260,7 +260,7 @@ public struct VoiceTurn: Sendable {
             }
             if doubt != nil {                             // no more of it will be heard: a word is yours, a noise is not
                 if Self.isStopWord(heard.live) { itWasStop(at: lastAt) }
-                else if likelyYours.isEmpty || heard.volatile.isEmpty { goOn(at: lastAt) }   // a final hardly heard, too
+                else if isTakenForNoise { goOn(at: lastAt) }
                 else { itWasYou(at: lastAt) }
             }
             if heard.visible && !heard.volatile.isEmpty { promoteVolatile() }
@@ -334,7 +334,7 @@ public struct VoiceTurn: Sendable {
             }
             if queued.isEmpty {
                 // Nothing left to go on with: a noise is dropped, a word may be the start of your turn.
-                if likelyYours.isEmpty { goOn(at: at) } else { endDoubt(at: at) }
+                if isTakenForNoise { goOn(at: at) } else { endDoubt(at: at) }
                 promotePastSpeech()
             }
             settle()
@@ -350,7 +350,9 @@ public struct VoiceTurn: Sendable {
                     if autoSend { submit(at: at) }
                     else if !heard.volatile.isEmpty { promoteVolatile() }
                 } else {
-                    if doubt != nil { goOn(at: at) }
+                    if doubt != nil {
+                        if Self.isStopWord(heard.live) { itWasStop(at: at) } else { goOn(at: at) }
+                    }
                     abandonTurn(at: at)
                 }
                 forgetPromoted()       // this capture has ended, so there is no late final to match
@@ -385,6 +387,8 @@ public struct VoiceTurn: Sendable {
         /// The audio range of the last result, volatile or final.
         var audio: ClosedRange<TimeInterval>?
         var until: TimeInterval? { audio?.upperBound }
+        /// Where its last words are in it, for what the sound was then: a result can cover seconds before them.
+        var said: ClosedRange<TimeInterval>?
         /// When its words last changed.
         var lastSpeechAt: TimeInterval = 0
         /// Started while the instance thought or spoke.
@@ -417,8 +421,10 @@ public struct VoiceTurn: Sendable {
         if let promoted {
             // Later results for the audio of a turn already sent (or of its first part): only words said since are
             // new. Heard whole, the turn would go twice (M2 end-to-end: "…by the" then "…by the door?").
-            let sameAudio = promotedUntil.flatMap { until in event.audio.map { $0.lowerBound < until } }
             let words = Self.normalized(text)
+            // Without times, the word dismissed by its sound is known by itself: it may still prove to be one.
+            let sameAudio = promotedUntil.flatMap { until in event.audio.map { $0.lowerBound < until } }
+                ?? (dismissedBySound && words.hasPrefix(promoted) ? true : nil)
             if sameAudio == true {
                 moreAdded = promotedAdded
                 dismissed = promotedDismissed
@@ -488,6 +494,8 @@ public struct VoiceTurn: Sendable {
            Self.wordCount(text) < tuning.bargeWords, !isPastSpeech(text, audio: audio, endedAt: speechEndedAt) { return }
         let wasEmpty = heard.isEmpty
         heard.audio = event.audio
+        heard.said = event.words.first.map { min($0.said.lowerBound, event.words.last!.said.upperBound)...event.words.last!.said.upperBound }
+            ?? event.audio.map { max($0.lowerBound, $0.upperBound - Self.lastWordS)...$0.upperBound }
         // The transcriber adds a full stop, and confirms its words as final, seconds after you stopped (Italian,
         // 2026-12-10: the final came 2.8 to 4.7 s after the last word): only new words say you are still talking.
         let newWords = Self.normalized(text) != Self.normalized(heard.volatile)
@@ -608,7 +616,10 @@ public struct VoiceTurn: Sendable {
     static let bodyQuietS: TimeInterval = 0.3
 
     /// The cough, sneeze or laugh in what was heard last; nil when the sound was none, or cannot tell.
-    private var heardNoise: HeardSound? { heard.audio.flatMap { HeardSound.noise(in: sounds, during: $0) } }
+    private var heardNoise: HeardSound? { heard.said.flatMap { HeardSound.noise(in: sounds, during: $0) } }
+
+    /// The last word of a result that does not say when each was said is in this much of its end.
+    static let lastWordS: TimeInterval = 1.5
 
     /// One word, not one people interrupt with, where the sound was a cough or the like: half a word made of a cough is
     /// written down so. A final result that is sure of the word says it was one.
@@ -617,6 +628,18 @@ public struct VoiceTurn: Sendable {
         guard words.count <= 1, !words.contains(where: Self.interrupting.contains),
               !heard.volatile.isEmpty || heard.confidence ?? 1 < Self.surelyHeard, let noise = heardNoise else { return false }
         return noise.noise >= sure
+    }
+
+    /// The transcriber's final result hardly heard its one word.
+    private var isHardlyHeard: Bool {
+        heard.volatile.isEmpty && likelyYours.count < tuning.bargeWords && !likelyYours.contains(where: Self.interrupting.contains)
+            && heard.confidence.map { $0 < Self.hardlyHeard } == true
+    }
+
+    /// As things stand, what the speech is held for is no word of yours: none was written down, or one that its final
+    /// result or its sound say is none.
+    private var isTakenForNoise: Bool {
+        likelyYours.isEmpty || isHardlyHeard || soundsLikeNoise(atLeast: heard.volatile.isEmpty ? HeardSound.likely : HeardSound.certain)
     }
 
     /// While it is silent: a word, and no cough written down as one.
@@ -684,9 +707,7 @@ public struct VoiceTurn: Sendable {
     /// the speech itself says waits for the final result, which tells when it was said; so does "stop", said alone or not.
     private func saysItIsYou(_ match: SpokenTimeline.Match, final: Bool) -> Bool {
         let words = likelyYours
-        if final, soundsLikeNoise() { return false }
-        if final, let confidence = heard.confidence, confidence < Self.hardlyHeard,
-           !words.contains(where: Self.interrupting.contains) { return false }
+        if final, soundsLikeNoise() || isHardlyHeard { return false }
         if words.count >= tuning.bargeWords || final && !words.isEmpty { return true }
         guard let word = words.first(where: Self.interrupting.contains), !Self.isStopWord(heard.live) else { return false }
         return !match.doubtful.contains(word)
@@ -705,10 +726,11 @@ public struct VoiceTurn: Sendable {
             if over { goOn(at: at) }
         } else if Self.isStopWord(heard.live) {
             if over { itWasStop(at: at) }
-        } else if likelyYours.isEmpty || heard.volatile.isEmpty {   // no word, or a final result that hardly heard one
-            if over || coughOver { goOn(at: at, bySound: !over || !likelyYours.isEmpty && soundsLikeNoise()) }
-        } else if soundsLikeNoise(atLeast: HeardSound.certain) {    // its final result can still say it was a word
-            if over { goOn(at: at, bySound: true) }
+        } else if isTakenForNoise {              // of a word still volatile, the final result can say it was one
+            let finished = likelyYours.isEmpty || heard.volatile.isEmpty
+            if over || finished && coughOver { goOn(at: at, bySound: !over || !likelyYours.isEmpty && !isHardlyHeard) }
+        } else if heard.volatile.isEmpty {       // its sound no longer says it was a cough: a word it is
+            itWasYou(at: at)
         } else if at - was.heldAt >= Self.finalWaitS {
             itWasYou(at: at)
         }
@@ -751,7 +773,7 @@ public struct VoiceTurn: Sendable {
     private mutating func submit(at: TimeInterval, allowEmpty: Bool = false) {
         if doubt != nil {
             if Self.isStopWord(heard.live) { itWasStop(at: at); return }
-            if likelyYours.isEmpty { goOn(at: at) }            // a cough is not sent
+            if isTakenForNoise { goOn(at: at) }                // a cough is not sent
         }
         guard !heard.isEmpty || allowEmpty else { return }
         if !heard.visible {
@@ -1150,7 +1172,7 @@ public struct VoiceTurn: Sendable {
     private mutating func settle() {
         if queued.isEmpty && !replyOpen && (state == .thinking || state == .speaking) {
             // The reply ended while it was held: a noise is forgotten, a word is the start of your turn.
-            let yours = doubt != nil && !likelyYours.isEmpty && speechEndedAt == nil
+            let yours = doubt != nil && !isTakenForNoise && speechEndedAt == nil
             if yours { endDoubt(at: lastAt) } else { goOn(at: lastAt) }
             if !heard.visible, let audio = heard.audio, let speechEndedAt,
                !isPastSpeech(heard.live, audio: audio, endedAt: speechEndedAt) {
@@ -1349,10 +1371,7 @@ public struct VoiceTurn: Sendable {
     static let stopWords: Set<String> = ["stop", "stop it", "basta", "fermati"]
 
     /// Words that interrupt when said alone, in either language: no need to wait for a second one.
-    static let interrupting: Set<String> = [
-        "no", "nope", "yes", "yeah", "ok", "okay", "stop", "wait", "hold", "hey", "sorry", "enough", "right", "pause", "quiet",
-        "sì", "si", "basta", "fermati", "fermo", "ferma", "aspetta", "aspe", "ehi", "senti", "scusa", "scusami", "giusto",
-        "esatto", "pausa", "zitto", "silenzio", "zitta"]
+    static let interrupting = SpokenNoise.interrupting
 
     static func isNoise(_ word: String) -> Bool { SpokenNoise.isNoise(word) }
 

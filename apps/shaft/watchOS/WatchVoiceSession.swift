@@ -207,7 +207,7 @@ final class WatchVoiceSession {
             } else {
                 // The reply's own voice is no beginning of yours.
                 recent = turn.deaf ? Data()
-                    : Data((recent + frame).suffix(Int(WatchVoiceAudio.micRate * WatchVoiceTurn.preRoll) * 2))
+                    : Data((recent + frame).suffix(Int(WatchVoiceAudio.micRate * turn.before) * 2))
             }
             act(turn.level(Self.level(frame), at: time))
             if turn.state == .speaking { spokeAt = time }

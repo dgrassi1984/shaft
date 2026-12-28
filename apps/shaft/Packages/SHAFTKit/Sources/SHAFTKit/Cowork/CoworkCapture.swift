@@ -165,7 +165,7 @@ public struct CoworkSpeechInterruption {
     /// A cough, a hum or a laugh, however long: written down as one, or as half a word where the sound was one (543).
     private static func isNoise(_ event: TranscriptEvent, _ sounds: [HeardSound]) -> Bool {
         if VoiceTurn.isOnlyNoise(event.text) { return true }
-        guard VoiceTurn.wordCount(event.text) == 1, event.confidence ?? 0 < VoiceTurn.surelyHeard,
+        guard VoiceTurn.wordCount(event.text) == 1, !VoiceTurn.interrupting.contains(VoiceTurn.normalized(event.text)), event.confidence ?? 0 < VoiceTurn.surelyHeard,
               let audio = event.audio else { return false }
         return HeardSound.noise(in: sounds, during: audio) != nil
     }

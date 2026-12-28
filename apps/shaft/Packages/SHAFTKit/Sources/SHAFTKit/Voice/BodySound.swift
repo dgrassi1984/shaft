@@ -56,12 +56,12 @@ final class BodySoundListener: NSObject, SNResultsObserving, @unchecked Sendable
     private let lock = NSLock()
     private var kept: [HeardSound] = []
     private var waiting = 0
-    // On `queue` only.
-    private var analyzer: SNAudioStreamAnalyzer?
-    private var format: AVAudioFormat?
     private var failed = false
     /// VoiceClock at the analyzer's frame zero.
     private var zero: TimeInterval = 0
+    // On `queue` only.
+    private var analyzer: SNAudioStreamAnalyzer?
+    private var format: AVAudioFormat?
 
     private struct Sound: @unchecked Sendable { let buffer: AVAudioPCMBuffer }     // read only, by the transcriber as well
 
@@ -76,10 +76,10 @@ final class BodySoundListener: NSObject, SNResultsObserving, @unchecked Sendable
         let sound = Sound(buffer: buffer)
         queue.async { [self] in
             defer { lock.withLock { waiting -= 1 } }
-            guard !failed else { return }
+            guard !lock.withLock({ failed }) else { return }
             if analyzer == nil || format != sound.buffer.format {
+                lock.withLock { self.zero = zero }
                 open(sound.buffer.format)
-                self.zero = zero
             }
             analyzer?.analyze(sound.buffer, atAudioFramePosition: AVAudioFramePosition((at * sound.buffer.format.sampleRate).rounded()))
         }
@@ -94,7 +94,7 @@ final class BodySoundListener: NSObject, SNResultsObserving, @unchecked Sendable
         queue.async { [self] in
             analyzer?.removeAllRequests()
             analyzer = nil
-            failed = true
+            lock.withLock { failed = true }
         }
     }
 
@@ -108,14 +108,14 @@ final class BodySoundListener: NSObject, SNResultsObserving, @unchecked Sendable
             let made = SNAudioStreamAnalyzer(format: format)
             try made.add(request, withObserver: self)
             analyzer = made
-        } catch { failed = true }
+        } catch { lock.withLock { failed = true } }
     }
 
     func request(_ request: SNRequest, didProduce result: SNResult) {
         guard let result = result as? SNClassificationResult, result.timeRange.start.isNumeric,
               result.timeRange.duration.isNumeric else { return }
         guard let noise = result.classifications.first(where: { Self.noises.contains($0.identifier) }) else { return }
-        let from = zero + result.timeRange.start.seconds
+        let from = lock.withLock { zero } + result.timeRange.start.seconds
         let sound = HeardSound(during: from...(from + max(0, result.timeRange.duration.seconds)), noise: noise.confidence,
                                name: noise.identifier, speech: result.classification(forIdentifier: "speech")?.confidence ?? 0)
         lock.withLock {
@@ -124,5 +124,5 @@ final class BodySoundListener: NSObject, SNResultsObserving, @unchecked Sendable
         }
     }
 
-    func request(_ request: SNRequest, didFailWithError error: Error) { failed = true }      // called on `queue`
+    func request(_ request: SNRequest, didFailWithError error: Error) { lock.withLock { failed = true } }
 }

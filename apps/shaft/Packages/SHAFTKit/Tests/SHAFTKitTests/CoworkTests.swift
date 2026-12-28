@@ -216,6 +216,11 @@ extension CoworkTests {
         #expect(said)
         let command = speech.shouldStop(for: .init(text: "basta", isFinal: false, at: 14.5, audio: 13...13.4), name: "wisp", sounds: [cough])
         #expect(command)
+        for word in ["zitto", "no", "aspetta"] {                 // words people interrupt with count as without the cough
+            var speech = CoworkSpeechInterruption(playbackStartedAt: 10)
+            let stops = speech.shouldStop(for: .init(text: word, isFinal: false, at: 14.5, audio: 13...14.2), name: "wisp", sounds: [cough])
+            #expect(stops)
+        }
     }
 
     @Test(arguments: [

@@ -42,6 +42,9 @@ struct WatchVoiceTurn: Sendable {
     private var afterHold: TimeInterval = 0
     /// The reply waits for what was said: it goes on if that was nothing.
     private var held = false
+    /// A new voice while the last utterance is transcribed and the reply waits for it: when it began and was last heard,
+    /// and its length. It is a new utterance if that one was nothing.
+    private var next: (began: TimeInterval, last: TimeInterval, voiced: TimeInterval)?
     /// It ended with the hold, so its words may be the reply's own.
     private var doubtful = false
     /// It began over the reply; and the reply ended meanwhile, so there is nothing to go on with.
@@ -80,7 +83,13 @@ struct WatchVoiceTurn: Sendable {
         meter.hear(level: level, endingAt: at)
         let voice = meter.voicedUntil == at
         switch state {
-        case .understanding, .waiting:
+        case .understanding:
+            if held, voice {
+                if let last = next?.last, at - last > Self.gap, next?.voiced ?? 0 < Self.onsetOverSpeech { next = nil }
+                next = (next?.began ?? at, at, (next?.voiced ?? 0) + Self.frameS)
+            }
+            return []
+        case .waiting:
             return []
         case .listening, .speaking:
             let over = state == .speaking
@@ -125,9 +134,22 @@ struct WatchVoiceTurn: Sendable {
         if held, noise || doubtful && (words.isEmpty || isOwn(words)) {
             // What may be its own voice raises the mark; a loud cough written down as one must not make it deaf to you.
             if doubtful, words.isEmpty || !noise { overSpeech = max(overSpeech, peak * 1.5) }
+            if let next, next.voiced >= Self.onsetOverSpeech {
+                began = next.began
+                last = next.last
+                voiced = next.voiced
+                self.held = true
+                self.overReply = true
+                self.replyOver = replyOver
+                self.next = nil
+                state = .hearing
+                return [.begin]
+            }
+            next = nil
             state = replyOver ? .listening : .speaking
             return [.resumeSpeech]
         }
+        next = nil
         let stop: [Action] = held ? [.stopSpeech] : []
         guard let text, !words.isEmpty, !(overReply && Self.stopWords.contains(words.joined(separator: " "))) else {
             state = .listening
@@ -163,6 +185,7 @@ struct WatchVoiceTurn: Sendable {
     mutating func soundBroke() -> [Action] {
         meter = VoiceActivityMeter()
         guard state == .hearing else {
+            next = nil
             // What was said is whole, or it is not your turn.
             if state == .listening || state == .speaking { forget() }
             return []
@@ -177,6 +200,7 @@ struct WatchVoiceTurn: Sendable {
     mutating func soundLost() -> [Action] {
         let wasHearing = state == .hearing
         if state != .waiting { state = .listening }
+        next = nil
         forget()
         meter = VoiceActivityMeter()
         return wasHearing ? [.drop] : []
@@ -188,6 +212,9 @@ struct WatchVoiceTurn: Sendable {
         last = at
         if state != .hearing { peak = max(peak, level) }
     }
+
+    /// How much of the sound so far an utterance that begins now needs from before it.
+    var before: TimeInterval { Self.preRoll + (next.map { now - $0.began } ?? 0) }
 
     private mutating func forget() {
         began = nil
@@ -205,7 +232,7 @@ struct WatchVoiceTurn: Sendable {
     private func isOwn(_ words: [String]) -> Bool {
         var rest = Self.words(spoken.joined(separator: " "))[...], missed = 0
         for (index, word) in words.enumerated() {
-            let cutShort = index == words.count - 1
+            let cutShort = index == words.count - 1 && !SpokenNoise.interrupting.contains(word)      // "no" is not "nobody"
             guard let found = rest.firstIndex(where: { $0 == word || cutShort && $0.hasPrefix(word) }) else {
                 missed += 1
                 continue

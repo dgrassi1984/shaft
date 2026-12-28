@@ -519,6 +519,75 @@ struct VoiceDoubtTests {
         #expect(hummed.handle(heard("Ehm Roma", 4)).contains(.stopReply))
     }
 
+    // MARK: Codex review of the sound
+
+    private func sends(_ actions: [VoiceAction]) -> Bool { actions.contains { if case .send = $0 { true } else { false } } }
+
+    /// The reply ended during the hold: the cough, written down as a word, became a turn.
+    @Test(arguments: [false, true])
+    func aCoughIsNoTurnWhenTheReplyEndsMeanwhile(final: Bool) {
+        var turn = thinking()
+        _ = run(&turn, sound(3.4...3.5, noise: 0.95))
+        _ = turn.handle(heard("Tosca", 4, final: final, sure: final ? 0.6 : nil))
+        let actions = turn.handle(stream(.end, 4.2)) + run(&turn, ticks(4.3...9))
+        #expect(!sends(actions))
+        #expect(turn.state == .listening)
+    }
+
+    @Test(arguments: [VoiceInput.submit(at: 4.2), .captureReset, .mute(true, at: 4.2)])
+    func aCoughIsNoTurnWhateverEndsTheHold(input: VoiceInput) {
+        var turn = speaking()
+        _ = run(&turn, sound(3.4...3.5, noise: 0.95))
+        _ = turn.handle(heard("Tosca", 4))
+        let actions = turn.handle(input) + run(&turn, ticks(4.3...8))
+        #expect(actions == [.holdSpeaking(false)])
+    }
+
+    @Test func aStopRightBeforeMutingStopsIt() {
+        var turn = speaking()
+        _ = turn.handle(heard("stop", 4))
+        #expect(turn.handle(.mute(true, at: 4.1)).contains(.stopReply))
+    }
+
+    /// A result without times for the word dismissed by its sound.
+    @Test(arguments: [("Roma.", true), ("Roma invece", false)])
+    func aDismissedWordWithoutTimesCanStillBeOne(text: String, final: Bool) {
+        var turn = speaking()
+        _ = run(&turn, sound(3.4...3.5, noise: 0.95))
+        _ = turn.handle(heard("Roma", 4))
+        _ = run(&turn, ticks(4.1...4.8))
+        let actions = turn.handle(.transcript(TranscriptEvent(text: text, isFinal: final, at: 6, confidence: final ? 0.95 : nil)))
+        #expect(actions.contains(.stopReply))
+        #expect(actions.contains(.showTranscript(text)))
+    }
+
+    @Test func twoWordsHardlyHeardAreStillTwoWords() {
+        var turn = speaking()
+        #expect(turn.handle(heard("Roma invece", 4, final: true, sure: 0.3)).contains(.stopReply))
+        var again = speaking()
+        _ = run(&again, sound(3.4...3.5, noise: 0.95))
+        _ = again.handle(heard("Roma", 4))
+        _ = run(&again, ticks(4.1...4.8))
+        #expect(again.handle(heard("Roma invece", 6, final: true, sure: 0.3, said: 3.4...4.2)).contains(.stopReply))
+    }
+
+    @Test func speechHeardAfterTheFinalResultTakesTheCoughBack() {
+        var turn = speaking()
+        _ = turn.handle(sound(3.4...3.4, noise: 0.95)[0])
+        #expect(turn.handle(heard("Roma", 4, final: true, sure: 0.6)) == [.holdSpeaking(true)])
+        _ = turn.handle(sound(3.5...3.5, noise: 0.1, speech: 0.8)[0])
+        #expect(turn.handle(.tick(at: 4.1)).contains(.stopReply))
+    }
+
+    /// The result covers three seconds; the cough was at their beginning, the word at their end.
+    @Test(arguments: [true, false])
+    func aCoughLongBeforeTheWordInTheSameResultSaysNothing(timed: Bool) {
+        var turn = speaking()
+        _ = turn.handle(sound(1.0...1.0, noise: 0.95)[0])
+        let words = timed ? [TranscriptEvent.Word(text: "Roma", said: 3.6...3.9)] : []
+        #expect(turn.handle(heard("Roma", 4, final: true, sure: 0.7, said: 1.0...4.0, words: words)).contains(.stopReply))
+    }
+
     @Test func withoutAutoSendANoiseIsForgottenAndAWordStops() {
         var turn = speaking(autoSend: false)
         _ = turn.handle(heard("Ehm", 4))
