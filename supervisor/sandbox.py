@@ -92,6 +92,11 @@ def _no_docs_writes(root: Path) -> str:
     return f"(deny file-write* (subpath {_q(root / DOCS_COPY)}))"
 
 
+def _no_memory_exam() -> str:
+    from .core import SUP_DIR
+    return f"(deny file-read* file-write* (subpath {_q((SUP_DIR / 'memory-exam').resolve())}))"
+
+
 def _shared_paths(shared) -> list[Path]:
     """The operator's folders (`shaft share`) as given: None, one folder, a list of them, or label -> folder."""
     if not shared:
@@ -153,6 +158,7 @@ def profile(instance_root: Path, home: Path, llm_ports: list[int], shared=None,
         _no_secrets(root),
         _no_operator_file_writes(root),
         _no_docs_writes(root),
+        _no_memory_exam(),
         # Network: only the given localhost ports (the internet only through the egress proxy among them).
         "(deny network*)",
     ]
@@ -263,6 +269,7 @@ def _command_profile(root: Path, home: Path, writable: str, shared, ports: list[
         *_browser_reads(home),
         *_image_temp_names(),
         _no_secrets(root),
+        _no_memory_exam(),
         "(deny network*)",
         *(f'(allow network-outbound (remote ip "localhost:{int(port)}"))' for port in ports),
     ]) + "\n"

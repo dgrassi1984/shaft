@@ -2405,6 +2405,46 @@ def cmd_battery(args) -> int:
     return worst
 
 
+def cmd_memory_exam(args) -> int:
+    import signal
+    from . import battery, memory_exam
+    from .runner import Busy
+
+    try:
+        args.name = battery.version_name(args.name)
+        if args.action != "run":
+            instance_root(args.name)
+        if args.action == "check":
+            rows = memory_exam.load_questions(args.name)
+            approved = sum(row["approved"] for row in rows)
+            print(f"{len(rows)} questions: {approved} approved, {len(rows) - approved} drafts")
+            return 0
+        if args.action == "report":
+            print(memory_exam.report(args.name))
+            return 0
+        stopped = False
+
+        def stop(_signum, _frame):
+            nonlocal stopped
+            stopped = True
+
+        previous = signal.signal(signal.SIGTERM, stop)
+        try:
+            row = memory_exam.run(args.name, args.label, args.drafts, scheduled=args.scheduled,
+                                  stopped=lambda: stopped)
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+        if row["status"] == "scored":
+            print(f"{args.name}: {len(row['outcomes'])} questions scored ({row['question_hash'][:12]})")
+            return 0
+        print(f"{args.name}: {row['error']}", file=sys.stderr)
+    except Busy:
+        print(f"{args.name}: the instance is busy", file=sys.stderr)
+    except (ValueError, OSError, subprocess.CalledProcessError) as err:
+        print(str(err), file=sys.stderr)
+    return 1
+
+
 def cmd_night_replay(args) -> int:
     import signal
     from . import nightreplay
@@ -3021,6 +3061,15 @@ def main(argv: list[str]) -> int:
                    help="run: only the control, on coding and research (checks the items discriminate)")
     p.add_argument("--limit", type=int, default=None, help="run: at most this many items")
     p.add_argument("--force", action="store_true", help="recall: write new questions (starts a new era)")
+    p = sub.add_parser("memory-exam", help="score recall and search on operator-approved questions")
+    exam = p.add_subparsers(dest="action", required=True)
+    for action in ("run", "report", "check"):
+        command = exam.add_parser(action)
+        command.add_argument("name")
+        if action == "run":
+            command.add_argument("--label", default="", help="label for this result")
+            command.add_argument("--drafts", action="store_true", help="include unapproved questions")
+            command.add_argument("--scheduled", action="store_true", help=argparse.SUPPRESS)
     p = sub.add_parser("night-replay", help="replay the day's worst judged cycles with the judge's first error shown "
                        "(cloud-model instances, night window; #5)")
     p.add_argument("action", choices=["run", "report"])
@@ -3785,6 +3834,8 @@ def _dispatch(args, parser) -> int:
         return 0
     if args.cmd == "battery":
         return cmd_battery(args)
+    if args.cmd == "memory-exam":
+        return cmd_memory_exam(args)
     if args.cmd == "night-replay":
         return cmd_night_replay(args)
     if args.cmd == "surprise":

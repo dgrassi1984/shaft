@@ -444,6 +444,9 @@ shaft battery new <version>
 shaft battery check <version>
 shaft battery off|on <name>
 shaft battery perturbation <name> on|off
+shaft memory-exam run <name> [--label X] [--drafts]
+shaft memory-exam report <name>
+shaft memory-exam check <name>
 shaft night-replay run [names…] [--until HH:MM] [--dry-run]
 shaft night-replay report [names…]
 shaft battery run <name> --only perturbation
@@ -537,6 +540,23 @@ items. It refuses to overwrite a version. The active version stays the same.
 `shaft battery check <version>` checks the files without running an exam, hidden tests or a model. It prints each
 problem with its path and exits with status 1 if it finds any. Use the same single folder name for both commands and
 `SHAFT_BATTERY_VERSION`. See [Writing a battery set](architecture.md#writing-a-battery-set) for the layout and install steps.
+
+### Memory exam
+
+Write one JSON object per line in `.supervisor/memory-exam/<name>/questions.jsonl`. Keep this file local and
+out of git. Record what the operator said and set `approved` to `true` after a person reviews the row.
+
+```json
+{"id":"pickup-day","question":"Which day is the pickup now?","kind":"current","expected":["thursday"],"stale":["tuesday"],"said_at":"2026-01-15T10:00:00+00:00","approved":true}
+```
+
+Use a unique ID, an ISO date or timestamp, and kind `fact` or `current`. Any matching Python regex in
+`expected` counts; case and line breaks in the passage are ignored. A `current` row also needs a nonempty `stale` regex list for the old value.
+
+`shaft memory-exam check <name>` validates all rows and counts approvals and drafts. `run` uses approved rows
+unless `--drafts` includes the rest. `--label` names the result. `report` shows recent runs, the latest scored
+run's retrieval table and its paired comparison. The local embedding service must be available
+(`shaft embed status`). Results are appended to `results.jsonl` beside the questions.
 
 ### Trials
 

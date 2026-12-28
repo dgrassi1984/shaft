@@ -202,7 +202,7 @@ def _inside(path: str, root: Path) -> bool:
 def _battery_of(name: str, p: Proc) -> bool:
     words = p.command.split()
     return bool(SUPERVISOR.search(p.command)) and any(
-        words[i:i + 3] == ["battery", "run", name] for i in range(len(words)))
+        words[i:i + 3] in (["battery", "run", name], ["memory-exam", "run", name]) for i in range(len(words)))
 
 
 def _talk_of(name: str, p: Proc) -> bool:
@@ -359,7 +359,7 @@ def running(name: str) -> list[str]:
     procs = processes()
     mine, batteries = targets(name, procs)
     if batteries:
-        out.append("the battery")
+        out.append("the battery or a memory exam")
     if mine:
         out.append(f"{len(mine)} process(es) in its folder: "
                    + ", ".join(f"{p} {procs[p].command.split(' -m ')[-1][:40]}" for p in mine[:4] if p in procs))

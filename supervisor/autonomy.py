@@ -741,6 +741,10 @@ def serve(poll_s: int = 30) -> int:
                 _night_replays(children, now, sleep_due(now, st))
             except Exception as e:   # an unreadable replay ledger never stops the scheduler's loop
                 log(f"scheduler: night replays skipped this tick: {type(e).__name__}: {e}")
+            try:
+                _memory_exams(children, now, sleep_due(now, st))
+            except Exception as e:   # as above: an unreadable results file never stops the loop
+                log(f"scheduler: memory exams skipped this tick: {type(e).__name__}: {e}")
             if sleep_due(now, st) and "sleep" not in children:
                 children["sleep"] = (_start(["sleep", "--all"]), time.monotonic())
             names = [n for n in instance_names() if not paused(n) and not updating(n, children)]   # not skipped:
@@ -1096,7 +1100,8 @@ def battery_jobs(children: dict, now: datetime, sleeping_due: bool, names: list[
     _, end = battery.window(now)
     stop = [job for job in children if job.startswith("battery ") and (now >= end or sleeping_due)]
     start = [] if sleeping_due else [n for n in names if f"battery {n}" not in children
-                                     and f"night-replay {n}" not in children and due(n, now) and not awake_of(n)]
+                                     and f"night-replay {n}" not in children and f"memory-exam {n}" not in children
+                                     and due(n, now) and not awake_of(n)]
     return stop, start
 
 
@@ -1126,7 +1131,8 @@ def night_replay_jobs(children: dict, now: datetime, sleeping_due: bool, names: 
     _, end = battery.window(now)
     stop = [job for job in children if job.startswith("night-replay ") and (now >= end or sleeping_due)]
     start = [] if sleeping_due else [n for n in names if f"night-replay {n}" not in children
-                                     and f"battery {n}" not in children and not battery_due(n, now)
+                                     and f"battery {n}" not in children and f"memory-exam {n}" not in children
+                                     and not battery_due(n, now)
                                      and due(n, now) and not awake_of(n)]
     return stop, start
 
@@ -1146,6 +1152,32 @@ def _night_replays(children: dict, now: datetime, sleeping_due: bool) -> None:
     for name in start:
         children[f"night-replay {name}"] = (_start(["night-replay", "run", name, "--until", f"{end:%H:%M}"]),
                                             time.monotonic())
+
+
+def memory_exam_jobs(children: dict, now: datetime, sleeping_due: bool, names: list[str], due,
+                     awake_of) -> tuple[list[str], list[str]]:
+    from . import battery
+    begin, end = battery.window(now)
+    closed = sleeping_due or "sleep" in children or not begin <= now < end
+    stop = [job for job in children if closed and job.startswith("memory-exam ")]
+    conflicts = ("memory-exam", "battery", "night-replay", "wake", "update", "gate regate")
+    start = [] if closed else [n for n in names if all(f"{job} {n}" not in children for job in conflicts)
+                               and due(n, now) and not awake_of(n)]
+    return stop, start
+
+
+def _memory_exams(children: dict, now: datetime, sleeping_due: bool) -> None:
+    from . import memory_exam
+    names = [n for n in instance_names() if not paused(n)]
+    stop, start = memory_exam_jobs(children, now, sleeping_due, names, memory_exam.due, _awake)
+    for job in stop:
+        proc, _ = children[job]
+        if proc.poll() is None and not getattr(proc, "stopping", False):
+            proc.send_signal(signal.SIGTERM)
+            proc.stopping = True
+    for name in start:
+        children[f"memory-exam {name}"] = (
+            _start(["memory-exam", "run", name, "--scheduled", "--label", "scheduled"]), time.monotonic())
 
 
 GAVE_WAY_RETRY_S = 60  # a held change whose gate stopped for a reply to the operator: between two re-gates of it

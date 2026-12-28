@@ -1000,6 +1000,25 @@ journal entry, and the exam's `max_steps`. Perturbation probes have no item file
 6. When the services are idle, restart the scheduler and web service if running. Follow the restart commands
    printed by `shaft settings`.
 
+### Memory exam
+
+The operator writes and approves a fixed set of questions about things they said. It includes facts the instance
+may never have recorded, which a recall battery drawn from its journal cannot sample. The supervisor hashes the
+selected rows in file order and sends only the question strings to a sandboxed copy. The copy runs the instance's
+own automatic recall and search with the local embedding service. The exam uses no language model or judge.
+If semantic search is unavailable, the run is invalid and has no score.
+
+The supervisor checks the recall text, the first 5 and 20 ranked search results, and the two always-loaded files
+`memory/facts.md` and `self/self.md`. A current-value search passes when the expected value ranks ahead of every
+passage that holds only a stale one; a passage with both counts as current, since a superseded note names what
+replaced it. Automatic recall is checked the same way, passage by passage. The report shows
+counts, percentages and Wilson 95% intervals by question kind, plus a paired hit@20 comparison with the previous
+scored run on the same hash. Results keep outcome flags and ranks with each question ID.
+
+The scheduler uses the battery's night window. It runs the exam every `SHAFT_MEMORY_EXAM_EVERY_DAYS` nights
+(default 7) for idle instances with approved questions. An invalid run is tried again the next night. Runs with
+`--drafts` do not count. See the [memory exam commands](cli.md#memory-exam) for the question format.
+
 ### Repeated actions and effect measurement
 
 The shared template `shaft/agent.py` loop keeps its exact-call repeat guard and adds an effect guard,

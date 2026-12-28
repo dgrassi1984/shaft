@@ -110,6 +110,7 @@ Defaults below are source defaults, not values read from this checkout's private
 | `SHAFT_BATTERY_ITEM_TIMEOUT_S` | `1800` | seconds one battery item may run | [battery.py](../supervisor/battery.py) |
 | `SHAFT_BATTERY_CONTROL_REF` | `template` | the git branch a battery control instance is made from | [battery.py](../supervisor/battery.py) |
 | `SHAFT_BATTERY_RECALL_MIN_AGE_H` | `48` | hours old a journal entry must be to make a battery recall item | [battery.py](../supervisor/battery.py) |
+| `SHAFT_MEMORY_EXAM_EVERY_DAYS` | `7` | nights between scheduled memory exams (0: never scheduled) | [memory_exam.py](../supervisor/memory_exam.py) |
 | `SHAFT_CALENDAR_WRITES_PER_DAY` | `20` | calendar write attempts per instance per day; 0 disables writes | [broker.py](../supervisor/broker.py) |
 | `SHAFT_CALENDAR_PROPOSAL_HOURS` | `24` | calendar proposal lifetime in hours | [calendar_proposals.py](../supervisor/calendar_proposals.py) |
 | `SHAFT_OPERATOR_PER_DAY` | `0` | messages per day one instance may send the operator (0: no limit) | [broker.py](../supervisor/broker.py) |
