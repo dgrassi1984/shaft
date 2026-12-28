@@ -27,7 +27,7 @@ class DeliveryTagsTest(unittest.TestCase):
         shown = 'Prima!” Dettagli.\n  > Dopo.\nFine.'
         aloud = 'Prima!” Dopo.\nFine.'
         self.assertEqual(delivery_tags.split(answer), ("voice", shown, aloud))
-        self.assert_stream(answer, '  **[VoCe]** ' + aloud)
+        self.assert_stream(answer, '[voice] ' + aloud)
         self.assertEqual(delivery_tags.shown_offset(answer, len('Prima!” Dopo')), len('Prima!” Dettagli.\n  > Dopo'))
 
     def test_leading_note_and_adjacent_tags(self):
@@ -37,7 +37,7 @@ class DeliveryTagsTest(unittest.TestCase):
         self.assertEqual(delivery_tags.split("[note] Dettagli. [voice] Say this."),
                          ("voice", "Dettagli. Say this.", "Say this."))
         self.assertEqual(delivery_tags.split("[voice]**[note]** Details."), ("note", "Details.", "Details."))
-        self.assert_stream("[voice]**[note]** Details.", "**[note]** Details.")
+        self.assert_stream("[voice]**[note]** Details.", "[note] Details.")
         self.assert_stream("[voice]\n\n[note] Details.", "[note] Details.")      # else the Mac would read it aloud
         self.assert_stream("[note] Dettagli.", "[note] Dettagli.")
 
@@ -86,6 +86,18 @@ class DeliveryTagsTest(unittest.TestCase):
             self.assertEqual(delivery_tags.split(f"[voice] {said} [note] Details."), ("voice", f"{said} Details.", said))
             self.assert_stream(f"[voice] {said} [note] Details.", f"[voice] {said} ")
 
+    def test_the_tag_goes_out_in_the_spelling_the_apps_read(self):
+        """Bug guarded: "*[voice]*" reached Talk as it was and was spoken, and "[note](First" became a link."""
+        self.assert_stream("[note] Private.\n*[Voce]* Say this.", "[voice] Say this.")
+        self.assert_stream("[note]**[note]** (First item)", "[note] (First item)")
+
+    def test_fences_after_a_tag_and_in_a_quote(self):
+        """Bug guarded: a fence on the tag's own line was missed, and one closed by ">```" never ended."""
+        text = "```\n[note] example\n```"
+        self.assertEqual(delivery_tags.split(f"[voice] {text}"), ("voice", text, text))
+        quoted = "> ```\n> [voice] example\n>```\n"
+        self.assertEqual(delivery_tags.split(f"{quoted}[note] Private.").aloud, quoted.strip())
+
     def test_releases_text_and_resets_each_step(self):
         """Bug guarded: the stream held back finished speech or discarded a failed tag candidate."""
         stream = delivery_tags.Stream()
@@ -98,4 +110,4 @@ class DeliveryTagsTest(unittest.TestCase):
         self.assertEqual(stream.feed("[voice] Hello. [note] Written."), "[voice] Hello. ")
         self.assertEqual(stream.finish(), "")
         self.assertEqual(stream.feed("[note]"), "")
-        self.assertEqual(stream.finish(), "[note]")
+        self.assertEqual(stream.finish(), "[note] ")

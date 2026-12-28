@@ -42,7 +42,7 @@ class _Scanner:
     def _plain(self, char):
         if char in "`~":
             if not self.run:
-                self.run_at_start = self.line in ("start", "list")
+                self.run_at_start = self.line in ("start", "list", "marker")
             self.run += char
         if char == "\n":
             if self.closing:
@@ -92,7 +92,8 @@ class _Scanner:
         kind = _TAGS.get(text.lower())
         if kind and following not in _LINK and (kind != "done" or self.line != "list"):
             leading = self.leading
-            self.leading, self.after_tag, self.line, self.sentence = False, True, "", ""
+            self.leading, self.after_tag, self.sentence = False, True, ""
+            self.line = "start" if self.line == "start" else ""       # a fence may open right after the tag
             return text, kind, leading
         for char in text:
             if self.run and char != self.run[0]:
@@ -172,7 +173,8 @@ def shown_offset(text: str, aloud_chars: int) -> int:
 
 class Stream:
     """Keep the first tag of each step for the Mac and omit notes when the step has something to say. A note that
-    comes first waits: it is let through at the step's end, and only if nothing was to be said."""
+    comes first waits: it is let through at the step's end, and only if nothing was to be said. The tag goes out in
+    the one spelling every app reads, "[voice] ", with a space so that no "(" after it makes a link."""
     def __init__(self):
         self._reset()
 
@@ -187,14 +189,11 @@ class Stream:
         out = []
         for raw, tag, _ in self._scanner.scan(text, final=final):
             if tag:
-                self._skip_space = self._speech or (tag == "note" and bool(self._note))
+                self._skip_space = True
                 if not self._speech:
-                    blank = "" if self._opening.strip() else self._opening
-                    if tag != "note":
-                        self._opening = blank + raw
-                    else:
-                        self._note = self._note or blank + raw
-                        self._opening = ""
+                    self._opening = "" if tag == "note" else f"[{tag}] "
+                    if tag == "note":
+                        self._note = self._note or "[note] "
                 self._kind = tag
                 continue
             if self._skip_space:

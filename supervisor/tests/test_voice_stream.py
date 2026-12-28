@@ -916,6 +916,19 @@ class CoworkTest(VoiceTest):
             self.assertEqual(("".join(drafts), saved["delivery"]), (streamed, delivery))
             self.assertNotIn("[", saved["content"])
 
+    def test_a_held_note_is_not_said_after_stop(self):
+        """Bug guarded: a note held until the step's end went to the voice after Stop."""
+        cid = self.get("/app/v1/chat/wisp/cowork", method="POST", data={})["chat"]["id"]
+        hold = threading.Event()
+        self.fake.script = [event("draft", text="[note] Private."), event("tool_end", name="look", ok=True), hold,
+                            event("step_end", answer=True)]
+        self.sent(self.send(text="Is it available?", mid="held-1", voice="1", cid=cid))
+        relay = web_chat.stream_of(cid)
+        self.wait_for(lambda: any(e["type"] == "tool_end" for e in relay.events), what="what follows the draft")
+        self.get("/app/v1/chat/wisp/stop", method="POST", data={"cid": cid})
+        self.wait_idle(cid)
+        self.assertEqual([e for e in relay.events if e["type"] == "draft"], [])
+
     def test_typed_reply_cleans_the_live_and_saved_answer(self):
         """Bug guarded: a typed Co-work reply displayed delivery tags while streaming and after it was saved."""
         cid = self.get("/app/v1/chat/wisp/cowork", method="POST", data={})["chat"]["id"]

@@ -1434,11 +1434,11 @@ starts a section for reading. A later `[voice]` or `[done]` resumes speech. An a
 only a note is read in full in Talk and on the Watch, so that they are never silent.
 
 The running and saved answers show every section with the tags removed. The first tag sets `delivery` on a
-completed spoken reply; a note before something to say does not count. With no leading tag, short plain speech is `voice` and other answers are `note`. A bare tag
-is `done`. A `[voice]` reply with only written details is `note`. Typed replies and partial replies also have their
+completed spoken reply; a note before something to say does not count. With no leading tag, short plain speech
+is `voice` and other answers are `note`. A bare tag is `done`. A `[voice]` reply with only written details is `note`. Typed replies and partial replies also have their
 tags removed. Only completed spoken replies carry `delivery`.
 
-The spoken `draft` events keep the leading tag of each step for the Mac app and skip note sections,
+The spoken `draft` events begin each step with its tag, spelled `[voice]`, `[done]` or `[note]`, and skip note sections,
 before or after speech. A step that is only a note is sent whole when the step ends.
 The assistant item and the stream's final `answer` include `aloud` when the speech text differs from the display text.
 Messages queued while a reply runs become one user turn whose item lists each message's id in `mids`.

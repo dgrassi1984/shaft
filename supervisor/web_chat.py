@@ -2074,7 +2074,7 @@ def _run(relay: Relay) -> None:
         text = drafts.finish()
         if tags is not None:
             text = tags.feed(text) + tags.finish()
-        if text:
+        if text and not relay.stopped:           # a note held back is not said after Stop
             relay.emit("draft", text=text)
 
     try:
@@ -2181,7 +2181,7 @@ def _run(relay: Relay) -> None:
                 relay.conn.close()
         except OSError:
             pass
-    if voiced and not relay.stopped:
+    if voiced:
         flush_draft()
     # Older APIs put an error in the answer. Keep partial content, but remove the whole-answer error wrapper.
     if not relay.stopped:
