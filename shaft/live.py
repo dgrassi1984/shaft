@@ -25,6 +25,7 @@ import json
 import os
 import re
 import shutil
+from collections import Counter
 
 from . import (agent, background, base_rate, broker, cards, clock, commitments, forecast, images, improvements, loopguard, memory,
                pausing, projects, prompts, recovery, slate, surprises, workspace, x_probes)
@@ -331,38 +332,56 @@ def opening(cfg, state: State, toolbox: Toolbox) -> str:
     return system
 
 
-WATCH_ITEM = re.compile(r"- |\[|\d{4}-\d\d-\d\d ")   # a watch note's own lines; the others say how to read one
-WATCH_NOISE = re.compile(r", written by its senders\b.*|\b\w+/[\w/]*\w{8,}|\bcalendar \S+@\S+"
-                         r"|\b\d{4}-\d\d-\d\d\b|\b\d\d:\d\d(?:–\d\d:\d\d)?(?: CES?T)?\b")
+FRAME_LAST = 20     # a program's note is compared with this many earlier ones from the same sender
+_ID = re.compile(r"(?=\w*\d)(?=\w*[^\W\d])[\w/]{8,}|^\w+/\w{8,}$")   # a handle or an id says nothing a search can use
 
 
-def _subject(kind: str, body: str) -> str:
-    """What a message is about, for a search. A watch note is one sentence of frame, the same every time, around a sender
-    and a title: searched whole it finds only my earlier notes about watch notes. Its items stay, without their
-    handles and times; one with nothing else to say is not searched."""
-    if kind != "watch":
+def _word(token: str) -> str:
+    """A token as it recurs from one note to the next: 2026-12-05 and 2026-12-06 are the same word."""
+    return re.sub(r"\d+", "#", token.strip(".,;:!?()[]{}<>\"'«»“”‘’·—–-").casefold())
+
+
+def _subject(state: State, name: str, kind: str, body: str, archive: list[str]) -> str:
+    """What a message is about, for a search. A note a program writes (a watch, a job, the supervisor) is a fixed frame
+    around a sender and a title: searched whole it finds only my earlier notes about such notes. The frame is what most
+    of the sender's last notes say too, so it is left out; a note with nothing else is not searched."""
+    if from_operator(name) or not (kind in ("job", "watch") or "-from-supervisor" in name):
         return body
-    lines = (" ".join(WATCH_NOISE.sub(" ", line).split()) for line in body.splitlines() if WATCH_ITEM.match(line))
-    text = "\n".join(dict.fromkeys(line.strip(" -·[") for line in lines))   # a moved series says its title once
-    return text if len(re.findall(r"[^\W\d_]{3,}", text)) >= 2 else ""
+    sender = name[name.find("-from-"):]
+    earlier = [n for n in archive if n.endswith(sender) and n < name][-FRAME_LAST:]
+    if len(earlier) < 3:
+        return body
+    seen = Counter(word for n in earlier for word in
+                   set(map(_word, headers(state.read(state.root / "memory" / "messages" / n))[1].split())))
+    lines = (" ".join(t for t in line.split() if seen[_word(t)] * 2 <= len(earlier) and not _ID.search(t))
+             for line in body.splitlines())
+    text = "\n".join(line for line in dict.fromkeys(lines) if re.search(r"\w", line))
+    return text if re.search(r"[^\W\d_]{3}", text) else ""
 
 
-def inbox_queries(inbox: list[tuple[str, str]]) -> list[str]:
+def inbox_queries(state: State, inbox: list[tuple[str, str]]) -> list[str]:
     """What up to four messages are about: the operator's first, then what others and I wrote, then my jobs' and the
     watches' notes, newest first within each."""
-    found = []
-    for name, text in inbox:
+    folder = state.root / "memory" / "messages"
+    archive = sorted(os.listdir(folder)) if folder.is_dir() else []
+    found, ranks = [], {"job": 1, "watch": 0}
+    for name, text in sorted(inbox, reverse=True, key=lambda m: (
+            3 if from_operator(m[0]) else ranks.get(dict(headers(m[1])[0]).get("Kind", ""), 2), m[0])):
         fields, body = headers(text)
-        kind = dict(fields).get("Kind", "")
-        if body := _subject(kind, body):
-            found.append((3 if from_operator(name) else {"job": 1, "watch": 0}.get(kind, 2), name, body))
-    return [body for _, _, body in sorted(found, reverse=True)[:4]]
+        body = _subject(state, name, dict(fields).get("Kind", ""), body, archive)
+        if body and body not in found:
+            found.append(body)
+        if len(found) == 4:
+            break
+    return found
 
 
 def _cycle_sources(state: State, inbox: list[tuple[str, str]]) -> tuple[str, str, list[str]]:
     plan, goals = prompts.improvement_plan(state), state.read(state.goals_md)
     fallback = plan if plan.strip() and plan != prompts.NO_IMPROVEMENT_PLAN else goals
-    return plan, goals, inbox_queries(inbox) or ([fallback] if fallback.strip() else [])
+    if inbox:   # a note that says nothing to search for recalls nothing: my goals are in front of me already
+        return plan, goals, inbox_queries(state, inbox)
+    return plan, goals, [fallback] if fallback.strip() else []
 
 
 def sources(state: State, inbox: list[tuple[str, str]]) -> tuple[str, str, str]:
@@ -372,7 +391,7 @@ def sources(state: State, inbox: list[tuple[str, str]]) -> tuple[str, str, str]:
 
 
 def front(cfg, state: State, inbox: list[tuple[str, str]], system: str) -> tuple[workspace.Workspace, str]:
-    """The workspace winners or automatic recall, searched by message body, then by plan or goals if no body exists."""
+    """The workspace winners or automatic recall, searched by message body, then by plan or goals when the inbox is empty."""
     plan, goals, queries = _cycle_sources(state, inbox)
     ws = workspace.Workspace("off")
     if cfg.WORKSPACE != "off":

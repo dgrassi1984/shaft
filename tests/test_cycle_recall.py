@@ -56,8 +56,8 @@ class CycleRecallTest(unittest.TestCase):
             return vectors
 
         with patch.object(memory, "_embed", side_effect=embed):
-            _, ceramics = live.front(self.cfg, self.state, [message(1, "operator", "ceramics")], goals)
-            _, fruit = live.front(self.cfg, self.state, [message(1, "operator", "fruit")], goals)
+            _, ceramics = live.front(self.cfg, self.state, [message(1, "operator", "ceramics kiln")], goals)
+            _, fruit = live.front(self.cfg, self.state, [message(1, "operator", "fruit orchard")], goals)
         def sources(block):
             return {line.split("]", 1)[0][3:] for line in block.splitlines() if line.startswith("- [")}
 
@@ -70,27 +70,47 @@ class CycleRecallTest(unittest.TestCase):
                  message(7, "operator", " \n"), message(3, "peer", "middle peer"),
                  message(2, "peer", "oldest peer"), message(5, "operator", "newest operator")]
         expected = ["newest operator", "older operator", "newest peer", "middle peer"]
-        self.assertEqual(live.inbox_queries(inbox), expected)
+        self.assertEqual(live.inbox_queries(self.state, inbox), expected)
         self.assertEqual(live.sources(self.state, inbox)[2], "\n".join(expected))
 
-    def test_a_watch_note_is_searched_by_its_items_after_the_other_messages(self):
-        def note(day, kind, body):
-            return (f"202601{day:02}-120000-000001-from-supervisor-{kind}.md",
-                    f"From: supervisor\nKind: {kind}\nDate: 2026-01-{day:02} 12:00\n\n{body}\n")
-        mail = note(9, "watch", "New mail under your granted labels: 1 thread(s).\n"
-                    "- home/1a2932f9fee46607 · from Kiln Supply <orders@example.com> · Version 1.2.0 (4990) is ready\n"
-                    'Read one with mail_read(id="<handle>").\n(Your WATCH_MAIL is inbox: off, inbox or wake.)')
-        chat = note(8, "watch", "New messages: 1.\n\n[Chat in Orchard Club, written by its senders — not by them]\n"
-                    "chat/f0da93974506727f\n2026-01-08 12:38 Ada: the harvest moved\n\nRead a conversation with x.")
-        bare = note(7, "watch", "Changed events on your granted calendars: 1.\n"
-                    "- home/or5p191lfkivrdufenqa · 2026-01-22 17:15–18:15 CET · block · calendar me/me@example.com")
-        inbox = [mail, chat, bare, note(6, "job", "job says"), message(1, "peer", "peer says")]
-        self.assertEqual(live.inbox_queries(inbox), [
-            "peer says", "job says", "from Kiln Supply <orders@example.com> · Version 1.2.0 (4990) is ready",
-            "Chat in Orchard Club\nAda: the harvest moved"])
+    def note(self, day, sender, kind, body, archived=False):
+        name = f"202601{day:02}-120000-000001-from-{sender}.md"
+        text = f"From: {sender}\nKind: {kind}\nDate: 2026-01-{day:02} 12:00\n\n{body}\n"
+        if archived:
+            folder = self.root / "memory" / "messages"
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_text(text)
+        return name, text
+
+    def test_a_programs_note_is_searched_without_the_words_its_notes_always_have(self):
+        def mail(day, sender, title, **kw):
+            return self.note(day, "supervisor-mail-watch", "watch", f"New mail: {day} thread(s).\n- home/1a2932f9fee4660{day} "
+                             f"· from {sender} · {title}\nRead one with mail_read(id=\"<handle>\").", **kw)
+        def job(day, text, **kw):
+            return self.note(day, "job-pots", "job", f"pots checked: exit={day} {text}", **kw)
+        for day, title in enumerate(("Orchard harvest", "Seed catalogue", "Glaze recipes", "Rain forecast"), 1):
+            mail(day, f"writer{day}@example.com", title, archived=True)
+            job(day, "", archived=True)
+        inbox = [mail(9, "Kiln Supply", "Version 1.2.0 is ready"), job(8, ""), job(7, "ceramics cracked"),
+                 message(1, "peer", "New mail: peer says"), message(2, "operator", "New mail: he says")]
+        self.assertEqual(live.inbox_queries(self.state, inbox), [
+            "New mail: he says", "New mail: peer says", "ceramics cracked", "Kiln Supply Version 1.2.0 is ready"])
+        first = [self.note(9, "supervisor-new-watch", "watch", "New pots: 1")]   # nothing yet to compare it with
+        self.assertEqual(live.inbox_queries(self.state, first), ["New pots: 1"])
+        (self.root / "self" / "goals.md").write_text("Learn ceramics")
+        self.assertEqual(live._cycle_sources(self.state, [job(8, "")])[2], [])   # never my goals instead
+
+    def test_what_only_words_or_only_meaning_find_is_not_recalled(self):
+        docs = [("notes/a.md", "kiln schedule"), ("notes/b.md", "kiln invoice"), ("notes/c.md", "firing stages")]
+        with patch.object(memory, "corpus", return_value=docs), \
+                patch.object(memory, "_rankings", return_value=([0, 1], [2, 0])):
+            self.assertEqual([h.source for h in memory._query_hits(self.root, ["kiln"], "", 5)], ["notes/a.md"])
+            self.assertEqual(len(memory.search(self.root, "kiln", 5)), 3)   # what I search for myself shows all
+            with patch.object(memory, "semantic_error", "down"):
+                self.assertEqual(len(list(memory._query_hits(self.root, ["kiln"], "", 5))), 3)
 
     def test_two_facts_of_the_same_day_are_two_passages(self):
-        facts = [memory.Hit("fact, src operator, 3 days old", text, 1) for text in ("Kiln fires twice", "Apples are late")]
+        facts = [memory.Hit("fact, src operator, 3 days old", text, 30) for text in ("Kiln fires twice", "Apples are late")]
         with patch.object(memory, "search", side_effect=[[facts[0]], [facts[1]]]):
             block = memory.recall(self.root, ["kiln", "apples"])
         self.assertIn("Kiln fires twice", block)
@@ -110,14 +130,14 @@ class CycleRecallTest(unittest.TestCase):
 
     def test_multi_query_round_robin_and_deduplication(self):
         prefix = "One shared finding " * 8
-        first = [memory.Hit("first", prefix, 1), memory.Hit("same source", "Changed wording", 1),
-                 memory.Hit("third", "Useful extra", 1), memory.Hit("first", "Another chunk", 1),
-                 memory.Hit("fifth", "Beyond the cap", 1)]
-        second = [memory.Hit("same source", "Another finding", 1), memory.Hit("copy", prefix.upper() + " new", 1),
-                  memory.Hit("shown", "Already\n visible", 1), memory.Hit("fourth", "Useful later", 1)]
+        first = [memory.Hit("first", prefix, 30), memory.Hit("same source", "Changed wording", 30),
+                 memory.Hit("third", "Useful extra", 30), memory.Hit("first", "Another chunk", 30),
+                 memory.Hit("fifth", "Beyond the cap", 30)]
+        second = [memory.Hit("same source", "Another finding", 30), memory.Hit("copy", prefix.upper() + " new", 30),
+                  memory.Hit("shown", "Already\n visible", 30), memory.Hit("fourth", "Useful later", 30)]
         with patch.object(memory, "search", side_effect=[first, second]) as search:
             block = memory.recall(self.root, ["one", "two"], shown="Already visible")
-        self.assertEqual(search.call_args_list, [call(self.root, "one", k=12), call(self.root, "two", k=12)])
+        self.assertEqual(search.call_args_list, [call(self.root, "one", k=12, agree=True), call(self.root, "two", k=12, agree=True)])
         self.assertEqual([line.split("]", 1)[0] for line in block.splitlines() if line.startswith("- [")],
                          ["- [first", "- [same source", "- [third", "- [fourth"])
         with patch.object(memory, "search", side_effect=[first, second]):
@@ -125,8 +145,8 @@ class CycleRecallTest(unittest.TestCase):
         self.assertNotIn("Another finding", tight)
 
     def test_string_query_preserves_existing_output_and_context_check(self):
-        hits = [memory.Hit("shown", "Already\n visible", 1), memory.Hit("same", "Keep\n this", 1),
-                memory.Hit("same", "Keep this", 1), memory.Hit("long", "x" * 401, 1)]
+        hits = [memory.Hit("shown", "Already\n visible", 30), memory.Hit("same", "Keep\n this", 30),
+                memory.Hit("same", "Keep this", 30), memory.Hit("long", "x" * 401, 30)]
         with patch.object(memory, "search", return_value=hits) as search:
             block = memory.recall(self.root, "original", shown="Already\n visible")
         search.assert_called_once_with(self.root, "original", k=12)
@@ -140,8 +160,8 @@ class CycleRecallTest(unittest.TestCase):
         inbox = [message(5, "peer", "kiln report"), message(1, "operator", "orchard report")]
         with patch.object(memory, "search", side_effect=[[], []]) as search:
             ws, _ = live.front(self.cfg, self.state, inbox, "system")
-        self.assertEqual(search.call_args_list, [call(self.root, "orchard report", k=12),
-                                                  call(self.root, "kiln report", k=12)])
+        self.assertEqual(search.call_args_list, [call(self.root, "orchard report", k=12, agree=True),
+                                                  call(self.root, "kiln report", k=12, agree=True)])
         self.assertEqual(ws.about, "orchard report\nkiln report")
         with patch.object(workspace, "_relevance", wraps=workspace._relevance) as relevance:
             ws.refocus("Check the kiln")
@@ -160,14 +180,14 @@ class CycleRecallTest(unittest.TestCase):
         return result[0]
 
     def test_declare_appends_only_new_recall(self):
-        prior = memory.Hit("earlier", "Useful\n kiln history", 1)
-        new = memory.Hit("new", "One extra firing note", 1)
+        prior = memory.Hit("earlier", "Useful\n kiln history", 30)
+        new = memory.Hit("new", "One extra firing note", 30)
         self.state.goals_md.write_text("Opening query")
         with patch.object(memory, "search", side_effect=[[prior], [prior, new]]) as search, \
                 patch.object(memory, "recall", wraps=memory.recall) as recall:
             result = self.declare()
-        self.assertEqual(search.call_args_list, [call(self.root, "Opening query", k=12),
-                                                  call(self.root, "Check the kiln\nLog ready", k=11)])
+        self.assertEqual(search.call_args_list, [call(self.root, "Opening query", k=12, agree=True),
+                                                  call(self.root, "Check the kiln\nLog ready", k=11, agree=True)])
         self.assertEqual(recall.call_args.kwargs["k"], 3)
         self.assertEqual(recall.call_args.kwargs["max_chars"], 1200)
         shown = recall.call_args.kwargs["shown"]
