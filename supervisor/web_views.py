@@ -440,12 +440,15 @@ def chat_header(name: str, live: dict, chat: dict | None, past: list[dict], read
                      current=Html(' aria-current="page"') if from_feed else "",
                      unread=h('<span class="switch-unread"> unread</span>') if unread.get("from") else Html(""))]
     for thread in threads:
+        current = bool(chat and chat["id"] == thread["id"])
+        if not current and web_chat.empty_cowork(name, thread):
+            continue
         waiting = (thread.get("reply") or {}).get("waiting")
         status = waiting or ("replying" if thread.get("state") == "replying" else
                              "reply failed" if web_chat.failed(thread) else "idle")
         switch_rows.append(h('<a href="/i/{n}/chat?id={id}"{current}>{title}<span class="dim switch-state"> · {state}</span>{unread}</a>',
                              n=q(name), id=q(thread["id"]), title=web_chat.title(thread), state=status,
-                             current=Html(' aria-current="page"') if chat and chat["id"] == thread["id"] else "",
+                             current=Html(' aria-current="page"') if current else "",
                              unread=h('<span class="switch-unread"> unread</span>') if unread.get(thread["id"]) else Html("")))
     # An empty thread archives unasked; the server refuses it then if something came in since (if_empty).
     blank = bool(chat) and not from_feed and web_chat.empty(name, chat)

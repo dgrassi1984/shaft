@@ -224,7 +224,7 @@ class ChargesTest(unittest.TestCase):
         self.enterContext(mock.patch.object(cloudllm, "USAGE", root / "usage.jsonl"))
         b = host_broker.Broker("m", root, {}, root / "broker.log", root=root, share=False, network=False)
         self.enterContext(mock.patch.object(b, "_log"))
-        with mock.patch.object(host_broker, "ThreadingHTTPServer") as server, mock.patch.object(host_broker.threading, "Thread"), mock.patch.object(b.egress, "start"):
+        with mock.patch.object(host_broker, "LocalServer") as server, mock.patch.object(host_broker.threading, "Thread"), mock.patch.object(b.egress, "start"):
             b.start()
         handler_type = server.call_args.args[1]
         def post(body):

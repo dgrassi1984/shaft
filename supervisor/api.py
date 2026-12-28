@@ -61,11 +61,12 @@ import time
 import uuid
 from datetime import datetime
 from urllib.parse import unquote
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 
 from . import alongside, core
 from .core import (jsonl_lines, API_TALKS as TALKS, IDLE_MINUTES, SUP_DIR, UnsafePath, instance_names, instance_root, knob, log,
                    paused, port, safe_write, secrets_env, set_secret_env, unlink_beneath, whole)
+from .httpserver import LocalServer
 from . import runner
 from .runner import (MEASURING, PAUSABLE, REFUSED, Reply, Warm, busy_with, request_yield, run_agent, spawn_recover,
                      stop_runs_on_signal)
@@ -104,9 +105,22 @@ LAST_STEP_NOTE = ("[SHAFT, about how your reply is delivered — not the app] On
                   "to them: it is kept as your working notes. So put your whole answer in that last message, even "
                   "the parts you already wrote before a tool call; never end with only \"Done\", \"Stored\" or \".\" "
                   "when the answer is above it.")       # one line per accepted message: when, instance, source, wake outcome
+# A spoken turn (#542): what is written before a tool call is read aloud too, then the last message ("may be": the watch
+# and Android say only the last one, and Co-work what its tag says). LAST_STEP_NOTE told the instance that nobody gets that
+# text and to put it all in the last message again, against its own VOICE_NOTE: he heard the greeting and the opening
+# twice. The chat still keeps the last message alone, so that one stays whole.
+VOICE_STEP_NOTE = ("[SHAFT, about how your reply is delivered — not the app] The operator spoke to you. What you write in a "
+                   "message that also calls a tool may be read aloud to him at once, before your last message, the one "
+                   "that calls no tool. The chat keeps only the last one. So write the last message as the next thing "
+                   "you say to someone who has just heard the rest: if you greeted him before the tool call, do not "
+                   "greet him again, and say nothing again about what you were going to check or do. It must still "
+                   "make sense read alone in the chat, so it holds the whole answer: a fact you already gave before a "
+                   "tool call goes in it once more, in a few words. If what you found changes something you said "
+                   "before, say plainly that you correct it. Never end with only \"Done\", \"Stored\" or \".\" when "
+                   "the answer is above it.")
 # The same rule where the operator sees the instance's working lines (INTERIM_CHANNELS: the apps and the web chat show
-# them under the running reply, Telegram as one quiet message), for a typed turn: a spoken one has the instance's
-# VOICE_NOTE, which already asks for its opening sentence. As in voice mode, the instance says what it is about to do
+# them under the running reply, Telegram as one quiet message), for a typed turn: a spoken one has VOICE_STEP_NOTE and the
+# instance's VOICE_NOTE, which asks for its opening sentence. As in voice mode, the instance says what it is about to do
 # before its tools run, instead of minutes of "replying" with nothing in its own words.
 INTERIM_CHANNELS = ("web", "telegram")
 INTERIM_NOTE = ("[SHAFT, about how your reply is delivered — not the app] Only your last message, the one that calls "
@@ -261,6 +275,7 @@ class Timing:
         self.lost: list[dict] = []                           # why the model session was given up (template talk._lost)
         self.calls: list[tuple[float, float | None]] = []   # (seconds, first_token_s) of each model call
         self.session: str | None = None                     # the first call's model session: SESSIONS
+        self.session_why = ""                                # after a Stop: what kept that session from going on
         self.tools: dict[str, list[float]] = {}              # name -> seconds of each run
         self.running: dict[str, list[float]] = {}            # name -> start times of runs not ended yet
 
@@ -276,6 +291,9 @@ class Timing:
         elif t == "usage":
             if not self.calls and ev.get("session") in SESSIONS:
                 self.session = ev["session"]
+                why = ev.get("session_why")
+                if isinstance(why, str) and re.fullmatch(r"[a-z_]{1,40}", why):
+                    self.session_why = why
             try:
                 seconds = max(0.0, float(ev.get("seconds") or 0))
                 first = ev.get("first_token_s")
@@ -349,6 +367,8 @@ class Timing:
             out["first_words_s"] = r(self.worded - self.waits.t0)
         if self.session is not None:
             out["session"] = self.session
+            if self.session_why:
+                out["session_why"] = self.session_why
         if self.lost:
             out["lost"] = self.lost
         out.update(self.prepared)
@@ -970,7 +990,7 @@ class Handler(BaseHTTPRequestHandler):
         spoken in the Mac's Co-work mode (web_chat.cowork_thread): the agent answers with a delivery tag.
         `tones`: its voice can say a sentence in a tone (tones.py).
         `manner`: device-measured phrasing notes for a spoken turn (manner.py)."""
-        note = INTERIM_NOTE if channel in INTERIM_CHANNELS and not voice else LAST_STEP_NOTE
+        note = VOICE_STEP_NOTE if voice else INTERIM_NOTE if channel in INTERIM_CHANNELS else LAST_STEP_NOTE
         return {"messages": [*(m for m in messages if m.get("role") == "system"),
                              {"role": "system", "content": note},
                              *(m for m in messages if m.get("role") != "system")],
@@ -1522,7 +1542,7 @@ def serve() -> int:
     Handler.holds = TalkHolds(Handler.live.running)
     Handler.voice = VoiceSessions(Handler.conversations.is_open)
     stop_runs_on_signal()                        # stopped (launchd), it ends its replies' agents first (warm ones too)
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    server = LocalServer(("127.0.0.1", PORT), Handler)
     server.daemon_threads = True
 
     def janitor():

@@ -69,7 +69,7 @@ class ConsultTest(unittest.TestCase):
 
     def http(self, body=None, token=None, caller="plugin"):
         # Exercise the actual HTTP handler without binding sockets or making a local network request.
-        with mock.patch.object(broker, "ThreadingHTTPServer") as server, \
+        with mock.patch.object(broker, "LocalServer") as server, \
                 mock.patch.object(broker.threading, "Thread"), mock.patch.object(self.b.egress, "start"):
             self.b.start()
         handler = object.__new__(server.call_args.args[1])

@@ -44,17 +44,19 @@ while True:
     n += 1
     with Path(".tmp/requests.jsonl").open("a") as f:
         f.write(json.dumps(req) + "\n")
-    if req.get("type") == "warm":
-        if Path(".tmp/hold-warm").exists():
-            end = time.monotonic() + 5
-            while Path(".tmp/hold-warm").exists() and time.monotonic() < end:
-                time.sleep(0.01)
-        if Path(".tmp/legacy-agent").exists():
-            emit(type="error", message="no user message")
-        emit(type="request_done")
-        continue
-    text = req["messages"][-1]["content"]
     try:
+        if "request" in req and not Path(".tmp/no-word").exists():
+            emit(type="request_taken", request=req["request"])
+        if req.get("type") == "warm":
+            if Path(".tmp/hold-warm").exists():
+                end = time.monotonic() + 5
+                while Path(".tmp/hold-warm").exists() and time.monotonic() < end:
+                    time.sleep(0.01)
+            if Path(".tmp/legacy-agent").exists():
+                emit(type="error", message="no user message")
+            emit(type="request_done")
+            continue
+        text = req["messages"][-1]["content"]
         emit(type="ready", name="wisp", pid=pid)
         script = Path(".tmp/script.json")
         if script.exists():
@@ -62,13 +64,15 @@ while True:
                 emit(**e)
             emit(type="request_done")
             continue
-        if text in ("slow", "deaf"):
-            if text == "deaf":
+        if text in ("slow", "deaf", "chatty"):
+            if text != "slow":
                 signal.signal(signal.SIGINT, signal.SIG_IGN)
             emit(type="content", text="thinking ")
             Path(".tmp/working").write_text(str(pid))
-            while True:
+            for _ in range(400):                         # ends by itself: a lost Stop fails a test, never hangs it
                 time.sleep(0.05)
+                if text == "chatty":
+                    emit(type="content", text=".")
         if text == "listen":
             path = Path(".tmp") / ("interject-" + req["talk_id"] + ".jsonl")
             Path(".tmp/working").write_text(str(pid))
@@ -121,7 +125,7 @@ class WarmFixture:
         self.root = self.tmp / "instances" / self.name
         (self.root / ".tmp").mkdir(parents=True)
         (self.root / "config.env").write_text("LLM_MODEL=fake\n")
-        self.code = {"shaft/talk.py": b"v1"}
+        self.code = {"shaft/talk.py": b"v1 request_taken"}
         self.launched: list = []
         self.settled = mock.Mock(return_value=True)
         self.logged: list[str] = []
@@ -320,6 +324,122 @@ class WarmRunTest(WarmFixture, unittest.TestCase):
         _, got = self.ask(s, "go on")
         self.assertEqual(self.said(got), f"pid {pid} turn 2: go on")
 
+    def older(self):
+        """The instance's code is from before `request_taken`."""
+        self.code = {"shaft/talk.py": b"v0"}
+        (self.root / ".tmp/no-word").touch()
+
+    def test_a_stop_waits_for_this_requests_word_only(self):
+        """Bug guarded (Codex review): with the word in its code, an agent slow to start was signalled after 3 s all the
+        same, which ends a starting interpreter, or at another request's word."""
+        s, sent = self.warm(), []
+        s.says_taken, s.requests, s.sent_at, s.stopped_at = True, 8, time.monotonic() - 60, time.monotonic()
+        s.proc, s.events = mock.Mock(pid=4242, **{"poll.return_value": None}), runner.queue.Queue()
+        with mock.patch.object(runner.os, "killpg", side_effect=lambda pid, sig: sent.append(pid)):
+            s._stop_taken()
+            for ev in ({"type": "ready"}, {"type": "request_taken", "request": 7}, {"type": "status"},
+                       {"type": "request_done"}):
+                s.events.put(ev)
+            s._pump(lambda ev: None)
+            self.assertEqual(sent, [])
+            for ev in ({"type": "request_taken", "request": 8}, {"type": "interrupted"}, {"type": "request_done"}):
+                s.events.put(ev)
+            s._pump(lambda ev: None)
+        s.proc = None
+        self.assertEqual(sent, [4242])
+
+    def test_whether_the_agent_has_the_word_is_read_in_its_code(self):
+        for code, says in ((b"v1 request_taken", True), (b"v0", False)):
+            self.code = {"shaft/talk.py": code}
+            s = self.warm()
+            self.ask(s, "hello")
+            self.assertIs(s.says_taken, says)
+
+    def test_a_stopped_reply_that_goes_on_writing_is_ended_too(self):
+        """Bug guarded (Grok review): the time a stopped reply has was looked at only when the agent was silent, so one
+        that never took its Stop and went on writing held the instance until it had finished."""
+        s, stops = self.warm(), []
+        threading.Thread(target=lambda: (wait_for(lambda: (self.root / ".tmp" / "working").exists()), stops[0]()),
+                         daemon=True).start()
+        with mock.patch.object(runner, "WARM_STOP_GRACE_S", 0.5):
+            code, _ = self.ask(s, "chatty", on_start=stops.append)
+        self.assertIsNotNone(code)
+        self.assertFalse(runner.is_busy(self.name))
+        self.assertIn("turn 1: next", self.said(self.ask(s, "next")[1]))
+
+    def stopped_unread(self, s) -> list[str]:
+        """The events of a reply whose Stop comes when its line is written and the agent has not read it yet."""
+        self.ask(s, "hello")
+        pid, stops, pipe = s.proc.pid, [], s.proc.stdin
+
+        class Written:
+            def __getattr__(self, name):
+                return getattr(pipe, name)
+
+            def write(self, line):
+                os.kill(pid, signal.SIGSTOP)
+                pipe.write(line)
+
+            def flush(self):
+                pipe.flush()
+                stops[0]()
+                os.kill(pid, signal.SIGCONT)
+
+        s.proc.stdin = Written()
+        try:
+            code, got = self.ask(s, "slow", on_start=stops.append)
+        finally:
+            s.proc.stdin = pipe
+        self.assertIsNone(code, self.logged)
+        self.assertEqual(s.proc.pid, pid)
+        self.assertEqual(self.said(self.ask(s, "go on")[1]), f"pid {pid} turn 3: go on")
+        return [e["type"] for e in got]
+
+    def test_a_stop_that_comes_before_the_request_is_read_is_not_lost(self):
+        """Bug guarded: the agent dropped a Stop that came while it still waited for the line, taking it for one of the
+        reply before. The stopped reply ran on, its process was killed 15 s later, and the operator's next words waited
+        36 s for an answer (2026-12-28)."""
+        with mock.patch.object(runner, "WARM_STOP_GRACE_S", 5):
+            self.assertEqual(self.stopped_unread(self.warm())[-1:], ["interrupted"])
+
+    def test_an_older_agent_is_stopped_at_its_first_event(self):
+        """An instance not updated yet never says it took the request."""
+        self.older()
+        with mock.patch.object(runner, "WARM_STOP_GRACE_S", 5), mock.patch.object(runner, "WARM_TAKEN_S", 60):
+            self.assertEqual(self.stopped_unread(self.warm())[-1:], ["interrupted"])
+
+    def test_an_older_agents_preparation_is_stopped_though_it_says_nothing(self):
+        """Bug guarded: a Stop held for ever for a word that never comes."""
+        self.older()
+        (self.root / ".tmp/hold-warm").touch()
+        s, stops, sent = self.warm(), [], []
+        with mock.patch.object(runner, "WARM_TAKEN_S", 0.2), \
+                mock.patch.object(runner.os, "killpg", side_effect=lambda pid, sig: sent.append(sig)):
+            running = threading.Thread(target=lambda: s.reply({"type": "warm"}, lambda ev: None, stops.append), daemon=True)
+            running.start()
+            self.assertTrue(wait_for(lambda: (self.root / ".tmp/requests.jsonl").exists()))
+            stops[0]()
+            self.assertTrue(wait_for(lambda: sent))
+            (self.root / ".tmp/hold-warm").unlink()
+            running.join(5)
+        self.assertEqual(sent, [signal.SIGINT])                # once
+
+    def test_a_reply_stopped_before_it_is_sent_is_not_sent(self):
+        """Bug guarded: the client gone between the last look at it and its Stop being known: nothing stopped the reply."""
+        for why in ("stopped", "gone"):
+            with self.subTest(why):
+                s = self.warm()
+                pid_before = self.said(self.ask(s, "hello")[1])
+                gone, got = threading.Event(), []
+                code = s.reply({"messages": [{"role": "user", "content": "never mind"}]}, got.append,
+                               (lambda stop: stop()) if why == "stopped" else (lambda stop: gone.set()),
+                               cancelled=gone.is_set)
+                self.assertIsNone(code)
+                self.assertEqual(got, [])
+                self.assertIn("turn 1: hello", pid_before)
+                self.assertIn("turn 2: go on", self.said(self.ask(s, "go on")[1]))
+                self.assertFalse(runner.is_busy(self.name))
+
     def test_a_reply_that_ignores_its_stop_ends_its_process(self):
         """Bug guarded: a stopped reply that never says it is done holding the instance (the run lock) for ever."""
         s = self.warm()
@@ -437,8 +557,8 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
         requests = self.root / ".tmp/requests.jsonl"
         self.assertTrue(wait_for(lambda: len(requests.read_text().splitlines()) >= 3, 15))
         warm, turn, again = [json.loads(line) for line in requests.read_text().splitlines()]
-        self.assertEqual(warm, {"type": "warm", "messages": [*system, {"role": "system", "content": api.LAST_STEP_NOTE}],
-                                "talk_id": turn["talk_id"], "voice": True, "client": turn["client"]})
+        self.assertEqual(warm, {"type": "warm", "messages": [*system, {"role": "system", "content": api.VOICE_STEP_NOTE}],
+                                "talk_id": turn["talk_id"], "voice": True, "client": turn["client"], "request": 1})
         self.assertEqual(warm["messages"], [m for m in turn["messages"] if m["role"] == "system"])
         self.assertNotIn("type", turn)
         self.assertEqual(again["type"], "warm")
@@ -602,6 +722,7 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
             self.content(self.turn([{"role": "user", "content": "hello"}]))
         self.assertLess(time.monotonic() - began, 10)
         self.assertTrue(any("its preparation is stopped" in line for line in self.logged))
+        self.assertEqual(len(self.launched), 1)                # interrupted, not ended
         prewarm.join(3)
 
     def test_words_being_said_prepare_a_running_session_again(self):

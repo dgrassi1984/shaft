@@ -373,18 +373,20 @@ struct WidgetSnapshotTests {
         let snapshot = WidgetSnapshot(fetchedAt: Self.now, waiting: [
             Self.item("reminder"), Self.item("new"), Self.item("approval"),
             Self.item("approval", id: "a2"), Self.item("another_new"),
+            Self.item("ssh"), Self.item("login"), Self.item("ssh", id: "h-example"),
         ], instances: [])
-        #expect(snapshot.waitingByKind.map(\.kind) == [.approval, .reminder, nil])
-        #expect(snapshot.waitingByKind.map(\.count) == [2, 1, 2])
+        #expect(snapshot.waitingByKind.map(\.kind) == [.approval, .reminder, .login, .ssh, nil])
+        #expect(snapshot.waitingByKind.map(\.count) == [2, 1, 1, 2, 2])
     }
 
     @Test func highlightsShowOneOfEachKindBeforeASecondADueReminderFirst() {
         let snapshot = WidgetSnapshot(fetchedAt: Self.now, waiting: [
             Self.item("approval"), Self.item("approval", id: "a2"), Self.item("question"), Self.item("reminder"),
-            Self.item("meeting", id: "m-example"), Self.item("contact"),
+            Self.item("ssh"), Self.item("meeting", id: "m-example"), Self.item("contact"), Self.item("login"),
         ], instances: [])
         #expect(snapshot.highlights(2).map(\.kind) == ["reminder", "approval"])
-        #expect(snapshot.highlights(9).map(\.kind) == ["reminder", "approval", "question", "contact", "meeting", "approval"])
+        #expect(snapshot.highlights(9).map(\.kind) ==
+                ["reminder", "approval", "question", "contact", "login", "ssh", "meeting", "approval"])
         #expect(snapshot.highlights(0).isEmpty)
     }
 
@@ -393,6 +395,8 @@ struct WidgetSnapshotTests {
         #expect(AppLinks.link(to: Self.item("question")).absoluteString == "shaft://chat/wisp/web-abc123")
         #expect(AppLinks.link(to: Self.item("reminder", id: Self.reminderID)).absoluteString == "shaft://reminder/\(Self.reminderID)")
         #expect(AppLinks.link(to: Self.item("contact")).absoluteString == "shaft://contacts?contacts=1")
+        #expect(AppLinks.link(to: Self.item("login")) == AppLinks.waiting)
+        #expect(AppLinks.link(to: Self.item("ssh")) == AppLinks.waiting)
         #expect(AppLinks.link(to: Self.item("new")).absoluteString == "shaft://waiting")
     }
 

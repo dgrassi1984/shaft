@@ -680,6 +680,7 @@ def draft_items(name, data):
             continue
         if data["drafts"].get(ident, {}).get("open") and "draft:" + ident not in data["dismissed"]:
             if isinstance(card.get("card"), str) and card["card"]:
+                row["card"] = card["card"]
                 message = history.get(card["card"], {"talk": card.get("talk")})
                 row["cid"] = waiting._question_chat(name, message)
             yield row

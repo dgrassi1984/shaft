@@ -357,7 +357,15 @@ def empty(name: str, chat: dict | None, model: dict | None = None) -> bool:
     an empty thread behind "It writes up its journal", 2026-11-25). `model`: its feed (build), when already made."""
     if not chat or chat.get("turns") or chat.get("queued"):
         return False
-    return not (model["items"] if model is not None else sent_during(name, chat))
+    return not (model["items"] if model is not None else sent_during(name, chat, chat.get("state") == "ended"))
+
+
+def empty_cowork(name: str, chat: dict) -> bool:
+    return bool(chat.get("cowork")) and empty(name, chat)
+
+
+def archived_chats(name: str) -> list[dict]:
+    return [c for c in chats(name) if c.get("state") == "ended" and not empty_cowork(name, c)]
 
 
 class NotEmpty(Refused):
@@ -1132,14 +1140,22 @@ SPOKEN_MAX = 320   # an untagged answer this short, in plain sentences, is said 
 
 
 def cowork_thread(name: str, login: str, today: date | None = None) -> dict:
-    """Today's Co-work thread of the instance, made on the first request of the day (open and flagged `cowork` with
-    the day); the same thread for the rest of the day, also after the app restarts."""
-    day = (today or date.today()).isoformat()
+    """Return today's open Co-work thread. The day's first request can reuse an earlier unused thread."""
+    today = today or date.today()
+    day = today.isoformat()
     with _cowork_lock:                             # two first requests of the day make one thread, not two
-        found = next((c for c in _all_chats(name) if c.get("cowork") == day and c.get("state") != "ended"), None)
-        if found:
+        opened = [c for c in _all_chats(name) if c.get("cowork") and c.get("state") != "ended"]
+        found = next((c for c in opened if c["cowork"] == day), None)
+        if found:                                  # no instance lock: ending a thread holds it while the API answers
             return found
-        title = f"Co-work {date.fromisoformat(day).day} {date.fromisoformat(day):%b}"
+        title = f"Co-work {today.day} {today:%b}"
+        for cid in [c["id"] for c in opened if c["cowork"] < day]:
+            with _inst_lock(name), _lock(cid):
+                chat = load(cid)
+                if chat and chat.get("state") != "ended" and empty(name, chat):
+                    chat.update(cowork=day, title=title, created=_now())
+                    save(chat)
+                    return chat
         return _new_thread(name, login, title, extra={"cowork": day})
 
 

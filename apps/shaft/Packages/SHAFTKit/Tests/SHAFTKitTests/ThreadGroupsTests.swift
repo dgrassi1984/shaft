@@ -172,6 +172,63 @@ struct ThreadGroupsTests {
         #expect(list.threads == [cowork, yesterday])
     }
 
+    @Test func emptyCoworkIsHiddenInBothListStyles() throws {
+        let at = try #require(ISO8601DateFormatter().date(from: "2026-03-08T12:00:00Z"))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "UTC"))
+        let custom = CustomThreadGroup(id: "grp", name: "Example")
+        var today = row("today", pinned: true, group: custom.id)
+        today.cowork = "2026-03-08"
+        today.empty = true
+        var older = row("older"), yesterday = row("yesterday"), ordinary = row("ordinary")
+        older.cowork = "2026-03-06"
+        older.empty = true
+        yesterday.cowork = "2026-03-07"
+        yesterday.empty = false
+        ordinary.empty = true
+        var list = ThreadsResponse(threads: [today, older, yesterday, ordinary],
+                                   from: FromRow(line: "", last: nil, unread: false))
+        list.groups = [custom]
+        for enabled in [false, true] {
+            let cowork = CoworkToday(enabled: enabled, now: at, calendar: calendar)
+            for groups in [ThreadGroups(list, now: at), .latest(list)] {
+                let shown = groups.excludingCowork(in: list, today: cowork)
+                #expect(shown.sections.flatMap(\.threads).map(\.id) == ["yesterday", "ordinary"])
+            }
+        }
+    }
+
+    @Test func coworkStarterChoosesAmongLoadedInstancesAndReturnsAtMidnight() throws {
+        let midnight = try #require(ISO8601DateFormatter().date(from: "2026-03-09T07:00:00Z"))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+        let now = midnight.addingTimeInterval(-1)
+        let today = CoworkToday(enabled: true, now: now, calendar: calendar)
+        let tomorrow = CoworkToday(enabled: true, now: midnight, calendar: calendar)
+        let disabled = CoworkToday(enabled: false, now: now, calendar: calendar)
+        let empty = ThreadsResponse(threads: [], from: FromRow(line: "", last: nil, unread: false))
+        var old = row("old"), recent = row("recent"), current = row("current")
+        old.cowork = "2026-03-06"
+        recent.cowork = "2026-03-07"
+        current.cowork = "2026-03-08"
+        var lists = ["example": empty, "wisp": empty]
+        let names = ["example", "wisp"]
+        #expect(disabled.starter(in: names) { lists[$0] } == nil)
+        #expect(today.starter(in: names) { _ in nil } == nil)
+        #expect(today.starter(in: names) { lists[$0] } == "example")
+        lists["example"]?.threads = [old]
+        lists["wisp"]?.threads = [old, recent]
+        #expect(today.starter(in: names) { lists[$0] } == "wisp")
+        #expect(today.starter(in: names, preferred: "example") { lists[$0] } == "example")
+        #expect(today.starter(in: ["wisp"], preferred: "example") { lists[$0] } == "wisp")
+        #expect(today.starter(in: names, preferred: "example") { $0 == "example" ? nil : lists[$0] } == "wisp")
+        lists["example"]?.threads = [recent]
+        #expect(today.starter(in: names) { lists[$0] } == "example")
+        lists["wisp"]?.threads = [current]
+        #expect(today.starter(in: names, preferred: "example") { lists[$0] } == nil)
+        #expect(tomorrow.starter(in: names) { lists[$0] } == "wisp")
+    }
+
     @Test func coworkTodayFollowsLocalMidnightAcrossDSTAndKeepsInstanceOrder() throws {
         let iso = ISO8601DateFormatter()
         var calendar = Calendar(identifier: .gregorian)

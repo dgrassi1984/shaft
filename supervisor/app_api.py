@@ -17,7 +17,7 @@ is then the only credential, the identity is the device's recorded login (_login
 refused (local_pair) — such a device is made by `shaft web pair --local`.
 
 The long-poll (§4): GET /app/v1/chat/<n>?since=&live=&wait= holds the request — one thread of the web server's
-ThreadingHTTPServer — until either revision of the feed moves (web_chat.build: `version`, `live`), woken by every
+LocalServer — until either revision of the feed moves (web_chat.build: `version`, `live`), woken by every
 web_chat.save() and looking again every LOOK_S, or `wait` seconds pass (304). A look compares the stamps of what the
 feed is made from (web_chat.inputs) and builds it again only when one moved, or every REBUILD_S. Held for the current chat, it marks the
 device as watching it (web_chat.watching). Only a poll with `at` refreshes that mark during the hold, so a later
@@ -361,13 +361,15 @@ def _instances(req: Request) -> Response:
                      "voice_mode": opconfig.voice_mode(core.instance_config(n))})
     from . import calendar_proposals, reminders
     side = order.sidebar(names)
-    waiting_items = waiting.items(names + paused_names, history=history)
+    tool_settings = {n: core._tool_settings(n) for n in set(names + paused_names)}
+    waiting_items = waiting._items(names + paused_names, history=history, tool_settings=tool_settings)
+    reminders_enabled = any(tool_settings[n].get("reminders") is True for n in names)
     meeting_counts = meetings.counts()
-    # Use the same snapshot for both badges if a meeting changed between the two reads.
+    # Use the same snapshot for the count and the rows if a meeting changed between the two reads.
     meeting_counts["waiting"] = sum(item["kind"] == "meeting" for item in waiting_items)
     return _etagged(req, {"instances": rows, "paused": paused, "instances_rev": order.instance_rev(),
                           "badge": sum(unread.values()), "pins": order.artifact_pins(side), "sidebar_pins": side,
-                          "reminders": {**reminders.counts(), "enabled": any(core.reminders_enabled(n) for n in names)},
+                          "reminders": {**reminders.counts(), "enabled": reminders_enabled},
                           "meetings": meeting_counts, "approvals": calendar_proposals.counts(),
                           "waiting": waiting.count_items(waiting_items)})
 
@@ -963,15 +965,14 @@ def _chats(req: Request, n: str) -> Response:
     meeting_ids = event_threads.thread_ids(n)
     reminder_ids = reminder_threads.thread_ids(n)
     out = []
-    for c in web_chat.chats(n):
-        if c.get("state") == "ended":
-            line, count = web_chat.excerpt(c)
-            out.append({"id": c["id"], "title": web_chat.title(c),
-                        "kind": _thread_kind(c["id"], c["id"] in meeting_ids, reminder_ids),
-                        "created": stamp(c.get("created")), "ended": stamp(c.get("ended")),
-                        "updated": stamp(web_chat.updated(n, c)),
-                        "excerpt": line, "messages": count,
-                        **({"why": c["ended_why"]} if c.get("ended_why") else {})})
+    for c in web_chat.archived_chats(n):
+        line, count = web_chat.excerpt(c)
+        out.append({"id": c["id"], "title": web_chat.title(c),
+                    "kind": _thread_kind(c["id"], c["id"] in meeting_ids, reminder_ids),
+                    "created": stamp(c.get("created")), "ended": stamp(c.get("ended")),
+                    "updated": stamp(web_chat.updated(n, c)),
+                    "excerpt": line, "messages": count,
+                    **({"why": c["ended_why"]} if c.get("ended_why") else {})})
     return _json(200, {"chats": out})
 
 
@@ -4314,6 +4315,8 @@ def _keys_verb(req: Request, n: str, args: list[str], value: str | None = None) 
         status = {"bad_request": 400, "not_found": 404}.get(kind, 409)
         raise Refusal(status, kind if kind in ("bad_request", "not_found", "exists", "changed") else "refused",
                       _verb_said(rows))
+    if args[0] in {"login", "delete"}:
+        apns.refresh_widgets()
     return _json(200, {"keys": last["keys"], **({"warning": last["warning"]} if last.get("warning") else {})})
 
 
@@ -4439,6 +4442,8 @@ def _ssh_host(req: Request, n: str, ident: str, act: str) -> Response:
     except ssh.Refused as e:
         raise Refusal(409, "refused", str(e)) from None
     log(f"{_who(req)}: operator {act} {data.get('mode', '')} the SSH host {row['label']} of {n}")
+    if act in {"trust", "remove"}:
+        apns.refresh_widgets()
     return _ssh_hosts(n)
 
 

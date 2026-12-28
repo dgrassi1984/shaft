@@ -128,12 +128,20 @@ struct InstanceSettingsView: View {
     @State private var confirmingDropOrder: StandingOrder?
     @State private var urgentAlertsStore: InstanceUrgentAlertsStore?
     @State private var confirmingCancelAlert: UrgentAlert?
+    @State private var pane: InstanceSettingsPane?
+    @State private var compactColumn: NavigationSplitViewColumn
     #if os(macOS)
     @AppStorage(InstanceSettingsPane.storageKey) private var rawPane = InstanceSettingsPane.general.rawValue
     #else
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var pane: InstanceSettingsPane?
     #endif
+
+    init(store: InstanceSettingsStore, services: ServicesStore, initialPane: InstanceSettingsPane? = nil) {
+        self.store = store
+        self.services = services
+        _pane = State(initialValue: initialPane)
+        _compactColumn = State(initialValue: initialPane == nil ? .sidebar : .detail)
+    }
 
     var body: some View {
         Group {
@@ -239,9 +247,13 @@ struct InstanceSettingsView: View {
     private func selection(_ shown: [InstanceSettingsPane]) -> Binding<InstanceSettingsPane?> {
         #if os(macOS)
         Binding(get: {
-            let stored = InstanceSettingsPane(rawValue: rawPane) ?? .general
+            let stored = pane ?? InstanceSettingsPane(rawValue: rawPane) ?? .general
             return shown.contains(stored) ? stored : .general
-        }, set: { if let pane = $0 { rawPane = pane.rawValue } })
+        }, set: {
+            guard let selected = $0 else { return }
+            if pane == nil { rawPane = selected.rawValue }
+            else { pane = selected }
+        })
         #else
         // A pane that went away (Watches, when the server stops offering any) is no longer chosen.
         Binding(get: { pane.flatMap { shown.contains($0) ? $0 : nil } }, set: { pane = $0 })
@@ -251,7 +263,7 @@ struct InstanceSettingsView: View {
     private func panes(_ settings: InstanceSettings) -> some View {
         let shown = shownPanes(settings)
         let selection = selection(shown)
-        return NavigationSplitView {
+        return NavigationSplitView(preferredCompactColumn: $compactColumn) {
             List(selection: selection.uxRows("settings.instance") { $1 != nil && $1 != $0 }) {
                 // A sheet on the Mac has no title bar: the instance's name heads its panes.
                 Section {

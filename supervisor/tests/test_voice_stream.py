@@ -726,17 +726,18 @@ if __name__ == "__main__":
 
 # -- Co-work: the Mac's always-listening mode (PLAN-cowork M2) ------------------------------------------------------
 class CoworkTest(VoiceTest):
-    def test_one_thread_a_day_and_the_same_one_after_a_restart(self):
-        """The bug guarded: a new Co-work thread for every request (the app asks on every start), or yesterday's
-        thread still taking today's requests."""
+    def test_one_thread_a_day_and_reuse_when_empty(self):
+        """Repeat requests keep the thread, and the next day reuses it if it is still empty."""
         from datetime import date
         first = json.loads(self.api("/app/v1/chat/wisp/cowork", "POST", {}).body)["chat"]
         again = json.loads(self.api("/app/v1/chat/wisp/cowork", "POST", {}).body)["chat"]
         self.assertEqual(first, again)
         self.assertTrue(first["title"].startswith("Co-work "))
         self.assertEqual(web_chat.load(first["id"])["cowork"], date.today().isoformat())
-        tomorrow = web_chat.cowork_thread("wisp", ME, date.fromordinal(date.today().toordinal() + 1))
-        self.assertNotEqual(tomorrow["id"], first["id"])
+        day = date.fromordinal(date.today().toordinal() + 1)
+        tomorrow = web_chat.cowork_thread("wisp", ME, day)
+        self.assertEqual(tomorrow["id"], first["id"])
+        self.assertEqual(tomorrow["cowork"], day.isoformat())
 
     def test_a_spoken_cowork_request_tells_the_api_and_the_tag_becomes_the_delivery(self):
         """The bug guarded: the instance not told it is in Co-work (it would answer every request aloud), or its tag

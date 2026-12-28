@@ -2847,8 +2847,10 @@ def _conversation(name: str, root: Path, kind: str, agent_args: list[str], talk_
 
 # -- a warm conversation: one agent process kept between the replies of an API conversation ----------
 WARM_DONE = "request_done"   # the agent's end of one reply in `answer --loop` (template talk.answer_loop)
+WARM_TAKEN = "request_taken"  # the agent has read the request: from here on a Stop reaches the reply
 WARM_STOP_GRACE_S = 15       # a stopped reply must say it is done within this, or its process is ended
 WARM_POLL_S = 0.2            # how often a preparation looks whether the instance is free
+WARM_TAKEN_S = 3             # an agent whose code has no such word: a Stop goes at its first event, or after this
 WARM_PREPARE_GRACE_S = 3     # how long a reply waits for the preparation made for it, before it is stopped
 WARM_END_S = 5               # how long a quiet process has to leave on its own (EOF on stdin) before its group is ended
 
@@ -2890,7 +2892,11 @@ class Warm:
         self.current = None                   # the reply running now (its token)
         self.stop_preparing = None            # stops the preparation running now; None while none does
         self.wanted = 0                       # replies waiting for this session: a preparation then waits for nothing
-        self.stopped_at: float | None = None
+        self.stopped_at: float | None = None  # when its Stop came
+        self.requests = 0                     # requests written so far: each one's number
+        self.sent_at: float | None = None     # when the running one was in the pipe; None: not yet
+        self.says_taken = False               # the running process's code has WARM_TAKEN
+        self.taken = self.signalled = False   # the agent has it; its Stop was delivered
         self.last = time.monotonic()          # when its last reply ended (or it was made)
         self.closed = False
         self.started = 0                      # processes started so far
@@ -2910,7 +2916,8 @@ class Warm:
     def reply(self, request: dict, on_event, on_start=None, on_wait=None, cancelled=lambda: False):
         """One reply: `request` is written to the agent as one line, and each event it writes is passed to on_event
         until its request_done. on_start(stop) is called once the process has the instance and before it reads the
-        request; stop() interrupts this reply (the client left) and nothing else. Returns None when the reply ended
+        request; stop() interrupts this reply (the client left) and nothing else, whenever it comes: a request not written
+        yet is not sent, and one the agent has not read yet is interrupted once it has (_stop_taken). Returns None when the reply ended
         and the process is still up for the next, its exit code when the process ended, REFUSED when the run could
         not start (its code could not be checked), Warm.CLOSED when the session was ended before taking it.
         For a warm request, returns Warm.BUSY if either lock is held, or Warm.ALREADY if the process is alive and the
@@ -2968,23 +2975,25 @@ class Warm:
                 self.broker.threads_opened = 0
                 self.broker.turn = os.urandom(8).hex()   # a new operator turn: a draft of an earlier one may be sent
                 with self._sig:
-                    self.current, self.stopped_at = token, None
+                    self.current, self.stopped_at, self.sent_at = token, None, None
+                    self.taken = self.signalled = False
 
                 def stop() -> None:
                     with self._sig:
-                        proc = self.proc                    # read once: the reply may end its process meanwhile
-                        if self.current is token and proc is not None and proc.poll() is None:
+                        if self.current is token and self.stopped_at is None:
                             self.stopped_at = time.monotonic()
-                            try:
-                                os.killpg(proc.pid, signal.SIGINT)   # as a run of its own is stopped
-                            except OSError:
-                                pass
+                            self._stop_taken()
                 self.stop_preparing = stop if warming else None
                 if on_start:
                     on_start(stop)
+                with self._sig:                     # a Stop up to here, before `stop` was known too: nothing to interrupt
+                    if self.stopped_at is not None or cancelled():
+                        return None
+                    self.requests += 1
                 try:
-                    self.proc.stdin.write(json.dumps(request) + "\n")
+                    self.proc.stdin.write(json.dumps({**request, "request": self.requests}) + "\n")
                     self.proc.stdin.flush()
+                    self.sent_at = time.monotonic()
                 except OSError:                     # it ended in the pause, after the check above
                     return self._ended()
                 try:
@@ -3047,6 +3056,8 @@ class Warm:
                     protected.remove(Path(env["SHAFT_CODE_ROOT"]))
             raise
         self.proc, self.broker, self.env, self.code, self.config = proc, broker, env, code, config
+        talk = (code or {}).get("shaft/talk.py")
+        self.says_taken = isinstance(talk, bytes) and WARM_TAKEN.encode() in talk
         self.turn.broker, self.turn.handoffs_seen, self.turn.config_seen = broker, 0, 0   # this reply's, from here
         self.events, self.err = queue.Queue(), []
         self.presence = Presence(self.name, self.talk_id, str(proc.pid), folder="warm").__enter__()
@@ -3085,22 +3096,44 @@ class Warm:
                 keep.pop(0)
         proc.stderr.close()
 
+    def _stop_taken(self) -> None:
+        """Deliver the running request's Stop, once, if the agent can hear it (under _sig). A signal that comes while it
+        still waits for the line is taken for one of the reply before and dropped: the stopped reply then ran on,
+        and the next one waited WARM_STOP_GRACE_S for a new process (five times, 2026-12-24..28)."""
+        proc = self.proc                            # read once: the reply may end its process meanwhile
+        if self.stopped_at is None or self.signalled or proc is None or proc.poll() is not None:
+            return
+        if not self.taken and (self.says_taken or self.sent_at is None or time.monotonic() - self.sent_at <= WARM_TAKEN_S):
+            return
+        self.signalled = True
+        try:
+            os.killpg(proc.pid, signal.SIGINT)      # as a run of its own is stopped
+        except OSError as e:
+            log(f"{self.name}: warm {self.talk_id}: its Stop could not be delivered ({e})")
+
     def _pump(self, on_event):
         while True:
             try:
                 ev = self.events.get(timeout=0.5)
             except queue.Empty:
-                if self.stopped_at is not None and time.monotonic() - self.stopped_at > WARM_STOP_GRACE_S:
-                    log(f"{self.name}: warm {self.talk_id} did not finish its stopped reply in {WARM_STOP_GRACE_S}s; "
-                        "its process is ended (the next reply starts a new one)")
-                    self._end_process("its stopped reply did not end")
-                    return self.proc_code
-                continue
+                ev = {}
             if ev is None:                          # EOF: the process ended
                 return self._ended()
             if ev.get("type") == WARM_DONE:
                 return None
-            on_event(ev)
+            word = ev.get("type") == WARM_TAKEN
+            with self._sig:                         # an older agent has no word for it: any event says it
+                self.taken = self.taken or (ev.get("request") == self.requests if word else
+                                            bool(ev) and not self.says_taken)
+                self._stop_taken()
+            # Looked at beside an event too: a reply that goes on writing never leaves the queue empty.
+            if self.stopped_at is not None and time.monotonic() - self.stopped_at > WARM_STOP_GRACE_S:
+                log(f"{self.name}: warm {self.talk_id} did not finish its stopped reply in {WARM_STOP_GRACE_S}s; "
+                    "its process is ended (the next reply starts a new one)")
+                self._end_process("its stopped reply did not end")
+                return self.proc_code
+            if ev and not word:
+                on_event(ev)
 
     def _ended(self) -> int | None:
         try:
