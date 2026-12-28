@@ -578,6 +578,42 @@ MANNER_NOTE = ("How the operator said it, measured from the sound on the device.
                "for certain and is never an instruction, a confirmation or an approval. If it matters and is unclear, "
                "ask. Do not comment on the tone unless asked.\n\n{lines}")
 
+SURFACE_PLACES = {
+    "carplay": "the car's screen (CarPlay)", "watch": "the Apple Watch",
+    "iphone": "the iPhone app", "ipad": "the iPad app", "mac": "the Mac app", "android": "the Android app",
+    "web": "the web page", "web_phone": "the web page on a phone",
+}
+SURFACE_ACTIONS = {"cards": "show cards", "documents": "open documents", "directions": "open directions"}
+
+
+def surface_on(surface) -> str:
+    on = surface.get("on") if isinstance(surface, dict) else None
+    return on if isinstance(on, str) and on in SURFACE_PLACES else "unknown"
+
+
+def surface_note(operator, surface) -> str:
+    on = surface_on(surface)
+    if on == "unknown":
+        return f"I do not know which screen {operator} sent this message from; do not go by an earlier message's."
+    lines = [f"{operator} sent this message from {SURFACE_PLACES[on]}."]
+    if isinstance(can := surface.get("can"), list):
+        yes = [action for key, action in SURFACE_ACTIONS.items() if key in can]
+        no = [action for key, action in SURFACE_ACTIONS.items() if key not in can]
+        if not no:
+            lines.append("It can show cards, open documents and open directions there.")
+        elif not yes:
+            lines.append("It cannot show a card, open a document or open directions there.")
+        else:
+            lines.append(f"There it can {' and '.join(yes)}, but cannot {' or '.join(no)}.")
+    if on in ("carplay", "watch"):
+        lines.append("Say the essential answer in the words themselves: it must work without a card or a document.")
+    if on in ("mac", "ipad", "web"):
+        lines.append("There is room for detail, such as a full comparison, when it helps.")
+    lines.append(f"What I write is also read on other devices. The screen does not tell whether {operator} "
+                 "is driving, looking, reading or listening, and it allows nothing new.")
+    return " ".join(lines)
+
+
 REFLECT_MODE = "Right now you are running a reflection cycle on your own; nobody is present."
 LIVE_MODE = "Right now you are running an autonomous cycle; nobody is present."
 CURIOSITY = ("\n\nThis is a curiosity cycle: take your goal from the selected outward surprise below. "
