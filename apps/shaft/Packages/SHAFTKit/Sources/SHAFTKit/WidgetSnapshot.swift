@@ -27,7 +27,7 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
     /// The items a widget with room for a few shows: the oldest of each kind before a second of any, a due reminder
     /// first, as it can be completed right there. In the list's own order two approvals would hide everything else.
     public func highlights(_ limit: Int) -> [WaitingItem] {
-        let order: [WaitingItem.Kind?] = [.reminder, .approval, .question, .ask, .draft, .contact, .meeting, nil]
+        let order: [WaitingItem.Kind?] = [.reminder, .approval, .question, .ask, .draft, .contact, .login, .ssh, .meeting, nil]
         var queues = order.map { kind in waiting.filter { $0.knownKind == kind } }
         var out: [WaitingItem] = []
         while out.count < limit, queues.contains(where: { !$0.isEmpty }) {
@@ -317,7 +317,7 @@ extension AppLinks {
         case .reminder: URL(string: "shaft://reminder/\(item.itemID)")
         case .approval: URL(string: "shaft://approval/\(item.itemID)")
         case .question, .ask: item.chat.flatMap { chat($0.instance, cid: $0.cid) }
-        case .draft: waiting
+        case .draft, .login, .ssh: waiting
         case .contact: contacts
         case .meeting: URL(string: "shaft://meeting/\(item.itemID)")
         case nil: nil

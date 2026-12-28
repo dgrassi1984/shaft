@@ -221,7 +221,7 @@ app offers Resume from Settings. Pause-all hides nothing.
   | `sidebar_pins` | list | artifacts (§10.9) and documents (§10.5.2) pinned to the sidebar, the last pinned first |
   | `pins` | list | the artifacts of `sidebar_pins` alone, `{"instance", "slug", "title", "version"}`, for apps before document pins (absent from a server before pins) |
   | `approvals` | object | `{pending, by_instance}`. Counts proposals awaiting a decision before expiry. `by_instance` maps instance names to nonzero pending counts. Reading the counts does not lock or change the approval journal. |
-  | `waiting` | object | `{count, by_instance}` from [Waiting for you](#241-waiting-for-you), including individually paused instances. |
+  | `waiting` | object | `{count, by_instance}` for the Work badge from [Waiting for you](#241-waiting-for-you). Counts items instances wait on, including those from individually paused instances. Reminders and meetings have separate counts. |
   | `reminders` | object | `{due, open, undated_open, kept, enabled}`. `due` counts active reminders at or past their fire time. `open` counts active reminders with a fire time. `undated_open` counts active reminders without one. `kept` counts every reminder the server still keeps, including those finished in the last 30 days. `enabled` is true when at least one instance has the Reminders grant. The apps show Reminders when `enabled` or `kept` is set. |
   | `meetings` | object | `{processing, unfiled, waiting}`. `processing` counts meetings queued for or in transcription. `unfiled` counts ready meetings without an account. `waiting` counts ready meetings that need an account or voices named (§24.1). The apps mark the Meetings row with a spinner and the waiting count. |
 
@@ -3395,7 +3395,8 @@ Changing the account on a ready meeting sends a watch note to eligible instances
 
 Send `{"leave_unnamed": true}` alone to leave the remaining voices unnamed. A meeting that is not ready or has no
 unnamed voices returns `409 refused`. Send `{"leave_unnamed": false}` alone to clear that choice and allow the
-voices to appear again in Waiting for you (§24.1). A non-boolean value or other fields in the same request return
+meeting to appear again in Work's **Meetings to name or file** section if it meets the rule in §24.1. A non-boolean
+value or other fields in the same request return
 `400 bad_request`. Both successful requests return updated metadata.
 
 `POST /meetings/<id>/reprocess` queues a ready or failed meeting and clears its error and crash count.
@@ -3632,9 +3633,11 @@ instances, plus due reminders that have no instance and waiting meetings. Items 
 1. Pending calendar approvals before expiry.
 2. Unread questions with no recorded answer.
 3. Active reminders at or past their fire time.
-4. Contacts with messages waiting, using the same waiting count as §25.
-5. Ready meetings that need an account or voices named (`meeting`).
-6. Questions found in delivered messages (`ask`) and unsent Gmail drafts (`draft`).
+4. Contacts with outgoing messages in state `waiting` that need the operator's approval. Each contact contributes one item.
+5. Logins that need the operator to fill in credentials or approve a changed recipe (`login`).
+6. Granted SSH hosts with a changed host key (`ssh`).
+7. Ready meetings that need an account or voices named (`meeting`).
+8. Questions found in delivered messages (`ask`) and unsent Gmail drafts (`draft`).
 
 Open questions leave this list on their own without being archived or modified in two cases:
 
@@ -3645,26 +3648,33 @@ Open questions leave this list on their own without being archived or modified i
 An `ask` leaves the list after a later operator turn in its chat, the same age limit, or dismissal. Messages
 already represented by a question do not produce a second item. A `draft` uses its Gmail draft ID and subject,
 including drafts made during conversations. A draft whose latest card is sent, discarded, replaced or gone
-leaves the list immediately, using the card record. Its `cid` opens the card's chat when known.
+leaves the list immediately, using the card record. If the card appears as a question in this list, that question
+represents the draft and inherits its work link when the question has none. An open draft appears as a `draft`
+when its card is ignored, too old, superseded by a later operator turn, or never posted.
+A draft item's `cid` opens the card's chat when known.
 A background refresh checks other drafts at most every two minutes. Unknown draft status is hidden.
 Reading the list never waits for Gmail.
+
+A login leaves the list when the operator fills it in, approves the change, or deletes the key.
+Failed sign-ins do not appear. An SSH host leaves the list when the operator trusts the key or removes the grant.
 
 A ready meeting waits when `account` is null, at any age, or when it has unnamed speakers, `names_left` is not true,
 and it became ready at most `SHAFT_WAITING_QUESTION_DAYS` days ago (default `7`). The time is `ready_at`, falling
 back to `ended` and then `created` for older meetings. A meeting with both reasons contributes one item.
 
-Within each kind, items appear oldest first, with unknown times last. `count` is the number of items.
-`by_instance` maps instance names to their nonzero counts. A reminder without an instance and a meeting each contribute only
-to `count`.
+Within each kind, items appear oldest first, with unknown times last. `count` counts approvals, questions, asks,
+drafts, contacts, logins, SSH hosts and any unknown kinds. `by_instance` maps instance names to their nonzero counts of these items.
+Due reminders and waiting meetings stay in `items` for the widget and the app. No instance waits on them, and
+the Reminders and Meetings sidebar rows have their own counts.
 
 | Item field | Type | Meaning |
 |---|---|---|
-| `kind` | str | `approval`, `question`, `reminder`, `contact`, `meeting`, `ask`, or `draft` |
-| `id` | str | Unique within the kind. A question uses its feed key, an ask its message filename, a draft its draft ID, a meeting its meeting ID. |
+| `kind` | str | `approval`, `question`, `reminder`, `contact`, `login`, `ssh`, `meeting`, `ask`, or `draft` |
+| `id` | str | Unique within the kind. A question uses its feed key, an ask its message filename, a draft its draft ID, a meeting its meeting ID. A login uses `<instance>:<key>` and an SSH host uses `<instance>:<host-id>`. |
 | `instance` | str or null | The associated instance, if any. Always null for a meeting. |
-| `title` | str | One line, up to 120 characters plus an ellipsis when cut. A meeting uses its title or `Untitled meeting` when blank. |
-| `detail` | str or null | The proposed event time, the reminder body's first line, or the number of messages waiting for a contact, when available. For a meeting, `Needs an account`, `1 voice to name` or `3 voices to name`, joined with ` · ` when both apply. |
-| `at` | timestamp or null | When the item started waiting, the contact's latest message time, or the time the meeting became ready. |
+| `title` | str | One line, up to 120 characters plus an ellipsis when cut. A login uses its key name, an SSH host its label, and a meeting its title or `Untitled meeting` when blank. |
+| `detail` | str or null | The proposed event time, reminder body's first line, or number of contact messages to approve, when available. A login shows the action and proposed hostnames. An SSH host says its host key changed and needs review. A meeting uses `Needs an account`, `1 voice to name` or `3 voices to name`, joined with ` · ` when both apply. |
+| `at` | timestamp or null | When the item started waiting, the time of the contact's latest message awaiting approval, or the time the meeting became ready. A login awaiting its first fill uses its creation time. Changed logins and SSH hosts use null. |
 | `until` | timestamp or null | The approval expiry, if any. |
 | `cid` | str or null | The app thread ID or `from` for Main, when the item opens a chat. A message shown in a thread that has since ended keeps that thread, read-only. |
 | `key` | str or null | The feed item key for a question. |

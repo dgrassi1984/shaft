@@ -131,7 +131,7 @@ struct MacLayoutPinTests {
     @Test("An instance's settings were one endless list in a 480 pt sheet (2026-12-03): panes in a sidebar, wide")
     func instanceSettingsArePanesInAWideSheet() throws {
         let view = try source("Shared/Settings/InstanceSettingsView.swift")
-        #expect(view.contains("NavigationSplitView {"))
+        #expect(view.contains("NavigationSplitView("))
         for pane in ["general", "model", "voice", "access", "watches", "server"] {
             #expect(view.contains("case .\(pane):"), "pane \(pane)")
         }

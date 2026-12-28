@@ -107,6 +107,17 @@ def _summaries(db):
         """)}
 
 
+def waiting_approvals():
+    """{contact: (count, latest time)} of messages not sent until the operator approves them. The summary's `waiting` also
+    counts held, unreadable and failed ones, which no instance waits on."""
+    if not (contacts._dir() / "messages.db").is_file():
+        return {}
+    with _db() as db:
+        return {contact: (count, at) for contact, count, at in db.execute("""
+            SELECT contact, count(*), max(at) FROM messages WHERE state='waiting' GROUP BY contact
+            """)}
+
+
 def _get(db, ident, mid):
     if not isinstance(mid, str):
         raise contacts.Refused("Choose a message from this contact.")

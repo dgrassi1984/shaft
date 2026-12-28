@@ -21,6 +21,23 @@ struct DemoTests {
         return feed
     }
 
+    @Test func demoWorkBadgeCountsOnlyItemsInstancesWaitOn() async throws {
+        let (session, root) = try session()
+        defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
+        let client = try #require(session.store?.client)
+        guard case .value(let waiting, _) = try await client.waiting(),
+              case .value(let sidebar, _) = try await client.instances() else {
+            Issue.record("Expected waiting items and sidebar counts")
+            return
+        }
+        #expect(waiting.items.contains { $0.knownKind == .meeting })
+        let counted = waiting.items.filter(\.instanceWaits)
+        let byInstance = Dictionary(grouping: counted.compactMap(\.instance), by: { $0 }).mapValues(\.count)
+        #expect(waiting.count == counted.count)
+        #expect(waiting.byInstance == byInstance)
+        #expect(sidebar.waiting == WaitingCounts(count: counted.count, byInstance: byInstance))
+    }
+
     @Test func demoAskFirstRoundTripIsPerInstance() async throws {
         let (session, root) = try session()
         defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
