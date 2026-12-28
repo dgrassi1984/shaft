@@ -12,6 +12,8 @@ public struct ChatStreamEvent: Codable, Sendable, Equatable {
     public var name: String?
     public var ok: Bool?
     public var failure: String?
+    /// The speech for an answer whose full text includes material for the screen.
+    public var aloud: String?
 
     public enum Kind: String, Codable, Sendable, CaseIterable {
         case draft, status, answer, end
@@ -21,7 +23,7 @@ public struct ChatStreamEvent: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case seq, type, reply, text, answer, phase, detail, name, ok, failure
+        case seq, type, reply, text, answer, phase, detail, name, ok, failure, aloud
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -31,8 +33,11 @@ public struct ChatStreamEvent: Codable, Sendable, Equatable {
         try container.encode(reply, forKey: .reply)
         // Encode the payload for this type, including null values supplied by the server.
         switch type {
-        case .draft, .answer:
+        case .draft:
             try container.encode(text, forKey: .text)
+        case .answer:
+            try container.encode(text, forKey: .text)
+            try container.encodeIfPresent(aloud, forKey: .aloud)
         case .stepEnd:
             try container.encode(answer, forKey: .answer)
         case .status:

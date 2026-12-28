@@ -1046,7 +1046,7 @@ public struct VoiceTurn: Sendable {
             guard !reply.drafts, !talkingOver else { return }
             var fresh = makeChunker()
             var prefix = SpokenDeliveryPrefix()
-            var sentences = fresh.feed(prefix.feed(event.text ?? "", final: true)), sources = fresh.sources
+            var sentences = fresh.feed(prefix.feed(event.aloud ?? event.text ?? "", final: true)), sources = fresh.sources
             sentences += fresh.finish()
             sources += fresh.sources
             if sentences.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {

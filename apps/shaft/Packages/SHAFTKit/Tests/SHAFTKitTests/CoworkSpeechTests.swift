@@ -60,6 +60,17 @@ struct CoworkSpeechTests {
         #expect(speech.pending.map(\.text) == ["Second."])
     }
 
+    /// Completing a streamed voice reply from its saved speech must leave the screen-only note out of the queue.
+    @Test func completionKeepsOnlyUnsaidSpeechBeforeTheNote() throws {
+        var speech = CoworkSpeech(language: .en)
+        speech.receive(draft("[voice] First. Second."), at: 1)
+        speech.receive(end(answer: true), at: 2)
+        speech.start(try #require(speech.pending.first))
+        let aloud = "First. Second."
+        #expect(speech.complete(body: aloud, kind: .voice, at: 3) == .spoken)
+        #expect(speech.pending.map(\.text) == ["Second."])
+    }
+
     @Test func interruptedOrFailedAfterSpeechDoesNotRepeat() throws {
         for interrupted in [true, false] {
             var speech = CoworkSpeech(language: .en)

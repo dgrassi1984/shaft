@@ -12,6 +12,8 @@ from bisect import bisect_right
 from collections import deque
 from typing import NamedTuple
 
+from . import delivery_tags
+
 TONES = ("happy", "warm", "curious", "puzzled", "firm", "urgent", "calm", "sorry")
 # An instance answering in Italian may translate the word.
 _ALIASES = {"contento": "happy", "felice": "happy", "sad": "sorry", "dispiaciuto": "sorry", "triste": "sorry",
@@ -30,7 +32,6 @@ _SENTENCE_END = re.compile(r"([.!?…]+)[\"'”’)\]»*_~]*(?=\s|\Z)|\n")      
 _ABBREVIATION = re.compile(r"(?<![^\s(\"'“‘*_\[{])(?:e\.g|i\.e|etc|vs|dr|mrs?|ms|prof|[js]r|approx|c[af]|st|no|ecc|(?:p\.)?es|sigg?|"
                            r"sig\.[rn]a|dott(?:\.ssa)?|proff|ing|avv|cfr|pagg?|fig|tel)\Z", re.IGNORECASE)
 _WORD = re.compile(r"[^\W_]+")
-_DELIVERY = re.compile(r"\A\s*\*{0,2}\[(?:done|voice|note|fatto|voce|nota)\](?!\()\*{0,2}\s*", re.IGNORECASE)   # Co-work's: never spoken
 _LINK = re.compile(r"\[([^\]\n]*)\]\([^)\n]*\)")               # the app reads a link's words, not its address
 LEANT = "\x00"        # in a kept text, on both sides of the words leant on
 KEPT_CHARS = 20_000   # of one text
@@ -152,7 +153,7 @@ def _starts(words: list[str], first: list[str], whole: list[str]) -> bool:
 
 
 def _spoken(text: str) -> str:
-    return _DELIVERY.sub("", _LINK.sub(r"\1", text)).lstrip()
+    return _LINK.sub(r"\1", text[len(delivery_tags.leading_prefix(text)):]).lstrip()
 
 
 def _index(text: str) -> tuple[list[str], list[int], list[int]]:

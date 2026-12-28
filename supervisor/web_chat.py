@@ -38,7 +38,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
-from . import surface as screens, tones
+from . import delivery_tags, surface as screens, tones
 from .core import SUP_DIR, UnsafePath, file_stamp, log
 from .web_md import first_line
 
@@ -863,6 +863,7 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
                       **({"model": chatmodel.shown(t["model"])} if t.get("model") else {}),
                       **({"timing": _timing_item(t["timing"], listened)} if isinstance(t.get("timing"), dict) else {}),
                       **({"delivery": t["delivery"]} if t.get("delivery") else {}),   # Co-work: done, voice or note
+                      **({"aloud": t["aloud"]} if "aloud" in t else {}),
                       "failure": failure(name, t, archived or _turn_cleared(chat, k), k, turns[k - 1] if k else None),
                       "docs": [{"path": d["path"], "created": bool(d.get("created"))} for d in t.get("docs") or []],
                       "artifacts": [{"slug": a["slug"], "title": a.get("title") or a["slug"], "created": bool(a.get("created"))}
@@ -888,8 +889,8 @@ def reply_of(chat: dict | None) -> dict | None:
     watch = ({"stream_id": relay.id, "watch_mids": relay.watch_mids}
              if relay and relay.watch_mids and relay.ended is None else {})
     answer = r.get("answer") or ""
-    if chat.get("cowork") and spoken(chat):        # its delivery tag is for the Mac app, not to be read
-        answer = delivery(answer)[1] if COWORK_TAG.match(answer) else answer
+    if chat.get("cowork"):
+        answer = delivery_tags.split(answer, partial=True).shown
     return {"started": r.get("started") or "", "activity": list(r.get("activity") or []), "answer": answer,
             "said": list(r.get("said") or []), **watch}
 
@@ -1132,10 +1133,8 @@ def artifact_thread(name: str, login: str, slug: str) -> dict:
 
 
 # Co-work (the Mac's always-listening mode): what the operator says to the instance by name lands in one thread a day.
-# Its answers begin with a delivery tag (template prompts.COWORK_NOTE), stripped here and kept as the turn's `delivery`.
+# Its answers can mark delivery (template prompts.COWORK_NOTE).
 _cowork_lock = threading.Lock()
-COWORK_TAG = re.compile(r"\A\s*\*{0,2}\[(done|voice|note|fatto|voce|nota)\]\*{0,2}\s*", re.IGNORECASE)
-_TAGS = {"fatto": "done", "voce": "voice", "nota": "note"}   # the instance answering in Italian translates its tag
 SPOKEN_MAX = 320   # an untagged answer this short, in plain sentences, is said aloud
 
 
@@ -1160,15 +1159,17 @@ def cowork_thread(name: str, login: str, today: date | None = None) -> dict:
 
 
 def delivery(answer: str) -> tuple[str, str]:
-    """(how the answer is delivered, the answer without its tag) for a Co-work reply: done, voice or note. An answer
-    without a tag (Daniele, 2026-12-14: "it never answers aloud" — the model left the tag out) is said aloud when it is
-    short plain speech, a note otherwise."""
-    m = COWORK_TAG.match(answer or "")
-    if not m:
-        return ("voice" if _speakable(answer or "") else "note"), answer or ""
-    body = answer[m.end():]
-    tag = m[1].lower()
-    return (_TAGS.get(tag, tag) if body.strip() else "done"), body   # a bare tag has nothing to say or show
+    """How a Co-work reply is delivered, and its text with the tags removed."""
+    parts = delivery_tags.split(answer or "")
+    return _delivery_kind(parts), parts.shown
+
+
+def _delivery_kind(parts: delivery_tags.Parts) -> str:
+    if not parts.lead:
+        return "voice" if _speakable(parts.aloud) else "note"
+    if not parts.shown.strip():
+        return "done"
+    return parts.lead
 
 
 def _speakable(text: str) -> bool:
@@ -1799,7 +1800,7 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
     for k, t in enumerate(turns):
         position = _valid_spoken(t)
         if t.get("retried") or not (t.get("content") or t["role"] == "user" or t.get("reaction_only")
-                                    or position is not None or (fresh and t.get("tag"))
+                                    or position is not None or (fresh and (t.get("written") or t.get("tag")))
                                     or (identities and receipts.written_reply(t))):
             continue
         if mark and k < mark["turn"]:
@@ -1811,8 +1812,8 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
         at, pos = ((turns[after].get("ts", ""), after + .5) if isinstance(after, int) and k < after < len(turns)
                    else (t.get("ts", ""), k))
         text = REACTION_ONLY_TEXT if t.get("reaction_only") else t["content"]
-        if fresh and t.get("tag"):      # the answer as the instance wrote it (COWORK_TAG): a plan's model session goes
-            text = t["tag"] + text      # on only from the very words it holds (planchannel._select)
+        if fresh:                      # the answer as the instance wrote it, for plan session reuse (planchannel._select)
+            text = t.get("written") or t.get("tag", "") + text
         if voiced and t.get("marked"):  # the same, with its tone marks (tones)
             text = t["marked"]
         if position is not None:
@@ -1945,6 +1946,7 @@ class Relay:
         self.watch_mids: list[str] = []             # turns that started this reply
         self.fallback = ""                             # the model that answered when the picked plan failed
         self.voiced: bool | None = None                # whether it was asked for aloud (_run)
+        self.aloud: str | None = None                  # spoken text when it differs from the saved answer
         self.upto: int | None = None                   # how many turns its request was built from (_run)
         self.position: dict | None = None              # first report, under the chat lock until _finish saves it
         # What its own tool calls wrote, as the agent saw each call (template writes.py): {docs, docs_created,
@@ -1988,7 +1990,7 @@ class Relay:
     def close_stream(self, answer: str, failure: str | None) -> None:
         """`answer` (the answer as the chat keeps it) and `end`, once: a stream ends when its reply does."""
         if self.ended is None:
-            self.emit("answer", text=answer)
+            self.emit("answer", text=answer, **({"aloud": self.aloud} if self.aloud is not None else {}))
             self.emit("end", failure=failure)
 
     def stop(self) -> None:
@@ -2066,17 +2068,25 @@ def _run(relay: Relay) -> None:
     complete = False
     with _lock(cid):
         chat = load(cid)
-        # Co-work's opening sentence carries a delivery tag too (the Mac app says it aloud): never shown
         relay.voiced = voiced = spoken(chat)
-        tagged = bool(chat.get("cowork")) and voiced
+        cowork = bool(chat.get("cowork"))
         toned = voiced and voices.tones_wanted(chat["instance"])        # its voice can say a sentence in a tone
         # Nor a tone mark (tones), in any spoken reply; the asterisks of a word leant on, only when it was told of them
         unmarked = (lambda line: tones.strip(line, toned)) if voiced else (lambda line: line)
-        untagged = (lambda line: COWORK_TAG.sub("", unmarked(line))) if tagged else unmarked
+        untagged = (lambda line: delivery_tags.split(unmarked(line)).shown) if cowork else unmarked
         drafts = tones.Reader(chat["instance"], toned)                         # ... whose sentences it remembers
+        tags = delivery_tags.Stream() if cowork and voiced else None
         sent = chat["reply"].get("interjections", 0)
         relay.upto = len(chat["turns"])             # the turns its request carries (_finish)
         relay.watch_mids = _watch_mids(chat["turns"][k] for k in chat["reply"].get("asked", []))
+
+    def flush_draft():
+        text = drafts.finish()
+        if tags is not None:
+            text = tags.feed(text) + tags.finish()
+        if text:
+            relay.emit("draft", text=text)
+
     try:
         relay.conn = conn = _api_conn(3600)
         body = {"model": chat["instance"], "messages": _api_messages(chat), "stream": True,
@@ -2152,8 +2162,10 @@ def _run(relay: Relay) -> None:
                     fields = {k: se.get(k) for k in STREAM_EVENTS[se["type"]]}
                     if voiced and se["type"] == "draft":
                         fields["text"] = drafts.feed(str(fields["text"] or ""))
-                    elif voiced and se["type"] == "step_end" and (rest := drafts.finish()):
-                        relay.emit("draft", text=rest)
+                        if tags is not None:
+                            fields["text"] = tags.feed(fields["text"])
+                    elif voiced and se["type"] == "step_end":
+                        flush_draft()
                     if fields != {"text": ""}:           # a piece that was all mark says nothing
                         relay.emit(se["type"], **fields)
                 delta = (ev.get("choices") or [{}])[0].get("delta") or {}
@@ -2180,6 +2192,8 @@ def _run(relay: Relay) -> None:
                 relay.conn.close()
         except OSError:
             pass
+    if voiced:
+        flush_draft()
     # Older APIs put an error in the answer. Keep partial content, but remove the whole-answer error wrapper.
     if not relay.stopped:
         wrapped = _STREAM_ERROR.fullmatch(answer.strip())
@@ -2193,7 +2207,14 @@ def _run(relay: Relay) -> None:
                                timing=timing, marked=marked if marked != answer else "", error_kind=error_kind)
     # _finish ends the stream once the answer is saved; a reply it had nothing to save for (a chat cleared, or taken
     # over by a newer relay meanwhile) ends it here
-    relay.close_stream(answer.strip(), "stopped by you" if relay.stopped else f"error: {error}" if error else None)
+    if relay.ended is None:
+        answer = answer.strip()
+        if cowork:
+            parts = delivery_tags.split(answer)
+            answer = parts.shown.strip()
+            if voiced and parts.aloud != answer:
+                relay.aloud = parts.aloud
+        relay.close_stream(answer, "stopped by you" if relay.stopped else f"error: {error}" if error else None)
     _sync_copies(chat["instance"], docs_to_sync)
     if relay.answered_operator:                  # outside every lock: `shaft resume` may take a while
         _first_reply(chat["instance"])
@@ -2352,11 +2373,10 @@ def voice_heard(name: str, cid: str, mid: str, turn_end_s: float, total_s: float
 
 def _spoken_chars(content: str, prefix: str) -> int | None:
     """Match source text, ignoring Co-work's delivery tag and differences in whitespace."""
-    prefix = COWORK_TAG.sub("", prefix).strip()
+    prefix = prefix[len(delivery_tags.leading_prefix(prefix)):].strip()
     if not prefix:
         return 0
-    tag = COWORK_TAG.match(content)
-    source = content[tag.end() if tag else 0:].lstrip()
+    source = content[len(delivery_tags.leading_prefix(content)):].lstrip()
     pattern = r"\s+".join(re.escape(word) for word in prefix.split())
     match = re.match(pattern, source)
     return len(content) - len(source) + match.end() if match else None
@@ -2366,11 +2386,15 @@ def _apply_voice_position(turn: dict, position: dict) -> None:
     current = position["heard"] + position["cut_heard"]
     text = "\n\n".join(part for part in (position["before"], current) if part)
     content = turn["content"]
-    chars = _spoken_chars(content, current)
+    source = turn.get("aloud", content)
+    heard = _spoken_chars(source, current)
+    chars = heard
+    if heard is not None and "aloud" in turn:
+        chars = delivery_tags.shown_offset(turn["written"], heard)
     if not content and turn.get("note_kind") == "stopped":
         turn["content"] = text
         chars = len(text)
-    elif chars == len(content) and position["cut_heard"] == position["cut"]:
+    elif heard == len(source) and position["cut_heard"] == position["cut"]:
         turn["position_reported"] = True    # even a report of the whole answer wins over later reports
         turn["position_reported_at"] = position["at"]
         return
@@ -2623,18 +2647,28 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
         relay.answered_operator = not note and any(t["role"] == "user" and not t.get("hidden") and not t.get("retried")
                                                    for t in chat["turns"][previous + 1:])
         spent = _spent(timing, reply.get("started"))
-        how, tag = None, ""
+        how, tag, written = None, "", ""
         voiced = spoken(chat) if relay.voiced is None else relay.voiced     # a message typed meanwhile changes nothing
-        if chat.get("cowork") and voiced and not note:   # a typed message there gets an ordinary answer
+        if chat.get("cowork"):
             whole = answer.strip()
-            how, answer = delivery(whole)
-            tag = whole[:len(whole) - len(answer)] if answer else whole      # a bare tag is all it said
+            parts = delivery_tags.split(whole)
+            answer = parts.shown.strip()
+            tag = delivery_tags.leading_prefix(whole)
+            if whole != tag + answer:
+                written = whole
+            if voiced:
+                if parts.aloud != answer:
+                    relay.aloud = parts.aloud
+                if not note:
+                    how = _delivery_kind(parts)
         from . import maps
         boxes = [] if reply.get("waiting") else maps.shown(chat["instance"], cid, reply.get("maps_started") or reply.get("started"))
         quiet = not boxes and not note and reaction_only(chat, reply, answer)
         chat["turns"].append({"role": "assistant", "content": answer.strip(), "ts": _now(), "reply_id": relay.id,
                               "talk_closed": "before" if talk_closed else "",
                               **({"delivery": how} if how else {}),
+                              **({"aloud": relay.aloud} if relay.aloud is not None else {}),
+                              **({"written": written} if written else {}),
                               **({"tag": tag} if tag else {}), **({"marked": marked.strip()} if marked else {}),
                               **({"reaction_only": True} if quiet else {}),
                               "activity": activity[-200:], "note": note, **cause,

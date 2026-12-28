@@ -852,6 +852,8 @@ public struct AssistantItem: Codable, Sendable, Equatable {
     public var k: Int
     public var ts: Date
     public var content: String
+    /// What to say when speech differs from `content`, for example when the reply includes a screen-only note.
+    public var aloud: String?
     /// How Co-work delivered the reply: "done", "voice" or "note".
     public var delivery: String?
     public var model: ChatModelPick?
@@ -886,7 +888,7 @@ public struct AssistantItem: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case key, k, ts, content, activity, incomplete, failure, docs, artifacts, attachments, answered, opened, rating,
-             last, watchMids, timing, spoken, delivery, reactions, model, maps, receipt
+             last, watchMids, timing, spoken, delivery, reactions, model, maps, receipt, aloud
     }
 
     public init(from decoder: any Decoder) throws {
@@ -895,6 +897,7 @@ public struct AssistantItem: Codable, Sendable, Equatable {
         k = try c.decode(Int.self, forKey: .k)
         ts = try c.decode(Date.self, forKey: .ts)
         content = try c.decode(String.self, forKey: .content)
+        aloud = try c.decodeIfPresent(String.self, forKey: .aloud)
         delivery = try c.decodeIfPresent(String.self, forKey: .delivery)
         model = try c.decodeIfPresent(ChatModelPick.self, forKey: .model)
         activity = try c.decode([String].self, forKey: .activity)
