@@ -110,6 +110,15 @@ struct WatchVoiceTurnTests {
         #expect(talk.turn.heard("E dopodomani?") == [.stopSpeech, .send("E dopodomani?")])
     }
 
+    @Test func aWordJustBegunWhenTheCoughIsKnownKeepsTheReplySilent() {
+        var talk = Talk()
+        talk.speaking("Domani piove tutto il giorno.")
+        _ = talk.sound(0.05, 1.2) + talk.sound(0.001, 2) + talk.sound(0.05, 0.1)
+        #expect(talk.turn.heard("Ehm") == [.begin])
+        #expect(talk.sound(0.05, 0.2) + talk.sound(0.001, 2) == [.finish])
+        #expect(talk.turn.heard("No") == [.stopSpeech, .send("No")])
+    }
+
     @Test func aClickWhileTheCoughIsTranscribedIsNoVoice() {
         var talk = Talk()
         talk.speaking("Domani piove tutto il giorno.")

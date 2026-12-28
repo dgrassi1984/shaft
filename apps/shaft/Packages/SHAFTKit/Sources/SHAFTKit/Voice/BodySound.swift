@@ -32,9 +32,9 @@ public struct HeardSound: Sendable, Equatable {
     /// They are kept this long: a final result comes up to 4.2 s after the sound.
     public static let keptS: TimeInterval = 10
 
-    /// Whether somebody was talking during `audio`.
+    /// Whether somebody was talking during `audio` itself: just before it, that may have been its own voice.
     static func isSpeech(in sounds: [HeardSound], during audio: ClosedRange<TimeInterval>) -> Bool {
-        near(audio, sounds).contains { $0.speech >= talking }
+        sounds.contains { $0.during.overlaps(audio) && $0.speech >= talking }
     }
 
     private static func near(_ audio: ClosedRange<TimeInterval>, _ sounds: [HeardSound]) -> [HeardSound] {
