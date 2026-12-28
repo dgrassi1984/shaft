@@ -66,7 +66,9 @@ def _at(value) -> datetime | None:
 def fold(root: Path) -> dict[str, dict]:
     path = Path(root) / FILE
     items = {}
-    for line in path.read_text().splitlines() if path.is_file() else []:
+    for line in path.read_text().split("\n") if path.is_file() else []:   # not splitlines: a value may hold U+2028
+        if not line.strip():
+            continue
         rec = json.loads(line)
         if not isinstance(rec, dict):
             raise ValueError("correction event must be an object")

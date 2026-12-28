@@ -595,7 +595,7 @@ class Toolbox:
                 sep and not re.fullmatch(r"[1-9][0-9]*", step)):
             return False
         for path in sorted((self.root / "memory" / "episodes").glob("*.jsonl")):
-            for line in path.read_text(errors="replace").splitlines():
+            for line in path.read_text(errors="replace").split("\n"):
                 try:
                     rec = json.loads(line)
                 except ValueError:

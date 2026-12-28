@@ -63,7 +63,7 @@ class State:
     def last_episode(self) -> dict | None:
         files = sorted(self.episodes_dir.glob("*.jsonl"))
         for path in reversed(files):
-            lines = [l for l in path.read_text().splitlines() if l.strip()]
+            lines = [l for l in path.read_text().split("\n") if l.strip()]
             if lines:
                 return json.loads(lines[-1])
         return None

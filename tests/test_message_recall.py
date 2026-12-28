@@ -33,7 +33,7 @@ class MessageRecallTest(unittest.TestCase):
 
     def said(self, *rows):
         (self.root / "memory/episodes/2026-01-02.jsonl").write_text("".join(json.dumps(
-            {"kind": "talk", "ts": f"2026-01-02T10:{n:02}:00", "role": role, "content": text}) + "\n"
+            {"kind": "talk", "ts": f"2026-01-02T10:{n:02}:00", "role": role, "content": text}, ensure_ascii=False) + "\n"
             for n, (role, text) in enumerate(rows)))
 
     def lines(self, query, shown=""):
@@ -103,6 +103,17 @@ class MessageRecallTest(unittest.TestCase):
         for name in ("a", "b"):
             (self.root / f"notes/{name}.md").write_text("The kiln " + "log " * 40 + name * 9)
         self.assertEqual(len(self.lines("kiln")), 2)
+
+    def test_a_message_with_an_unusual_line_separator_is_found(self):
+        """splitlines cut the record at U+2028, and both halves were skipped as broken lines."""
+        self.said(("user", "First line\u2028the kiln fires at cone six\x85and stays hot."), ("assistant", "Noted."))
+        self.assertIn("cone six", self.lines("kiln")[0])
+
+    def test_words_added_to_a_file_rank_as_if_it_were_read_whole(self):
+        docs = [("a", "kiln kiln glaze"), ("b", "glaze"), ("c", "kiln clay"), ("d", "clay clay clay kiln")]
+        grown = memory._more_words(memory._word_index(docs[:2]), docs[2:], 2)
+        self.assertEqual(grown, memory._word_index(docs))
+        self.assertEqual(memory._posted(grown[1]["kiln"]), [(0, 2), (2, 1), (3, 1)])
 
     def test_a_cache_from_before_is_made_again(self):
         self.said(("user", "Orchard talk. " * 400 + "The kiln fires at cone six."))

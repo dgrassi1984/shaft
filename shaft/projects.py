@@ -37,7 +37,9 @@ def _budget(value, integer=False):
 
 def _fold(text: str) -> dict[str, dict]:
     items = {}
-    for line in text.splitlines():
+    for line in text.split("\n"):   # not splitlines: a value may hold U+2028
+        if not line.strip():
+            continue
         rec = json.loads(line)
         if not isinstance(rec, dict):
             raise ValueError("project event must be an object")

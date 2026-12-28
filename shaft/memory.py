@@ -43,7 +43,7 @@ HIT_CHARS = 1200     # how much of a passage a search shows: a piece of a long m
 INDEX = Path(".tmp") / "memory-index.json"   # derived from my memory; rebuilt if missing
 BINARY_INDEX = INDEX.with_suffix(".bin")
 CORPUS_CACHE = Path(".tmp/memory-corpus")
-CORPUS_FORMAT = 2     # what the cached passages of a file are made of: another number makes them again
+CORPUS_FORMAT = 3     # what the cached passages of a file are made of: another number makes them again
 _VECTOR_RECORD = struct.Struct("<20sI")  # SHA1 bytes, number of native float32 values
 RRF_K = 60                                    # reciprocal rank fusion constant (the usual 60)
 semantic_error = ""                           # why the last search was words-only, if it was
@@ -100,7 +100,7 @@ def verdict_rows(root: Path) -> list[dict]:
     sleep.py): joined to my cycles by their time, so a recalled cycle carries the judge's word, not mine (A3)."""
     path = root / VERDICTS
     rows = []
-    for line in path.read_text().splitlines() if path.exists() else []:
+    for line in path.read_text().split("\n") if path.exists() else []:
         try:
             row = json.loads(line)
         except ValueError:
@@ -172,13 +172,20 @@ def _atomic_write(path: Path, write) -> tuple:
 
 
 def _word_index(docs):
+    """Each document's length, and for each word "document count document count …". Text and not lists of numbers: the
+    first search of a process reads every word of every file, and needs those of the question only."""
     lengths, postings = [], {}
     for i, (_, text) in enumerate(docs):
         tokens = _tokens(text)
         lengths.append(len(tokens))
         for word, count in Counter(tokens).items():
-            postings.setdefault(word, []).append((i, count))
-    return lengths, postings
+            postings.setdefault(word, []).append(f"{i} {count}")
+    return lengths, {word: " ".join(rows) for word, rows in postings.items()}
+
+
+def _posted(rows: str, start: int = 0) -> list[tuple[int, int]]:
+    numbers = [int(n) for n in rows.split()]
+    return [(i + start, count) for i, count in zip(numbers[::2], numbers[1::2])]
 
 
 def _more_words(words, docs, start: int) -> tuple:
@@ -188,13 +195,18 @@ def _more_words(words, docs, start: int) -> tuple:
     more_lengths, more = _word_index(docs)
     postings = dict(postings)
     for word, rows in more.items():
-        postings[word] = [*postings.get(word, ()), *((i + start, count) for i, count in rows)]
+        rows = " ".join(f"{i} {count}" for i, count in _posted(rows, start))
+        postings[word] = f"{postings[word]} {rows}" if word in postings else rows
     return [*lengths, *more_lengths], postings
 
 
 def _episode_rows(raw: bytes) -> list[dict]:
+    """One record a line. Only "\\n" ends one: splitlines also cuts at U+2028 and the like, which a message may hold, and
+    such a record was then never found."""
     rows = []
-    for line in raw.decode(errors="replace").splitlines():
+    for line in raw.decode(errors="replace").split("\n"):
+        if not line:
+            continue
         try:
             rec = json.loads(line)
         except ValueError:
@@ -418,7 +430,7 @@ def _bm25(docs: list[tuple[str, str]], query: str) -> list[int]:
     words, found, offset = Counter(q), {}, 0
     for lengths, postings in _lexical:
         for w in postings.keys() & words.keys():
-            found.setdefault(w, []).append((offset, lengths, postings[w]))
+            found.setdefault(w, []).append((offset, lengths, _posted(postings[w])))
         offset += len(lengths)
     scored = {}
     for w, times in words.items():   # a word the query repeats weighs as often, scored once

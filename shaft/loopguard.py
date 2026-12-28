@@ -170,7 +170,7 @@ def main() -> None:
         parser.error("episodes must be a directory and --rounds must be positive")
     episodes = []
     for path in sorted(args.episodes.glob("*.jsonl")):
-        episodes.extend(json.loads(line) for line in path.read_text().splitlines() if line.strip())
+        episodes.extend(json.loads(line) for line in path.read_text().split("\n") if line.strip())
     print(json.dumps(report(episodes, args.rounds), sort_keys=True))
 
 
