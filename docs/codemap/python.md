@@ -45,7 +45,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/browser_act.py` | — | `normalized`, `words`, `financial`, `consequential`, `host`, `origin`, `matches`, `decide`, `refused_text`, `outline_text`, `requested`, `card_text`, `remember_result`, `execute` |
 | `supervisor/calendar.py` | `NotVisible`, `SyncExpired` | `cal_hash`, `handle`, `calendars`, `resolve`, `grant_id`, `parse_when`, `window`, `start_key`, `all_day`, `span`, `events`, `event`, `series`, `sync_now`, `changes`, `by_operator`, `own_response`, `written_by`, `recurrence_text`, `render_row`, `render_event`, `write_times`, `direct_only` |
 | `supervisor/calendar_proposals.py` | `Missing` | `pending_rows`, `counts`, `proposal_url`, `approval_of`, `view`, `review_rows`, `create`, `listing`, `expire`, `decide`, `reject` |
-| `supervisor/calendar_view.py` | `Invalid`, `Gone` | `window`, `calendars`, `series_key`, `listing`, `event`, `open_thread`, `mute` |
+| `supervisor/calendar_view.py` | `Invalid`, `Gone` | `window`, `calendars`, `series_key`, `unescape_entities`, `listing`, `event`, `open_thread`, `mute` |
 | `supervisor/channel.py` | — | `preference`, `set_preference`, `talks`, `can_alert`, `route`, `describe` |
 | `supervisor/chatmodel.py` | `Refused` | `display_name`, `pick`, `key`, `env`, `shown`, `menu` |
 | `supervisor/claude_notes.py` | `Refused` | `granted`, `instances`, `secret_values`, `scrub`, `send` |
@@ -253,7 +253,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_browser_extension.py` | `Site`, `UnitTest`, `ChromiumTest` | — |
 | `supervisor/tests/test_calendar.py` | `FakeCalendar`, `CalendarCase`, `EnforcementTest`, `ScopeTest`, `OfferedTest`, `DeletedEventTest`, `ReplayTest`, `CliTest`, `TemplatePromptTest` | `ev`, `git` |
 | `supervisor/tests/test_calendar_proposals.py` | `ProposalTest`, `ProposalWebTest` | — |
-| `supervisor/tests/test_calendar_view.py` | `CalendarBase`, `ListingTest`, `ThreadTest`, `MuteTest`, `ApiTest`, `ReviewFixesTest` | — |
+| `supervisor/tests/test_calendar_view.py` | `CalendarBase`, `ListingTest`, `EventDetailsTest`, `MalformedEventTest`, `SharedCalendarTest`, `DescriptionTest`, `ThreadTest`, `MuteTest`, `ApiTest`, `ReviewFixesTest` | — |
 | `supervisor/tests/test_calendar_write.py` | `FakeWriteCalendar`, `WriteCase`, `WriteTest`, `WriteCliTest` | — |
 | `supervisor/tests/test_calibration_feedback.py` | `CalibrationFeedbackTest`, `DeclareStepTest`, `RefusedWriteTest`, `JudgesBlindToTheBaseRateTest`, `ConfidenceShownTest` | `load_top_views`, `row`, `v3`, `judged`, `case_before_f1`, `live_episode` |
 | `supervisor/tests/test_calibration_feedback_template.py` | `Fixture`, `BaseRateModuleTest`, `ConfirmStepTest`, `RunsAsV2Test`, `ExtraStepTest`, `AgentStepLimitTest` | `band`, `rates`, `declare`, `confirm`, `read` |
