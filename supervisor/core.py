@@ -1412,6 +1412,14 @@ def set_wake_on_messages(name: str, on: bool) -> None:
     _update_tool_settings(name, wake_on_messages=True if on else None)
 
 
+def plan_fallback(name: str) -> bool:
+    return _tool_settings(name).get("plan_fallback") is not False
+
+
+def set_plan_fallback(name: str, on: bool) -> None:
+    _update_tool_settings(name, plan_fallback=None if on else False)
+
+
 def location_enabled(name: str) -> bool:
     """Whether the operator lets this instance see his location as his iPhone and Mac share it (location.py); off by
     default."""

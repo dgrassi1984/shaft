@@ -214,6 +214,13 @@ It waits at least `SHAFT_MESSAGE_WAKE_MINUTES` (default 5) after the last cycle 
 whichever is later, and makes at most `SHAFT_MESSAGE_WAKES_PER_DAY` (default 20) requests per instance per
 server-local day. Messages beyond the cap can wake it the next day if still unread and no later cycle has seen them.
 
+With plan fallback off, a live cycle that ends after a plan failure keeps its pre-cycle message cutoff in
+`schedule.json`. While the plan is waiting, `autonomy.message_wakes` uses that cutoff and waits 30 minutes after
+the latest failure or retry request. A retry leaves the daily wake count alone. Another failed cycle keeps the
+earliest cutoff. A live cycle that ends without a plan failure clears the wait.
+The supervisor checks waiting inbox files against the same peer delivery log and sends one note per message to
+its sender, skipping peers the failed cycle already wrote to. Peer deliveries during the wait report it too.
+
 `schedule.json` and `battery/schedule.json` are rewritten under a lock and replaced whole: the scheduler and every
 wake, sleep and battery write them. A scheduler child's stderr is read while it runs, and a pause a running
 cycle does not acknowledge within five minutes (or by its budget's end) becomes a request to wrap up.

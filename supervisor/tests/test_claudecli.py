@@ -1,5 +1,6 @@
 """Claude stream-json mapping with a fake CLI and the production MCP bridge."""
 from contextlib import redirect_stdout
+from datetime import date
 from io import StringIO
 import json
 from pathlib import Path
@@ -867,6 +868,7 @@ class AuthenticationTest(unittest.TestCase):
         status = subprocess.CompletedProcess([], 0, '{"loggedIn":true,"authMethod":"oauth_token"}')
         with mock.patch.object(core, 'secrets_env', return_value={name: token}), \
                 mock.patch.object(claude, 'home', return_value=Path('/unused')), \
+                mock.patch.object(claude, 'token_expiry', return_value=date(2027, 12, 28)), \
                 mock.patch.object(claude.subprocess, 'run', return_value=status) as run, \
                 mock.patch.object(planchannel, 'saved_rate', return_value=None), \
                 mock.patch.object(planchannel, 'outage', return_value=None), redirect_stdout(StringIO()) as out:
@@ -879,18 +881,45 @@ class AuthenticationTest(unittest.TestCase):
         self.assertNotIn(name, login_call.kwargs['env'])
         self.assertNotIn(token, str(status_call.args + login_call.args))
         self.assertEqual(out.getvalue().splitlines()[0], 'Claude login: present (long-lived token)')
+        self.assertIn('Estimated token expiry: 2027-12-28', out.getvalue())
 
     def test_secret_commands_accept_token_and_redact_its_value(self):
         from supervisor import opsecrets, redact
         name, token = 'CLAUDE_CODE_OAUTH_TOKEN', 'example-oauth-credential'
-        with mock.patch.object(core, 'secrets_env', return_value={name: token}), \
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with mock.patch.object(core, 'SUP_DIR', root), \
+                mock.patch.object(core, 'secrets_env', return_value={name: token}), \
                 mock.patch.object(core, 'set_secret_env') as save, mock.patch('sys.stdin', StringIO(token + '\n')), \
                 mock.patch.object(redact.mailbox, 'read_key', return_value=None), redirect_stdout(StringIO()) as out:
             self.assertEqual(opsecrets.command('set', name), 0)
             save.assert_called_once_with(name, token)
             self.assertEqual(opsecrets.command('list', None), 0)
             self.assertEqual(redact.scrub(token, redact.secret_values()), (f'[redacted:{name}]', 1))
-        self.assertEqual(out.getvalue().splitlines(), [name + ' saved', name])
+            record = root / 'claude_token.json'
+            self.assertEqual(json.loads(record.read_text()), {'date': date.today().isoformat(), 'warned': []})
+            self.assertEqual(opsecrets.command('unset', name), 0)
+            save.assert_called_with(name, None)
+            self.assertFalse(record.exists())
+        self.assertEqual(out.getvalue().splitlines(), [name + ' saved', name, name + ' removed'])
+
+    def test_token_warnings_use_provider_notifications_once_each_per_date(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        record = root / 'claude_token.json'
+        record.write_text(json.dumps({'date': '2026-12-28'}))
+        with mock.patch.object(core, 'SUP_DIR', root), \
+                mock.patch('supervisor.webpush.can_wake', return_value=True), \
+                mock.patch('supervisor.webpush.notify') as push:
+            claude.warn_token_expiry(date(2027, 12, 13))
+            push.assert_not_called()
+            for day, expected in ((14, 1), (14, 1), (24, 1), (25, 2), (25, 2), (26, 2)):
+                claude.warn_token_expiry(date(2027, 12, day))
+                self.assertEqual(push.call_count, expected)
+            self.assertEqual(json.loads(record.read_text())['warned'], [14, 3])
+            self.assertEqual(push.call_args.args[0]['tag'], 'provider:claudecode')
+            self.assertIn('2027-12-28', push.call_args.args[0]['body'])
+            record.write_text(json.dumps({'date': '2026-12-29'}))
+            claude.warn_token_expiry(date(2027, 12, 26))
+            self.assertEqual(push.call_count, 3)
 
 
 class WiringTest(unittest.TestCase):

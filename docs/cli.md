@@ -87,6 +87,7 @@ shaft cycle <name>
 shaft jobs [name] [on|off]
 shaft job run <name> <plugin>
 shaft wake-on-messages [<name> [on|off]]
+shaft plan-fallback [<name> [on|off]]
 shaft tick
 shaft wake <name>
 ```
@@ -212,7 +213,8 @@ For unattended Claude plan calls, run `claude setup-token` and supply the token 
 to `shaft secrets set CLAUDE_CODE_OAUTH_TOKEN`. `shaft claude login` starts an interactive
 login. Set the model with `shaft config <name> set LLM_MODEL=claudecode/claude-opus-5-5`.
 `shaft claude status` shows `present (long-lived token)` for a token login, along with
-offered models, any outage and the last observed weekly allowance.
+offered models, any outage, the last observed weekly allowance and the estimated expiry of a token saved with
+`shaft secrets set`.
 Trial replays and bake-off arms accept `claudecode/` models and fail without fallback.
 See [Claude plan routing](local-model.md#claude-plan-routing).
 
@@ -390,6 +392,12 @@ Access page. It starts off. With no arguments it lists all switches. With a name
 switch. With `on` or `off` it changes the switch. It applies only when `WAKE_INTERVAL_MINUTES=0` and only to
 messages from the operator's other instances. The defaults are one wake every five minutes and 20 per
 server-local day. See [configuration](configuration.md#model-turns-and-wake-behavior).
+
+`shaft plan-fallback [<name> [on|off]]` controls whether a failed plan call can switch to a fallback model.
+It starts on. With no arguments it lists all switches. With a name alone it shows that instance's switch.
+With `on` or `off` it changes the switch. `shaft status` shows it when off.
+An interval-zero instance with message wakes on and plan fallback off keeps waiting peer messages after a plan
+failure and retries every 30 minutes. Retries do not count toward the daily limit.
 
 ### Location
 

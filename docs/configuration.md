@@ -409,6 +409,10 @@ do not spend a turn; after 10 consecutive such replies, the next one spends a tu
 Other replies count even without usage. `WAKE_INTERVAL_MINUTES=0` disables periodic checks and the usual event
 wakes for messages and commitments. The operator can allow unread messages from their other instances to wake
 an instance at interval zero with [`shaft wake-on-messages`](cli.md#message-wakes). The switch starts off.
+The operator can turn off plan fallback per instance with [`shaft plan-fallback`](cli.md#message-wakes).
+This applies to `claudecode/`, `codex/`, `grok/` and `antigravity/` calls in cycles, sleeps and conversations.
+The broker checks the switch on each fallback decision. With message wakes on at interval zero, a failed plan
+cycle retries waiting peer messages every 30 minutes outside the usual message wake limits.
 A positive value sets how often the scheduler checks for a periodic wake. The instance wakes at that check if it
 has something to do or has gone `SHAFT_IDLE_WAKE_MINUTES` without a cycle ([architecture](architecture.md#wake-sources-and-background-work)). `CURIOSITY_EVERY_CYCLES=5` makes one live
 cycle in five, on average, a curiosity cycle while the instance has outward open surprises and no operator message waits
@@ -648,6 +652,8 @@ Instance models in `SHAFT_CLAUDE_MODELS` use `LLM_BASE_URL="broker"`.
 Claude Code uses the operator's own subscription. Set `CLAUDE_CODE_OAUTH_TOKEN` for
 unattended runs or run `shaft claude login` to sign in interactively. These models are not accepted for
 supervisor cloud jobs such as judging, image descriptions, consults or recaps.
+Saving the token with `shaft secrets set` records its date in `.supervisor/claude_token.json` for expiry reminders.
+`shaft secrets unset CLAUDE_CODE_OAUTH_TOKEN` removes the record.
 
 | Setting | Default | Purpose |
 |---|---|---|

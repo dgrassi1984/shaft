@@ -165,11 +165,17 @@ class BrokerTest(Case):
         self.channel.stream.side_effect = broken
         with mock.patch.object(cloudllm, "openrouter_stream") as fallback:
             h, _ = self.call(stream=True)
+            self.b.channel_down = None
+            core.set_plan_fallback(self.b.name, False)
+            waiting, _ = self.call(stream=True)
         h.send_response.assert_called_once_with(200)
         data = [json.loads(line[5:]) for line in h.wfile.getvalue().splitlines() if line.startswith(b'data:')]
         self.assertEqual(data[-1], {"error": {"message": "Codex process died"}})
         self.assertNotIn(b'[DONE]', h.wfile.getvalue())
         self.assertEqual(self.b.channel_down, "Codex process died")
+        waiting.send_response.assert_called_once_with(200)
+        self.assertIn(b"Codex failed: Codex process died (shaft plan-fallback bird off)", waiting.wfile.getvalue())
+        self.assertNotIn(b'[DONE]', waiting.wfile.getvalue())
         fallback.assert_not_called()
 
     def test_a_reply_to_the_operator_may_use_the_weekly_reserve(self):
@@ -425,6 +431,31 @@ class BrokerTest(Case):
                 self.assertEqual(self.b.channel_down, "offline")
                 logged = [c.args[0] for c in self.b._log.call_args_list]
                 self.assertTrue(any("ERROR" in line and "Codex failed: offline" in line for line in logged), logged)
+
+    def test_instance_plan_fallback_switch_applies_at_call_time(self):
+        self.channel.complete.side_effect = codexcli.CodexFailure("offline")
+        with mock.patch.object(cloudllm, "complete", side_effect=self.cloud) as cloud, \
+                mock.patch.object(cloudllm, "openrouter_stream") as cloud_stream:
+            first, _ = self.call()
+            self.assertEqual(json.loads(first.wfile.getvalue())["model"], LABEL)
+            cloud.assert_called_once()
+            cloud.reset_mock()
+            core.set_plan_fallback(self.b.name, False)
+            for streaming in (False, True):
+                refused, _ = self.call(stream=streaming)
+                refused.send_response.assert_called_once_with(502)
+                error = json.loads(refused.wfile.getvalue())["error"]["message"]
+                self.assertIn("Codex failed: offline", error)
+                self.assertIn("plan-fallback bird off", error)
+            self.b.channel_down = None
+            self.channel.stream.side_effect = codexcli.CodexFailure("session could not open")
+            refused, _ = self.call(stream=True)
+            refused.send_response.assert_called_once_with(502)
+            error = json.loads(refused.wfile.getvalue())["error"]["message"]
+            self.assertIn("Codex failed: session could not open", error)
+            self.assertIn("plan-fallback bird off", error)
+            cloud.assert_not_called()
+            cloud_stream.assert_not_called()
 
     def test_fallback_none_reaches_the_instance_as_its_model_calls_error(self):
         """The same, one level up: the instance's own model client (template shaft/llm.py) talking to the real broker

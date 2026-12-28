@@ -139,6 +139,10 @@ On outage and recovery, the operator gets a push notification or, when no device
 banner. Security events are named explicitly. Trials and bake-offs fail instead of switching models.
 See [configuration](configuration.md) for all `SHAFT_CODEX_*` settings.
 
+For any plan model, `bin/shaft plan-fallback <name> off` makes a failed call return the plan's error.
+At interval zero, an instance with [message wakes](cli.md#message-wakes) enabled keeps waiting peer messages and
+retries them every 30 minutes while the plan is unavailable.
+
 ## Self-hosted routing
 
 Set `LLM_BASE_URL="broker"` and a model such as `gpu/bonsai2`. Configure the named
@@ -198,7 +202,9 @@ Install Claude Code first. The default executable is `~/.local/bin/claude`;
 the sandbox. Supply the token as one line on stdin to
 `bin/shaft secrets set CLAUDE_CODE_OAUTH_TOKEN`. SHAFT stores it in the supervisor's
 `.env` and passes it in the environment for new Claude plan processes and the status check.
-Replace it the same way if it expires.
+SHAFT estimates expiry at one year from the day the operator saves the token. The scheduler uses the same
+notification path as a Claude outage to warn the operator 14 days and 3 days before that estimate.
+Replace the token the same way when it is due to expire.
 
 The operator can also use `bin/shaft claude login` for an interactive login.
 Claude Code uses that login when no token is configured. The sandbox allows Claude Code
@@ -206,7 +212,8 @@ to read its login from the keychain, but prevents it from saving a refreshed cre
 Set the instance model with
 `bin/shaft config <name> set LLM_MODEL=claudecode/claude-opus-5-5`.
 `bin/shaft claude status` shows `present (long-lived token)` when Claude Code reports
-token login. It also shows offered models, any outage and the last observed weekly percentage.
+token login. It also shows offered models, any outage, the last observed weekly percentage and the estimated
+expiry when SHAFT has a saved token date.
 
 The channel runs the unmodified `claude` binary in headless stream-json mode
 with the operator's own Claude subscription for personal use. Claude Code handles

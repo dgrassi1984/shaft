@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+from datetime import date
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,66 @@ from .core import SUP_DIR, cloud_model, knob, positive_int
 
 PREFIX = 'claudecode/'
 OAUTH_TOKEN = 'CLAUDE_CODE_OAUTH_TOKEN'
+
+
+def _token_record(path: Path) -> tuple[dict, date | None]:
+    try:
+        record = json.loads(path.read_text())
+        saved = date.fromisoformat(record['date'])
+        if not isinstance(record.get('warned', []), list):
+            return {}, None
+        try:
+            expiry = saved.replace(year=saved.year + 1)
+        except ValueError:  # February 29
+            expiry = saved.replace(year=saved.year + 1, day=28)
+        return record, expiry
+    except (OSError, ValueError, TypeError, KeyError):
+        return {}, None
+
+
+def set_oauth_token(value: str | None) -> None:
+    from .autonomy import _write_json
+    path = core.SUP_DIR / 'claude_token.json'
+    with core.config_lock(path):
+        core.set_secret_env(OAUTH_TOKEN, value)
+        if value is None:
+            path.unlink(missing_ok=True)
+        else:
+            today = date.today().isoformat()
+            record, _ = _token_record(path)
+            if record.get('date') != today:
+                _write_json(path, {'date': today, 'warned': []})
+
+
+def token_expiry() -> date | None:
+    return _token_record(core.SUP_DIR / 'claude_token.json')[1]
+
+
+def warn_token_expiry(today: date) -> None:
+    from .autonomy import _write_json
+    from .broker import notify_provider
+    path = core.SUP_DIR / 'claude_token.json'
+    if not path.exists():
+        return
+    try:
+        with core.config_lock(path):
+            record, expiry = _token_record(path)
+            if expiry is None:
+                return
+            days = (expiry - today).days
+            if not 0 <= days <= 14:
+                return
+            threshold = 3 if days <= 3 else 14
+            warned = record.setdefault('warned', [])
+            if threshold in warned:
+                return
+            warned.append(threshold)
+            _write_json(path, record)
+    except OSError as e:
+        core.log(f'Claude token warning could not be recorded: {e}')
+        return
+    notify_provider('Claude token expiring', f'Estimated expiry: {expiry.isoformat()}. Run claude setup-token, then '
+                    f'shaft secrets set {OAUTH_TOKEN}.', 'claudecode', core.log)
 
 
 def serves(model):

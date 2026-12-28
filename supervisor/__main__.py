@@ -571,11 +571,13 @@ def cmd_status(names: list[str]) -> int:
         from .core import reminders_enabled
         if reminders_enabled(name):
             print(f"  reminders   may set reminders shown in your apps (shaft reminders {name} off)")
-        from .core import event_threads_enabled, wake_on_messages
+        from .core import event_threads_enabled, plan_fallback, wake_on_messages
         if event_threads_enabled(name):
             print(f"  events      prepares a thread for each relevant calendar event (shaft event-threads {name} off)")
         if wake_on_messages(name):
             print(f"  messages    wakes on messages from other instances at interval 0 (shaft wake-on-messages {name} off)")
+        if not plan_fallback(name):
+            print(f"  plan        fallback off (shaft plan-fallback {name} on)")
         if actions.asks_first(name):
             print(f"  ask-first   asks before actions that are hard to undo (shaft ask-first {name} off)")
         from .core import location_enabled
@@ -1635,6 +1637,19 @@ def cmd_wake_on_messages(target: str | None, action: str | None) -> int:
             log(f"{target}: wake-on-messages {action} by the operator")
     for name in [target] if target else instance_names():
         print(f"{name}: wake-on-messages {'on' if wake_on_messages(name) else 'off'}")
+    return 0
+
+
+def cmd_plan_fallback(target: str | None, action: str | None) -> int:
+    from .core import plan_fallback, set_plan_fallback
+
+    if target:
+        instance_root(target)
+        if action:
+            set_plan_fallback(target, action == "on")
+            log(f"{target}: plan-fallback {action} by the operator")
+    for name in [target] if target else instance_names():
+        print(f"{name}: plan-fallback {'on' if plan_fallback(name) else 'off'}")
     return 0
 
 
@@ -2863,6 +2878,8 @@ def cmd_claude(action: str) -> int:
         method = "long-lived token"
     print("Claude login: " + (f"present ({method})" if status.get("loggedIn")
                               else "missing; run shaft claude login"))
+    if expiry := claudecli.token_expiry():
+        print(f"Estimated token expiry: {expiry.isoformat()}")
     rate = planchannel.saved_rate("claudecode")
     print("Weekly allowance: " + (f"{rate['used_percent']}% used" if rate is not None else "not observed yet"))
     print("Models: " + ", ".join(claudecli.models()))
@@ -3430,6 +3447,10 @@ def main(argv: list[str]) -> int:
                                                 "'<name> on|off'; alone lists the switches")
     p.add_argument("target", nargs="?", help="an instance")
     p.add_argument("action", nargs="?", choices=("on", "off"))
+    p = sub.add_parser("plan-fallback", help="use a fallback model if the plan fails: "
+                                            "'<name> on|off'; alone lists the switches")
+    p.add_argument("target", nargs="?", help="an instance")
+    p.add_argument("action", nargs="?", choices=("on", "off"))
     p = sub.add_parser("location", help="whether an instance sees where you are, as the iPhone and Mac apps share it: "
                                         "'<name> on|off'; 'forget' deletes every report kept; alone lists the "
                                         "switches and the last report")
@@ -3755,6 +3776,8 @@ def _dispatch(args, parser) -> int:
         return cmd_event_threads(args.target, f"quiet {args.quiet_action}" if args.quiet_action else args.action)
     if args.cmd == "wake-on-messages":
         return cmd_wake_on_messages(args.target, args.action)
+    if args.cmd == "plan-fallback":
+        return cmd_plan_fallback(args.target, args.action)
     if args.cmd == "tabs":
         return cmd_tabs(args.target, args.action, args.value)
     if args.cmd == "screen":

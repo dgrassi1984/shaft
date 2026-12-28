@@ -1318,7 +1318,8 @@ def _note_fallback(model: dict | None, broker) -> None:
     """The plan picked for this reply failed and its fallback answered: said on the pick, so the chat shows it."""
     from . import planchannel
     from .core import NO_FALLBACK
-    if model and getattr(broker, "channel_down", None) and planchannel.serves(model["model"]):
+    if (model and getattr(broker, "channel_down", None) and planchannel.serves(model["model"])
+            and not isinstance(getattr(broker, "plan_wait_failure", None), tuple)):
         if (other := planchannel.fallback_model(model["model"])) and other != NO_FALLBACK:
             model["fallback"] = other
 
@@ -1675,6 +1676,8 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
     deck_before = None
     try:
         if kind == "live":
+            from . import autonomy
+            message_since = autonomy.message_cutoff(autonomy._state(), name)
             _record_cycle(name)
             from . import deck_history, doc_history, web_chat
             deck_before = web_chat._artifacts_now(name)
@@ -1767,6 +1770,11 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
                 protected.remove(Path(env["SHAFT_CODE_ROOT"]))
     if refused:
         return _refused(name, refused)
+    if kind == "live":
+        failure = getattr(broker, "plan_wait_failure", None) if code else None
+        if not isinstance(failure, tuple) or autonomy.wake_interval(name) is not None or not core.wake_on_messages(name):
+            failure = None
+        autonomy.finish_plan_wait(name, message_since, failure, getattr(broker, "peers_written", set()))
     if stopped:
         # The supervisor itself is being stopped: no gate now (launchd would kill it halfway). The run's group is
         # gone; what it changed is settled when the instance next runs (_reconcile). Then the signal does what it
