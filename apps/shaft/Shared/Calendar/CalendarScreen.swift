@@ -534,7 +534,7 @@ struct CalendarEventSummary: View {
     var body: some View {
         let ended = CalendarDate.parse(event.end, allDay: event.allDay).map { $0 <= .now } ?? false
         let people = event.people.prefix(3)
-        let more = event.people.count - people.count
+        let more = event.otherGuestTotal - people.count
         HStack(alignment: .top, spacing: Design.Space.s8) {
             Circle()
                 .fill(actions.eventColor(event.color))

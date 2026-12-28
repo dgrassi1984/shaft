@@ -45,6 +45,8 @@ struct CalendarEventDetailsTests {
         #expect(event.guests.map(\.label) == ["Ann", "ben@example.com"])
         #expect(event.guests.map(\.detail) == ["ann@example.com", nil])
         #expect(event.guestTotal == 7)
+        // The names stop at 20: a row counting them said "+17" for a call with 34 guests.
+        #expect(event.otherGuestTotal == 7)
         #expect(event.guestSummary == "2 accepted, 1 maybe, 1 declined, 3 not answered")
     }
 
@@ -75,6 +77,7 @@ struct CalendarEventDetailsTests {
             CalendarGuest(name: "bob@example.com", email: nil, response: nil, organizer: false, optional: false, me: false),
         ])
         #expect(event.guestTotal == 2)
+        #expect(event.otherGuestTotal == 2)
         #expect(event.guestSummary == "")
     }
 
@@ -203,6 +206,7 @@ struct CalendarEventDetailsTests {
         #expect(review.joinUrl == nil)
         #expect(review.connectURL?.absoluteString == "https://meet.google.com/abc-defg-hij")
         #expect(review.guestTotal == 5)
+        #expect(review.otherGuestTotal == 4)
         #expect(review.guestSummary == "2 accepted, 1 maybe, 1 declined, 1 not answered")
         #expect(review.description?.contains("https://example.com") == true)
         #expect(review.descriptionCut == false)

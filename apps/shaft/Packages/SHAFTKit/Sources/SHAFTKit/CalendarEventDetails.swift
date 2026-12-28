@@ -83,6 +83,11 @@ public extension CalendarEvent {
         attendeeCounts?.total ?? guests.count
     }
 
+    /// Everyone but the operator. `people` stops at 20 names, so it cannot be counted for this.
+    var otherGuestTotal: Int {
+        max(people.count, guestTotal - (guests.contains { $0.me } ? 1 : 0))
+    }
+
     var guestSummary: String {
         guard let counts = attendeeCounts else { return "" }
         let parts: [(Int, String)] = [
