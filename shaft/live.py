@@ -333,7 +333,9 @@ def opening(cfg, state: State, toolbox: Toolbox) -> str:
 
 
 FRAME_LAST = 20     # a program's note is compared with this many earlier ones from the same sender
-_ID = re.compile(r"(?=\w*\d)(?=\w*[^\W\d])[\w/]{8,}|^\w+/\w{8,}$")   # a handle or an id says nothing a search can use
+FRAME_BYTES = 20_000   # what is read of each of them
+_ID = re.compile(r"(?=\w*\d[^\W\d])[\w/]{8,}|^\w+/\w{8,}$")   # a handle or an id says nothing a search can use
+_SENDER = re.compile(r"^[\d-]+-from-(.+)$")   # of a message's file name
 
 
 def _word(token: str) -> str:
@@ -341,19 +343,41 @@ def _word(token: str) -> str:
     return re.sub(r"\d+", "#", token.strip(".,;:!?()[]{}<>\"'«»“”‘’·—–-").casefold())
 
 
-def _subject(state: State, name: str, kind: str, body: str, archive: list[str]) -> str:
+def _sender(name: str) -> str:
+    return m[1] if (m := _SENDER.match(name)) else ""
+
+
+def _frame(state: State, sender: str, before: str) -> tuple[Counter, int]:
+    """How many of the sender's last notes say each word, and how many notes those are. One that cannot be read is
+    not counted: this must never stop a cycle."""
+    folder, seen, count = state.root / "memory" / "messages", Counter(), 0
+    try:
+        names = sorted(n for n in os.listdir(folder) if n < before and _sender(n) == sender)[-FRAME_LAST:]
+    except OSError:
+        return seen, 0
+    for n in names:
+        try:
+            with open(folder / n, errors="replace") as f:
+                seen.update(set(map(_word, headers(f.read(FRAME_BYTES))[1].split())))
+        except OSError:
+            continue
+        count += 1
+    return seen, count
+
+
+def _subject(state: State, name: str, kind: str, body: str, frames: dict) -> str:
     """What a message is about, for a search. A note a program writes (a watch, a job, the supervisor) is a fixed frame
     around a sender and a title: searched whole it finds only my earlier notes about such notes. The frame is what most
     of the sender's last notes say too, so it is left out; a note with nothing else is not searched."""
-    if from_operator(name) or not (kind in ("job", "watch") or "-from-supervisor" in name):
+    sender = _sender(name)
+    if from_operator(name) or not (kind in ("job", "watch") or kind != "external" and sender.startswith("supervisor")):
         return body
-    sender = name[name.find("-from-"):]
-    earlier = [n for n in archive if n.endswith(sender) and n < name][-FRAME_LAST:]
-    if len(earlier) < 3:
+    if sender not in frames:   # read once: a hundred notes of one watch may be waiting
+        frames[sender] = _frame(state, sender, name)
+    seen, count = frames[sender]
+    if count < 3:
         return body
-    seen = Counter(word for n in earlier for word in
-                   set(map(_word, headers(state.read(state.root / "memory" / "messages" / n))[1].split())))
-    lines = (" ".join(t for t in line.split() if seen[_word(t)] * 2 <= len(earlier) and not _ID.search(t))
+    lines = (" ".join(t for t in line.split() if seen[_word(t)] * 2 <= count and not _ID.search(t))
              for line in body.splitlines())
     text = "\n".join(line for line in dict.fromkeys(lines) if re.search(r"\w", line))
     return text if re.search(r"[^\W\d_]{3}", text) else ""
@@ -362,13 +386,11 @@ def _subject(state: State, name: str, kind: str, body: str, archive: list[str]) 
 def inbox_queries(state: State, inbox: list[tuple[str, str]]) -> list[str]:
     """What up to four messages are about: the operator's first, then what others and I wrote, then my jobs' and the
     watches' notes, newest first within each."""
-    folder = state.root / "memory" / "messages"
-    archive = sorted(os.listdir(folder)) if folder.is_dir() else []
-    found, ranks = [], {"job": 1, "watch": 0}
+    found, ranks, frames = [], {"job": 1, "watch": 0}, {}
     for name, text in sorted(inbox, reverse=True, key=lambda m: (
             3 if from_operator(m[0]) else ranks.get(dict(headers(m[1])[0]).get("Kind", ""), 2), m[0])):
         fields, body = headers(text)
-        body = _subject(state, name, dict(fields).get("Kind", ""), body, archive)
+        body = _subject(state, name, dict(fields).get("Kind", ""), body, frames)
         if body and body not in found:
             found.append(body)
         if len(found) == 4:

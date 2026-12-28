@@ -100,6 +100,32 @@ class CycleRecallTest(unittest.TestCase):
         (self.root / "self" / "goals.md").write_text("Learn ceramics")
         self.assertEqual(live._cycle_sources(self.state, [job(8, "")])[2], [])   # never my goals instead
 
+    def test_a_frame_is_learned_from_the_senders_own_last_readable_notes(self):
+        for day in range(1, 26):   # what changed five notes ago is the frame now; the old one no longer is
+            self.note(day, "job-pots", "job", "Glaze log" if day <= 5 else "Kiln log", archived=True)
+            self.note(day, "job-team-from-pots", "job", "Orchard report", archived=True)
+        for day in (1, 2, 3):
+            self.note(day, "supervisor-fan", "external", "Good morning", archived=True)
+        folder = self.root / "memory" / "messages"
+        (folder / "20260126-000000-000001-from-job-pots.md").mkdir()
+        (folder / "20260126-000000-000002-from-job-pots.md").write_bytes(b"\xff\xfe bad")
+        inbox = [self.note(28, "job-pots", "job", "Kiln log Orchard report PostgreSQL16 1a2932f9fee46608"),
+                 self.note(27, "job-pots", "job", "Kiln log"), self.note(26, "job-pots", "job", "Glaze log"),
+                 self.note(28, "supervisor-fan", "external", "Good morning")]
+        with patch.object(live, "_frame", wraps=live._frame) as frame:
+            self.assertEqual(live.inbox_queries(self.state, inbox),
+                             ["Good morning", "Orchard report PostgreSQL16", "Glaze"])
+        self.assertEqual(frame.call_count, 1)   # read once per sender, however many notes wait
+
+    def test_agreement_keeps_the_order_of_the_whole_ranking(self):
+        docs = [("a", "a"), ("b", "b"), ("x", "x"), ("y", "y")]
+        with patch.object(memory, "corpus", return_value=docs), \
+                patch.object(memory, "_rankings", return_value=([0, 1, 2], [1, 3, 0])):
+            self.assertEqual([h.source for h in memory.search(self.root, "q", 3, agree=True)], ["b", "a"])
+        with patch.object(memory, "corpus", return_value=docs), \
+                patch.object(memory, "_rankings", return_value=([0, 1, 2], [3, 2, 0])):
+            self.assertEqual(memory.search(self.root, "q", 1, agree=True), [])   # both know "a", not both first
+
     def test_what_only_words_or_only_meaning_find_is_not_recalled(self):
         docs = [("notes/a.md", "kiln schedule"), ("notes/b.md", "kiln invoice"), ("notes/c.md", "firing stages")]
         with patch.object(memory, "corpus", return_value=docs), \

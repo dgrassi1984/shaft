@@ -676,13 +676,13 @@ def search(root: Path, query: str, k: int = 5, where=None, agree: bool = False) 
     rankings = _rankings(root, docs, query)
     if where is not None:
         rankings = tuple([i for i in ranking if where(docs[i][0])] for ranking in rankings)
-    if agree and not semantic_error:
-        both = set(rankings[0][:k]) & set(rankings[1][:k])
-        rankings = tuple([i for i in ranking[:k] if i in both] for ranking in rankings)
     fused: dict[int, float] = {}
     for ranking in (rankings[0][:50], rankings[1][:50]):
         for rank, i in enumerate(ranking):
             fused[i] = fused.get(i, 0.0) + 1 / (RRF_K + rank + 1)
+    if agree and not semantic_error:
+        both = set(rankings[0][:k]) & set(rankings[1][:k])
+        fused = {i: score for i, score in fused.items() if i in both}
     mode = f"words only: semantic search is unavailable — {semantic_error}" if semantic_error else "words + meaning"
     best = sorted(fused.items(), key=lambda kv: -kv[1])[:k]
     return [Hit(docs[i][0], docs[i][1][:1200], round(score * 1000, 2)) for i, score in best]
