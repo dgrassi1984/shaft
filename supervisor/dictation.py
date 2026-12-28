@@ -1,6 +1,8 @@
 """Better dictation: a clip the apps dictated is transcribed again here, by Listen's Whisper on this Mac, with the
 operator's own words as hints (POST /app/v1/transcribe). The apps show Apple's on-device text while he speaks and put
-this one in its place when it comes back; nothing leaves this Mac, and neither the audio nor the text is kept or logged.
+this one in its place when it comes back; nothing leaves this Mac, and neither the audio nor the text is kept or logged
+(only the clip's length and how sure the model was of it, in supervisor.log). A clip the model mostly failed on is
+refused, so the app keeps Apple's text rather than invented words.
 
 One refiner process (dictate_worker.py, `.venv-listen`'s Python) is started on the first clip and kept while clips
 come; it ends by itself after a quiet while. Clips take turns: a dictation is a few seconds of audio.
@@ -23,6 +25,7 @@ TIMEOUT_S, _ = knob(
     "again on this Mac (the first one loads the model) before the app keeps its own text",
     group="Meetings", services=("web",))
 LANGUAGES = {"it": "it", "en": "en"}
+MOSTLY = 0.5        # the share of a clip the model may fail on before its text is refused
 
 NOT_SET_UP = "Dictation is refined by Listen's speech model, and Listen is not set up on this Mac (shaft listen on)."
 
@@ -129,4 +132,9 @@ def transcribe(data: bytes, language: str, instance: str = "") -> str:
     if "error" in answer:
         log(f"dictation: the speech model failed on a clip ({answer['error']})")
         raise Refused("The speech model could not transcribe the clip.")
+    check = answer.get("check") or {}
+    log(f"dictation: {check.get('seconds')} s in {language}, logprob {check.get('logprob')}, failed on "
+        f"{check.get('failed')} of it, {'with' if check.get('hints') else 'without'} the hints")
+    if check.get("failed", 0) > MOSTLY:
+        raise Refused("The speech model was not sure of the clip's words.")
     return answer.get("text", "")
