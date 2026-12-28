@@ -3116,23 +3116,23 @@ class Warm:
             try:
                 ev = self.events.get(timeout=0.5)
             except queue.Empty:
-                with self._sig:
-                    self._stop_taken()
-                if self.stopped_at is not None and time.monotonic() - self.stopped_at > WARM_STOP_GRACE_S:
-                    log(f"{self.name}: warm {self.talk_id} did not finish its stopped reply in {WARM_STOP_GRACE_S}s; "
-                        "its process is ended (the next reply starts a new one)")
-                    self._end_process("its stopped reply did not end")
-                    return self.proc_code
-                continue
+                ev = {}
             if ev is None:                          # EOF: the process ended
                 return self._ended()
             if ev.get("type") == WARM_DONE:
                 return None
             word = ev.get("type") == WARM_TAKEN
             with self._sig:                         # an older agent has no word for it: any event says it
-                self.taken = self.taken or (ev.get("request") == self.requests if word else not self.says_taken)
+                self.taken = self.taken or (ev.get("request") == self.requests if word else
+                                            bool(ev) and not self.says_taken)
                 self._stop_taken()
-            if not word:
+            # Looked at beside an event too: a reply that goes on writing never leaves the queue empty.
+            if self.stopped_at is not None and time.monotonic() - self.stopped_at > WARM_STOP_GRACE_S:
+                log(f"{self.name}: warm {self.talk_id} did not finish its stopped reply in {WARM_STOP_GRACE_S}s; "
+                    "its process is ended (the next reply starts a new one)")
+                self._end_process("its stopped reply did not end")
+                return self.proc_code
+            if ev and not word:
                 on_event(ev)
 
     def _ended(self) -> int | None:

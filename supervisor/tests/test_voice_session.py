@@ -64,13 +64,15 @@ while True:
                 emit(**e)
             emit(type="request_done")
             continue
-        if text in ("slow", "deaf"):
-            if text == "deaf":
+        if text in ("slow", "deaf", "chatty"):
+            if text != "slow":
                 signal.signal(signal.SIGINT, signal.SIG_IGN)
             emit(type="content", text="thinking ")
             Path(".tmp/working").write_text(str(pid))
-            while True:
+            for _ in range(400):                         # ends by itself: a lost Stop fails a test, never hangs it
                 time.sleep(0.05)
+                if text == "chatty":
+                    emit(type="content", text=".")
         if text == "listen":
             path = Path(".tmp") / ("interject-" + req["talk_id"] + ".jsonl")
             Path(".tmp/working").write_text(str(pid))
@@ -335,7 +337,8 @@ class WarmRunTest(WarmFixture, unittest.TestCase):
         s.proc, s.events = mock.Mock(pid=4242, **{"poll.return_value": None}), runner.queue.Queue()
         with mock.patch.object(runner.os, "killpg", side_effect=lambda pid, sig: sent.append(pid)):
             s._stop_taken()
-            for ev in ({"type": "request_taken", "request": 7}, {"type": "request_done"}):
+            for ev in ({"type": "ready"}, {"type": "request_taken", "request": 7}, {"type": "status"},
+                       {"type": "request_done"}):
                 s.events.put(ev)
             s._pump(lambda ev: None)
             self.assertEqual(sent, [])
@@ -344,6 +347,25 @@ class WarmRunTest(WarmFixture, unittest.TestCase):
             s._pump(lambda ev: None)
         s.proc = None
         self.assertEqual(sent, [4242])
+
+    def test_whether_the_agent_has_the_word_is_read_in_its_code(self):
+        for code, says in ((b"v1 request_taken", True), (b"v0", False)):
+            self.code = {"shaft/talk.py": code}
+            s = self.warm()
+            self.ask(s, "hello")
+            self.assertIs(s.says_taken, says)
+
+    def test_a_stopped_reply_that_goes_on_writing_is_ended_too(self):
+        """Bug guarded (Grok review): the time a stopped reply has was looked at only when the agent was silent, so one
+        that never took its Stop and went on writing held the instance until it had finished."""
+        s, stops = self.warm(), []
+        threading.Thread(target=lambda: (wait_for(lambda: (self.root / ".tmp" / "working").exists()), stops[0]()),
+                         daemon=True).start()
+        with mock.patch.object(runner, "WARM_STOP_GRACE_S", 0.5):
+            code, _ = self.ask(s, "chatty", on_start=stops.append)
+        self.assertIsNotNone(code)
+        self.assertFalse(runner.is_busy(self.name))
+        self.assertIn("turn 1: next", self.said(self.ask(s, "next")[1]))
 
     def stopped_unread(self, s) -> list[str]:
         """The events of a reply whose Stop comes when its line is written and the agent has not read it yet."""
