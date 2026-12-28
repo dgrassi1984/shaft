@@ -133,8 +133,8 @@ class VoiceApiTest(unittest.TestCase):
 
     def test_a_typed_turn_where_working_lines_show_is_told_to_say_what_it_will_do(self):
         """Chat working lines: a typed turn from the apps or Telegram is told its narration shows while it works (so
-        it says what it is about to check, as in voice); any other client, and a spoken turn, keep the rule that only
-        the last message reaches the operator. Bug guarded: the instance never told it narrates, so the app showed
+        it says what it is about to check, as in voice); any other client keeps the rule that only the last message
+        reaches the operator, and a spoken turn has its own (below). Bug guarded: the instance never told it narrates, so the app showed
         minutes of "replying" with nothing in its own words; or an OpenAI client told lines show that it never shows."""
         def note():
             return [m["content"] for m in base.fake_run_agent.request["messages"] if m["role"] == "system"][-1]
@@ -143,11 +143,24 @@ class VoiceApiTest(unittest.TestCase):
                 self.chat(channel=channel)
                 self.assertEqual(note(), api.INTERIM_NOTE)
                 self.chat(channel=channel, voice=True)
-                self.assertEqual(note(), api.LAST_STEP_NOTE)
+                self.assertEqual(note(), api.VOICE_STEP_NOTE)
         self.chat()
         self.assertEqual(note(), api.LAST_STEP_NOTE)
         self.assertIn("first write one short, natural sentence", api.INTERIM_NOTE)
         self.assertIn("Only your last message", api.INTERIM_NOTE)
+
+    def test_a_spoken_turn_is_told_its_opening_is_heard_and_not_to_say_it_again(self):
+        """#542: a spoken turn was told that text beside a tool call "is never shown" and to put it all in the last
+        message again, while the app had read it aloud: he heard "Buongiorno" and the opening twice. With
+        LAST_STEP_NOTE back on spoken turns this fails. The chat keeps the last message alone: still the whole answer."""
+        for channel in ("web", "telegram", None):
+            with self.subTest(channel=channel):
+                self.chat(voice=True, **({"channel": channel} if channel else {}))
+                notes = [m["content"] for m in base.fake_run_agent.request["messages"] if m["role"] == "system"]
+                self.assertEqual([n for n in notes if n.startswith("[SHAFT, about how")], [api.VOICE_STEP_NOTE])
+        self.assertNotIn("never shown", api.VOICE_STEP_NOTE)
+        for rule in ("do not greet him again", "read alone in the chat", "holds the whole answer", "say plainly that you correct"):
+            self.assertIn(rule, api.VOICE_STEP_NOTE)
 
     def test_telegram_shows_working_lines_as_one_quiet_message_and_removes_it(self):
         """Telegram working lines: each narration line goes to telegram.Interim, which is closed when the reply ends

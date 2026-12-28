@@ -25,10 +25,11 @@ enum WaitingLabels {
         case .question: String(localized: "Answer in Chat")
         case .ask: String(localized: "Open Chat")
         case .draft: String(localized: "Open in Gmail")
-        case .reminder: String(localized: "Open Reminder")
         case .contact: String(localized: "Open Contacts")
+        case .login: String(localized: "Open Keys")
+        case .ssh: String(localized: "Review Host")
         case .meeting: (item.voices ?? 0) > 0 ? String(localized: "Name Voices") : String(localized: "File Meeting")
-        case nil: String(localized: "Open")
+        case .reminder, nil: String(localized: "Open")
         }
     }
 
@@ -38,10 +39,11 @@ enum WaitingLabels {
         case .question: "questionmark.bubble"
         case .ask: "bubble.left"
         case .draft: "envelope"
-        case .reminder: "bell.badge"
         case .contact: "person.2"
+        case .login: "key"
+        case .ssh: "terminal"
         case .meeting: (item.voices ?? 0) > 0 ? "person.crop.circle.badge.questionmark" : "tray.and.arrow.down"
-        case nil: "arrow.up.right"
+        case .reminder, nil: "arrow.up.right"
         }
     }
 
@@ -73,12 +75,10 @@ struct WaitingRowActions {
     var openWork: (() -> Void)?
     var openDestination: (() -> Void)?
     var review: (() -> Void)?
-    var complete: (() -> Void)?
     var ignore: (() -> Void)?
 }
 
-/// One row in the "Waiting for you" section. Uses the work's title when linked, keeps the blue dot when changed,
-/// and preserves the actions for reviewing, answering, completing and ignoring.
+/// An item in a waiting or meeting section. Uses the work's title when linked and shows a blue dot when changed.
 struct WaitingItemRow: View {
     let item: WaitingItem
     let work: WorkEntry?
@@ -111,7 +111,7 @@ struct WaitingItemRow: View {
     }
 
     private var accessibilityText: String {
-        var parts = [item.kind, title]
+        var parts = [item.knownKind == .ssh ? String(localized: "SSH host") : item.kind, title]
         if item.title != title { parts.append(item.title) }
         if !subtitle.isEmpty { parts.append(subtitle) }
         if let stamp { parts.append(stamp) }
@@ -195,9 +195,6 @@ struct WaitingItemRow: View {
                        systemImage: WaitingLabels.primaryActionSymbol(item),
                        action: openDestination)
             }
-            if let complete = actions.complete {
-                Button("Complete", systemImage: "checkmark.circle", action: complete)
-            }
             if let ignore = actions.ignore {
                 Button(WaitingLabels.ignoreActionTitle(item), systemImage: "xmark.circle", role: .destructive, action: ignore)
             }
@@ -205,9 +202,6 @@ struct WaitingItemRow: View {
         .accessibilityActions {
             if let openDestination = actions.openDestination {
                 Button(WaitingLabels.primaryActionTitle(item), action: openDestination)
-            }
-            if let complete = actions.complete {
-                Button("Complete", action: complete)
             }
             if let ignore = actions.ignore {
                 Button(WaitingLabels.ignoreActionTitle(item), action: ignore)
@@ -217,32 +211,21 @@ struct WaitingItemRow: View {
 
     private var hasTrailingControl: Bool {
         #if os(macOS)
-        actions.complete != nil || actions.review != nil || actions.ignore != nil
+        actions.review != nil || actions.ignore != nil
         #else
-        actions.complete != nil || actions.review != nil
+        actions.review != nil
         #endif
     }
 
     @ViewBuilder
     private var trailingControl: some View {
-        if let complete = actions.complete {
-            Button(action: complete) {
-                Image(systemName: "circle")
-                    .font(.subheadline)
-                    .foregroundStyle(Color.brand)
-                    .frame(width: 28, height: 28)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Complete \(title)")
-            .help("Mark reminder complete")
-        } else if let review = actions.review {
+        if let review = actions.review {
             Button("Review…", action: review)
                 .buttonStyle(.bordered)
                 .controlSize(.small)
         }
         #if os(macOS)
-        if actions.complete == nil, actions.review == nil, let ignore = actions.ignore {
+        if actions.review == nil, let ignore = actions.ignore {
             Button(action: ignore) {
                 Image(systemName: "xmark")
                     .font(.caption.weight(.semibold))

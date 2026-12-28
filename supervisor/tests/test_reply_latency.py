@@ -96,6 +96,12 @@ class TimingTest(unittest.TestCase):
             t.event({"type": "usage", "seconds": 2, "first_token_s": 1, "session": "kept"})
             self.assertEqual(t.summary().get("session"), kept, told)
 
+    def test_why_a_stopped_session_did_not_go_on_is_kept(self):
+        for told, kept in (("pending_tool", "pending_tool"), ("two words", None), (3, None), (None, None)):
+            t = api.Timing(api.Waits())
+            t.event({"type": "usage", "seconds": 2, "first_token_s": 1, "session": "stopped", "session_why": told})
+            self.assertEqual(t.summary().get("session_why"), kept, told)
+
     def test_prepared_loss_is_sanitised_and_bounded(self):
         timing = api.Timing(api.Waits())
         timing.event({"type": "prepared", "lost": {"reason": "not-a-list"}})

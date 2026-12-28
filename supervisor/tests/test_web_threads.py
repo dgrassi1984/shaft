@@ -75,6 +75,21 @@ class ThreadsWebTest(ChatRoutesCase):
         lasts = json.loads(re.search(r'data-lasts="([^"]+)"', rail)[1].replace("&quot;", '"'))
         self.assertEqual(lasts, {a["id"]: "2026-11-10T10:00:05", b["id"]: "", c["id"]: "", "from": ""})
 
+    def test_empty_cowork_is_hidden_from_lists_except_its_own_switcher(self):
+        chat = web_chat.cowork_thread("wisp", ME)
+        cid = chat["id"]
+        link = f'href="/i/wisp/chat?id={cid}"'
+        rail = f"/fragment/rail?c=i:wisp&t={cid}"
+        header = "/fragment/chat/wisp/header"
+        self.assertNotIn(link, self.get(rail))
+        self.assertNotIn(link, self.get(header))
+        self.assertIn(f'{link} aria-current="page"', self.get(f"{header}?id={cid}"))
+        ended = self.thread("Empty Co-work", [], "ended", cowork=chat["cowork"], ended=chat["created"])
+        self.assertNotIn(f"chat?id={ended['id']}", self.get("/i/wisp/chats"))
+        self.log(thread=cid, ts=chat["created"], to="operator", file="m1.md", **{"from": "wisp"})
+        self.assertIn(link, self.get(rail))
+        self.assertIn(link, self.get(header))
+
     def test_rail_threads_exist_under_every_instance_for_disclosure(self):
         """Unselected instances retain their topic markup so disclosure can expand them without navigation."""
         self.thread("One", [{"role": "assistant", "content": "a", "ts": "2026-11-10T10:00:05"}])

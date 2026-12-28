@@ -30,10 +30,11 @@ import urllib.parse
 import urllib.request
 from contextlib import contextmanager
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 from . import core
+from .httpserver import LocalServer, SerialLocalServer
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -703,7 +704,7 @@ def _browser(client: str, secrets_env: dict[str, str], asked: dict, invite: str,
     if stop is not None and stop.is_set():
         raise AccountError("Google sign-in was cancelled.")
     # A browser connection that has yet to send its request must not keep a cancelled listener open.
-    server_type = HTTPServer if stop is None else ThreadingHTTPServer
+    server_type = SerialLocalServer if stop is None else LocalServer
     server = server_type(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, args=(0.5 if stop is None else 0.1,), daemon=True).start()
     redirect = f"http://127.0.0.1:{server.server_address[1]}"

@@ -752,9 +752,10 @@ public struct WorkUpkeepItem: Identifiable, Equatable, Sendable {
     }
 }
 
-/// The six ordered sections of the Work list.
+/// The ordered Work sections with expandable previews.
 public enum WorkSectionKind: String, CaseIterable, Hashable, Sendable {
     case waiting
+    case meetings
     case inProgress
     case stuck
     case open
@@ -762,7 +763,7 @@ public enum WorkSectionKind: String, CaseIterable, Hashable, Sendable {
     case delivered
 }
 
-/// One row in the "Waiting for you" section: either an actionable waiting item (linked to its work if any), or a
+/// One row in the waiting or meetings section: either an item (linked to its work if any), or a
 /// `waiting` work whose waiting item was absent from `/waiting` so no row is ever hidden.
 public enum WorkWaitingRow: Identifiable, Equatable, Sendable {
     case item(WaitingItem, work: WorkEntry?)
@@ -786,6 +787,7 @@ public enum WorkWaitingRow: Identifiable, Equatable, Sendable {
 /// Grouped, filtered, and ordered rows for the Work screen.
 public struct WorkSections: Equatable, Sendable {
     public var waiting: [WorkWaitingRow]
+    public var meetings: [WorkWaitingRow]
     /// Live cycles displayed separately from their work, including cycles on waiting works.
     public var liveUnfiled: [WorkLiveItem]
     /// Live or working work rows.
@@ -804,7 +806,7 @@ public struct WorkSections: Equatable, Sendable {
     public var changedCount: Int
 
     public var changedWorks: [WorkEntry] {
-        let entries = waiting.compactMap(\.linkedWork) + inProgress + stuckWorks + open + scheduled + delivered
+        let entries = (waiting + meetings).compactMap(\.linkedWork) + inProgress + stuckWorks + open + scheduled + delivered
         var seen: Set<WorkKey> = []
         return entries.filter { $0.row.changed && seen.insert($0.key).inserted }
     }
@@ -813,7 +815,7 @@ public struct WorkSections: Equatable, Sendable {
     public var stuckCount: Int { stuckWorks.count + failingRoutines.count }
 
     public var isEmpty: Bool {
-        waiting.isEmpty && liveUnfiled.isEmpty && inProgress.isEmpty && stuckWorks.isEmpty
+        waiting.isEmpty && meetings.isEmpty && liveUnfiled.isEmpty && inProgress.isEmpty && stuckWorks.isEmpty
             && failingRoutines.isEmpty && open.isEmpty && scheduled.isEmpty && delivered.isEmpty
             && fallbackPromises.isEmpty && ownPromises.isEmpty && routines.isEmpty && upkeepCount == 0
     }
@@ -886,17 +888,24 @@ public enum WorkPage {
              entry.row.next?.text ?? "", entry.liveGoal == "" ? String(localized: "Choosing what to do") : entry.liveGoal ?? "",
              entry.row.group?.name ?? ""]
         }
-        let filteredWaitingItems: [WorkWaitingRow] = waiting.compactMap { item in
-            guard item.instance == nil || keepsInstance(item.instance) else { return nil }
+        var filteredWaitingItems: [WorkWaitingRow] = []
+        var filteredMeetings: [WorkWaitingRow] = []
+        for item in waiting where item.instanceWaits || item.knownKind == .meeting {
+            guard item.instance == nil || keepsInstance(item.instance) else { continue }
             let linked = item.instance.flatMap { inst in
                 item.work.flatMap { worksByKey[WorkKey(instance: inst, id: $0.id)] }
             }
             let searchable = [item.instance ?? "", item.title, item.displayTitle, item.detail ?? ""]
                 + (linked.map(workFields) ?? [])
-            guard matches(searchable) else { return nil }
-            return .item(item, work: linked)
+            guard matches(searchable) else { continue }
+            let row = WorkWaitingRow.item(item, work: linked)
+            if item.instanceWaits {
+                filteredWaitingItems.append(row)
+            } else {
+                filteredMeetings.append(row)
+            }
         }
-        let coveredWorkKeys = Set(filteredWaitingItems.compactMap { $0.linkedWork?.key })
+        let coveredWorkKeys = Set((filteredWaitingItems + filteredMeetings).compactMap { $0.linkedWork?.key })
         let filteredWorks = works.filter {
             keepsInstance($0.instance) && (coveredWorkKeys.contains($0.key) || matches(workFields($0)))
         }
@@ -994,6 +1003,7 @@ public enum WorkPage {
 
         var sections = WorkSections(
             waiting: filteredWaitingItems + unmatchedWaiting.map(WorkWaitingRow.work),
+            meetings: filteredMeetings,
             liveUnfiled: filteredLive,
             inProgress: inProgress,
             stuckWorks: stuck,
@@ -1750,30 +1760,6 @@ public final class WorkStore {
         waitingETag = nil
         do {
             _ = try await client.ignoreWaiting(request)
-            waitingMutations -= 1
-            waitingGeneration += 1
-            waitingETag = nil
-            await refresh(instances: lastInstances)
-            return true
-        } catch {
-            waitingMutations -= 1
-            waitingGeneration += 1
-            waitingETag = nil
-            actionError = APIError.from(error)?.message ?? error.localizedDescription
-            await refresh(instances: lastInstances)
-            return false
-        }
-    }
-
-    @discardableResult
-    public func completeReminder(_ item: WaitingItem) async -> Bool {
-        guard item.knownKind == .reminder else { return false }
-        waiting.removeAll { $0.id == item.id }
-        waitingMutations += 1
-        waitingGeneration += 1
-        waitingETag = nil
-        do {
-            _ = try await client.reminder(item.itemID, .complete, ReminderAction(expectRev: item.rev))
             waitingMutations -= 1
             waitingGeneration += 1
             waitingETag = nil

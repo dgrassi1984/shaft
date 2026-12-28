@@ -21,6 +21,23 @@ struct DemoTests {
         return feed
     }
 
+    @Test func demoWorkBadgeCountsOnlyItemsInstancesWaitOn() async throws {
+        let (session, root) = try session()
+        defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
+        let client = try #require(session.store?.client)
+        guard case .value(let waiting, _) = try await client.waiting(),
+              case .value(let sidebar, _) = try await client.instances() else {
+            Issue.record("Expected waiting items and sidebar counts")
+            return
+        }
+        #expect(waiting.items.contains { $0.knownKind == .meeting })
+        let counted = waiting.items.filter(\.instanceWaits)
+        let byInstance = Dictionary(grouping: counted.compactMap(\.instance), by: { $0 }).mapValues(\.count)
+        #expect(waiting.count == counted.count)
+        #expect(waiting.byInstance == byInstance)
+        #expect(sidebar.waiting == WaitingCounts(count: counted.count, byInstance: byInstance))
+    }
+
     @Test func demoAskFirstRoundTripIsPerInstance() async throws {
         let (session, root) = try session()
         defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
@@ -87,6 +104,28 @@ struct DemoTests {
         let reopened = try await feed(client, "tundra", cid: cid)
         #expect(reopened.content?.canReopen == false)
         #expect(reopened.content?.items == cleared.content?.items)
+    }
+
+    @Test func demoCoworkReturnsOneEmptyThreadForToday() async throws {
+        let (session, root) = try session()
+        defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
+        let client = try #require(session.store?.client)
+        let before = CoworkToday(enabled: true)
+        let first = try await client.coworkThread(instance: "wisp")
+        let second = try await client.coworkThread(instance: "wisp")
+        #expect(first.id == second.id)
+        #expect(first.title.hasPrefix("Co-work "))
+        let list = try await client.threads("wisp")
+        let thread = try #require(list.threads.first { $0.id == first.id })
+        let after = CoworkToday(enabled: true)
+        #expect((before.thread(in: list) ?? after.thread(in: list))?.id == first.id)
+        #expect(list.threads.filter { $0.cowork != nil }.count == 1)
+        #expect(thread.empty == true)
+        #expect(!thread.unread)
+        let opened = try await feed(client, "wisp", cid: first.id)
+        #expect(opened.content?.items.isEmpty == true)
+        _ = try await client.end("wisp", cid: first.id, ifEmpty: true)
+        #expect(try await client.chats("wisp").chats.allSatisfy { $0.id != first.id })
     }
 
     @Test func demoForksFromMain() async throws {

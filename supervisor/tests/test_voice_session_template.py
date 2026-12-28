@@ -890,6 +890,21 @@ class AnswerLoopTest(unittest.TestCase):
         self.assertEqual([a[0] for a in answered], ["Weather in Rome?", "And tomorrow?"])
         self.assertEqual(answered[0][1], answered[1][1])          # one `held` for the whole session
 
+    def test_a_numbered_request_is_acknowledged_before_anything_else(self):
+        """Bug guarded: the supervisor could not tell whether the agent had read a request, so a Stop sent before that was
+        dropped (2026-12-28). An older supervisor numbers nothing and gets no event it does not know."""
+        def answer(cfg, state, client, req, held):
+            talk.JsonView().turn_end(1, "answer")
+
+        out = io.StringIO()
+        with mock.patch.object(talk, "answer", answer), mock.patch("sys.stdout", out):
+            talk.answer_loop(None, None, None, io.StringIO(json.dumps({**request(ASKED), "request": 7}) + "\n"
+                                                           + json.dumps(request(AGAIN)) + "\n"))
+        events = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual(events[0], {"type": "request_taken", "request": 7})
+        self.assertEqual([e["type"] for e in events], ["request_taken", "turn_end", "request_done", "turn_end",
+                                                       "request_done"])
+
     def test_a_stop_ends_the_reply_not_the_process(self):
         """Bug guarded: the client's Stop (SIGINT to the agent) ending the warm process, or leaving its turn unclosed
         so the supervisor waited WARM_STOP_GRACE_S and then killed it."""

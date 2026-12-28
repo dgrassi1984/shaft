@@ -16,14 +16,15 @@ struct WaitingTests {
       "at":"2026-12-10T09:00:00+01:00","until":null,"cid":null,"key":null},
      {"kind":"something_new","id":"x","instance":"my_agent","title":"Later kind","detail":null,"at":null,"until":null,
       "cid":null,"key":null}
-    ],"count":5,"by_instance":{"my_agent":4}}
+    ],"count":4,"by_instance":{"my_agent":4}}
     """#
 
     @Test func theListDecodesEveryKindAndKeepsAnUnknownOne() throws {
         let answer = try SHAFTJSON.decoder().decode(WaitingResponse.self, from: Data(Self.list.utf8))
-        #expect(answer.count == 5)
+        #expect(answer.count == 4)
         #expect(answer.byInstance == ["my_agent": 4])
         #expect(answer.items.map(\.knownKind) == [.approval, .question, .question, .reminder, nil])
+        #expect(answer.items.map(\.instanceWaits) == [true, true, true, false, true])
         let approval = answer.items[0]
         #expect(approval.itemID == "0123456789abcdef")
         #expect(approval.until == SHAFTJSON.parseStamp("2026-12-11T16:00:00+01:00"))
@@ -52,6 +53,23 @@ struct WaitingTests {
         #expect(rows[0].id == "meeting:m-example")
         #expect(rows[0].instance == nil && rows[0].chat == nil)
         #expect(rows.map(\.voices) == [3, 0, nil, nil])
+        #expect(rows.map(\.instanceWaits) == [false, false, true, false])
+    }
+
+    @Test func loginAndSSHDecodeAsInstanceWaitsInWork() throws {
+        let response = try SHAFTJSON.decoder().decode(WaitingResponse.self, from: Data(#"""
+        {"items":[
+          {"kind":"login","id":"example:reports","instance":"example","title":"reports"},
+          {"kind":"ssh","id":"example:h-1234abcd","instance":"example","title":"Example host"}
+        ]}
+        """#.utf8))
+        #expect(response.items.map(\.knownKind) == [.login, .ssh])
+        #expect(response.items.allSatisfy { $0.instanceWaits })
+        #expect(response.count == 2)
+        let sections = WorkPage.sections(works: [], waiting: response.items, live: [], routines: [],
+            fallbackPromises: [], upkeep: [], upkeepCount: 0, instance: "example", query: "")
+        #expect(sections.waiting == response.items.map { .item($0, work: nil) })
+        #expect(sections.meetings.isEmpty)
     }
 
     @Test func instanceCountsAreOptional() throws {

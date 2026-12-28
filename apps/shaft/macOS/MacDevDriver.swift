@@ -1012,8 +1012,11 @@ enum MacDevDriver {
             // The shown instance's threads by section, as the sidebar draws them: a folded section in brackets.
             guard let store = state.store else { return log("sections: none") }
             let cowork = SidebarCowork.today()
-            let top = SidebarCowork.rows(in: store, today: cowork).map { tag, thread in
+            var top = SidebarCowork.rows(in: store, today: cowork).map { tag, thread in
                 "\(tag.instance): \(thread.title)" + (thread.unread ? "!" : "")
+            }
+            if let name = SidebarCowork.starter(in: store, today: cowork) {
+                top.append("\(name) (not started)")
             }
             var sections = top.isEmpty ? [] : ["Co-work: " + top.joined(separator: ", ")]
             if let name = state.shownSelection?.instance, let list = store.threads(name) {

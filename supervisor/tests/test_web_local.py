@@ -729,7 +729,7 @@ class LocalServeTest(LocalTest):
     def serve_logs(self):
         said = []
         server = mock.MagicMock()
-        with mock.patch.object(web, "ThreadingHTTPServer", return_value=server), \
+        with mock.patch.object(web, "LocalServer", return_value=server), \
                 mock.patch.object(web, "allowed_hosts", return_value=set()), \
                 mock.patch.object(web, "log", side_effect=said.append), \
                 mock.patch("supervisor.web_alerts.start"), mock.patch.object(web_chat, "reap"), \

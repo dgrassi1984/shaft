@@ -57,7 +57,7 @@ import urllib.parse
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import BinaryIO, Callable
 
@@ -67,6 +67,7 @@ from .artifacts import TEXT_HEADER_POLICY as TEXT_ARTIFACT_CSP
 from .artifacts import HEADER_POLICY as ARTIFACT_CSP    # an artifact page's own policy (_secured, _artifact)
 from .web_views import TEXT_TYPES                  # files shown as text: Files, messages, the documents panel
 from .web_pages import Html
+from .httpserver import LocalServer
 from .core import EMBED_PORT, LLM_PORTS, SUP_DIR, UnsafePath, knob, on_off, port, log, read_beneath
 
 PORT, _ = knob(   # not 8782: that is the embed port, which runs reach
@@ -1272,7 +1273,7 @@ def _get(req: Request, csrf: str) -> Response | None:
             return None
         from . import web_chat
         if m[2]:
-            past = [c for c in web_chat.chats(m[1]) if c.get("state") == "ended"]
+            past = web_chat.archived_chats(m[1])
             return _html(200, v.chat_header(m[1], dashboard.live_state(m[1]), None, past, from_feed=True))
         if qs.get("away"):                          # its page went hidden on this device: push From to it again
             web_chat.unwatch(m[1], req.device, _page_ms(qs.get("at")), cid="from")
@@ -1285,7 +1286,7 @@ def _get(req: Request, csrf: str) -> Response | None:
         if m[1] not in names:
             return None
         from . import web_chat
-        past = [c for c in web_chat.chats(m[1]) if c.get("state") == "ended"]
+        past = web_chat.archived_chats(m[1])
         if not qs.get("id"):                 # an older page of the instance's own chat: Main's header
             return _html(200, v.chat_header(m[1], dashboard.live_state(m[1]), None, past, from_feed=True))
         chat = web_chat.load(qs["id"])
@@ -2119,7 +2120,7 @@ def _instance_page(name: str, tab: str, qs: dict, names: list[str], csrf: str,
         return _html(200, v.activity_page(name, activity(name), names, csrf))
     if tab == "chats":
         from . import web_chat
-        past = [c for c in web_chat.chats(name) if c.get("state") == "ended"]
+        past = web_chat.archived_chats(name)
         body = v.join([v.link(f"/i/{v.q(name)}/chat", "Back to the current chat"),
                        v.section("Archived threads", v.earlier_chats(name, past))])
         return _html(200, v.instance_frame(name, "chat", "Archived threads", body, names, csrf))
@@ -2127,7 +2128,7 @@ def _instance_page(name: str, tab: str, qs: dict, names: list[str], csrf: str,
         return Response(302, b"", {"Location": f"/i/{name}/chat" + ("?all=1" if qs.get("all") == "1" else "")})
     if tab == "chat" and not qs.get("id"):     # the instance's own page: Main
         from . import web_chat
-        past = [c for c in web_chat.chats(name) if c.get("state") == "ended"]
+        past = web_chat.archived_chats(name)
         whole = qs.get("all") == "1"
         doc, panel = _drawer_panel(name, web_chat.from_chat(name), qs, doc_sort)
         return _html(200, v.from_page(name, web_chat.from_feed(name, whole=whole), past, dashboard.live_state(name), names, csrf,
@@ -2143,7 +2144,7 @@ def _instance_page(name: str, tab: str, qs: dict, names: list[str], csrf: str,
         chat = web_chat.load(qs["id"])
         if chat and chat.get("instance") != name:
             return None
-        past = [c for c in web_chat.chats(name) if c.get("state") == "ended"]
+        past = web_chat.archived_chats(name)
         read_only = bool(qs.get("id")) and bool(chat) and chat.get("state") == "ended"
         doc, panel = _drawer_panel(name, chat, qs, doc_sort, read_only)
         return _html(200, v.chat_page(name, chat, _sent_during(name, chat, read_only), past, dashboard.live_state(name), names, csrf,
@@ -2214,6 +2215,8 @@ def _rail_chats(names: list[str]) -> dict[str, dict]:
         reminder_ids = reminder_threads.thread_ids(n)
         threads = []
         for c in chats:
+            if web_chat.empty_cowork(n, c):
+                continue
             waiting = (c.get("reply") or {}).get("waiting") if c.get("state") == "replying" else None
             ev = c.get("event")
             gid = c.get("group_id")
@@ -2667,7 +2670,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _pour(self, stream: Iterator[bytes], *, chunked: bool = False) -> None:
         """Write a streamed response piece by piece, flushed each time, on this request's own thread (the server is a
-        ThreadingHTTPServer: other requests go on meanwhile). It ends when the stream does or the client leaves: a
+        LocalServer: other requests go on meanwhile). It ends when the stream does or the client leaves: a
         write that fails, or a socket the client closed (readable with nothing to read) — then the stream is closed,
         so its `finally` runs at once."""
         from .speech import Unavailable
@@ -2743,7 +2746,7 @@ def serve() -> int:
     from . import event_threads, reminder_threads
     event_threads.start()                        # threads for upcoming calendar events, where chat files are written
     reminder_threads.start()                     # threads for due reminders
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    server = LocalServer(("127.0.0.1", PORT), Handler)
     server.daemon_threads = True
     if not allowed_hosts() and LOCAL:        # local only (shaft web on --local): the pages wait for a tailnet name
         log(f"web: local only — /app/v1 on 127.0.0.1:{PORT} for the Mac app; no tailnet name recorded, so the pages "

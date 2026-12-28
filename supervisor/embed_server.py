@@ -14,8 +14,10 @@ import argparse
 import json
 import sys
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+
+from .httpserver import LocalServer
 
 PROJECT = Path(__file__).resolve().parent.parent
 MODEL_DIR = PROJECT / ".models" / "qwen3-embedding-0.6b"
@@ -110,7 +112,7 @@ def main(argv: list[str]) -> int:
     embedder = Embedder()
     from .version import record_service
     record_service("embed", {"model": MODEL_DIR.name, "port": args.port})
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(embedder))
+    server = LocalServer(("127.0.0.1", args.port), make_handler(embedder))
     print(f"embedding service on 127.0.0.1:{args.port} ({MODEL_DIR.name})", flush=True)
     server.serve_forever()
     return 0

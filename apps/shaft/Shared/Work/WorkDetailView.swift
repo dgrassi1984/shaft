@@ -286,11 +286,6 @@ struct WorkDetailView: View {
                             Button(WaitingLabels.primaryActionTitle(item), action: openDest)
                                 .buttonStyle(.bordered)
                         }
-                        if let complete = acts.complete {
-                            Button("Complete", action: complete)
-                                .buttonStyle(.borderedProminent)
-                                .tint(Color.brand)
-                        }
                         if let ignore = acts.ignore {
                             Button(WaitingLabels.ignoreActionTitle(item), role: .destructive, action: ignore)
                                 .buttonStyle(.bordered)
