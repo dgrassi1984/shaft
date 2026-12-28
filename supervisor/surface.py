@@ -35,3 +35,9 @@ def parse(raw: str | dict | None) -> dict:
 
 def web(user_agent: str | None) -> dict:
     return {"on": "web_phone" if "Mobi" in (user_agent or "") else "web", "can": list(CAPABILITIES)}
+
+
+def of_platform(platform: str) -> dict:
+    """The screen of a paired device, for a request that names none (a warm-up). An iPhone also carries the car's and the
+    Watch's; which of its screens it is matters to no caller."""
+    return {"on": {"ios": "iphone", "macos": "mac", "android": "android"}.get(platform, "unknown")}

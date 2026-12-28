@@ -809,7 +809,7 @@ class CoworkTest(VoiceTest):
         from supervisor import speech
         cid = json.loads(self.api("/app/v1/chat/wisp/cowork", "POST", {}).body)["chat"]["id"]
         self.fake.warm_hold.set()
-        with mock.patch.object(speech, "warm") as engine:
+        with mock.patch.object(speech, "warm") as engine, mock.patch.object(app_api, "_platform", return_value="macos"):
             r = self.api("/app/v1/chat/wisp/voice/warm", "POST", {"cid": cid, "text": " che impegni ho "})
         self.assertEqual(r.status, 202, r.body)
         self.wait_for(lambda: self.fake.bodies("/v1/chat/warm"), what="the warm request")
@@ -840,6 +840,41 @@ class CoworkTest(VoiceTest):
         self.error(self.api("/app/v1/chat/wisp/voice/heard", "POST", {**heard, "marks": {"x": 1}}), 400, "bad_request")
         self.error(self.api("/app/v1/chat/wisp/voice/heard", "POST", {**heard, "mid": "none"}), 404, "not_found")
         self.error(self.api("/app/v1/chat/wisp/voice/heard", "POST", {**heard, "total_s": True}), 400, "bad_request")
+
+    def test_talk_in_a_cowork_thread_away_from_the_mac_is_an_ordinary_talk(self):
+        """Bug guarded (2026-12-28): Co-work opened on the iPhone told the instance both "he is working at his Mac" and
+        "he sent this from his iPhone". The screen he speaks from decides, also for what is prepared before he speaks."""
+        for on, at_mac in (("iphone", False), ("carplay", False), ("watch", False), ("mac", True), (None, True)):
+            with self.subTest(on=on):
+                cid = json.loads(self.api("/app/v1/chat/wisp/cowork", "POST", {}).body)["chat"]["id"]
+                self.fake.script = [chunk({"content": "You have a call at three."}), chunk({}, "stop"), DONE]
+                self.sent(self.send(text="Wisp, what's next today?", mid=f"s-{on}", voice="1", cid=cid,
+                                    **({"surface": json.dumps({"on": on, "can": []})} if on else {})))
+                answer = self.wait_idle(cid)["turns"][-1]
+                body = self.fake.bodies()[-1]
+                self.assertIs(body["voice"], True)
+                self.assertEqual(body["surface"]["on"], on or "unknown")
+                self.assertEqual(body.get("cowork"), True if at_mac else None)
+                self.assertEqual(answer.get("delivery"), "voice" if at_mac else None)
+
+    def test_a_tag_in_an_answer_away_from_the_mac_is_not_shown(self):
+        """The thread's earlier answers carry tags, and an instance may write one again where it was not asked to."""
+        cid = json.loads(self.api("/app/v1/chat/wisp/cowork", "POST", {}).body)["chat"]["id"]
+        self.fake.script = [chunk({"content": "[voice] You are free."}), chunk({}, "stop"), DONE]
+        self.sent(self.send(text="Wisp, am I free?", mid="s-1", voice="1", cid=cid, surface='{"on":"iphone"}'))
+        answer = self.wait_idle(cid)["turns"][-1]
+        self.assertEqual((answer["content"], answer.get("delivery")), ("You are free.", None))
+
+    def test_a_cowork_thread_is_prepared_for_the_device_that_talks(self):
+        """Bug guarded: prepared for Co-work and answered as Talk, the prompt would be written again at every turn."""
+        cid = json.loads(self.api("/app/v1/chat/wisp/cowork", "POST", {}).body)["chat"]["id"]
+        self.fake.warm_hold.set()
+        for n, (platform, at_mac) in enumerate((("ios", None), ("android", None), ("macos", True)), 1):
+            with self.subTest(platform=platform), mock.patch.object(app_api, "_platform", return_value=platform):
+                r = self.api("/app/v1/chat/wisp/voice/warm", "POST", {"cid": cid, "text": "am I free"})
+                self.assertEqual(r.status, 202, r.body)
+                self.wait_for(lambda: len(self.fake.bodies("/v1/chat/warm")) == n, what="the warm request")
+                self.assertEqual(self.fake.bodies("/v1/chat/warm")[-1].get("cowork"), at_mac)
 
     def test_typed_in_cowork_or_spoken_elsewhere_carries_no_cowork(self):
         cid = json.loads(self.api("/app/v1/chat/wisp/cowork", "POST", {}).body)["chat"]["id"]
