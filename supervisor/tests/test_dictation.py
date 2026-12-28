@@ -13,13 +13,13 @@ from supervisor import dictate_worker, dictation
 from supervisor.tests.test_app_api import AppTest
 
 
-def clip(seconds=1.0, rate=16000, channels=1) -> bytes:
+def clip(seconds=1.0, rate=16000, channels=1, frame=b"\0\0") -> bytes:
     out = io.BytesIO()
     with wave.open(out, "wb") as w:
         w.setnchannels(channels)
         w.setsampwidth(2)
         w.setframerate(rate)
-        w.writeframes(b"\0\0" * int(seconds * rate) * channels)
+        w.writeframes(frame * int(seconds * rate) * channels)
     return out.getvalue()
 
 
@@ -149,3 +149,50 @@ class UnsureWordsTest(unittest.TestCase):
                     self.assertEqual(dictation.transcribe(clip(), "it"), "segretissimo")
             self.assertIn("logprob -1.2", log.call_args.args[0])
             self.assertNotIn("segretissimo", str(log.call_args_list))
+
+
+class UnsureWordsSentAgainTest(AppTest):
+    """A phrase said to the Apple Watch was lost when the model was mostly unsure of it: the Watch has no other text, and
+    forgets the clip after its second refusal."""
+
+    def setUp(self):
+        super().setUp()
+        dictation._refused.clear()
+        dictation._unsure.clear()
+        self.enterContext(mock.patch.object(dictation, "hints", return_value=""))
+        self.ask = self.enterContext(mock.patch.object(dictation._refiner, "ask"))
+        self.answer("Compra il pane", 0.9)
+
+    post = DictationTest.post
+
+    def answer(self, text, failed):
+        self.ask.return_value = {"text": text, "check": {"seconds": 1.0, "logprob": -1.4, "failed": failed, "hints": False}}
+
+    def status(self, data, instance="wisp"):
+        return self.post(data, language="it", instance=instance).status
+
+    def test_the_second_time_the_words_are_given_and_the_first_message_with_them_is_marked(self):
+        self.assertEqual(self.status(clip()), 422)
+        r = self.post(clip(), language="it", instance="wisp")
+        self.assertEqual((r.status, json.loads(r.body)["text"]), (200, "Compra il pane"))
+        self.assertFalse(dictation.was_unsure("ada", "Compra il pane", "m0"))
+        self.assertTrue(dictation.was_unsure("wisp", "Compra  il pane ", "m1"))
+        self.assertTrue(dictation.was_unsure("wisp", "Compra il pane", "m1"))      # its answer was lost: sent again
+        self.assertFalse(dictation.was_unsure("wisp", "Compra il pane", "m2"))     # said again later
+
+    def test_the_watch_may_add_what_was_said_since(self):
+        self.assertEqual((self.status(clip(1.0)), self.status(clip(2.0))), (422, 200))
+
+    def test_another_clip_another_instance_or_an_old_one_is_refused_as_before(self):
+        self.assertEqual(self.status(clip()), 422)
+        self.assertEqual(self.status(clip(frame=b"\2\0")), 422)
+        self.assertEqual(self.status(clip(), instance="ada"), 422)
+        with mock.patch.object(dictation.time, "monotonic", return_value=dictation.time.monotonic() + dictation.AGAIN_S + 1):
+            self.assertEqual(self.status(clip()), 422)
+
+    def test_no_words_are_refused_every_time_and_sure_ones_are_never_marked(self):
+        self.answer("", 0.9)
+        self.assertEqual([self.status(clip()) for _ in range(3)], [422] * 3)
+        self.answer("Compra il pane", 0.1)
+        self.assertEqual(self.status(clip()), 200)
+        self.assertFalse(dictation.was_unsure("wisp", "Compra il pane", "m1"))

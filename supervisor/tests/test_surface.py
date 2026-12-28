@@ -4,7 +4,7 @@ import urllib.parse
 import urllib.request
 from unittest import mock
 
-from supervisor import api, app_api, core, surface, web, web_chat
+from supervisor import api, app_api, core, dictation, surface, web, web_chat
 from supervisor.tests import test_api as api_base, test_app_api as app_base, test_voice_api
 
 
@@ -97,6 +97,43 @@ class ChatSurfaceTest(app_base.AppTest):
         self.reply({"on": "iphone"})
         body = self.reply({"on": "mac"})
         self.assertIn("first-queued\n\nlast-queued", body["messages"][-1]["content"])
+
+    def test_unsure_words_are_marked_for_the_instance_and_not_shown(self):
+        """A phrase said to the Watch that the speech model was unsure of reached the instance as if it were certain."""
+        with mock.patch.object(dictation, "was_unsure", side_effect=lambda n, text, mid: text.startswith("unsure")) as asked:
+            self.send_from("unsure-first", "watch", voice="1")
+            with mock.patch.object(web_chat, "_post", return_value=(202, {})) as post:
+                self.send_from("unsure-aside", "watch", voice="1")
+                self.send_from("certain-aside", "watch", voice="1")
+                self.send_from("unsure-typed", "iphone")
+                self.send_from("unsure-queued", "watch", voice="1", mode="queue")
+        self.assertNotIn("unsure-typed", [c.args[1] for c in asked.call_args_list])
+        for call, marked in zip(post.call_args_list, (True, False, False), strict=True):
+            self.assertEqual(web_chat.UNSURE_NOTE in call.args[2]["messages"][-1]["content"], marked)
+        self.assertIn("unsure-first\n\n" + web_chat.UNSURE_NOTE, self.reply({"on": "watch"})["messages"][0]["content"])
+        self.assertIn("unsure-queued\n\n" + web_chat.UNSURE_NOTE, self.reply({"on": "watch"})["messages"][-1]["content"])
+        self.assertNotIn("speech model was unsure", json.dumps(self.get(f"/app/v1/chat/wisp/{app_base.CID}")))
+
+    def test_unsure_words_corrected_or_sent_again(self):
+        """Found in review: a queued message with the note could not be edited, and Retry dropped the note."""
+        self.send_from("start", "watch")
+        with mock.patch.object(dictation, "was_unsure", return_value=True):
+            self.send_from("unsure", "watch", voice="1", mode="queue")
+        web_chat.requeue("wisp", "unsure", "corrected", cid=app_base.CID)
+        self.assertEqual(web_chat.load(app_base.CID)["queued"][0]["content"], "corrected")
+        chat = web_chat.load(app_base.CID)
+        chat.update(state="idle", queued=[], turns=[
+            {"role": "user", "content": "buy bread\n\n" + web_chat.UNSURE_NOTE, "shown": "buy bread"},
+            {"role": "assistant", "content": "", "note": "failed", "note_kind": "model", "note_retry": True,
+             "retry_text": "buy bread", "asked": [0]}])
+        web_chat.save(chat)
+        web_chat._relays.clear()
+        response = self.send(text="buy bread", mid="again", cid=app_base.CID, retry_of="1")
+        self.assertEqual(response.status, 200, response.body)
+        turns = web_chat.load(app_base.CID)["turns"]
+        self.assertTrue(turns[0]["retried"])
+        self.assertIn(web_chat.UNSURE_NOTE, turns[2]["content"])
+        self.assertEqual(turns[2]["shown"], "buy bread")
 
     def test_refused_interjection_gets_its_own_surface_on_the_followup(self):
         """#559: the follow-up could report the earlier screen after a refused interjection."""

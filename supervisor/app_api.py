@@ -1116,7 +1116,7 @@ def _receipts(req: Request, n: str) -> Response:
 def _send(req: Request, n: str) -> Response:
     """The web's /chat/<n>/send path: web_chat.send (a new reply, or an interjection while one runs), queue (after the
     running reply) or background (its next cycle). The same `mid` again is not sent twice (web_chat)."""
-    from . import manner, receipts, reply_links, surface, voices, web_chat
+    from . import dictation, manner, receipts, reply_links, surface, voices, web_chat
     try:
         fields, files = web_chat.parse_multipart(req.headers.get("content-type", ""), req.body)
     except web_chat.Refused as e:
@@ -1161,6 +1161,8 @@ def _send(req: Request, n: str) -> Response:
                 receipts.note(n, target, receipts.device_source(_platform(req)), "reply")
             return _said(said, chat=None, file=file or None)
         context["surface"] = surface.parse(fields.get("surface"))
+        if voice and dictation.was_unsure(n, fields.get("text", ""), mid):
+            context["unsure"] = True
         if mode == "queue":
             chat, said = web_chat.queue(n, login, text, files, mid=mid, voice=voice, cid=fields.get("cid", ""),
                                         manner=parsed_manner, **context)

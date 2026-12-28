@@ -50,6 +50,8 @@ MAX_TEXT = 20000                   # a message, at most
 
 # Added, unseen by the operator, to the first message of each web chat: how the instance shares a document with them
 #. In the message rather than its prompts, so every instance gets it whatever its own code says.
+UNSURE_NOTE = ("[Supervisor: the speech model was unsure of the words of this spoken message, so some may be wrong. If they do "
+               "not make sense, or something important depends on them, ask the operator before acting.]")
 DOCS_NOTE = ("[Web chat: a Markdown file you write under notes/docs/ appears beside this chat as a document the operator sees "
              "live and can edit. Write it whole (write_file with replace=true when you drop lines). His edits reach you "
              "as a diff in their next message. The operator's comments on notes/docs/X.md, sent or not, are in "
@@ -3079,12 +3081,13 @@ def send_comment_background(name: str, login: str, pid: str, cid: str = "") -> s
 def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: str = "", *,
          comment_block: str = "", comments: list[dict] | None = None, retry_of: str = "",
          voice: bool = False, cid: str = "", quoted: bool = True, looking=None,
-         manner: dict | None = None, surface: dict | None = None) -> tuple[dict, str]:
+         manner: dict | None = None, surface: dict | None = None, unsure: bool = False) -> tuple[dict, str]:
     """A message from the operator: a new reply if none is running, an interjection otherwise. (chat, what to say)
     `mid`: the page's id for this message — sent again after an answer that never arrived, it is not sent twice.
     `retry_of`: the index of the failed reply this sends again (Retry): it and its question fold (mark_retried).
     `voice`: spoken and transcribed on the device: the turn is `via: voice`, and the API is told. `quoted=False`: its
-    quote closes no question (a choice card's answer closes its own, by file)."""
+    quote closes no question (a choice card's answer closes its own, by file). `unsure`: the speech model was unsure of
+    its words, which the instance is told."""
     from . import messages
     with _inst_lock(name):
         # A message sent again (its answer was lost) is found in whichever thread it landed in, before the thread
@@ -3112,13 +3115,16 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
                     save(c)
                 elif folded := mark_retried(c, int(retry_of), text):
                     save(c)
+                    k = int(retry_of)                  # the words sent again are as unsure as they were
+                    unsure = unsure or any(UNSURE_NOTE in c["turns"][i].get("content", "")
+                                           for i in c["turns"][k].get("asked") or [k - 1])
         if reopened:                              # the welcome asked for again: no message of the operator's
             _start(c["id"])
             log(f"web: {login or 'operator'} asked {name} for its welcome again")
             return c, f"sent to {name}"
         try:
             chat, said = _send(name, login, text, files, comment_block=comment_block, comments=comments, mid=mid,
-                               voice=voice, cid=cid, looking=looking, manner=manner, surface=surface,
+                               voice=voice, cid=cid, looking=looking, manner=manner, surface=surface, unsure=unsure,
                                **({"again": again} if again else {}))
         except BaseException:
             if folded:                            # the message was not sent: what Retry folded stays in the thread
@@ -3137,21 +3143,21 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
 
 def queue(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: str = "",
           voice: bool = False, cid: str = "", *, looking=None, manner: dict | None = None,
-          surface: dict | None = None) -> tuple[dict, str]:
+          surface: dict | None = None, unsure: bool = False) -> tuple[dict, str]:
     """Keep a message for the next reply; an idle chat sends it now."""
     from . import messages
     with _inst_lock(name):
         chat = target(name, cid, login)
         if not chat or chat["state"] != "replying":
             return send(name, login, text, files, mid=mid, voice=voice, cid=cid, manner=manner,
-                        surface=surface,
+                        surface=surface, unsure=unsure,
                         **({"looking": looking} if looking is not None else {}))
         if messages.sent_mid(name, mid):
             return chat, f"already sent to {name} for its next cycle"
         if found := next((t for t in open_chats(name) if _in_chat(t, mid)), None):
             return found, f"already sent to {name}"
         return _send(name, login, text, files, mid=mid or secrets.token_hex(16), queued=True, voice=voice, cid=chat["id"],
-                     looking=looking, manner=manner, surface=surface)
+                     looking=looking, manner=manner, surface=surface, unsure=unsure)
 
 
 def takes_back(row: dict) -> bool:
@@ -3370,7 +3376,8 @@ def requeue(name: str, mid: str, text: str, cid: str = "") -> str:
             new = _edited_text(text, turn.get("attachments"))
             if new == turn.get("shown", ""):
                 return "queued message unchanged"
-            content = _rebody(turn["content"], turn.get("shown", ""), new)
+            # Words he corrected himself are no longer the speech model's guess.
+            content = _rebody(turn["content"].replace("\n\n" + UNSURE_NOTE, ""), turn.get("shown", ""), new)
             if content is None:
                 raise Refused("this queued message can't be edited: cancel it and write it again")
             turn.update(content=content, shown=new, edited=_now())
@@ -3398,7 +3405,7 @@ def unqueue(name: str, mid: str, cid: str = "") -> str:
 def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
           comment_block: str = "", comments: list[dict] | None = None, mid: str = "", queued: bool = False,
           voice: bool = False, cid: str = "", looking=None, again: dict | None = None,
-          manner: dict | None = None, surface: dict | None = None) -> tuple[dict, str]:
+          manner: dict | None = None, surface: dict | None = None, unsure: bool = False) -> tuple[dict, str]:
     """`again`: the one-message pick of the message a Retry sends again, unless the chat has a pick now."""
     from . import chatmodel, deck, deck_history, manner as spoken_manner, messages, doc_comments, voices
     text = text.strip()
@@ -3417,6 +3424,8 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
     turn = {"role": "user", "content": (text + lines).strip(), "shown": text, "ts": _now(),
             "surface": surface or dict(screens.UNKNOWN),
             "attachments": [{k: a[k] for k in ("name", "path", "bytes")} for a in atts]}
+    if unsure:
+        turn["content"] += "\n\n" + UNSURE_NOTE
     context, block = deck.looking(name, looking)
     if context:
         turn["looking"] = context

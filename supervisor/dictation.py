@@ -2,19 +2,25 @@
 operator's own words as hints (POST /app/v1/transcribe). The apps show Apple's on-device text while he speaks and put
 this one in its place when it comes back; nothing leaves this Mac, and neither the audio nor the text is kept or logged
 (only the clip's length and how sure the model was of it, in supervisor.log). A clip the model mostly failed on is
-refused, so the app keeps Apple's text rather than invented words.
+refused, so the app keeps Apple's text rather than invented words. An app that sends the same clip again has no other
+text of it (the Apple Watch, or a field where Apple heard nothing): it is given the likeliest words, and a spoken message
+made of them tells the instance that they are unsure (`was_unsure`).
 
 One refiner process (dictate_worker.py, `.venv-listen`'s Python) is started on the first clip and kept while clips
 come; it ends by itself after a quiet while. Clips take turns: a dictation is a few seconds of audio.
 """
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import secrets
 import subprocess
 import tempfile
 import threading
+import time
 import wave
+from collections import deque
 from pathlib import Path
 
 from .core import PROJECT, knob, log
@@ -26,6 +32,10 @@ TIMEOUT_S, _ = knob(
     group="Meetings", services=("web",))
 LANGUAGES = {"it": "it", "en": "en"}
 MOSTLY = 0.5        # the share of a clip the model may fail on before its text is refused
+AGAIN_S = 600       # how long a refused clip, and unsure words given all the same, are remembered (in memory only)
+_memory = threading.Lock()
+_refused: deque[tuple[float, str, int, str]] = deque(maxlen=128)   # when, instance, the sound's bytes and digest
+_unsure: deque[dict] = deque(maxlen=128)                           # {"at", "instance", "text", "mid"}
 
 NOT_SET_UP = "Dictation is refined by Listen's speech model, and Listen is not set up on this Mac (shaft listen on)."
 
@@ -95,7 +105,6 @@ def hints(instance: str = "") -> str:
 
 def check_clip(data: bytes) -> None:
     """A clip is 16 kHz mono 16-bit WAV, at most MAX_SECONDS: what the apps record. Anything else is refused."""
-    import io
     try:
         with wave.open(io.BytesIO(data)) as clip:
             ok = (clip.getnchannels(), clip.getsampwidth(), clip.getframerate()) == (1, 2, 16000)
@@ -119,6 +128,31 @@ def warm() -> None:
     threading.Thread(target=run, daemon=True).start()
 
 
+def _sound(data: bytes) -> bytes:
+    with wave.open(io.BytesIO(data)) as clip:
+        return clip.readframes(clip.getnframes())
+
+
+def _sent_again(sound: bytes, instance: str) -> bool:
+    """Whether this sound was refused a moment ago. The Watch may add what was said since, so it may be longer now."""
+    since = time.monotonic() - AGAIN_S
+    with _memory:
+        return any(at > since and who == instance and size <= len(sound)
+                   and hashlib.sha256(sound[:size]).hexdigest() == digest for at, who, size, digest in _refused)
+
+
+def was_unsure(instance: str, text: str, mid: str) -> bool:
+    """Whether the spoken message `mid` is made of words given though the model was unsure of them. The first message
+    with these words takes them, so the same words said later are not marked; sent again, it is still marked."""
+    since, words = time.monotonic() - AGAIN_S, " ".join(text.split())
+    with _memory:
+        for row in _unsure:
+            if row["at"] > since and (row["instance"], row["text"]) == (instance, words) and row["mid"] in ("", mid):
+                row["mid"] = mid
+                return True
+    return False
+
+
 def transcribe(data: bytes, language: str, instance: str = "") -> str:
     """The clip's text as Whisper hears it here, in `language` (it or en). Raises Refused."""
     if language not in LANGUAGES:
@@ -135,6 +169,14 @@ def transcribe(data: bytes, language: str, instance: str = "") -> str:
     check = answer.get("check") or {}
     log(f"dictation: {check.get('seconds')} s in {language}, logprob {check.get('logprob')}, failed on "
         f"{check.get('failed')} of it, {'with' if check.get('hints') else 'without'} the hints")
+    text = answer.get("text", "")
     if check.get("failed", 0) > MOSTLY:
-        raise Refused("The speech model was not sure of the clip's words.")
-    return answer.get("text", "")
+        sound = _sound(data)
+        if not text or not _sent_again(sound, instance):
+            with _memory:
+                _refused.append((time.monotonic(), instance, len(sound), hashlib.sha256(sound).hexdigest()))
+            raise Refused("The speech model was not sure of the clip's words.")
+        log("dictation: the clip came again, so its unsure words are given")
+        with _memory:
+            _unsure.append({"at": time.monotonic(), "instance": instance, "text": " ".join(text.split()), "mid": ""})
+    return text
