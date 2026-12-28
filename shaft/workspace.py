@@ -1,8 +1,8 @@
 """My workspace (PLAN-consciousness M4): a few items from my sources compete for a small space at the front of my
 live cycle, and the winners are broadcast to every step.
 
-My context pastes fixed slices of my files; the one step that selected anything was automatic recall, which ranked
-memory hits against my goals under 1,800 characters. Here several deterministic codelets — no model call — each
+My context pastes fixed slices of my files; automatic recall searches the cycle's message bodies within 1,800
+characters, falling back to the improvement plan or goals. Here several deterministic codelets — no model call — each
 nominate items from one source (memory, open surprises, inbox, improvement plan, actions that keep failing, goals,
 commitments), every item carrying features read from my records only. They compete for WORKSPACE_K places in that same
 1,800-character budget; the winners replace the recall block and come back in short form after each step, so they stay
@@ -46,9 +46,12 @@ def _flat(text: str, n: int = ITEM_CHARS) -> str:
 
 
 # -- codelets: each nominates items from one source; none calls a model ----------------------------------------------
-def _memory(root: Path, about: str, shown: str) -> list[Item]:
+def _memory(root: Path, queries: str | list[str], shown: str) -> list[Item]:
     out = []
-    hits = memory.search(root, about, k=MEMORY_HITS + 4) if about.strip() else []
+    if isinstance(queries, str):
+        hits = memory.search(root, queries, k=MEMORY_HITS + 4) if queries.strip() else []
+    else:
+        hits = list(memory._query_hits(root, queries, shown, MEMORY_HITS + 4))
     for rank, h in enumerate(hits):
         probe = h.text.strip()[:120]
         if not probe or probe in shown:   # already in my context: not news to put in front of me
@@ -204,13 +207,20 @@ class Workspace:
 
 def build(root: Path, mode: str, *, about: str, shown: str, now: datetime, inbox: list[tuple[str, str]], plan: str,
           goals: str, k: int = 3) -> Workspace:
+    """Build a workspace for one query."""
+    return build_for_queries(root, mode, queries=about, shown=shown, now=now, inbox=inbox, plan=plan, goals=goals, k=k)
+
+
+def build_for_queries(root: Path, mode: str, *, queries: str | list[str], shown: str, now: datetime,
+                      inbox: list[tuple[str, str]], plan: str, goals: str, k: int = 3) -> Workspace:
     """Gather every codelet's items, score them and pick the winners. A codelet that fails is left out and said in
-    the record: the workspace must never stop a cycle."""
+    the record. Memory searches each query separately, and relevance uses their joined text."""
+    about = queries if isinstance(queries, str) else "\n".join(queries)
     mode = mode if mode in MODES else "relevance"
     ws = Workspace(mode, k=max(1, k), about=about)
     if mode == "off":
         return ws
-    for name, codelet in (("memory", lambda: _memory(root, about, shown)),
+    for name, codelet in (("memory", lambda: _memory(root, queries, shown)),
                           ("surprise", lambda: _surprises(root, now)), ("inbox", lambda: _inbox(inbox)),
                           ("plan", lambda: _plan(plan)), ("failure", lambda: _failures(root, now)),
                           ("goal", lambda: _goals(goals)), ("commitment", lambda: _commitments(root, now))):

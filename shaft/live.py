@@ -16,7 +16,8 @@ Before I choose, I see the operator's messages whole, queued work, event prepara
 other inbox messages (INBOX_CHARS), and a slate of up to six candidate goals from my records (slate.py, GOAL_SLATE).
 The supervisor also tells me which of my work in front of me belongs to the operator's groups, with their context.
 declare_intent adds where the judge found my newest similar
-goal that fell short first went wrong (forecast.first_error, FIRST_ERROR).
+goal that fell short first went wrong (forecast.first_error, FIRST_ERROR). With WORKSPACE=off it also recalls
+what my memory holds about the goal and success criterion.
 """
 from __future__ import annotations
 
@@ -124,7 +125,7 @@ MORE_RESERVE = 200         # room the budget keeps for the line that counts the 
 def headers(text: str) -> tuple[list[tuple[str, str]], str]:
     """A delivered message's header lines (From, Kind, Date, …: everything above the first blank line, when every
     line there is one) and its body."""
-    head, sep, body = text.strip().partition("\n\n")
+    head, sep, body = text.lstrip().partition("\n\n")
     fields = []
     for line in head.splitlines() if sep else []:
         key, colon, value = line.partition(":")
@@ -305,7 +306,7 @@ def read_whole(state: State, entries: list[dict]) -> list[str]:
 
 
 def inbox_whole(messages: list[tuple[str, str]]) -> str:
-    """Every message whole: what retrieval at a cycle's start is about, and where its attached images are listed."""
+    """Every message whole, including the lines listing attached images."""
     return "\n\n".join(f"### {name}\n{text.strip()}" for name, text in messages)
 
 
@@ -330,25 +331,35 @@ def opening(cfg, state: State, toolbox: Toolbox) -> str:
     return system
 
 
-def sources(state: State, inbox: list[tuple[str, str]]) -> tuple[str, str, str]:
-    """My improvement plan, my goals, and what retrieval at a cycle's start is about: both, and my messages."""
+def inbox_queries(inbox: list[tuple[str, str]]) -> list[str]:
+    """Up to four nonempty bodies, operator messages first and newest first within each group."""
+    ordered = sorted(inbox, key=lambda message: (from_operator(message[0]), message[0]), reverse=True)
+    return [body for _, text in ordered if (body := headers(text)[1])][:4]
+
+
+def _cycle_sources(state: State, inbox: list[tuple[str, str]]) -> tuple[str, str, list[str]]:
     plan, goals = prompts.improvement_plan(state), state.read(state.goals_md)
-    return plan, goals, "\n".join([goals, plan, inbox_whole(inbox)])
+    fallback = plan if plan.strip() and plan != prompts.NO_IMPROVEMENT_PLAN else goals
+    return plan, goals, inbox_queries(inbox) or ([fallback] if fallback.strip() else [])
+
+
+def sources(state: State, inbox: list[tuple[str, str]]) -> tuple[str, str, str]:
+    """My improvement plan, my goals, and the joined queries used to rank the cycle's workspace."""
+    plan, goals, queries = _cycle_sources(state, inbox)
+    return plan, goals, "\n".join(queries)
 
 
 def front(cfg, state: State, inbox: list[tuple[str, str]], system: str) -> tuple[workspace.Workspace, str]:
-    """What is put in front of me at a live cycle's start beyond my context — what my memory holds about my goals, my
-    improvement plan and my messages: my workspace's winners (WORKSPACE=relevance), which replace
-    automatic recall in the same room (workspace.BUDGET), or automatic recall itself (off). No model call."""
-    plan, goals, about = sources(state, inbox)
+    """The workspace winners or automatic recall, searched by message body, then by plan or goals if no body exists."""
+    plan, goals, queries = _cycle_sources(state, inbox)
     ws = workspace.Workspace("off")
     if cfg.WORKSPACE != "off":
         try:
-            ws = workspace.build(state.root, cfg.WORKSPACE, about=about, shown=system, now=clock.now(), inbox=inbox,
-                                 plan=plan, goals=goals, k=cfg.WORKSPACE_K)
+            ws = workspace.build_for_queries(state.root, cfg.WORKSPACE, queries=queries, shown=system, now=clock.now(),
+                                             inbox=inbox, plan=plan, goals=goals, k=cfg.WORKSPACE_K)
         except Exception as e:   # a workspace that cannot be built falls back to recall: it must never stop a cycle
             ws = workspace.Workspace("off", errors=[f"{type(e).__name__}: {e}"[:200]])
-    return ws, ws.block() if ws.mode != "off" else memory.recall(state.root, about, shown=system)
+    return ws, ws.block() if ws.mode != "off" else memory.recall(state.root, queries, shown=system)
 
 
 def goal_slate(cfg, state: State, inbox: list[tuple[str, str]]) -> str:
@@ -427,10 +438,18 @@ def run(cfg, state: State, client: Client) -> str:
             record["intent"]["clauses"] = [{"clause": c["clause"], "confidence": c["confidence"]} for c in clauses]
         if attention_on:
             record["intent"]["attention"] = workspace.attention(args.get("attention"))
-        ws.refocus(f"{args['goal']}\n{args['success_criterion']}")
+        declared = f"{args['goal']}\n{args['success_criterion']}"
+        ws.refocus(declared)
         if rate_error:
             record["intent"]["base_rate_error"] = rate_error
         cost = costs(args["goal"], origin) + lesson(args["goal"])
+        if cfg.WORKSPACE == "off":
+            shown = "\n".join((images.text_of(messages[0]["content"]), images.text_of(messages[1]["content"]), focus))
+            try:
+                cost += memory.recall(state.root, [declared], shown=shown, k=3, max_chars=1200)
+            except Exception as e:
+                error = f"{type(e).__name__}: {e}".splitlines()[0][:200]
+                cost += f"\n\n(no goal recall: {error})"
         band = base_rate.band_for(rates, conf) if rates else None
         if not band:
             return "intent recorded — now act" + cost

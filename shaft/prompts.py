@@ -1012,6 +1012,7 @@ def last_sleep(state, shown_journal: str = "", at: datetime | None = None) -> st
 
 
 IMPROVE = re.compile(r"how i will improve", re.I)
+NO_IMPROVEMENT_PLAN = 'None yet — my first sleep will set one (under "How I will improve").'
 
 
 def improvement_plan(state) -> str:
@@ -1030,7 +1031,7 @@ def improvement_plan(state) -> str:
         plan = entry[start:].split("*Consolidation actions:*")[0].strip()
         cut = f"{plan[:2000]} […]" if len(plan) > 2000 else plan
         return f"From my {what.split(' (')[0].lower()} of {title[:16]}:\n\n{cut}"
-    return "None yet — my first sleep will set one (under \"How I will improve\")."
+    return NO_IMPROVEMENT_PLAN
 
 
 def improvement_section(state) -> str:
