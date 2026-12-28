@@ -261,6 +261,7 @@ class Timing:
         self.lost: list[dict] = []                           # why the model session was given up (template talk._lost)
         self.calls: list[tuple[float, float | None]] = []   # (seconds, first_token_s) of each model call
         self.session: str | None = None                     # the first call's model session: SESSIONS
+        self.session_why = ""                                # after a Stop: what kept that session from going on
         self.tools: dict[str, list[float]] = {}              # name -> seconds of each run
         self.running: dict[str, list[float]] = {}            # name -> start times of runs not ended yet
 
@@ -276,6 +277,9 @@ class Timing:
         elif t == "usage":
             if not self.calls and ev.get("session") in SESSIONS:
                 self.session = ev["session"]
+                why = ev.get("session_why")
+                if isinstance(why, str) and re.fullmatch(r"[a-z_]{1,40}", why):
+                    self.session_why = why
             try:
                 seconds = max(0.0, float(ev.get("seconds") or 0))
                 first = ev.get("first_token_s")
@@ -349,6 +353,8 @@ class Timing:
             out["first_words_s"] = r(self.worded - self.waits.t0)
         if self.session is not None:
             out["session"] = self.session
+            if self.session_why:
+                out["session_why"] = self.session_why
         if self.lost:
             out["lost"] = self.lost
         out.update(self.prepared)

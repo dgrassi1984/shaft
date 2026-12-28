@@ -754,19 +754,21 @@ class ChannelTest(unittest.TestCase):
         gone on from, the session was never told, and could have it done twice."""
         mark = self.stopped([{"call": 1}])
         self.old.event.wait(5)
-        self.assertNotEqual(self.after(mark)["usage"]["shaft_session"], "kept")
+        usage = self.after(mark)["usage"]
+        self.assertNotEqual(usage["shaft_session"], "kept")
+        self.assertEqual(usage["shaft_session_why"], "pending_tool")
         self.assertEqual(len(self.requests("turn/interrupt")), 1)
         self.assertFalse(any(r.get("id") == 1001 for r in self.rows()))
 
     def test_the_session_is_opened_again_when_the_stop_is_not_the_one_named(self):
         """The session heard something the request does not tell about: only a new one knows what is true."""
-        for why, extra in (("no mark", {"mark": None}), ("another message", {"mark": "0" * 64}),
-                           ("another prompt", {"tools": []})):
+        for why, extra, word in (("no mark", {"mark": None}, None), ("another message", {"mark": "0" * 64}, "other_mark"),
+                                 ("another prompt", {"tools": []}, None)):
             with self.subTest(why):
                 mark = self.stopped([{"text": "unheard"}])
                 self.old.event.wait(5)
                 before = len(self.requests("thread/start"))
-                self.after(**{"mark": mark, **extra})
+                self.assertEqual(self.after(**{"mark": mark, **extra})["usage"].get("shaft_session_why"), word)
                 self.assertEqual(len(self.requests("thread/start")), before + 1)
                 self.doCleanups()
                 self.setUp()
@@ -783,9 +785,16 @@ class ChannelTest(unittest.TestCase):
     def test_a_turn_that_does_not_end_is_left_behind(self):
         mark = self.stopped([{"text": "half"}], hang=True, deaf=True)
         with mock.patch.object(codex.planchannel, "STOPPED_WAIT_S", 0.1):
-            self.assertEqual(self.after(mark)["usage"]["shaft_session"], "stopped")
+            usage = self.after(mark)["usage"]
+        self.assertEqual((usage["shaft_session"], usage["shaft_session_why"]), ("stopped", "turn_running"))
         self.assertEqual(len(self.requests("thread/start")), 2)
         self.assertEqual(len(self.requests("turn/interrupt")), 1)     # a second one may be refused: the plan "failed"
+
+    def test_an_unfinished_reply_no_stop_names_says_so(self):
+        """Twice in one conversation the model read everything again after a Stop, and no record said why (2026-12-28)."""
+        self.stopped([{"text": "half"}], hang=True)
+        usage = self.after(None)["usage"]
+        self.assertEqual((usage["shaft_session"], usage["shaft_session_why"]), ("stopped", "no_mark"))
 
     def test_usage_that_comes_while_the_turn_is_stopping_is_counted(self):
         mark = self.stopped([{"text": "half"}], hang=True, usage_at_stop=7)

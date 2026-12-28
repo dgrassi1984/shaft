@@ -300,6 +300,7 @@ class Step:
     late: str = ""
     text_separator: str = ""
     reuse: str = "new"           # "kept", or why the model session was opened again (_why_reopened)
+    why: str = ""                # what kept it from going on after a Stop (_after_stop)
     base: list | str | None = None   # the last answer or calls it was asked after (_key), and
     cancelled: bool = False      # its turn was told to stop (_after_stop): never told twice
     asked: str = ""              # the message it was asked with (asked_mark): what a request after a Stop names
@@ -347,6 +348,7 @@ class Channel:
         self._signature = None
         self._parts = None           # what _signature is made of, to name what changed (_why_reopened)
         self._step = None
+        self._stop_lost = ""         # why _after_stop last said no: a fixed word
 
     def _why_reopened(self, parts, old) -> str:
         """Why this request cannot go on in the open model session: the model then reads everything again."""
@@ -366,17 +368,27 @@ class Channel:
         a row, any of which may not have come this far) and was written for a session that heard it: it says how the
         conversation reads now. Its turn is over when this returns True. Anything else: the model reads it all again."""
         old, stopped = self._step, body.get("shaft_stopped")
-        if not (self.goes_on_after_stop and same and isinstance(stopped, str) and stopped and self._session and old
-                and old.turn and old.asked in stopped.split() and index >= 0
-                and not old.pending         # a tool that may have run: the session has no result of it
-                and old.base == _key(messages[index])
-                and index < len(messages) - 1 and all(m["role"] == "user" for m in messages[index + 1:])):
-            return False
+        self._stop_lost = ""
+        if not (self.goes_on_after_stop and same and self._session and old):
+            return False                    # _why_reopened names these
+        for word, ok in (
+                ("no_mark", lambda: isinstance(stopped, str) and bool(stopped)),
+                ("no_turn", lambda: old.turn),
+                ("other_mark", lambda: old.asked in stopped.split()),
+                ("no_answer", lambda: index >= 0),
+                ("pending_tool", lambda: not old.pending),    # it may have run: the session has no result of it
+                ("other_answer", lambda: old.base == _key(messages[index])),
+                ("not_a_message", lambda: index < len(messages) - 1
+                 and all(m["role"] == "user" for m in messages[index + 1:]))):
+            if not ok():
+                self._stop_lost = word
+                return False
         if not old.event.is_set():
             old.error = self._failure(f"{self.label} step stopped by the operator", self.closed_error)
             old.event.set()              # its waiter goes; what it used is recorded once the turn is over
             self._cv.notify_all()
         elif old.error:
+            self._stop_lost = "failed"
             return False
         if not old.turn_ended:
             old.cancelled = True
@@ -390,6 +402,8 @@ class Channel:
             while not (old.turn_ended or self._closed or self._fatal) and (left := deadline - time.monotonic()) > 0:
                 self._cv.wait(left)
         self._record(old)
+        if not old.turn_ended:
+            self._stop_lost = "turn_running"
         return old.turn_ended and not self._closed and not self._fatal
 
     def _failure(self, reason: str, cls=None):
@@ -564,6 +578,9 @@ class Channel:
                 if self._fatal:
                     raise self._fatal
                 reuse = "kept" if extend else self._why_reopened(parts, old)
+                why = self._stop_lost if reuse == "stopped" or (reuse != "kept" and body.get("shaft_stopped")) else ""
+                if why:
+                    self.log(f"{self.label}: the model session does not go on after a Stop ({why})")
                 if old:
                     if not extend and not old.event.is_set():
                         # Closed, not failed: whoever asked is gone (a Stop) or replaced. It was reported as
@@ -590,7 +607,7 @@ class Channel:
                     self.stats["extends"] += 1
                 self._signature, self._parts = signature, parts
                 step = Step(body["model"], anchor)
-                step.reuse = reuse
+                step.reuse, step.why = reuse, why
                 if extend and messages[index].get("tool_calls"):      # the same reply, its tools run
                     step.base, step.asked = old.base, old.asked
                 else:
@@ -734,7 +751,8 @@ class Channel:
             message["tool_calls"] = list(step.calls)
         return {"id": f"{self.prefix}-{id(step)}", "object": "chat.completion", "model": step.model,
                 "choices": [{"index": 0, "message": message, "finish_reason": step.finish}],
-                "usage": {**step.usage, "shaft_session": step.reuse},
+                "usage": {**step.usage, "shaft_session": step.reuse,
+                          **({"shaft_session_why": step.why} if step.why else {})},
                 "shaft_same_turn": bool(step.calls and not step.usage_received)}
 
     def _kill(self):
