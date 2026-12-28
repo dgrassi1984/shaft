@@ -64,7 +64,7 @@ struct InstanceKeysSection: View {
 
     private func needsReview(_ key: InstanceKey) -> Bool {
         guard let login = key.login else { return false }
-        return login.state == "waiting" || login.state == "changed"
+        return login.state == "waiting" || login.state == "changed" || login.state == "code"
             || (login.state == "ready" && login.cloud?.devices.contains(where: \.allowed) == false)
     }
 
@@ -98,7 +98,7 @@ struct InstanceKeysSection: View {
             if let login = key.login, let status = loginStatus(login) {
                 Text(status)
                     .font(.footnote)
-                    .foregroundStyle(login.state == "failed" ? Color.warning : Color.textSecondary)
+                    .foregroundStyle(["failed", "code"].contains(login.state) ? Color.warning : Color.textSecondary)
             }
             if let added = InstanceKeyForm.formatCreated(key.created) {
                 Text("Added \(added)")
@@ -138,7 +138,9 @@ struct InstanceKeysSection: View {
             return cloud.commands ? "Reads and commands \(names)" : "Reads \(names)"
         }
         return switch login.state {
-        case "waiting": "Waiting for your user name and password"
+        case "waiting":
+            login.needs.contains("password") ? "Waiting for your user name and password" : "Waiting for your user name"
+        case "code": "Needs a code to sign in" + (login.problem.map { ": \($0)" } ?? "")
         case "changed": "It wants to change how it signs in"
         case "failed": "Last sign-in failed: \(login.problem ?? "The service refused the sign-in.")"
         default: nil
@@ -148,6 +150,7 @@ struct InstanceKeysSection: View {
     private func loginButton(_ login: InstanceKeyLogin) -> String {
         switch login.state {
         case "waiting": "Fill In…"
+        case "code": "Enter Code…"
         case "changed": "Review…"
         default: "Edit…"
         }

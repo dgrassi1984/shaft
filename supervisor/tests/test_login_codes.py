@@ -2,6 +2,8 @@
 answers: a service that wanted a second step after the password refused every sign-in, and nothing could give it one."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import threading
 import time
@@ -10,7 +12,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
-from supervisor import broker as broker_mod
+from supervisor import __main__ as cli
 from supervisor import core, logins, redact
 from supervisor.tests.test_logins import PASSWORD, USER, LoginCase, VerbTest
 
@@ -304,6 +306,33 @@ class CodeVerbTest(CodeCase):
         self.assertIn("less than a minute", said["warning"])     # said though an older problem is kept
         code, said, login = self.row("code", "petshop", stdin=json.dumps({"code": CODE}))
         self.assertEqual((code, login["state"], login["problem"]), (0, "ready", None))
+
+    def test_on_a_terminal_no_password_is_asked_for_and_the_end_of_input_is_no_crash(self):
+        self.ok("secret_login", name="petshop", **self.recipe())
+        with mock.patch("sys.stdin") as stdin, mock.patch("builtins.input", return_value=USER), \
+                mock.patch.object(cli, "instance_root", lambda n: self.root), \
+                mock.patch("getpass.getpass", side_effect=[EOFError, "", CODE]) as prompt, \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            stdin.isatty.return_value = True
+            self.assertEqual(cli.main(["secret", "wisp", "login", "petshop"]), 1)
+            self.assertIn("the service has sent you a code", out.getvalue())
+            self.assertIn("no code entered", err.getvalue())
+            self.assertEqual([c.args[0][:4] for c in prompt.call_args_list], ["code"])
+            self.later()
+            self.assertEqual(cli.main(["secret", "wisp", "code", "petshop"]), 0)     # blank: a new one, then typed
+        self.assertEqual((self.state(), self.codes.paths().count("/code/send")), ("ready", 2))
+
+    def test_a_login_deleted_while_its_code_is_asked_for_is_said(self):
+        self.ok("secret_login", name="petshop", **self.recipe())
+        fill = logins.fill
+
+        def then_deleted(root, *a):
+            fill(root, *a)
+            core.delete_secret(root, "petshop")
+        with mock.patch.object(logins, "fill", then_deleted):
+            code, said, _ = self.row("login", "petshop", stdin=json.dumps({"username": USER}))
+        self.assertIn("no login named", said["warning"])
+        self.assertEqual(self.codes.asked, [])
 
     def test_a_login_without_a_code_has_no_code_step(self):
         self.ok("secret_login", name="petshop", hosts=["127.0.0.1"], send={"headers": {"X-P": "{{password|md5}}"}})

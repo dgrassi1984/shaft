@@ -604,12 +604,12 @@ struct DemoTests {
         let client = try #require(session.store?.client)
 
         let initial = try await client.instanceKeys("tundra")
-        #expect(initial.keys.map(\.name) == ["drive", "github", "petshop"])
+        #expect(initial.keys.map(\.name) == ["drive", "github", "lightbulb", "petshop"])
         #expect(try await client.instanceKeys("ada").keys.isEmpty)
 
         let added = try await client.setInstanceKey("tundra", name: "linear", value: "demo-secret",
                                                     hosts: ["https://api.linear.app/graphql"])
-        #expect(added.keys.map(\.name) == ["drive", "github", "linear", "petshop"])
+        #expect(added.keys.map(\.name) == ["drive", "github", "lightbulb", "linear", "petshop"])
         #expect(added.keys.first { $0.name == "linear" }?.hosts == ["api.linear.app"])
 
         let exists = await #expect(throws: APIError.self) {
@@ -630,7 +630,7 @@ struct DemoTests {
         #expect(refusedGoogle?.status == 409 && refusedGoogle?.code == "refused")
 
         let afterDelete = try await client.deleteInstanceKey("tundra", name: "linear")
-        #expect(afterDelete.keys.map(\.name) == ["drive", "github", "petshop"])
+        #expect(afterDelete.keys.map(\.name) == ["drive", "github", "lightbulb", "petshop"])
 
         let missing = await #expect(throws: APIError.self) {
             _ = try await client.deleteInstanceKey("tundra", name: "linear")
@@ -665,6 +665,40 @@ struct DemoTests {
         #expect(readyRow.address == "operator")
         #expect(readyRow.login?.state == "ready")
         #expect(readyRow.login?.problem == nil)
+    }
+
+    @Test func demoLoginSendsACodeAndAllowsAnotherTryAfterRefusal() async throws {
+        let (session, root) = try session()
+        defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
+        let client = try #require(session.store?.client)
+        let initial = try await client.instanceKeys("tundra")
+        let login = try #require(initial.keys.first { $0.name == "lightbulb" }?.login)
+        #expect(login.state == "waiting")
+        #expect(login.needs == ["username"])
+        #expect(login.hosts == ["api.lightbulb.example"])
+        #expect(login.code?.sends == true)
+        #expect(login.code?.sent == false)
+
+        let saved = try await client.fillInstanceLogin("tundra", name: "lightbulb", username: "operator",
+                                                      password: "", digest: login.digest)
+        let pending = try #require(saved.keys.first { $0.name == "lightbulb" }?.login)
+        #expect(pending.state == "code")
+        #expect(pending.code?.sent == true)
+
+        let resend = try await client.sendInstanceLoginCode("tundra", name: "lightbulb")
+        #expect(resend.warning == "Wait a minute before asking for another code.")
+        #expect(resend.keys == saved.keys)
+
+        let refused = try await client.enterInstanceLoginCode("tundra", name: "lightbulb", code: "000000")
+        let waiting = try #require(refused.keys.first { $0.name == "lightbulb" }?.login)
+        #expect(waiting.state == "code")
+        #expect(waiting.problem == "The service refused the code.")
+
+        let signedIn = try await client.enterInstanceLoginCode("tundra", name: "lightbulb", code: "0A-234")
+        let ready = try #require(signedIn.keys.first { $0.name == "lightbulb" }?.login)
+        #expect(ready.state == "ready")
+        #expect(ready.problem == nil)
+        #expect(ready.code?.sent == false)
     }
 
     @Test func demoStandingOrdersListAddDropRestoreAndValidate() async throws {

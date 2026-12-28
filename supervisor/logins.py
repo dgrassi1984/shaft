@@ -905,8 +905,8 @@ def _exchange(name: str, key: str, entry: dict, request: dict, values: dict[str,
     if "form" in request:
         data = urllib.parse.urlencode(_render(request["form"], values)).encode()
         ctype = "application/x-www-form-urlencoded"
-    elif request["method"] != "GET" and "query" in request and "json" not in request:
-        data = b""                               # all it says is in the address
+    elif request is not rec["login"] and request["method"] != "GET" and "json" not in request:
+        data = b""                               # all it says is in the address and the headers
     elif request["method"] != "GET":
         data, ctype = json.dumps(_render(request.get("json", {}), values)).encode(), "application/json"
     if ctype and not any(k.lower() == "content-type" for k in headers):
@@ -945,7 +945,8 @@ def _pause(status: int, rh) -> dict:
     if status != 429:
         return {}
     asked = str((rh.get("Retry-After") if rh else "") or "").strip()
-    return {"retry_at": time.time() + (min(int(asked), 86400) if re.fullmatch(r"[0-9]{1,9}", asked) else PAUSE_S)}
+    pause = min(int(asked), 86400) if re.fullmatch(r"[0-9]{1,9}", asked) else PAUSE_S
+    return {"retry_at": time.time() + pause} if pause else {}
 
 
 def _told(probe: dict, status: int, raw: bytes, missing: list[str]) -> tuple[str, str]:

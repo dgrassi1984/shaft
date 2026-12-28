@@ -523,7 +523,8 @@ SPECS = {
                                                     "for an authenticator app). Each is {url, method, headers, query, form "
                                                     "or json, keep, ok}: keep {name: path} saves values of its answer for "
                                                     "the requests after it, ok {\"path\": \"code\", \"values\": [200]} says "
-                                                    "how it shows success. {{nonce}} is one random text per sign-in"},
+                                                    "how it shows success. {{nonce}} is one random text for before and the "
+                                                    "sign-in, and another for code"},
          "tokens": {"type": "object", "description": "name -> where it sits in the sign-in's answer: a path "
                                                      "(result.session.id), header:<name> or cookie:<name>"},
          "lifetime": {"description": "seconds a session lasts, or the path of that number in the answer (optional)"},

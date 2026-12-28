@@ -913,8 +913,11 @@ def cmd_secret(args) -> int:
                     print("the service has sent you a code")
             if not ask:
                 return listing() if args.json else 0
-            sends = read_secrets(root)[args.key]["recipe"]["login"].get("code")
-            typed = getpass.getpass("code (not echoed" + ("; blank asks for a new one" if sends else "") + "): ").strip()
+            sends = logins.shown(read_secrets(root).get(args.key) or {}).get("code", {}).get("sends")
+            try:
+                typed = getpass.getpass("code (not echoed" + ("; blank asks for a new one" if sends else "") + "): ").strip()
+            except EOFError:
+                return fail("bad_request", f"no code entered: shaft secret {args.name} code {args.key} asks again")
             if not typed and sends:
                 return code_step(True, True)
         except (logins.NotReady, cloud.Unavailable) as e:
@@ -964,7 +967,7 @@ def cmd_secret(args) -> int:
                     _print_cloud(asked["cloud"])
                 keep = "; blank keeps the one stored" if entry.get("recipe") else ""
                 typed = {"username": input(f"user name{keep}: ") if "username" in asked["needs"] else "",
-                         "password": getpass.getpass(f"password (not echoed{keep}): ")}
+                         "password": getpass.getpass(f"password (not echoed{keep}): ") if "password" in asked["needs"] else ""}
             else:
                 try:
                     typed = json.loads(sys.stdin.read())
@@ -977,7 +980,7 @@ def cmd_secret(args) -> int:
             except KeyError:                     # deleted while he typed
                 return fail("not_found", f"{args.name} has asked for no login named {args.key}.")
             log(f"{args.name}: operator filled in its login {args.key} for {', '.join(asked['hosts'])}")
-            if logins.by_code(read_secrets(root)[args.key]["recipe"]):
+            if asked.get("code"):                # the digest just approved covers it
                 return code_step(asked["code"]["sends"], sys.stdin.isatty())
             return signed_in(lambda: None)
         if args.action == "code":

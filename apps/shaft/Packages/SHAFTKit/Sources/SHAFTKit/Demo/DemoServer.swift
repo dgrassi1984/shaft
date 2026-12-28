@@ -182,6 +182,7 @@ private final class DemoState: @unchecked Sendable {
         var address: String?
         var created: String?
         var login: [String: Any]? = nil
+        var lastCodeSent: Date? = nil
     }
 
     private struct DemoSSHHost {
@@ -487,6 +488,12 @@ private final class DemoState: @unchecked Sendable {
             DemoKey(name: "github", kind: "key", hosts: ["api.github.com"],
                     header: "Authorization", scheme: "Bearer", address: nil,
                     created: "2026-12-19T11:51:32"),
+            DemoKey(name: "lightbulb", kind: "login", hosts: [], header: "Authorization", scheme: "Bearer",
+                    address: nil, created: nil, login: [
+                        "state": "waiting", "needs": ["username"], "uses": ["user name, as typed"],
+                        "digest": "0123456789abcdef0123456789abcdef", "hosts": ["api.lightbulb.example"],
+                        "code": ["sends": true, "sent": false],
+                    ]),
             DemoKey(name: "petshop", kind: "login", hosts: [], header: "Authorization", scheme: "Bearer",
                     address: nil, created: nil, login: [
                         "state": "waiting", "needs": ["username", "password"],
@@ -1682,13 +1689,65 @@ private final class DemoState: @unchecked Sendable {
         }
         let username = rawUsername.trimmingCharacters(in: .whitespacesAndNewlines)
         let state = login["state"] as? String
-        if state == "waiting", username.isEmpty || password.isEmpty {
-            return .error(400, code: "bad_request", message: "A user name and password are required.")
+        let needs = login["needs"] as? [String] ?? []
+        if state == "waiting", (needs.contains("username") && username.isEmpty)
+            || (needs.contains("password") && password.isEmpty) {
+            let message = needs.contains("password") ? "A user name and password are required."
+                : "A user name is required."
+            return .error(400, code: "bad_request", message: message)
         }
-        let refused = password == "wrong" || (password.isEmpty && state == "failed")
-        login["state"] = refused ? "failed" : "ready"
-        login["problem"] = refused ? "The service refused the sign-in." : nil
         list[index].address = username.isEmpty ? list[index].address : username
+        if var code = login["code"] as? [String: Bool] {
+            let sends = code["sends"] == true
+            code["sent"] = sends
+            if sends { list[index].lastCodeSent = Date() }
+            login["code"] = code
+            login["state"] = "code"
+            login["problem"] = nil
+        } else {
+            let refused = password == "wrong" || (password.isEmpty && state == "failed")
+            login["state"] = refused ? "failed" : "ready"
+            login["problem"] = refused ? "The service refused the sign-in." : nil
+        }
+        list[index].login = login
+        instanceKeys[instance] = list
+        return .json(instanceKeysJSON(instance))
+    }
+
+    private func demoLoginCode(_ instance: String, json: [String: Any]) -> DemoResponse {
+        let entered = json["code"] as? String
+        guard Set(json.keys).isSubset(of: ["name", "code"]),
+              let name = json["name"] as? String,
+              name.range(of: "^[a-z][a-z0-9_-]{0,40}$", options: .regularExpression) != nil,
+              json["code"] == nil || entered?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
+            return .error(400, code: "bad_request", message: "Send a login name and an optional code.")
+        }
+        var list = instanceKeys[instance, default: []]
+        guard let index = list.firstIndex(where: { $0.name == name }), var login = list[index].login else {
+            return .error(404, code: "not_found", message: "No login named \(name).")
+        }
+        guard var code = login["code"] as? [String: Bool], login["state"] as? String == "code" else {
+            return .error(409, code: "changed", message: "This sign-in no longer asks for a code.")
+        }
+        if let entered {
+            let refused = entered == "000000"
+            login["state"] = refused ? "code" : "ready"
+            login["problem"] = refused ? "The service refused the code." : nil
+            if !refused { code["sent"] = false }
+        } else {
+            guard code["sends"] == true else {
+                return .error(409, code: "refused", message: "This service does not send codes.")
+            }
+            if let lastSent = list[index].lastCodeSent, Date().timeIntervalSince(lastSent) < 60 {
+                var payload = instanceKeysJSON(instance)
+                payload["warning"] = "Wait a minute before asking for another code."
+                return .json(payload)
+            }
+            list[index].lastCodeSent = Date()
+            login["problem"] = nil
+            code["sent"] = true
+        }
+        login["code"] = code
         list[index].login = login
         instanceKeys[instance] = list
         return .json(instanceKeysJSON(instance))
@@ -2244,6 +2303,8 @@ private final class DemoState: @unchecked Sendable {
                 return setDemoInstanceKey(name, json: json)
             case ("POST", "keys") where parts.count == 3 && action == "login":
                 return fillDemoLogin(name, json: json)
+            case ("POST", "keys") where parts.count == 3 && action == "code":
+                return demoLoginCode(name, json: json)
             case ("POST", "keys") where parts.count == 3 && action == "delete":
                 return deleteDemoInstanceKey(name, json: json)
             case (_, "ssh"):

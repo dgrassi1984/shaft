@@ -496,6 +496,21 @@ struct SetupAPITests {
         ])
     }
 
+    @Test func instanceLoginCodeSendsExactBodies() async throws {
+        let server = StubServer { _ in .json(200, #"{"keys":[]}"#) }
+
+        _ = try await server.client.sendInstanceLoginCode("example", name: "lightbulb")
+        _ = try await server.client.enterInstanceLoginCode("example", name: "lightbulb", code: "0A-234")
+
+        let requests = server.requests
+        try #require(requests.count == 2)
+        #expect(requests.allSatisfy {
+            $0.method == "POST" && $0.path == "/app/v1/keys/example/code" && $0.url.query == nil
+        })
+        #expect(requests[0].json as? [String: String] == ["name": "lightbulb"])
+        #expect(requests[1].json as? [String: String] == ["name": "lightbulb", "code": "0A-234"])
+    }
+
     @Test func instanceKeysListSetReplaceAndDeleteSendExactPathsAndBodies() async throws {
         let server = StubServer { request in
             switch (request.method, request.path) {
