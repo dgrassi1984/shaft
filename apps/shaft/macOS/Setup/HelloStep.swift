@@ -17,9 +17,7 @@ struct HelloStepView: View {
                  + "Its welcome arrives in your chat with it, which opens now.")
                 .foregroundStyle(Color.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(AloneChoice(autonomy: setup.state.autonomy) == .own
-                 ? "Answer it: once it has replied to your answer, \(name) works on its own."
-                 : "Answer it whenever you like: \(name) stays paused, answering when you write.")
+            nextReply(name)
                 .foregroundStyle(Color.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -56,6 +54,18 @@ struct HelloStepView: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(Color.brand)
             }
+        }
+    }
+
+    private func nextReply(_ name: String) -> Text {
+        switch AloneChoice(autonomy: setup.state.autonomy) {
+        case .own:
+            Text("Answer it: once it has replied to your answer, \(name) works on its own.")
+        case .talk:
+            Text("Answer it whenever you like: \(name) stays paused, answering when you write.")
+        case .messages:
+            Text("Once it has replied to your answer, \(name) can wake when another instance writes.",
+                 tableName: "MessageWake")
         }
     }
 

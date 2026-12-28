@@ -709,20 +709,31 @@ final class SetupSteps {
 
     // MARK: - How it works alone
 
-    func loadSettings(store: InstancesStore?, name: String) {
-        guard settings?.instance != name else { return }
+    func loadSettings(store: InstancesStore?, name: String, reload: Bool = false) {
+        guard reload || settings?.instance != name else { return }
         perform("settings", \.loadingSettings, store: store) { [weak self] client, current in
             let answer = try await client.settings(name)
             guard current(), let self else { return }
+            if self.settings?.instance != name || self.capText == Budget.text(self.settings?.cloudCap.value) {
+                self.capText = Budget.text(answer.cloudCap.value)
+            }
             self.settings = answer
-            self.capText = Budget.text(answer.cloudCap.value)
         }
     }
 
-    /// The choice (`/setup/autonomy`), then the model's cap when it changed (`/settings`, with what was shown as
-    /// `expect`), then Say hello.
+    func aloneChoice(_ state: SetupState) -> AloneChoice {
+        let choice = AloneChoice(autonomy: state.autonomy)
+        return AloneChoice.available(adding: state.adding, settings: settings).contains(choice) ? choice : .talk
+    }
+
+    /// Save message-only settings before arming the resume on the first reply.
     func saveAlone(store: InstancesStore?, setup: MacSetup) {
-        guard let name = setup.state.createdInstance else { return }
+        let state = setup.state
+        guard let name = state.createdInstance, !loadingSettings.running else { return }
+        if state.adding, AloneChoice(autonomy: state.autonomy) != .talk, settings == nil {
+            savingAlone = .failed(String(localized: "Load the instance settings before continuing.", table: "MessageWake"))
+            return
+        }
         let cap: Double?
         switch Budget.cloudCap(capText) {
         case .failure(let problem):
@@ -730,16 +741,56 @@ final class SetupSteps {
             return
         case .success(let value): cap = value
         }
-        let then = AloneChoice(autonomy: setup.state.autonomy).then
+        let choice = aloneChoice(state)
         perform("alone", \.savingAlone, store: store) { [weak self] client, current in
-            _ = try await client.setupAutonomy(name, then: then)
             guard current(), let self else { return }
+            // Leaving the message choice restores the schedule for "talk" too: resumed later, it must work alone again.
+            if choice == .messages || state.adding, var shown = self.settings {
+                var changes: [(SettingField, SettingValue)] = []
+                if choice == .messages {
+                    changes.append((.wakeInterval, .int(0)))
+                } else if shown.wakeInterval.value == 0 {
+                    changes.append((.wakeInterval, .int(AloneChoice.defaultMinutes)))
+                }
+                changes.append((.wakeOnMessages, .bool(choice == .messages)))
+                for (field, value) in changes {
+                    if field == .wakeOnMessages, shown.wakeOnMessages == nil {
+                        if choice == .messages {
+                            throw FormProblem(String(localized: "This server does not offer message wakes.", table: "MessageWake"))
+                        }
+                        continue
+                    }
+                    let expect = shown.value(for: field)
+                    guard expect != value else { continue }
+                    do {
+                        let answer = try await client.saveSetting(name, field: field, value: value, expect: expect)
+                        guard current() else { return }
+                        shown = answer.settings
+                        self.settings = shown
+                    } catch APIError.server(let status, let body) where body.code == "stale" {
+                        guard current() else { return }
+                        if let fresh = body.settings { self.settings = fresh }
+                        throw APIError.server(status: status, error: body)
+                    }
+                }
+            }
+            if choice != .messages {
+                _ = try await client.setupAutonomy(name, then: choice.then)
+                guard current() else { return }
+            }
             if let shown = self.settings, shown.cloudCap.value != cap {
                 let answer = try await client.saveSetting(name, field: .cloudCap, value: cap.map(SettingValue.double) ?? .null,
                                                           expect: shown.value(for: .cloudCap))
                 guard current() else { return }
                 self.settings = answer.settings
                 self.capText = Budget.text(answer.settings.cloudCap.value)
+            }
+            if choice == .messages {
+                _ = try await client.setupAutonomy(name, then: choice.then)
+                guard current() else { return }
+            }
+            if state.autonomy == AloneChoice.messages.rawValue, choice == .talk {
+                setup.edit { $0.autonomy = choice.rawValue }
             }
             setup.go(to: .hello)
         }

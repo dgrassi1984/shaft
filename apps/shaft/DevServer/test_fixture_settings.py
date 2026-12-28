@@ -62,6 +62,12 @@ class FixtureSettingsTest(unittest.TestCase):
                     self.assertEqual(saved["notes"], ["nothing to change"] if field == "model" else [])
                     settings = saved["settings"]
                     self.assertEqual(settings[field]["value"], value)
+                self.assertEqual(settings["wake_on_messages"], {"value": False, "min_minutes": 5, "per_day": 20})
+                self.assertIs(settings["wake_on_messages"]["value"], False)
+                saved = api(path, "POST", {"field": "wake_on_messages", "value": True, "expect": False})
+                self.assertEqual(saved["applies"], "now")
+                self.assertIs(saved["settings"]["wake_on_messages"]["value"], True)
+                self.assertIs(api(path)["wake_on_messages"]["value"], True)
                 self.assertEqual(core.instance_root("tundra"), base / "instances" / "tundra")
                 self.assertEqual(opconfig.instance_root("tundra"), base / "instances" / "tundra")
                 self.assertEqual(core._tool_settings("tundra")["channel"], "telegram")

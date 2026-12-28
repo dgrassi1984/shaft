@@ -35,6 +35,7 @@ public struct InstanceSettings: Codable, Sendable, Equatable {
     public var model: Model
     public var effort: Effort
     public var wakeInterval: WakeInterval
+    public var wakeOnMessages: WakeOnMessages?  // nil from older servers
     public var cloudCap: CloudCap
     public var channel: Channel
     public var operatorName: OperatorName
@@ -94,6 +95,12 @@ public struct InstanceSettings: Codable, Sendable, Equatable {
         public var effective: Int
     }
 
+    public struct WakeOnMessages: Codable, Sendable, Equatable {
+        public var value: Bool
+        public var minMinutes: Int
+        public var perDay: Int
+    }
+
     public struct CloudCap: Codable, Sendable, Equatable {
         public var value: Double?
         public var spentToday: Double
@@ -123,6 +130,7 @@ public struct InstanceSettings: Codable, Sendable, Equatable {
         case .model: .string(model.value)
         case .effort: effort.value.map(SettingValue.string) ?? .null
         case .wakeInterval: .int(wakeInterval.value)
+        case .wakeOnMessages: wakeOnMessages.map { .bool($0.value) } ?? .null
         case .cloudCap: cloudCap.value.map(SettingValue.double) ?? .null
         case .channel: .string(channel.value)
         case .operatorName: .string(operatorName.value)
@@ -137,6 +145,7 @@ public struct InstanceSettings: Codable, Sendable, Equatable {
 public enum SettingField: String, Codable, Sendable, CaseIterable {
     case model, effort, channel
     case wakeInterval = "wake_interval"
+    case wakeOnMessages = "wake_on_messages"
     case cloudCap = "cloud_cap"
     case operatorName = "operator_name"
     case voiceMode = "voice_mode"
@@ -155,6 +164,7 @@ public enum SettingField: String, Codable, Sendable, CaseIterable {
 /// A scalar JSON value. `.null` explicitly unsets effort or the cloud-cap override.
 public enum SettingValue: Codable, Sendable, Equatable {
     case string(String)
+    case bool(Bool)
     case int(Int)
     case double(Double)
     case null
@@ -163,6 +173,7 @@ public enum SettingValue: Codable, Sendable, Equatable {
         let container = try decoder.singleValueContainer()
         if container.decodeNil() { self = .null }
         else if let value = try? container.decode(String.self) { self = .string(value) }
+        else if let value = try? container.decode(Bool.self) { self = .bool(value) }
         else if let value = try? container.decode(Int.self) { self = .int(value) }
         else { self = .double(try container.decode(Double.self)) }
     }
@@ -171,6 +182,7 @@ public enum SettingValue: Codable, Sendable, Equatable {
         var container = encoder.singleValueContainer()
         switch self {
         case .string(let value): try container.encode(value)
+        case .bool(let value): try container.encode(value)
         case .int(let value): try container.encode(value)
         case .double(let value): try container.encode(value)
         case .null: try container.encodeNil()
