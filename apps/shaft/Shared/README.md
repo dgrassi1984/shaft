@@ -26,8 +26,11 @@ Everything here compiles for iOS and macOS; what differs per platform sits behin
 
 Voice mode sends after a pause of 1.5 seconds by default. Tap **Send** to send sooner, or turn off
 **Send when I pause** to send by hand. Talking over a reply stops it and starts the next turn. A cough or another sound
-that is no word pauses the voice, which goes on from the same point after 0.6 seconds of quiet; a single word other than
-"no", "wait" and the like keeps it silent until the transcriber confirms it. To add something without stopping it, tap
+that is no word pauses the voice, which goes on from the same point after 0.6 seconds of quiet (0.3 where Apple's
+on-device sound classifier hears a cough, a sneeze or a laugh); while the instance is still thinking or writing, it
+changes nothing. A single word other than "no", "wait" and the like keeps the voice silent until the transcriber confirms
+it, or the classifier is certain it was such a sound. On the Watch the reply waits, however long the sound, until its
+words are known. Co-work does not pause: such sounds no longer stop it. To add something without stopping it, tap
 **Add** or begin with "add" ("aggiungi" in Italian): the speech waits while you talk and then goes on, and the instance
 reads your words at its next step, or answers them right after the reply.
 

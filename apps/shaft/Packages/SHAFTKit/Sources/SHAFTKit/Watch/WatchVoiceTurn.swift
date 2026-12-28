@@ -5,8 +5,8 @@ import Foundation
 ///
 /// watchOS has no speech recogniser, so what was said is known only once the iPhone has had the whole utterance
 /// transcribed. An interruption cannot wait for that: a voice over the reply holds the reply at once, and the held reply
-/// goes on if it was no interruption. What tells is the sound itself: its own voice stops when the reply is held, yours
-/// goes on. Only a sound that ends with the hold (a short word, or its own voice) is judged by its words.
+/// goes on from there if it was no interruption: a cough or a laugh, however long, or its own voice (issue 543). Its own
+/// voice stops when the reply is held, yours goes on: then its words are yours even if they are the reply's.
 struct WatchVoiceTurn: Sendable {
     enum State: Equatable, Sendable {
         case listening
@@ -40,7 +40,9 @@ struct WatchVoiceTurn: Sendable {
     /// The reply is held since then, for this utterance, and how much voice went on after it.
     private var heldAt: TimeInterval?
     private var afterHold: TimeInterval = 0
-    /// It ended with the hold: its words say whose it was.
+    /// The reply waits for what was said: it goes on if that was nothing.
+    private var held = false
+    /// It ended with the hold, so its words may be the reply's own.
     private var doubtful = false
     /// It began over the reply; and the reply ended meanwhile, so there is nothing to go on with.
     private(set) var overReply = false
@@ -92,6 +94,7 @@ struct WatchVoiceTurn: Sendable {
             state = .hearing
             guard over else { return [.begin] }
             heldAt = at
+            held = true
             overReply = true
             return [.holdSpeech, .begin]
         case .hearing:
@@ -99,8 +102,8 @@ struct WatchVoiceTurn: Sendable {
             if let heldAt {
                 if voice, at - heldAt > Self.tail { afterHold += Self.frameS }
                 if afterHold >= Self.yours {
-                    self.heldAt = nil
-                    return [.stopSpeech]
+                    self.heldAt = nil                    // no longer its own voice: the longer pause ends it
+                    return []
                 }
                 guard at - last >= Self.doubtfulEnd else { return [] }
                 doubtful = true
@@ -112,20 +115,20 @@ struct WatchVoiceTurn: Sendable {
         }
     }
 
-    /// What the utterance said: nil when it could not be transcribed.
+    /// What the utterance said: empty when there were no words in it, nil when it could not be transcribed.
     mutating func heard(_ text: String?) -> [Action] {
         guard state == .understanding else { return [] }
-        let doubtful = doubtful, overReply = overReply, replyOver = replyOver, peak = peak
+        let doubtful = doubtful, held = held, overReply = overReply, replyOver = replyOver, peak = peak
         forget()
         let words = Self.words(text ?? "")
-        if doubtful {
-            if words.isEmpty || isOwn(words) {
-                overSpeech = max(overSpeech, peak * 1.5)
-                state = replyOver ? .listening : .speaking
-                return [.resumeSpeech]
-            }
+        let noise = text != nil && words.allSatisfy(SpokenNoise.isNoise)
+        if held, noise || doubtful && (words.isEmpty || isOwn(words)) {
+            // What may be its own voice raises the mark; a loud cough written down as one must not make it deaf to you.
+            if doubtful, words.isEmpty || !noise { overSpeech = max(overSpeech, peak * 1.5) }
+            state = replyOver ? .listening : .speaking
+            return [.resumeSpeech]
         }
-        let stop: [Action] = doubtful ? [.stopSpeech] : []
+        let stop: [Action] = held ? [.stopSpeech] : []
         guard let text, !words.isEmpty, !(overReply && Self.stopWords.contains(words.joined(separator: " "))) else {
             state = .listening
             return stop
@@ -193,6 +196,7 @@ struct WatchVoiceTurn: Sendable {
         heldAt = nil
         afterHold = 0
         doubtful = false
+        held = false
         overReply = false
         replyOver = false
     }

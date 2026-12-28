@@ -203,6 +203,21 @@ extension CoworkTests {
         do { let stops = speech.shouldStop(for: .init(text: "Wisp!", isFinal: false, at: 11.3), name: "wisp"); #expect(stops) }
     }
 
+    /// Issue 543: a long hum, or a cough written down as a word, stopped the reply and it never went on.
+    @Test func aNoiseDoesNotStopPlayback() {
+        var speech = CoworkSpeechInterruption(playbackStartedAt: 10)
+        let hum = speech.shouldStop(for: .init(text: "Ehm", isFinal: false, at: 12, audio: 10.5...11.9), name: "wisp")
+        #expect(!hum)
+        let cough = HeardSound(during: 13...13.5, noise: 0.9, name: "cough", speech: 0.05)
+        let word = TranscriptEvent(text: "Tosca", isFinal: false, at: 14.5, audio: 13...14.2)
+        let coughed = speech.shouldStop(for: word, name: "wisp", sounds: [cough])
+        #expect(!coughed)
+        let said = speech.shouldStop(for: word, name: "wisp")
+        #expect(said)
+        let command = speech.shouldStop(for: .init(text: "basta", isFinal: false, at: 14.5, audio: 13...13.4), name: "wisp", sounds: [cough])
+        #expect(command)
+    }
+
     @Test(arguments: [
         "Example will tell you about the next steps we should take together now.",
         "Example will tell you about the best steps we should take together now.",

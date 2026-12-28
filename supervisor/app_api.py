@@ -1693,8 +1693,8 @@ def _voice_utf8(value: str) -> None:
 
 
 VOICE_LOG_KINDS = ("barge", "echo", "stop", "add", "resume")
-VOICE_LOG_FIELDS = ("kind", "state", "heard", "playing", "route", "words", "matched", "lag_s", "held_s", "confidence", "level_db",
-                    "volume", "at_s")
+VOICE_LOG_FIELDS = ("kind", "state", "heard", "playing", "route", "words", "matched", "lag_s", "held_s", "confidence", "sound",
+                    "sound_sure", "decided", "level_db", "volume", "at_s")
 
 
 def _voice_log(req: Request, n: str) -> Response:

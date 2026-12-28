@@ -1303,8 +1303,9 @@ except for `why: "end"`, cleared or retried turns, or if Talk has since closed.
 - **Body:** `{"cid": str, "rows": [object]}`, at most 50 rows. Each row requires `kind` (`"barge"`, `"echo"`,
   `"stop"`, `"add"` or `"resume"`: a sound that was no word held the speech, which then went on). Other retained fields
   are `state`, `heard`, `playing`, `route`, `words`, `matched`, `lag_s`, `held_s` (how long it was held), `confidence`
-  (the transcriber's, 0 to 1), `level_db`, `volume` and `at_s`. Strings are cut to 300 characters and numbers must be
-  finite. Unknown keys are dropped.
+  (the transcriber's, 0 to 1), `sound` and `sound_sure` (a cough, laugh or the like that the app's sound classifier
+  heard there, and how surely, 0 to 1), `decided` (`"words"` or `"sound"`: what settled it, on a row with `held_s`),
+  `level_db`, `volume` and `at_s`. Strings are cut to 300 characters and numbers must be finite. Unknown keys are dropped.
 - **Response 200:** `{"kept": n}` with the number of rows saved. The server periodically trims to the latest 5000 rows in
   `voice_audio.jsonl` under the supervisor's state directory, with `ts`, `instance` and `chat` on each row.
 - **Errors:** `400 bad_request` for an invalid body or row, including strings that cannot be encoded as UTF-8.

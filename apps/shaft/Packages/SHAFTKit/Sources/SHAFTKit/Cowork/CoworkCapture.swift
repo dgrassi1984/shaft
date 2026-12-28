@@ -162,8 +162,16 @@ public struct CoworkSpeechInterruption {
         self.playbackStartedAt = playbackStartedAt
     }
 
+    /// A cough, a hum or a laugh, however long: written down as one, or as half a word where the sound was one (543).
+    private static func isNoise(_ event: TranscriptEvent, _ sounds: [HeardSound]) -> Bool {
+        if VoiceTurn.isOnlyNoise(event.text) { return true }
+        guard VoiceTurn.wordCount(event.text) == 1, event.confidence ?? 0 < VoiceTurn.surelyHeard,
+              let audio = event.audio else { return false }
+        return HeardSound.noise(in: sounds, during: audio) != nil
+    }
+
     public mutating func shouldStop(for event: TranscriptEvent, name: String,
-                                    ownVoice: CoworkOwnVoice = CoworkOwnVoice()) -> Bool {
+                                    ownVoice: CoworkOwnVoice = CoworkOwnVoice(), sounds: [HeardSound] = []) -> Bool {
         let audio = event.audio ?? event.at...event.at
         guard audio.upperBound >= playbackStartedAt,
               event.text.contains(where: { $0.isLetter || $0.isNumber }) else { return false }
@@ -179,7 +187,7 @@ public struct CoworkSpeechInterruption {
         }
         // A command among them counts even if the rest is a close match.
         if CoworkCapture.stopsSpeech(others.map(\.1).joined(separator: " "), name: name) { return true }
-        if match.isEcho { return false }
+        if match.isEcho || Self.isNoise(event, sounds) { return false }
         let start = max(audio.lowerBound, playbackStartedAt)
         if match.matched > 0 {
             guard timed else { return match.longestOther >= Self.mixedInterruptionWords && audio.upperBound - start >= 1 }

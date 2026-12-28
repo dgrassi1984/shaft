@@ -74,14 +74,35 @@ struct WatchVoiceTurnTests {
         }
     }
 
-    /// Yours goes on after the reply is held: it is stopped at once, before anything is transcribed.
+    /// The reply is silent from the first moment, and is given up once what you said is known.
     @Test func yourVoiceOverTheReplyStopsIt() {
         var talk = Talk()
         talk.speaking("Domani piove tutto il giorno.")
         #expect(talk.sound(0.05, 0.3) == [.holdSpeech, .begin])
-        #expect(talk.sound(0.05, 0.6) == [.stopSpeech])
+        #expect(talk.sound(0.05, 0.6) == [])
         #expect(talk.sound(0.001, 2) == [.finish])
-        #expect(talk.turn.heard("E dopodomani?") == [.send("E dopodomani?")])
+        #expect(talk.turn.heard("E dopodomani?") == [.stopSpeech, .send("E dopodomani?")])
+    }
+
+    /// Issue 543: a cough or a laugh longer than 0.3 s stopped the reply for good before it was known to be one.
+    @Test(arguments: ["", "Ehm.", "Mmh"])
+    func aLongCoughOverTheReplyLetsItGoOn(heard: String) {
+        var talk = Talk()
+        talk.speaking("Domani piove tutto il giorno.")
+        #expect(talk.sound(0.05, 1.2) == [.holdSpeech, .begin])
+        #expect(talk.sound(0.001, 2) == [.finish])
+        #expect(talk.turn.heard(heard) == [.resumeSpeech])
+        #expect(talk.turn.state == .speaking)
+        #expect(talk.sound(0.05, 0.3) == [.holdSpeech, .begin])       // and it still hears you as before
+    }
+
+    /// The transcription failed: it may have been you, so the reply does not talk over you again.
+    @Test func whatCouldNotBeTranscribedStopsTheReply() {
+        var talk = Talk()
+        talk.speaking("Domani piove tutto il giorno.")
+        _ = talk.sound(0.05, 1.2) + talk.sound(0.001, 2)
+        #expect(talk.turn.heard(nil) == [.stopSpeech])
+        #expect(talk.turn.state == .listening)
     }
 
     /// You may repeat what it just said: what goes on after the hold is yours whatever the words.
@@ -89,7 +110,7 @@ struct WatchVoiceTurnTests {
         var talk = Talk()
         talk.speaking("Domani piove tutto il giorno.")
         _ = talk.sound(0.05, 1) + talk.sound(0.001, 2)
-        #expect(talk.turn.heard("Domani piove") == [.send("Domani piove")])
+        #expect(talk.turn.heard("Domani piove") == [.stopSpeech, .send("Domani piove")])
     }
 
     /// #418 on the watch: its own voice in the microphone ends when the reply is held. The reply goes on, nothing is

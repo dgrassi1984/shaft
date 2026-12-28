@@ -256,6 +256,10 @@ public struct VoiceSoundRow: Sendable, Equatable, Encodable {
     /// `resume`: how long the speech was held before it went on, and how sure the transcriber was of what it had heard.
     public var held_s: Double?
     public var confidence: Double?
+    /// `HeardSound`: what the sound was, when it was no speech, how surely, and whether that settled it or the words did.
+    public var sound: String?
+    public var sound_sure: Double?
+    public var decided: String?
     /// Filled in by the session: the audio route, the microphone's level and the playback volume then.
     public var route: String?
     public var level_db: Double?

@@ -143,6 +143,8 @@ public enum VoiceInput: Sendable, Equatable {
     /// The microphone last picked up a voice at this time (`VoiceActivityMeter`), before the transcriber has any word
     /// of it. Sent before a tick whenever it changed; a source that cannot tell sends none.
     case voiced(until: TimeInterval)
+    /// What a moment of the sound was (`HeardSound`). Sent before a tick; a source that cannot tell sends none.
+    case sound(HeardSound)
     /// The clock moved on. The conductor sends one at least every 100 ms.
     case tick(at: TimeInterval)
     /// The send of your turn answered (§6); `said` is its status line.
@@ -249,6 +251,8 @@ public protocol TranscriptSource: AnyObject, Sendable {
     /// The loudest the microphone picked up in the last moments (RMS, 0…1), after echo cancellation; nil when the
     /// source cannot tell.
     var recentLevel: Float? { get }
+    /// What the sound was in the windows that ended after `time`, oldest first; none when the source cannot tell.
+    func sounds(after time: TimeInterval) -> [HeardSound]
     /// Whether it also measures how you say things (`manner`). Off: nothing is measured.
     func measureManner(_ on: Bool)
     /// How a turn was said, from the same sound; nil when that is off, was not clear enough, or cannot be told here.
@@ -259,6 +263,7 @@ public extension TranscriptSource {
     func finish() async { await stop() }
     var voicedUntil: TimeInterval? { nil }
     var recentLevel: Float? { nil }
+    func sounds(after time: TimeInterval) -> [HeardSound] { [] }
     func measureManner(_ on: Bool) {}
     func manner(of turn: SaidTurn) -> SpokenManner? { nil }
 }

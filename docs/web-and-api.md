@@ -1202,7 +1202,7 @@ set by `SHAFT_APP_API_FIXTURES`.
   `voice_mode` per instance; Settings has `voice_mode` and `voice_effort`; `/app/v1/voices/…` holds each instance's
   voice per language. In CarPlay, **Auto** sends after a pause of 1.5 seconds by default. **Manual** waits for **Send**.
   Talking over a reply stops it and starts the next turn; a cough or another sound that is no word only pauses the voice,
-  which goes on from the same point. If the assigned voice is unavailable, CarPlay announces
+  which goes on from the same point, and leaves a reply still being written alone. If the assigned voice is unavailable, CarPlay announces
   the substitute once. See [the contract](app-api.md#61-get-appv1chatnstream--the-reply-as-it-streams).
 - **Unread and the badge.** Native apps and the PWA share the operator's marks in
   `.supervisor/web/seen.json`. A conversation is unread when its newest instance timestamp is later than its mark,

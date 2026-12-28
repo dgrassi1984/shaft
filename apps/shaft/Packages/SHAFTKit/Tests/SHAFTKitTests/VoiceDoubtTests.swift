@@ -350,6 +350,175 @@ struct VoiceDoubtTests {
         #expect(timeline.played(until: 7) == [3...4.7, 6.5...7])
     }
 
+    // MARK: The sound itself
+
+    /// Windows of 0.5 s every 0.1 s, as the classifier gives them.
+    private func sound(_ range: ClosedRange<Double>, noise: Double, speech: Double = 0.05) -> [VoiceInput] {
+        stride(from: range.lowerBound, through: range.upperBound, by: 0.1).map {
+            .sound(HeardSound(during: $0...($0 + 0.5), noise: noise, name: "cough", speech: speech))
+        }
+    }
+
+    @Test func aCoughLetsTheSpeechGoOnSooner() {
+        var turn = speaking()
+        _ = run(&turn, sound(3.4...3.5, noise: 0.95))
+        #expect(turn.handle(heard("Ehm", 4)) == [.holdSpeaking(true)])
+        #expect(run(&turn, ticks(4.1...4.2)) == [])
+        #expect(turn.handle(.tick(at: 4.35)) == [.holdSpeaking(false)])
+        let row = turn.takeSoundRows().last
+        #expect(row?.kind == .resume)
+        #expect(row?.decided == "sound")
+        #expect(row?.sound == "cough")
+        #expect(row?.sound_sure == 0.95)
+    }
+
+    /// A cough written down as half a word waited for the final result, seconds later, or stopped the speech.
+    @Test func aCoughWrittenAsAWordLetsItGoOn() {
+        var turn = speaking()
+        _ = run(&turn, sound(3.4...3.5, noise: 0.95))
+        #expect(turn.handle(heard("Tosca", 4)) == [.holdSpeaking(true)])
+        #expect(run(&turn, ticks(4.1...4.8)) == [.holdSpeaking(false)])
+        #expect(turn.takeSoundRows().last?.decided == "sound")
+        // Its final result is no surer of it: the speech is not held again.
+        #expect(turn.handle(heard("Tosca.", 7, final: true, sure: 0.6, said: 3.4...3.7)) == [])
+        #expect(run(&turn, ticks(7.1...10)) == [])
+        #expect(turn.state == .speaking)
+    }
+
+    /// The classifier can be wrong ("Zitto." was a cough to it once): the transcriber's word wins.
+    @Test func aWordTheFinalResultIsSureOfStopsItAllTheSame() {
+        var turn = speaking()
+        _ = run(&turn, sound(3.4...3.5, noise: 0.95))
+        _ = turn.handle(heard("Roma", 4))
+        #expect(run(&turn, ticks(4.1...4.8)) == [.holdSpeaking(false)])
+        #expect(turn.handle(heard("Roma.", 6, final: true, sure: 0.95, said: 3.4...3.7)).contains(.stopReply))
+        #expect(run(&turn, ticks(6.1...9)).contains(.send(text: "Roma.")))
+    }
+
+    @Test func aWordAfterACoughTakesBothBack() {
+        var turn = speaking()
+        _ = run(&turn, sound(3.4...3.5, noise: 0.95))
+        _ = turn.handle(heard("Roma", 4))
+        _ = run(&turn, ticks(4.1...4.8))
+        #expect(turn.handle(heard("Roma invece", 5, said: 3.4...4.7)).contains(.showTranscript("Roma invece")))
+        #expect(turn.state == .userTalking)
+    }
+
+    @Test(arguments: ["no", "aspetta", "ok", "sì", "zitto", "stop", "basta"])
+    func noSoundOverridesAWordPeopleInterruptWith(word: String) {
+        for silent in [false, true] {
+            var turn = silent ? thinking() : speaking()
+            _ = run(&turn, sound(3.4...3.5, noise: 0.99))
+            #expect((turn.handle(heard(word, 4)) + run(&turn, ticks(4.1...4.8))).contains(.stopReply), "\(word) \(silent)")
+        }
+    }
+
+    @Test func twoWordsAreYoursWhateverTheSound() {
+        var turn = speaking()
+        _ = run(&turn, sound(3.4...3.5, noise: 0.99))
+        #expect(turn.handle(heard("Roma invece", 4)).contains(.stopReply))
+    }
+
+    /// Between the two marks the sound does not decide before the final result; then it does where that is unsure.
+    @Test(arguments: [(0.6, false), (0.92, true)])
+    func aLessCertainCoughWaitsForTheFinalResult(sure: Double, stops: Bool) {
+        var turn = speaking()
+        _ = run(&turn, sound(3.4...3.5, noise: 0.75))
+        _ = turn.handle(heard("Tosca", 4))
+        #expect(run(&turn, ticks(4.1...6)) == [])
+        let actions = turn.handle(heard("Tosca.", 6.1, final: true, sure: sure, said: 3.4...3.7)) + run(&turn, ticks(6.2...7))
+        #expect(actions.contains(.stopReply) == stops)
+        #expect(actions.contains(.holdSpeaking(false)))
+    }
+
+    @Test func speechBesideTheCoughLeavesItToTheWords() {
+        var turn = speaking()
+        _ = run(&turn, sound(3.4...3.5, noise: 0.95, speech: 0.6))
+        _ = turn.handle(heard("Roma", 4))
+        #expect(run(&turn, ticks(4.1...5)) == [])
+        #expect(turn.handle(heard("Roma.", 6, final: true, sure: 0.6, said: 3.4...3.7)).contains(.stopReply))
+    }
+
+    @Test func aCoughSomewhereElseSaysNothingOfTheWord() {
+        var turn = speaking()
+        _ = run(&turn, sound(1.0...1.5, noise: 0.95))
+        _ = turn.handle(heard("Roma", 4))
+        #expect(run(&turn, ticks(4.1...5)) == [])
+    }
+
+    // MARK: While it thinks, and while its text is still coming
+
+    /// Your turn is sent; nothing of the reply yet.
+    private func thinking() -> VoiceTurn {
+        var turn = VoiceTurn(tuning: testTuning, language: .it, instanceName: "Tundra", chunker: { SpeechChunker(language: .it) })
+        _ = turn.run(.start(at: 0), heard("Cosa ho domani", 0.8, final: true), .submit(at: 1), .tick(at: 3.9))
+        precondition(turn.state == .thinking)
+        return turn
+    }
+
+    /// The sound that fills a long wait comes back with the silence.
+    private func isWaitingSound(_ action: VoiceAction) -> Bool { if case .waitingSound = action { true } else { false } }
+
+    /// 30 of 35 interruptions in the record came while it was silent: there a cough stopped the reply being written.
+    @Test(arguments: ["Ehm", "M", "mma"])
+    func aNoiseWhileItThinksLeavesTheReplyAlone(noise: String) {
+        var turn = thinking()
+        let actions = turn.handle(heard(noise, 4)) + run(&turn, ticks(4.1...5))
+        #expect(actions.filter { !isWaitingSound($0) } == [.holdSpeaking(true), .holdSpeaking(false)])
+        #expect(turn.handle(heard(noise + ".", 6, final: true, sure: 0.5, said: 3.4...3.7)) == [])
+        #expect(run(&turn, ticks(6.1...7)) == [])
+        #expect(turn.state == .thinking)
+        #expect(turn.takeSoundRows().map(\.kind) == [.resume])
+    }
+
+    @Test func aCoughWrittenAsAWordWhileItThinksLeavesTheReplyAlone() {
+        var turn = thinking()
+        _ = run(&turn, sound(3.4...3.5, noise: 0.95))
+        #expect(turn.handle(heard("Tosca", 4)) == [.holdSpeaking(true)])
+        #expect(run(&turn, ticks(4.1...5)).filter { !isWaitingSound($0) } == [.holdSpeaking(false)])
+        #expect(turn.state == .thinking)
+    }
+
+    /// What is written meanwhile is spoken from its beginning, once, when the noise is over.
+    @Test func theTextThatComesDuringANoiseIsSpokenAfterIt() {
+        var turn = thinking()
+        _ = turn.handle(heard("Ehm", 4))
+        let coming = turn.handle(stream(.draft, 4.2, text: "Domani hai la riunione alle nove. Poi il pranzo con i colleghi. Altro."))
+        let spoken = coming.compactMap { if case .speak(_, let text, _) = $0 { text } else { nil } }
+        #expect(spoken == ["Domani hai la riunione alle nove.", "Poi il pranzo con i colleghi."])
+        let after = run(&turn, ticks(4.3...5))
+        #expect(after.contains(.holdSpeaking(false)))
+        #expect(!after.contains(.stopReply))
+        #expect(turn.handle(.speechStarted(id: 1, at: 5.1)).contains(.state(.speaking)))
+    }
+
+    /// Between two steps everything written was spoken, and more is to come.
+    @Test func aNoiseBetweenTwoStepsLosesNothing() {
+        var turn = speaking()
+        _ = turn.run(stream(.stepEnd, 4), .speechFinished(id: 1, at: 9), .speechStarted(id: 2, at: 9), .speechFinished(id: 2, at: 10))
+        #expect(turn.state == .speaking || turn.state == .thinking)
+        let noise = turn.handle(heard("Ehm", 12)) + run(&turn, ticks(12.1...13))
+        #expect(noise == [.holdSpeaking(true), .holdSpeaking(false)])
+        let more = turn.handle(stream(.draft, 14, text: "Ho finito il controllo. Tutto a posto."))
+        #expect(more.contains { if case .speak(_, "Ho finito il controllo.", _) = $0 { true } else { false } })
+    }
+
+    @Test func theReplyEndingDuringANoiseEndsTheHold() {
+        var turn = thinking()
+        _ = turn.handle(heard("Ehm", 4))
+        let actions = turn.handle(stream(.end, 4.2))
+        #expect(actions.contains(.holdSpeaking(false)))
+        #expect(turn.state == .listening)
+        #expect(!run(&turn, ticks(4.3...8)).contains { if case .send = $0 { true } else { false } })
+    }
+
+    @Test func aWordWhileItThinksStillStopsItAtOnce() {
+        var turn = thinking()
+        #expect(turn.handle(heard("Roma", 4)).contains(.stopReply))
+        var hummed = thinking()
+        #expect(hummed.handle(heard("Ehm Roma", 4)).contains(.stopReply))
+    }
+
     @Test func withoutAutoSendANoiseIsForgottenAndAWordStops() {
         var turn = speaking(autoSend: false)
         _ = turn.handle(heard("Ehm", 4))

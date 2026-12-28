@@ -179,12 +179,16 @@ public final class VoiceSession {
         try await startCapture()
         runner = Task { [weak self] in await self?.run() }
         tasks.append(Task { [transcriber] in
-            var voiced: TimeInterval?
+            var voiced: TimeInterval?, classified = -TimeInterval.infinity
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(100))
                 if let until = transcriber.voicedUntil, until != voiced {
                     voiced = until
                     post.yield(.voiced(until: until))
+                }
+                for sound in transcriber.sounds(after: classified) {
+                    classified = max(classified, sound.during.upperBound)
+                    post.yield(.sound(sound))
                 }
                 post.yield(.tick(at: VoiceClock.now()))
             }
