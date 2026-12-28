@@ -50,6 +50,7 @@ public struct ChoiceAnswerRequest: Codable, Sendable, Equatable {
     public let mid: String
     public let text: String?
     public let mail: MailEdit?
+    public var surface: MessageSurface? = nil
 
     public init(cid: String, file: String, picked: [Int], other: String?, text: String? = nil, mail: MailEdit? = nil,
                 mid: String = OutgoingMessage.newMid()) {

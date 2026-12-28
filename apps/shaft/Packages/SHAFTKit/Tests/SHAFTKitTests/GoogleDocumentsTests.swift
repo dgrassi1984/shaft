@@ -111,7 +111,7 @@ struct GoogleDocumentsTests {
         for (request, index) in zip(requests, [0, 0, 1]) {
             let body = try #require(request.json)
             #expect(body["picked"] as? [Int] == [index])
-            #expect(Set(body.keys) == ["cid", "file", "mid", "picked"])
+            #expect(Set(body.keys) == ["cid", "file", "mid", "picked", "surface"])
         }
     }
 
