@@ -1164,6 +1164,18 @@ def delivery(answer: str) -> tuple[str, str]:
     return _delivery_kind(parts), parts.shown
 
 
+def in_cowork(chat: dict, surface: dict | None) -> bool:
+    """Whether what the operator says in `chat` from this screen is said in Co-work, at his Mac. Its thread opens on the
+    other devices too, where it is an ordinary Talk: told both "he is at his Mac" and "he writes from his iPhone", the
+    instance had two answers to where he is (#559). An app that does not name its screen counts as the Mac."""
+    return bool(chat.get("cowork")) and (surface or screens.UNKNOWN).get("on") in ("mac", "unknown")
+
+
+def _last_spoken(turns: list[dict]) -> dict:
+    """The last of these turns the operator said aloud: a message typed on another device meanwhile moves no Talk."""
+    return next((t for t in reversed(turns) if t["role"] == "user" and t.get("via") == "voice"), {})
+
+
 def _delivery_kind(parts: delivery_tags.Parts) -> str:
     if not parts.lead:
         return "voice" if _speakable(parts.aloud) else "note"
@@ -1662,11 +1674,12 @@ def _model_body(sel: dict | None) -> dict:
 
 
 def warm_voice(chat: dict, text: str = "", over: bool = False, *, changed: bool = False,
-               stale: Callable[[], bool] = lambda: False) -> None:
+               stale: Callable[[], bool] = lambda: False, surface: dict | None = None) -> None:
     """Prepare the voice process with the next reply's request, all but the message to come. `text`: what the operator
     has said so far of it, for which memory is searched already. `over`: he closed Talk, so nothing waits for him.
     `changed`: a spoken answer was interrupted, so the open session needs the updated history. `stale`: asked last thing
-    before the request, which waits up to two minutes: nothing may wait for it, so no lock is held."""
+    before the request, which waits up to two minutes: nothing may wait for it, so no lock is held. `surface`: the
+    screen he talks from, so what is prepared is what the reply will ask for (in_cowork)."""
     from . import voices
     name = chat["instance"]
     try:
@@ -1681,7 +1694,7 @@ def warm_voice(chat: dict, text: str = "", over: bool = False, *, changed: bool 
                                             **({"changed": True} if changed else {}),
                                             **_model_body(chat.get("model_once") or chat.get("model")),
                                             **({"text": text} if text else {}),
-                                            **({"cowork": True} if chat.get("cowork") else {}),
+                                            **({"cowork": True} if in_cowork(chat, surface) else {}),
                                             **({"tones": True} if voices.tones_wanted(name) else {})}, timeout=120)
         if status != 200:
             log(f"{name}: voice session not warmed (API {status}: {body.get('error', {}).get('message', '')})")
@@ -1946,6 +1959,7 @@ class Relay:
         self.watch_mids: list[str] = []             # turns that started this reply
         self.fallback = ""                             # the model that answered when the picked plan failed
         self.voiced: bool | None = None                # whether it was asked for aloud (_run)
+        self.in_cowork: bool | None = None             # and in Co-work, at the Mac (_run)
         self.aloud: str | None = None                  # spoken text when it differs from the saved answer
         self.upto: int | None = None                   # how many turns its request was built from (_run)
         self.position: dict | None = None              # first report, under the chat lock until _finish saves it
@@ -2069,7 +2083,9 @@ def _run(relay: Relay) -> None:
     with _lock(cid):
         chat = load(cid)
         relay.voiced = voiced = spoken(chat)
-        cowork = bool(chat.get("cowork"))
+        cowork = bool(chat.get("cowork"))           # its tags are never shown, whoever wrote one
+        surface = _reply_surface(chat)
+        relay.in_cowork = in_cowork(chat, surface)
         toned = voiced and voices.tones_wanted(chat["instance"])        # its voice can say a sentence in a tone
         # Nor a tone mark (tones), in any spoken reply; the asterisks of a word leant on, only when it was told of them
         unmarked = (lambda line: tones.strip(line, toned)) if voiced else (lambda line: line)
@@ -2090,11 +2106,11 @@ def _run(relay: Relay) -> None:
     try:
         relay.conn = conn = _api_conn(3600)
         body = {"model": chat["instance"], "messages": _api_messages(chat), "stream": True,
-                "surface": _reply_surface(chat),
+                "surface": surface,
                 **_model_body(chat["reply"].get("model"))}
         if spoken(chat):                            # the API tells the instance it is heard aloud
             body["voice"] = True
-            if chat.get("cowork"):                  # ... in Co-work: it answers with a delivery tag
+            if relay.in_cowork:                     # ... in Co-work: it answers with a delivery tag
                 body["cowork"] = True
             if toned:                                   # ... in a voice that can say a sentence in a tone
                 body["tones"] = True
@@ -2313,7 +2329,7 @@ def _voice_reply_heard(chat: dict, k: int, turn: dict, asked: list[dict], follow
     closed = turn.get("talk_closed")
     if closed == "before":
         return False
-    if chat.get("cowork"):
+    if turn.get("delivery") or in_cowork(chat, _last_spoken(asked).get("surface")):
         return listened or live
     if any(mid.startswith("watch-") for t in asked for mid in (t.get("mid"), *(t.get("mids") or [])) if mid):
         return live or receipts.known(chat["instance"], {"kind": "chat", "chat": chat["id"], "k": k},
@@ -2361,7 +2377,8 @@ def voice_heard(name: str, cid: str, mid: str, turn_end_s: float, total_s: float
         turn["heard"] = {"turn_end_s": round(turn_end_s, 2), "total_s": round(total_s, 2),
                          **{k: round(float(s), 2) for k, s in (marks or {}).items()}}
         save(chat)
-    row = {"ts": _now(), "instance": name, "chat": cid, "mid": mid, "cowork": bool(chat.get("cowork")), **turn["heard"]}
+    row = {"ts": _now(), "instance": name, "chat": cid, "mid": mid, "cowork": in_cowork(chat, turn.get("surface")),
+           **turn["heard"]}
     log(f"{name}: spoken turn heard after {total_s:.1f}s (its end took {turn_end_s:.1f}s)")
     try:
         with (SUP_DIR / VOICE_TIMINGS).open("a") as f:
@@ -2417,7 +2434,7 @@ _warm_requests: dict[str, tuple[object, bool]] = {}
 
 
 def _run_voice_warm(chat: dict, request: tuple[object, bool] | None, text: str = "", over: bool = False,
-                    *, turn_index: int | None = None) -> None:
+                    *, turn_index: int | None = None, surface: dict | None = None) -> None:
     cid = chat["id"]
 
     def stale() -> bool:
@@ -2426,10 +2443,11 @@ def _run_voice_warm(chat: dict, request: tuple[object, bool] | None, text: str =
     if stale() or not current or current["state"] == "ended" or current.get("clears") != chat.get("clears"):
         return
     if turn_index is None:
-        warm_voice(current, text, over, stale=stale)
+        warm_voice(current, text, over, stale=stale, surface=surface)
     elif (current["state"] == "idle" and not _turn_cleared(current, turn_index)
             and not current["turns"][turn_index].get("retried")):
-        warm_voice(current, changed=True, stale=stale)
+        warm_voice(current, changed=True, stale=stale,
+                   surface=_last_spoken(current["turns"][:turn_index]).get("surface"))
 
 
 def _close_talk(chat: dict) -> None:
@@ -2444,7 +2462,7 @@ def _close_talk(chat: dict) -> None:
         save(chat)
 
 
-def schedule_voice_warm(chat: dict, text: str, over: bool) -> None:
+def schedule_voice_warm(chat: dict, text: str, over: bool, surface: dict | None = None) -> None:
     # Register closing Talk before starting the thread. A position from the previous Talk is stale,
     # even if it is only saved after the over request. Ordinary warm requests share the same generation.
     cid = chat["id"]
@@ -2457,9 +2475,10 @@ def schedule_voice_warm(chat: dict, text: str, over: bool) -> None:
             _talk_live.pop(cid, None)
             if current := load(cid):
                 _close_talk(current)
-    elif text or not chat.get("cowork"):
+    elif text or not in_cowork(chat, surface):
         _renew_talk(cid)
-    threading.Thread(target=_run_voice_warm, args=(chat, request, text, over), daemon=True).start()
+    threading.Thread(target=_run_voice_warm, args=(chat, request, text, over), kwargs={"surface": surface},
+                     daemon=True).start()
 
 
 def _warm_after_position(chat: dict, turn: dict, request: tuple[object, bool] | None) -> None:
@@ -2659,7 +2678,8 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
             if voiced:
                 if parts.aloud != answer:
                     relay.aloud = parts.aloud
-                if not note:
+                at_mac = in_cowork(chat, _reply_surface(chat)) if relay.in_cowork is None else relay.in_cowork
+                if not note and at_mac:             # elsewhere the whole answer is said, as in any Talk
                     how = _delivery_kind(parts)
         from . import maps
         boxes = [] if reply.get("waiting") else maps.shown(chat["instance"], cid, reply.get("maps_started") or reply.get("started"))
