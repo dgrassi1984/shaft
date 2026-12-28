@@ -215,13 +215,16 @@ struct WatchVoiceTurnTests {
         #expect(talk.turn.state == .listening)
     }
 
-    @Test func aBrokenSoundDropsWhatWasBeingSaid() {
+    /// Issue 557: a call, or watchOS taking the microphone, once lost what was being said and what was being written down.
+    @Test func aSoundTakenAwayKeepsWhatWasSaid() {
         var talk = Talk()
         _ = talk.sound(0.001, 1) + talk.sound(0.05, 1)
-        #expect(talk.turn.soundLost() == [.drop])
-        #expect(talk.turn.state == .listening)
-        #expect(talk.turn.heard("Che tempo") == [])
-        _ = talk.sound(0.001, 1) + talk.say("Che tempo fa?")
+        #expect(talk.turn.soundLost() == [])
+        #expect(talk.turn.state == .hearing)
+        #expect(talk.sound(0.05, 1) == [])
+        #expect(talk.sound(0.001, 1.6) == [.finish])
+        #expect(talk.turn.soundLost() == [])
+        #expect(talk.turn.heard("Che tempo fa?") == [.send("Che tempo fa?")])
         #expect(talk.turn.soundLost() == [])
         #expect(talk.turn.state == .waiting)             // its reply still comes
     }
@@ -240,15 +243,129 @@ struct WatchVoiceTurnTests {
         #expect(talk.turn.state == .waiting)
     }
 
-    @Test func aMomentWithoutSoundLosesOnlyWhatIsBeingSaid() {
+    @Test func aMomentWithoutSoundGoesOnWithWhatIsBeingSaid() {
         var talk = Talk()
-        _ = talk.sound(0.001, 1) + talk.sound(0.05, 1)
-        #expect(talk.turn.soundBroke() == [.drop])
-        #expect(talk.turn.state == .listening)
-        talk = Talk()
+        _ = talk.sound(0.001, 1) + talk.sound(0.05, 1) + talk.sound(0.001, 1)
+        #expect(talk.turn.soundBroke() == [])
+        #expect(talk.sound(0.001, 1) == [])                     // the pause is counted anew
+        #expect(talk.sound(0.05, 1) == [])
+        #expect(talk.sound(0.001, 1.6) == [.finish])
+    }
+
+    @Test func aMomentWithoutSoundOverTheReplyStopsItAndDropsOnlyADoubt() {
+        var talk = Talk()
         talk.speaking("Domani piove tutto il giorno.")
         _ = talk.sound(0.05, 0.3)
         #expect(talk.turn.soundBroke() == [.stopSpeech, .drop])
+        #expect(talk.turn.state == .listening)
+        talk = Talk()
+        talk.speaking("Domani piove tutto il giorno.")
+        #expect(talk.sound(0.05, 1) == [.holdSpeech, .begin])
+        #expect(talk.turn.soundBroke() == [.stopSpeech])
+        #expect(talk.turn.state == .hearing)
+    }
+
+    // MARK: - The iPhone does not answer (issue 557: the wrist goes down and only a fragment is sent)
+
+    @Test func whileTheIPhoneIsSilentAPauseEndsNothing() {
+        var talk = Talk()
+        _ = talk.sound(0.001, 1) + talk.sound(0.05, 1)
+        #expect(talk.turn.phoneSilent().kept)
+        #expect(talk.sound(0.001, 5) + talk.sound(0.05, 1) + talk.sound(0.001, 5) == [])
+        #expect(talk.turn.state == .hearing)
+        talk.turn.phoneAnswered()
+        #expect(talk.sound(0.001, 0.1) == [.finish])
+    }
+
+    @Test func whatYouGoOnSayingBelongsToTheTurnThatDidNotGetThere() {
+        // The voice came before it was known that the iPhone is silent, or after.
+        for before in [true, false] {
+            var talk = Talk()
+            _ = talk.sound(0.001, 1) + talk.sound(0.05, 1)
+            #expect(talk.sound(0.001, 1.6) == [.finish])
+            if before {
+                #expect(talk.sound(0.05, 1) == [])
+                #expect(talk.turn.phoneSilent().actions == [.goOn])
+            } else {
+                #expect(talk.turn.phoneSilent().actions == [])
+                #expect(talk.sound(0.05, 1) == [.goOn])
+            }
+            #expect(talk.turn.state == .hearing)
+            talk.turn.phoneAnswered()
+            #expect(talk.sound(0.001, 1.6) == [.finish])
+            #expect(talk.turn.heard("Tutto quanto.") == [.send("Tutto quanto.")])
+        }
+    }
+
+    @Test func aTurnAsLongAsItCanBeSaysThatNothingMoreIsKept() {
+        var talk = Talk()
+        _ = talk.sound(0.001, 1) + talk.sound(0.05, 1)
+        _ = talk.turn.phoneSilent()
+        #expect(!talk.turn.stuck)
+        #expect(talk.sound(0.05, WatchVoiceTurn.longest) == [.finish])
+        #expect(talk.turn.stuck)
+        #expect(talk.sound(0.05, 2) == [])
+        talk.turn.phoneAnswered()
+        #expect(!talk.turn.stuck)
+    }
+
+    /// A cough over the reply does not hold it until the iPhone is back.
+    @Test func aDoubtOverTheReplyIsNotKeptForASilentIPhone() {
+        var talk = Talk()
+        talk.speaking("Domani piove tutto il giorno.")
+        #expect(talk.sound(0.05, 0.3) + talk.sound(0.001, 0.8) == [.holdSpeech, .begin, .finish])
+        #expect(!talk.turn.phoneSilent().kept)
+        #expect(talk.turn.heard(nil) == [.resumeSpeech])
+    }
+
+    /// The retry brings the words back just as you begin to go on.
+    @Test func wordsThatComeBackWhileYouGoOnAreNotAll() {
+        var talk = Talk()
+        _ = talk.sound(0.001, 1) + talk.sound(0.05, 1) + talk.sound(0.001, 1.6)
+        #expect(talk.turn.phoneSilent().actions == [])
+        #expect(talk.sound(0.05, 0.08) == [])
+        #expect(talk.turn.wordsBack() == [.goOn])
+        #expect(talk.turn.state == .hearing)
+        // A click a while ago is no beginning.
+        talk = Talk()
+        _ = talk.sound(0.001, 1) + talk.sound(0.05, 1) + talk.sound(0.001, 1.6)
+        _ = talk.turn.phoneSilent()
+        #expect(talk.sound(0.05, 0.08) + talk.sound(0.001, 1) == [])
+        #expect(talk.turn.wordsBack() == [])
+    }
+
+    /// You went on, the sound broke off, and only then was it known that the iPhone is silent.
+    @Test func aBrokenSoundKeepsWhatYouWentOnSaying() {
+        for lost in [true, false] {
+            var talk = Talk()
+            _ = talk.sound(0.001, 1) + talk.sound(0.05, 1) + talk.sound(0.001, 1.6) + talk.sound(0.05, 1)
+            #expect((lost ? talk.turn.soundLost() : talk.turn.soundBroke()) == [])
+            #expect(talk.turn.phoneSilent().actions == [.goOn])
+        }
+    }
+
+    @Test func aCoughCutByABrokenSoundIsStillNoTurn() {
+        var talk = Talk()
+        talk.speaking("Domani piove tutto il giorno.")
+        #expect(talk.sound(0.05, 1.2) == [.holdSpeech, .begin])
+        #expect(talk.turn.soundBroke() == [.stopSpeech])
+        #expect(talk.sound(0.001, 1.6) == [.finish])
+        #expect(talk.turn.heard("Ehm.") == [.resumeSpeech])
+        #expect(talk.turn.state == .listening)
+    }
+
+    @Test func aFullTurnKeepsNoMoreSoundEither() {
+        var talk = Talk()
+        _ = talk.sound(0.001, 1) + talk.sound(0.05, 1)
+        _ = talk.turn.phoneSilent()
+        _ = talk.sound(0.05, WatchVoiceTurn.longest) + talk.sound(0.05, 60)
+        #expect(talk.turn.before == WatchVoiceTurn.preRoll)
+    }
+
+    @Test func aRefusedTurnIsYourTurnAgain() {
+        var talk = Talk()
+        _ = talk.sound(0.001, 1) + talk.sound(0.05, 1)
+        #expect(talk.turn.refused() == [.drop])
         #expect(talk.turn.state == .listening)
     }
 
