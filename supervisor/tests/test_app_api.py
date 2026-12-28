@@ -106,6 +106,8 @@ class AppTest(WebTest):
                   mock.patch.object(docs, "instance_root", lambda n: self.inst / n), mock.patch.object(docs, "log"),
                   mock.patch("supervisor.actions.run_now", side_effect=run_now),
                   mock.patch.object(web_chat, "log"), mock.patch.object(app_api, "log"),
+                  # A Talk renewed by one test must not make another test's voice answers heard.
+                  mock.patch.dict(web_chat._talk_live, clear=True),
                   mock.patch.object(web_chat, "_start", side_effect=lambda cid: None),      # no relay: no API
                   mock.patch.object(web_chat, "_sync_copies"), mock.patch.object(web_chat, "_docs_now", return_value={}),
                   mock.patch.object(autonomy, "next_cycle", lambda n: NEXT),

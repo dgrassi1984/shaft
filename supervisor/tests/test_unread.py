@@ -31,6 +31,10 @@ class UnreadTest(AppTest):
     def target(self, cid, at=LAST, name=NAME):
         return {"instance": name, "cid": cid, "last": app_api.stamp(at)}
 
+    def test_talk_live_starts_empty(self):
+        """A Talk renewed by an earlier test made this one's voice answer heard, and Unread empty."""
+        self.assertEqual(web_chat._talk_live, {})
+
     def test_voice_interruptions_leave_only_the_real_answer_unread(self):
         """Empty replies stopped by voice barge-in made blank Unread rows."""
         self.chat([
