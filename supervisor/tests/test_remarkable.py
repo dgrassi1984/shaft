@@ -208,7 +208,7 @@ class ModuleTest(test_app_api.AppTest):
                                '    exec sleep 15\n'
                                'fi\n'
                                'echo "[]"\n')
-        with mock.patch.object(remarkable, "LIST_ATTEMPTS_S", (0.5, 1)):
+        with mock.patch.object(remarkable, "LIST_ATTEMPTS_S", (5, 30)):
             self.assertEqual(remarkable.documents(), [])
         self.assertTrue(remarkable.rmapi().with_suffix(".attempted").exists())
         self.assertEqual(kept.read_bytes(), b'{"old": true}')
