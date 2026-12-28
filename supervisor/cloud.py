@@ -142,7 +142,7 @@ def _public_only(name: str, via: str):
 def ready(name: str, root: Path, key: str, ended_at: float | None = None, look: bool = False) -> dict:
     """The entry with a session and the devices' keys. `look`: ask the service for its devices again."""
     entry = core.read_secrets(root).get(key)
-    if live(entry) and entry["recipe"]["login"]["url"].split(":")[0] != "https":
+    if live(entry) and any(r["url"].split(":")[0] != "https" for r in logins._requests(entry["recipe"]["login"])):
         raise logins.NotReady(f"login {key!r} is for a cloud service: it signs in only over https")
     with _public_only(name, "login"):
         entry = logins.session(name, root, key, ended_at)
@@ -332,6 +332,10 @@ def call(name: str, root: Path, key: str, kind: str, action: str, device: str = 
             session = used["session"]
             if e.code not in (4, 5) or time.time() - session["at"] < RENEW_S:
                 raise
+            # A new session that takes the operator's code is asked of them only when the server goes on refusing.
+            if logins.by_code(used["recipe"]) \
+                    and (core.read_secrets(root).get(key, {}).get("server_refused") or {}).get("n", 0) < logins.TRIES:
+                raise
             left = max(1.0, CALL_S - (time.monotonic() - started))
         ready(name, root, key, session["at"])
         with turn():
@@ -424,7 +428,8 @@ def _refused(root: Path, key: str, used: dict, why: str) -> None:
         if not live(entry) or not logins.same_use(used, entry) \
                 or (entry.get("session") or {}).get("at") != used["session"]["at"]:   # another run signed in since
             return False
-        n = (entry.pop("server_refused", None) or {}).get("n", 0)
+        last = entry.pop("server_refused", None) or {}
+        n = last.get("n", 0) if last.get("session") == used["session"]["at"] else 0   # an earlier session's do not count
         if why:
             entry["server_refused"] = {"n": n + 1, "at": time.time(), "why": why, "session": used["session"]["at"]}
         return True

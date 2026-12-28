@@ -10,6 +10,11 @@ A login is one entry of the instance's key store (core.read_secrets, `kind: "log
   `shaft secret <name> login <key>`. That is the approval: it covers the hosts and the request that carries the password
   (`digest`), and a recipe that changes either waits, beside the one in use, until they approve it again.
 
+A service may also want a one-time code (`{{code}}` in the recipe), which it sends when asked (`login.code`) or an
+authenticator app shows. Only the operator starts that sign-in: a code is asked for when they save the login or press the
+button (`send_code`), typed by them (`enter_code`) and never stored. When such a session ends the login waits for them:
+no call of the instance ever makes the service send a code.
+
 Then `http_request(auth=<key>)` works as with any key: the supervisor signs in, keeps the session in the store, adds it
 to requests to the approved hosts and signs in again when it ends. The password, every form of it a recipe can send and
 the tokens are masked in whatever goes back to the instance (`mask`); an answer to a sign-in is never shown, only its
@@ -26,6 +31,7 @@ import json
 import math
 import os
 import re
+import secrets
 import time
 import urllib.error
 import urllib.parse
@@ -43,8 +49,12 @@ TRANSFORMS = {
     "base64": lambda v: base64.b64encode(v.encode()).decode(),
 }
 SHOWN_AS = {"md5": "MD5", "sha1": "SHA-1", "sha256": "SHA-256", "base64": "Base64"}
+TYPED = {"username": "user name", "password": "password", "basic": "user name and password", "code": "one-time code"}
 CREDENTIALS = ("username", "password", "basic")   # basic: base64(username:password), HTTP Basic's value
+MADE = ("nonce", "code")     # known in a sign-in beside them: a random text, and the operator's one-time code
 RECIPE_MAX = 8000
+BEFORE_MAX = 4           # requests that prepare a sign-in
+KEPT_SECRET = 12         # a value a preparing request gave is masked for good from this length: a shorter one is a word
 VALUE_MAX = 1000
 TOKEN_MIN, TOKEN_MAX = 6, 8000   # shorter is no session, and masking it would eat ordinary text
 PART_MIN = 4             # in a cloud login a token may be one part of a credential
@@ -69,6 +79,10 @@ class NotReady(PermissionError):
 
 class NoAnswer(NotReady):
     """The service could not be reached to sign in: nothing is wrong with the login."""
+
+
+class TooSoon(NotReady):
+    """The service is not asked again yet: nothing is wrong with the login."""
 
 
 class Changed(ValueError):
@@ -148,6 +162,85 @@ def _known(what: str, given: dict, keys: set[str]) -> None:
         raise ValueError(f"{what} does not take {', '.join(extra)}; it takes {', '.join(sorted(keys))}")
 
 
+def _request(what: str, given, hosts: list[str], known: set[str], main: bool = False) -> dict:
+    """One checked request of a sign-in. Those around the main one may be a GET, keep values of their answer for the
+    requests after them (`keep`) and say how an answer shows that it worked (`ok`)."""
+    if not isinstance(given, dict):
+        raise ValueError(f"{what} must be an object")
+    _known(what, given, {"url", "method", "headers", "query", "form", "json"} | (set() if main else {"keep", "ok"})
+           | ({"before", "code"} if main else set()))
+    url = str(given.get("url") or "").strip()
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host, _ = parts.hostname, parts.port
+    except ValueError:
+        raise ValueError(f"{what}.url is not a web address") from None
+    if parts.scheme not in ("https", "http") or not host or "@" in parts.netloc or "{{" in url \
+            or not re.fullmatch(r"[!-~]+", url):
+        raise ValueError(f"{what}.url must be a plain https address, with no value or placeholder in it")
+    if not core.key_allows({"hosts": hosts}, host):
+        raise ValueError(f"{what}.url is on {host}, which is not among hosts")
+    method = str(given.get("method") or "POST").upper()
+    methods = ("POST", "PUT", "PATCH") if main else ("GET", "POST", "PUT", "PATCH")
+    if method not in methods:
+        raise ValueError(f"{what}.method must be {', '.join(methods[:-1])} or {methods[-1]}")
+    query = _fields(f"{what}.query", given.get("query"))
+    form, body = _fields(f"{what}.form", given.get("form")), _fields(f"{what}.json", given.get("json"), flat=False)
+    if form and body:
+        raise ValueError(f"give {what}.form or {what}.json, not both")
+    if method == "GET" and (form or body):
+        raise ValueError(f"{what} is a GET: it takes query, not form or json")
+    name = core._key_host(host)                  # what is approved and shown is where it goes, however it was spelt
+    name = f"[{name}]" if ":" in name else name
+    url = urllib.parse.urlunsplit(parts._replace(netloc=name + (f":{parts.port}" if parts.port else "")))
+    out = {"url": url, "method": method, "headers": _headers(f"{what}.headers", given.get("headers")),
+           **({"query": query} if query else {}), **({"form": form} if form else {}), **({"json": body} if body else {})}
+    if bad := sorted({n for n, _ in _places(_parts(out))} - known):
+        raise ValueError(f"{what} uses {{{{{bad[0]}}}}}: it can use {', '.join(sorted(known))}")
+    if keep := _fields(f"{what}.keep", given.get("keep")):
+        for n, where in keep.items():
+            if not _NAME.fullmatch(n) or n in known or n in MADE:
+                raise ValueError(f"{what}.keep: {n!r} is not a new name (lowercase letters, digits, _)")
+            if not where.strip():
+                raise ValueError(f"{what}.keep.{n} needs a path, e.g. data.key")
+        out["keep"] = keep
+    if given.get("ok") not in (None, "", {}):
+        out["ok"] = _rule(f"{what}.ok", given["ok"], '{"path": "code", "values": [200]}')
+    return out
+
+
+def _rule(what: str, given, example: str) -> dict:
+    """Values of one field of an answer that mean something."""
+    if not isinstance(given, dict) or not isinstance(given.get("path"), str) or not given["path"].strip() \
+            or not isinstance(given.get("values"), list) or not given["values"]:
+        raise ValueError(f"{what} is {example}")
+    _known(what, given, {"path", "values"})
+    return {"path": given["path"].strip(), "values": [str(v) for v in given["values"]]}
+
+
+def _matches(rule: dict, data) -> bool:
+    value = at(data, rule["path"])
+    return value is not None and not isinstance(value, (dict, list)) and str(value) in rule["values"]
+
+
+def _parts(request: dict) -> list:
+    return [request.get(k) for k in ("headers", "query", "form", "json")]
+
+
+def _requests(login: dict) -> list[dict]:
+    """Every request of a sign-in, in the order they are sent."""
+    return [*([login["code"]] if login.get("code") else []), *login.get("before", []), login]
+
+
+def _by_code(login: dict) -> bool:
+    return any(n == "code" for r in (*login.get("before", []), login) for n, _ in _places(_parts(r)))
+
+
+def by_code(rec: dict) -> bool:
+    """Whether signing in takes a one-time code, which only the operator can give."""
+    return bool(rec["login"]) and _by_code(rec["login"])
+
+
 def recipe(hosts, login=None, tokens=None, send=None, lifetime=None, expired=None, mqtt=None) -> dict:
     """A checked recipe, {hosts, login, tokens, send, lifetime, expired}, or a ValueError saying what to correct. One
     with `mqtt` is for a cloud service's devices (supervisor/cloud.py): no web request of the instance uses it."""
@@ -160,33 +253,25 @@ def recipe(hosts, login=None, tokens=None, send=None, lifetime=None, expired=Non
     if login not in (None, "", {}):
         if not isinstance(login, dict):
             raise ValueError("login must be an object")
-        _known("login", login, {"url", "method", "headers", "query", "form", "json"})
-        url = str(login.get("url") or "").strip()
-        try:
-            parts = urllib.parse.urlsplit(url)
-            host, _ = parts.hostname, parts.port
-        except ValueError:
-            raise ValueError("login.url is not a web address") from None
-        if parts.scheme not in ("https", "http") or not host or "@" in parts.netloc or "{{" in url \
-                or not re.fullmatch(r"[!-~]+", url):
-            raise ValueError("login.url must be a plain https address, with no value or placeholder in it")
-        if not core.key_allows({"hosts": hosts}, host):
-            raise ValueError(f"login.url is on {host}, which is not among hosts")
-        method = str(login.get("method") or "POST").upper()
-        if method not in ("POST", "PUT", "PATCH"):
-            raise ValueError("login.method must be POST, PUT or PATCH")
-        query = _fields("login.query", login.get("query"))
-        form, body = _fields("login.form", login.get("form")), _fields("login.json", login.get("json"), flat=False)
-        if form and body:
-            raise ValueError("give login.form or login.json, not both")
-        name = core._key_host(host)              # what is approved and shown is where it goes, however it was spelt
-        name = f"[{name}]" if ":" in name else name
-        url = urllib.parse.urlunsplit(parts._replace(netloc=name + (f":{parts.port}" if parts.port else "")))
-        signin = {"url": url, "method": method, "headers": _headers("login.headers", login.get("headers")),
-                  **({"query": query} if query else {}), **({"form": form} if form else {}), **({"json": body} if body else {})}
-        if bad := sorted({n for n, _ in _places([signin["headers"], query, form, body])} - set(CREDENTIALS)):
-            raise ValueError(f"login uses {{{{{bad[0]}}}}}: it can use {', '.join(CREDENTIALS)}")
-        if not any(n in ("password", "basic") for n, _ in _places([signin["headers"], query, form, body])):
+        ask, before = login.get("code"), login.get("before") or []
+        if not isinstance(before, list) or len(before) > BEFORE_MAX:
+            raise ValueError(f"login.before is a list of at most {BEFORE_MAX} requests")
+        known = {*CREDENTIALS, "nonce"}
+        if ask not in (None, "", {}):
+            ask = _request("login.code", ask, hosts, known)
+            known |= set(ask.get("keep", ()))
+        known.add("code")
+        rows = []
+        for i, row in enumerate(before):
+            rows.append(_request(f"login.before[{i}]", row, hosts, known))
+            known |= set(rows[-1].get("keep", ()))
+        main = {k: v for k, v in login.items() if k not in ("code", "before")}
+        signin = {**_request("login", main, hosts, known, main=True), **({"before": rows} if rows else {}),
+                  **({"code": ask} if ask else {})}
+        used = {n for r in _requests(signin) for n, _ in _places(_parts(r))}
+        if ask and not _by_code(signin):
+            raise ValueError("login.code asks for a code, but the sign-in never uses {{code}}")
+        if not used & {"password", "basic", "code"}:
             raise ValueError("login never uses {{password}}")
     tokens = _fields("tokens", tokens)
     if bool(signin) != bool(tokens):
@@ -198,7 +283,7 @@ def recipe(hosts, login=None, tokens=None, send=None, lifetime=None, expired=Non
             raise ValueError(f"tokens.{name} needs a path, e.g. result.session.id")
     if mqtt not in (None, "", {}):
         from . import cloud_format
-        if not signin or not signin["url"].startswith("https:"):
+        if not signin or not all(r["url"].startswith("https:") for r in _requests(signin)):
             raise ValueError("a login with mqtt needs login, over https, and tokens")
         if send not in (None, "", {}) or expired not in (None, "", {}):
             raise ValueError("a login with mqtt takes no send or expired: its messages are the actions of mqtt")
@@ -230,11 +315,7 @@ def recipe(hosts, login=None, tokens=None, send=None, lifetime=None, expired=Non
                 not isinstance(lifetime, str) and not 0 < lifetime < 10 ** 9):
             raise ValueError("lifetime is seconds, or the path of the seconds in the sign-in's answer")
     if expired not in (None, "", {}):
-        if not isinstance(expired, dict) or not isinstance(expired.get("path"), str) or not expired["path"].strip() \
-                or not isinstance(expired.get("values"), list) or not expired["values"]:
-            raise ValueError("expired is {\"path\": \"error.code\", \"values\": [5]}")
-        _known("expired", expired, {"path", "values"})
-        expired = {"path": expired["path"].strip(), "values": [str(v) for v in expired["values"]]}
+        expired = _rule("expired", expired, '{"path": "error.code", "values": [5]}')
     out = {"hosts": hosts, "login": signin, "tokens": tokens, "send": send, "lifetime": lifetime or None,
            "expired": expired or None}
     if len(json.dumps(out)) > RECIPE_MAX:
@@ -252,15 +333,19 @@ def digest(rec: dict) -> str:
     return hashlib.sha256(json.dumps(held, sort_keys=True).encode()).hexdigest()[:32]
 
 
+def _carriers(rec: dict) -> list[dict]:
+    """What carries the operator's values: the requests of the sign-in, or every request when there is none."""
+    return _requests(rec["login"]) if rec["login"] else [rec["send"]]
+
+
 def needs(rec: dict) -> list[str]:
     """What the operator is asked for: username, password or both."""
-    names = {n for n, _ in _places(rec["login"] or rec["send"])}
+    names = {n for r in _carriers(rec) for n, _ in _places(_parts(r) if rec["login"] else r)}
     return [n for n in ("username", "password") if n in names or "basic" in names]
 
 
 def uses(rec: dict) -> list[str]:
     """Where each value goes, one line each, for the operator."""
-    part = rec["login"] or rec["send"]
     label = {"headers": "header", "form": "form field", "json": "field", "query": "address parameter", "body": "field"}
     out = []
 
@@ -273,13 +358,16 @@ def uses(rec: dict) -> list[str]:
                 walk(kind, name, v)
         else:
             for n, how in _places(value):
-                what = {"username": "user name", "password": "password", "basic": "user name and password"}[n]
+                if not (what := TYPED.get(n)):
+                    continue                     # not something they type
                 as_ = " then ".join(["Base64"] * (n == "basic") + [SHOWN_AS[h] for h in how]) or "as typed"
                 alone = _PLACE.fullmatch(value.strip()) or value == "Basic {{basic}}"
                 around = "" if alone else f", inside “{value}”"
-                out.append(f"{what}, {as_}, in the {label[kind]} “{name}”{around}")
-    for kind in label:
-        walk(kind, "", part.get(kind) or {})
+                out.append(f"{what}, {as_}, in the {label[kind]} “{name}”{around}{to}")
+    for part in _carriers(rec):
+        to = "" if part is rec["login"] or not rec["login"] else f", to {part['url']}"
+        for kind in label:
+            walk(kind, "", part.get(kind) or {})
     return out
 
 
@@ -333,6 +421,7 @@ def fill(root: Path, key: str, username: str, password: str, approved: str) -> N
         if not rec.get("mqtt") or rec != entry.get("recipe"):   # chosen for another recipe: never back by itself
             entry.pop("devices", None)
             entry.pop("grant", None)
+        before = [entry.get(k) for k in ("recipe", "username", "password")]
         entry["recipe"], entry["hosts"] = rec, rec["hosts"]
         entry["filled"] = os.urandom(8).hex()    # a sign-in still under way with the old values is not kept (_record)
         entry.pop("proposed", None)
@@ -344,6 +433,8 @@ def fill(root: Path, key: str, username: str, password: str, approved: str) -> N
             elif not entry.get(name):
                 raise ValueError(f"The {'user name' if name == 'username' else 'password'} is missing.")
         _drop_session(entry)
+        if before != [entry.get(k) for k in ("recipe", "username", "password")]:   # else the code they were sent is good
+            _drop_pending(entry)
         for k in ("refused", "tried", "problem", "answer", "retry_at", "steps_failed", "steps_tried", "server_refused"):
             entry.pop(k, None)
     core._change_secrets(root, put)
@@ -364,6 +455,17 @@ def _drop_session(entry: dict) -> None:
         entry["seen"] = [*old, *[t for t in entry.get("seen", []) if t not in old]][:SEEN_MAX]
 
 
+def _drop_pending(entry: dict) -> None:
+    """Forget the code that was asked for; what its answer gave stays masked."""
+    _keep_masked(entry, (entry.pop("pending", None) or {}).get("kept", {}).values())
+
+
+def _keep_masked(entry: dict, values) -> None:
+    """Values a request around the sign-in gave, masked from now on where they are long enough to be secrets."""
+    if kept := [v for v in values if len(v) >= KEPT_SECRET]:
+        entry["seen"] = list(dict.fromkeys([*kept, *entry.get("seen", [])]))[:SEEN_MAX]
+
+
 def cloud_values(entry: dict) -> list[str]:
     """What a cloud login keeps beside its tokens: the values its steps found and each device's own."""
     held = (entry.get("session") or {}).get("cloud") or {}
@@ -379,12 +481,14 @@ def sound(entry: dict) -> bool:
 
 
 def state(entry: dict) -> str:
-    """"waiting" (never filled in), "changed" (in use, and a new recipe waits), "failed" (the last sign-in did not
-    work) or "ready"."""
+    """"waiting" (never filled in), "changed" (in use, and a new recipe waits), "code" (it waits for a one-time code),
+    "failed" (the last sign-in did not work) or "ready"."""
     if not entry.get("recipe"):
         return "waiting"
     if entry.get("proposed"):
         return "changed"
+    if by_code(entry["recipe"]) and not _live(entry):
+        return "code"
     return "failed" if entry.get("problem") else "ready"
 
 
@@ -396,7 +500,9 @@ def shown(entry: dict) -> dict:
     rec = entry.get("proposed") or entry["recipe"]
     return {"state": state(entry), "needs": needs(rec), "uses": uses(rec), "digest": digest(rec),
             "hosts": rec["hosts"], "url": rec["login"]["url"] if rec["login"] else None,
-            "problem": entry.get("problem"), **({"cloud": cloud} if (cloud := _cloud().shown(entry)) else {})}
+            "problem": entry.get("problem"),
+            **({"code": {"sends": bool(rec["login"].get("code")), "sent": bool(entry.get("pending"))}} if by_code(rec) else {}),
+            **({"cloud": cloud} if (cloud := _cloud().shown(entry)) else {})}
 
 
 def _cloud():
@@ -415,6 +521,10 @@ def describe(key: str, entry: dict) -> str:
         return line + "waiting for the operator to fill it in (your settings › Keys in the app)"
     if now == "changed":
         return line + "in use as it was; your changed recipe waits for the operator (your settings › Keys in the app)"
+    if now == "code":
+        return line + "needs a one-time code: only the operator can enter it (your settings › Keys in the app)" + (
+            f" · the last try did not work: {entry['problem']}" if entry.get("problem") else "") + (
+            f" · the answer's shape: {entry['answer']}" if entry.get("answer") else "")
     if now == "failed":
         return line + f"the last sign-in did not work: {entry['problem']}" + (
             f" · the answer's shape: {entry['answer']}" if entry.get("answer") else "")
@@ -431,14 +541,19 @@ def secrets_of(entry: dict) -> set[str]:
         out |= {f(password) for f in TRANSFORMS.values()}
         out.add(TRANSFORMS["base64"](f"{entry.get('username', '')}:{password}"))
         for rec in (entry.get("recipe"), entry.get("proposed")) if sound(entry) else ():   # the chains a recipe uses
-            for n, how in _places((rec["login"] or rec["send"]) if rec else {}):
+            for n, how in _places([_parts(r) if rec["login"] else r for r in _carriers(rec)] if rec else []):
                 if n in ("password", "basic"):
                     out.add(_render("{{" + "|".join((n, *how)) + "}}", _credentials(entry)))
-    for token in [*((entry.get("session") or {}).get("tokens") or {}).values(), *cloud_values(entry),
+    recipes = [rec for rec in (entry.get("recipe"), entry.get("proposed")) if rec and rec["login"]] if sound(entry) else []
+    chains = {how for rec in recipes for r in _requests(rec["login"]) for n, how in _places(_parts(r))
+              if how and n not in (*CREDENTIALS, "nonce")}      # how a code or a kept value is sent
+    pending = [v for v in (entry.get("pending") or {}).get("kept", {}).values() if len(v) >= KEPT_SECRET]
+    for token in [*((entry.get("session") or {}).get("tokens") or {}).values(), *cloud_values(entry), *pending,
                   *entry.get("seen", [])]:
         out |= {token, *(f(token) for f in TRANSFORMS.values())}
-        for rec in (entry.get("recipe"), entry.get("proposed")) if sound(entry) else ():
-            for n, how in _places(rec["send"]) if rec and rec["login"] else ():
+        out |= {_render("{{value|" + "|".join(how) + "}}", {"value": token}) for how in chains}
+        for rec in recipes:
+            for n, how in _places(rec["send"]):
                 if n in rec["tokens"]:
                     out.add(_render("{{" + "|".join((n, *how)) + "}}", {n: token}))
     return {v for v in out if v}
@@ -600,14 +715,12 @@ def _said(data, clean=str, depth: int = 0) -> list[str]:
 
 
 def ended(rec: dict, status: int, raw: bytes) -> bool:
-    """Whether an answer says the session is over."""
-    if status == 401:
-        return True
+    """Whether an answer says the session is over. When a new one takes the operator's code, a recipe's own rule is the
+    only sign: a 401 for some other reason must not cost them one."""
     rule = rec.get("expired")
-    if not rule:
-        return False
-    value = at(_json(raw), rule["path"])
-    return value is not None and not isinstance(value, (dict, list)) and str(value) in rule["values"]
+    if status == 401 and not (rule and by_code(rec)):
+        return True
+    return bool(rule) and _matches(rule, _json(raw))
 
 
 # -- signing in --------------------------------------------------------------------------------------------------------
@@ -656,38 +769,129 @@ def _granted(name: str, url: str) -> tuple[str, int] | None:
     return target if target in broker.TAILNET_GRANTS.get(name, ()) else None
 
 
+def _stored(root: Path, key: str) -> dict:
+    """The login as it is now, filled in, or NotReady."""
+    entry = core.read_secrets(root).get(key)
+    if not is_login(entry):
+        raise NotReady(f"you have no login named {key!r}")
+    if not sound(entry):
+        raise NotReady(f"what is stored for login {key!r} is damaged: delete it and set it up again")
+    if not entry.get("recipe"):
+        raise NotReady(f"login {key!r} waits for the operator to fill it in: your settings › Keys in the app")
+    return entry
+
+
+def _paused(key: str, entry: dict) -> None:
+    if (wait := entry.get("retry_at", 0) - time.time()) > 0:
+        raise TooSoon(f"the service asked for a pause before the next sign-in: login {key!r} can be used again in "
+                      f"{math.ceil(wait / 60)} min")
+
+
 def session(name: str, root: Path, key: str, ended_at: float | None = None) -> dict:
     """The login's entry with a session that can be used, signing in when there is none. `ended_at`: the sign-in time
     of the session a request has just been told is over. Raises NotReady, whose message holds no value."""
-    def now_stored() -> dict:
-        entry = core.read_secrets(root).get(key)
-        if not is_login(entry):
-            raise NotReady(f"you have no login named {key!r}")
-        if not sound(entry):
-            raise NotReady(f"what is stored for login {key!r} is damaged: delete it and set it up again")
-        if not entry.get("recipe"):
-            raise NotReady(f"login {key!r} waits for the operator to fill it in: your settings › Keys in the app")
-        return entry
-
     def usable(entry: dict) -> bool:
         s = _live(entry)
         return s is not None and (ended_at is None or s["at"] > ended_at)
 
-    entry = now_stored()
+    entry = _stored(root, key)
     if not entry["recipe"]["login"] or usable(entry):
         return entry
     with _one_at_a_time(root, key):
-        entry = now_stored()                     # another run may have signed in while this one waited
+        entry = _stored(root, key)                     # another run may have signed in while this one waited
         if not entry["recipe"]["login"] or usable(entry):
             return entry
-        if (wait := entry.get("retry_at", 0) - time.time()) > 0:
-            raise NotReady(f"the service asked for a pause before the next sign-in: login {key!r} can be used again in "
-                           f"{math.ceil(wait / 60)} min")
+        if by_code(entry["recipe"]):
+            if _live(entry):                     # `ended_at`: the service says it is over
+                _end(root, key, entry)
+            raise NotReady(f"login {key!r} needs a one-time code: only the operator can enter it, in your settings › Keys "
+                           "in the app. Tell them it waits there; never ask for the code in chat")
+        _paused(key, entry)
         if entry.get("refused", 0) >= TRIES and time.time() - entry.get("tried", 0) < SLOW_S:
             raise NotReady(f"the service refused login {key!r} {entry['refused']} times ({entry.get('problem', '')}); "
                            "the supervisor now tries once an hour, or as soon as the operator saves it again in your "
                            f"settings › Keys. The answer's shape: {entry.get('answer') or 'none'}")
         return _sign_in(name, root, key, entry)
+
+
+def _end(root: Path, key: str, used: dict) -> None:
+    def put(store: dict):
+        entry = store.get(key)
+        if not is_login(entry) or not same_use(used, entry) or (entry.get("session") or {}).get("at") != used["session"]["at"]:
+            return False
+        _drop_session(entry)
+        for k in ("problem", "answer"):
+            entry.pop(k, None)
+        return True
+    core._change_secrets(root, put)
+
+
+def _logged(name: str, entry: dict):
+    """A cloud login's requests go in the instance's egress log, those of a code too."""
+    return _cloud()._public_only(name, "login") if entry["recipe"].get("mqtt") else contextlib.nullcontext()
+
+
+def send_code(name: str, root: Path, key: str) -> None:
+    """Ask the service to send the operator a one-time code. Only their own action calls this."""
+    with _one_at_a_time(root, key):
+        entry = _stored(root, key)
+        rec = entry["recipe"]
+        if not by_code(rec) or not (ask := rec["login"].get("code")):
+            raise ValueError("this login has no code to ask for" if not by_code(rec) else
+                             "the service sends no code for this login: it comes from an authenticator app")
+        _paused(key, entry)
+        if 0 <= time.time() - entry.get("code_at", 0) < MIN_AGE_S:
+            raise TooSoon("a code was asked for less than a minute ago: wait for it, or ask again in a minute")
+
+        def asked(store: dict):                  # before it is sent: an answer that never comes may still be a code sent
+            if not is_login(now := store.get(key)) or not same_use(entry, now):
+                return False
+            now["code_at"] = time.time()
+            return True
+        core._change_secrets(root, asked)
+        with _logged(name, entry):
+            status, rh, raw = _exchange(name, key, entry, ask, {**_credentials(entry), "nonce": secrets.token_hex(8)}, TIMEOUT_S)
+        kept, problem, form = _read(entry, ask, status, rh, raw)
+        problem = f"no code was sent: {problem}" if problem else ""
+        out: dict = {}
+
+        def put(store: dict):
+            now = store.get(key)
+            if not is_login(now) or not same_use(entry, now):
+                return False
+            for k in ("problem", "answer", "retry_at"):
+                now.pop(k, None)
+            if problem:                          # a code sent before this one may still work
+                _keep_masked(now, kept.values())
+                now.update(problem=problem, answer=form, **_pause(status, rh))
+            else:
+                _drop_pending(now)
+                now["pending"] = {"kept": kept, "at": time.time()}
+            out.update(now)
+            return True
+        core._change_secrets(root, put)
+        if not out:
+            raise NotReady(f"login {key!r} was changed while the code was asked for: try again")
+        if problem:
+            raise NotReady(problem)
+
+
+def enter_code(name: str, root: Path, key: str, code: str) -> dict:
+    """Sign in with the operator's one-time code. It is used once and never stored."""
+    code = _typed("code", code).strip()
+    if not code:
+        raise ValueError("The code is missing.")
+    with _one_at_a_time(root, key):
+        entry = _stored(root, key)
+        if not by_code(entry["recipe"]):
+            raise ValueError("this login takes no code")
+        if _live(entry):
+            return entry
+        if entry["recipe"]["login"].get("code") and not entry.get("pending"):
+            raise TooSoon("no code has been asked for: ask for one first")
+        _paused(key, entry)
+        with _logged(name, entry):
+            return _sign_in(name, root, key, entry, code)
 
 
 def stored(root: Path, key: str) -> dict | None:
@@ -703,50 +907,119 @@ def same_use(before: dict, after: dict) -> bool:
     return all(before.get(k) == after.get(k) for k in ("recipe", "hosts", "filled"))
 
 
-def _sign_in(name: str, root: Path, key: str, entry: dict) -> dict:
+def _exchange(name: str, key: str, entry: dict, request: dict, values: dict[str, str], timeout: float) -> tuple[int, object, bytes]:
+    """Send one request of a sign-in: (status, headers, body). Raises NotReady, with no value in it."""
     from . import broker
     rec = entry["recipe"]
-    login = rec["login"]
-    if not plain_http_allowed(name, login["url"]):
+    if not plain_http_allowed(name, request["url"]):
         raise NotReady(f"login {key!r} signs in over http: a password is sent only over https")
-    values = _credentials(entry)
     headers = {"User-Agent": "SHAFT/1 (+https://github.com/dgrassi1984/shaft)", "Accept": "*/*"}
-    own = _header_values(_render(login["headers"], values))
+    own = _header_values(_render(request["headers"], values))
     headers = {k: v for k, v in headers.items() if k.lower() not in {h.lower() for h in own}} | own
-    if "form" in login:
-        data = urllib.parse.urlencode(_render(login["form"], values)).encode()
+    data, ctype = None, ""
+    if "form" in request:
+        data = urllib.parse.urlencode(_render(request["form"], values)).encode()
         ctype = "application/x-www-form-urlencoded"
-    else:
-        data, ctype = json.dumps(_render(login.get("json", {}), values)).encode(), "application/json"
-    if not any(k.lower() == "content-type" for k in headers):
+    elif request is not rec["login"] and request["method"] != "GET" and "json" not in request:
+        data = b""                               # all it says is in the address and the headers
+    elif request["method"] != "GET":
+        data, ctype = json.dumps(_render(request.get("json", {}), values)).encode(), "application/json"
+    if ctype and not any(k.lower() == "content-type" for k in headers):
         headers["Content-Type"] = ctype
-    to = login["url"]
-    if "query" in login:
-        to += ("&" if urllib.parse.urlsplit(to).query else "?") + urllib.parse.urlencode(_render(login["query"], values))
+    to = request["url"]
+    if "query" in request:
+        to += ("&" if urllib.parse.urlsplit(to).query else "?") + urllib.parse.urlencode(_render(request["query"], values))
     # a cloud device's login never leaves the public internet, whatever the instance was granted
-    target = None if rec.get("mqtt") else _granted(name, login["url"])
+    target = None if rec.get("mqtt") else _granted(name, request["url"])
     token = broker._granted.set(frozenset({target}) if target else frozenset())
     try:
-        broker.check_public(login["url"])
-        req = urllib.request.Request(to, data=data, headers=headers, method=login["method"])
+        broker.check_public(request["url"])
+        req = urllib.request.Request(to, data=data, headers=headers, method=request["method"])
         try:
-            with broker._opener_no_redirects.open(req, timeout=TIMEOUT_S) as resp:
-                status, rh, raw = resp.status, resp.headers, resp.read(ANSWER_MAX)
+            with broker._opener_no_redirects.open(req, timeout=timeout) as resp:
+                return resp.status, resp.headers, resp.read(ANSWER_MAX)
         except urllib.error.HTTPError as e:
-            status, rh, raw = e.code, e.headers, e.read(ANSWER_MAX)
+            return e.code, e.headers, e.read(ANSWER_MAX)
     except Exception as e:                       # not an answer: nothing counted against the login
         quotes = isinstance(e, (http.client.BadStatusLine, http.client.UnknownProtocol)) \
             and not isinstance(e, http.client.RemoteDisconnected)   # what the service sent: never shown
-        why = broker.NOT_HTTP if quotes else mask_text(entry, f"{type(e).__name__}: {e}")[:300]
+        why = broker.NOT_HTTP if quotes else mask_text(_probe(entry, values), f"{type(e).__name__}: {e}")[:300]
         raise NoAnswer(f"could not sign in to {', '.join(rec['hosts'])}: {why}") from None
     finally:
         broker._granted.reset(token)
+
+
+def _probe(entry: dict, values: dict[str, str]) -> dict:
+    """The entry with what this sign-in alone holds, the one-time code too, to mask what is said about it."""
+    more = [v for k, v in values.items() if k not in (*CREDENTIALS, *MADE) and len(v) >= TOKEN_MIN]
+    if code := values.get("code"):               # a service may change its case, or read it as a number
+        short = code.lstrip("0")
+        more += {f(c) for c in (code, *([short] if len(short) >= PART_MIN else [])) for f in (str, str.upper, str.lower)}
+    return {**entry, "seen": [*more, *entry.get("seen", [])]}
+
+
+def _pause(status: int, rh) -> dict:
+    """{"retry_at"} after HTTP 429."""
+    if status != 429:
+        return {}
+    asked = str((rh.get("Retry-After") if rh else "") or "").strip()
+    pause = min(int(asked), 86400) if re.fullmatch(r"[0-9]{1,9}", asked) else PAUSE_S
+    return {"retry_at": time.time() + pause} if pause else {}
+
+
+def _told(probe: dict, status: int, raw: bytes, missing: list[str]) -> tuple[str, str]:
+    """(why an answer is no success, its shape), masked."""
+    answer = _json(raw)
+    clean = lambda t: mask_text(probe, t)
+    said = "; ".join(_said(answer, clean))
+    problem = clean(f"HTTP {status}" + (f", {said}" if said else "")
+                    + (f"; no value at {', '.join(missing)}" if missing else ""))[:400]
+    return problem, shape(answer, clean)[:1500] if answer is not None else f"not JSON, {len(raw)} bytes"
+
+
+def _read(entry: dict, request: dict, status: int, rh, raw: bytes, values: dict[str, str] | None = None) -> tuple[dict, str, str]:
+    """What a request around the sign-in gave: (its kept values, why it did not work or "", the answer's shape)."""
+    answer = _json(raw)
+    kept = {n: _token(where, rh, answer, 1) for n, where in request.get("keep", {}).items()}
+    missing = [request["keep"][n] for n, v in kept.items() if not v] if status < 400 else []
+    if status < 400 and not missing and ("ok" not in request or _matches(request["ok"], answer)):
+        return kept, "", ""
+    return kept, *_told(_probe(entry, {**(values or {}), **kept}), status, raw, missing)
+
+
+def _sign_in(name: str, root: Path, key: str, entry: dict, code: str = "") -> dict:
+    rec = entry["recipe"]
+    login = rec["login"]
+    values = {**_credentials(entry), "nonce": secrets.token_hex(8), "code": code, **(entry.get("pending") or {}).get("kept", {})}
+    deadline = time.monotonic() + TIMEOUT_S
+    left = lambda: max(1.0, deadline - time.monotonic())
+    given: list[str] = []                        # what the preparing requests gave: masked from now on
+
+    def ask(request: dict) -> tuple[int, object, bytes]:
+        try:
+            return _exchange(name, key, entry, request, values, left())
+        except NotReady:                         # no outcome to record, but what was given stays masked
+            if given:
+                core._change_secrets(root, lambda store: is_login(now := store.get(key)) and _keep_masked(now, given) is None)
+            raise
+    for request in login.get("before", []):
+        status, rh, raw = ask(request)
+        kept, problem, form = _read(entry, request, status, rh, raw, values)
+        given += kept.values()
+        if problem:
+            problem = f"{urllib.parse.urlsplit(request['url']).path}: {problem}"
+            _fail(root, key, entry, status, rh, problem, form, given)
+        values |= kept
+    status, rh, raw = ask(login)
     answer = _json(raw)
     found = {n: _token(where, rh, answer, PART_MIN if rec.get("mqtt") else TOKEN_MIN) for n, where in rec["tokens"].items()}
     tokens = found if status < 400 else {}       # a refusal's are only masked
-    typed = {v for v in secrets_of({**entry, "session": None, "seen": []})}
+    typed = {v for v in secrets_of({**entry, "session": None, "pending": None, "seen": []})}
     if values["password"] and any(v in t for t in tokens.values() for v in typed):   # it would then go in every request
         tokens = {n: "" if any(v in t for v in typed) else t for n, t in tokens.items()}
+    if code:                                     # nor is a code repeated in the answer a session; a short one may be in it by chance
+        used = secrets_of(_probe({"recipe": rec, "hosts": rec["hosts"]}, {"code": code}))
+        tokens = {n: "" if any(v == t or len(v) >= TOKEN_MIN and v in t for v in used) else t for n, t in tokens.items()}
     at_ = time.time()
     if tokens and all(tokens.values()):
         life = rec["lifetime"]
@@ -758,24 +1031,21 @@ def _sign_in(name: str, root: Path, key: str, entry: dict) -> dict:
         except (TypeError, ValueError):
             until = None
         new = {"tokens": tokens, "at": at_, **({"until": until} if until and math.isfinite(until) else {})}
-        return _record(root, key, entry, session=new)
-    missing = [n for n, v in tokens.items() if not v]
-    probe = {**entry, "seen": [*[v for v in found.values() if v], *entry.get("seen", [])]}
-    said = "; ".join(_said(answer, lambda t: mask_text(probe, t)))
-    problem = mask_text(probe, f"HTTP {status}" + (f", {said}" if said else "")
-                        + (f"; no value at {', '.join(rec['tokens'][n] for n in missing)}" if missing else ""))[:400]
-    form = shape(answer, lambda t: mask_text(probe, t))[:1500] if answer is not None else f"not JSON, {len(raw)} bytes"
-    pause = 0.0
-    if status == 429:
-        asked = str((rh.get("Retry-After") if rh else "") or "").strip()
-        pause = min(int(asked), 86400) if re.fullmatch(r"[0-9]{1,9}", asked) else PAUSE_S
-    _record(root, key, entry, problem=problem, answer=form, tried=at_, count=status != 429 and status < 500,
-            retry_at=at_ + pause if pause else 0)
+        return _record(root, key, entry, session=new, given=given)
+    probe = _probe(entry, values)
+    probe["seen"] = [*[v for v in found.values() if v], *probe["seen"]]
+    problem, form = _told(probe, status, raw, [rec["tokens"][n] for n, v in tokens.items() if not v])
+    _fail(root, key, entry, status, rh, problem, form, given)
+
+
+def _fail(root: Path, key: str, entry: dict, status: int, rh, problem: str, form: str, given: list[str]) -> None:
+    _record(root, key, entry, problem=problem, answer=form, tried=time.time(), count=status != 429 and status < 500,
+            retry_at=_pause(status, rh).get("retry_at", 0), given=given)
     raise NotReady(f"login {key!r} did not work: {problem}. The answer's shape: {form}")
 
 
 def _record(root: Path, key: str, used: dict, *, session: dict | None = None, problem: str = "", answer: str = "",
-            tried: float = 0, count: bool = False, retry_at: float = 0) -> dict:
+            tried: float = 0, count: bool = False, retry_at: float = 0, given: list[str] = ()) -> dict:
     """Write a sign-in's outcome, unless it was changed, filled in again or deleted meanwhile (`used`: as it was).
     Returns the entry to use."""
     out: dict = {}
@@ -785,10 +1055,12 @@ def _record(root: Path, key: str, used: dict, *, session: dict | None = None, pr
         if not is_login(entry) or not same_use(used, entry):
             return False
         _drop_session(entry)
+        _keep_masked(entry, given)
         for k in ("problem", "answer", "retry_at"):
             entry.pop(k, None)
         if session:
             entry["session"] = session
+            _drop_pending(entry)
             for k in ("refused", "tried"):
                 entry.pop(k, None)
         else:

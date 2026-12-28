@@ -4331,7 +4331,7 @@ def _keys_verb(req: Request, n: str, args: list[str], value: str | None = None) 
         status = {"bad_request": 400, "not_found": 404}.get(kind, 409)
         raise Refusal(status, kind if kind in ("bad_request", "not_found", "exists", "changed") else "refused",
                       _verb_said(rows))
-    if args[0] in {"login", "delete"}:
+    if args[0] in {"login", "code", "delete"}:
         apns.refresh_widgets()
     return _json(200, {"keys": last["keys"], **({"warning": last["warning"]} if last.get("warning") else {})})
 
@@ -4369,6 +4369,17 @@ def _fill_login(req: Request, n: str) -> Response:
         raise Refusal(400, "bad_request", "A login takes name, digest, username and password.")
     typed = {k: data.get(k, "") for k in ("username", "password")}
     return _keys_verb(req, n, ["login", name, "--digest=" + digest, *(["--cloud"] if data.get("cloud") else [])], json.dumps(typed))
+
+
+def _login_code(req: Request, n: str) -> Response:
+    """The one-time code of a login, on the verb's stdin. {"name"} alone asks the service to send one."""
+    from .core import SECRET_NAME_RE
+    data = _body(req)
+    name, code = data.get("name"), data.get("code")
+    if set(data) - {"name", "code"} or not isinstance(name, str) or not SECRET_NAME_RE.fullmatch(name) \
+            or "code" in data and (not isinstance(code, str) or not code.strip()):
+        raise Refusal(400, "bad_request", "A login's code takes name and code, or name alone to ask for one.")
+    return _keys_verb(req, n, ["code", name], json.dumps({"code": code} if "code" in data else {}))
 
 
 def _key_devices(req: Request, n: str) -> Response:
@@ -4894,6 +4905,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/access/{N}", {"GET": _get_access, "POST": _set_access}),
     (rf"/keys/{N}", {"GET": _get_keys, "POST": _set_key}),
     (rf"/keys/{N}/login", {"POST": _fill_login}),
+    (rf"/keys/{N}/code", {"POST": _login_code}),
     (rf"/keys/{N}/devices", {"POST": _key_devices}),
     (rf"/keys/{N}/delete", {"POST": _delete_key}),
     (rf"/ssh/{N}", {"GET": _ssh, "POST": _ssh}),

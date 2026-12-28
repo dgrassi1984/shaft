@@ -644,6 +644,7 @@ def setup(base: Path, port: int):
     header_token_re = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
     host_label_re = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
     keys_lock = threading.Lock()
+    code_sent_at: dict[tuple[str, str], float] = {}
     keys_store: dict[str, dict[str, dict]] = {
         "tundra": {
             "drive": {
@@ -655,6 +656,14 @@ def setup(base: Path, port: int):
                 "name": "github", "kind": "key", "hosts": ["api.github.com"],
                 "header": "Authorization", "scheme": "Bearer", "address": None,
                 "created": "2026-12-19T11:51:32",
+            },
+            "lightbulb": {
+                "name": "lightbulb", "kind": "login", "hosts": [], "address": None,
+                "login": {
+                    "state": "waiting", "needs": ["username"], "uses": ["user name, as typed"],
+                    "digest": "0123456789abcdef0123456789abcdef", "hosts": ["api.lightbulb.example"],
+                    "code": {"sends": True, "sent": False},
+                },
             },
             "petshop": {
                 "name": "petshop", "kind": "login", "hosts": [], "address": None,
@@ -794,14 +803,58 @@ def setup(base: Path, port: int):
                 )
             if digest != login["digest"]:
                 raise app_api.Refusal(409, "changed", "What this login asks for has changed. Look at it again.")
-            if login["state"] == "waiting" and (not username or not password):
-                raise app_api.Refusal(400, "bad_request", "A user name and password are required.")
-            refused = password == "wrong" or (not password and login["state"] == "failed")
+            if login["state"] == "waiting" and (
+                ("username" in login["needs"] and not username) or ("password" in login["needs"] and not password)
+            ):
+                message = ("A user name and password are required." if "password" in login["needs"]
+                           else "A user name is required.")
+                raise app_api.Refusal(400, "bad_request", message)
             row["address"] = username or row["address"]
+            if code := login.get("code"):
+                code["sent"] = code["sends"]
+                if code["sent"]:
+                    code_sent_at[n, name] = time.monotonic()
+                login.update(state="code", problem=None)
+                return app_api._json(200, keys_payload(n))
+            refused = password == "wrong" or (not password and login["state"] == "failed")
             login.update(state="failed" if refused else "ready",
                          problem="The service refused the sign-in." if refused else None)
             if not refused and cloud is not None:
                 find_fixture_devices(cloud)
+            return app_api._json(200, keys_payload(n))
+
+    def instance_login_code_route(req, n):
+        body = app_api._body(req)
+        name, entered = body.get("name"), body.get("code")
+        if (set(body) - {"name", "code"} or not isinstance(name, str) or not key_name_re.fullmatch(name)
+                or ("code" in body and (not isinstance(entered, str) or not entered.strip()))):
+            raise app_api.Refusal(400, "bad_request", "Send a login name and an optional code.")
+        with keys_lock:
+            login = keys_store.get(n, {}).get(name, {}).get("login")
+            if login is None:
+                raise app_api.Refusal(404, "not_found", f"No login named {name}.")
+            code = login.get("code")
+            if code is None or login["state"] != "code":
+                raise app_api.Refusal(409, "changed", "This sign-in no longer asks for a code.")
+            if entered is not None:
+                if entered == "000000":
+                    login["problem"] = "The service refused the code."
+                else:
+                    login.update(state="ready", problem=None)
+                    code["sent"] = False
+                    if cloud := login.get("cloud"):
+                        find_fixture_devices(cloud)
+            else:
+                if not code["sends"]:
+                    raise app_api.Refusal(409, "refused", "This service does not send codes.")
+                now = time.monotonic()
+                last_sent = code_sent_at.get((n, name))
+                if last_sent is not None and now - last_sent < 60:
+                    payload = dict(keys_payload(n), warning="Wait a minute before asking for another code.")
+                    return app_api._json(200, payload)
+                code_sent_at[n, name] = now
+                code["sent"] = True
+                login["problem"] = None
             return app_api._json(200, keys_payload(n))
 
     def instance_devices_route(req, n):
@@ -821,7 +874,7 @@ def setup(base: Path, port: int):
         with keys_lock:
             login = keys_store.get(n, {}).get(name, {}).get("login", {})
             cloud = login.get("cloud")
-            if cloud is None or login["state"] == "waiting":
+            if cloud is None or login["state"] in {"waiting", "code"}:
                 raise app_api.Refusal(404, "not_found", f"No approved cloud login named {name}.")
             if find:
                 if login["state"] == "ready":
@@ -1133,7 +1186,7 @@ def setup(base: Path, port: int):
         r"/server/restart": {"GET": server_restart, "POST": server_restart},
     }
     key_patterns = {rf"/keys/{app_api.N}", rf"/keys/{app_api.N}/delete", rf"/keys/{app_api.N}/login",
-                    rf"/keys/{app_api.N}/devices"}
+                    rf"/keys/{app_api.N}/code", rf"/keys/{app_api.N}/devices"}
     order_patterns = {rf"/orders/{app_api.N}", rf"/orders/{app_api.N}/drop"}
     urgent_alert_patterns = {rf"/urgent-alerts/{app_api.N}", rf"/urgent-alerts/{app_api.N}/cancel"}
     overridden_patterns = key_patterns | order_patterns | urgent_alert_patterns
@@ -1145,6 +1198,7 @@ def setup(base: Path, port: int):
         (rf"/calendar/{app_api.N}/(?P<action>thread|mute)", {"POST": calendar_action}),
         (rf"/keys/{app_api.N}", {"GET": instance_keys_route, "POST": instance_keys_route}),
         (rf"/keys/{app_api.N}/login", {"POST": fill_instance_login_route}),
+        (rf"/keys/{app_api.N}/code", {"POST": instance_login_code_route}),
         (rf"/keys/{app_api.N}/devices", {"POST": instance_devices_route}),
         (rf"/keys/{app_api.N}/delete", {"POST": delete_instance_key_route}),
         (rf"/orders/{app_api.N}", {"GET": instance_orders_route, "POST": instance_orders_route}),

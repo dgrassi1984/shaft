@@ -276,6 +276,17 @@ class WaitingTest(AppTest):
         logins.fill(root, "changed", "", "", logins.digest(proposed))
         self.assertEqual(self.get(ROUTE), {"count": 0, "by_instance": {}, "items": []})
 
+    def test_a_login_that_needs_a_code_waits_for_the_operator(self):
+        root = self.inst / NAME
+        rec = logins.recipe("new.example.test", login={"url": "https://new.example.test/in", "form": {"c": "{{code}}"}},
+                            tokens={"session": "sid"}, send={"headers": {"Authorization": "{{session}}"}})
+        logins.propose(root, "coded", rec)
+        logins.fill(root, "coded", "", "", logins.digest(rec))
+        self.assertEqual([(r["id"], r["detail"], r["at"]) for r in self.get(ROUTE)["items"]],
+                         [(f"{NAME}:coded", "Enter the sign-in code for new.example.test", None)])
+        core._change_secrets(root, lambda s: s["coded"].update(session={"tokens": {"session": "t" * 9}, "at": 1.0}))
+        self.assertEqual(self.get(ROUTE)["items"], [])
+
     def test_changed_ssh_host_counts_until_trusted(self):
         def key(byte):
             blob = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20" + byte * 32

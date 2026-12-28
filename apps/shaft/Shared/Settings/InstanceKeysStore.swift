@@ -15,6 +15,7 @@ final class InstanceKeysStore {
 
     enum LoginOutcome: Equatable {
         case saved
+        case needsCode(String?)
         case problem(String)
         case warning(String)
         case changed(String)
@@ -43,6 +44,10 @@ final class InstanceKeysStore {
     }
 
     func load() async {
+        await load(redacting: "")
+    }
+
+    private func load(redacting secret: String) async {
         loadGeneration += 1
         let generation = loadGeneration
         loading = true
@@ -50,7 +55,7 @@ final class InstanceKeysStore {
         do {
             let answer = try await client.instanceKeys(instance)
             guard generation == loadGeneration else { return }
-            keys = answer.keys
+            keys = redactingProblems(in: answer.keys, secret: secret)
             loadError = nil
             unsupported = false
         } catch {
@@ -61,7 +66,8 @@ final class InstanceKeysStore {
                 loadError = Self.newerServerMessage
             } else {
                 unsupported = false
-                loadError = failure?.message ?? error.localizedDescription
+                loadError = message(failure?.message ?? error.localizedDescription,
+                                    fallback: "Couldn't load the keys.", redacting: secret)
             }
         }
     }
@@ -99,48 +105,46 @@ final class InstanceKeysStore {
     @discardableResult
     func fillLogin(name: String, username: String, password: String, digest: String,
                    cloud: Bool = false) async -> LoginOutcome {
-        guard !saving, deleting == nil else { return .failed("Another change is already running.") }
-        saving = true
-        defer { saving = false }
-
-        func message(_ text: String?, fallback: String) -> String {
-            guard let text, password.isEmpty || !text.contains(password) else { return fallback }
-            return text
+        await changeLogin(name: name, redacting: password, fallback: "Couldn't save the login.",
+                          warningFallback: "Saved, but the service could not be reached.") {
+            try await client.fillInstanceLogin(instance, name: name, username: username,
+                                               password: password, digest: digest, cloud: cloud)
+        } result: { login, warning in
+            signInOutcome(login, warning: warning)
         }
+    }
 
-        do {
-            let answer = try await client.fillInstanceLogin(instance, name: name, username: username,
-                                                            password: password, digest: digest, cloud: cloud)
-            show(answer)
-            if let warning = answer.warning {
-                return .warning(message(warning, fallback: "Saved, but the service could not be reached."))
-            }
-            switch answer.keys.first(where: { $0.name == name })?.login {
-            case let login? where login.state == "failed":
-                return .problem(message(login.problem, fallback: "The service refused the sign-in."))
-            case let login? where login.state == "ready":
-                return .saved
-            default:
-                return .failed("The server did not confirm the sign-in.")
-            }
-        } catch {
-            guard !APIError.isCancellation(error) else { return .failed("Cancelled.") }
-            let failure = APIError.from(error)
-            if failure?.status == 409, failure?.code == "changed" {
-                await load()
-                return .changed(message(failure?.message, fallback: Self.changedLoginMessage))
-            }
-            if failure?.status == 404 { return .failed(Self.newerServerMessage) }
-            return .failed(message(failure?.message ?? error.localizedDescription,
-                                   fallback: "Couldn't save the login."))
+    func sendCode(name: String) async -> LoginOutcome {
+        await changeLogin(name: name, fallback: "Couldn't send the code.") {
+            try await client.sendInstanceLoginCode(instance, name: name)
+        } result: { login, warning in
+            signInOutcome(login, warning: warning)
+        }
+    }
+
+    func enterCode(name: String, code: String) async -> LoginOutcome {
+        await changeLogin(name: name, redacting: code, fallback: "Couldn't sign in with the code.") {
+            try await client.enterInstanceLoginCode(instance, name: name, code: code)
+        } result: { login, warning in
+            signInOutcome(login, warning: warning)
+        }
+    }
+
+    private func signInOutcome(_ login: InstanceKeyLogin?, warning: String?) -> LoginOutcome {
+        if let warning { return .warning(warning) }
+        switch login?.state {
+        case "code": return .needsCode(login?.problem)
+        case "failed": return .problem(login?.problem ?? "The service refused the sign-in.")
+        case "ready": return .saved
+        default: return .failed("The server did not confirm the sign-in.")
         }
     }
 
     func findDevices(name: String) async -> LoginOutcome {
-        await changeDevices(name: name) {
+        await changeLogin(name: name) {
             try await client.findInstanceDevices(instance, name: name)
         } result: { login, warning in
-            if login?.state == "changed" || login?.state == "waiting" {
+            if login?.state == "changed" || login?.state == "waiting" || login?.state == "code" {
                 return .changed(warning ?? Self.changedLoginMessage)
             }
             if let warning { return .warning(warning) }
@@ -152,7 +156,7 @@ final class InstanceKeysStore {
     }
 
     func setDevices(name: String, digest: String, devices: [String], commands: Bool) async -> LoginOutcome {
-        await changeDevices(name: name) {
+        await changeLogin(name: name) {
             try await client.setInstanceDevices(instance, name: name, digest: digest,
                                                 devices: devices, commands: commands)
         } result: { login, warning in
@@ -166,24 +170,46 @@ final class InstanceKeysStore {
         }
     }
 
-    private func changeDevices(name: String, request: @MainActor () async throws -> InstanceKeys,
-                               result: (InstanceKeyLogin?, String?) -> LoginOutcome) async -> LoginOutcome {
+    private func changeLogin(name: String, redacting secret: String = "", fallback: String? = nil,
+                             warningFallback: String = "The service could not be reached.",
+                             request: @MainActor () async throws -> InstanceKeys,
+                             result: (InstanceKeyLogin?, String?) -> LoginOutcome) async -> LoginOutcome {
         guard !saving, deleting == nil else { return .failed("Another change is already running.") }
         saving = true
         defer { saving = false }
         do {
-            let answer = try await request()
+            var answer = try await request()
+            answer.keys = redactingProblems(in: answer.keys, secret: secret)
+            let warning = answer.warning.map {
+                message($0, fallback: warningFallback, redacting: secret)
+            }
             show(answer)
-            return result(answer.keys.first(where: { $0.name == name })?.login, answer.warning)
+            return result(answer.keys.first(where: { $0.name == name })?.login, warning)
         } catch {
             guard !APIError.isCancellation(error) else { return .failed("Cancelled.") }
             let failure = APIError.from(error)
             if failure?.status == 409, failure?.code == "changed" {
-                await load()
-                return .changed(failure?.message ?? Self.changedLoginMessage)
+                await load(redacting: secret)
+                return .changed(message(failure?.message, fallback: Self.changedLoginMessage, redacting: secret))
             }
             if failure?.status == 404 { return .failed(Self.newerServerMessage) }
-            return .failed(failure?.message ?? error.localizedDescription)
+            let detail = failure?.message ?? error.localizedDescription
+            return .failed(message(detail, fallback: fallback ?? detail, redacting: secret))
+        }
+    }
+
+    private func message(_ text: String?, fallback: String, redacting secret: String) -> String {
+        guard let text, secret.isEmpty || !text.contains(secret) else { return fallback }
+        return text
+    }
+
+    private func redactingProblems(in keys: [InstanceKey], secret: String) -> [InstanceKey] {
+        guard !secret.isEmpty else { return keys }
+        return keys.map { key in
+            guard let problem = key.login?.problem else { return key }
+            var key = key
+            key.login?.problem = message(problem, fallback: "The service refused the sign-in.", redacting: secret)
+            return key
         }
     }
 
@@ -227,6 +253,9 @@ final class InstanceLoginForm {
     private(set) var login: InstanceKeyLogin
     var username = ""
     var password = ""
+    var code = ""
+    private(set) var showsCode: Bool
+    private(set) var choosingDevices = false
     private(set) var message: String?
     private(set) var hasWarning = false
     private var needsReload = false
@@ -235,19 +264,46 @@ final class InstanceLoginForm {
         name = key.name
         address = key.address
         self.login = login
-        if login.state == "failed" { message = login.problem }
+        showsCode = login.state == "code"
+        if showsCode || login.state == "failed" { message = login.problem }
     }
 
     var hasStoredUsername: Bool { address?.isEmpty == false }
-    var hasStoredPassword: Bool { login.state != "waiting" }
+    var hasStoredPassword: Bool { login.needs.contains("password") && login.state != "waiting" }
 
     private var trimmedUsername: String {
         username.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var trimmedCode: String {
+        code.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var codeInstructions: String {
+        guard let code = login.code else { return "Enter your one-time code." }
+        guard code.sends else { return "Enter the code from your authenticator app." }
+        return code.sent
+            ? "\(login.hosts.joined(separator: ", ")) has sent you a code, usually by email or text message."
+            : "No code has been sent yet."
+    }
+
+    func canSendCode(saving: Bool) -> Bool {
+        showsCode && !saving && !needsReload && login.code?.sends == true
+    }
+
+    func canEnterCode(saving: Bool) -> Bool {
+        showsCode && !saving && !needsReload && !trimmedCode.isEmpty
+    }
+
+    func changeSignInDetails() {
+        clearSecret()
+        message = nil
+        showsCode = false
+    }
+
     func canSave(saving: Bool) -> Bool {
         // No digest: what the server holds is damaged, and only Delete helps.
-        guard !saving, !needsReload, !hasWarning, !login.digest.isEmpty else { return false }
+        guard !showsCode, !saving, !needsReload, !hasWarning, !login.digest.isEmpty else { return false }
         guard login.state == "waiting" else { return true }
         return (!login.needs.contains("username") || !trimmedUsername.isEmpty)
             && (!login.needs.contains("password") || !password.isEmpty)
@@ -255,6 +311,7 @@ final class InstanceLoginForm {
 
     func clearSecret() {
         password = ""
+        code = ""
     }
 
     func cancel() {
@@ -271,10 +328,21 @@ final class InstanceLoginForm {
         case .saved:
             clearSecret()
             update(from: store)
+            choosingDevices = login.cloud != nil
             return true
+        case .needsCode(let problem):
+            clearSecret()
+            update(from: store)
+            showsCode = true
+            message = problem
         case .warning(let warning):
             clearSecret()
-            hasWarning = true
+            update(from: store)
+            if login.state == "code" {   // saved: the code page is where to try again
+                showsCode = true
+            } else {
+                hasWarning = true
+            }
             message = warning
         case .problem(let problem):
             clearSecret()
@@ -284,14 +352,61 @@ final class InstanceLoginForm {
         case .changed(let change):
             clearSecret()
             username = ""
-            let previousDigest = login.digest
-            update(from: store)
-            needsReload = login.digest == previousDigest
-            message = needsReload ? change + " Close this sheet and reload the keys before trying again." : change
+            reviewChange(change, from: store)
         case .failed(let failure):
             message = failure
         }
         return false
+    }
+
+    func sendCode(to store: InstanceKeysStore) async -> Bool {
+        guard canSendCode(saving: store.saving) else { return false }
+        code = ""
+        message = nil
+        let result = await store.sendCode(name: name)
+        return handleCode(result, from: store)
+    }
+
+    func enterCode(to store: InstanceKeysStore) async -> Bool {
+        guard canEnterCode(saving: store.saving) else { return false }
+        let submittedCode = trimmedCode
+        code = ""
+        message = nil
+        let result = await store.enterCode(name: name, code: submittedCode)
+        return handleCode(result, from: store)
+    }
+
+    private func handleCode(_ result: InstanceKeysStore.LoginOutcome, from store: InstanceKeysStore) -> Bool {
+        switch result {
+        case .saved:
+            update(from: store)
+            choosingDevices = login.cloud != nil
+            return true
+        case .needsCode(let problem):
+            update(from: store)
+            message = problem
+        case .problem(let problem):
+            update(from: store)
+            message = problem
+            choosingDevices = login.state == "failed" && login.cloud != nil
+            return choosingDevices
+        case .warning(let warning):
+            update(from: store)
+            message = warning
+        case .changed(let change):
+            reviewChange(change, from: store)
+        case .failed(let failure):
+            message = failure
+        }
+        return false
+    }
+
+    private func reviewChange(_ change: String, from store: InstanceKeysStore) {
+        let previousDigest = login.digest
+        update(from: store)
+        needsReload = login.digest == previousDigest
+        if !needsReload { showsCode = login.state == "code" }
+        message = needsReload ? change + " Close this sheet and reload the keys before trying again." : change
     }
 
     private func update(from store: InstanceKeysStore) {
@@ -317,6 +432,7 @@ final class InstanceDevicesForm {
         self.name = name
         self.login = login
         self.cloud = cloud
+        if login.state == "failed" { message = login.problem }
         allowed = Set(cloud.devices.filter(\.allowed).map(\.id))
         commands = cloud.commands
     }
@@ -340,6 +456,8 @@ final class InstanceDevicesForm {
         case .warning(let warning), .problem(let warning):
             update(from: store, keepChoices: !needsReload)
             message = warning
+        case .needsCode(let problem):
+            reviewChange(problem ?? "This sign-in needs a code.", from: store)
         case .changed(let change):
             reviewChange(change, from: store)
         case .failed(let failure):
@@ -355,6 +473,8 @@ final class InstanceDevicesForm {
                                       commands: !commandActions.isEmpty && commands) {
         case .saved:
             return true
+        case .needsCode(let problem):
+            reviewChange(problem ?? "This sign-in needs a code.", from: store)
         case .changed(let change):
             reviewChange(change, from: store)
         case .warning(let failure), .problem(let failure), .failed(let failure):
@@ -368,7 +488,7 @@ final class InstanceDevicesForm {
         update(from: store, keepChoices: false)
         needsReload = login.digest == previousDigest
         let state = store.keys?.first(where: { $0.name == name })?.login?.state ?? login.state
-        message = (state == "changed" || state == "waiting")
+        message = (state == "changed" || state == "waiting" || state == "code")
             ? change + " Open the login to review the new sign-in."
             : change
     }

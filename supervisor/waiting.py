@@ -289,15 +289,16 @@ def _logins(names):
             if not logins.is_login(entry) or not logins.sound(entry):
                 continue
             state = logins.state(entry)
-            if state not in {"waiting", "changed"}:
+            if state not in {"waiting", "changed", "code"}:
                 continue
-            hosts = entry["proposed"]["hosts"]
+            hosts = entry["recipe" if state == "code" else "proposed"]["hosts"]
             try:
                 if not hosts or any(host != core._key_host(host) for host in hosts):
                     continue
             except ValueError:
                 continue
-            action = "Fill in the login" if state == "waiting" else "Approve the changed login"
+            action = {"waiting": "Fill in the login", "changed": "Approve the changed login",
+                      "code": "Enter the sign-in code"}[state]
             yield _item("login", f"{name}:{key}", name, key, detail=f"{action} for {', '.join(hosts)}",
                         at=entry.get("created") if state == "waiting" else None)
 

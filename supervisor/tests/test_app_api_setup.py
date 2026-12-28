@@ -548,6 +548,30 @@ class InstanceKeysTest(SetupTest):
         self.assertIn("could not sign in", json.loads(r.body)["warning"])
         self.assertNotIn(b"pass word", r.body)
         self.assertEqual(core.read_secrets(root)["petshop"]["password"], "pass word")
+        self.error(self.api(self.path + "/code", "POST", {"name": "petshop", "code": "123456"}), 404, "not_found")
+
+    def test_a_one_time_code_is_asked_for_and_entered_by_the_operator(self):
+        from supervisor import logins
+        root = core.instance_root("wisp")
+        url = "https://api.petshop.example/"
+        rec = logins.recipe(["api.petshop.example"], {"url": url + "login", "form": {"c": "{{code}}"},
+                                                      "code": {"url": url + "send", "form": {"u": "{{username}}"}}},
+                            {"s": "session"}, {"headers": {"X-S": "{{s}}"}})
+        logins.propose(root, "petshop", rec)
+        logins.fill(root, "petshop", "keeper", "", logins.digest(rec))
+        path = self.path + "/code"
+        for bad in ({"code": "123456"}, {"name": "petshop", "code": ""}, {"name": "petshop", "code": 123456},
+                    {"name": "petshop", "digest": "x"}):
+            self.error(self.api(path, "POST", bad), 400, "bad_request")
+        self.error(self.api(path, "POST", {"name": "petshop"}, bearer=False), 401, "unpaired")
+        said = json.loads(self.api(path, "POST", {"name": "petshop"}).body)      # .example never resolves
+        self.assertIn("api.petshop.example", said["warning"])
+        self.assertEqual((said["keys"][0]["login"]["state"], said["keys"][0]["login"]["code"]),
+                         ("code", {"sends": True, "sent": False}))
+        r = self.api(path, "POST", {"name": "petshop", "code": "482913"})
+        self.assertIn("ask for one first", json.loads(r.body)["warning"])
+        self.assertNotIn(b"482913", r.body)
+        self.assertNotIn("482913", repr(self.calls[-1]["args"]))                      # on stdin, never an argument
 
     def test_paired_device_required_and_old_metadata_still_lists(self):
         root = self.inst / "wisp"

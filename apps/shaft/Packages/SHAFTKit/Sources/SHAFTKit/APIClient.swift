@@ -1401,6 +1401,14 @@ public final class APIClient: Sendable {
                                          cloud: cloud ? true : nil))
     }
 
+    public func sendInstanceLoginCode(_ instance: String, name: String) async throws -> InstanceKeys {
+        try await post("/app/v1/keys/\(instance)/code", json: ["name": name])
+    }
+
+    public func enterInstanceLoginCode(_ instance: String, name: String, code: String) async throws -> InstanceKeys {
+        try await post("/app/v1/keys/\(instance)/code", json: ["name": name, "code": code])
+    }
+
     public func findInstanceDevices(_ instance: String, name: String) async throws -> InstanceKeys {
         try await post("/app/v1/keys/\(instance)/devices", json: ["name": name])
     }

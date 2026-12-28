@@ -876,6 +876,54 @@ def cmd_secret(args) -> int:
                 print(f"{args.name} has no keys")
         return 0
 
+    def trouble(e):
+        """A sign-in that did not work: kept as the login's problem, or said once when nothing is wrong with it."""
+        if not args.json:
+            print("saved, but " * (args.action == "login") + str(e), file=sys.stderr)
+            return 1
+        kept = (read_secrets(root).get(args.key) or {}).get("problem")
+        return listing(None if kept and not isinstance(e, (logins.NoAnswer, logins.TooSoon, cloud.Unavailable)) else str(e))
+
+    def signed_in(enter):
+        """Sign in now, so a wrong value shows here and not in the instance's next run."""
+        try:
+            enter()
+            if on_cloud := bool(cloud.live(read_secrets(root).get(args.key))):
+                cloud.ready(args.name, root, args.key)
+            else:
+                logins.session(args.name, root, args.key)
+        except (logins.NotReady, cloud.Unavailable) as e:
+            return trouble(e)
+        if args.json:
+            return listing()
+        if on_cloud:
+            print(f"stored: now choose the devices, with shaft secret {args.name} devices {args.key}")
+            return 0
+        print(f"stored: {args.name} can use it as http_request(auth={args.key!r}); it never sees the password")
+        return 0
+
+    def code_step(send, ask):
+        """The one-time code of a login: `send` has the service send one; `ask` reads it from the terminal."""
+        import getpass
+        try:
+            if send:
+                logins.send_code(args.name, root, args.key)
+                log(f"{args.name}: operator asked for a code for its login {args.key}")
+                if ask:
+                    print("the service has sent you a code")
+            if not ask:
+                return listing() if args.json else 0
+            sends = logins.shown(read_secrets(root).get(args.key) or {}).get("code", {}).get("sends")
+            try:
+                typed = getpass.getpass("code (not echoed" + ("; blank asks for a new one" if sends else "") + "): ").strip()
+            except EOFError:
+                return fail("bad_request", f"no code entered: shaft secret {args.name} code {args.key} asks again")
+            if not typed and sends:
+                return code_step(True, True)
+        except (logins.NotReady, cloud.Unavailable) as e:
+            return trouble(e)
+        return signed_in(lambda: logins.enter_code(args.name, root, args.key, typed))
+
     try:
         root = instance_root(args.name)
     except SystemExit as e:
@@ -914,12 +962,12 @@ def cmd_secret(args) -> int:
             if sys.stdin.isatty():
                 print(f"{args.name}'s login {args.key} would send, only to {', '.join(asked['hosts'])}:")
                 for line in asked["uses"]:
-                    print(f"  {line}" + (f" of {asked['url']}" if asked["url"] else ""))
+                    print(f"  {line}" + (f", to {asked['url']}" if asked["url"] and ", to http" not in line else ""))
                 if asked.get("cloud"):
                     _print_cloud(asked["cloud"])
                 keep = "; blank keeps the one stored" if entry.get("recipe") else ""
                 typed = {"username": input(f"user name{keep}: ") if "username" in asked["needs"] else "",
-                         "password": getpass.getpass(f"password (not echoed{keep}): ")}
+                         "password": getpass.getpass(f"password (not echoed{keep}): ") if "password" in asked["needs"] else ""}
             else:
                 try:
                     typed = json.loads(sys.stdin.read())
@@ -932,24 +980,25 @@ def cmd_secret(args) -> int:
             except KeyError:                     # deleted while he typed
                 return fail("not_found", f"{args.name} has asked for no login named {args.key}.")
             log(f"{args.name}: operator filled in its login {args.key} for {', '.join(asked['hosts'])}")
-            try:                                 # now, so a wrong password shows here and not in the instance's next run
-                if on_cloud := bool(cloud.live(read_secrets(root).get(args.key))):
-                    cloud.ready(args.name, root, args.key)
-                else:
-                    logins.session(args.name, root, args.key)
-            except (logins.NotReady, cloud.Unavailable) as e:
-                if not args.json:
-                    print(f"saved, but {e}", file=sys.stderr)
-                    return 1
-                store = read_secrets(root)       # an outage is said too: it is not kept as the login's problem
-                return listing(None if (store.get(args.key) or {}).get("problem") else str(e))
-            if args.json:
-                return listing()
-            if on_cloud:
-                print(f"stored: now choose the devices, with shaft secret {args.name} devices {args.key}")
-                return 0
-            print(f"stored: {args.name} can use it as http_request(auth={args.key!r}); it never sees the password")
-            return 0
+            if asked.get("code"):                # the digest just approved covers it
+                return code_step(asked["code"]["sends"], sys.stdin.isatty())
+            return signed_in(lambda: None)
+        if args.action == "code":
+            entry = read_secrets(root, strict=True).get(args.key)
+            if not logins.is_login(entry) or not logins.sound(entry) or not entry.get("recipe") \
+                    or not logins.by_code(entry["recipe"]):
+                return fail("not_found", f"{args.name} has no login named {args.key} that takes a code.")
+            if sys.stdin.isatty():
+                return code_step(False, True)
+            try:
+                typed = json.loads(sys.stdin.read())
+                if not isinstance(typed, dict) or set(typed) - {"code"}:
+                    raise ValueError
+            except ValueError:
+                return fail("bad_request", "A code is JSON on stdin: {\"code\": \"…\"}, or {} to ask for one.", 2)
+            if "code" not in typed:
+                return code_step(True, False)
+            return signed_in(lambda: logins.enter_code(args.name, root, args.key, typed["code"]))
         if args.action == "devices":
             entry = read_secrets(root, strict=True).get(args.key)
             if not cloud.live(entry):
@@ -3269,8 +3318,8 @@ def main(argv: list[str]) -> int:
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("secret", help="an instance's own keys: give it one (value read from your terminal), list, delete")
     p.add_argument("name")
-    p.add_argument("action", choices=["set", "login", "devices", "google", "list", "delete"],
-                   help="login: fill in a user name and password it asked for (secret_login); devices: the devices of a cloud login: see them, choose which it may use (--allow) and whether it may command them (--commands); google: its own Google account, signed in in your browser (google <key> <address> --client)")
+    p.add_argument("action", choices=["set", "login", "code", "devices", "google", "list", "delete"],
+                   help="login: fill in a user name and password it asked for (secret_login); code: a login's one-time code (blank asks the service to send one); devices: the devices of a cloud login: see them, choose which it may use (--allow) and whether it may command them (--commands); google: its own Google account, signed in in your browser (google <key> <address> --client)")
     p.add_argument("key", nargs="?")
     p.add_argument("address", nargs="?", help="google: the instance's own Google address (never one of yours)")
     p.add_argument("--hosts", default="", help="comma-separated hosts the key may be sent to (google: from the scope)")

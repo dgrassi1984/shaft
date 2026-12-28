@@ -750,6 +750,9 @@ as a fallback, and no field for a device's address. Do not add an action that as
 
 secret_login(name, hosts, login, tokens, mqtt={...}), without send or expired:
 
+login      as for any login: {"url", "headers", "query", "form" or "json"}. When the service wants a one-time code, add
+           "code": the request that has it sent to the operator, and put {{code}} in the sign-in. "before" is a list of
+           requests that prepare the sign-in. Both take "keep": {name: path} and "ok": {"path", "values"}.
 steps      HTTPS GETs after the sign-in, in order: {"url", "headers", "derive", "keep": {name: path}}. One of them may give
            the devices: "devices": {"at": path or paths of the list, "id": path in a row, "name": path, "keep": {name: path}}.
 devices    instead of that step, a fixed list: [{"id", "name"}]
@@ -776,7 +779,7 @@ Before you ask the operator, check it with invented values: test={"values": {eve
 "args", "fixed": {"now": 1700000000, "id": 12345, "seq": 1, "random": 2, "nonce": "abc"}, "answer": hex}. It stores nothing and returns the
 requests, topics and bytes, to compare with what the service's own library makes of the same values.
 
-Then the operator, in your settings › Keys: they read it, type the password, pick the devices and choose whether
+Then the operator, in your settings › Keys: they read it, type the password (and the code), pick the devices and choose whether
 commands are allowed. Any change to a login with mqtt waits for them again, devices and commands too.
 Use it with cloud_read(login, action, device, args) and cloud_command(...). Do not use a library that opens its own
 connections: your sandbox carries none, and such libraries often look for the device on the local network."""

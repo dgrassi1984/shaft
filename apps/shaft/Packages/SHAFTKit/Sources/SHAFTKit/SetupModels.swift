@@ -675,6 +675,11 @@ public struct InstanceKeyCloud: Codable, Sendable, Equatable {
 }
 
 public struct InstanceKeyLogin: Codable, Sendable, Equatable {
+    public struct Code: Codable, Sendable, Equatable {
+        public var sends: Bool
+        public var sent: Bool
+    }
+
     public var state: String
     public var needs: [String]
     public var uses: [String]
@@ -683,9 +688,10 @@ public struct InstanceKeyLogin: Codable, Sendable, Equatable {
     public var url: String?
     public var problem: String?
     public var cloud: InstanceKeyCloud?
+    public var code: Code?
 
     private enum CodingKeys: String, CodingKey {
-        case state, needs, uses, digest, hosts, url, problem, cloud
+        case state, needs, uses, digest, hosts, url, problem, cloud, code
     }
 
     public init(from decoder: any Decoder) throws {
@@ -697,6 +703,7 @@ public struct InstanceKeyLogin: Codable, Sendable, Equatable {
         hosts = try fields.decode([String].self, forKey: .hosts)
         url = try fields.decodeIfPresent(String.self, forKey: .url)
         problem = try fields.decodeIfPresent(String.self, forKey: .problem)
+        code = try? fields.decodeIfPresent(Code.self, forKey: .code)
         do {
             cloud = try fields.decodeIfPresent(InstanceKeyCloud.self, forKey: .cloud)
         } catch {

@@ -856,6 +856,37 @@ class CloudTest(unittest.TestCase):
         self.assertEqual(self.https.requests, self.routes * 2)
         self.assertEqual(len(self.publications), 1)
 
+    def test_a_session_made_with_a_code_ends_only_when_the_server_goes_on_refusing(self):
+        """One refusal of an old session, which a busy server says the same way, must not cost the operator a code."""
+        self.ready()
+        cloud.ready("wisp", self.root, KEY)
+        signed_in = len(self.https.requests)
+        self.change(lambda e: e["session"].update(at=time.time() - cloud.RENEW_S - 1))
+        with mock.patch.object(logins, "by_code", return_value=True):
+            for n in range(1, logins.TRIES):
+                with self.server("refuse"):
+                    self.action(reply_status="unavailable")
+                entry = core.read_secrets(self.root)[KEY]
+                self.assertEqual((entry["server_refused"]["n"], logins.state(entry)), (n, "ready"))
+                self.change(lambda e: e["server_refused"].update(at=time.time() - logins.SLOW_S - 1))
+            with self.server("refuse"):
+                out = self.b.call("cloud_read", {"login": KEY, "action": "status", "device": DEVICE})
+            self.assertFalse(out["ok"])
+            self.assertIn("one-time code", out["error"])
+            self.assertEqual(logins.state(core.read_secrets(self.root)[KEY]), "code")
+        self.assertEqual(len(self.https.requests), signed_in)      # nothing was asked of the service
+
+    def test_refusals_of_an_earlier_session_do_not_count_against_a_new_one(self):
+        self.ready()
+        cloud.ready("wisp", self.root, KEY)
+        old = time.time() - cloud.RENEW_S - 1
+        self.change(lambda e: (e["session"].update(at=old), e.update(server_refused={
+            "n": logins.TRIES, "session": old - 100, "at": old, "why": "refused"})))
+        with mock.patch.object(logins, "by_code", return_value=True), self.server("refuse"):
+            self.action(reply_status="unavailable")
+        entry = core.read_secrets(self.root)[KEY]
+        self.assertEqual((entry["server_refused"]["n"], logins.state(entry)), (1, "ready"))
+
     def test_failed_steps_are_bounded(self):
         self.ready()
         self.https.step_status = 503

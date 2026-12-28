@@ -5,7 +5,6 @@ struct InstanceLoginSheet: View {
     let store: InstanceKeysStore
     @Environment(\.dismiss) private var dismiss
     @State private var form: InstanceLoginForm
-    @State private var choosingDevices = false
 
     init(store: InstanceKeysStore, key: InstanceKey, login: InstanceKeyLogin) {
         self.store = store
@@ -14,8 +13,10 @@ struct InstanceLoginSheet: View {
 
     var body: some View {
         Group {
-            if choosingDevices, let cloud = form.login.cloud {
+            if form.choosingDevices, let cloud = form.login.cloud {
                 InstanceDevicesSheet(store: store, name: form.name, login: form.login, cloud: cloud)
+            } else if form.showsCode {
+                codePage
             } else {
                 loginPage
             }
@@ -77,7 +78,8 @@ struct InstanceLoginSheet: View {
                     let privateValues = form.login.cloud == nil ? "the password or the session" : "the password, session or device keys"
                     Text("SHAFT signs in for \(store.instance) and sends your sign-in details only to the sign-in hosts above. "
                          + "\(store.instance) never sees \(privateValues). "
-                         + "Fill it in only if you recognise the service.")
+                         + "Fill it in only if you recognize the service."
+                         + (form.login.code?.sends == true ? " Saving asks the service to send you a code." : ""))
                         .foregroundStyle(Color.textSecondary)
                 }
                 .listRowBackground(Color.elevated)
@@ -102,13 +104,7 @@ struct InstanceLoginSheet: View {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Save") {
                             Task {
-                                if await form.submit(to: store) {
-                                    if form.login.cloud != nil {
-                                        choosingDevices = true
-                                    } else {
-                                        dismiss()
-                                    }
-                                }
+                                if await form.submit(to: store), !form.choosingDevices { dismiss() }
                             }
                         }
                         .disabled(!form.canSave(saving: store.saving))
@@ -116,6 +112,79 @@ struct InstanceLoginSheet: View {
                 }
             }
         }
+        .interactiveDismissDisabled(store.saving)
+        #if os(macOS)
+        .frame(minWidth: 460, idealWidth: 520, minHeight: 360, idealHeight: 420)
+        #endif
+    }
+
+    @ViewBuilder
+    private var codePage: some View {
+        @Bindable var form = form
+        NavigationStack {
+            Form {
+                Section {
+                    Text(form.codeInstructions)
+                    if let message = form.message {
+                        Text(message).foregroundStyle(Color.warning)
+                    }
+                    labelled("Code") {
+                        TextField("Code", text: $form.code)
+                            .textContentType(.oneTimeCode)
+                            .autocorrectionDisabled()
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            .keyboardType(.numbersAndPunctuation)
+                            #endif
+                    }
+                    .disabled(store.saving)
+                    if let code = form.login.code, code.sends {
+                        Button(code.sent ? "Send a New Code" : "Send Code") {
+                            Task {
+                                if await form.sendCode(to: store), !form.choosingDevices { dismiss() }
+                            }
+                        }
+                        .disabled(!form.canSendCode(saving: store.saving))
+                    }
+                } footer: {
+                    Text("SHAFT sends your code only to \(form.login.hosts.joined(separator: ", ")). "
+                         + "\(store.instance) never sees it.")
+                        .foregroundStyle(Color.textSecondary)
+                }
+                .listRowBackground(Color.elevated)
+
+                Section {
+                    Button("Change Sign-In Details") { form.changeSignInDetails() }
+                        .disabled(store.saving)
+                }
+                .listRowBackground(Color.elevated)
+            }
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .background(Color.canvas.ignoresSafeArea())
+            .navigationTitle(form.name)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        form.cancel()
+                        dismiss()
+                    }
+                    .disabled(store.saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Sign In") {
+                        Task {
+                            if await form.enterCode(to: store), !form.choosingDevices { dismiss() }
+                        }
+                    }
+                    .disabled(!form.canEnterCode(saving: store.saving))
+                }
+            }
+        }
+        .onDisappear { form.clearSecret() }
         .interactiveDismissDisabled(store.saving)
         #if os(macOS)
         .frame(minWidth: 460, idealWidth: 520, minHeight: 360, idealHeight: 420)

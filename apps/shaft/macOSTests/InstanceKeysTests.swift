@@ -30,27 +30,30 @@ struct InstanceKeysTests {
     """#
 
     private nonisolated static func loginJSON(state: String, digest: String = "original",
-                                             host: String = "api.petshop.example") -> String {
+                                             host: String = "api.petshop.example", code: String = "null",
+                                             needs: String = #"["username","password"]"#,
+                                             problem: String? = nil, warning: String = "null") -> String {
         let address = state == "waiting" ? "null" : #""operator""#
-        let problem = state == "failed" ? #""The service refused the sign-in.""# : "null"
+        let problem = problem ?? (state == "failed" ? #""The service refused the sign-in.""# : "null")
         return """
         {"keys":[{"name":"petshop","kind":"login","address":\(address),"login":{
-          "state":"\(state)","needs":["username","password"],"uses":["user name, as typed","password, MD5"],
-          "digest":"\(digest)","hosts":["\(host)"],"problem":\(problem)
-        }}]}
+          "state":"\(state)","needs":\(needs),"uses":["user name, as typed","password, MD5"],
+          "digest":"\(digest)","hosts":["\(host)"],"problem":\(problem),"code":\(code)
+        }}],"warning":\(warning)}
         """
     }
 
     private nonisolated static func cloudJSON(state: String = "ready", digest: String = "original",
                                              devices: String = "[]", hasCommand: Bool = true,
-                                             commands: Bool = false, warning: String = "null") -> String {
+                                             commands: Bool = false, warning: String = "null",
+                                             code: String = "null", problem: String = "null") -> String {
         let actions = hasCommand
             ? #"[{"name":"dock","kind":"command","about":"Return to the dock","sends":"{}","unsure":false}]"#
             : "[]"
         return """
         {"keys":[{"name":"roverbot","kind":"login","login":{
           "state":"\(state)","needs":["username","password"],"uses":[],"digest":"\(digest)","hosts":["api.example.com"],
-          "cloud":{"servers":["mqtt.example.com:8883"],"wire":["publishes to a/‹device›"],
+          "code":\(code),"problem":\(problem),"cloud":{"servers":["mqtt.example.com:8883"],"wire":["publishes to a/‹device›"],
             "actions":\(actions),"devices":\(devices),"commands":\(commands)}
         }}],"warning":\(warning)}
         """
@@ -95,6 +98,125 @@ struct InstanceKeysTests {
         form.password = "sample"
         form.clearSecret()
         #expect(form.password.isEmpty)
+    }
+
+    @Test func usernameOnlySaveOpensCodePageAndRefusedCodeCanBeRetried() async throws {
+        let server = SetupStub()
+        let store = makeStore(server)
+        let needs = #"["username"]"#
+        let waiting = Self.loginJSON(state: "waiting", code: #"{"sends":true,"sent":false}"#, needs: needs)
+        let row = try #require(SHAFTJSON.decoder().decode(InstanceKeys.self, from: Data(waiting.utf8)).keys.first)
+        let form = InstanceLoginForm(key: row, login: try #require(row.login))
+        #expect(!form.showsCode)
+        #expect(!form.hasStoredPassword)
+        #expect(!form.canSave(saving: false))
+        form.username = "operator"
+        #expect(form.canSave(saving: false))
+
+        let sent = #"{"sends":true,"sent":true}"#
+        server.answer { _ in .init(200, Self.loginJSON(state: "code", code: sent, needs: needs)) }
+        #expect(await form.submit(to: store) == false)
+        #expect(form.showsCode)
+        #expect(!form.hasStoredPassword)
+        #expect(!form.canSave(saving: false))
+        #expect(form.codeInstructions == "api.petshop.example has sent you a code, usually by email or text message.")
+        #expect(server.requests.map(\.path) == ["/app/v1/keys/wisp/login"])
+
+        server.answer { _ in
+            .init(200, Self.loginJSON(state: "code", code: sent, needs: needs, problem: #""Code 000000 refused.""#))
+        }
+        form.code = " 000000 "
+        #expect(await form.enterCode(to: store) == false)
+        #expect(form.code.isEmpty)
+        #expect(form.showsCode)
+        #expect(form.message == "The service refused the sign-in.")
+        #expect(store.keys?.first?.login?.problem == form.message)
+        #expect(server.requests.last?.json?["code"] as? String == "000000")
+
+        server.answer { _ in .init(200, Self.loginJSON(state: "ready", needs: needs)) }
+        form.code = " A012B "
+        #expect(await form.enterCode(to: store))
+        #expect(form.code.isEmpty)
+        #expect(form.message == nil)
+        #expect(!form.choosingDevices)
+        #expect(form.login.state == "ready")
+        #expect(server.requests.last?.json?["code"] as? String == "A012B")
+    }
+
+    @Test func openingCodePageDoesNotSendAndWarningsAllowAnotherTry() async throws {
+        let server = SetupStub()
+        let store = makeStore(server)
+        let pending = Self.loginJSON(state: "code", code: #"{"sends":true,"sent":false}"#,
+                                     problem: #""The service could not send a code.""#)
+        let row = try #require(SHAFTJSON.decoder().decode(InstanceKeys.self, from: Data(pending.utf8)).keys.first)
+        let form = InstanceLoginForm(key: row, login: try #require(row.login))
+        #expect(form.showsCode)
+        #expect(form.message == "The service could not send a code.")
+        #expect(form.codeInstructions == "No code has been sent yet.")
+        #expect(form.canSendCode(saving: false))
+        #expect(server.requests.isEmpty)
+        form.code = " \n "
+        #expect(!form.canEnterCode(saving: false))
+
+        let sent = #"{"sends":true,"sent":true}"#
+        server.answer { _ in .init(200, Self.loginJSON(state: "code", code: sent)) }
+        #expect(await form.sendCode(to: store) == false)
+        #expect(form.code.isEmpty)
+        #expect(form.login.code?.sent == true)
+        #expect(form.message == nil)
+        #expect(server.requests.last?.json as? [String: String] == ["name": "petshop"])
+
+        server.answer { _ in
+            .init(200, Self.loginJSON(state: "code", code: sent, warning: #""Try X23A again shortly.""#))
+        }
+        form.code = "X23A"
+        #expect(await form.enterCode(to: store) == false)
+        #expect(form.code.isEmpty)
+        #expect(form.message == "The service could not be reached.")
+        #expect(!form.hasWarning)
+        form.code = "next"
+        #expect(form.canEnterCode(saving: false))
+        form.cancel()
+        #expect(form.code.isEmpty)
+        form.code = "next"
+        form.clearSecret()
+        #expect(form.code.isEmpty)
+        form.code = "next"
+        form.changeSignInDetails()
+        #expect(!form.showsCode)
+        #expect(form.code.isEmpty)
+        #expect(form.canSave(saving: false))
+    }
+
+    @Test(arguments: ["ready", "failed"])
+    func authenticatorCodeContinuesToDevicesAfterSignIn(state: String) async throws {
+        let server = SetupStub()
+        let store = makeStore(server)
+        let authenticator = #"{"sends":false,"sent":false}"#
+        let waiting = Self.cloudJSON(state: "waiting", code: authenticator)
+        let row = try #require(SHAFTJSON.decoder().decode(InstanceKeys.self, from: Data(waiting.utf8)).keys.first)
+        let form = InstanceLoginForm(key: row, login: try #require(row.login))
+        form.username = "operator"
+        form.password = "sample"
+        server.answer { _ in .init(200, Self.cloudJSON(state: "code", code: authenticator)) }
+        #expect(await form.submit(to: store) == false)
+        #expect(form.showsCode)
+        #expect(form.password.isEmpty)
+        #expect(form.codeInstructions == "Enter the code from your authenticator app.")
+        #expect(!form.canSendCode(saving: false))
+        #expect(!form.choosingDevices)
+
+        let problem = state == "failed" ? #""Devices could not be read.""# : "null"
+        server.answer { _ in
+            .init(200, Self.cloudJSON(state: state, code: authenticator, problem: problem))
+        }
+        form.code = "X23A"
+        #expect(await form.enterCode(to: store))
+        #expect(form.choosingDevices)
+        #expect(form.login.state == state)
+        let devices = InstanceDevicesForm(name: form.name, login: form.login, cloud: try #require(form.login.cloud))
+        #expect(devices.canFind(saving: false))
+        #expect(devices.message == (state == "failed" ? "Devices could not be read." : nil))
     }
 
     @Test func rejectedSignInStaysOpenForCorrectionAndWarningStaysOpenForClosing() async throws {
@@ -161,6 +283,13 @@ struct InstanceKeysTests {
         server.answer { _ in .init(400, #"{"error":{"code":"bad_request","message":"Invalid: typed secret"}}"#) }
         #expect(await store.fillLogin(name: "petshop", username: "operator", password: "typed secret", digest: "original")
                 == .failed("Couldn't save the login."))
+    }
+
+    @Test func codeRefusalDoesNotExposeTheCodeInAnError() async {
+        let server = SetupStub()
+        let store = makeStore(server)
+        server.answer { _ in .init(400, #"{"error":{"code":"bad_request","message":"Invalid: X23A"}}"#) }
+        #expect(await store.enterCode(name: "petshop", code: "X23A") == .failed("Couldn't sign in with the code."))
     }
 
     @Test func cloudSignInLoadsDevicesAndSavesOnlySelectedIDs() async throws {

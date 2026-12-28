@@ -267,11 +267,44 @@ struct FixtureTests {
         #expect(login.url == "https://api.petshop.example/user/login")
         #expect(login.problem == "Previous sign-in failed.")
         #expect(login.cloud == nil)
+        #expect(login.code == nil)
         #expect(listed.keys[1].login?.state == "future")
         #expect(listed.keys[1].login?.url == nil)
         #expect(listed.keys[1].login?.problem == nil)
         #expect(listed.keys[2].login == nil)
         #expect(listed.warning == "Service unreachable.")
+    }
+
+    @Test func instanceLoginCodeDecodesAndKeepsRowsWhenNullOrMalformed() throws {
+        let payload = Data(#"""
+        {"keys":[
+          {"name":"lightbulb","kind":"login","login":{
+            "state":"code","needs":["username"],"uses":[],"digest":"recipe","hosts":["api.lightbulb.example"],
+            "code":{"sends":true,"sent":false},"problem":"No code could be sent."
+          }},
+          {"name":"null-code","kind":"login","login":{
+            "state":"ready","needs":[],"uses":[],"digest":"recipe","hosts":[],"code":null
+          }},
+          {"name":"malformed-code","kind":"login","login":{
+            "state":"code","needs":[],"uses":[],"digest":"recipe","hosts":[],"code":{"sends":true,"sent":"yes"}
+          }}
+        ]}
+        """#.utf8)
+        let decoder = SHAFTJSON.decoder()
+        let listed = try decoder.decode(InstanceKeys.self, from: payload)
+        #expect(listed.keys.map(\.name) == ["lightbulb", "null-code", "malformed-code"])
+        let login = try #require(listed.keys.first?.login)
+        #expect(login.state == "code")
+        #expect(login.needs == ["username"])
+        #expect(login.problem == "No code could be sent.")
+        #expect(login.code?.sends == true)
+        #expect(login.code?.sent == false)
+        #expect(listed.keys[1].login?.state == "ready")
+        #expect(listed.keys[1].login?.code == nil)
+        #expect(listed.keys[2].login?.state == "code")
+        #expect(listed.keys[2].login?.code == nil)
+        let encoded = try SHAFTJSON.encoder().encode(listed)
+        #expect(try decoder.decode(InstanceKeys.self, from: encoded) == listed)
     }
 
     @Test func instanceLoginDecodesCloudAndKeepsLoginWhenCloudIsMalformed() throws {
@@ -846,7 +879,7 @@ enum FixtureShape {
         if keys == ["value", "choices", "backend", "backends"] { return roundTrip(InstanceSettings.Model.self) }
         if keys == ["deleted", "archive"] { return roundTrip(DeleteInstanceResponse.self) }
         if keys == ["names"] { return roundTrip(SetupSecretNames.self) }
-        if keys == ["keys"] { return roundTrip(InstanceKeys.self) }
+        if keys == ["keys"] || keys == ["keys", "warning"] { return roundTrip(InstanceKeys.self) }
         if keys == ["hosts"] || keys == ["hosts", "added"] { return roundTrip(SSHHosts.self) }
         if keys == ["host", "port", "host_key", "key_type", "fingerprint"] { return roundTrip(SSHScan.self) }
         if keys == ["runs"] { return roundTrip(SSHRunLog.self) }

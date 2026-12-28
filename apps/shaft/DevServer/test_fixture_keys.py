@@ -41,13 +41,13 @@ class FixtureKeysTest(unittest.TestCase):
                 # Seeded keys on tundra, sorted by name; empty on wisp.
                 status, listed = request("/app/v1/keys/tundra", token=ios_token)
                 self.assertEqual(status, 200, listed)
-                self.assertEqual([k["name"] for k in listed["keys"]], ["drive", "github", "petshop", "roverbot"])
+                self.assertEqual([k["name"] for k in listed["keys"]], ["drive", "github", "lightbulb", "petshop", "roverbot"])
                 self.assertEqual(listed["keys"][0]["kind"], "google")
                 self.assertEqual(listed["keys"][0]["address"], "assistant@example.com")
                 self.assertEqual(listed["keys"][1]["kind"], "key")
                 self.assertIsNone(listed["keys"][1]["address"])
 
-                login_row = listed["keys"][2]
+                login_row = listed["keys"][3]
                 self.assertEqual(login_row["kind"], "login")
                 self.assertIsNone(login_row["address"])
                 login = login_row["login"]
@@ -67,7 +67,7 @@ class FixtureKeysTest(unittest.TestCase):
 
                 status, failed = request(login_path, "POST", typed, token=ios_token)
                 self.assertEqual(status, 200, failed)
-                row = failed["keys"][2]
+                row = failed["keys"][3]
                 self.assertEqual(row["address"], "operator")
                 self.assertEqual(row["login"]["state"], "failed")
                 self.assertTrue(row["login"]["problem"])
@@ -76,9 +76,9 @@ class FixtureKeysTest(unittest.TestCase):
                 corrected = dict(typed, username="", password=" sample-password ")
                 status, ready = request(login_path, "POST", corrected, token=ios_token)
                 self.assertEqual(status, 200, ready)
-                self.assertEqual(ready["keys"][2]["address"], "operator")
-                self.assertEqual(ready["keys"][2]["login"]["state"], "ready")
-                self.assertIsNone(ready["keys"][2]["login"]["problem"])
+                self.assertEqual(ready["keys"][3]["address"], "operator")
+                self.assertEqual(ready["keys"][3]["login"]["state"], "ready")
+                self.assertIsNone(ready["keys"][3]["login"]["problem"])
                 self.assertNotIn(corrected["password"].strip(), json.dumps(ready))
                 status, unchanged = request(login_path, "POST", dict(corrected, password=""), token=ios_token)
                 self.assertEqual((status, unchanged), (200, ready))
@@ -87,6 +87,34 @@ class FixtureKeysTest(unittest.TestCase):
                 }, token=ios_token)
                 self.assertEqual(status, 409, refused)
                 self.assertEqual(refused["error"]["code"], "refused")
+
+                def lightbulb(payload):
+                    return next(key["login"] for key in payload["keys"] if key["name"] == "lightbulb")
+
+                code_login = lightbulb(listed)
+                self.assertEqual(code_login["needs"], ["username"])
+                self.assertEqual(code_login["code"], {"sends": True, "sent": False})
+                status, pending = request(login_path, "POST", {
+                    "name": "lightbulb", "username": "operator", "digest": code_login["digest"],
+                }, token=ios_token)
+                self.assertEqual(status, 200, pending)
+                self.assertEqual(lightbulb(pending)["state"], "code")
+                self.assertTrue(lightbulb(pending)["code"]["sent"])
+
+                code_path = "/app/v1/keys/tundra/code"
+                status, warning = request(code_path, "POST", {"name": "lightbulb"}, token=ios_token)
+                self.assertEqual(status, 200, warning)
+                self.assertIn("warning", warning)
+                status, refused = request(code_path, "POST", {"name": "lightbulb", "code": "000000"}, token=ios_token)
+                self.assertEqual(status, 200, refused)
+                self.assertEqual(lightbulb(refused)["state"], "code")
+                self.assertTrue(lightbulb(refused)["problem"])
+                self.assertNotIn("000000", lightbulb(refused)["problem"])
+                status, signed_in = request(code_path, "POST", {"name": "lightbulb", "code": "0A-234"}, token=ios_token)
+                self.assertEqual(status, 200, signed_in)
+                self.assertEqual(lightbulb(signed_in)["state"], "ready")
+                self.assertFalse(lightbulb(signed_in)["code"]["sent"])
+                self.assertNotIn("0A-234", json.dumps(signed_in))
 
                 status, empty = request("/app/v1/keys/wisp", token=ios_token)
                 self.assertEqual(status, 200, empty)
@@ -101,7 +129,7 @@ class FixtureKeysTest(unittest.TestCase):
                 }, token=ios_token)
                 self.assertEqual(status, 200, added)
                 self.assertNotIn(secret, json.dumps(added))
-                self.assertEqual([k["name"] for k in added["keys"]], ["drive", "github", "linear", "petshop", "roverbot"])
+                self.assertEqual([k["name"] for k in added["keys"]], ["drive", "github", "lightbulb", "linear", "petshop", "roverbot"])
                 linear = next(k for k in added["keys"] if k["name"] == "linear")
                 self.assertEqual(linear["hosts"], ["api.linear.app", "uploads.linear.app"])
                 self.assertEqual((linear["header"], linear["scheme"]), ("Authorization", "Bearer"))
@@ -221,14 +249,14 @@ class FixtureKeysTest(unittest.TestCase):
                 # Delete ordinary key and google key -> 200 fresh list.
                 status, after_linear = request("/app/v1/keys/tundra/delete", "POST", {"name": "linear"}, token=ios_token)
                 self.assertEqual(status, 200, after_linear)
-                self.assertEqual([k["name"] for k in after_linear["keys"]], ["drive", "github", "petshop", "roverbot"])
+                self.assertEqual([k["name"] for k in after_linear["keys"]], ["drive", "github", "lightbulb", "petshop", "roverbot"])
 
                 status, after_drive = request("/app/v1/keys/tundra/delete", "POST", {"name": "drive"}, token=ios_token)
                 self.assertEqual(status, 200, after_drive)
-                self.assertEqual([k["name"] for k in after_drive["keys"]], ["github", "petshop", "roverbot"])
+                self.assertEqual([k["name"] for k in after_drive["keys"]], ["github", "lightbulb", "petshop", "roverbot"])
                 status, after_login = request("/app/v1/keys/tundra/delete", "POST", {"name": "petshop"}, token=ios_token)
                 self.assertEqual(status, 200, after_login)
-                self.assertEqual([k["name"] for k in after_login["keys"]], ["github", "roverbot"])
+                self.assertEqual([k["name"] for k in after_login["keys"]], ["github", "lightbulb", "roverbot"])
             finally:
                 mock.patch.stopall()
                 if previous is None:
