@@ -42,7 +42,8 @@ class CorrectionReopenTest(unittest.TestCase):
 
     def record(self, texts, days, **kwargs):
         when = START + timedelta(days=days)
-        args = dict(what_was_wrong=texts[0], what_operator_said=texts[1], when=when.isoformat(), **kwargs)
+        args = dict(what_was_wrong=texts[0], what_operator_said=texts[1], when=when.isoformat(),
+                    kind="mistake", **kwargs)
         result = corrections.record(self.root, coerce_args(args, corrections.RECORD), "example", when)
         self.assertRegex(result, r"^correction k\d{4}-\d{4}-\d+ recorded")
         return result.split()[1], result

@@ -30,7 +30,7 @@ JUDGE_ALERT_USD, _ = knob(
     "SHAFT_JUDGE_ALERT_USD", "3", dollars, "judge spend per day that raises an alert (the judge has no cap)",
     group="Judging", services=("web",))
 CORRECTION_ALERT_CYCLES, _ = knob(
-    "SHAFT_CORRECTION_ALERT_CYCLES", "6", core.whole, "live cycles a correction may remain open before an alert; 0 = off",
+    "SHAFT_CORRECTION_ALERT_CYCLES", "6", core.whole, "live cycles a mistake may remain open before an alert; 0 = off",
     group="Runs and conversations", services=("web",))
 CAP_ALERT = 0.8                                                    # a cap this full raises an alert
 ALERT_HOURS = 12                                                   # log alerts this recent are shown

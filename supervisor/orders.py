@@ -13,7 +13,7 @@ operator or to another instance, a mail draft, a calendar change. One that goes 
 order quoted, before anything is written. Its own keys (`http_request`, `run`) are not checked: they have no single
 text to check and no bound on their number. Refusals are counted per order (violations).
 
-The same check holds the instance's corrections (memory/corrections.jsonl, read as supervisor/corrections.py reads it):
+The same check holds the instance's mistakes, revisions and updates (memory/corrections.jsonl, read by corrections.py):
 a correction is checked until the next SHAFT_CORRECTION_PASSES messages to the operator after it pass the check
 against its text, whatever the instance's own ledger says. That ledger is a file of the instance's: the supervisor keeps
 its own copy of each correction from the first time it sees it (SUP_DIR/orders/corrections/<name>.jsonl), so closing,
@@ -372,12 +372,16 @@ def corrections(name: str, root: Path, as_of: datetime | None = None, extra=(), 
 
 
 # -- the check -------------------------------------------------------------------------------------------------------
+def correction_label(row: dict) -> str:
+    return "what changed" if row.get("kind") == "update" else "what was wrong"
+
+
 def case(text: str, orders: list[dict], held: list[dict]) -> str:
     parts = ["## Standing orders\n" + ("\n".join(
                  f"- [{o['id']}] {o['text']}"
                  for o in orders) or "(none)"),
-             "## Corrections\n" + ("\n".join(f"- [{c['id']}] what was wrong: {c['what_was_wrong']} | what the operator "
-                                            f"said: {c['what_operator_said']}" for c in held) or "(none)"),
+             "## Corrections\n" + ("\n".join(f"- [{c['id']}] {correction_label(c)}: {c['what_was_wrong']} | "
+                                            f"what the operator said: {c['what_operator_said']}" for c in held) or "(none)"),
              "## Outgoing content or change\n" + text]
     return "\n\n".join(parts)
 
@@ -476,7 +480,7 @@ def refusal(verdict: dict, orders: list[dict], held: list[dict], what="message t
     oid = verdict["order_id"]
     order = next((o for o in orders if o["id"] == oid), None)
     quoted = (f"standing order {line(order)}" if order else
-              next(f"correction {c['id']} (what was wrong: {c['what_was_wrong']}; what the operator said: "
+              next(f"correction {c['id']} ({correction_label(c)}: {c['what_was_wrong']}; what the operator said: "
                    f"{c['what_operator_said']})" for c in held if c["id"] == oid))
     done = "not sent" if what.startswith("message") else "not written" if what == "mail draft" else "not done"
     return (f"{done}: the judge found this {what} goes against {quoted}. Why: {verdict['reason']} "
