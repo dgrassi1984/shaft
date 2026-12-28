@@ -50,7 +50,7 @@ BACKOFF_S = (10, 30)  # waits before the 2nd and 3rd attempt
 # gets its text respaced (spacing.py touches only boundaries that are never a name), so a tool I build is covered.
 CODE_TOOLS = {"run", "read_file", "list_files", "search_memory", "search_corrections", "view_image", "http_request",
               "fetch_page", "web_search", "secret_set", "secret_login", "secret_list", "secret_delete", "history",
-              "list_instances"}
+              "list_instances", "cloud_read", "cloud_command"}
 PROSE_FILES = (".md", ".markdown", ".txt")   # write_file/append_file elsewhere is code or data
 _NAMING_KEYS = {"path", "id", "name", "to", "project", "slug", "commitment_id",
                 "made_to", "conversation", "supersedes", "reopens"}
