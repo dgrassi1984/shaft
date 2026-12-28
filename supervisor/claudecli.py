@@ -77,7 +77,8 @@ def token_expiry() -> date | None:
     return _token_record(core.SUP_DIR / 'claude_token.json')[1]
 
 
-def warn_token_expiry(today: date) -> None:
+def warn_token_expiry(today: date | None = None) -> None:
+    today = today or date.today()
     from .autonomy import _write_json
     from .broker import notify_provider
     path = core.SUP_DIR / 'claude_token.json'

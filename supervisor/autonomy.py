@@ -820,7 +820,7 @@ def serve(poll_s: int = 30) -> int:
         # after the resume (reminders.fire_due; it never raises).
         from . import claudecli, contacts, reminders
         reminders.fire_due()
-        claudecli.warn_token_expiry(datetime.now().date())
+        claudecli.warn_token_expiry()
         delivery.tick(instance_names(), lambda n: not updating(n, children) and f"wake {n}" not in children
                       and not _awake(n))
         contacts.tick()

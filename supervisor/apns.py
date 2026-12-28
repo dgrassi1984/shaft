@@ -178,6 +178,35 @@ def _send_widget(device: str, sub: dict) -> str:
     return _send(device, sub, None, _widget_path())
 
 
+@contextlib.contextmanager
+def _curl_config(header: str, url: str):
+    """A descriptor curl reads these two from. Both carry a credential, and any process of the same user can read
+    another's arguments."""
+    lines = []
+    for option, value in (("header", header), ("url", url)):
+        if any(char in value for char in "\r\n\0"):
+            raise webpush.PushError("invalid APNs curl config value")
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+        lines.append(f'{option} = "{escaped}"\n')
+    try:
+        config = "".join(lines).encode()
+    except UnicodeEncodeError:
+        raise webpush.PushError("invalid APNs curl config value") from None
+    read_fd, write_fd = os.pipe()
+    try:
+        try:
+            os.set_blocking(write_fd, False)
+            if os.write(write_fd, config) != len(config):
+                raise webpush.PushError("APNs curl config does not fit in the pipe")
+        except BlockingIOError:
+            raise webpush.PushError("APNs curl config does not fit in the pipe") from None
+        finally:
+            os.close(write_fd)
+        yield read_fd
+    finally:
+        os.close(read_fd)
+
+
 def _send(device: str, sub: dict, event: dict | None, path: Path) -> str:
     global _cached
     try:
@@ -196,15 +225,20 @@ def _send(device: str, sub: dict, event: dict | None, path: Path) -> str:
         host = "api.sandbox.push.apple.com" if sub["env"] == "sandbox" else "api.push.apple.com"
         token = provider_token()
         expiration = [] if event is None else ["--header", f"apns-expiration: {int(time.time()) + webpush.TTL_S}"]
-        r = subprocess.run([CURL, "--http2", "--silent", "--show-error", "--max-time", "15", "--request", "POST",
-                            "--header", f"authorization: bearer {token}",
-                            "--header", f"apns-topic: {topic}", "--header", f"apns-push-type: {push_type}",
-                            "--header", "apns-priority: 10", *expiration,
-                            "--header", "content-type: application/json", "--data-binary", "@-",
-                            "--write-out", "\n%{http_code}", f"https://{host}/3/device/{sub['token']}"],
-                           input=payload, capture_output=True, timeout=20)
+        url = f"https://{host}/3/device/{sub['token']}"
+        with _curl_config(f"authorization: bearer {token}", url) as fd:
+            r = subprocess.run([CURL, "-q", "--config", f"/dev/fd/{fd}",
+                                "--http2", "--silent", "--show-error", "--max-time", "15", "--request", "POST",
+                                "--header", f"apns-topic: {topic}", "--header", f"apns-push-type: {push_type}",
+                                "--header", "apns-priority: 10", *expiration,
+                                "--header", "content-type: application/json", "--data-binary", "@-",
+                                "--write-out", "\n%{http_code}"],
+                               input=payload, capture_output=True, timeout=20, pass_fds=(fd,))
         if r.returncode != 0:
-            raise webpush.PushError(f"curl: {r.stderr.decode(errors='replace').strip()}")
+            why = r.stderr.decode(errors="replace").strip()
+            for secret in (token, sub["token"]):            # curl may quote its config when it cannot read it
+                why = why.replace(secret, "[redacted]")
+            raise webpush.PushError(f"curl (exit {r.returncode}): {why}")
         body, _, code = r.stdout.decode(errors="replace").rpartition("\n")
         try:
             reason = json.loads(body).get("reason", "") if body else ""

@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import base64
 from datetime import datetime
+import errno
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -59,11 +62,22 @@ class APNsTest(unittest.TestCase):
         apns.register(device, token, env, TOPIC, "ios")
         return apns.devices()[device]
 
+    def mock_curl(self, result):
+        def run(argv, *, pass_fds, **kwargs):
+            fd, = pass_fds
+            config_path = argv[argv.index("--config") + 1]
+            self.assertEqual(config_path, f"/dev/fd/{fd}")
+            curl.config = Path(config_path).read_text()
+            return result
+        curl = mock.Mock(side_effect=run)
+        return curl
+
     def send(self, code, reason="", sub=None):
         sub = self.register() if sub is None else sub
         result = subprocess.CompletedProcess([], 0, (json.dumps({"reason": reason}) + "\n" + code).encode(), b"")
+        curl = self.mock_curl(result)
         with mock.patch.object(apns, "provider_token", return_value="signed.jwt"), \
-                mock.patch.object(apns.subprocess, "run", return_value=result) as curl:
+                mock.patch.object(apns.subprocess, "run", curl):
             said = apns._send_one("phone", sub, EVENT)
         return said, curl
 
@@ -77,14 +91,17 @@ class APNsTest(unittest.TestCase):
             sub = apns.widget_devices()["phone"]
             self.assertEqual(sub, {"token": TOKEN, "env": env, "topic": TOPIC, "registered": sub["registered"]})
             result = subprocess.CompletedProcess([], 0, b"\n200", b"")
+            curl = self.mock_curl(result)
             with mock.patch.object(apns, "provider_token", return_value="signed.jwt"), \
-                    mock.patch.object(apns.subprocess, "run", return_value=result) as curl:
+                    mock.patch.object(apns.subprocess, "run", curl):
                 self.assertTrue(apns._send_widget("phone", sub).startswith("200"))
             argv = curl.call_args.args[0]
-            self.assertEqual(argv[:2], ["/usr/bin/curl", "--http2"])
-            self.assertEqual(argv[-1], f"https://{host}/3/device/{TOKEN}")
+            self.assertEqual(argv[:2], ["/usr/bin/curl", "-q"])
+            self.assertIn("--http2", argv)
+            self.assertEqual(curl.config, 'header = "authorization: bearer signed.jwt"\n'
+                                          f'url = "https://{host}/3/device/{TOKEN}"\n')
             self.assertEqual([argv[i + 1] for i, arg in enumerate(argv) if arg == "--header"], [
-                "authorization: bearer signed.jwt", f"apns-topic: {TOPIC}.push-type.widgets",
+                f"apns-topic: {TOPIC}.push-type.widgets",
                 "apns-push-type: widgets", "apns-priority: 10", "content-type: application/json"])
             self.assertEqual(curl.call_args.kwargs["input"], b'{"aps":{"content-changed":true}}')
         self.seen.badge.assert_not_called()
@@ -206,10 +223,12 @@ class APNsTest(unittest.TestCase):
             self.assertTrue(said.startswith("200"))
             args, kwargs = curl.call_args
             argv = args[0]
-            self.assertEqual(argv[:2], ["/usr/bin/curl", "--http2"])
-            self.assertEqual(argv[-1], f"https://{host}/3/device/{TOKEN}")
+            self.assertEqual(argv[:2], ["/usr/bin/curl", "-q"])
+            self.assertIn("--http2", argv)
+            self.assertEqual(curl.config, 'header = "authorization: bearer signed.jwt"\n'
+                                          f'url = "https://{host}/3/device/{TOKEN}"\n')
             headers = [argv[i + 1] for i, arg in enumerate(argv) if arg == "--header"]
-            self.assertEqual(headers, ["authorization: bearer signed.jwt", f"apns-topic: {TOPIC}",
+            self.assertEqual(headers, [f"apns-topic: {TOPIC}",
                                       "apns-push-type: alert", "apns-priority: 10",
                                       f"apns-expiration: {1_800_000_000 + webpush.TTL_S}",
                                       "content-type: application/json"])
@@ -219,6 +238,86 @@ class APNsTest(unittest.TestCase):
                               "instance": "tundra", "cid": None})
             self.assertNotIn(EVENT["body"], repr(curl.call_args))
             self.seen.badge.assert_called_with("phone")
+
+    def test_curl_child_receives_credentials_only_in_config(self):
+        # Curl's process arguments exposed the JWT and device token.
+        sub = self.register()
+        jwt = "fake.apns.jwt"
+        script = self.sup / "curl"
+        record = self.sup / "curl.json"
+        script.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "config = Path(sys.argv[sys.argv.index('--config') + 1]).read_text()\n"
+            f"Path({str(record)!r}).write_text(json.dumps({{"
+            "'argv': sys.argv, 'env': dict(os.environ), 'config': config, 'payload': sys.stdin.read()}))\n"
+            "print('\\n200', end='')\n"
+        )
+        script.chmod(0o700)
+        with mock.patch.object(apns, "provider_token", return_value=jwt), \
+                mock.patch.object(apns, "CURL", str(script)), mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(apns._send_widget("phone", sub), "200: ")
+        child = json.loads(record.read_text())
+        self.assertEqual(child["argv"][1], "-q")
+        for secret in (jwt, TOKEN):
+            self.assertNotIn(secret, repr(child["argv"]))
+            self.assertNotIn(secret, repr(child["env"]))
+        self.assertEqual(child["config"], f'header = "authorization: bearer {jwt}"\n'
+                                          f'url = "https://api.sandbox.push.apple.com/3/device/{TOKEN}"\n')
+        self.assertEqual(child["payload"], '{"aps":{"content-changed":true}}')
+
+    @unittest.skipUnless(Path(apns.CURL).exists(), "curl")
+    def test_the_real_curl_reads_the_config(self):
+        got = {}
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                got.update(path=self.path, auth=self.headers["authorization"],
+                           body=self.rfile.read(int(self.headers["content-length"])))
+                self.send_response(200)
+                self.send_header("content-length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.handle_request, daemon=True).start()
+        with apns._curl_config("authorization: bearer fake.jwt", f"http://127.0.0.1:{server.server_port}/3/x") as fd:
+            r = subprocess.run([apns.CURL, "-q", "--config", f"/dev/fd/{fd}", "--silent", "--show-error", "--noproxy", "*",
+                                "--data-binary", "@-"], input=b"payload", capture_output=True, timeout=60, pass_fds=(fd,))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(got, {"path": "/3/x", "auth": "bearer fake.jwt", "body": b"payload"})
+
+    def test_curl_launch_failure_closes_both_pipe_ends(self):
+        sub = self.register()
+        fds = os.pipe()
+        missing_curl = str(self.sup / "missing-curl")
+        with mock.patch.object(apns, "provider_token", return_value="signed.jwt"), \
+                mock.patch.object(apns.os, "pipe", return_value=fds), \
+                mock.patch.object(apns.subprocess, "run", side_effect=FileNotFoundError(missing_curl)) as launch:
+            said = apns._send_widget("phone", sub)
+        launch.assert_called_once()
+        self.assertIn("missing-curl", said)
+        for fd in fds:
+            with self.assertRaises(OSError) as error:
+                os.fstat(fd)
+            self.assertEqual(error.exception.errno, errno.EBADF)
+
+    def test_curl_failure_keeps_config_out_of_errors(self):
+        sub = self.register()
+        def fail(argv, **kwargs):
+            config = Path(argv[argv.index("--config") + 1]).read_bytes()
+            return subprocess.CompletedProcess(argv, 3, b"", config)
+        with mock.patch.object(apns, "provider_token", return_value="signed.jwt"), \
+                mock.patch.object(apns.subprocess, "run", side_effect=fail):
+            said = apns._send_widget("phone", sub)
+        self.assertIn("curl (exit 3)", said)
+        self.assertIn("[redacted]", said)
+        for secret in ("signed.jwt", TOKEN):
+            self.assertNotIn(secret, said + apns.log.call_args.args[0])
 
     def test_payload_preserves_thread_and_from_identity_without_body(self):
         for cid, url in (("web-a", "/i/tundra/chat?id=web-a"), ("from", "/i/tundra/from")):
