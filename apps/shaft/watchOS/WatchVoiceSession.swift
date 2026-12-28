@@ -322,10 +322,11 @@ final class WatchVoiceSession {
                 return
             }
             var goesOn: [WatchVoiceTurn.Action] = []
+            if case .words = outcome { goesOn = turn.wordsBack() }
+            // Once it ended, its words may still not come: what you go on saying belongs to it until they do.
+            if outcome != .taken || turn.state == .hearing { turn.phoneAnswered() }
             if phoneSilent {
-                if case .words = outcome { goesOn = turn.wordsBack() }
                 phoneSilent = false
-                turn.phoneAnswered()
                 WKInterfaceDevice.current().play(.success)
             }
             switch outcome {
