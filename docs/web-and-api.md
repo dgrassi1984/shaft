@@ -368,6 +368,12 @@ above the running reply's status line (`reply.said`, docs/app-api.md §4.6) unti
 one quiet message in italics to the paired account, edited as lines come, deleted a few seconds after the reply ends; nothing more is sent to it once the reply ended. Other channels are told,
 as before, that only the last message reaches the operator.
 
+**Spoken turns.** Talk on the iPhone, the Mac and CarPlay reads a reply aloud step by step: what the instance writes
+before a tool call, then its last message (the watch and Android say only the last one). The system message the API adds
+to a `voice` request says so: the last message goes on from what was already heard, with no second greeting or
+announcement, and says plainly when it corrects it. The chat keeps only that message, so it still holds the whole answer
+(#542).
+
 | `shaft_event.type` | Fields | Sent |
 |---|---|---|
 | `draft` | `text` | each piece of text the model writes, as it arrives, before the step is known to be the answer |
