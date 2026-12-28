@@ -134,7 +134,8 @@ struct WatchVoiceTurn: Sendable {
         if held, noise || doubtful && (words.isEmpty || isOwn(words)) {
             // What may be its own voice raises the mark; a loud cough written down as one must not make it deaf to you.
             if doubtful, words.isEmpty || !noise { overSpeech = max(overSpeech, peak * 1.5) }
-            if let next, next.voiced >= Self.onsetOverSpeech {
+            // A voice only just begun counts too: the reply must not go on over your first word.
+            if let next, next.voiced >= Self.onsetOverSpeech || now - next.last <= Self.gap {
                 began = next.began
                 last = next.last
                 voiced = next.voiced

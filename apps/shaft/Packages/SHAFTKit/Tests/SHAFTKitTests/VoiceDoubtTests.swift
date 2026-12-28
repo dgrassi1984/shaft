@@ -588,6 +588,14 @@ struct VoiceDoubtTests {
         #expect(unsure.handle(heard("Piove.", 4, final: true, sure: 0.38)) == [.holdSpeaking(true)])
     }
 
+    /// The speech before the cough was its own voice, not the word the cough was written as.
+    @Test func speechJustBeforeTheWordSaysNothingOfIt() {
+        var turn = speaking()
+        _ = turn.handle(sound(2.8...2.8, noise: 0.1, speech: 0.9)[0])
+        let words = [TranscriptEvent.Word(text: "piove", said: 3.45...3.65)]
+        #expect(turn.handle(heard("piove", 4, final: true, sure: 0.38, words: words)) == [.holdSpeaking(true)])
+    }
+
     /// The result covers three seconds; the cough was at their beginning, the word at their end.
     @Test(arguments: [true, false])
     func aCoughLongBeforeTheWordInTheSameResultSaysNothing(timed: Bool) {

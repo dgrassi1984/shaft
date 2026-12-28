@@ -426,7 +426,7 @@ public struct VoiceTurn: Sendable {
             let words = Self.normalized(text)
             // Without times, the word dismissed by its sound is known by itself: it may still prove to be one.
             let sameAudio = promotedUntil.flatMap { until in event.audio.map { $0.lowerBound < until } }
-                ?? (dismissedBySound && words.hasPrefix(promoted) ? true : nil)
+                ?? (dismissedBySound && (words + " ").hasPrefix(promoted + " ") ? true : nil)
             if sameAudio == true {
                 moreAdded = promotedAdded
                 dismissed = promotedDismissed
