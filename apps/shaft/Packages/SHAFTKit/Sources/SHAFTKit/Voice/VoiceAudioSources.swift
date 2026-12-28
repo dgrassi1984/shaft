@@ -23,6 +23,9 @@ final class TranscriberPipeline: @unchecked Sendable {
     /// When the first audio fed began, on VoiceClock: the zero of the results' audio ranges.
     private var audioStart: TimeInterval?
     private var meter = VoiceActivityMeter()
+    private let bodySounds = BodySoundListener()
+    /// Seconds of audio given to the analyzer so far: its results count time so.
+    private var fed: TimeInterval = 0
 
     private init(analyzer: SpeechAnalyzer, analyzerFormat: AVAudioFormat,
                  input: AsyncStream<AnalyzerInput>.Continuation, manner: MannerListener,
@@ -46,7 +49,7 @@ final class TranscriberPipeline: @unchecked Sendable {
         let transcriber = SpeechTranscriber(locale: Locale(identifier: language.localeIdentifier),
                                             transcriptionOptions: [],
                                             reportingOptions: [.volatileResults, .fastResults],
-                                            attributeOptions: [.audioTimeRange])
+                                            attributeOptions: [.audioTimeRange, .transcriptionConfidence])
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
             throw VoiceAudioError.noAnalyzerFormat
         }
@@ -65,7 +68,9 @@ final class TranscriberPipeline: @unchecked Sendable {
                     guard let pipeline, !pipeline.isStopped else { return }
                     let event = TranscriptEvent(text: text, isFinal: result.isFinal, at: VoiceClock.now(),
                                                 audio: pipeline.audio(of: result.range),
-                                                words: result.isFinal ? pipeline.words(of: result.text) : [])
+                                                words: result.isFinal ? pipeline.words(of: result.text) : [],
+                                                confidence: result.isFinal
+                                                    ? result.text.runs.compactMap(\.transcriptionConfidence).max() : nil)
                     pipeline.lock.withLock {
                         if !pipeline.stopped { onResult(event) }
                     }
@@ -115,6 +120,7 @@ final class TranscriberPipeline: @unchecked Sendable {
     /// about…" (M3, the Mac app and VoiceAudioTests). A final that comes late is VoiceTurn's to handle.
     func feed(_ buffer: AVAudioPCMBuffer) {
         var heard: (AVAudioPCMBuffer, TimeInterval)?
+        var place: (at: TimeInterval, zero: TimeInterval)?
         let tap: (@Sendable (AVAudioPCMBuffer) -> Void)? = lock.withLock {
             guard !stopped, !finishing else { return nil }
             if audioStart == nil {
@@ -127,16 +133,20 @@ final class TranscriberPipeline: @unchecked Sendable {
                 let now = VoiceClock.now()
                 meter.hear(converted, endingAt: now)
                 heard = (converted, now)
+                place = audioStart.map { (fed, $0) }
+                fed += Double(converted.frameLength) / converted.format.sampleRate
                 input.yield(AnalyzerInput(buffer: converted))
             }
             return onAudio
         }
         if let heard { manner.hear(heard.0, endingAt: heard.1) }    // after the transcriber has it: it never waits for this
+        if let heard, let place { bodySounds.hear(heard.0, at: place.at, zero: place.zero) }
         tap?(buffer)
     }
 
     var voicedUntil: TimeInterval? { lock.withLock { meter.voicedUntil } }
     var recentLevel: Float { lock.withLock { meter.recentLevel } }
+    func sounds(after time: TimeInterval) -> [HeardSound] { bodySounds.sounds(after: time) }
 
     /// End the input and drain the final results. Cancel analysis and result delivery if the drain takes 3 seconds.
     func finish() async {
@@ -148,6 +158,7 @@ final class TranscriberPipeline: @unchecked Sendable {
             return true
         }
         guard began else { return }
+        bodySounds.stop()
 
         let watchdog = Task {
             try? await Task.sleep(for: .seconds(3))
@@ -167,6 +178,7 @@ final class TranscriberPipeline: @unchecked Sendable {
             return resultsTask
         }
         guard let task else { return }
+        bodySounds.stop()
         input.finish()
         task.cancel()
         await analyzer.cancelAndFinishNow()
@@ -246,6 +258,7 @@ public final class MicTranscriber: RecoverableTranscriptSource, @unchecked Senda
 
     public var voicedUntil: TimeInterval? { lock.withLock { pipeline }?.voicedUntil }
     public var recentLevel: Float? { lock.withLock { pipeline }?.recentLevel }
+    public func sounds(after time: TimeInterval) -> [HeardSound] { lock.withLock { pipeline }?.sounds(after: time) ?? [] }
     public func measureManner(_ on: Bool) { listener.enable(on) }
     public func manner(of turn: SaidTurn) -> SpokenManner? {
         listener.lookAtInput()          // changed since the last look: this turn's loudness is not to be compared
@@ -361,6 +374,7 @@ public final class FileTranscriber: RecoverableTranscriptSource, @unchecked Send
     }
 
     public var voicedUntil: TimeInterval? { lock.withLock { pipeline }?.voicedUntil }
+    public func sounds(after time: TimeInterval) -> [HeardSound] { lock.withLock { pipeline }?.sounds(after: time) ?? [] }
     public func measureManner(_ on: Bool) { listener.enable(on) }
     public func manner(of turn: SaidTurn) -> SpokenManner? { listener.manner(of: turn) }
 

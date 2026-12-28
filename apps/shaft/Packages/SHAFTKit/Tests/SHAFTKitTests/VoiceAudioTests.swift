@@ -48,14 +48,14 @@ extension XCTestCase {
     /// Each attempt is bounded because a hung `say` once blocked the whole suite. Once it has hung, the tests after
     /// skip at once: a minute each would add up to a quarter of an hour.
     /// The file is removed when the test ends.
-    func spokenFile(_ text: String) throws -> URL {
+    func spokenFile(_ text: String, voice name: String = "Samantha") throws -> URL {
         #if os(macOS)
         if sayHung.withLock({ $0 }) { throw XCTSkip("/usr/bin/say hung in an earlier test") }
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("shaft-voice-\(UUID().uuidString).aiff")
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
         var timedOut = false
-        for voice in [["-v", "Samantha"], []] {
+        for voice in [["-v", name], []] {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/say")
             process.arguments = voice + ["-o", url.path, text]

@@ -461,6 +461,16 @@ class PositionTest(AppTest):
         self.assertEqual(list(map(json.loads, path.read_text().splitlines())), kept)
 
 
+    def test_a_noise_that_paused_the_speech_is_kept_with_how_long_it_waited(self):
+        """Issue 543: a cough holds the speech and lets it go on; the record says how long that took."""
+        self.saved("Answer.")
+        row = {"kind": "resume", "state": "speaking", "heard": "Ehm", "held_s": 0.7, "confidence": 0.4,
+               "sound": "cough", "sound_sure": 0.93, "decided": "sound"}
+        self.assertEqual(self.get(AUDIO_LOG, method="POST", data={"cid": CID, "rows": [row]}), {"kept": 1})
+        kept = json.loads((self.sup / web_chat.VOICE_AUDIO).read_text())
+        self.assertEqual({k: kept[k] for k in row}, row)
+
+
 class VoicePositionStreamTest(VoiceTest):
     def test_running_stream_report_precedes_stop(self):
         hold = threading.Event()

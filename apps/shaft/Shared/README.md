@@ -25,9 +25,14 @@ Everything here compiles for iOS and macOS; what differs per platform sits behin
 | `Voice/` | voice mode: `VoiceScreen` (its model, the iPhone's full-screen cover and the Mac's panel where the composer was) and `VoiceControls`; `VoiceCamera` (iOS photo attachments with pinch zoom and flash); `VoiceSetup` (this device's voice preferences, permissions, the speech model, the session from the engine's parts, the Debug hooks); `VoicePicker` (a voice per language, with Preview); `VoiceReporter` (this device's voices, for the instance's `propose_voice`). The engine itself is in SHAFTKit's `Voice/` |
 
 Voice mode sends after a pause of 1.5 seconds by default. Tap **Send** to send sooner, or turn off
-**Send when I pause** to send by hand. Talking over a reply stops it and starts the next turn. To add something without
-stopping it, tap **Add** or begin with "add" ("aggiungi" in Italian): the speech waits while you talk and then goes on, and
-the instance reads your words at its next step, or answers them right after the reply.
+**Send when I pause** to send by hand. Talking over a reply stops it and starts the next turn. A cough or another sound
+that is no word pauses the voice, which goes on from the same point after 0.6 seconds of quiet (0.3 where Apple's
+on-device sound classifier hears a cough, a sneeze or a laugh); while the instance is still thinking or writing, it
+changes nothing. A single word other than "no", "wait" and the like keeps the voice silent until the transcriber confirms
+it, or the classifier is certain it was such a sound. On the Watch the reply waits, however long the sound, until its
+words are known. Co-work does not pause: such sounds no longer stop it. To add something without stopping it, tap
+**Add** or begin with "add" ("aggiungi" in Italian): the speech waits while you talk and then goes on, and the instance
+reads your words at its next step, or answers them right after the reply.
 
 ## Threads
 

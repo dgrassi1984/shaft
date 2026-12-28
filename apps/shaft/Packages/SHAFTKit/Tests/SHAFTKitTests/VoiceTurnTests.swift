@@ -403,14 +403,14 @@ struct VoiceTurnTests {
         #expect(turn.state == .thinking)
     }
 
-    /// Bug (Codex review): without autoSend a backchannel while it spoke was kept, so "okay" and a "right" seconds
-    /// later made two words and stopped the reply, or rode along in your next turn. It is still dropped at its pause.
-    @Test func withoutAutoSendABackchannelWhileItSpeaksIsStillDroppedAtItsPause() {
+    /// Bug (Codex review): without autoSend a noise while it spoke was kept, so two of them seconds apart made two words
+    /// and stopped the reply, or rode along in your next turn. It is still dropped at its pause.
+    @Test func withoutAutoSendANoiseWhileItSpeaksIsStillDroppedAtItsPause() {
         var turn = thinkingTurn()
         _ = turn.run(.autoSend(false, at: 2.6), draft("It is sunny in Milan.", 3.0), started(1, 3.1))
-        #expect(turn.handle(fin("okay", 3.5)) == [])
-        #expect(turn.handle(tick(4.5)) == [])                       // dropped, not sent
-        #expect(turn.handle(fin("right", 6.0)) == [])               // one word again: no barge-in
+        #expect(turn.handle(fin("ehm", 3.5)) == [.holdSpeaking(true)])
+        #expect(turn.handle(tick(4.5)) == [.holdSpeaking(false)])   // dropped, not sent
+        #expect(turn.handle(fin("mmh", 6.0)) == [.holdSpeaking(true)])
         #expect(turn.state == .speaking)
         _ = turn.run(tick(7.0), answer("It is sunny in Milan.", 7.1), end(nil, 7.2), finished(1, 7.3))
         #expect(turn.state == .listening)
@@ -422,13 +422,12 @@ struct VoiceTurnTests {
     func oneWordAtSpeechEndIsKeptOnlyIfItExtendsPastSpeech(overlaps: Bool) {
         var turn = thinkingTurn()
         _ = turn.run(draft("It is sunny.", 3.0), started(1, 3.1), answer("It is sunny.", 3.2), end(nil, 3.3))
-        _ = turn.handle(.transcript(TranscriptEvent(text: "Yes.", isFinal: true, at: 4.1,
-                                                     audio: 3.8...(overlaps ? 4.2 : 3.9))))
+        _ = turn.handle(vol("Tomorrow.", 4.1, 3.8...(overlaps ? 4.2 : 3.9)))
         _ = turn.handle(finished(1, 4.0))
-        #expect(turn.handle(tick(6)).contains(.send(text: "Yes.")) == overlaps)
+        #expect(turn.handle(tick(8)).contains(.send(text: "Tomorrow.")) == overlaps)
         if !overlaps {
-            _ = turn.handle(fin("Yes.", 6.1, 3.8...3.9))
-            #expect(!turn.handle(tick(8)).contains(.send(text: "Yes.")))
+            _ = turn.handle(fin("Tomorrow.", 8.1, 3.8...3.9))
+            #expect(!turn.handle(tick(12)).contains(.send(text: "Tomorrow.")))
         }
     }
 
@@ -494,9 +493,9 @@ struct VoiceTurnTests {
         var turn = thinkingTurn()
         _ = turn.run(draft("It is sunny in Milan.", 3.0))
         #expect(turn.handle(started(1, 3.5)) == [.state(.speaking), .latency(1.0)])
-        #expect(turn.handle(vol("no", 3.8)) == [])                  // one word while it speaks: not yet
-        #expect(turn.handle(.submit(at: 4.0)) == [.stopSpeaking, .stopReply, .state(.userTalking),
-                                                  .send(text: "no"), .state(.thinking)])     // "no" was never shown
+        #expect(turn.handle(vol("Rome", 3.8)) == [.holdSpeaking(true)])      // one word while it speaks: not yet
+        #expect(turn.handle(.submit(at: 4.0)) == [.stopSpeaking, .holdSpeaking(false), .stopReply, .state(.userTalking),
+                                                  .send(text: "Rome"), .state(.thinking)])   // it was never shown
     }
 
     // MARK: Talking over a reply
@@ -507,8 +506,8 @@ struct VoiceTurnTests {
                                                           .showTranscript("tomorrow")])
         var speaking = thinkingTurn()
         _ = speaking.run(draft("It is sunny.", 3.0), started(1, 3.1))
-        #expect(speaking.handle(vol("tomorrow", 3.3)) == [])
-        #expect(speaking.handle(vol("tomorrow please", 3.4)) == [.stopSpeaking, .stopReply, .state(.userTalking),
+        #expect(speaking.handle(vol("tomorrow", 3.3)) == [.holdSpeaking(true)])
+        #expect(speaking.handle(vol("tomorrow please", 3.4)) == [.stopSpeaking, .holdSpeaking(false), .stopReply, .state(.userTalking),
                                                                  .showTranscript("tomorrow please")])
     }
 
@@ -741,10 +740,9 @@ struct VoiceTurnTests {
         #expect(turn.handle(draft("It is sunny in Milan. It will", 3.0)) == [
             .speak(id: 1, text: "It is sunny in Milan.", isStatus: false)])
         #expect(turn.handle(started(1, 3.5)) == [.state(.speaking), .latency(1.0)])
-        #expect(turn.handle(vol("wait", 4.0)) == [])                // one word: not yet a barge-in
         // Talking over it stops the speech and the reply itself (in the car it carried on, 2026-12-02).
-        #expect(turn.handle(vol("wait actually", 4.2)) == [.stopSpeaking, .stopReply, .state(.userTalking),
-                                                           .showTranscript("wait actually")])
+        #expect(turn.handle(vol("wait", 4.0)) == [.stopSpeaking, .stopReply, .state(.userTalking), .showTranscript("wait")])
+        #expect(turn.handle(vol("wait actually", 4.2)) == [.showTranscript("wait actually")])
         #expect(turn.handle(finished(1, 4.2)) == [])
         // Nothing more of the stopped reply is spoken, before or after your turn.
         #expect(turn.handle(draft(" rain tomorrow. And the day after.", 4.4)) == [])
@@ -779,14 +777,14 @@ struct VoiceTurnTests {
         #expect(turn.handle(tick(5.1)) == [.send(text: "Wait a second."), .showTranscript(""), .state(.thinking)])
     }
 
-    @Test func aFewWordsWhileItSpeaksAreNeverSentAsATurn() {
+    @Test func noisesWhileItSpeaksAreNeverSentAsATurn() {
         var turn = thinkingTurn()
         _ = turn.run(draft("It is sunny in Milan.", 3.0), stepEnd(answer: true, 3.1))
         #expect(turn.handle(started(1, 3.5)) == [.state(.speaking), .latency(1.0)])
-        #expect(turn.handle(fin("okay", 3.8)) == [])
-        #expect(turn.handle(tick(4.8)) == [])                 // its end of turn: dropped, not sent
-        #expect(turn.handle(vol("right", 5.0)) == [])
-        #expect(turn.handle(tick(7.5)) == [])                 // unchanged volatile, taken as final: dropped too
+        #expect(turn.handle(fin("ehm", 3.8)) == [.holdSpeaking(true)])
+        #expect(turn.handle(tick(4.8)) == [.holdSpeaking(false)])     // over: dropped, not sent
+        #expect(turn.handle(vol("mma", 5.0)) == [.holdSpeaking(true)])
+        #expect(turn.handle(tick(7.5)) == [.holdSpeaking(false)])
         #expect(turn.state == .speaking)
         #expect(turn.run(answer("It is sunny in Milan.", 7.6), end(nil, 7.7)) == [])
         #expect(turn.handle(finished(1, 8.0)) == [.state(.listening)])
@@ -796,10 +794,10 @@ struct VoiceTurnTests {
         var turn = thinkingTurn()
         _ = turn.run(answer("Sunny.", 3.0), end(nil, 3.1))
         #expect(turn.handle(started(1, 3.5)) == [.state(.speaking), .latency(1.0)])
-        #expect(turn.handle(fin("and", 3.8)) == [])
-        #expect(turn.handle(finished(1, 4.0)) == [.state(.listening)])
-        #expect(turn.handle(vol("tomorrow", 4.2)) == [.state(.userTalking), .showTranscript("and tomorrow")])
-        #expect(turn.handle(fin("tomorrow?", 4.4)) == [.showTranscript("and tomorrow?")])
+        #expect(turn.handle(vol("and", 3.8)) == [.holdSpeaking(true)])
+        #expect(turn.handle(finished(1, 4.0)) == [.holdSpeaking(false), .state(.listening)])
+        #expect(turn.handle(vol("and tomorrow", 4.2)) == [.state(.userTalking), .showTranscript("and tomorrow")])
+        #expect(turn.handle(fin("and tomorrow?", 4.4)) == [.showTranscript("and tomorrow?")])
         #expect(turn.handle(tick(5.3)) == [.send(text: "and tomorrow?"), .showTranscript(""), .state(.thinking)])
     }
 
@@ -1062,10 +1060,12 @@ struct VoiceTurnTests {
     @Test func noWaitingSoundWhileAWordOfYoursIsBeingHeard() {
         var turn = thinkingTurn()
         _ = turn.run(status("model", "searching the web", 2.8), tick(5.5))       // its status line is read
-        #expect(turn.handle(vol("actually", 5.6)) == [])                          // below bargeWords while it speaks
+        #expect(turn.handle(vol("actually", 5.6)) == [.holdSpeaking(true)])      // below bargeWords while it speaks
         #expect(turn.handle(status(waitingPhase, nil, 5.7)) == [])
-        #expect(turn.handle(finished(1, 6.0)) == [])                               // still being heard
-        #expect(turn.handle(tick(8.0)) == [.waitingSound(true)])                 // the lone word dropped (3 endpoints)
+        #expect(turn.handle(tick(8.0)) == [])                                      // still being heard
+        #expect(turn.handle(fin("ehm", 8.1)) == [])                               // no word after all
+        #expect(turn.handle(tick(8.8)) == [.holdSpeaking(false)])
+        #expect(turn.handle(finished(1, 9.0)) == [.waitingSound(true)])
 
         var ticking = thinkingTurn()
         #expect(ticking.handle(tick(5.6)) == [.waitingSound(true)])
@@ -1357,11 +1357,11 @@ struct VoiceTurnTests {
         #expect(turn.muted)
     }
 
-    @Test func mutingDropsABackchannelWhileTheInstanceSpeaks() {
+    @Test func mutingDropsAWordNotYetTakenAsYoursWhileTheInstanceSpeaks() {
         var turn = thinkingTurn()
         _ = turn.run(draft("It is sunny in Milan.", 3.0), started(1, 3.1))
-        #expect(turn.handle(vol("okay", 3.2)) == [])
-        #expect(turn.run(.mute(true, at: 3.3), .submit(at: 3.4), tick(5.0)) == [])
+        #expect(turn.handle(vol("Rome", 3.2)) == [.holdSpeaking(true)])
+        #expect(turn.run(.mute(true, at: 3.3), .submit(at: 3.4), tick(5.0)) == [.holdSpeaking(false)])
         #expect(turn.state == .speaking)
     }
 
