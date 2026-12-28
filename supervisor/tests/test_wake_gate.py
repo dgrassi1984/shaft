@@ -253,14 +253,17 @@ class RecordTest(StateCase):
                          [f"i{k}" for k in range(6)])
 
     def test_b16_shaft_delete_takes_the_new_keys_under_the_lock(self):
+        counted = {"day": "2026-12-28", "n": 1, "at": "2026-12-28T12:00:00"}
         (self.sup / "schedule.json").write_text(json.dumps({
             "wakes": {"kdx": "t", "k2": "t"}, "cycles": {"kdx": "t", "k2": "t"},
-            "skipped": {"kdx": {"at": "t", "why": "w"}}, "sleep": "t"}))
+            "skipped": {"kdx": {"at": "t", "why": "w"}}, "sleep": "t",
+            "message_wakes": {"kdx": counted, "k2": counted}}))
         with mock.patch.object(delete, "SUP_DIR", self.sup):
             edit = next(e for e in delete.shared_edits("kdx") if e.path.name == "schedule.json")
         self.assertIs(edit.lock, autonomy.editing_lock)
         delete._edit(edit, apply=True)
-        self.assertEqual(self.st(), {"wakes": {"k2": "t"}, "cycles": {"k2": "t"}, "skipped": {}, "sleep": "t"})
+        self.assertEqual(self.st(), {"wakes": {"k2": "t"}, "cycles": {"k2": "t"}, "skipped": {}, "sleep": "t",
+                                     "message_wakes": {"k2": counted}})
 
 
 class EventWakeTest(StateCase):

@@ -227,7 +227,7 @@ CHECK = {"calendar-approve": "Approvals", "calendar-decline": "Approvals", "cale
          "autonomy": "Services", "config-set": "Config", "config-unset": "Config", "drive-set": "Drive",
          "drive-remove": "Drive", "limit": "Access", "jobs": "Access", "share": "Access", "mail": "Access",
          "calendar": "Access", "gdrive": "Access", "gdocs": "Access", "gchat": "Access", "messenger": "Access", "meetings": "Access", "shortcuts": "Access", "claude-notes": "Access", "reminders": "Access", "location": "Access", "printing": "Access", "remarkable": "Access", "apple-reminders": "Access", "battery": "Access", "battery-switch": "Access", "settings-set": "Settings",
-         "settings-unset": "Settings", "chat-stop": "this chat", "chat-end": "this chat", "orders-add": "Config",
+         "settings-unset": "Settings", "wake-on-messages": "Access", "chat-stop": "this chat", "chat-end": "this chat", "orders-add": "Config",
          "orders-drop": "Config", **dict.fromkeys(REMINDER_ACTIONS, "Reminders")}
 
 

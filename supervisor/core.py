@@ -1402,6 +1402,15 @@ def event_threads_quiet(name: str) -> bool:
     return _tool_settings(name).get("event_threads_quiet") is True
 
 
+def wake_on_messages(name: str) -> bool:
+    """Whether the operator allows messages from other instances to wake this one at interval zero."""
+    return _tool_settings(name).get("wake_on_messages") is True
+
+
+def set_wake_on_messages(name: str, on: bool) -> None:
+    _update_tool_settings(name, wake_on_messages=True if on else None)
+
+
 def location_enabled(name: str) -> bool:
     """Whether the operator lets this instance see his location as his iPhone and Mac share it (location.py); off by
     default."""

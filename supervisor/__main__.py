@@ -571,9 +571,11 @@ def cmd_status(names: list[str]) -> int:
         from .core import reminders_enabled
         if reminders_enabled(name):
             print(f"  reminders   may set reminders shown in your apps (shaft reminders {name} off)")
-        from .core import event_threads_enabled
+        from .core import event_threads_enabled, wake_on_messages
         if event_threads_enabled(name):
             print(f"  events      prepares a thread for each relevant calendar event (shaft event-threads {name} off)")
+        if wake_on_messages(name):
+            print(f"  messages    wakes on messages from other instances at interval 0 (shaft wake-on-messages {name} off)")
         if actions.asks_first(name):
             print(f"  ask-first   asks before actions that are hard to undo (shaft ask-first {name} off)")
         from .core import location_enabled
@@ -1570,6 +1572,20 @@ def cmd_event_threads(target: str | None, action: str | None) -> int:
         set_event_threads_enabled(target, action == "on")
         log(f"{target}: event threads {action} by the operator")
     show(target)
+    return 0
+
+
+def cmd_wake_on_messages(target: str | None, action: str | None) -> int:
+    """Show or change the operator's message wake switch."""
+    from .core import set_wake_on_messages, wake_on_messages
+
+    if target:
+        instance_root(target)
+        if action:
+            set_wake_on_messages(target, action == "on")
+            log(f"{target}: wake-on-messages {action} by the operator")
+    for name in [target] if target else instance_names():
+        print(f"{name}: wake-on-messages {'on' if wake_on_messages(name) else 'off'}")
     return 0
 
 
@@ -3308,6 +3324,10 @@ def main(argv: list[str]) -> int:
     p.add_argument("target", nargs="?", help="an instance")
     p.add_argument("action", nargs="?", choices=("on", "off", "quiet"))
     p.add_argument("quiet_action", nargs="?", choices=("on", "off"))
+    p = sub.add_parser("wake-on-messages", help="wake on messages from other instances at interval 0: "
+                                                "'<name> on|off'; alone lists the switches")
+    p.add_argument("target", nargs="?", help="an instance")
+    p.add_argument("action", nargs="?", choices=("on", "off"))
     p = sub.add_parser("location", help="whether an instance sees where you are, as the iPhone and Mac apps share it: "
                                         "'<name> on|off'; 'forget' deletes every report kept; alone lists the "
                                         "switches and the last report")
@@ -3631,6 +3651,8 @@ def _dispatch(args, parser) -> int:
         if (args.action == "quiet") != (args.quiet_action is not None):
             parser.error("use event-threads <name> [on|off|quiet on|quiet off]")
         return cmd_event_threads(args.target, f"quiet {args.quiet_action}" if args.quiet_action else args.action)
+    if args.cmd == "wake-on-messages":
+        return cmd_wake_on_messages(args.target, args.action)
     if args.cmd == "tabs":
         return cmd_tabs(args.target, args.action, args.value)
     if args.cmd == "screen":

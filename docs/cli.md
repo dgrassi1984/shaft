@@ -86,6 +86,7 @@ shaft autonomy restart [--within MIN] [--wait] [--cancel]
 shaft cycle <name>
 shaft jobs [name] [on|off]
 shaft job run <name> <plugin>
+shaft wake-on-messages [<name> [on|off]]
 shaft tick
 shaft wake <name>
 ```
@@ -95,8 +96,9 @@ cycle` starts one detached cycle of an idle instance, including one in a quiet c
 idle instance once. `shaft wake` applies scheduler wake rules to one instance.
 
 The scheduler uses `WAKE_INTERVAL_MINUTES`, default 120. It accepts any positive whole number of minutes. Zero disables
-wakes. The scheduler skips busy instances and timed wakes with nothing to do, subject to the idle-wake rule.
-Messages and due commitments can trigger wakes. Daily sleep starts from 04:00 and is made up if missed. Status
+timed wakes. The scheduler skips busy instances and timed wakes with nothing to do, subject to the idle-wake rule.
+Messages and due commitments can trigger event wakes at positive intervals. At zero, [message wakes](#message-wakes)
+are available as an opt-in. Daily sleep starts from 04:00 and is made up if missed. Status
 explains skipped wakes.
 
 `shaft autonomy restart` stops new work, waits for active runs to finish, and lets launchd restart the
@@ -377,6 +379,14 @@ changes it. It needs a calendar grant (`shaft calendar`). See [Event threads](in
 
 `shaft event-threads <name> quiet on|off` controls **Only when there's something to add**. Quiet is off by default
 and applies when Event threads is on. The status shows both switches.
+
+### Message wakes
+
+`shaft wake-on-messages [<name> [on|off]]` controls **Wake it when another instance writes to it** on the
+Access page. It starts off. With no arguments it lists all switches. With a name alone it shows that instance's
+switch. With `on` or `off` it changes the switch. It applies only when `WAKE_INTERVAL_MINUTES=0` and only to
+messages from the operator's other instances. The defaults are one wake every five minutes and 20 per
+server-local day. See [configuration](configuration.md#model-turns-and-wake-behavior).
 
 ### Location
 

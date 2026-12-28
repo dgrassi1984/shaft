@@ -2260,6 +2260,7 @@ plugin grants or global settings (those are §15.4's).
 | `model` | `{"value": str, "choices": [{"model": str, "label": str, "backend": str, "name": str}], "backend": str, "backends": [{"id": str, "label": str}]}` |
 | `effort` | `{"value": str or null, "choices": [str] or null}` |
 | `wake_interval` | `{"value": int, "effective": int}`, in minutes |
+| `wake_on_messages` | `{"value": bool, "min_minutes": int, "per_day": int}`, off by default, with limits of 5 minutes and 20 wakes per server-local day by default |
 | `cloud_cap` | `{"value": float or null, "spent_today": float}`, in dollars |
 | `channel` | `{"value": str, "choices": ["auto", "web", "telegram"]}` |
 | `operator_name` | `{"value": str}` |
@@ -2289,7 +2290,8 @@ for `SHAFT_EFFORT_CATALOG_HOURS` (default 24 hours). A failed refresh retains ca
 levels are unknown. Bonsai, Claude, Antigravity and Grok use provider tables probed on 2026-11-13. The supervisor
 never offers none or minimal. Unknown choices are null; a model that accepts no levels has an empty list.
 Wake `value` is the configured interval, or the scheduler default when missing or invalid.
-`effective` comes from `autonomy.wake_interval`. Zero means no scheduled wakes.
+`effective` comes from `autonomy.wake_interval`. Zero disables timed wakes. At zero, `wake_on_messages` lets
+unread messages from the operator's other instances wake it within the reported limits.
 
 `POST /settings/<n>` takes exactly `{"field": str, "value": <new value>, "expect": <displayed value>}`.
 One field per request. Both values have the setting's type; booleans are not numbers. A missing field, extra field,
@@ -2302,6 +2304,7 @@ the same write and reports each reset in `notes`. The fresh settings include the
 | `model` | `opconfig.set_values`, with `expect` covering `LLM_MODEL`; couples `LLM_BASE_URL`, `LLM_REASONING_EFFORT`, `VOICE_REASONING_EFFORT` | `next run` |
 | `effort` | `opconfig.set_values`; null unsets the key | `next run` |
 | `wake_interval` | `opconfig.set_values`; the scheduler uses it on its next read | `now` |
+| `wake_on_messages` | `core._update_tool_settings` with `expect`; both `value` and `expect` are booleans | `now` |
 | `cloud_cap` | `core.limit_value` and `core._update_tool_settings` with `expect`; null removes the override | `now` |
 | `channel` | `channel.set_preference` with `expect`; only `auto`, `web`, `telegram` | `now` |
 | `operator_name` | `opconfig.set_values` | `next run` |

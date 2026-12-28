@@ -148,6 +148,8 @@ class SettingsTest(AppTest):
                 "backends": [{"id": "codex", "label": "Codex plan"}, {"id": "other", "label": "Not offered any more"}]},
             "effort": {"value": "medium", "choices": ["low", "medium", "xhigh"]},
             "wake_interval": {"value": 5, "effective": 5},
+            "wake_on_messages": {"value": False, "min_minutes": autonomy.MESSAGE_WAKE_MIN,
+                                 "per_day": autonomy.MESSAGE_WAKES_PER_DAY},
             "cloud_cap": {"value": None, "spent_today": 0.25},
             "channel": {"value": "auto", "choices": ["auto", "web", "telegram"]},
             "operator_name": {"value": "the operator"},
@@ -207,10 +209,26 @@ class SettingsTest(AppTest):
         self.assertNotIn("channel", core._tool_settings("wisp"))
         app_api.log.assert_any_call("wisp: cloud-cap set to 2.5 by the operator (app iphone-app)")
 
+    def test_message_wake_switch_saves_now_and_removes_the_key_when_off(self):
+        on = self.save("wake_on_messages", True, False)
+        self.assertEqual(on.status, 200, on.body)
+        data = json.loads(on.body)
+        self.assertEqual(data["applies"], "now")
+        self.assertIs(data["settings"]["wake_on_messages"]["value"], True)
+        self.assertIs(self.get("/app/v1/settings/wisp")["wake_on_messages"]["value"], True)
+        stale = self.error(self.save("wake_on_messages", False, False), 409, "stale")
+        self.assertIs(stale["settings"]["wake_on_messages"]["value"], True)
+        off = self.save("wake_on_messages", False, True)
+        self.assertEqual(off.status, 200, off.body)
+        self.assertIs(json.loads(off.body)["settings"]["wake_on_messages"]["value"], False)
+        self.assertNotIn("wake_on_messages", core._tool_settings("wisp"))
+        app_api.log.assert_any_call("wisp: wake-on-messages set to on by the operator (app iphone-app)")
+
     def test_cli_write_between_app_read_and_save_is_stale_not_lost(self):
         real = core._update_tool_settings
         for field, key, value, other, expect in (("channel", "channel", "web", "telegram", "auto"),
-                                                ("cloud_cap", "cloud_daily_usd", 2.5, 4.0, None)):
+                                                ("cloud_cap", "cloud_daily_usd", 2.5, 4.0, None),
+                                                ("wake_on_messages", "wake_on_messages", False, True, False)):
             def raced(name, **kwargs):
                 real(name, **{key: other})  # the CLI-path writer commits after the app read
                 return real(name, **kwargs)
@@ -314,6 +332,8 @@ class SettingsTest(AppTest):
                      {"field": "channel", "value": "web", "expect": "auto", "extra": 1}):
             self.error(self.api("/app/v1/settings/wisp", "POST", data), 400, "bad_request")
         for field, value, expect in (("wake_interval", True, 5), ("wake_interval", 1.5, 5),
+                                     ("wake_on_messages", 1, False), ("wake_on_messages", True, 0),
+                                     ("wake_on_messages", "on", False), ("wake_on_messages", True, None),
                                      ("cloud_cap", True, None), ("cloud_cap", float("inf"), None),
                                      ("model", None, "old"), ("operator_name", 2, "the operator"),
                                      ("channel", "web", None), ("effort", [], "medium")):

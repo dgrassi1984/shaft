@@ -817,7 +817,7 @@ def instance_card(i: dict) -> Html:
     cost = f" · ${i['usd_today']:.2f}" if i.get("usd_today") else ""
     rows.append(_row("day", f"{i['calls_today']} model calls · {_k(i['tokens_today'])} tokens{cost}{rate}", "dim"))
     sched = (f"wakes every {i['every']} · next {i['next_wake']}" if i["every"] != "no wakes" else
-             "no scheduled wakes")
+             "no timed wakes")
     off = f" · off: {', '.join(i['tools_off'])}" if i.get("tools_off") else ""
     rows.append(_row("plan", f"{sched}{off}", "dim"))
     if i.get("wake_skipped"):

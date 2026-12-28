@@ -24,7 +24,7 @@ from .web_pages import Html, h, join
 WHO = "web"
 VERBS = ("config-set", "config-unset", "drive-set", "drive-remove", "limit", "jobs", "share", "mail", "calendar", "gdrive", "gdocs", "gchat", "messenger",
          "meetings", "shortcuts", "claude-notes", "reminders", "event-threads", "event-threads-quiet", "location", "printing", "remarkable", "apple-reminders", "tabs", "screen",
-         "tailnet", "battery-switch", "channel", "orders-add", "orders-drop")
+         "wake-on-messages", "tailnet", "battery-switch", "channel", "orders-add", "orders-drop")
 DRIVE_MAX = 20000
 
 
@@ -140,6 +140,10 @@ def run(verb: str, name: str, form: dict) -> tuple[int, str]:
         if form.get("op") not in ("on", "off"):
             raise Refused("event threads on or off?")
         return _ran(["event-threads", name, *(["quiet"] if verb == "event-threads-quiet" else []), form["op"]])
+    if verb == "wake-on-messages":
+        if form.get("op") not in ("on", "off"):
+            raise Refused("Wake on messages on or off?")
+        return _ran(["wake-on-messages", name, form["op"]])
     if verb == "tabs":
         op, value = form.get("op"), form.get("value", "")
         if op in ("never", "allow"):
@@ -1061,6 +1065,14 @@ def access_page(name: str, a: dict, row: str = "", alias: str | None = None) -> 
               s="on" if quiet_on else "off"),
             button("event-threads-quiet", "Turn off" if quiet_on else "Turn on", "",
                    {"name": n, "op": "off" if quiet_on else "on"}, cls="small")])
+    from .autonomy import MESSAGE_WAKE_MIN, MESSAGE_WAKES_PER_DAY
+    message_wakes_on = a.get("wake_on_messages", False)
+    message_wake_access = join([
+        h('<p><b>{s}</b>. Applies only when the wake interval is 0. Messages from your other instances can wake '
+          '{n} at most once every {minutes} minutes and {cap} times per server-local day.</p>',
+          s="On" if message_wakes_on else "Off", n=n, minutes=MESSAGE_WAKE_MIN, cap=MESSAGE_WAKES_PER_DAY),
+        button("wake-on-messages", "Turn off" if message_wakes_on else "Turn on", "",
+               {"name": n, "op": "off" if message_wakes_on else "on"}, cls="small")])
     location_on = a.get("location", False)
     location_access = join([
         h('<p>Your location: <b>{s}</b>. When on, {n} sees where you are as the SHAFT iPhone app shares it (the places '
@@ -1163,6 +1175,7 @@ def access_page(name: str, a: dict, row: str = "", alias: str | None = None) -> 
         "apple-reminders": ("Apple Reminders", join(ar_parts)),
         "reminders": ("Reminders", reminder_access),
         "event-threads": ("Event threads", event_access),
+        "wake-on-messages": ("Wake it when another instance writes to it", message_wake_access),
         "location": ("Your location", location_access),
         "printing": ("Your printers", printing_access),
         "remarkable": ("Your reMarkable", remarkable_access),
@@ -1383,7 +1396,7 @@ def _remarkable(name: str) -> dict:
 def access(name: str) -> dict:
     """What the Access page shows, from the readers the CLI verbs use."""
     from . import actions, allowances, apple_reminders, battery, cloudllm, google, jobs
-    from .core import event_threads_enabled, event_threads_quiet, location_enabled, reminders_enabled
+    from .core import event_threads_enabled, event_threads_quiet, location_enabled, reminders_enabled, wake_on_messages
     from .core import (calendar_grants, claude_notes, gdocs_grants, gdrive_grants, gchat_grants, describe_key, disabled_tools, instance_root,
                        mail_grants, mail_watch, read_secrets, meetings_grants, shared_folders)
     from . import channel, tailnet
@@ -1399,6 +1412,7 @@ def access(name: str) -> dict:
             "meetings": meetings_grants(name), "claude_notes": claude_notes(name),
             "reminders": reminders_enabled(name), "event_threads": event_threads_enabled(name),
             "event_threads_quiet": event_threads_quiet(name),
+            "wake_on_messages": wake_on_messages(name),
             "apple_reminders": apple_reminders.access(name),
             "ask_first": actions.ask_first_access(name), "allowances": allowances.shown(name),
             "location": location_enabled(name), "remarkable": _remarkable(name), **_printers(name), "browser_tabs": tabs.access(name), "screen": screen.access(name), **_shortcuts(name), "messengers": _messengers(name),
