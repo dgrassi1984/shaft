@@ -44,8 +44,13 @@ public final class ClaudeSignIn {
         phase = locate == nil ? .elsewhere : .idle
     }
 
-    public var showsPanel: Bool { available && (plan != nil || problem != nil) }
+    public var showsPanel: Bool { available && (plan != nil || visibleProblem != nil) }
     public var canSignIn: Bool { loginClient != nil }
+
+    public var visibleProblem: Problem? {
+        if phase == .elsewhere && problem != .readPlan { return nil }
+        return problem
+    }
 
     public var isPolling: Bool {
         switch phase {
@@ -243,7 +248,7 @@ public final class ClaudeSignIn {
 
     private func moveElsewhere() {
         loginClient = nil
-        problem = nil
+        if problem != .readPlan { problem = nil }
         codeSubmitted = false
         phase = .elsewhere
     }

@@ -261,6 +261,19 @@ class ClaudePlanRoutesTest(ClaudeFixture, LocalTest):
             status = self.get(self.plan)
             self.assertEqual((status["login"], status["problem"]), ("expired", "The estimated expiry date has passed."))
 
+    def test_stale_missing_outage_does_not_hide_a_saved_token(self):
+        planchannel.report_failure(
+            planchannel.ChannelFailure("Claude login missing; sign in again"), mock.Mock(), "claudecode")
+        claudecli.set_oauth_token(OLD_TOKEN)
+        expiry = date.today() + timedelta(days=364)
+        with mock.patch.object(claudecli, "token_expiry", return_value=expiry):
+            self.assertEqual(self.get(self.plan), {
+                "login": "ok", "long_lived": True, "expires": expiry.isoformat(), "problem": None,
+            })
+        with mock.patch.object(claudecli, "token_expiry", return_value=date.today() - timedelta(days=1)):
+            status = self.get(self.plan)
+            self.assertEqual((status["login"], status["problem"]), ("expired", "The estimated expiry date has passed."))
+
     def test_interactive_plan_status_is_cached_and_yields_to_login_outages(self):
         with mock.patch.object(claudelogin, "_interactive_login", claudelogin._InteractiveLogin()), \
                 mock.patch.object(claudecli, "login_status", return_value={"loggedIn": True}) as status:

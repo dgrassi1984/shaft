@@ -4190,8 +4190,9 @@ date and deduplicate by `(s, q)`. See [interaction log safety](safety.md#native-
 ## 31. Claude plan sign-in
 
 These routes require a paired bearer. `GET /plans/claude` works on loopback and over the tailnet so iPhone, iPad
-and other Macs can show the sign-in state and estimated expiry. All methods on `/plans/claude/login` and
-`/plans/claude/login/code` require loopback on the Mac that runs SHAFT. A tailnet device gets `403 local_only`.
+and other Macs can show the sign-in state, estimated expiry and any reported plan problem. All methods on
+`/plans/claude/login` and `/plans/claude/login/code` require loopback on the Mac that runs SHAFT. A tailnet device
+gets `403 local_only`.
 Paths below are relative to `/app/v1`. All responses have `Cache-Control: no-store`.
 
 | Method | Path | Successful response |
@@ -4205,8 +4206,8 @@ Paths below are relative to `/app/v1`. All responses have `Cache-Control: no-sto
 `GET /plans/claude` describes the server’s Claude plan sign-in. `login` is `ok`, `missing`, or `expired`.
 `long_lived` reports whether a stored token is present, even if its login is expired. `expires` is the estimated
 expiry as a local calendar date (`YYYY-MM-DD`), or null when the saved date is unavailable. A past date or a
-recorded expired-login outage gives `expired`. A recorded missing-login outage gives `missing` if no expiry
-applies. With no stored token or recorded login outage, an interactive CLI sign-in gives `ok` with
+recorded expired-login outage gives `expired`. A recorded missing-login outage gives `missing` only when there
+is no stored token. With no stored token or recorded login outage, an interactive CLI sign-in gives `ok` with
 `long_lived: false` and `expires: null`. The server caches the CLI check for 60 seconds and waits at most
 two seconds for a fresh result. Until the first check finishes, it can report `missing`.
 `problem` is null for `missing`. For `expired`, it reports "Claude refused the stored sign-in." if there is an

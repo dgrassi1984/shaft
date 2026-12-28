@@ -33,11 +33,11 @@ struct ClaudeSignInView: View {
                     Text("Estimated expiry: \(expires)", tableName: "Fix")
                         .font(.footnote).foregroundStyle(Color.textSecondary)
                 }
-                if signIn.phase != .elsewhere, let problem = plan.problem {
+                if let problem = plan.problem {
                     Text(verbatim: problem).font(.footnote).foregroundStyle(Color.textSecondary)
                 }
             }
-            if signIn.phase != .elsewhere, let problem = signIn.problem {
+            if let problem = signIn.visibleProblem {
                 Text(message(problem)).font(.footnote).foregroundStyle(Color.danger)
             }
             actions
@@ -62,11 +62,12 @@ struct ClaudeSignInView: View {
     @ViewBuilder
     private var actions: some View {
         switch signIn.phase {
-        case .elsewhere:
-            Text("Sign in or renew in SHAFT on the Mac that runs it.", tableName: "Fix")
-                .font(.footnote).foregroundStyle(Color.textSecondary)
-        case .idle:
-            if signIn.problem == .readPlan {
+        case .elsewhere, .idle:
+            if signIn.phase == .elsewhere {
+                Text("Sign in or renew in SHAFT on the Mac that runs it.", tableName: "Fix")
+                    .font(.footnote).foregroundStyle(Color.textSecondary)
+            }
+            if signIn.visibleProblem == .readPlan {
                 Button(String(localized: "Try Again", table: "Fix")) { Task { await signIn.refresh() } }
             } else if signIn.canSignIn, let plan = signIn.plan {
                 Button(plan.login == .missing ? String(localized: "Sign In", table: "Fix")

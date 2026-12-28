@@ -48,6 +48,29 @@ struct ClaudeSignInTests {
         #expect(server.requests.map(\.path) == [Self.plan, Self.plan])
     }
 
+    @Test(arguments: [false, true])
+    func elsewhereShowsPlanReadFailureAndClearsItOnRetry(_ hasCachedPlan: Bool) async {
+        let server = StubServer { _ in Self.signedIn }
+        let locate: (@MainActor () async -> APIClient?)?
+        if hasCachedPlan { locate = { nil } } else { locate = nil }
+        let signIn = ClaudeSignIn(client: server.client, locate: locate)
+        if hasCachedPlan {
+            await signIn.refresh()
+            #expect(signIn.plan?.login == .ok)
+        }
+
+        server.setAnswer { _ in .json(503, "{}") }
+        await signIn.refresh()
+        #expect(signIn.phase == .elsewhere)
+        #expect(signIn.showsPanel)
+        #expect(signIn.visibleProblem == .readPlan)
+
+        server.setAnswer { _ in Self.signedIn }
+        await signIn.refresh()
+        #expect(signIn.plan?.login == .ok)
+        #expect(signIn.visibleProblem == nil)
+    }
+
     /// The Mac's own server can be restarting when the panel first looks for it: the next refresh must offer Sign In.
     @Test func findsTheLocalServerOnALaterRefresh() async {
         let server = StubServer { request in
@@ -225,7 +248,7 @@ struct ClaudeSignInTests {
         await signIn.submit(code: "example-code")
         await signIn.poll()
         #expect(signIn.phase == .failed)
-        #expect(signIn.problem == .server("Claude did not accept the code."))
+        #expect(signIn.visibleProblem == .server("Claude did not accept the code."))
         #expect(await signIn.start() != nil)
         #expect(!signIn.codeSubmitted)
         #expect(signIn.problem == nil)
