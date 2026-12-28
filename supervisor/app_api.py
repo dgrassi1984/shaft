@@ -1620,7 +1620,7 @@ VOICE_WARM_CHARS = 4000
 
 
 def _voice_warm(req: Request, n: str) -> Response:
-    from . import core, opconfig, speech, voices, web_chat
+    from . import core, opconfig, speech, surface, voices, web_chat
     body = _body(req)
     cid, text, over = _str(body, "cid", ""), _str(body, "text", "").strip(), body.get("over", False)
     if not isinstance(over, bool):
@@ -1643,7 +1643,7 @@ def _voice_warm(req: Request, n: str) -> Response:
         why = "there is no open chat"
         log(f"{n}: voice session not warmed ({why})")
         return _json(200, {"warming": False, "why": why})
-    web_chat.schedule_voice_warm(chat, text, over)
+    web_chat.schedule_voice_warm(chat, text, over, surface.of_platform(_platform(req)))
     return _json(202, {"warming": not over})
 
 

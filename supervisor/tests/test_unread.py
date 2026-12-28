@@ -460,6 +460,17 @@ class VoiceUnreadTest(AppTest):
                     now.return_value = 620
                     self.assert_unread(*(() if delivery == "voice" and heard else ("a1",)))
 
+    def test_a_cowork_answer_follows_the_screen_it_was_spoken_from(self):
+        """Bug guarded: an iPhone message typed while a Mac Co-work reply ran put its heard answer back in Unread."""
+        spoken = {"role": "user", "content": "Question", "ts": LAST, "via": "voice", "heard": {"total_s": 1.0}}
+        typed = {"role": "user", "content": "tomorrow", "ts": LAST, "interjected": True, "surface": {"on": "iphone"}}
+        for on, more, answer, read in (("mac", [], {"delivery": "voice"}, True), ("mac", [typed], {"delivery": "voice"}, True),
+                                       ("mac", [typed], {}, True), ("iphone", [], {}, False)):
+            with self.subTest(on=on, more=len(more), answer=answer):
+                turns = [{**spoken, "surface": {"on": on}}, *more, {"role": "assistant", "content": "Yes.", "ts": LATER, **answer}]
+                chat = {"id": CID, "instance": NAME, "cowork": "2026-11-03", "turns": turns}
+                self.assertEqual(web_chat.voice_heard_turns(chat, live=False), {len(turns) - 1} if read else set())
+
     def test_watch_requires_a_watch_receipt_after_expiry(self):
         with mock.patch.object(web_chat.time, "monotonic", return_value=500) as now:
             self.exchange(asked={"mids": ["watch-1"]})

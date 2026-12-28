@@ -1244,7 +1244,8 @@ the internal `changed` flag, which opens a new model session.
 From the first call until voice mode is closed, no cycle holds the instance, so no turn waits for one: a cycle on a cloud
 model goes on beside the conversation, any other pauses. Call with `over` when voice mode closes. Without it the
 conversation counts as closed `SHAFT_TALK_HOLD_S` (120)
-seconds after the last call or answer. In a Co-work thread only a call with `text` does this, for 30 seconds, and the spoken request itself until it is answered.
+seconds after the last call or answer. In Co-work (§7.7a) only a call with `text` does this, for 30
+seconds, and the spoken request itself until it is answered. The paired device's platform says whether a call in a Co-work thread comes from the Mac.
 The server also records `over` to decide which replies stay unread (§12).
 
 - **Body:** `{"cid": str, "text": str, "over": bool}`, all optional. Omit `cid` for Main. `text` is what was heard so
@@ -1438,17 +1439,21 @@ No fields. Returns the instance's open Co-work thread for the server's local day
 The day's first call reuses an open, empty Co-work thread from an earlier day if one exists, updating its day,
 title and creation time. Otherwise the first call creates a thread. Later calls return the same thread while it
 is open. Response 200: `{"chat": {"id", "title"},
-"said": "today's Co-work thread"}`. A spoken (`voice=1`) message tells the instance it is in Co-work. The answer can
+"said": "today's Co-work thread"}`. A spoken (`voice=1`) message sent from the Mac, or by an app that names no
+`surface`, tells the instance it is in Co-work. From any other screen it is an ordinary Talk: the instance is not told
+the operator is at his Mac, and the answer carries no `delivery`; tags it writes anyway are taken out, and a `[note]`
+section after speech stays unspoken. In Co-work the answer can
 begin with `[done]` for a short confirmation, `[voice]` for speech, or `[note]` for reading later. A later `[note]`
-starts a section for reading. A later `[voice]` or `[done]` resumes speech. A standalone leading `[note]` leaves the
-full text available if the operator chooses to hear it in Talk.
+starts a section for reading. A later `[voice]` or `[done]` resumes speech. An answer that is
+only a note is read in full in Talk and on the Watch, so that they are never silent.
 
 The running and saved answers show every section with the tags removed. The first tag sets `delivery` on a
-completed spoken reply. With no leading tag, short plain speech is `voice` and other answers are `note`. A bare tag
-is `done`. A `[voice]` reply with only written details is `note`. Typed replies and partial replies also have their
-tags removed. Only completed spoken replies carry `delivery`.
+completed spoken reply; a note before something to say does not count. With no leading tag, short plain speech
+is `voice` and other answers are `note`. A bare tag is `done`. A `[voice]` reply with only written details is `note`. Typed replies and partial replies also have their
+tags removed. Only completed spoken replies in Co-work carry `delivery`.
 
-The spoken `draft` events keep the leading tag of each step for the Mac app and skip note sections after speech.
+The spoken `draft` events begin each step with its tag, spelled `[voice]`, `[done]` or `[note]`, and skip note sections,
+before or after speech. A step that is only a note is sent whole when the step ends.
 The assistant item and the stream's final `answer` include `aloud` when the speech text differs from the display text.
 Messages queued while a reply runs become one user turn whose item lists each message's id in `mids`.
 The warm conversation stays up `SHAFT_COWORK_SESSION_IDLE_S` (1800) between requests.
