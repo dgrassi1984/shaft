@@ -758,7 +758,7 @@ class PickerTest(GoogleCase):
             handler.end_headers = mock.Mock()
             handler.do_GET()
 
-        with mock.patch.object(google, "HTTPServer") as server, mock.patch.object(google.threading, "Thread"), \
+        with mock.patch.object(google, "SerialLocalServer") as server, mock.patch.object(google.threading, "Thread"), \
                 mock.patch.object(google, "_save_account") as save:
             server.return_value.server_address = ("127.0.0.1", 12345)
             try:

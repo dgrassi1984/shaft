@@ -85,7 +85,7 @@ class BrokerTest(Case):
         def server(addr, handler):
             self.handler = handler
             return mock.Mock(server_address=("127.0.0.1", 1))
-        with mock.patch.object(broker, "ThreadingHTTPServer", side_effect=server), \
+        with mock.patch.object(broker, "LocalServer", side_effect=server), \
                 mock.patch.object(broker.threading, "Thread"):
             self.b.start()
 

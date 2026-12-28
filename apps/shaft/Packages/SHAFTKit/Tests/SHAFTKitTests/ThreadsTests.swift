@@ -766,6 +766,51 @@ struct ThreadsTests {
         #expect(store.creatingThread.isEmpty)
     }
 
+    @Test func openCoworkOpensReturnedThreadAndIgnoresAConcurrentTap() async throws {
+        let folder = try temporaryFolder("thread-cowork")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = try threadsServer()
+        let began = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        defer { began.continuation.finish(); release.continuation.finish() }
+        let path = "/app/v1/chat/wisp/cowork"
+        var held = StubServer.Response.json(
+            200, #"{"chat": {"id": "web-bbbb000000000002", "title": "Co-work 14 Dec"}}"#)
+        held.beforeReply = {
+            guard case .enqueued = began.continuation.yield(()) else { return }
+            for await _ in release.stream { break }
+        }
+        let created = held
+        server.setAnswer { request in
+            switch request.path {
+            case "/app/v1/instances": return .json(200, fixtureText(try DecodingTests.fixture("instances")))
+            case "/app/v1/threads/wisp": return .json(200, Self.threadsJSON)
+            case path: return created
+            default: return .json(200, #"{"said": "ok"}"#)
+            }
+        }
+        let store = try makeStore(server, folder: folder)
+        await store.refresh()
+        var opened: ChatRef?
+        let first = Task {
+            await store.openCowork("wisp") { ref in
+                opened = ref
+                #expect(server.requests.last?.path == path)
+                #expect(store.resolve("wisp", ref) == ref)
+            }
+        }
+        for await _ in began.stream { break }
+        began.continuation.finish()
+        #expect(store.creatingThread == ["wisp"])
+        #expect(await store.openCowork("wisp") == nil)
+        release.continuation.finish()
+        #expect(await first.value == .thread(Self.threadB))
+        #expect(opened == .thread(Self.threadB))
+        #expect(server.requests.filter { $0.path == path }.count == 1)
+        #expect(server.requests.last?.path == "/app/v1/threads/wisp")
+        #expect(store.creatingThread.isEmpty)
+    }
+
     @Test func anEarlierThreadListRefreshDoesNotClearALaterCreatesStartingFlag() async throws {
         final class RequestCounts: @unchecked Sendable {
             private let lock = NSLock()

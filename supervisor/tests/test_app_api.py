@@ -106,6 +106,8 @@ class AppTest(WebTest):
                   mock.patch.object(docs, "instance_root", lambda n: self.inst / n), mock.patch.object(docs, "log"),
                   mock.patch("supervisor.actions.run_now", side_effect=run_now),
                   mock.patch.object(web_chat, "log"), mock.patch.object(app_api, "log"),
+                  # A Talk renewed by one test must not make another test's voice answers heard.
+                  mock.patch.dict(web_chat._talk_live, clear=True),
                   mock.patch.object(web_chat, "_start", side_effect=lambda cid: None),      # no relay: no API
                   mock.patch.object(web_chat, "_sync_copies"), mock.patch.object(web_chat, "_docs_now", return_value={}),
                   mock.patch.object(autonomy, "next_cycle", lambda n: NEXT),
@@ -1857,6 +1859,9 @@ class SendTest(AppTest):
         instance = self.get("/app/v1/instances")["instances"][0]
         rows = {row["id"]: row for row in listed["threads"]}
         self.assertEqual(rows[cowork["id"]]["cowork"], day.isoformat())
+        self.assertTrue(rows[cowork["id"]]["empty"])
+        self.assertFalse(rows[cowork["id"]]["unread"])
+        self.assertEqual(instance["unread_threads"], 0)
         self.assertNotIn("cowork", rows[ordinary["id"]])
 
         cowork["cowork"] = (day + timedelta(days=1)).isoformat()
@@ -1864,6 +1869,33 @@ class SendTest(AppTest):
         updated = self.get("/app/v1/threads/wisp")
         self.assertNotEqual(updated["threads_rev"], listed["threads_rev"])
         self.assertNotEqual(self.get("/app/v1/instances")["instances"][0]["threads_rev"], instance["threads_rev"])
+
+    def test_cowork_reuses_an_earlier_open_empty_thread(self):
+        day = date(2026, 12, 14)
+        with mock.patch.object(web_chat, "_now", return_value="2026-12-14T09:00:00"):
+            first = web_chat.cowork_thread("wisp", ME, today=day)
+        with mock.patch.object(web_chat, "_now", return_value="2026-12-15T09:00:00"):
+            second = web_chat.cowork_thread("wisp", ME, today=day + timedelta(days=1))
+        self.assertEqual(second["id"], first["id"])
+        self.assertEqual(second["created"], "2026-12-15T09:00:00")
+        self.assertEqual(second["title"], f"Co-work 15 {day:%b}")
+        rows = [r for r in self.get("/app/v1/threads/wisp")["threads"] if r.get("cowork")]
+        self.assertEqual([(r["id"], r["cowork"], r["title"]) for r in rows],
+                         [(first["id"], "2026-12-15", second["title"])])
+
+    def test_cowork_starts_fresh_after_a_turn_or_archive(self):
+        day = date(2026, 12, 14)
+        used = web_chat.cowork_thread("wisp", ME, today=day)
+        self.assertEqual(self.send("now", "hello", cid=used["id"]).status, 200)
+        archived = web_chat.cowork_thread("wisp", ME, today=day + timedelta(days=1))
+        self.assertNotEqual(archived["id"], used["id"])
+        with mock.patch.object(web_chat, "_end_at_api", return_value=(202, {})):
+            web_chat.end(archived["id"], if_empty=True)
+        self.assertNotIn(archived["id"], [r["id"] for r in self.get("/app/v1/chats/wisp")["chats"]])
+        fresh = web_chat.cowork_thread("wisp", ME, today=day + timedelta(days=2))
+        self.assertNotIn(fresh["id"], {used["id"], archived["id"]})
+        self.assertEqual(web_chat.load(used["id"])["cowork"], "2026-12-14")
+        self.assertEqual(web_chat.load(archived["id"])["cowork"], "2026-12-15")
 
     def test_send_queue_and_unqueue_target_the_named_thread(self):
         a = self.get("/app/v1/chat/wisp/new", method="POST", data={})["chat"]["id"]

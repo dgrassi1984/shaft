@@ -1,4 +1,4 @@
-"""Items waiting for the operator for the app sidebar."""
+"""Items that need the operator's attention and counts for the Work badge."""
 from __future__ import annotations
 
 import re
@@ -10,6 +10,10 @@ from urllib.parse import quote, unquote
 
 from . import core, messages, web_chat
 from .app_api import stamp
+
+
+# No instance waits on these items, and their sidebar rows have badges of their own.
+_NON_BLOCKING_KINDS = frozenset({"reminder", "meeting"})
 
 
 def _item(kind, ident, instance, title, *, detail=None, at=None, until=None, cid=None, key=None,
@@ -153,14 +157,19 @@ def _asks(name, data, history, question_files):
                         key="s" + quote(file, safe=""), file=file, text=asked[file])
 
 
-def _work_items(names, history, question_files, stores):
+def _work_items(names, history, question_files, stores, lookups):
     from . import work
 
     for name in sorted(names):
         data = stores[name]
         yield from _asks(name, data, history, question_files)
         for row in work.draft_items(name, data):
-            yield _item("draft", row["draft_id"], name, row["text"], at=row["ts"], cid=row.get("cid"))
+            draft = _item("draft", row["draft_id"], name, row["text"], at=row["ts"], cid=row.get("cid"))
+            question = question_files.get(row.get("card"))
+            if question is not None and question["instance"] == name:
+                question["work"] = work.linked_item_work(lookups[name], draft)
+            else:
+                yield draft
 
 
 def ignore_items(names, ids):
@@ -261,16 +270,47 @@ def _reminders(names):
 def _contacts(names):
     from . import contacts, contacts_messages
 
-    summaries = contacts_messages.summaries()
-    if not summaries:
+    approvals = contacts_messages.waiting_approvals()
+    if not approvals:
         return
     for contact in contacts._listing_data()["contacts"].values():
         ident, name = contact["id"], contact["instance"]
-        summary = summaries.get(ident, {})
-        waiting = summary.get("waiting", 0)
-        if name in names and waiting > 0 and not contact.get("removing"):
-            detail = "1 message waiting" if waiting == 1 else f"{waiting} messages waiting"
-            yield _item("contact", ident, name, contact["name"], detail=detail, at=summary.get("last_at"))
+        if name in names and ident in approvals and not contact.get("removing"):
+            count, at = approvals[ident]
+            detail = "1 message to approve" if count == 1 else f"{count} messages to approve"
+            yield _item("contact", ident, name, contact["name"], detail=detail, at=at)
+
+
+def _logins(names):
+    from . import logins
+
+    for name in sorted(names):
+        for key, entry in core.read_secrets(core.INSTANCES / name).items():
+            if not logins.is_login(entry) or not logins.sound(entry):
+                continue
+            state = logins.state(entry)
+            if state not in {"waiting", "changed"}:
+                continue
+            hosts = entry["proposed"]["hosts"]
+            try:
+                if not hosts or any(host != core._key_host(host) for host in hosts):
+                    continue
+            except ValueError:
+                continue
+            action = "Fill in the login" if state == "waiting" else "Approve the changed login"
+            yield _item("login", f"{name}:{key}", name, key, detail=f"{action} for {', '.join(hosts)}",
+                        at=entry.get("created") if state == "waiting" else None)
+
+
+def _ssh_hosts(names, tool_settings):
+    from . import ssh
+
+    for name in sorted(names):
+        rows = ssh.hosts(name) if tool_settings is None else ssh._rows(tool_settings[name].get("ssh"))
+        for row in rows:
+            if row["changed"]:
+                yield _item("ssh", f"{name}:{row['id']}", name, row["label"],
+                            detail="Its host key changed. Nothing connects until you review it")
 
 
 def _meetings():
@@ -297,7 +337,7 @@ def items(names: list[str], *, history: list[dict] | None = None) -> list[dict]:
     return _items(names, history=history)
 
 
-def _items(names, *, history=None, stores=None):
+def _items(names, *, history=None, stores=None, tool_settings=None):
     from . import work
 
     included = set(names)
@@ -311,6 +351,8 @@ def _items(names, *, history=None, stores=None):
         ("question", _questions(included, history)),
         ("reminder", _reminders(included)),
         ("contact", _contacts(included)),
+        ("login", _logins(included)),
+        ("ssh", _ssh_hosts(included, tool_settings)),
         ("meeting", _meetings()),
     ):
         group = []
@@ -322,9 +364,9 @@ def _items(names, *, history=None, stores=None):
         for item in group:
             item["at"], item["until"] = stamp(item["at"]), stamp(item["until"])
         out.extend(group)
-    question_files = {r["file"] for r in out if r["kind"] == "question"}
+    question_files = {r["file"]: r for r in out if r["kind"] == "question"}
     try:
-        extra = list(_work_items(included, history, question_files, stores))
+        extra = list(_work_items(included, history, question_files, stores, lookups))
         extra.sort(key=lambda r: (r["kind"], _started(r)))
         for item in extra:
             item["at"] = stamp(item["at"])
@@ -333,16 +375,20 @@ def _items(names, *, history=None, stores=None):
         core.log(f"waiting: work: {type(exc).__name__}: {exc}")
     for item in out:
         if item["instance"] in stores:
-            item["work"] = work.linked_item_work(lookups[item["instance"]], item)
+            item["work"] = work.linked_item_work(lookups[item["instance"]], item) or item["work"]
     return out
 
 
 def count_items(rows: list[dict]) -> dict:
+    count = 0
     by_instance = {}
     for row in rows:
+        if row["kind"] in _NON_BLOCKING_KINDS:
+            continue
+        count += 1
         if (name := row["instance"]) is not None:
             by_instance[name] = by_instance.get(name, 0) + 1
-    return {"count": len(rows), "by_instance": by_instance}
+    return {"count": count, "by_instance": by_instance}
 
 
 def counts(names: list[str]) -> dict:

@@ -153,6 +153,8 @@ private enum WaitingWidgetCopy {
         case .draft: count == 1 ? "1 draft" : "\(count) drafts"
         case .reminder: count == 1 ? "1 reminder" : "\(count) reminders"
         case .contact: count == 1 ? "1 message" : "\(count) messages"
+        case .login: count == 1 ? "1 login" : "\(count) logins"
+        case .ssh: count == 1 ? "1 SSH host" : "\(count) SSH hosts"
         case .meeting: count == 1 ? "1 meeting" : "\(count) meetings"
         case nil: "\(count) other"
         }
@@ -165,6 +167,8 @@ private enum WaitingWidgetCopy {
         case .draft: "Draft"
         case .reminder: "Reminder"
         case .contact: "Message"
+        case .login: "Login"
+        case .ssh: "SSH host"
         case .meeting: "Meeting"
         case nil: "Waiting item"
         }
@@ -178,6 +182,8 @@ private enum WaitingWidgetCopy {
         case .draft: "envelope"
         case .reminder: "circle"
         case .contact: "person"
+        case .login: "key"
+        case .ssh: "terminal"
         case .meeting: "waveform"
         case nil: "ellipsis.circle"
         }
@@ -197,9 +203,9 @@ private enum WaitingWidgetCopy {
             if let until = item.until {
                 parts.append("until \(WidgetStamp.dateTime(until, relativeTo: now))")
             }
-        case .meeting:
+        case .login, .ssh, .meeting:
             if let detail = item.detail { parts.append(detail) }
-        default:
+        case .question, .ask, .draft, .contact, nil:
             break
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")

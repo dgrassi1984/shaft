@@ -681,7 +681,7 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
         requests = self.root / ".tmp/requests.jsonl"
         self.assertTrue(wait_for(lambda: len(requests.read_text().splitlines()) >= 3, 15))
         warm, turn, again = [json.loads(line) for line in requests.read_text().splitlines()]
-        self.assertEqual(warm, {"type": "warm", "messages": [*system, {"role": "system", "content": api.LAST_STEP_NOTE}],
+        self.assertEqual(warm, {"type": "warm", "messages": [*system, {"role": "system", "content": api.VOICE_STEP_NOTE}],
                                 "talk_id": turn["talk_id"], "voice": True, "client": turn["client"], "request": 1})
         self.assertEqual(warm["messages"], [m for m in turn["messages"] if m["role"] == "system"])
         self.assertNotIn("type", turn)

@@ -90,7 +90,6 @@ import sys
 import threading
 import time
 from datetime import date, datetime, timedelta
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest import mock
@@ -3042,7 +3041,8 @@ def main() -> int:
         web.comment_action = slow_comment
     from supervisor.version import record_service
     record_service("web", {"port": a.port})             # as web.serve does: the version the app's Settings shows
-    server = ThreadingHTTPServer(("127.0.0.1", a.port), web.Handler)
+    from supervisor.httpserver import LocalServer
+    server = LocalServer(("127.0.0.1", a.port), web.Handler)
     server.daemon_threads = True
     print(f"SHAFT fixture server on http://127.0.0.1:{a.port} over {a.dir.resolve()}", flush=True)
     print(f"pair: {web.new_pairing(a.name)}", flush=True)

@@ -797,24 +797,24 @@ private final class DemoState: @unchecked Sendable {
     }
 
     private func waitingCountsJSON() -> [String: Any] {
+        var count = 0
         var byInstance: [String: Int] = [:]
-        for item in demoWaiting {
+        for item in demoWaiting where WaitingItem.instanceWaits(for: WaitingItem.Kind(rawValue: item.kind)) {
+            count += 1
             byInstance[item.instance, default: 0] += 1
         }
-        return ["count": demoWaiting.count + (demoMeetingWaits ? 1 : 0), "by_instance": byInstance]
+        return ["count": count, "by_instance": byInstance]
     }
 
     private func waitingResponse(request: URLRequest) -> DemoResponse {
-        var byInstance: [String: Int] = [:]
-        for item in demoWaiting {
-            byInstance[item.instance, default: 0] += 1
-        }
         var rows = demoWaiting.map(\.json)
         if demoMeetingWaits {
             let index = demoWaiting.firstIndex { $0.kind == "ask" || $0.kind == "draft" } ?? rows.count
             rows.insert(demoMeetingWaitingJSON(), at: index)
         }
-        return etagged(["items": rows, "count": rows.count, "by_instance": byInstance], request: request)
+        var payload = waitingCountsJSON()
+        payload["items"] = rows
+        return etagged(payload, request: request)
     }
 
     private func etagged(_ payload: Any, request: URLRequest) -> DemoResponse {
@@ -1061,7 +1061,8 @@ private final class DemoState: @unchecked Sendable {
     private func unreadJSON() -> [String: Any] {
         var conversations: [[String: Any]] = []
         for name in names where unread.contains(name) {
-            for cid in (name == "wisp" ? ["from"] : []) + [order[name]?.first].compactMap({ $0 }) {
+            let first = order[name]?.first { !isEmptyCowork($0) }
+            for cid in (name == "wisp" ? ["from"] : []) + [first].compactMap({ $0 }) {
                 let id = key(name, cid)
                 let items = feeds[id]?["items"] as? [[String: Any]] ?? []
                 guard let reply = items.last(where: { ["assistant", "sent"].contains($0["type"] as? String) }),
@@ -1080,11 +1081,16 @@ private final class DemoState: @unchecked Sendable {
 
     private func chat(_ cid: String) -> [String: Any] { feeds[cid]?["chat"] as? [String: Any] ?? [:] }
 
+    private func isEmptyCowork(_ cid: String) -> Bool {
+        guard chat(cid)["cowork"] != nil, let items = feeds[cid]?["items"] as? [[String: Any]] else { return false }
+        return items.allSatisfy { $0["type"] as? String == "ended" }
+    }
+
     /// The threads as the server lists them (§3.1): pinned first, then the upcoming event, then by last update or in
     /// hand order (new ones on top).
     private func threadsJSON(_ name: String, now: Date) -> [String: Any] {
         let pins = threadPins[name, default: []].filter { self.order[name]?.contains($0) == true }
-        let last = { (id: String) in self.feeds[id]?["last"] as? String ?? "" }
+        let last = { (id: String) in self.feeds[id]?["last"] as? String ?? self.chat(id)["created"] as? String ?? "" }
         let unpinned = (order[name] ?? []).filter { !pins.contains($0) }
         let upcoming = Date() < eventEnd ? unpinned.filter { $0 == eventID } : []
         let byUpdate = unpinned.filter { !upcoming.contains($0) }.sorted { last($0) > last($1) }
@@ -1093,10 +1099,19 @@ private final class DemoState: @unchecked Sendable {
         return ["threads": (pins + upcoming + rest).map { id -> [String: Any] in
             let info = chat(id)
             var row: [String: Any] = ["id": id, "title": info["title"] ?? "New thread", "created": info["created"]!,
-                    "last": feeds[id]!["last"]!, "updated": feeds[id]!["last"]!, "pinned": pins.contains(id),
+                    "last": feeds[id]!["last"]!, "updated": last(id), "pinned": pins.contains(id),
                     "movable": rest.contains(id), "kind": meetingThreads.contains(id) ? "meeting" : "topic",
                     "group_id": groupMembership[id] as Any? ?? NSNull(), "line": "Explore a sample conversation", "state": info["state"]!,
                     "unread": unread.contains(name), "waiting": NSNull()]
+            if let day = info["cowork"] {
+                let empty = isEmptyCowork(id)
+                row["cowork"] = day
+                row["empty"] = empty
+                if empty {
+                    row["unread"] = false
+                    row["line"] = ""
+                }
+            }
             if id == eventID {
                 row["event"] = ["start": DemoData.stamp(eventStart), "end": DemoData.stamp(eventEnd),
                                 "cancelled": false, "link": NSNull()] as [String: Any]
@@ -2017,7 +2032,8 @@ private final class DemoState: @unchecked Sendable {
                               "ada": "The field notes are ready in Documents."][name]!,
                      "last": DemoData.stamp(now.addingTimeInterval(-180)), "replying": false,
                      "unread": unread.contains(name), "unread_main": name == "wisp" && unread.contains(name),
-                     "unread_threads": unread.contains(name) ? 1 : 0, "threads": order[name]!.count,
+                     "unread_threads": unread.contains(name) && order[name]!.contains { !isEmptyCowork($0) } ? 1 : 0,
+                     "threads": order[name]!.count,
                      "threads_rev": String(revision), "next_cycle": "for \(name)'s next cycle", "voice_mode": "on"]
                 }, "paused": [], "badge": unread.count, "instances_rev": revision, "pins": pinsJSON(),
                    "sidebar_pins": sidebarPinsJSON(), "waiting": waitingCountsJSON(),
@@ -2347,7 +2363,8 @@ private final class DemoState: @unchecked Sendable {
                               "choices": Self.chatChoices])
             case ("GET", "chats") where parts.count == 2:
                 return .json(["chats": feeds.keys.sorted().compactMap { id -> [String: Any]? in
-                    guard feeds[id]?["instance"] as? String == name, let ended = chat(id)["ended"] as? String else { return nil }
+                    guard feeds[id]?["instance"] as? String == name, let ended = chat(id)["ended"] as? String,
+                          !isEmptyCowork(id) else { return nil }
                     return ["id": id, "title": chat(id)["title"]!, "created": chat(id)["created"]!,
                             "ended": ended, "excerpt": chat(id)["title"]!, "messages": (feeds[id]!["items"] as? [Any])!.count]
                 }])
@@ -2365,7 +2382,9 @@ private final class DemoState: @unchecked Sendable {
                 }
                 return .json(feed)
             case ("POST", "chat"):
-                guard feeds[cid]?["instance"] as? String == name else { return .unavailable }
+                guard action == "new" || action == "cowork" || feeds[cid]?["instance"] as? String == name else {
+                    return .unavailable
+                }
                 switch action {
                 case "model":
                     guard feeds[cid]?["archived"] as? Bool != true,
@@ -2521,8 +2540,24 @@ private final class DemoState: @unchecked Sendable {
                     unread.remove(name)
                     return .json(["unread": false, "badge": unread.count])
                 case "away": return .json(["ok": true])
-                case "new":
-                    let destination = json["group_id"]
+                case "new", "cowork":
+                    let now = Date()
+                    var coworkDay: String?
+                    var title = json["title"] as? String ?? ""
+                    if action == "cowork" {
+                        let date = DateFormatter()
+                        date.locale = Locale(identifier: "en_US_POSIX")
+                        date.timeZone = .autoupdatingCurrent
+                        date.dateFormat = "yyyy-MM-dd"
+                        let day = date.string(from: now)
+                        if let id = order[name]?.first(where: { chat($0)["cowork"] as? String == day }) {
+                            return .json(["chat": ["id": id, "title": chat(id)["title"]!], "said": "today's Co-work thread"])
+                        }
+                        coworkDay = day
+                        date.dateFormat = "d MMM"
+                        title = "Co-work " + date.string(from: now)
+                    }
+                    let destination = action == "new" ? json["group_id"] : nil
                     guard destination == nil || destination is NSNull || destination is String else {
                         return .error(400, code: "bad_request", message: "group_id must be a string.")
                     }
@@ -2531,9 +2566,8 @@ private final class DemoState: @unchecked Sendable {
                         return .error(409, code: "refused", message: Self.groupGone)
                     }
                     let id = "demo-\(UUID().uuidString.lowercased())"
-                    var title = json["title"] as? String ?? ""
                     var forked: [String: String]?
-                    if let fork = json["fork"] as? [String: String],
+                    if action == "new", let fork = json["fork"] as? [String: String],
                        let source = fork["cid"], let itemKey = fork["key"] {
                         let sourceID = key(name, source)
                         guard let sourceFeed = feeds[sourceID], sourceFeed["instance"] as? String == name else {
@@ -2557,9 +2591,14 @@ private final class DemoState: @unchecked Sendable {
                         }
                     }
                     if title.isEmpty { title = "New thread" }
-                    var feed = DemoData.feed(name, cid: id, title: title, at: Date())
-                    if let forked, var info = feed["chat"] as? [String: Any] {
-                        info["forked"] = forked
+                    var feed = DemoData.feed(name, cid: id, title: title, at: now)
+                    if var info = feed["chat"] as? [String: Any] {
+                        if let forked { info["forked"] = forked }
+                        if let coworkDay {
+                            info["cowork"] = coworkDay
+                            info["created"] = DemoData.stamp(now)
+                            feed["last"] = NSNull()
+                        }
                         feed["chat"] = info
                     }
                     feed["items"] = []
@@ -2569,7 +2608,8 @@ private final class DemoState: @unchecked Sendable {
                     groupMembership[id] = group
                     order[name]?.insert(id, at: 0)
                     revision += 1
-                    return .json(["chat": ["id": id, "title": title], "said": "created"])
+                    return .json(["chat": ["id": id, "title": title],
+                                  "said": coworkDay == nil ? "created" : "today's Co-work thread"])
                 case "rename":
                     guard let title = json["title"] as? String, !chat(cid).isEmpty else { return .unavailable }
                     var info = chat(cid)

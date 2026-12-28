@@ -18,10 +18,8 @@ public struct WorkRef: Codable, Sendable, Equatable, Hashable {
     }
 }
 
-/// One thing an instance waits on the operator for (`GET /app/v1/waiting`, docs/app-api.md): an approval, a question
-/// with choices, an open ask in a message, an unsent Gmail draft, a due reminder, a Contacts message to decide on,
-/// or a meeting to name voices for or file.
-/// An open conversation is not one: the instance waits on nothing there (its state says "in conversation").
+/// One item that needs the operator's attention (`GET /app/v1/waiting`, docs/app-api.md).
+/// The feed also includes due reminders and meetings to name or file, which have their own sidebar badges.
 public struct WaitingItem: Codable, Sendable, Equatable, Identifiable {
     /// A string, so a kind added by a newer server shows as a plain row and hides nothing.
     public let kind: String
@@ -50,10 +48,20 @@ public struct WaitingItem: Codable, Sendable, Equatable, Identifiable {
     public var id: String { "\(kind):\(itemID)" }
 
     public enum Kind: String, Sendable, CaseIterable {
-        case approval, question, ask, draft, reminder, contact, meeting
+        case approval, question, ask, draft, reminder, contact, login, ssh, meeting
     }
 
     public var knownKind: Kind? { Kind(rawValue: kind) }
+
+    /// Whether this item contributes to the Work badge.
+    public var instanceWaits: Bool { Self.instanceWaits(for: knownKind) }
+
+    static func instanceWaits(for kind: Kind?) -> Bool {
+        switch kind {
+        case .reminder, .meeting: false
+        case .approval, .question, .ask, .draft, .contact, .login, .ssh, nil: true
+        }
+    }
 
     /// The work's title when filed, otherwise the item's own title.
     public var displayTitle: String {
@@ -127,6 +135,7 @@ public struct WaitingItem: Codable, Sendable, Equatable, Identifiable {
 
 public struct WaitingResponse: Codable, Sendable, Equatable {
     public let items: [WaitingItem]
+    /// The number of items an instance waits on, including unknown kinds.
     public let count: Int
     public let byInstance: [String: Int]
 
@@ -139,12 +148,12 @@ public struct WaitingResponse: Codable, Sendable, Equatable {
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         items = (try? container.decodeIfPresent([WaitingItem].self, forKey: .items)) ?? []
-        count = (try? container.decodeIfPresent(Int.self, forKey: .count)) ?? items.count
+        count = (try? container.decodeIfPresent(Int.self, forKey: .count)) ?? items.filter(\.instanceWaits).count
         byInstance = (try? container.decodeIfPresent([String: Int].self, forKey: .byInstance)) ?? [:]
     }
 }
 
-/// The counts `GET /app/v1/instances` carries for the sidebar's Work row; nil from a server before it.
+/// The counts of items instances wait on, carried by `GET /app/v1/instances` for the Work badge.
 public struct WaitingCounts: Codable, Sendable, Equatable {
     public let count: Int
     public let byInstance: [String: Int]
