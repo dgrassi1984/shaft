@@ -1,0 +1,75 @@
+"""Co-work display and speech use the same delivery tag boundaries."""
+import unittest
+
+from supervisor import delivery_tags
+
+
+class DeliveryTagsTest(unittest.TestCase):
+    def assert_stream(self, text, expected):
+        for at in range(len(text) + 1):
+            with self.subTest(text=text, cut=at):
+                stream = delivery_tags.Stream()
+                self.assertEqual(stream.feed(text[:at]) + stream.feed(text[at:]) + stream.finish(), expected)
+        stream = delivery_tags.Stream()
+        self.assertEqual("".join(map(stream.feed, text)) + stream.finish(), expected)
+
+    def test_spoken_answer_and_written_details(self):
+        """Bug guarded: the note tag and its details appeared in the spoken draft."""
+        speech = "Sì, fanno l’ECG. Si può prenotare."
+        details = "**[Farmacia](https://example.test/info)**, vicino alla stazione.\n\n- **Orario:** al mattino."
+        answer = f"[voice] {speech}\n\n[note] {details}"
+        self.assertEqual(delivery_tags.split(answer), ("voice", f"{speech}\n\n{details}", speech))
+        self.assert_stream(answer, f"[voice] {speech}\n\n")
+
+    def test_resumes_after_note(self):
+        """Bug guarded: a note suppressed later speech or put its text into the spoken prefix."""
+        answer = '  **[VoCe]** Prima!” [NOTA] Dettagli.\n  > *[voice]* Dopo.\n[FaTtO] Fine.'
+        shown = 'Prima!” Dettagli.\n  > Dopo.\nFine.'
+        aloud = 'Prima!” Dopo.\nFine.'
+        self.assertEqual(delivery_tags.split(answer), ("voice", shown, aloud))
+        self.assert_stream(answer, '  **[VoCe]** ' + aloud)
+        self.assertEqual(delivery_tags.shown_offset(answer, len('Prima!” Dopo')), len('Prima!” Dettagli.\n  > Dopo'))
+
+    def test_leading_note_and_adjacent_tags(self):
+        """Bug guarded: a whole-answer note lost its Talk fallback, or a tag after another tag was displayed."""
+        self.assertEqual(delivery_tags.split("*[nOtE]*\nDettagli.\n[nota] Altri dettagli."),
+                         ("note", "Dettagli.\nAltri dettagli.", "Dettagli.\nAltri dettagli."))
+        self.assertEqual(delivery_tags.split("[note] Dettagli. [voice] Say this."),
+                         ("note", "Dettagli. Say this.", "Say this."))
+        self.assertEqual(delivery_tags.split("[voice]**[note]** Details."), ("note", "Details.", "Details."))
+        self.assert_stream("[voice]**[note]** Details.", "**[note]** Details.")
+        self.assert_stream("[voice]\n\n[note] Details.", "[note] Details.")      # else the Mac would read it aloud
+        self.assert_stream("[note] Dettagli.", "[note] Dettagli.")
+
+    def test_list_markers(self):
+        """Bug guarded: stripping a tag removed a bullet or ate a real status list item."""
+        text = "- [done] item\n  * [VoCe] One.\n+ [voice] Two.\n1. [fatto] item\n2) [voice] Three.\n> [voice] Four."
+        shown = "- [done] item\n  * One.\n+ Two.\n1. [fatto] item\n2) Three.\n> Four."
+        self.assertEqual(delivery_tags.split(text), (None, shown, shown))
+        self.assert_stream(text, shown)
+
+    def test_literals(self):
+        """Bug guarded: tag lookalikes in links, definitions, prose and code were removed."""
+        for text in (
+            "[note](https://example.test)\n[voice][ref]\n[note]: https://example.test",
+            "**[note]**(https://example.test)\n**[voice]* Other.",
+            "Use a [voice] later.\n#347 [done] 2026-11-02",
+            "`x. [note] y`.\n``x\n[voice] y``",
+            "```example\n[note] Sample.\n```\n~~~\n[voice] Sample.\n~~~",
+        ):
+            self.assertEqual(delivery_tags.split(text), (None, text, text))
+            self.assert_stream(text, text)
+
+    def test_releases_text_and_resets_each_step(self):
+        """Bug guarded: the stream held back finished speech or discarded a failed tag candidate."""
+        stream = delivery_tags.Stream()
+        self.assertEqual(stream.feed("Yes. "), "Yes. ")
+        self.assertEqual(stream.feed("**[no"), "")
+        self.assertEqual(stream.feed("te]**"), "")
+        self.assertEqual(stream.feed("(url)"), "**[note]**(url)")
+        self.assertEqual(stream.feed("\n[no"), "\n")
+        self.assertEqual(stream.finish(), "[no")
+        self.assertEqual(stream.feed("[voice] Hello. [note] Written."), "[voice] Hello. ")
+        self.assertEqual(stream.finish(), "")
+        self.assertEqual(stream.feed("[note]"), "")
+        self.assertEqual(stream.finish(), "[note]")

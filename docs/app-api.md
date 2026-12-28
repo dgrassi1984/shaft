@@ -665,10 +665,12 @@ Native apps normalize this only for drawing; Copy and Reply keep the source.
 | `k` | int | |
 | `ts` | timestamp | |
 | `content` | str | the answer, Markdown (GFM). `""` with no answer: with `failure` null the app shows "(no answer)" |
+| `delivery` | str | optional for a completed spoken Co-work reply (§7.7a): `"done"`, `"voice"` or `"note"` |
+| `aloud` | str | optional for a spoken Co-work reply. When present, use this text for speech and `content` for display |
 | `activity` | list of str | what it did during the reply ("what it did (n)"), oldest first, at most 200 |
 | `model` | object | optional: `{model, name, effort, once?, fallback?}` when this reply ran on a picked model (`chatmodel.shown`). `name` is the display name, `effort` is the chosen effort or null, `once` is `true` for a one-message pick, and `fallback` is the display name of the model that answered when the picked plan channel was unavailable. Absent when the instance answered on its own model |
 | `timing` | object | where the reply's time went, when the API measured it (absent on older answers): `whole` ("2m 01s", from the send to the saved answer) and `lines`, its phases longest first ("1m 10s model, 9 calls, first token 3.2s"), shown as they are under "⏱ <whole>", collapsed; also the numbers they come from (`total_s`, `waited_s`, `waited`, `startup_s`, `prompt_s`, `memory_s`, `model_s`, `model_calls`, `first_token_s`, `first_token_median_s`, `tools_s`, `tools`, `finish_s`, `other_s`, `web_s`) |
-| `spoken` | object | optional, when interrupted aloud (§6.5): `{chars, exact, why, line}`. `chars` is the number of characters of `content` heard, or null when unknown. `exact` is true between sentences, false within one. `line` is a short description to show under the answer |
+| `spoken` | object | optional, when interrupted aloud (§6.5): `{chars, exact, why, line}`. `chars` is the offset in `content` where speech stopped, or null when unknown. `exact` is true between sentences, false within one. `line` is a short description to show under the answer |
 | `incomplete` | bool | a partial answer that then failed (content and a failure both) |
 | `failure` | object or null | why it failed and how to recover (below); null for a reply that ended normally |
 | `docs` | list | documents its own tool calls created or changed: `{path, created}` (`created` false: changed); never what another thread or the operator wrote while it ran. In an archived chat a card opens the current document ("Open in the current chat to edit or comment") |
@@ -1170,7 +1172,7 @@ Every event:
 | `status` | `phase`: str, `detail`: str | what the reply waits on, as the activity says it ("pausing its cycle for you") |
 | `tool_start` | `name`: str | a tool call started: start the working sound |
 | `tool_end` | `name`: str, `ok`: bool | it finished |
-| `answer` | `text`: str | the reply ended: the answer as the chat keeps it (the `assistant` item's `content`); `""` when none, partial when it failed |
+| `answer` | `text`: str, optional `aloud`: str | the reply ended. `text` is the `assistant` item's `content`, empty when none and partial when it failed. Use `aloud` for speech when present |
 | `end` | `failure`: str or null | the last event. null: the reply ended normally. Else the reply's note: `"stopped by you"`, or `"error: …"` |
 
 A typed reply can carry `status` as well as `answer` and `end`. The relay handles `started` internally.
@@ -1426,12 +1428,20 @@ No fields. Returns the instance's open Co-work thread for the server's local day
 The day's first call reuses an open, empty Co-work thread from an earlier day if one exists, updating its day,
 title and creation time. Otherwise the first call creates a thread. Later calls return the same thread while it
 is open. Response 200: `{"chat": {"id", "title"},
-"said": "today's Co-work thread"}`. A spoken (`voice=1`) message in it tells the instance it is in Co-work: its answer
-begins with a delivery tag, `[done]` (it did it; one line to show), `[voice]` (one or two sentences to speak) or
-`[note]` (to read later). The tag is stripped from the recorded answer and from the reply shown while it streams, and
-kept as the assistant item's `delivery`; the stream's own text keeps it, for the Mac app to read. An answer with no
-tag is a `note`, a bare tag a `done`. Only spoken messages get the tag: a typed message in the thread is answered as anywhere else. Messages queued while a reply runs become one user turn whose item lists each message's id in `mids`. The warm conversation of a Co-work thread stays up `SHAFT_COWORK_SESSION_IDLE_S` (1800) between
-requests.
+"said": "today's Co-work thread"}`. A spoken (`voice=1`) message tells the instance it is in Co-work. The answer can
+begin with `[done]` for a short confirmation, `[voice]` for speech, or `[note]` for reading later. A later `[note]`
+starts a section for reading. A later `[voice]` or `[done]` resumes speech. A standalone leading `[note]` leaves the
+full text available if the operator chooses to hear it in Talk.
+
+The running and saved answers show every section with the tags removed. The first tag sets `delivery` on a
+completed spoken reply. With no leading tag, short plain speech is `voice` and other answers are `note`. A bare tag
+is `done`. A `[voice]` reply with only written details is `note`. Typed replies and partial replies also have their
+tags removed. Only completed spoken replies carry `delivery`.
+
+The spoken `draft` events keep the leading tag of each step for the Mac app and skip note sections after speech.
+The assistant item and the stream's final `answer` include `aloud` when the speech text differs from the display text.
+Messages queued while a reply runs become one user turn whose item lists each message's id in `mids`.
+The warm conversation stays up `SHAFT_COWORK_SESSION_IDLE_S` (1800) between requests.
 
 ### 7.8 `POST /app/v1/chat/<n>/rename`
 

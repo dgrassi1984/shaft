@@ -866,6 +866,68 @@ class CoworkTest(VoiceTest):
         self.assertEqual(web_chat.delivery("**[nota]** Lungo."), ("note", "Lungo."))
         self.assertEqual(web_chat.delivery("[Fatto] Salvato."), ("done", "Salvato."))
         self.assertEqual(web_chat.delivery("[voice]  "), ("done", ""))   # a bare tag: nothing to speak
+        self.assertEqual(web_chat.delivery("Yes. [note] [Details](info.md)"), ("voice", "Yes. [Details](info.md)"))
+        self.assertEqual(web_chat.delivery("[voice]\n[note] Details."), ("note", "Details."))
+        self.assertEqual(web_chat.delivery("[note](info.md)"), ("note", "[note](info.md)"))
+
+    def test_voice_and_note_reach_the_stream_feed_and_next_request(self):
+        """Bug guarded: a written note was read in the draft and its tag leaked onto the screen."""
+        cid = self.get("/app/v1/chat/wisp/cowork", method="POST", data={})["chat"]["id"]
+        speech = "It is available."
+        details = "**[Details](info.md)**\n\n- By appointment."
+        shown = f"{speech}\n\n{details}"
+        written = f"[voice] {speech}\n\n[note] {details}"
+        self.fake.script = [event("draft", text=f"[tone: warm] [voice] {speech}\n\n[no"),
+                            event("draft", text=f"te] {details}"), event("step_end", answer=True),
+                            chunk({"content": written}), chunk({}, "stop"), DONE]
+        self.sent(self.send(text="Is it available?", mid="mix-1", voice="1", cid=cid))
+        saved = self.wait_idle(cid)["turns"][-1]
+        response = self.api(f"/app/v1/chat/wisp/stream?cid={cid}")
+        self.assertEqual(response.status, 200, response.body)
+        self.addCleanup(response.stream.close)
+        events = read_events(response.stream)
+        self.assertEqual("".join(e["text"] for e in events if e["type"] == "draft"), f"[voice] {speech}\n\n")
+        self.assertEqual((events[-2]["text"], events[-2]["aloud"]), (shown, speech))
+        self.assertEqual((saved["content"], saved["aloud"], saved["written"]), (shown, speech, written))
+        item = next(i for i in self.get(f"/app/v1/chat/wisp/{cid}")["items"] if i["type"] == "assistant")
+        self.assertEqual((item["content"], item["aloud"], item["delivery"]), (shown, speech, "voice"))
+
+        self.fake.script = [chunk({"content": "Yes."}), chunk({}, "stop"), DONE]
+        self.sent(self.send(text="Thanks.", mid="mix-2", voice="1", cid=cid))
+        self.wait_idle(cid)
+        self.assertIn({"role": "assistant", "content": written}, self.fake.bodies()[-1]["messages"])
+
+    def test_typed_reply_cleans_the_live_and_saved_answer(self):
+        """Bug guarded: a typed Co-work reply displayed delivery tags while streaming and after it was saved."""
+        cid = self.get("/app/v1/chat/wisp/cowork", method="POST", data={})["chat"]["id"]
+        hold = threading.Event()
+        self.fake.script = [chunk({"content": "[voice] It is available.\n\n[no"}), hold,
+                            chunk({"content": "te] By appointment."}), chunk({}, "stop"), DONE]
+        self.sent(self.send(text="Is it available?", mid="typed-1", cid=cid))
+        self.wait_for(lambda: (web_chat.load(cid).get("reply") or {}).get("answer"), what="the typed draft")
+        self.assertEqual(web_chat.reply_of(web_chat.load(cid))["answer"], "It is available.\n\n")
+        hold.set()
+        saved = self.wait_idle(cid)["turns"][-1]
+        self.assertEqual(saved["content"], "It is available.\n\nBy appointment.")
+        self.assertNotIn("delivery", saved)
+        self.assertNotIn("aloud", saved)
+        self.assertEqual(web_chat.stream_of(cid).events[-2]["text"], saved["content"])
+
+    def test_stopped_reply_keeps_clean_partial_text(self):
+        """Bug guarded: stopping a mixed Co-work reply left its tags in the partial answer."""
+        cid = self.get("/app/v1/chat/wisp/cowork", method="POST", data={})["chat"]["id"]
+        hold = threading.Event()
+        written = "[voice] It is available.\n\n[note] By appointment."
+        self.fake.script = [chunk({"content": written}), event("draft", text=written), hold]
+        self.sent(self.send(text="Is it available?", mid="stopped-1", voice="1", cid=cid))
+        relay = web_chat.stream_of(cid)
+        self.wait_for(lambda: any(e["type"] == "draft" for e in relay.events), what="the spoken draft")
+        self.get("/app/v1/chat/wisp/stop", method="POST", data={"cid": cid})
+        saved = self.wait_idle(cid)["turns"][-1]
+        self.assertEqual(saved["content"], "It is available.\n\nBy appointment.")
+        self.assertNotIn("delivery", saved)
+        self.assertEqual((relay.events[-2]["text"], relay.events[-2]["aloud"], relay.events[-1]["failure"]),
+                         (saved["content"], "It is available.", "stopped by you"))
 
     def test_queued_requests_keep_their_ids_when_combined(self):
         """Review 2026-12-14: a Co-work request queued behind a reply lost its id when the queue became one turn, so

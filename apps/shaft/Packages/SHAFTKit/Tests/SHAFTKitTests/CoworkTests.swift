@@ -120,16 +120,19 @@ struct CoworkTests {
         #expect(queue.finished.map(\.id) == ["2", "3", "4", "5", "0"])
     }
 
-    @Test func assistantDeliveryIsOptional() throws {
-        let fields = #""key":"a1","k":1,"ts":"2026-12-14T09:00:00Z","content":"Set.","activity":[],"incomplete":false,"docs":[],"answered":[],"opened":[],"last":true"#
+    /// Saving a reply with a screen-only note must preserve the full text and its separate speech.
+    @Test func assistantDeliveryAndAloudAreOptional() throws {
+        let fields = #""key":"a1","k":1,"ts":"2026-12-14T09:00:00Z","content":"Set.\n\nRead this later.","activity":[],"incomplete":false,"docs":[],"answered":[],"opened":[],"last":true"#
         let decoder = SHAFTJSON.decoder()
-        let withDelivery = Data(#"{\#(fields),"delivery":"voice"}"#.utf8)
+        let withDelivery = Data(#"{\#(fields),"delivery":"voice","aloud":"Set."}"#.utf8)
         let withoutDelivery = Data("{\(fields)}".utf8)
         let tagged = try decoder.decode(AssistantItem.self, from: withDelivery)
         let ordinary = try decoder.decode(AssistantItem.self, from: withoutDelivery)
         #expect(tagged.delivery == "voice")
-        #expect(tagged.content == "Set.")
+        #expect(tagged.content == "Set.\n\nRead this later.")
+        #expect(tagged.aloud == "Set.")
         #expect(ordinary.delivery == nil)
+        #expect(ordinary.aloud == nil)
     }
 
     @Test func threadLookupAndQueuedVoiceSendUseTheExistingClient() async throws {

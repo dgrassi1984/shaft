@@ -469,6 +469,34 @@ struct CoworkSessionTests {
         }
     }
 
+    /// The saved answer includes a screen-only note that must stay out of both speech paths.
+    @Test(arguments: [true, false])
+    func savedNoteIsNeverSpoken(streamed: Bool) async throws {
+        try await withLiveSession { session, system, feed in
+            let id = try await request(session, system: system, feed: feed)
+            let aloud = "First. Second."
+            if streamed {
+                system.emit(.draft, text: "[voice] " + aloud)
+                system.emit(.stepEnd, answer: true)
+                try await waitUntil { system.sentences == ["First."] && system.sentenceWasHeard }
+            }
+            feed.saved(id, body: aloud + "\n\nRead this later.", aloud: aloud, delivery: "voice")
+            if streamed {
+                try await waitUntil { system.streamEnded }
+                system.finishSentence()
+                try await waitUntil { system.sentences == ["First.", "Second."] && system.sentenceWasHeard }
+            } else {
+                try await waitUntil { system.wholeReplies == [aloud] && system.sentenceWasHeard }
+            }
+            system.finishSentence()
+            try await waitUntil { session.answers.count == 1 }
+            #expect(session.answers.first?.line == aloud)
+            #expect(session.answers.first?.route == .voice)
+            #expect(system.sentences == (streamed ? ["First.", "Second."] : []))
+            #expect(system.wholeReplies == (streamed ? [] : [aloud]))
+        }
+    }
+
     @Test(arguments: ["untagged", "[note]", "[done]"])
     func nonVoiceWaitsForSavedAnswer(tag: String) async throws {
         try await withLiveSession { session, system, feed in
@@ -1016,13 +1044,16 @@ private final class LiveFeedStub: @unchecked Sendable {
         }
     }
 
-    func saved(_ id: String, body: String) {
+    func saved(_ id: String, body: String, aloud: String? = nil, delivery: String? = nil) {
         lock.withLock {
             reply = nil
-            items.append(["type": "assistant", "key": "a\(items.count)", "k": items.count,
-                          "ts": "2026-12-01T10:00:00Z", "content": body, "watch_mids": [id],
-                          "activity": [], "incomplete": false, "docs": [], "attachments": [],
-                          "answered": [], "opened": [], "last": true])
+            var item: [String: Any] = ["type": "assistant", "key": "a\(items.count)", "k": items.count,
+                                       "ts": "2026-12-01T10:00:00Z", "content": body, "watch_mids": [id],
+                                       "activity": [], "incomplete": false, "docs": [], "attachments": [],
+                                       "answered": [], "opened": [], "last": true]
+            if let aloud { item["aloud"] = aloud }
+            if let delivery { item["delivery"] = delivery }
+            items.append(item)
         }
     }
 

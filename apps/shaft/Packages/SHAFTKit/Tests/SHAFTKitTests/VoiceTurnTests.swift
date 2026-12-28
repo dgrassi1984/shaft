@@ -1296,6 +1296,14 @@ struct VoiceTurnTests {
         #expect(turn.run(finished(2, 8.0), started(3, 8.0)) == [])
     }
 
+    /// Without drafts, the final answer can include a screen-only note that must stay out of speech.
+    @Test func answerWithoutDraftsSpeaksOnlyAloud() {
+        var turn = thinkingTurn()
+        let final = ChatStreamEvent(seq: 1, type: .answer, reply: r1, text: "First.\n\nRead this later.",
+                                    aloud: "First.")
+        #expect(turn.handle(.stream(final, at: 3.0)) == [.speak(id: 1, text: "First.", isStatus: false)])
+    }
+
     @Test func utteranceIdsIncreaseFromOneAcrossTheSession() {
         var turn = thinkingTurn()
         #expect(turn.handle(answer("One. Two.", 3.0)) == [.speak(id: 1, text: "One.", isStatus: false),

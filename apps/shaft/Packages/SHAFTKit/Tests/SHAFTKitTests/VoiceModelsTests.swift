@@ -32,6 +32,25 @@ struct VoiceModelsTests {
         #expect(encoded == original)
     }
 
+    /// The stream must preserve the final answer's speech separately from its screen-only note.
+    @Test func onlyAnswersCarryAloud() throws {
+        let json = #"""
+        [{"seq":1,"type":"draft","reply":"reply","text":"First."},
+         {"seq":2,"type":"answer","reply":"reply","text":"First.\n\nRead this later.","aloud":"First."},
+         {"seq":3,"type":"answer","reply":"reply","text":"Done.","aloud":null}]
+        """#
+        let events = try SHAFTJSON.decoder().decode([ChatStreamEvent].self, from: Data(json.utf8))
+        #expect(events.map(\.aloud) == [nil, "First.", nil])
+        #expect(events[1].text == "First.\n\nRead this later.")
+        var draft = events[0]
+        draft.aloud = "Ignored."
+        let encoded = try SHAFTJSON.encoder().encode([draft, events[1], events[2]])
+        let objects = try #require(JSONSerialization.jsonObject(with: encoded) as? [[String: Any]])
+        #expect(objects[0]["aloud"] == nil)
+        #expect(objects[1]["aloud"] as? String == "First.")
+        #expect(objects[2]["aloud"] == nil)
+    }
+
     @Test func voicesDecodeTheSection17Shape() throws {
         // §17 gives a field table, not a complete JSON example or a server fixture.
         let json = #"""

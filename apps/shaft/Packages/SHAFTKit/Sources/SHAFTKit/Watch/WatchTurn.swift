@@ -31,7 +31,7 @@ public enum WatchTurn {
                                      client: client, fallback: fallback, map: reply.maps.last,
                                      cid: cid, turn: reply)
             case .running(let id):
-                if let id, let (text, failure) = try await follow(instance, cid: chat, client: client, exactReply: id) {
+                if let id, let (text, aloud, failure) = try await follow(instance, cid: chat, client: client, exactReply: id) {
                     // Map boxes are joined onto the saved assistant item, not carried by the stream.
                     if case .finished(let reply, let cid) = try? await look(to: mid, in: instance, chat: chat, client: client) {
                         return await payload(reply.content, failure: reply.failure?.detail ?? failure,
@@ -39,7 +39,7 @@ public enum WatchTurn {
                                              fallback: fallback, map: reply.maps.last, cid: cid, turn: reply)
                     }
                     return await payload(text, failure: failure, instance: instance, mid: mid,
-                                         client: client, fallback: fallback)
+                                         client: client, fallback: fallback, map: nil, cid: nil, turn: nil, aloud: aloud)
                 }
                 try await Task.sleep(for: .milliseconds(500))
             case .nothing:
@@ -113,7 +113,7 @@ public enum WatchTurn {
     /// wrote there. Nil when it has written nothing yet.
     public static func latest(_ instance: String, client: APIClient,
                               fallback: VoiceLanguage) async throws -> WatchReplyPayload? {
-        if let (text, failure) = try await follow(instance, cid: nil, client: client) {
+        if let (text, aloud, failure) = try await follow(instance, cid: nil, client: client) {
             if case .value(let feed, _) = try? await client.feed(instance, watch: false),
                let reply = lastWrittenItem(in: feed), reply.content == text {
                 return await payload(text, failure: reply.failure?.detail ?? failure, instance: instance, mid: nil,
@@ -122,7 +122,7 @@ public enum WatchTurn {
             }
             if !text.isEmpty || failure != nil {
                 return await payload(text, failure: failure, instance: instance, mid: nil, client: client,
-                                     fallback: fallback)
+                                     fallback: fallback, map: nil, cid: nil, turn: nil, aloud: aloud)
             }
         }
         return try await latestWritten(instance, client: client, fallback: fallback)
@@ -153,11 +153,11 @@ public enum WatchTurn {
         return nil
     }
 
-    /// The reply stream to its end: the `answer` text (`""` when it had none) and the `end` event's failure. Nil when
-    /// the stream carried no event (`409 not_replying`).
+    /// The reply stream to its end: the answer's text and optional speech, and the end event's failure.
+    /// Nil when the stream carried no event (`409 not_replying`).
     private static func follow(_ instance: String, cid: String?,
-                               client: APIClient, exactReply: String? = nil) async throws -> (String, String?)? {
-        var answer: String?
+                               client: APIClient, exactReply: String? = nil) async throws -> (String, String?, String?)? {
+        var answer: ChatStreamEvent?
         var failure: String?
         var events = 0
         // watch: false: the iPhone follows this reply for the watch; its push must still come (the notification the
@@ -166,13 +166,13 @@ public enum WatchTurn {
                                                  reconnects: 3, delay: .milliseconds(500), exact: exactReply != nil) {
             events += 1
             switch event.type {
-            case .answer: answer = event.text ?? ""
+            case .answer: answer = event
             case .end: failure = event.failure
             default: break
             }
         }
         guard events > 0 else { return nil }
-        return (answer ?? "", failure)
+        return (answer?.text ?? "", answer?.aloud, failure)
     }
 
     /// The reply as the watch takes it: the language read from its words (else the instance's language in the app),
@@ -185,10 +185,11 @@ public enum WatchTurn {
 
     private static func payload(_ text: String, failure: String?, instance: String, mid: String?, client: APIClient,
                                 fallback: VoiceLanguage, map: ChatMap?, cid: String?,
-                                turn: AssistantItem?) async -> WatchReplyPayload {
+                                turn: AssistantItem?, aloud: String? = nil) async -> WatchReplyPayload {
         let language = ReadAloudLanguage.detect(text) ?? fallback
         var chunker = SpeechChunker(language: language)
-        let spoken = chunker.feed(text) + chunker.finish()
+        var prefix = SpokenDeliveryPrefix()
+        let spoken = chunker.feed(prefix.feed(turn?.aloud ?? aloud ?? text, final: true)) + chunker.finish()
         let voice = await voiceIdentifier(for: instance, language: language, client: client)
         let speed = client.cachedSpeed(instance)          // the lookup above refreshed it, else the last one saved
         var reply = WatchReplyPayload(instance: instance, mid: mid, text: text, spoken: spoken,
