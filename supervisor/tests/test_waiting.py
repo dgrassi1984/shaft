@@ -91,21 +91,35 @@ class WaitingTest(AppTest):
                 "ask": {"file": "question.md", "quote": "Which date?"}, "facts": [], "ended_badly": False}
         self.assertEqual([r["kind"] for r in self.get(ROUTE)["items"]], ["question"])
 
-    def test_mail_card_closes_waiting_draft_immediately_and_supplies_chat(self):
+    def test_mail_draft_is_counted_once_with_its_card_and_keeps_its_work_link(self):
         thread = self.chat([], cid="web-draft")
-        self.message(AT, "draft.md", "Email draft", thread=thread["id"], talk=None)
+        self.question("draft.md", "Email draft", thread=thread["id"])
         registry = self.sup / "mail-drafts" / f"{NAME}.json"
         registry.parent.mkdir()
         registry.write_text(json.dumps({"r-1": {"created": AT, "subject": "Report", "account": "example"}}))
+        ident, title = "w-1234abcd", "Email the report"
         with work.edit(NAME) as data:
             data["drafts"]["r-1"] = {"open": True, "checked": AT}
+            data["works"][ident] = {"id": ident, "title": title, "why": "", "created": AT, "seen_at": AT,
+                                    "stopped": False, "merged_into": None, "finished": False}
+            data["records"]["cycle:" + AT] = {"at": AT, "works": [ident], "internal": False, "change": "",
+                "ask": None, "facts": [work._fact("draft", AT, "r-1", "Report")], "ended_badly": False}
         card = outbox.new(NAME, "gmail", conversation="", label="example", text="", account="example",
                           mail={"gmail_id": "r-1"}, now=NOW)
         outbox.update(NAME, card["id"], card="draft.md")
         with mock.patch.object(work, "_now", return_value=NOW), \
              mock.patch.object(work, "refresh_later"), mock.patch("supervisor.mail.draft_message_id") as gmail:
+            response = self.get(ROUTE)
+            row, = response["items"]
+            self.assertEqual((row["kind"], row["file"], row["work"]),
+                             ("question", "draft.md", {"id": ident, "title": title}))
+            self.assertEqual((response["count"], response["by_instance"]), (1, {NAME: 1}))
+            self.assertEqual(work._waiting_ids(NAME, work.load(NAME)), {ident})
+            self.assertEqual(self.get(IGNORE_ROUTE, method="POST", data={"questions": [row["key"]]}),
+                             {"ignored": 1, "skipped": []})
             row, = self.get(ROUTE)["items"]
             self.assertEqual((row["kind"], row["id"], row["cid"]), ("draft", "r-1", thread["id"]))
+            self.assertEqual(row["work"], {"id": ident, "title": title})
             thread.update(state="ended", ended="2026-11-03T14:30:00")
             web_chat.save(thread)
             self.assertEqual(self.get(ROUTE)["items"][0]["cid"], thread["id"])
@@ -224,21 +238,38 @@ class WaitingTest(AppTest):
         self.assertEqual((response["count"], response["by_instance"]), (0, {}))
         self.assertEqual([(r["kind"], r["id"]) for r in response["items"]], [("reminder", reminder["id"])])
 
-    def test_contacts_use_local_waiting_counts(self):
+    def test_held_unreadable_and_failed_contacts_only_count_in_contacts_summary(self):
         self.assertEqual(waiting.items([NAME]), [])
         self.assertFalse(contacts._dir().exists())
         at = int(time.time())
         contact = {"id": "contact-a", "name": "Example contact", "instance": NAME}
+        ident = contact["id"]
         with contacts_messages._db() as db:
-            contacts_messages._insert(db, contact["id"], at, "2026-11-03", "them", "Hello", "waiting")
-            contacts_messages._insert(db, contact["id"], at + 1, "2026-11-03", "them", "Again", "held")
-        contacts._write(contacts._dir() / "operator.json", {"contacts": {contact["id"]: contact}})
+            for offset, (sender, state) in enumerate((("them", "held"), ("them", "unreadable"),
+                                                       ("instance", "failed")), start=3):
+                contacts_messages._insert(db, ident, at + offset, "2026-11-03", sender, "Hello", state)
+        path = contacts._dir() / "operator.json"
+        contacts._write(path, {"contacts": {ident: contact}})
+        self.assertEqual(waiting.items([NAME]), [])
+        self.assertEqual(waiting.counts([NAME]), {"count": 0, "by_instance": {}})
+        self.assertEqual(contacts_messages.summaries()[ident], {"waiting": 3, "last_at": at + 5})
+
+        with contacts_messages._db() as db:
+            contacts_messages._insert(db, ident, at, "2026-11-03", "instance", "Hello", "waiting")
         with mock.patch.object(contacts, "_link") as link, mock.patch.object(contacts, "tick") as tick:
             row, = waiting.items([NAME])
         link.assert_not_called()
         tick.assert_not_called()
         self.assertEqual((row["kind"], row["id"], row["title"], row["detail"], row["at"]),
-                         ("contact", contact["id"], contact["name"], "2 messages waiting", app_api.stamp(at + 1)))
+                         ("contact", ident, contact["name"], "1 message to approve", app_api.stamp(at)))
+        self.assertEqual(waiting.count_items([row]), {"count": 1, "by_instance": {NAME: 1}})
+
+        with contacts_messages._db() as db:
+            contacts_messages._insert(db, ident, at + 1, "2026-11-03", "instance", "Again", "waiting")
+        row, = waiting.items([NAME])
+        self.assertEqual((row["detail"], row["at"]), ("2 messages to approve", app_api.stamp(at + 1)))
+        contacts._write(path, {"contacts": {ident: {**contact, "removing": True}}})
+        self.assertEqual(waiting.items([NAME]), [])
 
     def test_waiting_meetings_age_fallback_details_and_ignore(self):
         now = datetime.now().astimezone()

@@ -157,14 +157,19 @@ def _asks(name, data, history, question_files):
                         key="s" + quote(file, safe=""), file=file, text=asked[file])
 
 
-def _work_items(names, history, question_files, stores):
+def _work_items(names, history, question_files, stores, lookups):
     from . import work
 
     for name in sorted(names):
         data = stores[name]
         yield from _asks(name, data, history, question_files)
         for row in work.draft_items(name, data):
-            yield _item("draft", row["draft_id"], name, row["text"], at=row["ts"], cid=row.get("cid"))
+            draft = _item("draft", row["draft_id"], name, row["text"], at=row["ts"], cid=row.get("cid"))
+            question = question_files.get(row.get("card"))
+            if question is not None and question["instance"] == name:
+                question["work"] = work.linked_item_work(lookups[name], draft)
+            else:
+                yield draft
 
 
 def ignore_items(names, ids):
@@ -265,16 +270,15 @@ def _reminders(names):
 def _contacts(names):
     from . import contacts, contacts_messages
 
-    summaries = contacts_messages.summaries()
-    if not summaries:
+    approvals = contacts_messages.waiting_approvals()
+    if not approvals:
         return
     for contact in contacts._listing_data()["contacts"].values():
         ident, name = contact["id"], contact["instance"]
-        summary = summaries.get(ident, {})
-        waiting = summary.get("waiting", 0)
-        if name in names and waiting > 0 and not contact.get("removing"):
-            detail = "1 message waiting" if waiting == 1 else f"{waiting} messages waiting"
-            yield _item("contact", ident, name, contact["name"], detail=detail, at=summary.get("last_at"))
+        if name in names and ident in approvals and not contact.get("removing"):
+            count, at = approvals[ident]
+            detail = "1 message to approve" if count == 1 else f"{count} messages to approve"
+            yield _item("contact", ident, name, contact["name"], detail=detail, at=at)
 
 
 def _meetings():
@@ -326,9 +330,9 @@ def _items(names, *, history=None, stores=None):
         for item in group:
             item["at"], item["until"] = stamp(item["at"]), stamp(item["until"])
         out.extend(group)
-    question_files = {r["file"] for r in out if r["kind"] == "question"}
+    question_files = {r["file"]: r for r in out if r["kind"] == "question"}
     try:
-        extra = list(_work_items(included, history, question_files, stores))
+        extra = list(_work_items(included, history, question_files, stores, lookups))
         extra.sort(key=lambda r: (r["kind"], _started(r)))
         for item in extra:
             item["at"] = stamp(item["at"])
@@ -337,7 +341,7 @@ def _items(names, *, history=None, stores=None):
         core.log(f"waiting: work: {type(exc).__name__}: {exc}")
     for item in out:
         if item["instance"] in stores:
-            item["work"] = work.linked_item_work(lookups[item["instance"]], item)
+            item["work"] = work.linked_item_work(lookups[item["instance"]], item) or item["work"]
     return out
 
 

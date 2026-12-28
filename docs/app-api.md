@@ -3633,7 +3633,7 @@ instances, plus due reminders that have no instance and waiting meetings. Items 
 1. Pending calendar approvals before expiry.
 2. Unread questions with no recorded answer.
 3. Active reminders at or past their fire time.
-4. Contacts with messages waiting, using the same waiting count as §25.
+4. Contacts with outgoing messages in state `waiting` that need the operator's approval. Each contact contributes one item.
 5. Ready meetings that need an account or voices named (`meeting`).
 6. Questions found in delivered messages (`ask`) and unsent Gmail drafts (`draft`).
 
@@ -3646,7 +3646,10 @@ Open questions leave this list on their own without being archived or modified i
 An `ask` leaves the list after a later operator turn in its chat, the same age limit, or dismissal. Messages
 already represented by a question do not produce a second item. A `draft` uses its Gmail draft ID and subject,
 including drafts made during conversations. A draft whose latest card is sent, discarded, replaced or gone
-leaves the list immediately, using the card record. Its `cid` opens the card's chat when known.
+leaves the list immediately, using the card record. If the card appears as a question in this list, that question
+represents the draft and inherits its work link when the question has none. An open draft appears as a `draft`
+when its card is ignored, too old, superseded by a later operator turn, or never posted.
+A draft item's `cid` opens the card's chat when known.
 A background refresh checks other drafts at most every two minutes. Unknown draft status is hidden.
 Reading the list never waits for Gmail.
 
@@ -3665,8 +3668,8 @@ the Reminders and Meetings sidebar rows have their own counts.
 | `id` | str | Unique within the kind. A question uses its feed key, an ask its message filename, a draft its draft ID, a meeting its meeting ID. |
 | `instance` | str or null | The associated instance, if any. Always null for a meeting. |
 | `title` | str | One line, up to 120 characters plus an ellipsis when cut. A meeting uses its title or `Untitled meeting` when blank. |
-| `detail` | str or null | The proposed event time, the reminder body's first line, or the number of messages waiting for a contact, when available. For a meeting, `Needs an account`, `1 voice to name` or `3 voices to name`, joined with ` · ` when both apply. |
-| `at` | timestamp or null | When the item started waiting, the contact's latest message time, or the time the meeting became ready. |
+| `detail` | str or null | The proposed event time, the reminder body's first line, or the number of contact messages to approve, when available. For a meeting, `Needs an account`, `1 voice to name` or `3 voices to name`, joined with ` · ` when both apply. |
+| `at` | timestamp or null | When the item started waiting, the time of the contact's latest message awaiting approval, or the time the meeting became ready. |
 | `until` | timestamp or null | The approval expiry, if any. |
 | `cid` | str or null | The app thread ID or `from` for Main, when the item opens a chat. A message shown in a thread that has since ended keeps that thread, read-only. |
 | `key` | str or null | The feed item key for a question. |
