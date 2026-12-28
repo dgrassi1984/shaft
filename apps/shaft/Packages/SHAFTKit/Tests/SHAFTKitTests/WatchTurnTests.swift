@@ -104,8 +104,9 @@ struct WatchTurnTests {
 
     static let reply = "5b1e7c9d2a3f4e60"
 
-    static func stream(_ answer: String, failure: String? = nil) -> String {
+    static func stream(_ answer: String, failure: String? = nil, aloud: String? = nil) -> String {
         let failed = failure.map { "\"\($0)\"" } ?? "null"
+        let speech = aloud.map { #", "aloud": "\#($0)""# } ?? ""
         return """
             : reply \(reply)
 
@@ -113,7 +114,7 @@ struct WatchTurnTests {
             data: {"seq": 1, "type": "draft", "reply": "\(reply)", "text": "Let me check."}
 
             id: 2
-            data: {"seq": 2, "type": "answer", "reply": "\(reply)", "text": "\(answer)"}
+            data: {"seq": 2, "type": "answer", "reply": "\(reply)", "text": "\(answer)"\(speech)}
 
             id: 3
             data: {"seq": 3, "type": "end", "reply": "\(reply)", "failure": \(failed)}
@@ -129,6 +130,36 @@ struct WatchTurnTests {
         feed["reply"] = ["started": "2026-11-03T14:01:12+01:00", "activity": [], "answer": "",
                          "stream_id": reply, "watch_mids": [mid]]
         return String(decoding: try JSONSerialization.data(withJSONObject: feed), as: UTF8.self)
+    }
+
+    /// The watch must show the full reply while keeping screen-only notes and old delivery tags out of speech.
+    @Test(arguments: [true, false], ["First.", nil] as [String?])
+    func screenTextAndSpeechStaySeparate(streamed: Bool, aloud: String?) async throws {
+        let mid = "watch-example"
+        let text = aloud == nil ? "[voice] First." : "First.\n\nRead this later."
+        var feed = try #require(JSONSerialization.jsonObject(with: Data(Self.runningFeed(mid: mid).utf8))
+                                as? [String: Any])
+        if !streamed {
+            var items = try #require(feed["items"] as? [[String: Any]])
+            items[1]["watch_mids"] = [mid]
+            items[1]["content"] = text
+            if let aloud { items[1]["aloud"] = aloud }
+            feed["items"] = items
+        }
+        let body = String(decoding: try JSONSerialization.data(withJSONObject: feed), as: UTF8.self)
+        let streamText = text.replacingOccurrences(of: "\n", with: #"\n"#)
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/chat/example": .json(200, body)
+            case "/app/v1/chat/example/stream": .events(Self.stream(streamText, aloud: aloud))
+            default: .json(200, #"{"voices": {}, "proposals": [], "available": {}}"#)
+            }
+        }
+        let reply = try #require(try await WatchTurn.reply(to: mid, in: "example", chat: nil,
+                                                           client: server.client, fallback: .en))
+        #expect(reply.text == text)
+        #expect(reply.spoken == ["First."])
+        #expect(server.requests.contains { $0.path.hasSuffix("/stream") } == streamed)
     }
 
     @Test func theSendIsAVoiceMessageInTheCurrentChatWithTheWatchesMid() async throws {

@@ -100,6 +100,7 @@ final class CoworkSession {
         let id: String
         let target: ChatTarget
         let body: String
+        let line: String
         let language: VoiceLanguage
         let arrived: TimeInterval
         var kind: CoworkDelivery.Delivery
@@ -1225,6 +1226,7 @@ final class CoworkSession {
                         return
                     }
                     let parsed = CoworkDelivery.parse(reply.content)
+                    let body = reply.aloud ?? parsed.body
                     let kind = reply.delivery.flatMap(CoworkDelivery.Delivery.init(rawValue:)) ?? parsed.0 ?? .note
                     let now = VoiceClock.now()
                     if enabled { updateBlockage(at: now) }
@@ -1235,10 +1237,11 @@ final class CoworkSession {
                     }
                     if let live = liveReplies[id] {
                         var updated = live
-                        updated.completion = updated.speech.complete(body: parsed.body, kind: kind, at: now)
+                        updated.completion = updated.speech.complete(body: body, kind: kind, at: now)
                         liveReplies[id] = updated
                     }
-                    deliveries.append(Delivery(id: id, target: target, body: parsed.body, language: language,
+                    deliveries.append(Delivery(id: id, target: target, body: body, line: Self.line(parsed.body),
+                                               language: language,
                                                arrived: now, kind: CoworkDeliveryRoute.deferAsNote(
                                                    kind, microphoneBusy: deferAsNote)))
                     routeDelivery(at: now)
@@ -1443,7 +1446,7 @@ final class CoworkSession {
             }
         case .note:
             deliveries[0].kind = .note
-            system.notify(id: next.id, target: next.target, line: Self.line(next.body))
+            system.notify(id: next.id, target: next.target, line: next.line)
             finishDelivery()
         case .speak:
             playing = true
@@ -1552,7 +1555,7 @@ final class CoworkSession {
             segmentAudio.discard(before: now)
             spokenDelivery = (delivery.target.instance, now)
         }
-        let line = Self.line(delivery.body)
+        let line = delivery.line
         queue.transition(id: delivery.id, to: .done(delivery.kind, line: line))
         answers.append(Answer(id: delivery.id, target: delivery.target, line: line, route: delivery.kind))
         if answers.count > 5 { answers.removeFirst() }
