@@ -504,6 +504,11 @@ def judgments(name: str, sup: Path | None = None) -> list[dict]:
             if (r := regraded.get(j["episode_ts"])) and "value_provisional" not in j:
                 j["value_provisional"], j["value"] = j.get("value"), r["value"]
                 j["use"] = {k: r.get(k) for k in ("regraded_at", "basis", "artifacts", "kept", "used")}
+        from . import matured
+        followed = matured.rows(name, sup)   # what became of its work 7 and 30 days on: a grade only ever rises
+        for j in rows:
+            if by := followed.get(j["episode_ts"]):
+                matured.apply(j, by)
     return rows
 
 
@@ -2414,9 +2419,10 @@ def use_regrade_line(rows: list[dict]) -> str:
     for j in done:
         bases[j["use"].get("basis") or "?"] = bases.get(j["use"].get("basis") or "?", 0) + 1
     before = sum(j["value_provisional"] for j in done) / len(done)
+    after = sum(j["matured"]["before"] if "matured" in j else j["value"] for j in done) / len(done)
     return (f"Own-capability cycles re-graded on use seven days on (the grades above): {len(done)} — "
             + " · ".join(f"{b} {n}" for b, n in sorted(bases.items()))
-            + f"; value {before:.1f} provisional → {mean_value(done):.1f} on use")
+            + f"; value {before:.1f} provisional → {after:.1f} on use")
 
 
 def _value_section(js: list[dict]) -> list[str]:
@@ -2447,6 +2453,9 @@ def _value_section(js: list[dict]) -> list[str]:
                                                        for k, n in value_shares(last).items()))
     lines.append("- " + delivery_line(last))
     if line := use_regrade_line(rows):
+        lines.append("- " + line)
+    from . import matured
+    if line := matured.line(rows):
         lines.append("- " + line)
     best = sorted((j for j in rows if j["value"] >= 3), key=lambda j: (j["value"], j["episode_ts"]))[-3:][::-1]
     if best:
@@ -3307,6 +3316,11 @@ def check_probation(name: str) -> None:
     p.write_text(json.dumps(still, indent=1))
 
 
+def matured_run(name: str) -> int:
+    from . import matured
+    return matured.run(name)
+
+
 def use_regrade_run(name: str) -> int:
     from . import use_regrade
     return use_regrade.run(name)
@@ -3354,6 +3368,8 @@ def after_cycle(name: str, yielding=None) -> None:
                         ("unrecorded_orders", unrecorded.run),
                         # #15: own_capability cycles re-graded on use seven days on, model-free, before the stats
                         ("use_regrade", use_regrade_run),
+                        # every cycle's work followed 7 and 30 days on (matured.py), model-free, once a day
+                        ("matured", matured_run),
                         ("write_stats", _after_cycle_stats), ("check_probation", check_probation)):
         if yielding is not None:
             if label == "judge_catch":   # judge_pending lent it already, unless it failed before reading its cases

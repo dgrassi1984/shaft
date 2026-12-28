@@ -201,7 +201,11 @@ def run(name: str, now: datetime | None = None) -> int:
     returns how many were recorded."""
     now = now or datetime.now()
     done = rows(name)
-    due = [j for j in metrics.judgments(name) if j.get("value_for") == BENEFICIARY and type(j.get("value")) is int
+    from . import matured
+    judged = metrics.judgments(name)
+    for j in judged:   # the judge's own grade, not one already raised for later use
+        matured.undo(j)
+    due = [j for j in judged if j.get("value_for") == BENEFICIARY and type(j.get("value")) is int
            and type(j.get("value_uncapped")) is int and j["episode_ts"] not in done and (at := _at(j["episode_ts"])) and at + WINDOW <= now]
     if not due:
         return 0
