@@ -1,0 +1,76 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "Load the instance settings before continuing.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Carica le impostazioni dell’istanza prima di continuare."
+          }
+        }
+      }
+    },
+    "Messages from other instances can wake it at most once every %lld minutes and %lld times a day.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I messaggi di altre istanze possono svegliarla al massimo una volta ogni %1$lld minuti e %2$lld volte al giorno."
+          }
+        }
+      }
+    },
+    "Once it has replied to your answer, %@ can wake when another instance writes.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dopo averti risposto, %@ può svegliarsi quando le scrive un’altra istanza."
+          }
+        }
+      }
+    },
+    "Once you have answered its welcome, %@ answers when you or another instance writes. It sleeps each night and runs no cycles of its own. Messages from other instances can wake it at most once every %lld minutes and %lld times a day.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dopo che rispondi al suo saluto, %1$@ risponde quando le scrivi tu o un’altra istanza. Dorme ogni notte e non avvia cicli da sola. I messaggi di altre istanze possono svegliarla al massimo una volta ogni %2$lld minuti e %3$lld volte al giorno."
+          }
+        }
+      }
+    },
+    "This server does not offer message wakes.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questo server non permette di svegliare un’istanza con i messaggi."
+          }
+        }
+      }
+    },
+    "Wake it when another instance writes": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Svegliala quando le scrive un’altra istanza"
+          }
+        }
+      }
+    },
+    "When I or another instance writes": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quando le scrivo io o un’altra istanza"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

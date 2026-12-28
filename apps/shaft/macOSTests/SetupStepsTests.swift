@@ -570,6 +570,162 @@ struct SetupStepsTests {
         #expect(f.setup.state.step == .alone)
     }
 
+    @Test func messageWakesSaveBeforeResumeAndGoingBackRestoresTheSchedule() async throws {
+        let f = try Fixture(step: .alone) { state in
+            state.adding = true
+            state.createdInstance = "ledger"
+            state.autonomy = "messages"
+        }
+        let scheduled = Self.messageSettings()
+        let noSchedule = Self.messageSettings(minutes: 0)
+        let messagesOn = Self.messageSettings(minutes: 0, on: true)
+            .replacingOccurrences(of: #""value":null"#, with: #""value":3.25"#)
+        let capped = messagesOn.replacingOccurrences(of: #""value":3.25"#, with: #""value":4.5"#)
+        let scheduleRestored = Self.messageSettings(on: true)
+            .replacingOccurrences(of: #""value":null"#, with: #""value":4.5"#)
+        let messagesOff = scheduled.replacingOccurrences(of: #""value":null"#, with: #""value":4.5"#)
+        f.server.answer { request in
+            if request.method == "GET" { return .init(200, scheduled) }
+            if request.path == "/app/v1/setup/autonomy/ledger" {
+                return .init(200, #"{"instance":"ledger","then":"resume"}"#)
+            }
+            let fresh: String
+            switch request.json?["field"] as? String {
+            case "wake_interval":
+                fresh = request.json?["value"] as? Int == 0 ? noSchedule : scheduleRestored
+            case "wake_on_messages":
+                fresh = request.json?["value"] as? Bool == true ? messagesOn : messagesOff
+            case "cloud_cap": fresh = capped
+            default: return .init(400, #"{"error":{"code":"bad_request","message":"Unexpected field"}}"#)
+            }
+            return .init(200, #"{"settings":\#(fresh),"applies":"now"}"#)
+        }
+        f.setup.steps.loadSettings(store: f.store, name: "ledger")
+        await f.settle()
+        #expect(AloneChoice.available(adding: true, settings: f.setup.steps.settings).contains(.messages))
+        #expect(!AloneChoice.available(adding: false, settings: f.setup.steps.settings).contains(.messages))
+        f.setup.steps.capText = "4.5"
+        f.setup.steps.saveAlone(store: f.store, setup: f.setup)
+        await f.settle()
+        let posts = f.server.requests.filter { $0.method == "POST" }
+        #expect(posts.map(\.path) == Array(repeating: "/app/v1/settings/ledger", count: 3) + ["/app/v1/setup/autonomy/ledger"])
+        #expect(try posts.map { try JSONDecoder().decode([String: SettingValue].self, from: $0.body) } == [
+            ["field": .string("wake_interval"), "expect": .int(120), "value": .int(0)],
+            ["field": .string("wake_on_messages"), "expect": .bool(false), "value": .bool(true)],
+            ["field": .string("cloud_cap"), "expect": .double(3.25), "value": .double(4.5)],
+            ["then": .string("resume")]
+        ])
+        #expect(f.setup.state.step == .hello)
+
+        f.setup.go(to: .alone)
+        f.setup.steps.saveAlone(store: f.store, setup: f.setup)
+        await f.settle()
+        let repeated = f.server.requests.filter { $0.method == "POST" }.dropFirst(posts.count)
+        #expect(repeated.map(\.path) == ["/app/v1/setup/autonomy/ledger"])
+
+        f.setup.go(to: .alone)
+        f.setup.edit { $0.autonomy = "own" }
+        f.setup.steps.saveAlone(store: f.store, setup: f.setup)
+        await f.settle()
+        let restored = f.server.requests.filter { $0.method == "POST" }.dropFirst(posts.count + repeated.count)
+        #expect(restored.map(\.path) == ["/app/v1/settings/ledger", "/app/v1/settings/ledger", "/app/v1/setup/autonomy/ledger"])
+        #expect(try restored.map { try JSONDecoder().decode([String: SettingValue].self, from: $0.body) } == [
+            ["field": .string("wake_interval"), "expect": .int(0), "value": .int(120)],
+            ["field": .string("wake_on_messages"), "expect": .bool(true), "value": .bool(false)],
+            ["then": .string("resume")]
+        ])
+        #expect(f.setup.state.step == .hello)
+    }
+
+    @Test func goingBackFromMessagesToTalkRestoresTheScheduleToo() async throws {
+        let f = try Fixture(step: .alone) { state in
+            state.adding = true
+            state.createdInstance = "ledger"
+            state.autonomy = "talk"
+        }
+        let messagesOn = Self.messageSettings(minutes: 0, on: true)
+        let scheduleRestored = Self.messageSettings(on: true)
+        let messagesOff = Self.messageSettings()
+        f.server.answer { request in
+            if request.method == "GET" { return .init(200, messagesOn) }
+            if request.path == "/app/v1/setup/autonomy/ledger" {
+                return .init(200, #"{"instance":"ledger","then":"stay"}"#)
+            }
+            let fresh = request.json?["field"] as? String == "wake_interval" ? scheduleRestored : messagesOff
+            return .init(200, #"{"settings":\#(fresh),"applies":"now"}"#)
+        }
+        f.setup.steps.loadSettings(store: f.store, name: "ledger")
+        await f.settle()
+        f.setup.steps.saveAlone(store: f.store, setup: f.setup)
+        await f.settle()
+        let posts = f.server.requests.filter { $0.method == "POST" }
+        #expect(try posts.map { try JSONDecoder().decode([String: SettingValue].self, from: $0.body) } == [
+            ["field": .string("wake_interval"), "expect": .int(0), "value": .int(120)],
+            ["field": .string("wake_on_messages"), "expect": .bool(true), "value": .bool(false)],
+            ["then": .string("stay")]
+        ])
+        #expect(f.setup.state.step == .hello)
+    }
+
+    @Test func aFailedMessageWakeSaveLeavesTheWizardOnAlone() async throws {
+        let f = try Fixture(step: .alone) { state in
+            state.adding = true
+            state.createdInstance = "ledger"
+            state.autonomy = "messages"
+        }
+        let scheduled = Self.messageSettings()
+        let noSchedule = Self.messageSettings(minutes: 0)
+        f.server.answer { request in
+            if request.method == "GET" { return .init(200, scheduled) }
+            if request.json?["field"] as? String == "wake_interval" {
+                return .init(200, #"{"settings":\#(noSchedule),"applies":"now"}"#)
+            }
+            return .init(409, #"{"error":{"code":"refused","message":"Could not save message wakes."}}"#)
+        }
+        f.setup.steps.loadSettings(store: f.store, name: "ledger")
+        await f.settle()
+        f.setup.steps.saveAlone(store: f.store, setup: f.setup)
+        await f.settle()
+        #expect(f.server.requests.filter { $0.method == "POST" }.map(\.path) ==
+                ["/app/v1/settings/ledger", "/app/v1/settings/ledger"])
+        #expect(f.setup.steps.settings?.wakeInterval.value == 0)
+        #expect(f.setup.steps.savingAlone == .failed("Could not save message wakes."))
+        #expect(f.setup.state.step == .alone)
+    }
+
+    @Test func anOlderServerHidesTheMessageChoiceAndFallsBackToTalk() async throws {
+        let f = try Fixture(step: .alone) { state in
+            state.adding = true
+            state.createdInstance = "ledger"
+            state.autonomy = "messages"
+        }
+        let newer = Self.messageSettings(minutes: 0, on: true)
+        f.server.answer { _ in .init(200, newer) }
+        f.setup.steps.loadSettings(store: f.store, name: "ledger")
+        await f.settle()
+        #expect(f.setup.steps.aloneChoice(f.setup.state) == .messages)
+        let settings = Self.settings
+        f.server.answer { request in
+            request.method == "GET" ? .init(200, settings) : .init(200, #"{"instance":"ledger","then":"stay"}"#)
+        }
+        f.setup.steps.loadSettings(store: f.store, name: "ledger", reload: true)
+        await f.settle()
+        #expect(AloneChoice.available(adding: true, settings: f.setup.steps.settings) == [.talk, .own])
+        #expect(f.setup.steps.aloneChoice(f.setup.state) == .talk)
+        f.setup.steps.saveAlone(store: f.store, setup: f.setup)
+        await f.settle()
+        let posts = f.server.requests.filter { $0.method == "POST" }
+        #expect(posts.map(\.path) == ["/app/v1/setup/autonomy/ledger"])
+        #expect(posts.first?.json as? [String: String] == ["then": "stay"])
+        #expect(f.setup.state.autonomy == "talk")
+        #expect(f.setup.state.step == .hello)
+    }
+
+    private static func messageSettings(minutes: Int = 120, on: Bool = false) -> String {
+        settings.replacingOccurrences(of: #""wake_interval":{"value":120,"effective":120}"#, with:
+            #""wake_interval":{"value":\#(minutes),"effective":\#(minutes)},"wake_on_messages":{"value":\#(on),"min_minutes":5,"per_day":20}"#)
+    }
+
     /// `GET /settings/ledger` (docs/app-api.md §15.1): no cloud-cap override.
     static let settings = #"""
     {"instance":"ledger","paused":true,

@@ -1,8 +1,8 @@
 import SHAFTKit
 import SwiftUI
 
-/// The wizard's "How it works alone" step: whether the instance works on its own after you answer its welcome, or
-/// only when you talk to it (`/setup/autonomy`), and its daily budgets: the model's, which Settings changes too
+/// The wizard's "How it works alone" step chooses what wakes the instance after you answer its welcome.
+/// It also shows its daily budgets: the model's, which Settings changes too
 /// (`cloud_cap`), and the others with the supervisor setting that holds them.
 struct AloneStepView: View {
     let setup: MacSetup
@@ -13,14 +13,18 @@ struct AloneStepView: View {
         VStack(alignment: .leading, spacing: Design.Space.s16) {
             Text("How it works alone").font(.largeTitle.bold()).foregroundStyle(Color.textPrimary)
             Picker("How it works alone", selection: choice) {
-                ForEach([AloneChoice.talk, .own]) { option in
-                    Text(option.title(minutes: steps.settings?.wakeInterval.effective)).tag(option)
+                ForEach(AloneChoice.available(adding: setup.state.adding, settings: steps.settings)) { option in
+                    Text(option.title(minutes: scheduledMinutes)).tag(option)
                 }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(maxWidth: 480)
-            .disabled(steps.savingAlone.running)
+            .frame(maxWidth: steps.settings?.wakeOnMessages != nil && setup.state.adding ? 600 : 480)
+            .disabled(steps.loadingSettings.running || steps.savingAlone.running)
+            if setup.state.autonomy == AloneChoice.messages.rawValue, steps.settings != nil, choice.wrappedValue == .talk {
+                Text("This server does not offer message wakes.", tableName: "MessageWake")
+                    .foregroundStyle(Color.textSecondary)
+            }
             Text(explanation)
                 .foregroundStyle(Color.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -35,24 +39,42 @@ struct AloneStepView: View {
 
     private var name: String { setup.state.createdInstance ?? "it" }
 
+    private var scheduledMinutes: Int? {
+        guard let settings = steps.settings else { return nil }
+        if setup.state.adding, settings.wakeInterval.value == 0 {
+            return AloneChoice.defaultMinutes
+        }
+        return settings.wakeInterval.effective
+    }
+
     private var choice: Binding<AloneChoice> {
-        Binding(get: { AloneChoice(autonomy: setup.state.autonomy) },
+        Binding(get: { steps.aloneChoice(setup.state) },
                 set: { value in setup.edit { $0.autonomy = value.rawValue } })
     }
 
     private var explanation: String {
-        switch AloneChoice(autonomy: setup.state.autonomy) {
+        switch choice.wrappedValue {
         case .own:
             "Once you have answered its welcome, \(name) wakes on its own: it works on its goals between your messages, "
                 + "and sleeps each night. Until then it waits for you."
         case .talk:
             "\(name) stays paused: it answers when you write to it and does nothing on its own. Resume it in Settings "
                 + "whenever you want it to work alone."
+        case .messages:
+            if let wake = steps.settings?.wakeOnMessages {
+                String(localized: "Once you have answered its welcome, \(name) answers when you or another instance writes. It sleeps each night and runs no cycles of its own. Messages from other instances can wake it at most once every \(wake.minMinutes) minutes and \(wake.perDay) times a day.",
+                       table: "MessageWake")
+            } else {
+                ""
+            }
         }
     }
 
     private func load() {
-        if let name = setup.state.createdInstance { steps.loadSettings(store: session.store, name: name) }
+        if let name = setup.state.createdInstance {
+            steps.loadSettings(store: session.store, name: name,
+                               reload: setup.state.autonomy == AloneChoice.messages.rawValue)
+        }
     }
 
     private var budgets: some View {

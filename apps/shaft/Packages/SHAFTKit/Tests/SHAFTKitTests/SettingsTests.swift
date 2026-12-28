@@ -57,6 +57,8 @@ struct SettingsTests {
         #expect(settings.effort.choices == ["medium", "xhigh", "low"])
         #expect(settings.wakeInterval.value == 5)
         #expect(settings.wakeInterval.effective == 5)
+        #expect(settings.wakeOnMessages == nil)
+        #expect(settings.value(for: .wakeOnMessages) == .null)
         #expect(settings.cloudCap.value == nil)
         #expect(settings.cloudCap.spentToday == 0.25)
         #expect(settings.channel.value == "auto")
@@ -287,6 +289,38 @@ struct SettingsTests {
         #expect(server.requests.last?.json?["field"] as? String == "effort")
         #expect(server.requests.last?.json?["expect"] as? String == "medium")
         #expect(server.requests.last?.json?["value"] is NSNull)
+    }
+
+    @Test func messageWakesDecodeAndSaveAsJSONBooleans() async throws {
+        let folder = try temporaryFolder("message-wake-settings")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let shown = settingsExample.replacingOccurrences(of: #""cloud_cap""#, with:
+            #""wake_on_messages":{"value":false,"min_minutes":5,"per_day":20},"cloud_cap""#)
+        let fresh = shown.replacingOccurrences(of: #""value":false"#, with: #""value":true"#)
+        let server = StubServer { request in
+            request.method == "GET" ? .json(200, shown)
+                : .json(200, #"{"settings":\#(fresh),"applies":"now"}"#)
+        }
+        let owner = try makeOwner(server, folder: folder)
+        let store = owner.settings("wisp")
+        await store.load()
+        #expect(store.settings?.wakeOnMessages?.minMinutes == 5)
+        #expect(store.settings?.wakeOnMessages?.perDay == 20)
+        #expect(store.settings?.value(for: .wakeOnMessages) == .bool(false))
+        #expect(await store.save(.wakeOnMessages, value: .bool(true)))
+        let request = try #require(server.requests.last)
+        #expect(request.path == "/app/v1/settings/wisp")
+        let body = try JSONDecoder().decode([String: SettingValue].self, from: request.body)
+        #expect(body == ["field": .string("wake_on_messages"), "expect": .bool(false), "value": .bool(true)])
+        #expect(store.settings?.value(for: .wakeOnMessages) == .bool(true))
+        #expect(store.notice == "Applies now")
+    }
+
+    @Test func settingScalarsDistinguishBooleansFromZeroAndOne() throws {
+        let scalars = try JSONDecoder().decode([SettingValue].self, from: Data("[true,false,1,0]".utf8))
+        #expect(scalars == [.bool(true), .bool(false), .int(1), .int(0)])
+        let encoded = try JSONEncoder().encode(scalars)
+        #expect(String(decoding: encoded, as: UTF8.self) == "[true,false,1,0]")
     }
 
     @Test func staleShowsTheFreshValueAndNeverSendsAgain() async throws {
