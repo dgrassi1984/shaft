@@ -1,4 +1,4 @@
-"""Sleep: consolidate recent experience into facts, people, personality and goals."""
+"""Sleep: archive expired facts and consolidate recent experience into facts, people, personality and goals."""
 from __future__ import annotations
 
 import json
@@ -8,9 +8,10 @@ from datetime import datetime
 
 from . import (agent, broker, clock, commitments, corrections, drive_proposals, improvements, loopguard, memory,
                projects, prompts, recovery, staleness, surprises)
+from .facts import FACT_LINE, FACTS_MAX_CHARS, SOURCE, active_size, expired, fact_until
 from .llm import Client, LLMError
-from .state import State
-from .tools import FACT_LINE, SOURCE, Toolbox, _spec, for_log
+from .state import State, _atomic_write, mind_lock
+from .tools import Toolbox, _spec, for_log
 
 # When my last finished sleep read the judge's verdicts: the next one asks only for those judged since (A2).
 VERDICTS_REVIEWED = "memory/verdicts-reviewed.md"
@@ -72,7 +73,10 @@ def fact_candidates(root) -> str:
                 continue
             stamp, text = line[3:].split("] ", 1)
             at = datetime.fromisoformat(stamp)
-            text = SOURCE.sub("", text).split(" (supersedes:")[0]
+            text = SOURCE.sub("", text)
+            if until := fact_until(line):
+                text = text.removesuffix(f" (until: {until})")
+            text = text.split(" (supersedes:")[0]
             words = memory._tokens(text)
             keys = {"prefix:" + " ".join(words[:3])} if len(words) >= 3 else set()
             keys |= {"entity:" + word.lower() for word in re.findall(r"\b[A-Z][a-z]+(?:-[A-Za-z]+)*\b", text)}
@@ -128,12 +132,34 @@ GUARDED = {"retire_fact": "", "remember": "", "write_digest": "", "plan_improvem
            "update_personality": "self/personality.md", "update_self_model": "self/self.md"}
 
 
+def _archive_expired_facts(state: State, at: datetime) -> None:
+    path = state.root / "memory" / "facts.md"
+    with mind_lock(state.root):
+        kept, moved = [], []
+        for line in state.read(path).splitlines(keepends=True):
+            (moved if expired(line, at.date()) else kept).append(line)
+        if not moved:
+            return
+        archive = path.with_name("facts-archive.md")
+        previous = state.read(archive)
+        batch = "\n" + "\n".join(line.rstrip("\n") for line in moved) + "\n"
+        # If the second write failed, reuse the exact batch already archived.
+        _, heading, last = previous.rpartition("\n## Expired, ")
+        if not heading or last.partition("\n")[2].partition("\n## ")[0].rstrip("\n") != batch.rstrip("\n"):
+            _atomic_write(archive, previous + f"\n## Expired, {at:%Y-%m-%d %H:%M}\n" + batch)
+        _atomic_write(path, "".join(kept))
+
+
 def _shingles(text: str) -> set[tuple[str, ...]]:
     words = re.findall(r"\w+", text.lower())
     return {tuple(words[i:i + 8]) for i in range(len(words) - 7)}
 
 
 def run(cfg, state: State, client: Client) -> str:
+    try:   # an expired fact left where it is costs nothing: a prompt does not show it
+        _archive_expired_facts(state, clock.now())
+    except OSError as e:
+        print(f"expired facts not archived: {type(e).__name__}: {e}")
     since = _since(state)
     fetched = None
     verdicts = "The supervisor's record could not be read: no broker available."
@@ -269,7 +295,8 @@ def run(cfg, state: State, client: Client) -> str:
             return result
         if name == "retire_fact":
             try:
-                result = toolbox._t_retire_fact(**args)
+                with mind_lock(state.root):
+                    result = toolbox._t_retire_fact(**args)
             except Exception as e:
                 result = f"ERROR: {type(e).__name__}: {e}"
             toolbox.log.append({"tool": name, "args": for_log(raw_args), "result": result})
@@ -289,12 +316,16 @@ def run(cfg, state: State, client: Client) -> str:
                     f"Rewrite the whole file with replace=true under {cfg.GOALS_CHARS} characters, keeping active "
                     "goals and standing rules; move history to a notes/ file."
                     if goals_size > cfg.GOALS_CHARS else "")
+    facts_size = active_size(state.read(state.root / "memory" / "facts.md"), clock.now().date())
+    facts_budget = (f" Your active facts are {facts_size} characters. Use rewrite_facts this sleep to bring them "
+                    f"down to {FACTS_MAX_CHARS} characters or fewer." if facts_size > FACTS_MAX_CHARS else "")
     stale = staleness.block(state.root, clock.now(), cfg.STALE_LINE_HOURS, cfg.STALE_GOAL_HOURS)
     messages = [
         {"role": "system", "content": system},
         {"role": "user", "content": prompts.SLEEP.format(operator=cfg.OPERATOR_NAME, operator_file=operator_file,
                                                          settle=prompts.SETTLE if promises else "",
-                                                         goals_budget=goals_budget, per_sleep=improvements.PER_RUN)
+                                                         goals_budget=goals_budget, per_sleep=improvements.PER_RUN,
+                                                         facts_budget=facts_budget)
          + "\n\n## My projects (step 12)\n\n" + projects.block(state.root, clock.now(),
              verdicts=fetched["verdicts"] if fetched else [])
          + "\n\n## Stale context review (step 10)\n\n" + stale

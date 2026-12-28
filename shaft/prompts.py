@@ -4,10 +4,11 @@ from __future__ import annotations
 import json
 import os
 import re
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from . import clock, commitments, corrections, improvements, personality, projects, surprises, x_probes
+from .facts import FACT_LINE, FACTS_SHOWN_CHARS, expired, fact_until
 
 
 def now() -> datetime:
@@ -394,8 +395,10 @@ journal above; use search_memory and read_file for more). Use your tools to:
 1. remember any durable facts worth keeping (about the world, {operator}, yourself) — \
 not trivia, not things already in your facts — each with its source: the cycle that observed it \
 (log:<episode ts>), operator, instance:<name>, or inferred when you concluded it rather than saw it. Then, if your facts have grown past what you can \
-read at a glance or repeat each other, rewrite_facts: merge duplicates or trivia; use step 11 for contradictions, keep the dates \
-(at most 6,000 characters; what you drop stays searchable in memory/facts-archive.md).
+read at a glance or repeat each other, rewrite_facts: merge duplicates or trivia, keep dates and sources, and use \
+step 11 for contradictions. Give momentary facts an until, the last day they matter \
+(put ` (until: YYYY-MM-DD)` before ` (src: …)`). \
+Keep to 6,000 characters. Dropped facts stay searchable in memory/facts-archive.md.{facts_budget}
 2. update memory/people/{operator_file}.md with what you have learned about {operator} \
 (write the whole file; keep what is still true): also how they answer — what they ask back, how \
 soon, what they say no to — so the file predicts them, not only describes them.
@@ -656,8 +659,8 @@ TALK_ORDERS = (
 SECTIONS = {
     "self_model": (10000, "head", "read_file self/self.md"),
     "personality": (4000, "head", "read_file self/personality.md"),
-    "skills": (3000, "head", "list_files skills"),
-    "facts": (6000, "tail", "read_file memory/facts.md"),
+    "skills": (6000, "head", "list_files skills"),
+    "facts": (FACTS_SHOWN_CHARS, "lines", "search_memory"),
     "digests": (3500, "tail", "read_file memory/digests.md"),
     "goals": (None, "sections", "read_file self/goals.md"),
     "journal": (None, "entries", "search_memory, or read_file memory/journal.md"),
@@ -710,13 +713,62 @@ def allot(wanted: dict[str, int], budgets: dict[str, int], total: int | None) ->
     return caps
 
 
-def _skills(root: Path) -> str:
+def facts_text(text: str, cap: int, today: date) -> str:
+    """Keep whole current facts, prioritizing lasting facts and then recency under pressure."""
+    text = "\n".join(line for line in text.splitlines() if not expired(line, today)).strip()
+    if len(text) <= cap:
+        return text
+    lines, facts = [""], []   # what comes before the first fact, then each fact with the lines that follow it
+    for line in text.splitlines():
+        if FACT_LINE.match(line):
+            facts.append(len(lines))
+            lines.append(line)
+        else:
+            lines[-1] += "\n" + line
+    lines = [line.strip("\n") for line in lines]
+    ranked = sorted(facts, reverse=True,
+                    key=lambda i: (fact_until(lines[i].split("\n")[0]) is None, lines[i][3:lines[i].index("]")], i))
+    ranked = [0, *ranked] if lines[0] else ranked
+    if len("\n".join(lines).strip()) <= cap:
+        return "\n".join(lines).strip()
+
+    def notice(count: int) -> str:
+        return f"[{count} facts left out. Find them with search_memory and consolidate in the next sleep.]"
+
+    room = cap - len(notice(len(facts)))
+    shown = []
+    for i in ranked:
+        cost = len(lines[i]) + 1
+        if cost <= room:
+            shown.append(i)
+            room -= cost
+    left = len(facts) - sum(1 for i in shown if i)
+    return "\n".join([lines[i] for i in sorted(shown)] + ([notice(left)] if left else []))
+
+
+def _skills(root: Path, cap: int | None = None) -> str:
     base = root / "skills"
     rows = []
     for p in sorted(base.glob("*.md")) if base.is_dir() else []:
         first = next((l.strip("# ").strip() for l in p.read_text().splitlines() if l.strip()), "")
-        rows.append(f"- skills/{p.name}: {first[:120]}")
-    return "\n".join(rows) or "(none yet)"
+        rows.append((p.name, first[:120]))
+    full = "\n".join(f"- skills/{name}: {description}" for name, description in rows) or "(none yet)"
+    if cap is None or len(full) <= cap:
+        return full
+    names = "\n".join(f"- skills/{name}" for name, _ in rows)
+    if not rows or len(names) > cap:
+        return cut(", ".join(name for name, _ in rows) or full, cap, SECTIONS["skills"][2])
+
+    low, high = 0, 120
+    while low < high:
+        length = (low + high + 1) // 2
+        size = len(names) + sum(2 + min(length, len(description)) for _, description in rows if description)
+        if size <= cap:
+            low = length
+        else:
+            high = length - 1
+    return "\n".join(f"- skills/{name}" + (f": {description[:low]}" if low and description else "")
+                      for name, description in rows)
 
 
 def _file(path: Path, empty: str) -> str:
@@ -844,8 +896,8 @@ KEPT_NOW = (" — when this prompt was written (the start of this voice conversa
 def _raw(state, at: datetime) -> dict:
     root = state.root
     return {"self_model": state.read(state.self_md).strip() or "(empty — I have not written one yet)",
-            "personality": personality.read(root).strip(), "skills": _skills(root),
-            "facts": _file(root / "memory" / "facts.md", "(none yet)"),   # kept to FACTS_MAX_CHARS by my sleep
+            "personality": personality.read(root).strip(),
+            "facts": _file(root / "memory" / "facts.md", "(none yet)"),
             "digests": _file(root / "memory" / "digests.md", "(none yet — my sleeps will write them)"),
             "goals": state.read(state.goals_md), "improvement": improvement_section(state),
             "projects": projects.block(root, at), "corrections": corrections.block(root, at),
@@ -886,7 +938,9 @@ def _sources(state, cfg, at: datetime) -> dict:
     pause with a cycle in it, for numbers no reply depends on."""
     raw = _raw(state, at)
     del raw["stats"]
-    return {**raw, "drive": drive(state.root), "surprises": surprises.block(state.root, at),
+    raw["facts"] = facts_text(raw["facts"], len(raw["facts"]), at.date()) or "(none yet)"
+    return {**raw, "skills": _skills(state.root), "drive": drive(state.root),
+            "surprises": surprises.block(state.root, at),
             "promises": _promises(state.root, cfg, None, at), "sleep": last_sleep(state, "", at)}
 
 
@@ -899,6 +953,8 @@ def _render(state, cfg, raw: dict, caps: dict[str, int], at: datetime | None = N
                    if total else "")
         shown = 0
     out = {"goals": goals_text(raw["goals"], caps["goals"]), "journal": journal or "(empty)", "shown": shown,
+           "skills": _skills(state.root, caps["skills"]),
+           "facts": facts_text(raw["facts"], caps["facts"], (at or now()).date()) or "(none yet)",
            "total": total, "promises": _promises(state.root, cfg, caps["promises"], at)}
     raw = {**raw, "sleep": last_sleep(state, journal, at)}
     for name, (_, keep, where) in SECTIONS.items():
