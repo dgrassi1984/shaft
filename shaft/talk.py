@@ -349,7 +349,7 @@ class Interjections:
 
     def __call__(self) -> list[dict]:
         try:
-            lines = self.path.read_text().splitlines() if self.path else []
+            lines = self.path.read_text().split("\n") if self.path else []
         except OSError:
             return []
         new = []

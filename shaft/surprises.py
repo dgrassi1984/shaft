@@ -196,7 +196,9 @@ def _day(path: Path) -> list[dict]:
     raw = path.read_bytes()
     more = added(raw, kept[2]) if _KEEPING and kept else None
     records = [] if more is None else list(kept[1])
-    for line in (raw if more is None else more).decode(errors="replace").splitlines():
+    for line in (raw if more is None else more).decode(errors="replace").split("\n"):
+        if not line:
+            continue
         try:
             rec = json.loads(line)
         except ValueError:

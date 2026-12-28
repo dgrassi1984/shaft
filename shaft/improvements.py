@@ -52,7 +52,7 @@ def fold(root: Path) -> dict[str, dict]:
     A line that is not a well-formed event is skipped, never raised: the list must not stop a cycle."""
     path = Path(root) / FILE
     items: dict[str, dict] = {}
-    for line in path.read_text(errors="replace").splitlines() if path.is_file() else []:
+    for line in path.read_text(errors="replace").split("\n") if path.is_file() else []:
         try:
             rec = json.loads(line)
         except ValueError:

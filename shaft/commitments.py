@@ -86,7 +86,7 @@ def clean(value) -> list[dict]:
 
 def _rows(text: str) -> list[dict]:
     rows = []
-    for line in text.splitlines():
+    for line in text.split("\n"):
         try:
             rec = json.loads(line)
         except ValueError:
