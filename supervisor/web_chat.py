@@ -38,7 +38,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
-from . import tones
+from . import surface as screens, tones
 from .core import SUP_DIR, UnsafePath, file_stamp, log
 from .web_md import first_line
 
@@ -1366,6 +1366,7 @@ def _flush_queue(chat: dict, beside: list[dict] | None = None) -> bool:
     turn = {"role": "user", "content": "\n\n".join(t["content"] for t in queued),
             "shown": "\n\n".join(t.get("shown", "") for t in queued), "ts": _now(),
             "sent_at": min(t.get("ts", "") for t in queued),
+            "surface": queued[-1].get("surface") or dict(screens.UNKNOWN),
             "attachments": [a for t in queued for a in t.get("attachments", [])],
             **({"model": queued[0]["model"]} if queued[0].get("model") else {})}
     if looking := [t["looking"] for t in queued if "looking" in t]:
@@ -2028,11 +2029,8 @@ def _start(cid: str) -> None:
     threading.Thread(target=_run, args=(relay,), daemon=True, name=f"chat-{cid}").start()
 
 
-def _reply_manner(chat: dict) -> str:
-    """Spoken-manner lines for the user turns this reply answers, in order, when the operator's switch is on."""
-    from . import manner, voices
-    if not voices.hears_manner(chat["instance"]):
-        return ""
+def _reply_turns(chat: dict) -> list[dict]:
+    """The operator turns this reply answers, in order."""
     turns = chat.get("turns") or []
     reply = chat.get("reply") or {}
     asked = [k for k in reply.get("asked") or [] if isinstance(k, int) and 0 <= k < len(turns)]
@@ -2040,9 +2038,20 @@ def _reply_manner(chat: dict) -> str:
     extra = [k for k in range(turn_start, len(turns))
              if turns[k].get("role") == "user" and turns[k].get("interjected")
              and turns[k].get("refused") and not turns[k].get("retried") and k not in asked]
-    merged = manner.merge([turns[k].get("manner") for k in asked + extra
-                           if turns[k].get("role") == "user" and turns[k].get("via") == "voice"
-                           and turns[k].get("manner")])
+    return [turns[k] for k in asked + extra if turns[k].get("role") == "user"]
+
+
+def _reply_surface(chat: dict) -> dict:
+    turns = _reply_turns(chat)
+    return (turns[-1].get("surface") if turns else None) or dict(screens.UNKNOWN)
+
+
+def _reply_manner(chat: dict) -> str:
+    """Spoken-manner lines for the user turns this reply answers, in order, when the operator's switch is on."""
+    from . import manner, voices
+    if not voices.hears_manner(chat["instance"]):
+        return ""
+    merged = manner.merge([t["manner"] for t in _reply_turns(chat) if t.get("via") == "voice" and t.get("manner")])
     return manner.lines(merged) if merged else ""
 
 
@@ -2070,6 +2079,7 @@ def _run(relay: Relay) -> None:
     try:
         relay.conn = conn = _api_conn(3600)
         body = {"model": chat["instance"], "messages": _api_messages(chat), "stream": True,
+                "surface": _reply_surface(chat),
                 **_model_body(chat["reply"].get("model"))}
         if spoken(chat):                            # the API tells the instance it is heard aloud
             body["voice"] = True
@@ -2884,7 +2894,7 @@ def _reply_comments(turns: list[dict]) -> dict:
     return {"comment_ids": ids, "started_by": ids[0] if sole else None}
 
 
-def send_comment(name: str, login: str, pid: str, cid: str = "") -> tuple[dict, str]:
+def send_comment(name: str, login: str, pid: str, cid: str = "", *, surface: dict | None = None) -> tuple[dict, str]:
     """Send a stored post once; its post id also deduplicates retries before mark_sent succeeds."""
     from . import doc_comments, messages
     with _inst_lock(name):
@@ -2913,7 +2923,7 @@ def send_comment(name: str, login: str, pid: str, cid: str = "") -> tuple[dict, 
             if artifact:
                 cid = artifact_thread(name, login, artifact[1])["id"]
             chat, said = send(name, login, "", [], mid=pid, comment_block=block,
-                              comments=[{"id": post["thread"], "doc": post["doc"]}], cid=cid)
+                              comments=[{"id": post["thread"], "doc": post["doc"]}], cid=cid, surface=surface)
             index = next(i for i, t in enumerate(chat["turns"]) if t.get("mid") == pid)
             doc_comments.mark_sent(name, pid, f"{chat['id']}#{index}")
         except (Exception, SystemExit) as e:
@@ -3014,7 +3024,7 @@ def send_comment_background(name: str, login: str, pid: str, cid: str = "") -> s
 def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: str = "", *,
          comment_block: str = "", comments: list[dict] | None = None, retry_of: str = "",
          voice: bool = False, cid: str = "", quoted: bool = True, looking=None,
-         manner: dict | None = None) -> tuple[dict, str]:
+         manner: dict | None = None, surface: dict | None = None) -> tuple[dict, str]:
     """A message from the operator: a new reply if none is running, an interjection otherwise. (chat, what to say)
     `mid`: the page's id for this message — sent again after an answer that never arrived, it is not sent twice.
     `retry_of`: the index of the failed reply this sends again (Retry): it and its question fold (mark_retried).
@@ -3053,7 +3063,7 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
             return c, f"sent to {name}"
         try:
             chat, said = _send(name, login, text, files, comment_block=comment_block, comments=comments, mid=mid,
-                               voice=voice, cid=cid, looking=looking, manner=manner,
+                               voice=voice, cid=cid, looking=looking, manner=manner, surface=surface,
                                **({"again": again} if again else {}))
         except BaseException:
             if folded:                            # the message was not sent: what Retry folded stays in the thread
@@ -3071,20 +3081,22 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
 
 
 def queue(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: str = "",
-          voice: bool = False, cid: str = "", *, looking=None, manner: dict | None = None) -> tuple[dict, str]:
+          voice: bool = False, cid: str = "", *, looking=None, manner: dict | None = None,
+          surface: dict | None = None) -> tuple[dict, str]:
     """Keep a message for the next reply; an idle chat sends it now."""
     from . import messages
     with _inst_lock(name):
         chat = target(name, cid, login)
         if not chat or chat["state"] != "replying":
             return send(name, login, text, files, mid=mid, voice=voice, cid=cid, manner=manner,
+                        surface=surface,
                         **({"looking": looking} if looking is not None else {}))
         if messages.sent_mid(name, mid):
             return chat, f"already sent to {name} for its next cycle"
         if found := next((t for t in open_chats(name) if _in_chat(t, mid)), None):
             return found, f"already sent to {name}"
         return _send(name, login, text, files, mid=mid or secrets.token_hex(16), queued=True, voice=voice, cid=chat["id"],
-                     looking=looking, manner=manner)
+                     looking=looking, manner=manner, surface=surface)
 
 
 def takes_back(row: dict) -> bool:
@@ -3331,7 +3343,7 @@ def unqueue(name: str, mid: str, cid: str = "") -> str:
 def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
           comment_block: str = "", comments: list[dict] | None = None, mid: str = "", queued: bool = False,
           voice: bool = False, cid: str = "", looking=None, again: dict | None = None,
-          manner: dict | None = None) -> tuple[dict, str]:
+          manner: dict | None = None, surface: dict | None = None) -> tuple[dict, str]:
     """`again`: the one-message pick of the message a Retry sends again, unless the chat has a pick now."""
     from . import chatmodel, deck, deck_history, manner as spoken_manner, messages, doc_comments, voices
     text = text.strip()
@@ -3348,6 +3360,7 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
         except ValueError as e:
             raise Refused(str(e)) from None
     turn = {"role": "user", "content": (text + lines).strip(), "shown": text, "ts": _now(),
+            "surface": surface or dict(screens.UNKNOWN),
             "attachments": [{k: a[k] for k in ("name", "path", "bytes")} for a in atts]}
     context, block = deck.looking(name, looking)
     if context:
@@ -3425,6 +3438,7 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
                                if voice and turn.get("manner") and voices.hears_manner(name) else "")
                 status, body = _post(chat, "interject", {"model": name, "messages": _api_messages(chat) + [
                     {"role": "user", "content": turn["content"]}],
+                    "surface": turn["surface"],
                     **({"voice": True} if voice else {}),
                     **({"manner": manner_note} if manner_note else {})})
                 if status not in (202, 409):

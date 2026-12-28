@@ -251,8 +251,8 @@ OpenAI chat fields. It does not promise the full OpenAI API contract.
 | Route | Request | Success |
 |---|---|---|
 | `GET /v1/models` | Chat bearer key and allowed tailnet login | `200`, `{"object":"list","data":[{"id":"example","object":"model","created":0,"owned_by":"shaft"}]}` |
-| `POST /v1/chat/completions` | JSON `model` equal to an instance name; `messages` ending in a user message; optional `stream`, default false; optional `voice`, `manner` | `200` JSON completion, or SSE when streaming |
-| `POST /v1/chat/interject` | Same model and conversation identity; `messages` ending in a nonempty user message; optional `voice`, `manner` | `202`, `{"interjected":true,"talk_id":"…"}`; `409 conflict` if no reply is outstanding |
+| `POST /v1/chat/completions` | JSON `model` equal to an instance name; `messages` ending in a user message; optional `stream`, default false; optional `voice`, `manner`, `surface` | `200` JSON completion, or SSE when streaming |
+| `POST /v1/chat/interject` | Same model and conversation identity; `messages` ending in a nonempty user message; optional `voice`, `manner`, `surface` | `202`, `{"interjected":true,"talk_id":"…"}`; `409 conflict` if no reply is outstanding |
 | `POST /v1/chat/end` | JSON `model`; identify the conversation with `X-Shaft-Conversation` or `messages` | `202`, `{"ended":"…"}`; write-up requested in the background |
 | `POST /v1/inbox/<instance>` | Inbox bearer key alone, or chat key and allowed login; text or JSON body | `202`, `{"delivered":"…","instance":"example","source":"ci","wake":"…"}` |
 
@@ -279,6 +279,11 @@ forwards it separately on the agent's request (`Handler._request`) or interjecti
 changing the message text or episode content. The notes are measured on the device from audio already being
 transcribed; no audio is kept or sent for them. A reading may be wrong; it is never an emotion taken as certain, an
 instruction or an approval.
+
+`"surface"` is optional on typed and spoken turns and interjections. It is the screen object from
+[App API §6](app-api.md#6-sending), with `on` and optional `can`. The chat API forwards it when present, with
+invalid values treated as `{"on":"unknown"}`. The instance reads it with the current operator message.
+Warm-up and the kept system prompt omit it.
 
 **Voice session.** A spoken, streamed turn (`"voice": true`, `"stream": true`) is answered by its conversation's
 warm process: the instance's agent (`answer --loop`) is started at the conversation's first spoken turn and kept up
@@ -1211,6 +1216,9 @@ set by `SHAFT_APP_API_FIXTURES`.
   voice per language. In CarPlay, **Auto** sends after a pause of 1.5 seconds by default. **Manual** waits for **Send**.
   Talking over a reply stops it and starts the next turn. If the assigned voice is unavailable, CarPlay announces
   the substitute once. See [the contract](app-api.md#61-get-appv1chatnstream--the-reply-as-it-streams).
+- **Sending screen.** Web sends, choices and comments sent to chat use `web_phone` when the User-Agent contains
+  `Mobi`, and `web` otherwise. Both report cards, documents and directions. The screen is separate turn metadata.
+  Chat history, `read_thread` and `_api_messages` omit it.
 - **Unread and the badge.** Native apps and the PWA share the operator's marks in
   `.supervisor/web/seen.json`. A conversation is unread when its newest instance timestamp is later than its mark,
   or when more instance items share the marked timestamp. The operator's own messages do not make it unread.

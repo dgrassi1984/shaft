@@ -421,6 +421,48 @@ struct VoiceSessionOrderTests {
         #expect(speech.said == (hasStandIn ? expected : []))
     }
 
+    @Test func voiceSessionSurfaceFollowsShownInCarPerTurn() async throws {
+        let server = StubServer { request in
+            if request.path.hasSuffix("/send") { return .json(200, #"{"said":"sent","chat":"web-1","file":null}"#) }
+            if request.path.hasSuffix("/stream") { return events("aaaaaaaaaaaaaaaa", "Answer.") }
+            return .json(404, "{}")
+        }
+        let transcriber = PushedTranscriber()
+        let session = VoiceSession(client: server.client, instance: "example", instanceName: "Example", language: .en,
+                                   tuning: VoiceTuning(autoSend: false), transcriber: transcriber,
+                                   speech: LoggedSpeech(), sounds: NoSounds())
+        try await session.start()
+        defer { Task { await session.end() } }
+        try await waitFor("initial listening") { session.state == .listening }
+
+        func sendTurn(_ words: String, count: Int) async throws {
+            transcriber.say(words)
+            try await waitFor("transcript \(count)") { session.transcript == words }
+            session.submit()
+            try await waitFor("send \(count)") { server.requests.filter { $0.path.hasSuffix("/send") }.count == count }
+            try await waitFor("listening after \(count)") { session.state == .listening }
+        }
+
+        try await sendTurn("first question", count: 1)
+        session.shownInCar = true
+        try await sendTurn("second question", count: 2)
+        session.shownInCar = false
+        try await sendTurn("third question", count: 3)
+
+        let sends = server.requests.filter { $0.path.hasSuffix("/send") }
+        let surfaces = try sends.map { request -> MessageSurface in
+            let form = try ParsedMultipart(body: request.body, contentType: try #require(request.header("Content-Type")))
+            let field = try #require(form.field("surface"))
+            return try SHAFTJSON.decoder().decode(MessageSurface.self, from: Data(field.utf8))
+        }
+        #expect(surfaces == [.device, .carplay, .device])
+        #if os(macOS)
+        #expect(surfaces[0].on == .mac)
+        #elseif os(iOS)
+        #expect(surfaces[0].on == .iphone || surfaces[0].on == .ipad)
+        #endif
+    }
+
     @Test(arguments: [false, true])
     func photoGoesWithNextTurnOnlyOnce(firstFails: Bool) async throws {
         let server = StubServer { request in
