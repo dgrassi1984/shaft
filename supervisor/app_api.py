@@ -3067,6 +3067,8 @@ def _settings(n: str, cfg: dict | None = None) -> dict:
             "effort": {"value": cfg.get("LLM_REASONING_EFFORT"), "choices": list(efforts) if efforts is not None else None},
             "wake_interval": {"value": minutes,
                               "effective": int(interval.total_seconds() // 60) if interval else 0},
+            "wake_on_messages": {"value": core.wake_on_messages(n), "min_minutes": autonomy.MESSAGE_WAKE_MIN,
+                                 "per_day": autonomy.MESSAGE_WAKES_PER_DAY},
             "cloud_cap": {"value": float(cap) if cap is not None else None, "spent_today": cloudllm.spent_today(n)},
             "channel": {"value": channel.preference(n), "choices": ["auto", "web", "telegram"]},
             "operator_name": {"value": cfg.get("OPERATOR_NAME", "")},
@@ -3092,6 +3094,8 @@ def _usage(req: Request, n: str) -> Response:
 def _setting_shape(field: str, value) -> bool:
     if field == "wake_interval":
         return type(value) is int
+    if field == "wake_on_messages":
+        return type(value) is bool
     if field == "cloud_cap":
         return value is None or (type(value) in (int, float) and math.isfinite(value))
     if field == "effort":
@@ -3108,7 +3112,7 @@ def _set_settings(req: Request, n: str) -> Response:
     data = _body(req)
     field = data.get("field")
     if (set(data) != {"field", "value", "expect"} or not isinstance(field, str)
-            or field not in (*CONFIG_FIELDS, "cloud_cap", "channel")
+            or field not in (*CONFIG_FIELDS, "cloud_cap", "channel", "wake_on_messages")
             or not all(_setting_shape(field, data[k]) for k in ("value", "expect"))):
         raise Refusal(400, "bad_request", "Send one field, its value and its expect value, with the setting's type.")
     cfg = core.instance_config(n)
@@ -3128,6 +3132,10 @@ def _set_settings(req: Request, n: str) -> Response:
             core._update_tool_settings(n, expect={"cloud_daily_usd": data["expect"]},
                                        cloud_daily_usd=core.limit_value("cloud-cap", value))
             log(f"{n}: cloud-cap set to {value} by the operator ({who})")
+        elif field == "wake_on_messages":
+            core._update_tool_settings(n, expect={"wake_on_messages": True if data["expect"] else None},
+                                       wake_on_messages=True if data["value"] else None)
+            log(f"{n}: wake-on-messages set to {'on' if data['value'] else 'off'} by the operator ({who})")
         else:
             from . import channel
             channel.set_preference(n, data["value"], expect=data["expect"])

@@ -166,25 +166,31 @@ struct ProviderForm: Equatable {
     }
 }
 
-/// "How it works alone": the two-way choice, saved in `setup.state.autonomy` as `/setup/instance` names it, and sent
-/// to `/setup/autonomy/<n>` as what the first answered reply does.
+/// "How it works alone": the choice saved in `setup.state.autonomy`.
 enum AloneChoice: String, CaseIterable, Identifiable {
-    case talk, own
+    case talk, own, messages
     var id: String { rawValue }
 
     init(autonomy: String) {
-        self = autonomy == "talk" ? .talk : .own
+        self = Self(rawValue: autonomy) ?? .own
     }
 
     /// `POST /setup/autonomy/<n>`'s `then`.
-    var then: String { self == .own ? "resume" : "stay" }
+    var then: String { self == .talk ? "stay" : "resume" }
+
+    static let defaultMinutes = 120
+
+    static func available(adding: Bool, settings: InstanceSettings?) -> [Self] {
+        adding && settings?.wakeOnMessages != nil ? allCases : [.talk, .own]
+    }
 
     /// The choice's label; `minutes` is the instance's wake interval when known (2 h by default).
     func title(minutes: Int?) -> String {
         switch self {
         case .talk: return "Only when I talk to it"
+        case .messages: return String(localized: "When I or another instance writes", table: "MessageWake")
         case .own:
-            let m = minutes ?? 120
+            let m = minutes ?? Self.defaultMinutes
             return m > 0 && m % 60 == 0 ? "On its own, every \(m / 60) h" : "On its own, every \(m) min"
         }
     }

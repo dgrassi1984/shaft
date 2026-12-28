@@ -265,7 +265,7 @@ def shared_edits(name: str) -> list[Edit]:
     edits = [Edit(s / "jobs" / "state.json", _json(jobs_state), jobs._editing_lock),
              Edit(s / "api-answered.json", _json(answered)),
              Edit(s / "schedule.json", _json(_all(_pop("wakes", name), _pop("cycles", name), _pop("skipped", name),
-                                                   _pop("idle_exits", name))),
+                                                   _pop("idle_exits", name), _pop("message_wakes", name))),
                   autonomy.editing_lock),
              Edit(s / "battery" / "schedule.json", _json(_pop(name)), battery.schedule_lock),
              Edit(s / "recaps.json", _json(_pop(name))),

@@ -545,7 +545,8 @@ class Chat:
             for k in ("doing", "goal"):
                 if i.get(k):
                     line += f"\n{k}: {i[k]}"
-            line += f"\nnext wake {i['next_wake']} · today {i['calls_today']} model calls, ${i['usd_today']:.2f}"
+            wake = "no timed wakes" if i["next_wake"] == "never" else f"next wake {i['next_wake']}"
+            line += f"\n{wake} · today {i['calls_today']} model calls, ${i['usd_today']:.2f}"
             send(self.token, chat_id, line)
             return
         if cmd == "/wake":

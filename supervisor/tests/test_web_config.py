@@ -106,6 +106,13 @@ class ConfigActionsTest(ActionsTest):
         self.assertEqual([r[1] for r in self.ran], [
             ["event-threads", "wisp", "quiet", "on"], ["event-threads", "wisp", "quiet", "off"]])
 
+    def test_message_wake_switch_posts_the_cli_verb(self):
+        for value in ("on", "off"):
+            status, body = self.post("wake-on-messages", name="wisp", op=value)
+            self.assertEqual(status, 200, body)
+        self.assertEqual([r[1] for r in self.ran], [
+            ["wake-on-messages", "wisp", "on"], ["wake-on-messages", "wisp", "off"]])
+
     def test_the_cli_refusing_reads_once(self):
         self.result = (False, "refused: LLM_MODEL changed since you looked: it is now 'x' (you saw 'y')")
         status, body = self.post("config-set", name="wisp", key="LLM_MODEL", value="z", saw="y", saw_set="1")
@@ -212,6 +219,13 @@ class ConfigPagesTest(ActionsTest):
         self.assertIn("Only when there's something to add: <b>on</b>", body)
         self.assertIn("An event's thread appears once the instance has written something in it.", body)
         self.assertIn('data-post="/action/event-threads-quiet"', body)
+
+    def test_message_wake_switch_shows_scope_and_limits(self):
+        with mock.patch.object(web_config, "access", return_value=dict(ACCESS, wake_on_messages=True)):
+            body = self.page("/i/wisp/access")
+        self.assertIn("Wake it when another instance writes to it", body)
+        self.assertIn("<b>On</b>. Applies only when the wake interval is 0.", body)
+        self.assertIn('data-post="/action/wake-on-messages"', body)
 
     def test_access_without_google_accounts(self):
         # No account signed in and no grant left on one (a logged-out alias holding grants keeps its panel instead)

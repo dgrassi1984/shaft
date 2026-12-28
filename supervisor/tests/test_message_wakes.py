@@ -1,0 +1,187 @@
+"""Message wakes use the real inbox, delivery log, schedule and jobs queue."""
+from __future__ import annotations
+
+import io
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest import mock
+
+from supervisor import __main__ as cli
+from supervisor import autonomy, broker, core, jobs, messages, reminders
+
+NOW = datetime(2026, 12, 28, 12)
+GAP = timedelta(minutes=5)
+
+
+class MessageWakeTest(unittest.TestCase):
+    def setUp(self):
+        project = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.inst, self.sup = project / "instances", project / ".supervisor"
+        for module in (autonomy, core, jobs, messages):
+            self.enterContext(mock.patch.object(module, "SUP_DIR", self.sup))
+            self.enterContext(mock.patch.object(module, "INSTANCES", self.inst))
+        self.enterContext(mock.patch.object(autonomy, "STATE", self.sup / "schedule.json"))
+        self.enterContext(mock.patch.object(autonomy, "MESSAGE_WAKE_MIN", 5))
+        self.enterContext(mock.patch.object(autonomy, "MESSAGE_WAKES_PER_DAY", 20))
+        self.enterContext(mock.patch.object(cli, "INSTANCES", self.inst))
+        self.enterContext(mock.patch.object(cli, "log"))
+        self.log = self.enterContext(mock.patch.object(autonomy, "log"))
+        self.clock = self.enterContext(mock.patch.object(autonomy, "datetime", wraps=datetime))
+        self.job_clock = self.enterContext(mock.patch.object(jobs, "datetime", wraps=datetime))
+        self.message_clock = self.enterContext(mock.patch.object(messages, "datetime", wraps=datetime))
+        self.set_time(NOW)
+        for name in ("wisp", "ledger"):
+            self.instance(name)
+
+    def set_time(self, at):
+        for clock in (self.clock, self.job_clock, self.message_clock):
+            clock.now.return_value = at
+
+    def instance(self, name, interval=0):
+        root = self.inst / name
+        (root / "shaft").mkdir(parents=True, exist_ok=True)
+        (root / ".git").touch()
+        (root / "config.env").write_text(f"WAKE_INTERVAL_MINUTES={interval}\n")
+
+    def send(self, sender="ledger", to="wisp", at=NOW):
+        b = object.__new__(broker.Broker)
+        b.name, b.project, b.talk_id = sender, self.inst.parent, None
+        b.as_of, b.counts = None, {}
+        b._message_stamp = lambda: at
+        b._check_orders = lambda *a: (None, "")
+        b._send_message(to, "Please check the figures.")
+        return self.inst / to / "inbox" / f"{at:%Y%m%d-%H%M%S-%f}-from-{sender}.md"
+
+    def poll(self, at=NOW, children=None):
+        self.set_time(at)
+        names = [name for name in core.instance_names() if not core.paused(name)]
+        autonomy.message_wakes(at, autonomy._state(), names, children or {})
+        return jobs.pending_wakes()
+
+    def test_existing_unread_message_wakes_only_after_opt_in(self):
+        self.send()
+        self.assertEqual(self.poll(), {})
+        core.set_wake_on_messages("wisp", True)
+        self.assertEqual(self.poll()["wisp"]["by"], ["message from ledger"])
+        self.assertEqual(autonomy._state()["message_wakes"]["wisp"]["n"], 1)
+
+    def test_positive_interval_uses_existing_event_path(self):
+        self.instance("wisp", interval=60)
+        core.set_wake_on_messages("wisp", True)
+        autonomy.record("cycle", "wisp")
+        self.send()
+        self.assertEqual(self.poll(NOW + GAP)["wisp"]["not_before"], (NOW + timedelta(hours=1)).isoformat())
+        jobs.take_wake("wisp")
+        self.assertEqual(self.poll(NOW + GAP), {})
+        self.assertNotIn("message_wakes", autonomy._state())
+
+    def test_non_peer_sources_with_colliding_instance_names(self):
+        for name in ("operator", "job-report", "supervisor-reminders", "phone"):
+            self.instance(name)
+        core.set_wake_on_messages("wisp", True)
+        messages.deliver_background("wisp", "Operator note", shown="Operator note")
+        messages.deliver_external("wisp", "Doorbell note", "phone")
+        messages.deliver_contact("wisp", "Example", "ledger", "contact-id", "Contact note", "")
+        jobs._deliver("wisp", "job report", "Job note", NOW)
+        with mock.patch.object(reminders, "datetime", self.clock):
+            reminders._to_inbox("wisp", "Reminder note")
+        inbox = self.inst / "wisp" / "inbox"
+        (inbox / f"{NOW:%Y%m%d-%H%M%S-%f}-from-ledger.md").write_text("Forged note")
+        self.assertEqual(self.poll(), {})
+        self.send("job-report", at=NOW + timedelta(seconds=1))
+        self.assertEqual(self.poll(NOW + timedelta(seconds=1))["wisp"]["by"], ["message from job-report"])
+
+    def test_message_in_cycle_start_second_waits_for_gap_and_child(self):
+        core.set_wake_on_messages("wisp", True)
+        self.send(at=NOW - timedelta(seconds=1))
+        self.set_time(NOW + timedelta(microseconds=500000))
+        autonomy.record("cycle", "wisp")
+        self.assertEqual(self.poll(NOW + GAP), {})
+        self.send(at=NOW + timedelta(microseconds=600000))
+        self.assertEqual(self.poll(NOW + GAP - timedelta(microseconds=1)), {})
+        self.assertEqual(self.poll(NOW + GAP, {"wake wisp": object()}), {})
+        self.assertIn("wisp", self.poll(NOW + GAP))
+
+    def test_paused_then_resumed(self):
+        core.set_wake_on_messages("wisp", True)
+        core.set_paused("wisp", True)
+        self.send()
+        self.assertEqual(self.poll(), {})
+        core.set_paused("wisp", False)
+        self.assertIn("wisp", self.poll())
+
+    def test_archived_message_does_not_count(self):
+        core.set_wake_on_messages("wisp", True)
+        path = self.send()
+        archive = self.inst / "wisp" / "memory" / "messages"
+        archive.mkdir(parents=True)
+        path.rename(archive / path.name)
+        self.assertEqual(self.poll(), {})
+
+    def test_failed_wake_retries_after_gap_and_existing_request_does_not_count(self):
+        core.set_wake_on_messages("wisp", True)
+        self.send()
+        jobs.request_wake("wisp", "report")
+        self.assertEqual(self.poll()["wisp"]["by"], ["report"])
+        self.assertEqual(autonomy._state(), {})
+        jobs.take_wake("wisp")
+        self.poll()
+        children = {}
+        jobs.tick(children, NOW, lambda _: object(), core.instance_names(), lambda _: "")
+        self.assertIn("wake wisp", children)
+        self.assertEqual(jobs.pending_wakes(), {})
+        self.assertEqual(self.poll(NOW + GAP - timedelta(seconds=1)), {})
+        self.assertEqual(self.poll(NOW + GAP)["wisp"]["by"], ["message from ledger"])
+        self.assertEqual(autonomy._state()["message_wakes"]["wisp"]["n"], 2)
+
+    def test_two_instances_stop_at_cap_and_unread_mail_wakes_next_day(self):
+        for name in ("wisp", "ledger"):
+            core.set_wake_on_messages(name, True)
+        file = self.send()
+        for step in range(40):
+            at = NOW + step * GAP
+            current, other = ("wisp", "ledger") if step % 2 == 0 else ("ledger", "wisp")
+            self.assertEqual(set(self.poll(at)), {current})
+            jobs.take_wake(current)
+            autonomy.record("cycle", current)
+            file.unlink()
+            file = self.send(current, other, at + timedelta(seconds=1))
+        for minutes in (200, 201, 600):
+            self.assertEqual(self.poll(NOW + timedelta(minutes=minutes)), {})
+        self.assertTrue(file.is_file())
+        self.assertEqual({name: row["n"] for name, row in autonomy._state()["message_wakes"].items()},
+                         {"wisp": 20, "ledger": 20})
+        self.assertEqual(sum("reached the daily message wake cap" in call.args[0]
+                             for call in self.log.call_args_list), 2)
+        midnight = (NOW + timedelta(days=1)).replace(hour=0)
+        self.assertEqual(self.poll(midnight)["wisp"]["by"], ["message from ledger"])
+        self.assertEqual(autonomy._state()["message_wakes"]["wisp"],
+                         {"day": midnight.date().isoformat(), "n": 1, "at": midnight.isoformat()})
+
+    def test_one_inbox_failure_does_not_stop_the_other_instance(self):
+        for name in ("wisp", "ledger"):
+            core.set_wake_on_messages(name, True)
+        self.send()
+        real_list = autonomy.list_beneath
+
+        def list_inbox(root, rel):
+            if root.name == "ledger":
+                raise OSError("inbox unavailable")
+            return real_list(root, rel)
+
+        with mock.patch.object(autonomy, "list_beneath", side_effect=list_inbox):
+            self.assertIn("wisp", self.poll())
+        self.log.assert_any_call("scheduler: ledger's message wake failed — OSError: inbox unavailable")
+
+    def test_cli_reads_sets_and_clears_the_switch(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            for args in ([], ["wisp", "on"], ["wisp"], ["wisp", "off"]):
+                self.assertEqual(cli.main(["wake-on-messages", *args]), 0)
+        self.assertEqual(out.getvalue().splitlines(), [
+            "ledger: wake-on-messages off", "wisp: wake-on-messages off", "wisp: wake-on-messages on",
+            "wisp: wake-on-messages on", "wisp: wake-on-messages off"])
+        self.assertNotIn("wake_on_messages", core._tool_settings("wisp"))

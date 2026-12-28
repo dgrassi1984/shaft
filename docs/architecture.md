@@ -195,9 +195,9 @@ uses `wake_gate`, a pure rule with no model. It first wakes an instance with no 
 commitments or daily overdue reminders, `can_wake` job results since the last cycle, then `WakeFacts.standing`, in that order.
 Otherwise the wake is skipped and the reason (`nothing to do: …`) logged, kept in `.supervisor/schedule.json` until the next cycle, and shown by
 `shaft autonomy status`, `shaft top` and the web overview. What used to wait for that interval wakes the instance as
-soon as it is idle instead (event wakes, through the jobs' wake path, never while it is paused or has
-`WAKE_INTERVAL_MINUTES=0`): a message from the operator, a message from another instance, or a commitment falling
-due or reaching a daily anniversary after its due time. To pace replies between instances, an instance's message
+soon as it is idle when its wake interval is positive and it is unpaused. These event wakes use the jobs' wake
+path for messages from the operator or another instance and for commitments falling due or reaching an overdue
+anniversary. To pace replies between instances, an instance's message
 can wake the recipient at most once per wake interval. The supervisor queues an early request until one interval after the
 recipient's last cycle started. A cycle is stamped
 when it starts under the instance's run lock, a scheduled wake, `shaft live` or `shaft tick` alike; a wake that finds the instance busy stamps none, and an asked
@@ -205,6 +205,15 @@ wake whose last request came before a cycle began is dropped, since that cycle s
 messages count toward timed wakes only if the job is currently declared with `can_wake: true`; other messages remain
 for the next cycle, including the idle wake. An unreadable declaration leaves mail counting toward a wake.
 Queued chat work remains unread. After six cycles leave it open, it stops triggering a timed wake on its own.
+
+At `WAKE_INTERVAL_MINUTES=0`, the operator can turn on **Wake it when another instance writes to it**. Each
+scheduler tick, `autonomy.message_wakes` checks the inbox for unread messages from the same operator's other
+instances, using the supervisor's message log to verify the sender. Messages dated in the last cycle's start second
+or later can qualify. The scheduler records each request in `schedule.json` before passing it to the jobs' wake path.
+It waits at least `SHAFT_MESSAGE_WAKE_MINUTES` (default 5) after the last cycle start or message wake request,
+whichever is later, and makes at most `SHAFT_MESSAGE_WAKES_PER_DAY` (default 20) requests per instance per
+server-local day. Messages beyond the cap can wake it the next day if still unread and no later cycle has seen them.
+
 `schedule.json` and `battery/schedule.json` are rewritten under a lock and replaced whole: the scheduler and every
 wake, sleep and battery write them. A scheduler child's stderr is read while it runs, and a pause a running
 cycle does not acknowledge within five minutes (or by its budget's end) becomes a request to wrap up.

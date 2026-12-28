@@ -345,7 +345,7 @@ def render_main(snap: dict, ui: UI, width: int = 100):
         cost = f" · ${i['usd_today']:.2f}" if i["usd_today"] else ""
         grid.add_row("day", Text(f"{i['calls_today']} model calls · {_k(i['tokens_today'])} tokens{cost}{rate}",
                                  style="dim"))
-        sched = f"wakes every {i['every']} · next {i['next_wake']}" if i["every"] != "no wakes" else "no scheduled wakes"
+        sched = f"wakes every {i['every']} · next {i['next_wake']}" if i["every"] != "no wakes" else "no timed wakes"
         off = f" · off: {', '.join(i['tools_off'])}" if i["tools_off"] else ""
         grid.add_row("plan", Text(f"{sched}{off}", style="dim"))
         if i.get("wake_skipped"):
@@ -437,7 +437,7 @@ def plain(snap: dict) -> str:
     for i in snap["instances"]:
         lines.append(f"{i['name']:8} {i['state']}{' since ' + i['since'] if i['since'] else ''}"
                      f"{' · ' + i['doing'] if i['doing'] else ''}{' · goal: ' + i['goal'] if i['goal'] else ''}"
-                     f" · next wake {i['next_wake']}"
+                     + (" · no timed wakes" if i["next_wake"] == "never" else f" · next wake {i['next_wake']}")
                      + (f"\n{'':8} last wake skipped: {i['wake_skipped']}" if i.get("wake_skipped") else "")
                      + (f"\n{'':8} trial {i['trial']}" if i.get("trial") else "")
                      + (f"\n{'':8} recap {(i.get('recap') or {})['text']} ({i['recap']['ts'][11:16]})"

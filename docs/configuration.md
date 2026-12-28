@@ -182,6 +182,8 @@ Defaults below are source defaults, not values read from this checkout's private
 | `SHAFT_GATE_TIMEOUT_S` | `300` | seconds each gate test stage may run before it times out, and the floor of the shared part's derived limit; positive integer | [gate.py](../supervisor/gate.py) |
 | `SHAFT_GATE_WORKERS` | `4` | processes each part of the supervisor's tests runs in at a gate; positive integer | [gate.py](../supervisor/gate.py) |
 | `SHAFT_IDLE_WAKE_MINUTES` | `30` | minutes an instance may go without a cycle before a timed wake starts one with nothing new for it (no unread message, commitment coming due or job result) | [autonomy.py](../supervisor/autonomy.py) |
+| `SHAFT_MESSAGE_WAKE_MINUTES` | `5` | minimum minutes since the last cycle start or message wake request, whichever is later, for opted-in message wakes at interval zero. Positive integer | [autonomy.py](../supervisor/autonomy.py) |
+| `SHAFT_MESSAGE_WAKES_PER_DAY` | `20` | maximum message wake requests per opted-in instance at interval zero per server-local day. Positive integer | [autonomy.py](../supervisor/autonomy.py) |
 | `SHAFT_JOB_MIN_MINUTES` | `5` | the shortest interval an instance's own job (a plugin on a timer) may run at | [jobs.py](../supervisor/jobs.py) |
 | `SHAFT_JOBS_MAX` | `12` | scheduled plugins (jobs) an instance may run; beyond it, the rest by name are not run; positive integer | [jobs.py](../supervisor/jobs.py) |
 | `SHAFT_WATCH` | `on` | the supervisor's mail, calendar, Google Chat, Signal, and WhatsApp watch, for instances that opt in with WATCH_MAIL, WATCH_CALENDAR, WATCH_GCHAT, or WATCH_MESSENGER in their config.env (on or off) | [watch.py](../supervisor/watch.py) |
@@ -402,7 +404,9 @@ The operator can set `noconfirm` in an instance's `config.env`. Invalid values f
 `LLM_PRESENCE_PENALTY` uses tenths (15 means 1.5). `MAX_STEPS_TALK=0` removes the
 conversation step limit. `MAX_STEPS_*` count model turns. Plan-channel tool replies marked `shaft_same_turn`
 do not spend a turn; after 10 consecutive such replies, the next one spends a turn to bound missing end signals.
-Other replies count even without usage. `WAKE_INTERVAL_MINUTES=0` disables periodic and event wakes.
+Other replies count even without usage. `WAKE_INTERVAL_MINUTES=0` disables periodic checks and the usual event
+wakes for messages and commitments. The operator can allow unread messages from their other instances to wake
+an instance at interval zero with [`shaft wake-on-messages`](cli.md#message-wakes). The switch starts off.
 A positive value sets how often the scheduler checks for a periodic wake. The instance wakes at that check if it
 has something to do or has gone `SHAFT_IDLE_WAKE_MINUTES` without a cycle ([architecture](architecture.md#wake-sources-and-background-work)). `CURIOSITY_EVERY_CYCLES=5` makes one live
 cycle in five, on average, a curiosity cycle while the instance has outward open surprises and no operator message waits

@@ -7,7 +7,8 @@ A timed wake also needs something to do (wake_gate, review C15/G1/G4): an unread
 before the next check, a job result since its last cycle, or no cycle for SHAFT_IDLE_WAKE_MINUTES; with none it is
 skipped, the reason kept in schedule.json and shown. What used to wait for that interval wakes the instance at once
 instead (event wakes, through the jobs' wake path): a message from the operator or another instance, and a commitment
-falling due or reaching a daily overdue reminder.
+falling due or reaching a daily overdue reminder. At interval zero, the operator can opt into separately paced
+wakes for unread messages from other instances.
 
 It used to be two timed launchd jobs. On 2026-10-13 macOS put the login session's launchd domain in
 "on-demand-only mode" while the Mac stayed awake: timed jobs stopped starting ("pending spawn"), and the
@@ -33,8 +34,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from . import gate, localmodel, update_retry
-from .core import (CYCLE_TIMEOUT_S, INSTANCES, PROJECT, PYTHON, SLEEP_TIMEOUT_S, SUP_DIR, instance_config,
-                   instance_names, knob, list_beneath, log, paused, positive_int, say, set_update_queued, update_queued)
+from .core import (CYCLE_TIMEOUT_S, INSTANCES, PROJECT, PYTHON, SLEEP_TIMEOUT_S, SUP_DIR, file_stamp, instance_config,
+                   instance_names, knob, list_beneath, log, paused, positive_int, say, set_update_queued, update_queued,
+                   wake_on_messages)
 from .runner import Busy, is_busy, run_agent
 
 AGENTS = Path.home() / "Library" / "LaunchAgents"
@@ -47,6 +49,13 @@ IDLE_WAKE_MIN, _ = knob(
     "SHAFT_IDLE_WAKE_MINUTES", "30", positive_int, "minutes an instance may go without a cycle before a timed wake "
     "starts one with nothing new for it (no unread message, commitment coming due or job result)",
     group="Runs and conversations", services=("runs", "web", "scheduler"))
+MESSAGE_WAKE_MIN, _ = knob(
+    "SHAFT_MESSAGE_WAKE_MINUTES", "5", positive_int, "minimum minutes between a message wake at interval zero and "
+    "the last cycle start or message wake, whichever is later",
+    group="Runs and conversations", services=("runs", "api", "web", "scheduler"))
+MESSAGE_WAKES_PER_DAY, _ = knob(
+    "SHAFT_MESSAGE_WAKES_PER_DAY", "20", positive_int, "maximum message wakes at interval zero per instance per "
+    "server-local day", group="Runs and conversations", services=("runs", "api", "web", "scheduler"))
 IDLE_BACKOFF = 2                        # how much longer the idle wake waits after a "nothing worth a cycle" exit
 NOTHING_TO_DO = "nothing to do"         # how a timed wake the gate skipped is said (log, schedule.json, status)
 
@@ -214,8 +223,8 @@ def wake_interval(name: str, config: dict[str, str] | None = None) -> timedelta 
 
 
 def next_wake(name: str, now: datetime | None = None, interval: timedelta | None | bool = False) -> str:
-    """When the scheduler wakes the instance next: 'HH:MM', 'due' or 'never' (WAKE_INTERVAL_MINUTES=0). The one rule
-    the dashboard, `shaft top` and the web chat's Next cycle say. `interval`: already read (False: read it here)."""
+    """The next timed wake: 'HH:MM', 'due' or 'never' (WAKE_INTERVAL_MINUTES=0).
+    `interval`: already read (False: read it here)."""
     interval = wake_interval(name) if interval is False else interval
     if interval is None:
         return "never"
@@ -233,7 +242,7 @@ def next_cycle(name: str) -> str:
     if paused(name):
         return f"{name} is paused: it reads this in its first cycle after you resume it"
     if wake_interval(name) is None:
-        return f"{name} has no scheduled cycles (WAKE_INTERVAL_MINUTES=0): it reads this when you next talk"
+        return f"{name} has no scheduled cycles (WAKE_INTERVAL_MINUTES=0): it reads this when it next runs"
     why = _awake(name)
     if why.startswith("live"):
         return "a cycle is running and read its inbox when it began: this starts the next one once it ends"
@@ -260,13 +269,17 @@ def describe_schedule(name: str, config: dict[str, str] | None = None) -> str:
              f"sleep — is skipped. A message from the operator or a commitment falling due wakes you as soon as you "
              f"are idle. A message from another instance can wake you at most once per wake interval. "
              f"If it arrives sooner, it waits until one interval after your last cycle began") if interval \
-        else "does not wake you for cycles (WAKE_INTERVAL_MINUTES=0 in your config.env; change it with set_config)"
+        else "has no timed cycles for you (WAKE_INTERVAL_MINUTES=0 in your config.env; change it with set_config)"
+    message_wake = ""
+    if interval is None and wake_on_messages(name):
+        message_wake = (f" The operator lets messages from other instances here wake you at most once every "
+                        f"{MESSAGE_WAKE_MIN} minutes and {MESSAGE_WAKES_PER_DAY} times per server-local day.")
     from . import battery
     night = (f" Some nights between {battery.WINDOW_START[0]:02d}:{battery.WINDOW_START[1]:02d} and your sleep it "
              f"runs its capability battery on you — fixed tasks, scored, nothing kept in your files — so a wake "
              f"in that window may be skipped." if battery.EVERY_DAYS > 0 else "")
     return (f"The supervisor {wakes}, and runs your sleep cycle every day at {SLEEP_AT[0]:02d}:{SLEEP_AT[1]:02d} "
-            f"(a missed sleep is made up later that day).{night} Within a cycle, what you do is up to you.")
+            f"(a missed sleep is made up later that day).{message_wake}{night} Within a cycle, what you do is up to you.")
 
 
 def _state() -> dict:
@@ -469,8 +482,8 @@ def wake_facts(name: str, since: datetime | None, until: datetime) -> WakeFacts:
 def event_wake(name: str, why: str, from_instance: bool = False) -> None:
     """An event wake (review C15/G1): a message for the instance, or a commitment of its falling due, asks for a wake now
     through the jobs' wake path (jobs.request_wake: it starts once the instance is idle, never while paused) instead of
-    waiting for the next timed one. Not for an instance with no scheduled wakes (WAKE_INTERVAL_MINUTES=0) or a paused one
-    (its unread inbox wakes it after the resume, wake_gate). Another instance's message can wake the recipient at
+    waiting for the next timed one. This path requires a positive interval and an unpaused instance. At interval zero
+    message_wakes handles opted-in instance mail. Another instance's message on this path can wake the recipient at
     most once per wake interval. If it arrives sooner, queue it with not_before set to the last cycle start plus
     the recipient's wake interval. This paces replies between instances. The message is already delivered if
     asking for the wake fails."""
@@ -496,6 +509,73 @@ def event_wake(name: str, why: str, from_instance: bool = False) -> None:
             log(f"{name}: could not ask a wake for {why}: {type(e).__name__}: {e}")
         except Exception:
             pass
+
+
+def _message_wake_slot(now: datetime, st: dict, name: str) -> tuple[str, int] | None:
+    day = now.date().isoformat()
+    last = (st.get("message_wakes") or {}).get(name, {})
+    n = last.get("n", 0) if last.get("day") == day else 0
+    if n >= MESSAGE_WAKES_PER_DAY:
+        return None
+    cycle = (st.get("cycles") or {}).get(name)
+    latest = max((datetime.fromisoformat(at) for at in (cycle, last.get("at")) if at), default=None)
+    if latest is not None and now < latest + timedelta(minutes=MESSAGE_WAKE_MIN):
+        return None
+    # Include the whole second of the cycle stamp so a message delivered as the cycle starts cannot be missed.
+    return datetime.fromisoformat(cycle).strftime("%Y%m%d-%H%M%S-%f") if cycle else "", n
+
+
+def message_wakes(now: datetime, st: dict, names: list[str], children: dict) -> None:
+    """Ask for paced wakes at interval zero. `names` excludes paused and updating instances."""
+    from . import jobs, messages
+    senders = pending = deliveries = None
+    for name in names:
+        try:
+            if f"wake {name}" in children or wake_interval(name) is not None or not wake_on_messages(name):
+                continue
+            if (slot := _message_wake_slot(now, st, name)) is None:
+                continue
+            if pending is None:
+                pending = jobs.pending_wakes()
+            if name in pending:
+                continue
+            if senders is None:
+                senders = set(instance_names()) - {"operator"}
+            root = INSTANCES / name
+            for file in list_beneath(root, "inbox"):
+                match = re.fullmatch(r"(\d{8}-\d{6}-\d{6})-from-(.+)\.md", file)
+                if not match or match[1] < slot[0] or match[2] == name or match[2] not in senders:
+                    continue
+                sender = match[2]
+                if deliveries is None:
+                    # The inbox is instance-controlled. The broker logs these two kinds for peer deliveries;
+                    # a job or doorbell can use the same filename suffix, but logs a different kind.
+                    try:
+                        rows = messages.log_rows(SUP_DIR / messages.LOG_NAME)
+                    except FileNotFoundError:
+                        rows = []
+                    deliveries = {(r.get("to"), r.get("file"), r.get("from")) for r in rows
+                                  if r.get("kind") in ("note", "question")}
+                if (name, file, sender) not in deliveries or file_stamp(root, f"inbox/{file}") is None:
+                    continue
+                with editing_lock():
+                    # A manual cycle or another schedule writer may have run since the scheduler read st.
+                    fresh = _state()
+                    slot = _message_wake_slot(now, fresh, name)
+                    if slot is None or match[1] < slot[0]:
+                        break
+                    n = slot[1] + 1
+                    fresh.setdefault("message_wakes", {})[name] = {
+                        "day": now.date().isoformat(), "n": n, "at": now.isoformat()}
+                    _write_json(STATE, fresh)
+                if n == MESSAGE_WAKES_PER_DAY:
+                    log(f"{name}: reached the daily message wake cap ({n})")
+                jobs.request_wake(name, f"message from {sender}")
+                log(f"{name}: wake asked — message from {sender}")
+                break
+        except (Exception, SystemExit) as e:
+            with contextlib.suppress(Exception):
+                log(f"scheduler: {name}'s message wake failed — {type(e).__name__}: {e}")
 
 
 def commitment_wakes(now: datetime, st: dict, names: list[str], children: dict, errors: dict[str, str]) -> None:
@@ -589,7 +669,7 @@ def _scheduler_heartbeat(first: bool = False) -> None:
 
 
 def serve(poll_s: int = 30) -> int:
-    """The scheduler service: wake each instance on its own interval and run the nightly sleep, as child
+    """The scheduler service: handle timed and event wakes and run the nightly sleep, as child
     processes (an instance on a cloud model does not wait behind one on the local model); log every decision.
     Also warm the gate's shared supervisor tests for new commits (gate_warm) while the scheduler is not paused."""
     log(f"scheduler started (wakes per instance, WAKE_INTERVAL_MINUTES, default {WAKE_DEFAULT_MIN}; "
@@ -685,6 +765,7 @@ def serve(poll_s: int = 30) -> int:
                 except (Exception, SystemExit) as e:
                     log(f"{name}: wake reason not marked: {type(e).__name__}: {e}")
                 children[f"wake {name}"] = (_start(["wake", name]), time.monotonic())
+            message_wakes(now, st, names, children)
             commitment_wakes(now, st, names, children, commitment_errors)   # started by jobs.tick, once it is idle
             from . import jobs   # the instances' own plugins on their timers, and the wakes those jobs asked for
             jobs.tick(children, now, _start, instance_names(),
@@ -1299,10 +1380,12 @@ def autonomy(action: str) -> int:
         st, now = _state(), datetime.now()
         for name in instance_names():
             interval, last = wake_interval(name), (st.get("wakes") or {}).get(name)
-            nxt = "never (WAKE_INTERVAL_MINUTES=0)" if interval is None else (
+            nxt = "WAKE_INTERVAL_MINUTES=0" if interval is None else (
                 "due now" if not last or now - datetime.fromisoformat(last) >= interval
                 else f"next {(datetime.fromisoformat(last) + interval):%H:%M}")
-            every = f"every {_every(interval)}" if interval else "no wakes"
+            every = f"every {_every(interval)}" if interval else "no timed wakes"
+            if interval is None and wake_on_messages(name):
+                nxt += f" · wakes on messages (at most once per {MESSAGE_WAKE_MIN} min, {MESSAGE_WAKES_PER_DAY}/day)"
             cycle = (st.get("cycles") or {}).get(name)
             print(f"{name:10} {every:18} last cycle {cycle or 'never'} · {nxt}"
                   + (f"\n{'':10} last wake skipped: {skipped}" if (skipped := last_skip(name, st)) else ""))

@@ -642,7 +642,8 @@ def instance_live(live: dict, d: dict) -> Html:
         pairs.append(("now", (live["doing"], "strong")))
     if live.get("goal"):
         pairs.append(("goal", live["goal"]))
-    pairs.append(("wakes", f"every {d['wake']} min · next {live.get('next_wake', '?')}"))
+    next_wake = live.get("next_wake", "?")
+    pairs.append(("wakes", "no timed wakes" if next_wake == "never" else f"every {d['wake']} min · next {next_wake}"))
     from .web_actions import instance_buttons
     buttons = instance_buttons(live, delete=True) if live.get("name") else Html("")
     return join([rows(pairs), buttons])

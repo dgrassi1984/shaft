@@ -27,7 +27,7 @@ public struct SetupState: Codable, Equatable, Sendable {
     public var drive: String?
     /// The drive's editable text, which becomes `drive.md`.
     public var driveText = ""
-    /// `POST /setup/instance`'s `autonomy`: `own` (works on its own after the first reply) or `talk`.
+    /// The wizard's choice for after the first reply: `own`, `talk`, or `messages`.
     public var autonomy = "own"
     /// How far the Google setup (Access → Set up Google…) got: its stages done and the address typed. Never the
     /// client's JSON or anything in it: that goes to the server's `.env` on `shaft google client`'s stdin.

@@ -428,8 +428,23 @@ struct InstanceSettingsView: View {
                 if pausing { ProgressView().controlSize(.small) }
             }
             SettingTextRow(store: store, field: .wakeInterval, label: "Wake interval (minutes)")
+            if settings.wakeInterval.value == 0, settings.wakeOnMessages != nil {
+                savingRow(.wakeOnMessages) {
+                    Toggle(isOn: Binding(
+                        get: { store.settings?.wakeOnMessages?.value ?? false },
+                        set: { value in Task { await store.save(.wakeOnMessages, value: .bool(value)) } }
+                    )) {
+                        Text("Wake it when another instance writes", tableName: "MessageWake")
+                    }
+                }
+            }
         } header: { Text("Autonomy") } footer: {
             Text("0 means no scheduled wakes.").foregroundStyle(Color.textSecondary)
+            if settings.wakeInterval.value == 0, let wake = settings.wakeOnMessages {
+                Text("Messages from other instances can wake it at most once every \(wake.minMinutes) minutes and \(wake.perDay) times a day.",
+                     tableName: "MessageWake")
+                    .foregroundStyle(Color.textSecondary)
+            }
         }
         .listRowBackground(Color.elevated)
         Section {

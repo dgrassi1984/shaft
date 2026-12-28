@@ -183,7 +183,8 @@ def render_instance(snap, ui, width, height):
     if live.get("goal"):
         row("goal", live["goal"])
     row("model", f"{d['model']} via {d['via']} · effort {d['effort']}")
-    row("wakes", f"every {d['wake']} min · next {live.get('next_wake', '?')}")
+    next_wake = live.get("next_wake", "?")
+    row("wakes", "no timed wakes" if next_wake == "never" else f"every {d['wake']} min · next {next_wake}")
     row("tools off", ", ".join(d["tools_off"]) or "none")
     row("shared folders", d["shared"] or "none")
     row("mail", d["mail"] or "none")
