@@ -3,7 +3,6 @@ import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event
 from unittest.mock import patch
 
 from shaft import corrections, memory
@@ -87,7 +86,7 @@ class CorrectionKindsTest(unittest.TestCase):
         result = self.record("Wrong invoice date")
         self.assertTrue(result.startswith("ERROR: not recorded: kind"))
         self.assertIn("mistake, revision or update", result)
-        self.assertIn("Was it wrong when I did it, from what I had been told?", result)
+        self.assertIn("was it wrong when I did it, given what I could have known?", result)
         self.assertFalse((self.root / corrections.FILE).exists())
 
     def test_update_searches_only_current_facts_notes_and_skills(self):
@@ -96,10 +95,10 @@ class CorrectionKindsTest(unittest.TestCase):
             file = self.root / path
             file.parent.mkdir(exist_ok=True)
             file.write_text("- [2026-12-01 09:00] The report goes out on Tuesday. " + "x" * 170)
-        with patch.object(memory, "_semantic", return_value=[]), patch.object(memory, "search", wraps=memory.search) as search:
+        with patch.object(memory, "_embed") as embed:
             result = self.record("The report goes out on Tuesday.", kind="update",
                                  what_operator_said="The report now goes out on Friday.")
-        self.assertEqual(search.call_args.args[1], "The report goes out on Tuesday. The report now goes out on Friday.")
+        embed.assert_not_called()   # it answers at once, whatever the embedding service is doing
         passages = result.splitlines()[2:-1]
         self.assertEqual(len(passages), 4)
         self.assertIn("notes/report.md: - [2026-12-01 09:00] The report goes out on Tuesday.", result)
@@ -114,36 +113,27 @@ class CorrectionKindsTest(unittest.TestCase):
         self.assertIn("closed_by='fact'", result)
 
     def test_update_is_recorded_if_search_raises(self):
-        with patch.object(memory, "search", side_effect=OSError("search unavailable")):
+        with patch.object(memory, "corpus", side_effect=OSError("search unavailable")):
             result = self.record("The venue changed", kind="update")
         self.assertEqual(corrections.fold(self.root)[result.split()[1]]["kind"], "update")
         self.assertIn("In your next cycle or sleep", result)
 
-    def test_update_returns_while_search_is_stalled(self):
-        started, release = Event(), Event()
+    def test_a_retried_writeup_records_a_turn_once_whatever_kind_it_gives(self):
+        first = self.record("The venue changed", kind="mistake").split()[1]
+        self.assertEqual(self.record("The venue changed", kind=" Update "), f"correction {first} already recorded as mistake")
+        self.assertEqual(list(corrections.fold(self.root)), [first])
 
-        def stalled(*args, **kwargs):
-            started.set()
-            release.wait(2)
-            return [memory.Hit("notes/venue.md", "The old venue", 1)]
-
-        with patch.object(memory, "search", side_effect=stalled), patch.object(corrections, "EMBED_WAIT_S", 0.05):
-            try:
-                result = self.record("The venue changed", kind="update")
-                self.assertTrue(started.is_set())
-                self.assertEqual(corrections.fold(self.root)[result.split()[1]]["kind"], "update")
-                self.assertNotIn("The old venue", result)
-            finally:
-                release.set()
+    def test_a_refused_kind_is_named(self):
+        self.assertIn("kind 'complaint' is not", self.record("The venue changed", kind="complaint"))
 
     def test_update_reopens_only_updates_and_closes_without_what_failed(self):
         mistake = self.record("Wrong invoice date", kind="mistake").split()[1]
-        with patch.object(memory, "search", return_value=[]):
+        with patch.object(memory, "corpus", return_value=[]):
             first = self.record("The venue changed", kind="update", reopens="none").split()[1]
         refused = self.record("The venue changed again", kind="update", reopens=mistake)
         self.assertIn("ERROR: not recorded: reopens", refused)
         with patch.object(memory, "_embed", return_value=[[1, 0], [1, 0]]) as embed, \
-                patch.object(memory, "search", return_value=[]):
+                patch.object(memory, "corpus", return_value=[]):
             result = self.record("The venue changed again", kind="update")
         embed.assert_called_once_with(["The venue changed again The venue changed again",
                                        "The venue changed The venue changed"], query=False)
@@ -156,7 +146,7 @@ class CorrectionKindsTest(unittest.TestCase):
 
     def test_block_lists_five_newest_open_updates_after_mistakes(self):
         mistake = self.record("Wrong invoice date", kind="mistake").split()[1]
-        with patch.object(memory, "search", return_value=[]):
+        with patch.object(memory, "corpus", return_value=[]):
             updates = {
                 i: self.record(f"Old venue {i}\n" + "x" * 150, kind="update", reopens="none",
                                what_operator_said=f"New venue {i}",
@@ -165,8 +155,9 @@ class CorrectionKindsTest(unittest.TestCase):
             }
         corrections.close(self.root, {"id": updates[7], "closed_by": "fact", "evidence": "Updated venue fact"}, NOW)
         block = corrections.block(self.root, NOW)
-        mistakes, rows = block.split("\nUpdates to bring into my facts and notes\n")
+        mistakes, rows = block.split("\nUpdates to bring into my facts and notes, the 5 newest\n")
         self.assertIn(mistake, mistakes)
+        self.assertLess(mistakes.index("Open updates: 7"), mistakes.index(mistake))
         self.assertEqual([row.split()[1] for row in rows.splitlines()], [updates[i] for i in (6, 5, 4, 3, 2)])
         self.assertIn("… -> New venue 6", rows)
         self.assertIn("reopened 0 of 1 in 7 days", block)

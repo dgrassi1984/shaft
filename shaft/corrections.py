@@ -6,6 +6,7 @@ import math
 import re
 import threading
 from datetime import datetime, timedelta
+from itertools import islice
 from pathlib import Path
 
 from .tools import _spec
@@ -15,7 +16,7 @@ CLOSED_BY = ("fact", "code", "test", "not_accepted")
 ID = re.compile(r"k\d{4}-\d{4}-[1-9]\d*")
 FIELDS = ("what_was_wrong", "what_operator_said", "when", "conversation")
 KINDS = ("mistake", "revision", "update")
-KIND_TEST = "Was it wrong when I did it, from what I had been told? yes: mistake; no: update"
+KIND_TEST = "Was it wrong when I did it, given what I could have known? yes: mistake; no: update"
 REOPEN_WINDOW = timedelta(days=7)
 # Cosine between embeddings of two corrections (what was wrong + what the operator said). Measured on one instance's
 # corrections of 2026-11-03..12-01: of 20 pairs it had linked by hand, 4 scored >= 0.75 and 7 >= 0.70; of 2,692 other
@@ -138,21 +139,19 @@ def _similar_reopen(item: dict, when: datetime, items: dict[str, dict]) -> tuple
 
 
 def _update_guidance(root: Path, item: dict) -> str:
+    """The passages an update may make stale. By words only: a search by meaning can wait minutes on a stalled service,
+    and left behind on a thread it would share the memory index with the cycle's own searches."""
     from . import memory
-    sources = ("fact, ", "notes/", "skills/")
-    passages = []
-
-    def search():
-        try:
-            hits = memory.search(root, _topic(item), k=5, where=lambda source: source.startswith(sources))
-            passages.extend(f"{hit.source}: {' '.join(hit.text.split())[:160]}" for hit in hits[:5])
-        except Exception:   # the update is already recorded
-            pass
-
-    worker = threading.Thread(target=search, daemon=True)
-    worker.start()
-    worker.join(EMBED_WAIT_S)
-    lines = "\nClosest passages to check:\n" + "\n".join(passages) if passages and not worker.is_alive() else ""
+    lines = ""
+    try:
+        docs = memory.corpus(root)
+        ranked = (docs[i] for i in memory._bm25(docs, _topic(item)))
+        found = list(islice((doc for doc in ranked if doc[0].startswith(("fact, ", "notes/", "skills/"))), 5))
+        if found:
+            lines = "\nClosest passages to check:\n" + "\n".join(
+                f"{source}: {' '.join(text.split())[:160]}" for source, text in found)
+    except Exception:   # the update is already recorded
+        pass
     return (lines + "\nIn your next cycle or sleep, record the new fact with remember(fact, source, supersedes) "
             "when it replaces an old one or remember(fact, source) when it is new, "
             "correct the affected notes, skills and self-model passages, then close in sleep with "
@@ -168,8 +167,10 @@ def record(root: Path, args: dict, conversation: str, now: datetime) -> str:
     item = {k: args.get(k) for k in FIELDS}
     item["conversation"] = conversation
     kind = args.get("kind")
+    kind = kind.strip().lower() if isinstance(kind, str) else kind
     if kind not in KINDS:
-        return f"ERROR: not recorded: kind is required and must be mistake, revision or update. {KIND_TEST}."
+        return (f"ERROR: not recorded: kind {str(kind)[:60]!r} is not mistake, revision or update. For an edit to a draft "
+                f"in progress: revision. Otherwise: {KIND_TEST[0].lower()}{KIND_TEST[1:]}.")
     item["kind"] = kind
     if isinstance(item["when"], str):   # copied from a transcript label: "[2026-10-29T14:08:39]"
         item["when"] = item["when"].strip().removeprefix("[").removesuffix("]").strip()
@@ -182,8 +183,8 @@ def record(root: Path, args: dict, conversation: str, now: datetime) -> str:
                 "like 2026-10-29T14:08:39")
     items = fold(root)
     for it in items.values():   # a writeup retried after interruption records the same turn only once
-        if all(it[k] == item[k] for k in (*FIELDS, "kind")):
-            return f"correction {it['id']} already recorded"
+        if all(it[k] == item[k] for k in FIELDS):   # whatever kind the retry gives it
+            return f"correction {it['id']} already recorded" + (f" as {it['kind']}" if it["kind"] != kind else "")
     previous = args.get("reopens")
     auto_linked = hint = None
     if previous == "none":
@@ -325,11 +326,12 @@ def block(root: Path, now: datetime) -> str:
                         f"; operator said: {it['what_operator_said']}")
             if (earlier := by_id.get(it["reopens"])) is not None:   # side by side: what the earlier fix was (#11)
                 rows.append(f"  - reopens {line(earlier)}")
-        rows = [counts, f"Open revisions: {revisions}", *(rows or ["(none open)"])]
         updates = sorted((it for it in items if it["kind"] == "update" and it["status"] == "open"),
                          key=lambda it: _at(it["when"]))
-        if updates:
-            rows.append("Updates to bring into my facts and notes")
+        rows = [counts, f"Open revisions: {revisions}",
+                *([f"Open updates: {len(updates)}"] if updates else []), *(rows or ["(none open)"])]
+        if updates:   # last: a long list of mistakes may cut them off the prompt, never their count
+            rows.append("Updates to bring into my facts and notes" + (", the 5 newest" if len(updates) > 5 else ""))
             rows.extend(f"- {it['id']} ({it['when'][:16]}): {_cut(it['what_was_wrong'], 100)} -> "
                         f"{_cut(it['what_operator_said'], 100)}" for it in reversed(updates[-5:]))
         return "\n".join(rows)

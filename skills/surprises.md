@@ -45,10 +45,10 @@ wrong, by tool and by topic, and which surprises keep coming back.
 
 Operator corrections have their own append-only ledger, `memory/corrections.jsonl`.
 The conversation writeup records them with `record_correction` and a required kind. Use `revision` for a draft edit.
-Was it wrong when I did it, from what I had been told? Yes means `mistake`. No means `update` for a new instruction,
+Was it wrong when I did it, given what I could have known? Yes means `mistake`. No means `update` for a new instruction,
 changed plan or preference, or newer fact. The same correction of the same kind within seven days
-names its earlier id in `reopens`. Open corrections and the seven-day reopened count appear in live
-and sleep prompts. They stay open until sleep calls `close_correction(id, closed_by, evidence)`.
+names its earlier id in `reopens`. Open mistakes, their seven-day reopened count, the number of open
+revisions and updates and the five newest updates appear in live and sleep prompts. They stay open until sleep calls `close_correction(id, closed_by, evidence)`.
 Use `fact` after remember or rewrite_facts citing the correction, `code` after a commit or plugin
 change, `test`, or `not_accepted` with a reason. Evidence names the episode, commit or fact.
 A mistake that reopens an earlier one is shown next to it, and closes only with `what_failed`: what in the
