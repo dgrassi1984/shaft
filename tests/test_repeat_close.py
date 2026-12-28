@@ -13,7 +13,7 @@ FINISH = ("finish_cycle", {})
 
 
 class RepeatCloseTest(unittest.TestCase):
-    def cycle(self, *turns, **args):
+    def cycle(self, *turns, same_turns=0, **args):
         """Run turns of calls; returns the outcome, the tools offered per turn and the messages of the last turn."""
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         turns, self.offered, self.told, self.finished = list(turns), [], [], []
@@ -22,7 +22,7 @@ class RepeatCloseTest(unittest.TestCase):
             self.offered.append({t["function"]["name"] for t in tools} if tools else None)
             self.told.append([dict(m) for m in messages])
             calls = turns.pop(0)
-            return Reply("", tool_calls=[{"id": f"{len(turns)}-{i}", "name": n, "arguments": json.dumps(a)}
+            return Reply("", same_turn=len(self.offered) <= same_turns, tool_calls=[{"id": f"{len(turns)}-{i}", "name": n, "arguments": json.dumps(a)}
                                          for i, (n, a) in enumerate(calls)])
 
         spec = {"type": "function", "function": {"name": "finish_cycle", "parameters": {"type": "object",
@@ -50,6 +50,14 @@ class RepeatCloseTest(unittest.TestCase):
                 self.assertEqual(len(self.offered), 4)
                 self.assertEqual(self.finished, [])
                 self.assertEqual(out.ended_by, "repeating" if last else "answer")
+
+    def test_a_finish_before_the_repeat_still_counts(self):
+        out = self.cycle([LIST], [LIST], [LIST], [FINISH, LIST], close_on_repeat=True)
+        self.assertEqual(out.ended_by, "control")
+
+    def test_after_an_unfinished_plan_turn_the_closing_turn_is_a_new_one(self):
+        out = self.cycle([LIST], [LIST], [LIST], [FINISH], same_turns=3, close_on_repeat=True)
+        self.assertEqual((out.ended_by, out.steps), ("control", 2))
 
     def test_without_it_the_third_call_ends_the_run(self):   # a sleep: the supervisor runs it again
         out = self.cycle([LIST], [LIST], [LIST], [FINISH])

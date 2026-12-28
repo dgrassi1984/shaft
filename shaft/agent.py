@@ -402,7 +402,7 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
                 if repeats >= REPEAT_LIMIT:
                     messages.append({"role": "tool", "tool_call_id": c["id"], "content": REPEATED_STOP})
                     if last or not (wrap_up and close_on_repeat):   # nothing to close, or it repeated in the turn given to close
-                        return ended("repeating")
+                        return ended("control" if stop else "repeating")
                     stuck = True
                     continue
                 messages.append({"role": "tool", "tool_call_id": c["id"], "content": REPEATED.format(name=c["name"])})
@@ -441,6 +441,9 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
             messages.append({"role": "tool", "tool_call_id": c["id"], "content": result})
         if stop:
             return ended("control")
+        if stuck and same_turn:   # the closing turn is a new model turn: this one counts, and its allowance is its own
+            step += 1
+            uncounted = 0
         _unsummarise(messages, summary)
         before = messages[-1]["content"]
         if ledger:
