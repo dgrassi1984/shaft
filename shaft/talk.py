@@ -325,15 +325,25 @@ def _spoken_manner(request: dict) -> str:
     return manner[:4000] if request.get("voice") is True and isinstance(manner, str) else ""
 
 
+def _surface_context(operator: str, request: dict, surface_state: dict) -> tuple[str, dict]:
+    if "surface" in request:
+        surface_state["surface"] = True
+    elif not surface_state.get("surface"):
+        return "", {}
+    surface = request.get("surface")
+    return prompts.surface_note(operator, surface), {"surface": prompts.surface_on(surface)}
+
+
 class Interjections:
     """Messages the operator sends while I am still replying: the supervisor appends them, one JSON line each, to
     .tmp/interject-<talk id>.jsonl. Each call returns the ones I have not taken yet as user messages, logged as part
     of this conversation and announced to the supervisor (heard), which counts them to know which got my reply."""
 
-    def __init__(self, cfg, state: State, talk_id: str, app: str, view):
+    def __init__(self, cfg, state: State, talk_id: str, app: str, view, surface_state: dict | None = None):
         ok = re.fullmatch(r"[\w-]{1,64}", talk_id)
         self.path = state.root / ".tmp" / f"interject-{talk_id}.jsonl" if ok else None
         self.cfg, self.state, self.talk_id, self.app, self.view = cfg, state, talk_id, app, view
+        self.surface_state = {} if surface_state is None else surface_state
         self.taken = 0
         self.heard: list[str] = []
 
@@ -351,16 +361,19 @@ class Interjections:
                 break                                   # still being written: next step
             self.taken += 1
             manner = _spoken_manner(sent)
+            surface_note, surface = _surface_context(self.cfg.OPERATOR_NAME, sent, self.surface_state)
             self.state.append_episode({"kind": "talk", "talk_id": self.talk_id, "role": "user", "content": text,
-                                       "via": self.app, "interjected": True,
+                                       "via": self.app, "interjected": True, **surface,
                                        **({"manner": manner} if manner else {}),
                                        **({"voice": True} if sent.get("voice") is True else {})})   # spoken
             self.view.heard(text)
             self.heard.append(text)
             note = f"[{self.cfg.OPERATOR_NAME} sent this while you were still replying]\n\n"
-            if manner:
+            context = "\n\n".join(filter(None, (prompts.MANNER_NOTE.format(lines=manner) if manner else "",
+                                               surface_note)))
+            if context:
                 note = prompts.TURN_CONTEXT.format(operator=self.cfg.OPERATOR_NAME,
-                                                   context=prompts.MANNER_NOTE.format(lines=manner)) + note
+                                                   context=context) + note
             new.append({"role": "user", "content": images.with_attached(
                 note + text + corrections.closest(self.state.root, text), self.state.root, listed_in=text)})
         return new
@@ -526,6 +539,7 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
     unasked = dict(held) if held is not None else None
     voice = request.get("voice") is True
     spoken = {"voice": True} if voice else {}
+    surface_state = {} if held is None else held
     view = JsonView()
     talk_id = str(request.get("talk_id") or uuid.uuid4().hex[:12])
     app = request.get("client") or "an app"
@@ -544,15 +558,18 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
         asked = dialogue[-1]["content"]
         said_before = _words(dialogue)
         manner = _spoken_manner(request)
-        manner_note = "\n\n".join([*([prompts.MANNER_NOTE.format(lines=manner)] if manner else []),
-                                   *([prompts.TONE_REMINDER] if voice and request.get("tones") is True else [])])
+        surface_note, surface = _surface_context(cfg.OPERATOR_NAME, request, surface_state)
+        notes = (prompts.MANNER_NOTE.format(lines=manner) if manner else "",
+                 prompts.TONE_REMINDER if voice and request.get("tones") is True else "", surface_note)
+        message_context = "\n\n".join(filter(None, notes))
         laps = [time.monotonic()]
         told = {k: held[k] for k in ONCE if k in held} if held is not None else {}
         try:
             if held is not None:
-                now = _turn_context(cfg, state, talk_id, held, _app_rules(request, held)[1], manner_note)
+                now = _turn_context(cfg, state, talk_id, held, _app_rules(request, held)[1], message_context)
             else:
-                now = prompts.TURN_CONTEXT.format(operator=cfg.OPERATOR_NAME, context=manner_note) if manner_note else ""
+                now = (prompts.TURN_CONTEXT.format(operator=cfg.OPERATOR_NAME, context=message_context)
+                       if message_context else "")
             laps.append(time.monotonic())
             recalled = memory.recall(state.root, asked,
                                      shown=system + "\n" + now + "\n".join(m["content"] for m in dialogue))
@@ -565,7 +582,7 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
             # Recorded after the searches: the record is itself memory, and written first it made what `prepare` had
             # already ranked stale. Recorded whatever they met: the operator said it.
             state.append_episode({"kind": "talk", "talk_id": talk_id, "role": "user", "content": asked,
-                                  "via": app, **spoken, **({"manner": manner} if manner else {})})
+                                  "via": app, **spoken, **surface, **({"manner": manner} if manner else {})})
         lost = held.get("lost") if voice and held is not None else None
         view.prepared(**{name: round(b - a, 2) for name, a, b in zip(("context_s", "recall_s", "corrections_s"),
                                                                      laps, laps[1:])},
@@ -575,7 +592,7 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
     turn = [{"role": "system", "content": system}, *_opened(held, system, toolbox, dialogue)]
     sent = turn[1:]              # the reply adds its tool calls and their results to `turn`
     log_start = len(toolbox.log)
-    interjections = Interjections(cfg, state, talk_id, app, view)
+    interjections = Interjections(cfg, state, talk_id, app, view, surface_state)
     after = (held.pop("after", None) or "") if held is not None else ""
     fresh = held is not None and held.pop("fresh", False) and cfg.LLM_MODEL.partition("/")[0] in SESSION_CHANNELS
     if held is not None:
@@ -642,7 +659,7 @@ def _section_now(cfg, name: str, value: str) -> str:
     return prompts.cut(text, budget, where, keep) if budget and keep in ("head", "tail") else text
 
 
-def _turn_context(cfg, state: State, talk_id: str, held: dict, threads: str = "", manner_note: str = "") -> str:
+def _turn_context(cfg, state: State, talk_id: str, held: dict, threads: str = "", message_context: str = "") -> str:
     """What a voice session's kept system prompt cannot say (answer, `held`), read again at every reply: the time; at
     the first reply what I did since my last conversation (as a one-reply prompt says it); later, the journal entries
     and inbox messages that came while the session was quiet (a cycle runs in the pauses), and the unwritten
@@ -689,8 +706,8 @@ def _turn_context(cfg, state: State, talk_id: str, held: dict, threads: str = ""
     elif not key and held.get("location"):
         parts.append(prompts.LOCATION_GONE.format(operator=cfg.OPERATOR_NAME))
     held["location"] = key
-    if manner_note:
-        parts.append(manner_note)
+    if message_context:
+        parts.append(message_context)
     return prompts.TURN_CONTEXT.format(operator=cfg.OPERATOR_NAME, context="\n\n".join(parts))
 
 
@@ -799,14 +816,17 @@ ONCE = ("journal", "inbox", "unwritten", "location")
 
 def _as_before(held: dict, before: dict | None) -> None:
     """A reply stopped before the model was asked anything changed nothing: neither what the open session has read nor
-    what was told in it. `lost` stays: it is told to the supervisor once."""
+    what was told in it. Keep diagnostics and whether the client has sent a screen."""
     lost = held.get("lost")
+    surface = held.get("surface")
     held.clear()
     held.update(before or {})
     held.pop("lost", None)
     held.pop("prepared", None)       # used: what the prompt shows is checked again
     if lost:
         held["lost"] = lost
+    if surface:
+        held["surface"] = True
 
 
 def _mark(content) -> str:
