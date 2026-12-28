@@ -365,6 +365,31 @@ share as Viewer when it need not edit. Files shared with it by others are writte
 
 Source: [Drive scope bundle](../supervisor/google.py).
 
+## Devices in their maker's cloud (`shaft secret <name> devices …`)
+
+An instance can read, and command if you allow it, a device whose maker's cloud talks to it over MQTT. SHAFT has no code
+for any one service: the instance studies the service and writes a recipe. Nothing ever connects to your local network.
+The rules are in [Cloud devices](safety.md#cloud-devices).
+
+1. Ask the instance to set the service up. It writes the recipe with `secret_login(…, mqtt=…)` (`mqtt="help"` gives it
+   the format) and checks it with `test`, on invented values.
+2. In the app, open the instance's Settings → Keys. Read the servers and what each action sends, then type your user
+   name and password. In a terminal: `shaft secret example login roverbot`.
+3. Pick the devices, and turn on commands only if you want them. In a terminal: `shaft secret example devices roverbot`
+   lists them, and `--allow <id>` with `--commands on` or `off` chooses.
+4. The instance calls `cloud_read("roverbot", "status")`, from a plugin too, and gets
+   `{"status": "ok", "result": …}`, `{"status": "error", …}` or `{"status": "unavailable", …}`.
+
+To check where it went, look at the panel's *internet* row or `.supervisor/egress/<name>.jsonl`: each line has the host,
+the port and the address. To stop it, turn the devices off, or delete the login.
+
+What does not work: a service that signs in only with a code by e-mail or in a browser, MQTT without TLS, client
+certificates, messages the service sends by itself, and answers that are not JSON (maps, pictures). Many services limit
+sign-ins and requests per account: SHAFT keeps the session and slows down after refusals.
+
+Sources: [session, grant and calls](../supervisor/cloud.py), [recipe format](../supervisor/cloud_format.py),
+[MQTT](../supervisor/mqtt.py).
+
 ## Calendar (`shaft calendar …`)
 
 For instances with the ask-first switch on, the [action classes](safety.md#operator-action-classes)

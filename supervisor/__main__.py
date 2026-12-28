@@ -831,12 +831,23 @@ def cmd_orders(name: str, action: str | None, value: list[str], via: str = "cli"
     return 0
 
 
+def _print_cloud(now: dict) -> None:
+    """What a cloud login does, before the operator approves it or picks its devices."""
+    print(f"servers: {', '.join(now['servers'])}, over the internet only")
+    for a in now["actions"]:
+        print(f"  {a['kind']} {a['name']}: {a['about']}\n    sends {a['sends']}"
+              + ("\n    called a read, but what it sends may do more than ask: check it" if a["unsure"] else ""))
+    print("what else is sent, and how:")
+    for line in now["wire"]:
+        print(f"  {line}")
+
+
 def cmd_secret(args) -> int:
     """Give an instance a key without it passing through a conversation (and so through transcripts, journal
     write-ups and, for a cloud-brained instance, the provider's prompt)."""
     from .core import (GoogleKeyRefused, KeyExists, KeyStoreUnreadable, UnsafePath, SECRET_NAME_RE,
                        delete_secret, describe_key, is_google_key, read_secrets, store_secret, validate_secret)
-    from . import logins
+    from . import cloud, logins
 
     def fail(code, message, status=1):
         if args.json:
@@ -895,10 +906,15 @@ def cmd_secret(args) -> int:
                 return fail("not_found", f"{args.name} has asked for no login named {args.key}.")
             asked = logins.shown(entry)
             approved = args.digest or asked["digest"]
+            if args.json and asked.get("cloud") and not args.cloud:   # an older app cannot show what it would approve
+                return fail("refused", "This login is for cloud devices: update the SHAFT app to read what it does before "
+                                       "you approve it.")
             if sys.stdin.isatty():
                 print(f"{args.name}'s login {args.key} would send, only to {', '.join(asked['hosts'])}:")
                 for line in asked["uses"]:
                     print(f"  {line}" + (f" of {asked['url']}" if asked["url"] else ""))
+                if asked.get("cloud"):
+                    _print_cloud(asked["cloud"])
                 keep = "; blank keeps the one stored" if entry.get("recipe") else ""
                 typed = {"username": input(f"user name{keep}: ") if "username" in asked["needs"] else "",
                          "password": getpass.getpass(f"password (not echoed{keep}): ")}
@@ -915,8 +931,11 @@ def cmd_secret(args) -> int:
                 return fail("not_found", f"{args.name} has asked for no login named {args.key}.")
             log(f"{args.name}: operator filled in its login {args.key} for {', '.join(asked['hosts'])}")
             try:                                 # now, so a wrong password shows here and not in the instance's next run
-                logins.session(args.name, root, args.key)
-            except logins.NotReady as e:
+                if on_cloud := bool(cloud.live(read_secrets(root).get(args.key))):
+                    cloud.ready(args.name, root, args.key)
+                else:
+                    logins.session(args.name, root, args.key)
+            except (logins.NotReady, cloud.Unavailable) as e:
                 if not args.json:
                     print(f"saved, but {e}", file=sys.stderr)
                     return 1
@@ -924,7 +943,46 @@ def cmd_secret(args) -> int:
                 return listing(None if (store.get(args.key) or {}).get("problem") else str(e))
             if args.json:
                 return listing()
+            if on_cloud:
+                print(f"stored: now choose the devices, with shaft secret {args.name} devices {args.key}")
+                return 0
             print(f"stored: {args.name} can use it as http_request(auth={args.key!r}); it never sees the password")
+            return 0
+        if args.action == "devices":
+            entry = read_secrets(root, strict=True).get(args.key)
+            if not cloud.live(entry):
+                return fail("not_found", f"{args.name} has no approved cloud login named {args.key}.")
+            if args.allow is None:
+                if args.commands:
+                    return fail("bad_request", "--commands goes with --allow.", 2)
+                warning = None
+                try:
+                    cloud.ready(args.name, root, args.key, look=True)
+                except (logins.NotReady, cloud.Unavailable) as e:
+                    warning = str(e)
+                if args.json:
+                    return listing(warning)
+                if warning:
+                    print(warning, file=sys.stderr)
+                now = cloud.shown(read_secrets(root)[args.key])
+                if not now:
+                    return fail("not_found", f"{args.name} has no approved cloud login named {args.key}.")
+                _print_cloud(now)
+                for d in now["devices"]:
+                    print(f"[{'x' if d['allowed'] else ' '}] {d['id']}  {d['name']}")
+                print(f"commands: {'allowed' if now['commands'] else 'not allowed'}")
+                return 1 if warning else 0
+            ids = [] if args.allow.strip() in ("", "none") else [i.strip() for i in args.allow.split(",") if i.strip()]
+            try:
+                cloud.set_grant(root, args.key, ids, args.commands == "on", args.digest or logins.digest(entry["recipe"]))
+            except KeyError:
+                return fail("not_found", f"{args.name} has no approved cloud login named {args.key}.")
+            log(f"{args.name}: operator allowed {len(ids)} device{'s' * (len(ids) != 1)} of its login {args.key}, commands "
+                f"{'on' if args.commands == 'on' else 'off'}")
+            if args.json:
+                return listing()
+            print(f"{args.name} may use {', '.join(ids) or 'no device'} of {args.key}, "
+                  + ("commands too" if args.commands == "on" else "to read only"))
             return 0
         value = getpass.getpass(f"value for {args.name}'s key {args.key} (not echoed): ") if sys.stdin.isatty() \
             else sys.stdin.read().removesuffix("\n").removesuffix("\r")
@@ -3146,8 +3204,8 @@ def main(argv: list[str]) -> int:
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("secret", help="an instance's own keys: give it one (value read from your terminal), list, delete")
     p.add_argument("name")
-    p.add_argument("action", choices=["set", "login", "google", "list", "delete"],
-                   help="login: fill in a user name and password it asked for (secret_login); google: its own Google account, signed in in your browser (google <key> <address> --client)")
+    p.add_argument("action", choices=["set", "login", "devices", "google", "list", "delete"],
+                   help="login: fill in a user name and password it asked for (secret_login); devices: the devices of a cloud login: see them, choose which it may use (--allow) and whether it may command them (--commands); google: its own Google account, signed in in your browser (google <key> <address> --client)")
     p.add_argument("key", nargs="?")
     p.add_argument("address", nargs="?", help="google: the instance's own Google address (never one of yours)")
     p.add_argument("--hosts", default="", help="comma-separated hosts the key may be sent to (google: from the scope)")
@@ -3161,7 +3219,11 @@ def main(argv: list[str]) -> int:
     p.add_argument("--refuse-existing", action="store_true", help="set: refuse a name that already exists")
     p.add_argument("--protect-google", action="store_true", help="set: refuse to replace a Google login or a login "
                                                                  "with a password")
+    p.add_argument("--allow", default=None, help="devices: comma-separated ids of the devices it may use, or 'none'")
+    p.add_argument("--commands", choices=["on", "off"], default=None,
+                   help="devices: with --allow, whether it may also command them (default off: it only reads)")
     p.add_argument("--digest", default="", help=argparse.SUPPRESS)   # login: what the app showed when it was filled in
+    p.add_argument("--cloud", action="store_true", help=argparse.SUPPRESS)   # login: the app showed its cloud part
     p = sub.add_parser("share", help="folders of yours an instance may read (read-only, each seen as shared/<name>/): "
                                      "give folders to add them; 'off <folder>' removes one, 'off' alone all")
     p.add_argument("name")

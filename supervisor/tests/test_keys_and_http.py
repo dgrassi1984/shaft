@@ -422,6 +422,9 @@ class InstanceSideTest(unittest.TestCase):
                 self.assertIn(tool, tools.STATE_CHANGING)
                 self.assertEqual(cards.family(tool, "{}"), tool)
                 self.assertTrue(surprises.INWARD.search(f"{tool} did not answer"))
+        self.assertLessEqual({"cloud_read", "cloud_command"}, llm.CODE_TOOLS)   # device ids are never respaced
+        self.assertIn("cloud_command", tools.STATE_CHANGING)
+        self.assertNotIn("cloud_read", tools.STATE_CHANGING)
 
     def test_key_values_stay_out_of_the_tool_log_and_git(self):
         sys.path.insert(0, str(self.TEMPLATE))

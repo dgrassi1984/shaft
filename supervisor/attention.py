@@ -46,6 +46,7 @@ TOOL_SOURCES = {
     "delegate_coding": ("coder",), "job_fixed": ("jobs",), "work_done": ("works",),
     **{t: ("apple_reminders",) for t in ("apple_reminders_read", "apple_reminders_add",
                                          "apple_reminders_update", "apple_reminders_delete")},
+    "cloud_read": ("devices",), "cloud_command": ("devices",),
     **{t: ("ssh",) for t in ("ssh_hosts", "ssh_run", "ssh_copy", "ssh_approved")},
     "action_approved": ("shortcuts", "apple_reminders"),
     "shortcut_list": ("shortcuts",), "shortcut_run": ("shortcuts",),

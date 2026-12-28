@@ -2758,7 +2758,8 @@ verb's **stdin**, never into its arguments, a log line or an answer.
 | POST | `/access/<n>` | `{grant, action, alias?, what?, all?, writable?, signed?, unfiled?}` | 200, the fresh access object, with `granted` after a folder grant (§18.6) |
 | GET | `/keys/<n>` | | 200, `{"keys": [key]}` (§18.6.1) |
 | POST | `/keys/<n>` | `{name, value, hosts, header?, scheme?, replace?}` | 200, the fresh keys object (§18.6.1) |
-| POST | `/keys/<n>/login` | `{name, digest, username?, password?}` | 200, the fresh keys object, with `warning` when the service could not be reached (§18.6.1) |
+| POST | `/keys/<n>/login` | `{name, digest, username?, password?, cloud?}` | 200, the fresh keys object, with `warning` when the service could not be reached (§18.6.1) |
+| POST | `/keys/<n>/devices` | `{name}` or `{name, digest, devices, commands}` | 200, the fresh keys object: asks the service for a cloud login's devices, or keeps the operator's choice (§18.6.1) |
 | POST | `/keys/<n>/delete` | `{name}` | 200, the fresh keys object (§18.6.1) |
 | GET | `/orders/<n>` | | 200, the orders object (§18.6.2) |
 | POST | `/orders/<n>` | `{text}` | 200, the fresh orders object (§18.6.2) |
@@ -3054,6 +3055,7 @@ what waits for them, or what is in use when nothing does:
 | `hosts` | [str] | the hosts it may be sent to (the row's own `hosts` are the approved ones, empty while waiting) |
 | `digest` | str | names exactly what was shown |
 | `problem` | str or null | why the last sign-in did not work |
+| `cloud` | object, only for [cloud devices](safety.md#cloud-devices) | the devices and what may be done with them (below) |
 
 `POST /keys/<n>/login` takes `{"name", "digest", "username"?, "password"?}` and runs `secret <n> login <key> --json` with
 the values on stdin. Saving approves what `digest` names: if the instance has changed it since, the answer is
@@ -3062,8 +3064,20 @@ the values on stdin. Saving approves what `digest` names: if the instance has ch
 service's words in `problem`; `warning` says the service could not be reached. An unknown login is `404 not_found`.
 `POST /keys/<n>` never replaces a login (`409 refused`).
 
+A login for cloud devices also has `cloud`: `{"servers": ["host:port"], "wire": [str], "actions":
+[{"name", "kind": "read"|"command", "about", "sends", "unsure"}], "devices": [{"id", "name", "allowed"}], "commands":
+bool}`. `sends` is the message as it goes out, with what changes each time in ‹›; `wire` is everything else the recipe
+sends or uses, a line each: the requests after the sign-in with their headers, how values are made, the topics and the
+bytes around the message. `unsure` marks a read with a word that does not start by asking (get, read, status…). `devices` is empty until the first sign-in. Show `servers`, `actions` and `wire` before the password is
+saved: the digest covers them. `POST /keys/<n>/login` then also takes `"cloud": true`, which says they were shown;
+without it a login for cloud devices is `409 refused`, so an older app cannot approve what it does not show.
+
+`POST /keys/<n>/devices` with `{"name"}` alone asks the service for the devices again (`secret <n> devices <key> --json`;
+`warning` says it could not). With `digest`, `devices` (the ids allowed, all of them) and `commands` it keeps the
+operator's choice; a recipe changed since is `409 changed`, and an id not on the account is `400 bad_request`.
+
 `POST /keys/<n>/delete` takes `{"name": str}` and runs `secret <n> delete <key> --json`. A missing key is
-`404 not_found`. The POSTs return the fresh keys object. All four routes answer `409 refused` in the verb's words
+`404 not_found`. The POSTs return the fresh keys object. All five routes answer `409 refused` in the verb's words
 if the store cannot be read. Values never appear in arguments, logs, answers or errors. A server without these
 routes answers `404 not_found`. The app says "This needs a newer SHAFT server."
 
