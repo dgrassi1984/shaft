@@ -16,7 +16,8 @@ Before I choose, I see the operator's messages whole, queued work, event prepara
 other inbox messages (INBOX_CHARS), and a slate of up to six candidate goals from my records (slate.py, GOAL_SLATE).
 The supervisor also tells me which of my work in front of me belongs to the operator's groups, with their context.
 declare_intent adds where the judge found my newest similar
-goal that fell short first went wrong (forecast.first_error, FIRST_ERROR).
+goal that fell short first went wrong (forecast.first_error, FIRST_ERROR). With WORKSPACE=off it also recalls
+what my memory holds about the goal and success criterion.
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ import json
 import os
 import re
 import shutil
+from collections import Counter
 
 from . import (agent, background, base_rate, broker, cards, clock, commitments, forecast, images, improvements, loopguard, memory,
                pausing, projects, prompts, recovery, slate, surprises, workspace, x_probes)
@@ -124,7 +126,7 @@ MORE_RESERVE = 200         # room the budget keeps for the line that counts the 
 def headers(text: str) -> tuple[list[tuple[str, str]], str]:
     """A delivered message's header lines (From, Kind, Date, …: everything above the first blank line, when every
     line there is one) and its body."""
-    head, sep, body = text.strip().partition("\n\n")
+    head, sep, body = text.lstrip().partition("\n\n")
     fields = []
     for line in head.splitlines() if sep else []:
         key, colon, value = line.partition(":")
@@ -305,7 +307,7 @@ def read_whole(state: State, entries: list[dict]) -> list[str]:
 
 
 def inbox_whole(messages: list[tuple[str, str]]) -> str:
-    """Every message whole: what retrieval at a cycle's start is about, and where its attached images are listed."""
+    """Every message whole, including the lines listing attached images."""
     return "\n\n".join(f"### {name}\n{text.strip()}" for name, text in messages)
 
 
@@ -330,25 +332,97 @@ def opening(cfg, state: State, toolbox: Toolbox) -> str:
     return system
 
 
-def sources(state: State, inbox: list[tuple[str, str]]) -> tuple[str, str, str]:
-    """My improvement plan, my goals, and what retrieval at a cycle's start is about: both, and my messages."""
+FRAME_LAST = 20     # a program's note is compared with this many earlier ones from the same sender
+FRAME_BYTES = 20_000   # what is read of each of them
+_ID = re.compile(r"(?=\w*\d[^\W\d])[\w/]{8,}|^\w+/\w{8,}$")   # a handle or an id says nothing a search can use
+_SENDER = re.compile(r"^[\d-]+-from-(.+)$")   # of a message's file name
+
+
+def _word(token: str) -> str:
+    """A token as it recurs from one note to the next: 2026-12-05 and 2026-12-06 are the same word."""
+    return re.sub(r"\d+", "#", token.strip(".,;:!?()[]{}<>\"'«»“”‘’·—–-").casefold())
+
+
+def _sender(name: str) -> str:
+    return m[1] if (m := _SENDER.match(name)) else ""
+
+
+def _frame(state: State, sender: str, before: str) -> tuple[Counter, int]:
+    """How many of the sender's last notes say each word, and how many notes those are. One that cannot be read is
+    not counted: this must never stop a cycle."""
+    folder, seen, count = state.root / "memory" / "messages", Counter(), 0
+    try:
+        names = sorted(n for n in os.listdir(folder) if n < before and _sender(n) == sender)[-FRAME_LAST:]
+    except OSError:
+        return seen, 0
+    for n in names:
+        try:
+            with open(folder / n, errors="replace") as f:
+                seen.update(set(map(_word, headers(f.read(FRAME_BYTES))[1].split())))
+        except OSError:
+            continue
+        count += 1
+    return seen, count
+
+
+def _subject(state: State, name: str, kind: str, body: str, frames: dict) -> str:
+    """What a message is about, for a search. A note a program writes (a watch, a job, the supervisor) is a fixed frame
+    around a sender and a title: searched whole it finds only my earlier notes about such notes. The frame is what most
+    of the sender's last notes say too, so it is left out; a note with nothing else is not searched."""
+    sender = _sender(name)
+    if from_operator(name) or not (kind in ("job", "watch") or kind != "external" and sender.startswith("supervisor")):
+        return body
+    if sender not in frames:   # read once: a hundred notes of one watch may be waiting
+        frames[sender] = _frame(state, sender, name)
+    seen, count = frames[sender]
+    if count < 3:
+        return body
+    lines = (" ".join(t for t in line.split() if seen[_word(t)] * 2 <= count and not _ID.search(t))
+             for line in body.splitlines())
+    text = "\n".join(line for line in dict.fromkeys(lines) if re.search(r"\w", line))
+    return text if re.search(r"[^\W\d_]{3}", text) else ""
+
+
+def inbox_queries(state: State, inbox: list[tuple[str, str]]) -> list[str]:
+    """What up to four messages are about: the operator's first, then what others and I wrote, then my jobs' and the
+    watches' notes, newest first within each."""
+    found, ranks, frames = [], {"job": 1, "watch": 0}, {}
+    for name, text in sorted(inbox, reverse=True, key=lambda m: (
+            3 if from_operator(m[0]) else ranks.get(dict(headers(m[1])[0]).get("Kind", ""), 2), m[0])):
+        fields, body = headers(text)
+        body = _subject(state, name, dict(fields).get("Kind", ""), body, frames)
+        if body and body not in found:
+            found.append(body)
+        if len(found) == 4:
+            break
+    return found
+
+
+def _cycle_sources(state: State, inbox: list[tuple[str, str]]) -> tuple[str, str, list[str]]:
     plan, goals = prompts.improvement_plan(state), state.read(state.goals_md)
-    return plan, goals, "\n".join([goals, plan, inbox_whole(inbox)])
+    fallback = plan if plan.strip() and plan != prompts.NO_IMPROVEMENT_PLAN else goals
+    if inbox:   # a note that says nothing to search for recalls nothing: my goals are in front of me already
+        return plan, goals, inbox_queries(state, inbox)
+    return plan, goals, [fallback] if fallback.strip() else []
+
+
+def sources(state: State, inbox: list[tuple[str, str]]) -> tuple[str, str, str]:
+    """My improvement plan, my goals, and the joined queries used to rank the cycle's workspace."""
+    plan, goals, queries = _cycle_sources(state, inbox)
+    return plan, goals, "\n".join(queries)
 
 
 def front(cfg, state: State, inbox: list[tuple[str, str]], system: str) -> tuple[workspace.Workspace, str]:
-    """What is put in front of me at a live cycle's start beyond my context — what my memory holds about my goals, my
-    improvement plan and my messages: my workspace's winners (WORKSPACE=relevance), which replace
-    automatic recall in the same room (workspace.BUDGET), or automatic recall itself (off). No model call."""
-    plan, goals, about = sources(state, inbox)
+    """The workspace winners or automatic recall, searched by message body, then by plan or goals when the inbox is empty."""
+    plan, goals, queries = _cycle_sources(state, inbox)
     ws = workspace.Workspace("off")
     if cfg.WORKSPACE != "off":
         try:
-            ws = workspace.build(state.root, cfg.WORKSPACE, about=about, shown=system, now=clock.now(), inbox=inbox,
+            ws = workspace.build(state.root, cfg.WORKSPACE, about=queries, shown=system, now=clock.now(), inbox=inbox,
                                  plan=plan, goals=goals, k=cfg.WORKSPACE_K)
         except Exception as e:   # a workspace that cannot be built falls back to recall: it must never stop a cycle
             ws = workspace.Workspace("off", errors=[f"{type(e).__name__}: {e}"[:200]])
-    return ws, ws.block() if ws.mode != "off" else memory.recall(state.root, about, shown=system)
+    return ws, ws.block() if ws.mode != "off" else memory.recall(state.root, queries, shown=system)
 
 
 def goal_slate(cfg, state: State, inbox: list[tuple[str, str]]) -> str:
@@ -427,10 +501,18 @@ def run(cfg, state: State, client: Client) -> str:
             record["intent"]["clauses"] = [{"clause": c["clause"], "confidence": c["confidence"]} for c in clauses]
         if attention_on:
             record["intent"]["attention"] = workspace.attention(args.get("attention"))
-        ws.refocus(f"{args['goal']}\n{args['success_criterion']}")
+        declared = f"{args['goal']}\n{args['success_criterion']}"
+        ws.refocus(declared)
         if rate_error:
             record["intent"]["base_rate_error"] = rate_error
         cost = costs(args["goal"], origin) + lesson(args["goal"])
+        if cfg.WORKSPACE == "off":
+            shown = "\n".join((images.text_of(messages[0]["content"]), images.text_of(messages[1]["content"]), focus))
+            try:
+                cost += memory.recall(state.root, [declared], shown=shown, k=3, max_chars=1200)
+            except Exception as e:
+                error = f"{type(e).__name__}: {e}".splitlines()[0][:200]
+                cost += f"\n\n(no goal recall: {error})"
         band = base_rate.band_for(rates, conf) if rates else None
         if not band:
             return "intent recorded — now act" + cost

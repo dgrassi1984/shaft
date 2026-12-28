@@ -26,6 +26,7 @@ from array import array
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from itertools import zip_longest
 from pathlib import Path
 
 from . import clock, surprises
@@ -386,8 +387,7 @@ def _bm25(docs: list[tuple[str, str]], query: str) -> list[int]:
         _lexical_docs, _lexical = docs, [_word_index(docs)]
     n, avg = len(docs), sum(sum(lengths) for lengths, _ in _lexical) / len(docs) or 1
     k1, b = 1.5, 0.75
-    # A cycle's query is its goals, plan and inbox: thousands of words, few of them in any one file. Only the words a
-    # file holds are looked up there (#200: asking every file for every word took half of a cycle's preparation).
+    # Look up only the query words a file holds (#200: asking every file for every word was slow on long queries).
     words, found, offset = Counter(q), {}, 0
     for lengths, postings in _lexical:
         for w in postings.keys() & words.keys():
@@ -664,8 +664,9 @@ def _rankings(root: Path, docs: list[tuple[str, str]], query: str) -> tuple[list
     return found
 
 
-def search(root: Path, query: str, k: int = 5, where=None) -> list[Hit]:
-    """`where(source)`: only documents whose source it accepts, ranked among themselves (search_corrections)."""
+def search(root: Path, query: str, k: int = 5, where=None, agree: bool = False) -> list[Hit]:
+    """`where(source)`: only documents whose source it accepts, ranked among themselves (search_corrections).
+    `agree`: only those that words and meaning both put among their first k, which can be none."""
     global mode
     mode = ""                                 # nothing searched: no claim either way
     root = Path(root)
@@ -679,18 +680,44 @@ def search(root: Path, query: str, k: int = 5, where=None) -> list[Hit]:
     for ranking in (rankings[0][:50], rankings[1][:50]):
         for rank, i in enumerate(ranking):
             fused[i] = fused.get(i, 0.0) + 1 / (RRF_K + rank + 1)
+    if agree and not semantic_error:
+        both = set(rankings[0][:k]) & set(rankings[1][:k])
+        fused = {i: score for i, score in fused.items() if i in both}
     mode = f"words only: semantic search is unavailable — {semantic_error}" if semantic_error else "words + meaning"
     best = sorted(fused.items(), key=lambda kv: -kv[1])[:k]
     return [Hit(docs[i][0], docs[i][1][:1200], round(score * 1000, 2)) for i, score in best]
 
 
-def recall(root: Path, query: str, shown: str = "", k: int = 4, max_chars: int = 1800) -> str:
-    """What my memory holds about `query` that is not already in my context — added to a message or a cycle's
-    prompt without my having to think of searching (a small model rarely does). Empty if nothing is found."""
+def _query_hits(root: Path, queries: list[str], shown: str, k: int):
+    """Interleave independent rankings, skipping shown text, repeated sources and near-identical passages.
+
+    Words and meaning must agree on a passage: a search always has a best answer, and for a message I hold nothing
+    about it was four unrelated passages. On 60 past inboxes of one instance (2026-12-28) that took the relevant share
+    from 45% to about 70% and kept three quarters of the relevant passages."""
+    rankings = [search(root, query, k=k, agree=True) for query in queries if query.strip()]
+    shown_flat = " ".join(shown.split()).casefold()
+    sources, passages = set(), set()
+    for row in zip_longest(*rankings):
+        for hit in row:
+            if hit is None or hit.source in sources:   # one passage per file or cycle, but every fact is its own
+                continue
+            probe = " ".join(hit.text.split()).casefold()[:120]
+            if not probe or probe in passages or probe in shown_flat:
+                continue
+            if ", src " not in hit.source:
+                sources.add(hit.source)
+            passages.add(probe)
+            yield hit
+
+
+def recall(root: Path, query: str | list[str], shown: str = "", k: int = 4, max_chars: int = 1800) -> str:
+    """Recall material absent from my context. A list shares one budget across independently ranked queries."""
     picked, used = [], 0
-    for h in search(Path(root), query, k=k + 8):
+    single = isinstance(query, str)
+    hits = search(Path(root), query, k=k + 8) if single else _query_hits(Path(root), query, shown, k + 8)
+    for h in hits:
         probe = h.text.strip()[:120]
-        if probe and probe in shown:   # already in my context (recent journal, facts, notes shown)
+        if single and probe and probe in shown:   # keep the single-string recall's original context check
             continue
         piece = " ".join(h.text.split())
         piece = piece[:400] + ("…" if len(piece) > 400 else "")
