@@ -4105,7 +4105,9 @@ people Listen knows by voice are given to the model as hints). Response 200 `{te
 Listen's Whisper (`whisper-large-v3-turbo`, MLX) in a process kept loaded while clips come and ended after ten quiet
 minutes; the audio and the text are never kept or logged, only the clip's length and how sure the model was. It never
 draws unsure words at random: a clip that fails with the hints is decoded once more without them. `422 refused` for a
-clip it cannot take or whose words it is mostly unsure of (the app keeps its own text), `503 refused` when Listen is not set up
+clip it cannot take or whose words it is mostly unsure of (the app keeps its own text). The same clip sent again within
+ten minutes, or with more sound after it, means that the app has no other text: it gets 200 with the likeliest words,
+or `422` again when there are none. A spoken message (§6) made of those words tells the instance that they are unsure. `503 refused` when Listen is not set up
 (`shaft listen on`). Body limit 5 MB. `POST /app/v1/transcribe/warm` (no body, 202) loads the model in the background: the apps call it when
 dictation begins, so the first clip does not wait the ~4 s a cold load takes. The apps show the on-device text while the operator speaks and put this one in its
 place when it comes back, unless he has edited it meanwhile. How long they wait for it grows with the clip: their floor
