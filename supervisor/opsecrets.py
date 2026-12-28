@@ -34,14 +34,17 @@ def command(action: str, name: str | None, as_json: bool = False) -> int:
         return 2
     if not core.SECRET_NAMES_RE.fullmatch(name):
         return _say(as_json, False, f"{name} is not a secret name the supervisor stores")
+    from . import claudecli
     try:
+        value = None
         if action == "set":
             value = sys.stdin.readline().rstrip("\r\n")
             if not value:
                 return _say(as_json, False, f"no value for {name} on stdin")
-            core.set_secret_env(name, value)
+        if name == claudecli.OAUTH_TOKEN:
+            claudecli.set_oauth_token(value)
         else:
-            core.set_secret_env(name, None)
+            core.set_secret_env(name, value)
     except (ValueError, OSError) as e:
         return _say(as_json, False, str(e))
     return _say(as_json, True, f"{name} {'saved' if action == 'set' else 'removed'}" if not as_json else "", name=name)

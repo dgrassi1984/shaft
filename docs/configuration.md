@@ -42,6 +42,7 @@ Source: [supervisor/core.py](../supervisor/core.py).
 | Key | Purpose | Source |
 |---|---|---|
 | `ANTHROPIC_API_KEY` | Every `claude-…` model: instance models, and the supervisor's judges, coding, recaps, work and image descriptions when their knobs name one | [cloudllm.py](../supervisor/cloudllm.py), [modelcall.py](../supervisor/modelcall.py) |
+| `CLAUDE_CODE_OAUTH_TOKEN` | Long-lived token from `claude setup-token` for Claude plan processes and the login status check | [claudecli.py](../supervisor/claudecli.py) |
 | `OPENROUTER_API_KEY` | Every `openrouter/…` model: instance models, decision models, consultations, and judges, coding, recaps, work and image descriptions when their knobs name one | [cloudllm.py](../supervisor/cloudllm.py), [modelcall.py](../supervisor/modelcall.py) |
 | `SHAFT_CUSTOM_API_KEY` | The bearer for the `custom/` endpoint (`SHAFT_CUSTOM_BASE_URL`); a `custom/` model is refused without it, so a server that checks none still needs a placeholder value | [cloudllm.py](../supervisor/cloudllm.py), [modelcall.py](../supervisor/modelcall.py) |
 | `SCRAPEBADGER_API_KEY` | Web search | [broker.py](../supervisor/broker.py) |
@@ -408,6 +409,10 @@ do not spend a turn; after 10 consecutive such replies, the next one spends a tu
 Other replies count even without usage. `WAKE_INTERVAL_MINUTES=0` disables periodic checks and the usual event
 wakes for messages and commitments. The operator can allow unread messages from their other instances to wake
 an instance at interval zero with [`shaft wake-on-messages`](cli.md#message-wakes). The switch starts off.
+The operator can turn off plan fallback per instance with [`shaft plan-fallback`](cli.md#message-wakes).
+This applies to `claudecode/`, `codex/`, `grok/` and `antigravity/` calls in cycles, sleeps and conversations.
+The broker checks the switch on each fallback decision. With message wakes on at interval zero, a failed plan
+cycle retries waiting peer messages every 30 minutes outside the usual message wake limits.
 A positive value sets how often the scheduler checks for a periodic wake. The instance wakes at that check if it
 has something to do or has gone `SHAFT_IDLE_WAKE_MINUTES` without a cycle ([architecture](architecture.md#wake-sources-and-background-work)). `CURIOSITY_EVERY_CYCLES=5` makes one live
 cycle in five, on average, a curiosity cycle while the instance has outward open surprises and no operator message waits
@@ -644,9 +649,13 @@ trial replays and bake-offs fail without fallback. Outages persist separately in
 ### Claude plan channel
 
 Instance models in `SHAFT_CLAUDE_MODELS` use `LLM_BASE_URL="broker"`.
-Run `shaft claude login` first. Claude Code uses the operator's own subscription.
-SHAFT never reads or passes the credential. These models are not accepted for
+Claude Code uses the operator's own subscription. Set `CLAUDE_CODE_OAUTH_TOKEN` for
+unattended runs. SHAFT sends the stored value to Claude Code through an inherited pipe.
+The stored token takes precedence over interactive login. These models are not accepted for
 supervisor cloud jobs such as judging, image descriptions, consults or recaps.
+Saving the token with `shaft secrets set` records its date in `.supervisor/claude_token.json` for expiry reminders.
+`shaft secrets unset CLAUDE_CODE_OAUTH_TOKEN` removes the token and its expiry record.
+Run it before `shaft claude login` to switch to interactive login.
 
 | Setting | Default | Purpose |
 |---|---|---|
@@ -672,7 +681,7 @@ without fallback. Outages persist in `.supervisor/claudecode_outage.json`.
 Usage rows keep token counts and API equivalent cost with `usd=null`; costs views
 show the equivalent separately from money spent. Fallback calls are charged normally.
 See [Claude plan routing](local-model.md#claude-plan-routing) for the child sandbox.
-Source: [claudecli.py](../supervisor/claudecli.py), `Channel` and `child_env`.
+Source: [claudecli.py](../supervisor/claudecli.py), `Channel` and `_launch_claude`.
 
 ### Antigravity plan channel
 

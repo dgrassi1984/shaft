@@ -1,13 +1,14 @@
 """Claude Code (`claude -p`) backend for retained plan sessions, on the operator's own Claude subscription.
 
-The unmodified `claude` binary does all of the authentication: `shaft claude login` runs `claude auth login`
-with a private config directory, and SHAFT never reads, copies or stores the resulting credential. Nothing
-here calls Anthropic's API directly with subscription credentials.
+The unmodified `claude` binary handles authentication. It can use its own login from `shaft claude login`
+or a long-lived token the operator stores in SHAFT's .env. SHAFT passes the token through a pipe.
+Nothing here calls Anthropic's API directly with subscription credentials.
 """
 from __future__ import annotations
 
 import base64
 import contextlib
+from datetime import date
 import json
 import os
 from pathlib import Path
@@ -23,10 +24,83 @@ import threading
 import time
 import uuid
 
-from . import cloudllm, planchannel, sandbox
+from . import cloudllm, core, planchannel, sandbox
 from .core import SUP_DIR, cloud_model, knob, positive_int
 
 PREFIX = 'claudecode/'
+OAUTH_TOKEN = 'CLAUDE_CODE_OAUTH_TOKEN'
+OAUTH_TOKEN_FD = OAUTH_TOKEN + '_FILE_DESCRIPTOR'
+_REPLACE_TOKEN = 'run claude setup-token, then shaft secrets set ' + OAUTH_TOKEN
+
+
+def has_oauth_token() -> bool:
+    return bool(core.secrets_env().get(OAUTH_TOKEN))
+
+
+def login_help() -> str:
+    return _REPLACE_TOKEN if has_oauth_token() else 'run shaft claude login'
+
+
+def _token_record(path: Path) -> tuple[dict, date | None]:
+    try:
+        record = json.loads(path.read_text())
+        saved = date.fromisoformat(record['date'])
+        if not isinstance(record.get('warned', []), list):
+            return {}, None
+        try:
+            expiry = saved.replace(year=saved.year + 1)
+        except ValueError:  # February 29
+            expiry = saved.replace(year=saved.year + 1, day=28)
+        return record, expiry
+    except (OSError, ValueError, TypeError, KeyError):
+        return {}, None
+
+
+def set_oauth_token(value: str | None) -> None:
+    from .autonomy import _write_json
+    path = core.SUP_DIR / 'claude_token.json'
+    with core.config_lock(path):
+        core.set_secret_env(OAUTH_TOKEN, value)
+        if value is None:
+            path.unlink(missing_ok=True)
+        else:
+            today = date.today().isoformat()
+            record, _ = _token_record(path)
+            if record.get('date') != today:
+                _write_json(path, {'date': today, 'warned': []})
+
+
+def token_expiry() -> date | None:
+    return _token_record(core.SUP_DIR / 'claude_token.json')[1]
+
+
+def warn_token_expiry(today: date | None = None) -> None:
+    today = today or date.today()
+    from .autonomy import _write_json
+    from .broker import notify_provider
+    path = core.SUP_DIR / 'claude_token.json'
+    if not path.exists():
+        return
+    try:
+        with core.config_lock(path):
+            record, expiry = _token_record(path)
+            if expiry is None:
+                return
+            days = (expiry - today).days
+            if days > 14:
+                return
+            threshold = 'expired' if days < 0 else (3 if days <= 3 else 14)
+            warned = record.setdefault('warned', [])
+            if threshold in warned:
+                return
+            warned.append(threshold)
+            _write_json(path, record)
+    except OSError as e:
+        core.log(f'Claude token warning could not be recorded: {e}')
+        return
+    title = 'Claude token probably expired' if days < 0 else 'Claude token expiring'
+    notify_provider(title, f'Estimated expiry: {expiry.isoformat()}. Run claude setup-token, then '
+                    f'shaft secrets set {OAUTH_TOKEN}.', 'claudecode', core.log)
 
 
 def serves(model):
@@ -78,7 +152,7 @@ def home() -> Path:
 
 
 def child_env(config_dir: Path, folder: Path) -> dict:
-    """The environment of every `claude` child: private config dir, no updater, no telemetry.
+    """The base environment of every `claude` child, without the stored token.
 
     HOME stays the operator's: Claude Code finds its login in the login keychain through HOME (probe 2026-11-12:
     HOME=<run folder> reads as "Not logged in"). The sandbox still closes the home folder except that keychain file.
@@ -94,14 +168,40 @@ def child_env(config_dir: Path, folder: Path) -> dict:
                 ENABLE_TOOL_SEARCH='false')
 
 
+def _launch_claude(argv, config_dir: Path, folder: Path, **kwargs) -> subprocess.Popen:
+    """Pass the stored login to Claude Code through an inherited pipe."""
+    env = child_env(config_dir, folder)
+    if not (token := core.secrets_env().get(OAUTH_TOKEN)):
+        return subprocess.Popen(argv, env=env, **kwargs)
+    payload = token.encode()
+    read_fd, write_fd = os.pipe()  # both non-inheritable in the supervisor
+    try:
+        try:
+            # There is no reader yet. Refuse an oversized value rather than blocking on a full pipe.
+            os.set_blocking(write_fd, False)
+            if os.write(write_fd, payload) != len(payload):
+                raise OSError('Claude token does not fit in the authentication pipe')
+        finally:
+            os.close(write_fd)
+        env[OAUTH_TOKEN_FD] = str(read_fd)
+        return subprocess.Popen(argv, env=env, pass_fds=(read_fd,), **kwargs)
+    finally:
+        os.close(read_fd)
+
+
 def login_status() -> dict:
     """`claude auth status` for the private config dir. Never contains the credential itself."""
     config_dir = home()
-    env = child_env(config_dir, config_dir)
     try:
-        out = subprocess.run([str(Path(BIN).expanduser()), 'auth', 'status'], env=env,
-                             capture_output=True, text=True, timeout=60)
-        return json.loads(out.stdout)
+        with _launch_claude([str(Path(BIN).expanduser()), 'auth', 'status'], config_dir, config_dir,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+            try:
+                stdout, _ = proc.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                raise
+        return json.loads(stdout)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         return {'loggedIn': False, 'error': type(exc).__name__}
 
@@ -267,7 +367,7 @@ class Channel(planchannel.Channel):
         if self._login_checked is None or time.monotonic() - self._login_checked >= 30:
             status = login_status()
             if not isinstance(status, dict) or status.get('loggedIn') is not True:
-                raise self.failure('Claude login missing; run shaft claude login')
+                raise self.failure('Claude login missing; ' + login_help())
             self._login_checked = time.monotonic()
 
     def _open_session(self, model, system, tools, effort):
@@ -284,7 +384,6 @@ class Channel(planchannel.Channel):
         self._folder = Path(tempfile.mkdtemp(prefix='sc-', dir='/tmp')).resolve()
         (self._folder / '.git').mkdir()  # Stop upward CLAUDE.md discovery.
         binary = str(Path(BIN).expanduser().resolve())
-        env = child_env(config_dir, self._folder)
         try:
             prompt = self._folder / 'system.md'
             prompt.write_text(system)
@@ -308,8 +407,8 @@ class Channel(planchannel.Channel):
                 'command': str(Path(sys.executable).resolve()),
                 'args': ['-I', '-B', str(BRIDGE), '--tools', str(self._bridge.tools_path),
                          '--socket', self._bridge.address]}}}))
-            self._process = subprocess.Popen(_seatbelt(argv, self._folder, config_dir), cwd=self._folder,
-                env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            self._process = _launch_claude(_seatbelt(argv, self._folder, config_dir), config_dir, self._folder,
+                cwd=self._folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 start_new_session=True)
         except (OSError, subprocess.SubprocessError, RunRefused, planchannel.ChannelFailure) as exc:
             if self._bridge:
@@ -540,9 +639,19 @@ class Channel(planchannel.Channel):
                 if not (turn['cancelling'] and message.get('subtype') == 'error_during_execution'):
                     # Classify only; never echo the result text (it can quote the prompt).
                     text = str(message.get('result', '')).lower()
-                    reason = ('Claude login missing; run shaft claude login' if 'not logged in' in text
-                              else 'Claude usage limit reached' if 'usage limit' in text or 'limit reached' in text
-                              else 'Claude turn failed')
+                    if 'not logged in' in text:
+                        reason = 'Claude login missing; ' + login_help()
+                    elif 'usage limit' in text:
+                        reason = 'Claude usage limit reached'
+                    elif ('failed to authenticate' in text or 'oauth' in text or 'invalid bearer token' in text
+                          or 'invalid api key' in text or 'api error: 401' in text
+                          or (re.search(r'\blog ?in\b', text) and
+                              any(word in text for word in ('expir', 'time limit', 'cannot be renewed')))):
+                        reason = 'Claude login expired; ' + login_help()
+                    elif 'limit reached' in text:
+                        reason = 'Claude usage limit reached'
+                    else:
+                        reason = 'Claude turn failed'
                     raise self.failure(reason)
             elif not turn['initialized']:
                 raise self.failure('Claude result before init')

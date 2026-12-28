@@ -31,6 +31,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import cache
 from pathlib import Path
 
 from . import gate, localmodel, update_retry
@@ -56,6 +57,7 @@ MESSAGE_WAKE_MIN, _ = knob(
 MESSAGE_WAKES_PER_DAY, _ = knob(
     "SHAFT_MESSAGE_WAKES_PER_DAY", "20", positive_int, "maximum message wakes at interval zero per instance per "
     "server-local day", group="Runs and conversations", services=("runs", "api", "web", "scheduler"))
+PLAN_RETRY_MIN = 30
 IDLE_BACKOFF = 2                        # how much longer the idle wake waits after a "nothing worth a cycle" exit
 NOTHING_TO_DO = "nothing to do"         # how a timed wake the gate skipped is said (log, schedule.json, status)
 
@@ -511,9 +513,104 @@ def event_wake(name: str, why: str, from_instance: bool = False) -> None:
             pass
 
 
-def _message_wake_slot(now: datetime, st: dict, name: str) -> tuple[str, int] | None:
-    day = now.date().isoformat()
+def message_cutoff(st: dict, name: str) -> str:
+    cycle = (st.get("cycles") or {}).get(name)
+    # Include the whole second of the cycle stamp so a message delivered as the cycle starts cannot be missed.
+    return datetime.fromisoformat(cycle).strftime("%Y%m%d-%H%M%S-%f") if cycle else ""
+
+
+def _plan_wait(st: dict, name: str) -> dict | None:
+    return (st.get("plan_waits") or {}).get(name)
+
+
+def _plan_wait_text(name: str, reason: str) -> str:
+    return (f"{name} cannot answer now ({reason}), so your message stays in its inbox for retry "
+            f"every {PLAN_RETRY_MIN} minutes and you should continue without waiting.")
+
+
+def plan_wait_notice(name: str) -> str:
+    wait = _plan_wait(_state(), name)
+    return _plan_wait_text(name, wait["reason"]) if wait else ""
+
+
+def _peer_deliveries() -> set[tuple[str, str, str]]:
+    from . import messages
+    try:
+        rows = messages.log_rows(SUP_DIR / messages.LOG_NAME)
+    except FileNotFoundError:
+        rows = []
+    return {(r.get("to"), r.get("file"), r.get("from")) for r in rows if r.get("kind") in ("note", "question")}
+
+
+def _peer_messages(name: str, since: str, senders: set[str], deliveries, *, newest_first=False):
+    root = INSTANCES / name
+    files = list_beneath(root, "inbox")
+    for file in reversed(files) if newest_first else files:
+        match = re.fullmatch(r"(\d{8}-\d{6}-\d{6})-from-(.+)\.md", file)
+        if not match or match[1] < since or match[2] == name or match[2] not in senders:
+            continue
+        # Instance-owned inboxes can contain forged filenames. Check the broker's delivery log too.
+        if (name, file, match[2]) in deliveries() and file_stamp(root, f"inbox/{file}") is not None:
+            yield match[1], file, match[2]
+
+
+def finish_plan_wait(name: str, since: str, failure: tuple[datetime, str] | None, answered: set[str]) -> None:
+    """Keep the original message cutoff until a live cycle ends without a plan failure."""
+    from . import reminders
+    if failure is None and _plan_wait(_state(), name) is None:
+        return
+    wake_senders = set()
+    try:
+        with editing_lock():
+            st = _state()
+            waits = st.setdefault("plan_waits", {})
+            if failure is None:
+                if waits.pop(name, None) is not None:
+                    _write_json(STATE, st)
+                return
+            at, reason = failure
+            wait = waits.setdefault(name, {"since": since, "told": []})
+            wait.update(since=min(since, wait["since"]), at=at.isoformat(), reason=reason)
+            if not wait["since"] and not wait.get("notice_since"):
+                # Keep the whole inbox eligible for retry. For notices, start at the first wake's
+                # message or, for a first cycle without a message wake, at that cycle's start.
+                wake = (st.get("message_wakes") or {}).get(name, {})
+                wait["notice_since"] = (wake.get("first_message_stamp") or message_cutoff(st, name)
+                                        or at.strftime("%Y%m%d-%H%M%S-%f"))
+            _write_json(STATE, st)
+
+            def told(file):
+                wait["told"].append(file)
+                _write_json(STATE, st)
+
+            for _, file, sender in _peer_messages(name, wait.get("notice_since", wait["since"]),
+                                                  set(instance_names()) - {"operator"}, cache(_peer_deliveries)):
+                if file in wait["told"]:
+                    continue
+                if sender in answered:
+                    told(file)
+                    continue
+                try:
+                    reminders._to_inbox(sender, f"About {file}\n\n{_plan_wait_text(name, reason)}",
+                                        topic="plan-wait", on_written=lambda _: told(file))
+                except OSError as e:
+                    log(f"{name}: plan wait note for {sender} could not be recorded — {e}")
+                if file in wait["told"]:
+                    wake_senders.add(sender)
+    except OSError as e:
+        log(f"{name}: plan wait could not be recorded — {e}")
+    for sender in wake_senders:
+        event_wake(sender, f"supervisor note about {name}'s plan")
+
+
+def _message_wake_slot(now: datetime, st: dict, name: str) -> tuple[str, int | None] | None:
     last = (st.get("message_wakes") or {}).get(name, {})
+    if wait := _plan_wait(st, name):
+        latest = max(datetime.fromisoformat(at) for at in (wait["at"], last.get("at")) if at)
+        if now >= latest + timedelta(minutes=PLAN_RETRY_MIN):
+            return wait["since"], None     # a retry does not count toward the daily cap
+        return None
+    day = now.date().isoformat()
     n = last.get("n", 0) if last.get("day") == day else 0
     if n >= MESSAGE_WAKES_PER_DAY:
         return None
@@ -521,14 +618,14 @@ def _message_wake_slot(now: datetime, st: dict, name: str) -> tuple[str, int] | 
     latest = max((datetime.fromisoformat(at) for at in (cycle, last.get("at")) if at), default=None)
     if latest is not None and now < latest + timedelta(minutes=MESSAGE_WAKE_MIN):
         return None
-    # Include the whole second of the cycle stamp so a message delivered as the cycle starts cannot be missed.
-    return datetime.fromisoformat(cycle).strftime("%Y%m%d-%H%M%S-%f") if cycle else "", n
+    return message_cutoff(st, name), n
 
 
 def message_wakes(now: datetime, st: dict, names: list[str], children: dict) -> None:
     """Ask for paced wakes at interval zero. `names` excludes paused and updating instances."""
-    from . import jobs, messages
-    senders = pending = deliveries = None
+    from . import jobs
+    senders = pending = None
+    deliveries = cache(_peer_deliveries)
     for name in names:
         try:
             if f"wake {name}" in children or wake_interval(name) is not None or not wake_on_messages(name):
@@ -541,32 +638,24 @@ def message_wakes(now: datetime, st: dict, names: list[str], children: dict) -> 
                 continue
             if senders is None:
                 senders = set(instance_names()) - {"operator"}
-            root = INSTANCES / name
-            for file in list_beneath(root, "inbox"):
-                match = re.fullmatch(r"(\d{8}-\d{6}-\d{6})-from-(.+)\.md", file)
-                if not match or match[1] < slot[0] or match[2] == name or match[2] not in senders:
-                    continue
-                sender = match[2]
-                if deliveries is None:
-                    # The inbox is instance-controlled. The broker logs these two kinds for peer deliveries;
-                    # a job or doorbell can use the same filename suffix, but logs a different kind.
-                    try:
-                        rows = messages.log_rows(SUP_DIR / messages.LOG_NAME)
-                    except FileNotFoundError:
-                        rows = []
-                    deliveries = {(r.get("to"), r.get("file"), r.get("from")) for r in rows
-                                  if r.get("kind") in ("note", "question")}
-                if (name, file, sender) not in deliveries or file_stamp(root, f"inbox/{file}") is None:
-                    continue
+            first = slot[1] is not None and not slot[0]
+            for stamp, _, sender in _peer_messages(name, slot[0], senders, deliveries, newest_first=first):
                 with editing_lock():
                     # A manual cycle or another schedule writer may have run since the scheduler read st.
                     fresh = _state()
                     slot = _message_wake_slot(now, fresh, name)
-                    if slot is None or match[1] < slot[0]:
+                    if slot is None or stamp < slot[0]:
                         break
-                    n = slot[1] + 1
-                    fresh.setdefault("message_wakes", {})[name] = {
-                        "day": now.date().isoformat(), "n": n, "at": now.isoformat()}
+                    n = slot[1]
+                    last = fresh.setdefault("message_wakes", {}).setdefault(name, {})
+                    if n is not None:
+                        n += 1
+                        last.update(day=now.date().isoformat(), n=n)
+                        if not slot[0]:
+                            last["first_message_stamp"] = stamp
+                        else:
+                            last.pop("first_message_stamp", None)
+                    last["at"] = now.isoformat()
                     _write_json(STATE, fresh)
                 if n == MESSAGE_WAKES_PER_DAY:
                     log(f"{name}: reached the daily message wake cap ({n})")
@@ -729,8 +818,9 @@ def serve(poll_s: int = 30) -> int:
         calendar_proposals.expire()
         # Reminders fall due whatever is paused: the operator's notice goes now, a paused instance reads its note
         # after the resume (reminders.fire_due; it never raises).
-        from . import contacts, reminders
+        from . import claudecli, contacts, reminders
         reminders.fire_due()
+        claudecli.warn_token_expiry()
         delivery.tick(instance_names(), lambda n: not updating(n, children) and f"wake {n}" not in children
                       and not _awake(n))
         contacts.tick()

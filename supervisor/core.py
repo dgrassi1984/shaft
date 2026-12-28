@@ -611,7 +611,8 @@ def secrets_env() -> dict[str, str]:
 
 
 SECRET_NAMES_RE = re.compile(r"^(ANTHROPIC_API_KEY|OPENROUTER_API_KEY|SCRAPEBADGER_API_KEY|SHAFT_CUSTOM_API_KEY|"
-                             r"HF_TOKEN|SHAFT_API_KEY|SHAFT_INBOX_KEY|SHAFT_API_LOGINS|TELEGRAM_TOKEN_[A-Z0-9_]+|"
+                             r"CLAUDE_CODE_OAUTH_TOKEN|HF_TOKEN|SHAFT_API_KEY|SHAFT_INBOX_KEY|SHAFT_API_LOGINS|"
+                             r"TELEGRAM_TOKEN_[A-Z0-9_]+|"
                              r"GMAIL_[A-Z0-9_]+_CLIENT_(ID|SECRET))$")
 
 
@@ -1409,6 +1410,14 @@ def wake_on_messages(name: str) -> bool:
 
 def set_wake_on_messages(name: str, on: bool) -> None:
     _update_tool_settings(name, wake_on_messages=True if on else None)
+
+
+def plan_fallback(name: str) -> bool:
+    return _tool_settings(name).get("plan_fallback") is not False
+
+
+def set_plan_fallback(name: str, on: bool) -> None:
+    _update_tool_settings(name, plan_fallback=None if on else False)
 
 
 def location_enabled(name: str) -> bool:

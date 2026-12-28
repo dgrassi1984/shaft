@@ -1505,6 +1505,23 @@ def _needs_desktop_notification(channel: str = "web", name: str = "") -> bool:
         return True
 
 
+def notify_provider(title: str, text: str, provider: str, log) -> None:
+    # Either device path may fail independently.
+    def desktop():
+        if _needs_desktop_notification():
+            notify(title, text)
+
+    def phone():
+        from . import webpush
+        webpush.notify({"title": title, "body": text, "url": "/overview", "tag": f"provider:{provider}"})
+
+    for send in (desktop, phone):
+        try:
+            send()
+        except Exception as e:
+            log(f"{provider.title()} notification failed: {e}")
+
+
 class BlockedAddress(Exception):
     pass
 
@@ -1671,6 +1688,7 @@ def html_to_text(html: str) -> tuple[str, str]:
 class Broker:
     # A self-hosted model server that cannot be reached (gpu is off) is replaced by the local Bonsai: selfhosted.py.
     local_fallback = True
+    plan_wait_failure: tuple[datetime, str] | None = None
 
     def __init__(self, name: str, project: Path, secrets_env: dict[str, str], log_path: Path,
                  max_calls: int = 60, root: Path | None = None, usage_name: str | None = None,
@@ -1687,6 +1705,7 @@ class Broker:
         self.unavailable: dict[str, str] = {}   # tool -> why it is refused in this kind of run (a scheduled job's)
         self.run_kind = None
         self.run_started = None
+        self.peers_written: set[str] = set()
         self._urgent_notes_lock = threading.Lock()
         self.idle_declared = False             # nothing_to_do was honoured in this run (idle.py)
         self.talk_id: str | None = None         # the conversation this run replies in (runner._conversation)
@@ -1772,18 +1791,7 @@ class Broker:
         return json.dumps({label: str(p) for label, p in self.shared.items()}) if self.shared else ""
 
     def _channel_notify(self, title: str, text: str, provider="codex") -> None:
-        # Either device path may fail independently; model replies must still reach the instance.
-        def desktop():
-            if _needs_desktop_notification():
-                notify(title, text)
-        def phone():
-            from . import webpush
-            webpush.notify({"title": title, "body": text, "url": "/overview", "tag": f"provider:{provider}"})
-        for send in (desktop, phone):
-            try:
-                send()
-            except Exception as e:
-                self._log(f"{provider.title()} notification failed: {e}")
+        notify_provider(title, text, provider, self._log)
 
     def _channel_report(self, exc=None, model="codex") -> None:
         from . import planchannel
@@ -1806,6 +1814,17 @@ class Broker:
             planchannel.report_success(notify_provider, provider)
         # The panel runs in another process. Save the latest observed weekly window on change.
         self._channel_rate = planchannel.save_rate(self._channel_rate, provider)
+
+    def _plan_wait_error(self, model: str, reason: str) -> str | None:
+        from . import planchannel
+        from .core import plan_fallback
+        if plan_fallback(self.name):
+            return None
+        # Provider stderr can contain message content. Do not send it to peers.
+        reason = f"{planchannel.label(model)} failed: {reason.split('; stderr:', 1)[0]}"
+        if self.plan_wait_failure is None:
+            self.plan_wait_failure = datetime.now(), reason
+        return f"{reason} (shaft plan-fallback {self.name} off)"
 
     def _channel_retry(self, model: str, failed) -> None:
         """A model step outran its step limit: close that session, so the caller's one retry runs on a new one (#241).
@@ -1974,9 +1993,12 @@ class Broker:
                                             except planchannel.ChannelFailure as e:
                                                 if not sent:
                                                     raise
+                                                reason = e.reason
                                                 if not opening and not isinstance(e, planchannel.ChannelClosed):
                                                     broker._channel_report(e, original)
-                                                msg = {"error": {"message": e.reason}}
+                                                    if broker.local_fallback:
+                                                        reason = broker._plan_wait_error(original, reason) or reason
+                                                msg = {"error": {"message": reason}}
                                                 yield b"data: " + json.dumps(msg).encode() + b"\n"
                                                 yield b"\n"
 
@@ -2023,6 +2045,8 @@ class Broker:
                     if planchannel.serves(original):
                         if not broker.local_fallback:
                             raise cloudllm.CloudError(502, f"{planchannel.label(original)} failed: {broker.channel_down}")
+                        if reason := broker._plan_wait_error(original, broker.channel_down):
+                            raise cloudllm.CloudError(502, reason)
                         if (fallback := planchannel.fallback_model(original)) == NO_FALLBACK:
                             # No other provider: the channel's failure is the run's error (the channel stays down, so
                             # each later call of the run gets it at once and the instance's retries end the run).
@@ -2030,6 +2054,7 @@ class Broker:
                             raise cloudllm.CloudError(502, f"{planchannel.label(original)} failed: "
                                                            f"{broker.channel_down}; no fallback model "
                                                            f"(SHAFT_{prefix}_FALLBACK_MODEL={NO_FALLBACK})")
+                        broker.plan_wait_failure = None
                         body = {**body, "model": fallback}
                         try:
                             fallback_vision = not images or vision.sees_images(body["model"])
@@ -2846,7 +2871,9 @@ class Broker:
                 from . import core
                 with contextlib.suppress(Exception):
                     core.log(f"{self.name}: outward action succeeded but order check logging failed: {e}")
-        return f"delivered to {to}{with_files}{checked}"
+        from . import autonomy
+        wait = autonomy.plan_wait_notice(to) if self.as_of is None else ""
+        return f"delivered to {to}{with_files}{checked}" + (f". {wait}" if wait else "")
 
     def _read_attachments(self, paths) -> list[tuple[str, bytes]]:
         """The files to attach, read now: inside this instance's folder (links that lead out are refused), not its
@@ -3708,6 +3735,8 @@ class Broker:
         path = safe_write(self.project / "instances" / to, rel, content)
         messages.record(self.project / ".supervisor", path, self.name, to, kind, stamp, text, attachments,
                         talk=self.talk_id, topic=topic)
+        if getattr(self, "run_kind", None) == "live":
+            self.peers_written.add(to)
         from . import autonomy         # it wakes for this once idle, not at its next timed wake (review C15)
         autonomy.event_wake(to, f"message from {self.name}", from_instance=True)
         return None
