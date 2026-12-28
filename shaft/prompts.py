@@ -425,6 +425,8 @@ with a reason. Evidence must name the episode, commit or fact. An unclosed item 
 A mistake that reopens an earlier one is listed with it: the earlier fix did not hold. Give what_failed — what
 in that fix did not hold, and why this change will — and make the change stronger than the last one.
 Use search_corrections to find open draft revisions on a topic when you have evidence to close them.
+For each open update, search_memory for what changed. Record the new fact with remember, using supersedes when it
+replaces an old one, and correct affected notes, skills and self-model passages. Then close with closed_by fact and evidence.
 
 10. Review the stale context scan below. Fix, retire or keep each item with a stated reason; include \
 each finding and its disposition in your sleep journal entry. If the scan failed, say so and continue.
