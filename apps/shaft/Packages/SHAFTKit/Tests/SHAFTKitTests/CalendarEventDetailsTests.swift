@@ -198,7 +198,7 @@ struct CalendarEventDetailsTests {
         let review = try #require(listing.events.first { !$0.allDay })
         #expect(review.organizer == CalendarPerson(name: "Ann", email: "ann@example.com", me: false))
         #expect(review.guests.count == 5)
-        #expect(review.guests.contains(where: \.me))
+        #expect(review.guests.contains { $0.me })
         #expect(review.people == ["Ann", "Ben", "Cara", "Dan"])
         #expect(review.joinUrl == nil)
         #expect(review.connectURL?.absoluteString == "https://meet.google.com/abc-defg-hij")
