@@ -747,6 +747,28 @@ struct VoiceSessionOrderTests {
         #expect(spoken.contains("New words."), "\(spoken)")
     }
 
+    @Test func issue558ReplyEndNotifiesWhileTheConversationContinues() async throws {
+        let server = StubServer { request in
+            if request.path.hasSuffix("/send") { return .json(200, #"{"said":"sent","chat":"web-1","file":null}"#) }
+            if request.path.hasSuffix("/stream") { return events("aaaaaaaaaaaaaaaa", "Here is the route.") }
+            return .json(404, "{}")
+        }
+        let transcriber = PushedTranscriber(), speech = LoggedSpeech()
+        let session = VoiceSession(client: server.client, instance: "example", cid: "web-1", instanceName: "Example",
+                                   language: .en, tuning: VoiceTuning(endpointS: 0.3), transcriber: transcriber,
+                                   speech: speech, sounds: NoSounds())
+        var endedReplies = 0
+        session.onReplyEnd = { endedReplies += 1 }
+        try await session.start()
+        defer { Task { await session.end() } }
+        #expect(endedReplies == 0)
+        transcriber.say("Show me the route.")
+        try await waitFor("the reply to end and the session to listen again") {
+            endedReplies > 0 && speech.said.contains("Here is the route.") && session.state == .listening
+        }
+        #expect(endedReplies == 1)
+    }
+
     /// Issue 417: a reply already written whole was talked over, and the server was never told: the instance's next
     /// answer took its last paragraph as heard. Told once, before your next turn; the same when you close the
     /// conversation over it.

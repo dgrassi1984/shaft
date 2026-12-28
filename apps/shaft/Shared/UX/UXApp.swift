@@ -3,6 +3,7 @@ import SHAFTKit
 import SwiftUI
 import UserNotifications
 #if os(iOS)
+import AVFoundation
 import CarPlay
 import UIKit
 #else
@@ -11,6 +12,15 @@ import AppKit
 
 @MainActor
 enum UXApp {
+    static func mapsURL(_ url: URL) -> URL {
+        #if os(iOS)
+        if hasConnectedCar || AVAudioSession.sharedInstance().currentRoute.outputs.contains(where: { $0.portType == .carAudio }) {
+            return MapLinks.fromHere(url)
+        }
+        #endif
+        return url
+    }
+
     private static var started = false
     private static var inFront = false
     private static var launchStart: TimeInterval?
@@ -121,6 +131,7 @@ enum UXApp {
 
     private static var phoneInFront = false
     private static var cars: Set<ObjectIdentifier> = []
+    static var hasConnectedCar: Bool { !cars.isEmpty }
     private static var visibleCars: Set<ObjectIdentifier> = []
 
     private static func phoneActive(_ active: Bool) {

@@ -96,6 +96,7 @@ public final class VoiceSession {
     private func mark(_ what: String) { if marks[what] == nil { marks[what] = VoiceClock.now() } }
     /// Nobody spoke for a minute, and that was said: whoever shows the session closes it.
     @ObservationIgnored public var onSilence: (@MainActor () -> Void)?
+    @ObservationIgnored public var onReplyEnd: (@MainActor () -> Void)?
     private var readied = -TimeInterval.infinity
     @ObservationIgnored public var draftOwner: InstancesStore?
     @ObservationIgnored public var messageLocation: MessageLocation?
@@ -336,6 +337,11 @@ public final class VoiceSession {
         post.yield(.captureUnavailable)
         let line = language == .en ? "I cannot hear you. Unmute to try again."
             : "Non riesco a sentirti. Riattiva il microfono per riprovare."
+        post.yield(.notice(line))
+    }
+
+    public func announce(_ line: String) {
+        guard !ended, !ending else { return }
         post.yield(.notice(line))
     }
 
@@ -840,6 +846,7 @@ public final class VoiceSession {
                 do {
                     for try await event in client.followReply(instance, after: start.after, reply: start.reply,
                                                               cid: cid) {
+                        guard !Task.isCancelled else { return }
                         events += 1
                         self?.held = (event.reply, event.seq)
                         post.yield(.stream(event, at: VoiceClock.now()))
@@ -847,7 +854,10 @@ public final class VoiceSession {
                         if event.type == .toolEnd, event.ok == true, Self.isSetMySettingTool(event.name) {
                             self?.refreshVoiceSettings()
                         }
-                        if event.type == .end { sawEnd = true }
+                        if event.type == .end {
+                            sawEnd = true
+                            self?.onReplyEnd?()
+                        }
                     }
                 } catch {
                     if Task.isCancelled || error is CancellationError { return }
