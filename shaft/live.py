@@ -700,6 +700,7 @@ def run(cfg, state: State, client: Client) -> str:
                             expected=lambda: record["intent"]["predictions"] if record["intent"] else None,
                             focus=ws.broadcast if ws.mode != "off" else None, keep_turns=cfg.RESULTS_KEEP_TURNS,
                             on_resume=refresh, interjections=notes, stopping=lambda: notes.stopped,
+                            close_on_repeat=True,
                             wrap_up="Stop working now and call finish_cycle with an honest report "
                                     "(criterion_met: partial or no if you did not get there).")
     except LLMError as e:
