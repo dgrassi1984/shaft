@@ -89,6 +89,8 @@ OPERATOR_TOOLS = {
     'remarkable_list': 'read', 'remarkable_read': 'read', 'remarkable_send': 'reversible',
     # its trash keeps what is deleted, notes included, until the operator empties it
     'remarkable_move': 'reversible', 'remarkable_trash': 'reversible',
+    # only the actions, devices and commands the operator allowed on the login (cloud.py)
+    'cloud_read': 'read', 'cloud_command': 'reversible',
 }
 
 

@@ -651,6 +651,29 @@ public struct InstanceKeys: Codable, Sendable, Equatable {
     }
 }
 
+public struct InstanceKeyCloud: Codable, Sendable, Equatable {
+    public struct Action: Codable, Sendable, Equatable {
+        public var name: String
+        public var kind: String
+        public var about: String
+        public var sends: String
+        public var unsure: Bool
+    }
+
+    public struct Device: Codable, Sendable, Equatable, Identifiable {
+        public var id: String
+        public var name: String
+        public var allowed: Bool
+    }
+
+    public var servers: [String]
+    /// Everything sent besides the actions' messages, a line each.
+    public var wire: [String]
+    public var actions: [Action]
+    public var devices: [Device]
+    public var commands: Bool
+}
+
 public struct InstanceKeyLogin: Codable, Sendable, Equatable {
     public var state: String
     public var needs: [String]
@@ -659,6 +682,27 @@ public struct InstanceKeyLogin: Codable, Sendable, Equatable {
     public var hosts: [String]
     public var url: String?
     public var problem: String?
+    public var cloud: InstanceKeyCloud?
+
+    private enum CodingKeys: String, CodingKey {
+        case state, needs, uses, digest, hosts, url, problem, cloud
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        state = try fields.decode(String.self, forKey: .state)
+        needs = try fields.decode([String].self, forKey: .needs)
+        uses = try fields.decode([String].self, forKey: .uses)
+        digest = try fields.decode(String.self, forKey: .digest)
+        hosts = try fields.decode([String].self, forKey: .hosts)
+        url = try fields.decodeIfPresent(String.self, forKey: .url)
+        problem = try fields.decodeIfPresent(String.self, forKey: .problem)
+        do {
+            cloud = try fields.decodeIfPresent(InstanceKeyCloud.self, forKey: .cloud)
+        } catch {
+            digest = ""   // nothing is approved that this app cannot show; the row stays
+        }
+    }
 }
 
 public struct InstanceKey: Codable, Sendable, Equatable, Identifiable {

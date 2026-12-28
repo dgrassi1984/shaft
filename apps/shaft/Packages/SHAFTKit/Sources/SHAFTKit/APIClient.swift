@@ -1368,9 +1368,33 @@ public final class APIClient: Sendable {
     }
 
     public func fillInstanceLogin(_ instance: String, name: String, username: String, password: String,
-                                  digest: String) async throws -> InstanceKeys {
-        try await post("/app/v1/keys/\(instance)/login",
-                       json: ["name": name, "username": username, "password": password, "digest": digest])
+                                  digest: String, cloud: Bool = false) async throws -> InstanceKeys {
+        struct Body: Encodable {
+            let name: String
+            let username: String
+            let password: String
+            let digest: String
+            let cloud: Bool?
+        }
+        return try await post("/app/v1/keys/\(instance)/login",
+                              json: Body(name: name, username: username, password: password, digest: digest,
+                                         cloud: cloud ? true : nil))
+    }
+
+    public func findInstanceDevices(_ instance: String, name: String) async throws -> InstanceKeys {
+        try await post("/app/v1/keys/\(instance)/devices", json: ["name": name])
+    }
+
+    public func setInstanceDevices(_ instance: String, name: String, digest: String, devices: [String],
+                                   commands: Bool) async throws -> InstanceKeys {
+        struct Body: Encodable {
+            let name: String
+            let digest: String
+            let devices: [String]
+            let commands: Bool
+        }
+        return try await post("/app/v1/keys/\(instance)/devices",
+                              json: Body(name: name, digest: digest, devices: devices, commands: commands))
     }
 
     /// Delete one stored key of an instance by name.

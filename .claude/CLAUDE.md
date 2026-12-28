@@ -24,6 +24,9 @@
   Only the operator's Apply on the full card writes. The supervisor rechecks the grant, paragraphs and revision.
 - An instance reads the operator's Google Chat only through the broker's Chat tools: it never holds a Chat credential on the operator's account, and the supervisor checks the grant on every call and marks every message as written by its sender.
 - An instance reads and changes the operator's Apple Reminders only through the broker and the signed SHAFT reader, checking list grants on every call and write.
+- An instance reaches a device only through its maker's cloud, never on a local network, not even in the background: the
+  supervisor builds every message from the recipe the operator approved (`supervisor/cloud.py`), checks the device, the
+  action and the public address on every call, and keeps commands apart from reads, off by default.
 - An instance reads the operator's Signal and WhatsApp only through the broker's messenger tools: the supervisor reads the desktop apps' archives through the SHAFT app's reader, never writes to them, checks the grant on every call and marks every message as written by its sender.
 - An instance reaches only the SSH hosts the operator grants, through the broker's SSH tools. It never holds the key.
   A new host asks on a card before every command or copy, and each approval can run that request once, or, when

@@ -89,6 +89,7 @@ EXAM_OFF = {"send_message", "list_instances", "delegate_coding", "secret_set", "
             *MAIL_ALL_TOOLS, *CALENDAR_TOOLS, *DRIVE_TOOLS, *GDOC_TOOLS, *GCHAT_TOOLS,
             *MAP_TOOLS,                        # keyed by the live instance's name: the operator's saved roads and maps
             "action_approved",                 # redeems a live approval
+            "cloud_read", "cloud_command",     # the operator's devices, through their cloud
             *SSH_TOOLS,                        # runs on the operator's hosts
             *MESSENGER_TOOLS}               # the operator's mail, calendars, Drive, Google Chat, Signal and WhatsApp
                                             # never reach an exam (its broker has none either: root= is set)
