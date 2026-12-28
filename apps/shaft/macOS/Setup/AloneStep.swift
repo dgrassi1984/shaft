@@ -12,14 +12,14 @@ struct AloneStepView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s16) {
             Text("How it works alone").font(.largeTitle.bold()).foregroundStyle(Color.textPrimary)
-            Picker("How it works alone", selection: choice) {
-                ForEach(AloneChoice.available(adding: setup.state.adding, settings: steps.settings)) { option in
-                    Text(option.title(minutes: scheduledMinutes)).tag(option)
+            Group {
+                if options.count > 2 {     // three segments of these words do not fit the page
+                    picker.pickerStyle(.radioGroup)
+                } else {
+                    picker.pickerStyle(.segmented).frame(maxWidth: 480)
                 }
             }
-            .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(maxWidth: steps.settings?.wakeOnMessages != nil && setup.state.adding ? 600 : 480)
             .disabled(steps.loadingSettings.running || steps.savingAlone.running)
             if setup.state.autonomy == AloneChoice.messages.rawValue, steps.settings != nil, choice.wrappedValue == .talk {
                 Text("This server does not offer message wakes.", tableName: "MessageWake")
@@ -35,6 +35,18 @@ struct AloneStepView: View {
             }
         }
         .onAppear { load() }
+    }
+
+    private var options: [AloneChoice] {
+        AloneChoice.available(adding: setup.state.adding, settings: steps.settings)
+    }
+
+    private var picker: some View {
+        Picker("How it works alone", selection: choice) {
+            ForEach(options) { option in
+                Text(option.title(minutes: scheduledMinutes)).tag(option)
+            }
+        }
     }
 
     private var name: String { setup.state.createdInstance ?? "it" }
