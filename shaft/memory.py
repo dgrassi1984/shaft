@@ -30,6 +30,7 @@ from itertools import zip_longest
 from pathlib import Path
 
 from . import clock, surprises
+from .facts import SOURCE
 
 VERDICTS = "memory/verdicts.jsonl"   # the judge's verdicts, as my sleeps received them
 
@@ -203,7 +204,7 @@ def _file_docs(root: Path, path: Path, verdicts: dict, rows: list[dict]) -> list
         for line in path.read_text().splitlines():
             if not line.startswith("- "):
                 continue
-            tag = re.search(r" \(src: (.+?)\)(?=$| \(superseded by \[)", line)
+            tag = SOURCE.search(line)
             label = "fact" if name == "facts.md" else "memory/facts-archive.md"
             label += f", src {tag[1] if tag else 'unknown'}"
             date = re.match(r"- \[(\d{4}-\d{2}-\d{2})(?: \d{2}:\d{2})?\]", line)

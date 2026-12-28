@@ -16,6 +16,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from .facts import FACT_LINE, FACTS_MAX_CHARS, FACTS_SHOWN_CHARS, SOURCE, UNTIL, active_size, parse_date
 from . import background, broker, clock, images, memory, personality, selfedit
 
 MAX_RESULT_CHARS = 6000
@@ -25,10 +26,7 @@ MAX_OUTPUT_FILES = 32
 # characters while I saw 6,000, and the judge marked my read-backs of self/self.md "cut off" — unsupported.
 LOG_CHARS = MAX_RESULT_CHARS
 READ_MARKER_ROOM = 400     # what a cut read_file leaves for its continuation marker (path included)
-FACTS_MAX_CHARS = 6000     # facts.md is shown in full: consolidation keeps it to this
 DIGEST_MAX_CHARS = 1500
-SOURCE = re.compile(r" \(src: (.+?)\)(?=\s*$| \(superseded by \[)", re.M)   # a fact line's source, as remember writes it (a URL may hold ")")
-FACT_LINE = re.compile(r"^- \[\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?\] \S")   # every result stays in context for the rest of the cycle
 PLUGIN_TIMEOUT_S = 120
 
 # Paths I may not overwrite with write_file: append-only history, files with their own
@@ -36,7 +34,7 @@ PLUGIN_TIMEOUT_S = 120
 PROTECTED = {
     "memory/journal.md": "the journal is append-only; it is written at the end of each cycle",
     "memory/facts.md": "use remember to add a fact, rewrite_facts to consolidate (dropped facts are archived)",
-    "memory/facts-archive.md": "facts dropped in consolidation are kept here; it is only appended to",
+    "memory/facts-archive.md": "retired, expired and dropped facts are kept here; it is only appended to",
     "memory/digests.md": "use write_digest; digests are only appended to",
     "self/self.md": "use update_self_model",
     "self/personality.md": "use update_personality",
@@ -138,8 +136,9 @@ BUILTINS = [
     _spec("rewrite_facts", "Consolidate memory/facts.md (in my sleep): give the whole new list — duplicates "
           "merged, trivial facts dropped, what still matters kept; retire contradictions with "
           "remember(supersedes=...) or sleep-only retire_fact — one per line as "
-          "'- [YYYY-MM-DD HH:MM] fact' (keep each fact's date and '(src: …)'). At most 6,000 characters: "
-          "it is shown to me in full. Facts I drop are kept in memory/facts-archive.md, still found by search_memory.", {"facts": S}),
+          "'- [YYYY-MM-DD HH:MM] fact' (keep its date and '(src: …)'). For momentary facts, put "
+          "' (until: YYYY-MM-DD)' before the source. Keep to 6,000 characters. Dropped facts stay searchable "
+          "in memory/facts-archive.md.", {"facts": S}),
     _spec("write_digest", "Add today's digest (in my sleep): a short summary, at most 1,500 characters, of "
           "what happened since my last sleep and what it means — what my future self needs once these "
           "journal entries are no longer in view. Kept in memory/digests.md; recent digests are shown to me.",
@@ -147,10 +146,12 @@ BUILTINS = [
     _spec("search_memory", "Search everything I remember (journal, facts, notes, conversations, corrections) "
           "and return the most relevant passages with their dates.",
           {"query": S, "k": {"type": "integer", "description": "max results, default 5"}}, ["query"]),
-    _spec("remember", "Store a durable fact in memory/facts.md with its source: log:<episode ts>[#step], "
+    _spec("remember", "Store a fact in memory/facts.md with its source: log:<episode ts>[#step], "
           "web:<url> seen in this run, operator, instance:<name>, or inferred. Optional supersedes names "
-          "one current fact by its date stamp and optional opening words; it is archived with both dates.",
-          {"fact": S, "source": S, "supersedes": S}, ["fact", "source"]),
+          "one current fact by its date stamp and optional opening words; it is archived with both dates. "
+          "For momentary news like an appointment or delivery, set until to the last day it matters (YYYY-MM-DD). "
+          "Omit until for lasting rules, preferences and durable facts.",
+          {"fact": S, "source": S, "supersedes": S, "until": S}, ["fact", "source"]),
     _spec("update_self_model", "Replace my self-model (self/self.md) with a complete new version "
           "starting with '# '. Include everything I want to keep. For operator claims supply source=operator and "
           "checked_with=log:<episode ts> or record:<JSON arguments>/history:<JSON arguments> from a successful "
@@ -607,25 +608,46 @@ class Toolbox:
                         return True
         return False
 
-    def _t_remember(self, fact: str, source: str = "", supersedes: str = "") -> str:
+    def _t_remember(self, fact: str, source: str = "", supersedes: str = "", until: str = "") -> str:
+        at = clock.now()
+        if UNTIL.search(fact.rstrip()):
+            return "ERROR: give the last day as `until`, not at the end of the fact"
+        if until:
+            try:
+                if parse_date(until) < at.date():
+                    return f"ERROR: until {until!r} is before today ({at:%Y-%m-%d})"
+            except ValueError:
+                return f"ERROR: until {until!r} must be a valid YYYY-MM-DD date"
         if not isinstance(source, str) or not self._remember_source(source):
             return ("ERROR: source must be log:<episode ts>[#step], web:<url>, operator, "
                     "instance:<name> ([a-z0-9][a-z0-9_-]*), or inferred; "
                     "if you did not observe it in this run's tool results or your record, use source=inferred")
         facts = self.root / "memory" / "facts.md"
         old = self._fact_match(supersedes) if supersedes else ""
-        stamp = f"{clock.now():%Y-%m-%d %H:%M}"
+        stamp = f"{at:%Y-%m-%d %H:%M}"
         suffix = f" (supersedes: [{old.split(']')[0][3:]}])" if old else ""
+        if until:
+            suffix += f" (until: {until})"
         new = f"- [{stamp}] {fact.strip()}{suffix} (src: {source})"
         if old:
             self._retire_fact(old, f"superseded by [{stamp}]: {source}: {' '.join(fact.split())[:120]}", new)
-            return f"remembered; retired {old} (superseded by [{stamp}])"
-        facts.parent.mkdir(parents=True, exist_ok=True)
-        if not facts.exists():
-            facts.write_text("# Facts I have learned\n\n")
-        with facts.open("a") as f:
-            f.write(new + "\n")
-        return "remembered"
+        else:
+            facts.parent.mkdir(parents=True, exist_ok=True)
+            if not facts.exists():
+                facts.write_text("# Facts I have learned\n\n")
+            with facts.open("a+") as f:
+                f.seek(0)
+                text = f.read()
+                if text and not text.endswith("\n"):
+                    f.write("\n")
+                f.write(new + "\n")
+        retired = f"retired {old} (superseded by [{stamp}])" if old else ""
+        over = active_size(facts.read_text(), at.date()) - FACTS_SHOWN_CHARS
+        if over > 0:
+            return (f"remembered\nActive facts are {over} characters over the {FACTS_SHOWN_CHARS} a prompt shows. "
+                    "Lasting facts stay in view first. Use rewrite_facts in the next sleep to bring the size down."
+                    + (f"\n{retired}" if retired else ""))
+        return "remembered" + (f"; {retired}" if retired else "")
 
     def _fact_match(self, fact: str) -> str:
         path = self.root / "memory" / "facts.md"
