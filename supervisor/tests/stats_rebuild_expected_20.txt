@@ -6,6 +6,13 @@
 
 *Success, claims and achieved difficulty below count only the 20 cycles graded by the judges in today's rotation (fixture-judge 20). Judges, today's too, differ in how strictly they grade criteria and claims, so success and claims are given per judge, each read against that judge's own earlier figure. Value counts every cycle: the judges agree on it.*
 
+## What my cycles were worth (what would be lost if each had not run)
+- No cycle has a value grade yet.
+
+
+## Projects
+Open projects: 1
+- p2026-1103-1 Tree report: at risk: deadline; deadline 2026-11-10T12:00:00, 168.0 h left (17% of span); calls 0/unbounded; USD 0.000000/unbounded; judged no/partial streak 0; usage unknown for calls 20, USD 20 cycles; done means: Trees counted
 - unprompted offers, week to 11-03 (self-origin cycles): 0 — replied by quote 0, other link (reply, thumb or comment) 0, no reply 0, open 0
 - unprompted offers, week to 10-27 (self-origin cycles): 0 — replied by quote 0, other link (reply, thumb or comment) 0, no reply 0, open 0
 - unprompted offers, week to 10-20 (self-origin cycles): 0 — replied by quote 0, other link (reply, thumb or comment) 0, no reply 0, open 0
@@ -17,15 +24,8 @@
 - pushbacks borne out (of scored, all time): not scored; unclear 0
 - pushback annoyance (last 7 days, message archived within 60 s): 0
 
-
-## Projects
-Open projects: 1
-- p2026-1103-1 Tree report: at risk: deadline; deadline 2026-11-10T12:00:00, 168.0 h left (17% of span); calls 0/unbounded; USD 0.000000/unbounded; judged no/partial streak 0; usage unknown for calls 20, USD 20 cycles; done means: Trees counted
 - Self-audit share: 0/0 (unknown) among the last 20 judged cycles (20 unknown); since field existed 0/0 (20 older/unknown)
 - Non-yes verdicts with deliverable met (self-imposed clauses only): 0
-
-## What my cycles were worth (what would be lost if each had not run)
-- No cycle has a value grade yet.
 
 ## What I achieved (success × how hard the goal was)
 - Achieved difficulty per cycle (0–5): **1.0** over my last 20 rated cycles on an unrecorded model
@@ -65,8 +65,6 @@ Open projects: 1
 - After-action claim AUROC 0.50 [0.50, 0.50]; judges saw my claim until 2026-12-17 (claim_shown), so older verdicts may be judge-anchored.
 - Second-judge agreement 0/0.
 - Tool-log domains: research 20.
-
-Attention schema: no cycle declared one in the window
 
 ## Where my facts come from
 

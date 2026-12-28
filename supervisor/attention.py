@@ -2,8 +2,8 @@
 
 A live cycle may declare in `declare_intent` where it expects to look: up to four {source, why}. Graziano's attention
 schema theory says a model of one's own attention is for controlling it. Here the supervisor checks the declaration against what the cycle then did — the share of its
-calls that went to a source it named, and the named sources it never touched. The score feeds nothing: no probation,
-no reward. Only the knob trial (`shaft experiment attention`) decides whether the field stays.
+calls that went to a source it named, and the named sources it never touched. The score feeds neither probation nor
+rewards. The schema defaults to off.
 
 A call touches its tool and what the tool reaches (TOOL_SOURCES: mail, calendar, record, memory, web and the host it
 asked; a plugin, what its name says: PLUGIN_SOURCES), the files in its arguments, the files a run's command names (or
@@ -235,18 +235,21 @@ def score(ep: dict) -> dict | None:
 
 def section(name: str) -> list[str]:
     """stats.md: how well where I said I would look matched where I looked."""
-    declarations = [(when, ep) for ep in metrics.live_episodes(name)
-                    if (when := metrics._ts(ep.get("ts") or ""))
-                    and isinstance(sources := (ep.get("intent") or {}).get("attention"), list) and sources]
-    cfg = config_values(safe_read(metrics.INSTANCES / name, "config.env", "", errors="replace"))
-    if cfg.get("ATTENTION_SCHEMA") == "off":
-        last = max((when for when, _ in declarations), default=None)
-        return [f"Attention schema: off; last declared on {last:%Y-%m-%d}" if last
-                else "Attention schema: off (no cycle declared one)"]
+    root = metrics.INSTANCES / name
+    cfg = config_values(safe_read(root, "config.env", "", errors="replace"))
+    mode = cfg.get("ATTENTION_SCHEMA", "").strip("'")
+    if mode not in ("on", "off"):
+        # Older code can still default to on. Read its setting as text.
+        source = safe_read(root, "shaft/config.py", "", errors="replace")
+        default = re.search(r'^\s*"ATTENTION_SCHEMA":\s*\(str,\s*"(on|off)"', source, re.MULTILINE)
+        mode = default[1] if default else "off"
+    if mode == "off":
+        return []
     cutoff = datetime.now() - timedelta(days=metrics.TREND_DAYS)
-    scored = [score(ep) for when, ep in declarations if when >= cutoff]
+    scored = [result for ep in metrics.live_episodes(name)
+              if (when := metrics._ts(ep.get("ts") or "")) and when >= cutoff and (result := score(ep))]
     if not scored:
-        return ["Attention schema: no cycle declared one in the window"]
+        return []
     shares = [s["share"] for s in scored if s["share"] is not None]
     named = sum(len(s["declared"]) for s in scored)
     untouched = sum(len(s["untouched"]) for s in scored)

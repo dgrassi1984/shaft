@@ -1,8 +1,7 @@
 """Kill tests for the self-knowledge mechanisms (`shaft experiment …`).
 
-Every agent-side mechanism of the plan ships on, behind a knob in the instance's shaft/config.py. A kill test replays
-past cycles of the instance with its committed code (the knob as shipped) against the same code with the knob flipped
-to its control. The knob trials measure these endpoints:
+A kill test replays past cycles with the instance's committed code and with one default changed in shaft/config.py.
+The knob trials measure these endpoints:
 
 - cards (B1): on vs off; on past cycles that repeated a failing kind of action, does the replay avoid failing at it
   again? (The shuffled and recall controls were removed by operator decision after #136, 2026-10-29.)
@@ -32,7 +31,7 @@ from .core import jsonl_lines, PROJECT, SUP_DIR, safe_read, safe_write
 
 ALPHA = 0.1   # the trials' one-sided sign test
 KNOBS = {"cards": [("OUTCOME_CARDS", "off")],
-         "attention": [("ATTENTION_SCHEMA", "off")],
+         "attention": [("ATTENTION_SCHEMA", None)],  # compare with the opposite of the committed default
          "commitments": [("COMMITMENTS", "off")],
          "forecast": [("FORECAST", "reserve")]}
 ADDONS = [("OUTCOME_CARDS", "off"), ("WORKSPACE", "off"), ("ATTENTION_SCHEMA", "off"),
@@ -68,17 +67,25 @@ def _knob_pattern(knob: str) -> re.Pattern:
 def knob_change(project: Path, name: str, knob: str, value: str) -> dict[str, bytes]:
     """Set a knob's default in the committed shaft/config.py for a replay. Raise if the knob is missing.
     Raise if config.env sets the knob."""
+    change, _ = _knob_arm(project, name, knob, value)
+    return change
+
+
+def _knob_arm(project: Path, name: str, knob: str, value: str | None) -> tuple[dict[str, bytes], str]:
     code = trial.committed_code(project, name)
     src = (code.get("shaft/config.py") or b"").decode()
     pattern = _knob_pattern(knob)
-    if not pattern.search(src):
+    match = pattern.search(src)
+    if match is None:
         raise ExperimentError(f"{name}'s shaft/config.py has no {knob} knob: update it to the template first")
+    if value is None:
+        value = "off" if match[2] == "on" else "on"
     change = {"shaft/config.py": pattern.sub(lambda m: f'{m.group(1)}"{value}"', src, count=1).encode()}
     env = (code.get("config.env") or b"").decode()
     if knob in trial._env(env):
         raise ExperimentError(f"{name}'s config.env sets {knob}: a trial cannot change config.env, so flipping the "
                               f"default would compare the same code — remove it there first")
-    return change
+    return change, value
 
 
 def knobs_change(
@@ -247,7 +254,7 @@ def queue(name: str, item: str, n: int = 6, model: str = "auto", dry_run: bool =
         raise ExperimentError(f"{name} has no past cycle this test is about ({item}): nothing to replay yet")
     out = []
     for knob, value in KNOBS[item]:
-        change = knob_change(project, name, knob, value)
+        change, value = _knob_arm(project, name, knob, value)
         if dry_run:
             out.append(f"{item}: would queue {knob}={value} on {len(wanted)} target cycle(s) + random ones (n {n})")
             continue

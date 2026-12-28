@@ -677,6 +677,7 @@ class FirstErrorTest(Fixture, unittest.TestCase):
                       {"episode_ts": other, "criterion_met": "no", "first_error": "UNRELATED"})
         result = self.declare()
         tail = result.split("The judge's first error", 1)[1].split("\n\n[runtime]", 1)[0]
+        tail = tail.split("\n\n---\n", 1)[0]   # what memory holds on the goal comes after it
         self.assertEqual(len(tail.strip().splitlines()), 2)
         self.assertIn(newer[:16], tail)
         self.assertTrue(tail.endswith("Read the wrong file at step 3."))

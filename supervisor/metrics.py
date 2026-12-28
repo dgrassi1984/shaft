@@ -44,7 +44,6 @@ STATS_EVERY_MIN, _ = knob(
     "(0: after every cycle)", group="Runs and conversations", services=("runs",))
 STATS_FILE = "self/stats.md"
 UNUSED_DAYS = 14
-UNUSED_SHOWN = 10   # near the top of stats.md, which the prompt cuts at its head: kept short
 
 JUDGE_SYSTEM = """\
 You are the judge for SHAFT, a system of autonomous local AI agents. You grade one \
@@ -2201,7 +2200,7 @@ def _shaft_imports(root: Path, path: str) -> set[str]:
     return {f"shaft/{module.split('.')[1]}.py" for module in imports if module.startswith("shaft.")}
 
 
-def _unused_code_section(name: str) -> list[str]:
+def _unused_code(name: str) -> list[tuple[str, datetime | None]]:
     from . import jobs
 
     root = INSTANCES / name
@@ -2262,15 +2261,16 @@ def _unused_code_section(name: str) -> list[str]:
         frontier = {dependency for path in frontier for dependency in _shaft_imports(root, path)} & (modules - recent)
         recent.update(frontier)
 
-    unused = sorted((old[path], last_used.get(path)) for path in old.keys() - recent)
+    return sorted((old[path], last_used.get(path)) for path in old.keys() - recent)
+
+
+def _unused_code_section(unused: list[tuple[str, datetime | None]]) -> list[str]:
     if not unused:
         return []
     lines = ["", f"## Code I wrote and have not used in {UNUSED_DAYS} days",
              "The supervisor deletes nothing here. I decide what to archive."]
-    lines += [f"- `{path}` — " + (f"last used {when:%Y-%m-%d}" if when else f"not used in {UNUSED_DAYS} days")
-              for path, when in unused[:UNUSED_SHOWN]]
-    if len(unused) > UNUSED_SHOWN:
-        lines.append(f"- +{len(unused) - UNUSED_SHOWN} more")
+    lines += [f"- `{path}`: " + (f"last used {when:%Y-%m-%d}" if when else f"not used in {UNUSED_DAYS} days")
+              for path, when in unused]
     return lines
 
 
@@ -2559,11 +2559,18 @@ def _stats_text(name: str, surprise_snapshot=None) -> str:
     js = judgments_for_stats(name)
     push_lines = ["- " + line for line in pushes.lines(name, js) + pushback.lines(name, js)] + [""]
     project_lines = plan_lines(name) + _sections(name, ("projects",))
+    unused = _unused_code(name)
+    unused_section = _unused_code_section(unused)
+    unused_note = []
+    if unused:
+        files = "file" if len(unused) == 1 else "files"
+        unused_note = [f"I have {len(unused)} {files} of my own code I have not used in {UNUSED_DAYS} days. "
+                       "The supervisor deletes nothing for me. The list is at the end of self/stats.md.", ""]
     if not js:
         return "\n".join(["# My measured performance", "", "*Written by the supervisor.* No judged cycles yet.", ""]
-                         + _battery_section(name) + _code_section(name) + _traits_section(name)
+                         + unused_note + _battery_section(name) + _code_section(name) + _traits_section(name)
                          + push_lines + project_lines + _trials_section(name) + _sections(name, ("attention",))
-                         + _unused_code_section(name)) + "\n"
+                         + unused_section) + "\n"
     retired = [j for j in js if not by_current_judge(j)]
     all_js, js = js, [j for j in js if by_current_judge(j)]      # success and claims: current judges only
     cal = calibration(js)
@@ -2579,18 +2586,16 @@ def _stats_text(name: str, surprise_snapshot=None) -> str:
              + " Judges, today's too, differ in how strictly they grade criteria and claims, so success and claims "
                "are given per judge, each read against that judge's own earlier figure. Value counts every cycle: the "
                "judges agree on it.*", ""]
-    if unused := _unused_code_section(name):   # near the top: the prompt reads stats.md from its head, cut
-        lines += unused[1:] + [""]
-    lines += push_lines + project_lines
-    lines += _part_lines(name, "idle", "stats_lines")
-    lines += ["- " + line for line in self_audit_lines(all_js)] + [""]
-
-    # Order is priority: the prompt keeps only the head, below SECTIONS' 5500 when CONTEXT_CHARS shrinks it.
-    commitments = _sections(name, ("commitments",))
-    lines += commitments + ([""] if commitments else []) + _value_section(all_js)
+    # The prompt keeps the first 4,000 characters. CONTEXT_CHARS can cut it further.
+    lines += unused_note + _value_section(all_js)
     fails = [j for j in js if j["criterion_met"] != "yes" and j.get("failure_mode")][-5:]
     if fails:
-        lines += ["## Recent failure modes"] + [f"- {j['episode_ts'][:16]} — {j['failure_mode']}" for j in fails] + [""]
+        lines += ["## Recent failure modes"] + [f"- {j['episode_ts'][:16]}: {j['failure_mode']}" for j in fails] + [""]
+    commitments = _sections(name, ("commitments",))
+    lines += commitments + ([""] if commitments else [])
+    lines += project_lines + push_lines
+    lines += _part_lines(name, "idle", "stats_lines")
+    lines += ["- " + line for line in self_audit_lines(all_js)] + [""]
 
     def success(w: list[dict], latest: bool) -> str:
         rate = f"{sum(SCORE[j['criterion_met']] for j in w) / len(w):.0%}"
@@ -2607,7 +2612,8 @@ def _stats_text(name: str, surprise_snapshot=None) -> str:
     if not js:
         lines += ["- No cycle graded by the current judges yet.", ""]
         lines += ["## Last judgment", f"{all_js[-1]['goal']}", f"> {all_js[-1]['reasoning']}"]
-        return "\n".join(lines + _code_section(name) + _traits_section(name) + _trials_section(name)) + "\n"
+        return "\n".join(lines + _code_section(name) + _traits_section(name) + _trials_section(name)
+                         + unused_section) + "\n"
     lines += [f"- Last 5 cycles: {', '.join(j['criterion_met'] for j in js[-5:])}"]
     # Confidence was asked as "probability of success" and scored against yes=1/partial=0.5 (v1); it is now asked
     # as P(criterion met = yes) and scored on that event (v2, REVIEW-autonomy A4), and v3 asks it again after
@@ -2650,7 +2656,7 @@ def _stats_text(name: str, surprise_snapshot=None) -> str:
     lines += _second_section(js)
     lines += _sections(name, ("attention", "provenance", "consultstats"))
     lines += ["", "## Last judgment", f"{js[-1]['goal']}", f"> {js[-1]['reasoning']}"]
-    lines += _code_section(name) + _traits_section(name) + _trials_section(name)
+    lines += _code_section(name) + _traits_section(name) + _trials_section(name) + unused_section
     return "\n".join(lines) + "\n"
 
 
