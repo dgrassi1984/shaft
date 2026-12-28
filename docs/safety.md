@@ -515,6 +515,11 @@ session in the same key store, adds it to `http_request(auth=…)` and signs in 
   refused, because it cannot be checked.
 - Three refused sign-ins in a row slow the supervisor to one try an hour, until the operator saves the login again.
   A session younger than a minute is never replaced, and an HTTP 429 is waited out (`Retry-After`, else ten minutes).
+- A service may want **a one-time code**, sent by e-mail or shown by an authenticator app. The recipe says where it goes
+  (`{{code}}`) and which request has it sent (`login.code`). Only the operator's save or button makes the service send
+  one, at most once a minute. They type it in the app or with `shaft secret <name> code <key>`; it is used once, never
+  stored and never shown to the instance. When that session ends, SHAFT does not sign in by itself: the login waits for
+  the operator.
 - Battery exams and trial replays never sign in.
 
 The approved service itself is trusted: a service that changes a value in some other way before repeating it could show

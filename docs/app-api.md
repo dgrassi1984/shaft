@@ -3086,13 +3086,14 @@ what waits for them, or what is in use when nothing does:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `state` | str | `waiting` (never filled in), `changed` (in use as it was; a new version waits), `failed` (the last sign-in did not work) or `ready` |
+| `state` | str | `waiting` (never filled in), `changed` (in use as it was; a new version waits), `code` (filled in; the operator must enter a one-time code), `failed` (the last sign-in did not work) or `ready` |
 | `needs` | [str] | `username`, `password` or both |
 | `uses` | [str] | where each value goes, one sentence each, to show before the fields |
 | `url` | str or null | the sign-in address, or null when the values go with every request |
 | `hosts` | [str] | the hosts it may be sent to (the row's own `hosts` are the approved ones, empty while waiting) |
 | `digest` | str | names exactly what was shown |
 | `problem` | str or null | why the last sign-in did not work |
+| `code` | object, only when signing in takes a one-time code | `sends` (bool): the service sends it when asked, else it comes from an authenticator app; `sent` (bool): one was asked for and not used yet |
 | `cloud` | object, only for [cloud devices](safety.md#cloud-devices) | the devices and what may be done with them (below) |
 
 `POST /keys/<n>/login` takes `{"name", "digest", "username"?, "password"?}` and runs `secret <n> login <key> --json` with
@@ -3101,6 +3102,13 @@ the values on stdin. Saving approves what `digest` names: if the instance has ch
 `400 bad_request`. The server then signs in at once: a refusal still answers 200, with `state: "failed"` and the
 service's words in `problem`; `warning` says the service could not be reached. An unknown login is `404 not_found`.
 `POST /keys/<n>` never replaces a login (`409 refused`).
+
+When the login has `code`, saving does not sign in: the service is asked to send the code (if `sends`), and the state is
+`code`. `POST /keys/<n>/code` with `{"name", "code"}` then signs in (`secret <n> code <key> --json`, the code on stdin).
+A refused code still answers 200, with `state: "code"` and the service's words in `problem`. `{"name"}` alone asks for a
+new code; within a minute of the last one, or when the service cannot be reached, `warning` says so and nothing changes.
+A login that takes no code is `404 not_found`. When the session ends the state is `code` again: no code is ever asked for
+without the operator's save or this request.
 
 A login for cloud devices also has `cloud`: `{"servers": ["host:port"], "wire": [str], "actions":
 [{"name", "kind": "read"|"command", "about", "sends", "unsure"}], "devices": [{"id", "name", "allowed"}], "commands":
@@ -3115,7 +3123,7 @@ without it a login for cloud devices is `409 refused`, so an older app cannot ap
 operator's choice; a recipe changed since is `409 changed`, and an id not on the account is `400 bad_request`.
 
 `POST /keys/<n>/delete` takes `{"name": str}` and runs `secret <n> delete <key> --json`. A missing key is
-`404 not_found`. The POSTs return the fresh keys object. All five routes answer `409 refused` in the verb's words
+`404 not_found`. The POSTs return the fresh keys object. All six routes answer `409 refused` in the verb's words
 if the store cannot be read. Values never appear in arguments, logs, answers or errors. A server without these
 routes answers `404 not_found`. The app says "This needs a newer SHAFT server."
 

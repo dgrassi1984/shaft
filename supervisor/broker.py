@@ -506,7 +506,9 @@ SPECS = {
         "(Base64 of user:password), each with transforms such as {{password|md5}} (md5, sha1, sha256, base64); in send "
         "after a login, the names in tokens. Calling it again corrects it: a change to hosts or login waits for the "
         "operator again, the rest applies at once. secret_list shows whether it is ready, and after a failed sign-in "
-        "the shape of the service's answer. Never ask for a password in chat. For a service whose devices are reached "
+        "the shape of the service's answer. A service that wants a one-time code: login.code is the request that has it "
+        "sent, and {{code}} goes in login; the operator types it in the app each time a session ends. Never ask for a "
+        "password or a code in chat. For a service whose devices are reached "
         "over MQTT in the cloud, give mqtt instead of send (mqtt=\"help\" returns its format): you then use "
         "cloud_read and cloud_command.",
         {"name": {"type": "string", "description": "lowercase, e.g. petshop"},
@@ -515,7 +517,13 @@ SPECS = {
                                                    "e.g. {\"headers\": {\"X-Session\": \"{{session}}\"}}"},
          "login": {"type": "object", "description": "the sign-in request: {url, method (POST), headers, form or json}, "
                                                     "e.g. {\"url\": \"https://api.example.com/login\", \"form\": "
-                                                    "{\"user\": \"{{username}}\", \"password\": \"{{password|md5}}\"}}"},
+                                                    "{\"user\": \"{{username}}\", \"password\": \"{{password|md5}}\"}}. "
+                                                    "Optional: before, a list of requests that prepare it, and code, the "
+                                                    "request that has a one-time code sent to the operator (leave it out "
+                                                    "for an authenticator app). Each is {url, method, headers, query, form "
+                                                    "or json, keep, ok}: keep {name: path} saves values of its answer for "
+                                                    "the requests after it, ok {\"path\": \"code\", \"values\": [200]} says "
+                                                    "how it shows success. {{nonce}} is one random text per sign-in"},
          "tokens": {"type": "object", "description": "name -> where it sits in the sign-in's answer: a path "
                                                      "(result.session.id), header:<name> or cookie:<name>"},
          "lifetime": {"description": "seconds a session lasts, or the path of that number in the answer (optional)"},

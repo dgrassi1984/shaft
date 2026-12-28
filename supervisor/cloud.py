@@ -332,6 +332,10 @@ def call(name: str, root: Path, key: str, kind: str, action: str, device: str = 
             session = used["session"]
             if e.code not in (4, 5) or time.time() - session["at"] < RENEW_S:
                 raise
+            # A new session that takes the operator's code is asked of them only when the server goes on refusing.
+            if logins.by_code(used["recipe"]) \
+                    and (core.read_secrets(root).get(key, {}).get("server_refused") or {}).get("n", 0) < logins.TRIES:
+                raise
             left = max(1.0, CALL_S - (time.monotonic() - started))
         ready(name, root, key, session["at"])
         with turn():
