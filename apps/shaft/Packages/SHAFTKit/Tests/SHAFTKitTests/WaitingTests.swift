@@ -64,7 +64,7 @@ struct WaitingTests {
         ]}
         """#.utf8))
         #expect(response.items.map(\.knownKind) == [.login, .ssh])
-        #expect(response.items.allSatisfy(\.instanceWaits))
+        #expect(response.items.allSatisfy { $0.instanceWaits })
         #expect(response.count == 2)
         let sections = WorkPage.sections(works: [], waiting: response.items, live: [], routines: [],
             fallbackPromises: [], upkeep: [], upkeepCount: 0, instance: "example", query: "")
