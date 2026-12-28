@@ -161,8 +161,20 @@ extension ChatLink {
             if follow(url, instance: instance, from: from, client: client, preview: preview, open: open) {
                 return .handled
             }
-            return .systemAction
+            let destination = mapsDestination(url)
+            return destination == url ? .systemAction : .systemAction(destination)
         }
+    }
+
+    @MainActor
+    private static func mapsDestination(_ url: URL) -> URL {
+        #if os(iOS)
+        let destination = UXApp.mapsURL(url)
+        #else
+        let destination = url                        // UXApp is not in the Mac test target
+        #endif
+        if let shape = MapLinks.shape(destination) { NSLog("SHAFT Maps: text %@", shape) }
+        return destination
     }
 
     /// True when the app took the link. Outside an instance, the caller can still let the system open web links.
@@ -172,7 +184,8 @@ extension ChatLink {
         @MainActor func refused() {
             preview?.error = String(localized: "This link can't be opened here: \(url.relativeString)")
         }
-        @MainActor func browser(_ destination: URL) {
+        @MainActor func browser(_ url: URL) {
+            let destination = mapsDestination(url)
             #if os(macOS)
             if !NSWorkspace.shared.open(destination) { refused() }
             #elseif os(iOS)
@@ -200,7 +213,6 @@ extension ChatLink {
                 refused()
             }
         case .outside:
-            if let shape = MapLinks.shape(url) { NSLog("SHAFT Maps: text %@", shape) }
             guard preview != nil else { return false }
             browser(url)
         case .discard:

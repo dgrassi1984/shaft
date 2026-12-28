@@ -17,9 +17,10 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private var list: CPListTemplate?
     private var voice: CarVoiceController?
     private var loading: Task<Void, Never>?
-    private var conversation: (instance: String, ref: ChatRef)?
+    private var conversation: (instance: String, ref: ChatRef, since: Date?)?
     private var shownContent: CarInstances?
     private var shownMap: ChatMap?
+    private var routeRow: CPListItem?
     private var shownProblem: String?
     /// A row was chosen and its conversation is not on screen yet: further choices wait (one modal at a time).
     private var opening = false
@@ -55,6 +56,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         scene = nil
         shownContent = nil
         shownMap = nil
+        routeRow = nil
         shownProblem = nil
         let shown = voice
         voice = nil
@@ -148,30 +150,52 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private func latestMap(_ names: [String]) async -> (map: ChatMap?, problem: String?)? {
         guard let client = AppDelegate.shared?.model.session?.store?.client else { return nil }
         // Until a conversation has been chosen, Main for the most recently answered voice instance.
-        let conversations = conversation.map { [$0] } ?? names.map { (instance: $0, ref: ChatRef.from) }
+        let conversations = conversation.map { [($0.instance, $0.ref)] } ?? names.map { ($0, ChatRef.from) }
         var replies: [AssistantItem] = []
         var problem: String?
-        for conversation in conversations {
+        for (instance, ref) in conversations {
             guard !Task.isCancelled else { return nil }
             do {
-                guard case .value(let feed, _) = try await client.feed(conversation.instance, ref: conversation.ref, watch: false)
-                else {
+                guard let items = try await Self.routeReplies(client, instance: instance, ref: ref) else {
                     problem = problem ?? "The server sent no conversation."
                     continue
                 }
-                for item in (feed.content?.items ?? []).reversed() {
-                    if case .assistant(let reply) = item {
-                        replies.append(reply)
-                        break
-                    }
-                }
+                replies.append(contentsOf: items)
             } catch {
                 if APIError.isCancellation(error) { return nil }
                 problem = problem ?? WatchTurn.describe(error)
             }
         }
-        let route = CarVoiceState.latestRoute(in: replies)
+        // The row names its destination, so an earlier answer's route may be offered here.
+        let route = conversation?.since.flatMap { CarVoiceState.latestRoute(in: replies, since: $0) }
+            ?? CarVoiceState.latestRoute(in: replies, since: nil)
         return (route ?? (problem == nil ? nil : shownMap), problem)
+    }
+
+    static func routeReplies(_ client: APIClient, instance: String, ref: ChatRef) async throws -> [AssistantItem]? {
+        guard case .value(let feed, _) = try await client.feed(instance, ref: ref, watch: false) else { return nil }
+        return (feed.content?.items ?? []).compactMap { item in
+            if case .assistant(let reply) = item { return reply }
+            return nil
+        }
+    }
+
+    private func openInMaps(_ map: ChatMap) async -> Bool? {
+        guard let scene, !map.isExpired,
+              let url = MapLinks.apple(map, road: map.road, stops: Set(map.stops.indices), fromHere: true) else { return nil }
+        return await withCheckedContinuation { result in
+            scene.open(url, options: nil, completionHandler: { @Sendable success in
+                CarMain.run {
+                    if let shape = MapLinks.shape(url) {
+                        let os = ProcessInfo.processInfo.operatingSystemVersion
+                        let ios = "\(os.majorVersion).\(os.minorVersion)" + (os.patchVersion == 0 ? "" : ".\(os.patchVersion)")
+                        let app = AppVersion.label(info: Bundle.main.infoDictionary) ?? "unknown"
+                        NSLog("SHAFT Maps: carplay %@ opened=%@ ios=%@ app=%@", shape, success ? "yes" : "no", ios, app)
+                    }
+                    result.resume(returning: success)
+                }
+            })
+        }
     }
 
     private func showList(_ content: CarInstances, map: ChatMap? = nil, problem: String? = nil) {
@@ -181,6 +205,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         shownContent = content
         shownMap = route
         shownProblem = problem
+        routeRow = nil
         switch content {
         case .instances(let names):
             NSLog("SHAFT CarPlay: list %@", names.joined(separator: ", "))
@@ -194,20 +219,16 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
                 }
                 return item
             }
-            if let route, let url = MapLinks.apple(route, road: route.road, stops: Set(route.stops.indices), fromHere: true) {
+            if let route {
                 let item = CPListItem(text: "Open route in Maps", detailText: route.title, image: UIImage(systemName: "map"))
+                routeRow = item
                 item.handler = { @Sendable [weak self] _, done in
                     UXLog.shared.record(.control, "route", surface: .carplay)
                     CarMain.run {
-                        if !route.isExpired {
-                            self?.scene?.open(url, options: nil, completionHandler: { @Sendable success in
-                                if let shape = MapLinks.shape(url) {
-                                    let os = ProcessInfo.processInfo.operatingSystemVersion
-                                    let ios = "\(os.majorVersion).\(os.minorVersion)" + (os.patchVersion == 0 ? "" : ".\(os.patchVersion)")
-                                    let app = AppVersion.label(info: Bundle.main.infoDictionary) ?? "unknown"
-                                    NSLog("SHAFT Maps: carplay %@ opened=%@ ios=%@ app=%@", shape, success ? "yes" : "no", ios, app)
-                                }
-                            })
+                        Task {
+                            guard let self, self.shownMap == route, let row = self.routeRow,
+                                  let opened = await self.openInMaps(route), self.routeRow === row else { return }
+                            row.setDetailText(opened ? route.title : "Could not open Maps.")
                         }
                     }
                     done()
@@ -275,14 +296,16 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         if conversation?.instance != model.instance || conversation?.ref != ref {
             if let shownContent { showList(shownContent, problem: shownProblem) }
         }
-        conversation = (model.instance, ref)
-        let controller = CarVoiceController(model: model, interface: interface) { [weak self] done in
+        let controller = CarVoiceController(model: model, interface: interface, openInMaps: { [weak self] map in
+            await self?.openInMaps(map)
+        }) { [weak self] done in
             guard let self, self.voice === done else { return }
             self.voice = nil
             self.reload()
         }
         voice = controller
         controller.present()
+        conversation = (model.instance, ref, model.startedAt)
     }
 }
 
