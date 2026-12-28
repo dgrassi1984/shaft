@@ -650,10 +650,12 @@ trial replays and bake-offs fail without fallback. Outages persist separately in
 
 Instance models in `SHAFT_CLAUDE_MODELS` use `LLM_BASE_URL="broker"`.
 Claude Code uses the operator's own subscription. Set `CLAUDE_CODE_OAUTH_TOKEN` for
-unattended runs or run `shaft claude login` to sign in interactively. These models are not accepted for
+unattended runs. SHAFT sends the stored value to Claude Code through an inherited pipe.
+The stored token takes precedence over interactive login. These models are not accepted for
 supervisor cloud jobs such as judging, image descriptions, consults or recaps.
 Saving the token with `shaft secrets set` records its date in `.supervisor/claude_token.json` for expiry reminders.
-`shaft secrets unset CLAUDE_CODE_OAUTH_TOKEN` removes the record.
+`shaft secrets unset CLAUDE_CODE_OAUTH_TOKEN` removes the token and its expiry record.
+Run it before `shaft claude login` to switch to interactive login.
 
 | Setting | Default | Purpose |
 |---|---|---|
@@ -679,7 +681,7 @@ without fallback. Outages persist in `.supervisor/claudecode_outage.json`.
 Usage rows keep token counts and API equivalent cost with `usd=null`; costs views
 show the equivalent separately from money spent. Fallback calls are charged normally.
 See [Claude plan routing](local-model.md#claude-plan-routing) for the child sandbox.
-Source: [claudecli.py](../supervisor/claudecli.py), `Channel` and `child_env`.
+Source: [claudecli.py](../supervisor/claudecli.py), `Channel` and `_launch_claude`.
 
 ### Antigravity plan channel
 

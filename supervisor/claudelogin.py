@@ -35,7 +35,7 @@ ESCAPES = re.compile(
 URL = re.compile(rb"https://claude\.ai/oauth/authorize\?[A-Za-z0-9._~:/?@!$&'()*+,;=%-]+(?=\s|$)")
 TOKEN_PREFIX = b"sk-ant-oat"
 TOKEN = re.compile(rb"(?<!\S)" + TOKEN_PREFIX + rb"[A-Za-z0-9_-]+(?=\s|$)")
-TOKEN_FD = "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"
+TOKEN_FD = claudecli.OAUTH_TOKEN_FD
 # A new session gives us a process group. Attach its controlling tty before exec without preexec_fn in the web's threads.
 ATTACH_TTY = ("import fcntl, os, sys, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0); "
               "os.execv(sys.argv[1], sys.argv[1:])")

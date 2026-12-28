@@ -183,8 +183,11 @@ web UI pages keep every tailnet check, and answer no one until `shaft web on` re
 - **The setup routes.** The wizard's `/app/v1/setup/*` routes run the CLI verbs a terminal would, as the paired device,
   so every verb's own checks apply. `POST /app/v1/setup/secret` writes only an allowlist of provider and tool keys
   (`OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `SCRAPEBADGER_API_KEY`, `SHAFT_CUSTOM_API_KEY`, `HF_TOKEN`): the server's own keys
-  and logins, Google clients and Telegram tokens cannot be written there. A key or token travels on the verb's stdin,
-  never in its arguments, a log line or an answer. The Google client's JSON goes on the stdin of `shaft google client`,
+  and logins, Google clients and Telegram tokens cannot be written there. `CLAUDE_CODE_OAUTH_TOKEN` is written only by
+  the sign-in below or by `shaft secrets set` in the terminal. A key or token travels on the verb's stdin,
+  never in its arguments, a log line or an answer. SHAFT sends the stored Claude token to Claude Code through
+  an inherited pipe. Only the pipe's descriptor number appears in the child environment. The Google client's JSON
+  goes on the stdin of `shaft google client`,
   which the app runs as a local process.
 - **Claude plan sign-in.** Any paired device can start or renew Claude plan sign-in through
   [the app API](docs/app-api.md#31-claude-plan-sign-in). The server tests the token with one tool-free plan

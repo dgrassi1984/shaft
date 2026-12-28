@@ -1,8 +1,8 @@
 """Claude Code (`claude -p`) backend for retained plan sessions, on the operator's own Claude subscription.
 
 The unmodified `claude` binary handles authentication. It can use its own login from `shaft claude login`
-or a long-lived token the operator stores in SHAFT's .env. Nothing here calls Anthropic's API directly
-with subscription credentials.
+or a long-lived token the operator stores in SHAFT's .env. SHAFT passes the token through a pipe.
+Nothing here calls Anthropic's API directly with subscription credentials.
 """
 from __future__ import annotations
 
@@ -29,7 +29,19 @@ from .core import SUP_DIR, cloud_model, knob, positive_int
 
 PREFIX = 'claudecode/'
 OAUTH_TOKEN = 'CLAUDE_CODE_OAUTH_TOKEN'
-RENEW = f'Renew in the app’s Settings, or run claude setup-token, then shaft secrets set {OAUTH_TOKEN}.'
+OAUTH_TOKEN_FD = OAUTH_TOKEN + '_FILE_DESCRIPTOR'
+_REPLACE_TOKEN = 'run claude setup-token, then shaft secrets set ' + OAUTH_TOKEN
+_IN_APP = 'sign in from the app’s Settings, or '
+
+
+def has_oauth_token() -> bool:
+    return bool(core.secrets_env().get(OAUTH_TOKEN))
+
+
+def login_help() -> str:
+    return _IN_APP + (_REPLACE_TOKEN if has_oauth_token() else 'run shaft claude login')
+
+
 
 
 def _token_record(path: Path) -> tuple[dict, date | None]:
@@ -77,9 +89,9 @@ def warn_token_expiry(today: date) -> None:
             if expiry is None:
                 return
             days = (expiry - today).days
-            if not 0 <= days <= 14:
+            if days > 14:
                 return
-            threshold = 3 if days <= 3 else 14
+            threshold = 'expired' if days < 0 else (3 if days <= 3 else 14)
             warned = record.setdefault('warned', [])
             if threshold in warned:
                 return
@@ -88,7 +100,9 @@ def warn_token_expiry(today: date) -> None:
     except OSError as e:
         core.log(f'Claude token warning could not be recorded: {e}')
         return
-    notify_provider('Claude token expiring', f'Estimated expiry: {expiry.isoformat()}. {RENEW}', 'claudecode', core.log)
+    title = 'Claude token probably expired' if days < 0 else 'Claude token expiring'
+    notify_provider(title, f'Estimated expiry: {expiry.isoformat()}. To renew, {_IN_APP}{_REPLACE_TOKEN}.',
+                    'claudecode', core.log)
 
 
 def serves(model):
@@ -140,12 +154,12 @@ def home() -> Path:
 
 
 def child_env(config_dir: Path, folder: Path) -> dict:
-    """The environment of every `claude` child: private config dir, no updater, no telemetry.
+    """The base environment of every `claude` child, without the stored token.
 
     HOME stays the operator's: Claude Code finds its login in the login keychain through HOME (probe 2026-11-12:
     HOME=<run folder> reads as "Not logged in"). The sandbox still closes the home folder except that keychain file.
     """
-    env = dict(HOME=str(Path.home()), USER=os.environ.get('USER', ''), PATH='/usr/bin:/bin:/usr/sbin:/sbin',
+    return dict(HOME=str(Path.home()), USER=os.environ.get('USER', ''), PATH='/usr/bin:/bin:/usr/sbin:/sbin',
                 # Claude Code keeps its own temp root (/tmp/claude-<uid>) apart from TMPDIR; the sandbox closes /tmp.
                 TMPDIR=str(folder), CLAUDE_CODE_TMPDIR=str(folder), LANG='en_US.UTF-8', CLAUDE_CONFIG_DIR=str(config_dir),
                 DISABLE_AUTOUPDATER='1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1',
@@ -154,19 +168,42 @@ def child_env(config_dir: Path, folder: Path) -> dict:
                 # With many long MCP tool definitions Claude Code defers them behind a server-side tool search
                 # (bake-off 2026-11-12: a server_tool_use failed a cycle). Every tool stays loaded, as on the other paths.
                 ENABLE_TOOL_SEARCH='false')
-    if token := core.secrets_env().get(OAUTH_TOKEN):
-        env[OAUTH_TOKEN] = token
-    return env
+
+
+def _launch_claude(argv, config_dir: Path, folder: Path, **kwargs) -> subprocess.Popen:
+    """Pass the stored login to Claude Code through an inherited pipe."""
+    env = child_env(config_dir, folder)
+    if not (token := core.secrets_env().get(OAUTH_TOKEN)):
+        return subprocess.Popen(argv, env=env, **kwargs)
+    payload = token.encode()
+    read_fd, write_fd = os.pipe()  # both non-inheritable in the supervisor
+    try:
+        try:
+            # There is no reader yet. Refuse an oversized value rather than blocking on a full pipe.
+            os.set_blocking(write_fd, False)
+            if os.write(write_fd, payload) != len(payload):
+                raise OSError('Claude token does not fit in the authentication pipe')
+        finally:
+            os.close(write_fd)
+        env[OAUTH_TOKEN_FD] = str(read_fd)
+        return subprocess.Popen(argv, env=env, pass_fds=(read_fd,), **kwargs)
+    finally:
+        os.close(read_fd)
 
 
 def login_status() -> dict:
     """`claude auth status` for the private config dir. Never contains the credential itself."""
     config_dir = home()
     try:
-        env = child_env(config_dir, config_dir)
-        out = subprocess.run([str(Path(BIN).expanduser()), 'auth', 'status'], env=env,
-                             capture_output=True, text=True, timeout=60)
-        return json.loads(out.stdout)
+        with _launch_claude([str(Path(BIN).expanduser()), 'auth', 'status'], config_dir, config_dir,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+            try:
+                stdout, _ = proc.communicate(timeout=60)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                raise
+        return json.loads(stdout)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         return {'loggedIn': False, 'error': type(exc).__name__}
 
@@ -332,7 +369,7 @@ class Channel(planchannel.Channel):
         if self._login_checked is None or time.monotonic() - self._login_checked >= 30:
             status = login_status()
             if not isinstance(status, dict) or status.get('loggedIn') is not True:
-                raise self.failure(f'Claude login missing. {RENEW}')
+                raise self.failure('Claude login missing; ' + login_help())
             self._login_checked = time.monotonic()
 
     def _open_session(self, model, system, tools, effort):
@@ -350,7 +387,6 @@ class Channel(planchannel.Channel):
         (self._folder / '.git').mkdir()  # Stop upward CLAUDE.md discovery.
         binary = str(Path(BIN).expanduser().resolve())
         try:
-            env = child_env(config_dir, self._folder)
             prompt = self._folder / 'system.md'
             prompt.write_text(system)
             # Partial messages carry each response's final usage (message_delta); the assistant lines do not.
@@ -373,8 +409,8 @@ class Channel(planchannel.Channel):
                 'command': str(Path(sys.executable).resolve()),
                 'args': ['-I', '-B', str(BRIDGE), '--tools', str(self._bridge.tools_path),
                          '--socket', self._bridge.address]}}}))
-            self._process = subprocess.Popen(_seatbelt(argv, self._folder, config_dir), cwd=self._folder,
-                env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            self._process = _launch_claude(_seatbelt(argv, self._folder, config_dir), config_dir, self._folder,
+                cwd=self._folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 start_new_session=True)
         except (OSError, subprocess.SubprocessError, RunRefused, planchannel.ChannelFailure) as exc:
             if self._bridge:
@@ -606,13 +642,14 @@ class Channel(planchannel.Channel):
                     # Classify only; never echo the result text (it can quote the prompt).
                     text = str(message.get('result', '')).lower()
                     if 'not logged in' in text:
-                        reason = f'Claude login missing. {RENEW}'
+                        reason = 'Claude login missing; ' + login_help()
                     elif 'usage limit' in text:
                         reason = 'Claude usage limit reached'
-                    elif ('failed to authenticate' in text or 'oauth' in text
+                    elif ('failed to authenticate' in text or 'oauth' in text or 'invalid bearer token' in text
+                          or 'invalid api key' in text or 'api error: 401' in text
                           or (re.search(r'\blog ?in\b', text) and
                               any(word in text for word in ('expir', 'time limit', 'cannot be renewed')))):
-                        reason = f'Claude login expired. {RENEW}'
+                        reason = 'Claude login expired; ' + login_help()
                     elif 'limit reached' in text:
                         reason = 'Claude usage limit reached'
                     else:

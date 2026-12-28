@@ -211,13 +211,15 @@ the instance's **Settings → Model**.
 
 From a terminal, run `claude setup-token` outside the sandbox and supply the token as one line on
 stdin to `bin/shaft secrets set CLAUDE_CODE_OAUTH_TOKEN`. SHAFT stores the token in the supervisor's
-`.env`.
+`.env` and sends it through an inherited pipe to new Claude plan processes and the status check.
+The child environment holds only the descriptor number in `CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR`.
 SHAFT estimates expiry at one year from the day the operator saves the token. The scheduler uses the same
-notification path as a Claude outage to warn the operator 14 days and 3 days before that estimate.
+notification path as a Claude outage to warn the operator 14 days and 3 days before that estimate, and once after it passes.
 Renew the token in **Settings → Server → Claude** or from the terminal when it is due to expire.
 
-The operator can also use `bin/shaft claude login` for an interactive login.
-Claude Code uses that login when no token is configured. The sandbox allows Claude Code
+The stored token takes precedence over interactive login. To switch, run
+`bin/shaft secrets unset CLAUDE_CODE_OAUTH_TOKEN` before `bin/shaft claude login`.
+The sandbox allows Claude Code
 to read its login from the keychain, but prevents it from saving a refreshed credential.
 Set the instance model with
 `bin/shaft config <name> set LLM_MODEL=claudecode/claude-opus-5-5`.

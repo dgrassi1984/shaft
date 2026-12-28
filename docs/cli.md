@@ -210,8 +210,9 @@ grok/grok-4.7@high`). Trials fail without fallback. `shaft grok status` does not
 weekly pool is unavailable.
 
 For unattended Claude plan calls, run `claude setup-token` and supply the token on stdin
-to `shaft secrets set CLAUDE_CODE_OAUTH_TOKEN`. `shaft claude login` starts an interactive
-login. Set the model with `shaft config <name> set LLM_MODEL=claudecode/claude-opus-5-5`.
+to `shaft secrets set CLAUDE_CODE_OAUTH_TOKEN`. For interactive login, remove any stored token with
+`shaft secrets unset CLAUDE_CODE_OAUTH_TOKEN`, then run `shaft claude login`.
+Set the model with `shaft config <name> set LLM_MODEL=claudecode/claude-opus-5-5`.
 `shaft claude status` shows `present (long-lived token)` for a token login, along with
 offered models, any outage, the last observed weekly allowance and the estimated expiry of a token saved with
 `shaft secrets set`.

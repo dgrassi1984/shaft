@@ -2865,9 +2865,12 @@ def cmd_claude(action: str) -> int:
     from . import claudecli, planchannel
     if action == "login":
         try:
+            if claudecli.has_oauth_token():
+                print(f"The stored {claudecli.OAUTH_TOKEN} takes precedence over interactive login. "
+                      f"Run shaft secrets unset {claudecli.OAUTH_TOKEN} before shaft claude login.", file=sys.stderr)
+                return 1
             config_dir = claudecli.home()
             env = claudecli.child_env(config_dir, config_dir)
-            env.pop(claudecli.OAUTH_TOKEN, None)
             return subprocess.run([str(Path(claudecli.BIN).expanduser()), "auth", "login"], env=env).returncode
         except OSError as e:
             print(f"Claude login failed: {e}", file=sys.stderr)
@@ -2877,7 +2880,7 @@ def cmd_claude(action: str) -> int:
     if method == "oauth_token":
         method = "long-lived token"
     print("Claude login: " + (f"present ({method})" if status.get("loggedIn")
-                              else "missing; run shaft claude login"))
+                              else "missing; " + claudecli.login_help()))
     if expiry := claudecli.token_expiry():
         print(f"Estimated token expiry: {expiry.isoformat()}")
     rate = planchannel.saved_rate("claudecode")
