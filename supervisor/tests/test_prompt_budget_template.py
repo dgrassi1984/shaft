@@ -399,10 +399,13 @@ class SectionBudgetTest(Fixture, unittest.TestCase):
         self.grow()
         shown = self.context()
         self.assertLess(len(shown), self.cfg.CONTEXT_CHARS + 5000)   # headings and cut lines on top; was ~140,000
-        for where in ("read_file self/self.md", "read_file self/personality.md", "list_files skills",
-                      "read_file memory/facts.md", "read_file memory/digests.md", "read_file self/stats.md"):
+        for where in ("read_file self/self.md", "read_file self/personality.md", "read_file memory/digests.md",
+                      "read_file self/stats.md"):
             self.assertRegex(shown, r"\[\.\.\. the (last|first) \d+ of \d+ characters left out at this section's "
                                     rf"budget \(\d+\); {where} for them \.\.\.\]")
+        # The skill list and the facts say it their own way: the skills shorten what each is for before any is left out.
+        self.assertRegex(shown, r"list_files skills|- skills/")
+        self.assertRegex(shown, r"read_file memory/facts\.md for them|\[\d+ facts left out")
         self.assertIn("headline", shown)                           # stats keep their head, facts their newest lines
         self.assertIn("fact 899", shown)
         self.assertNotIn("fact 0\n", shown)
