@@ -91,22 +91,23 @@ _interactive_login = _InteractiveLogin()
 
 
 def plan_status() -> dict:
-    long_lived = bool(core.secrets_env().get(claudecli.OAUTH_TOKEN))
+    long_lived = claudecli.has_oauth_token()
     expires = claudecli.token_expiry() if long_lived else None
     try:
         outage = planchannel.outage(PROVIDER)
     except (OSError, ValueError):
         outage = None
     reason = str(outage.get("reason", "")) if isinstance(outage, dict) else ""
+    missing = reason.startswith("Claude login missing")
     if reason.startswith("Claude login expired"):
         login, problem = "expired", "Claude refused the stored sign-in."
     elif expires and expires < date.today():
         login, problem = "expired", "The estimated expiry date has passed."
-    elif reason.startswith("Claude login missing") or (not long_lived and not _interactive_login.logged_in_now()):
+    elif not long_lived and (missing or not _interactive_login.logged_in_now()):
         login, problem = "missing", None
     else:
         login = "ok"
-        problem = "Claude calls are currently unavailable." if outage else None
+        problem = "Claude calls are currently unavailable." if outage and not missing else None
     return {"login": login, "long_lived": long_lived, "expires": expires.isoformat() if expires else None,
             "problem": problem}
 

@@ -203,8 +203,9 @@ Install Claude Code on the server Mac first. The default executable is `~/.local
 On the Mac that runs SHAFT, open **Settings → Server → Claude** and choose **Sign In** or
 **Renew**. Finish in the browser. If Claude shows a code, paste it into SHAFT. The server checks the
 new token with a single Haiku turn before saving it. The row shows the sign-in state, any known problem,
-and the estimated expiry when available. On iPhone, iPad and other Macs the row shows the state and any estimated
-expiry. The row appears on servers with the [Claude sign-in API](app-api.md#31-claude-plan-sign-in).
+and the estimated expiry when available. On iPhone, iPad and other Macs the row shows the state, any estimated
+expiry and any reported plan problem. If the status check fails, choose **Try Again**. The row appears on servers
+with the [Claude sign-in API](app-api.md#31-claude-plan-sign-in).
 
 The Mac setup wizard also offers optional Claude sign-in in its **Model** step. Choose and test
 OpenRouter, ChatGPT (Codex), or Custom to continue setup. After setup, choose the Claude Code backend in
