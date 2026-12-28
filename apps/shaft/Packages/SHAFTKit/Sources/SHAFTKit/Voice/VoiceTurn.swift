@@ -496,14 +496,19 @@ public struct VoiceTurn: Sendable {
         }
         // A final result for a short echo can arrive after the speech has finished.
         // Not one sure of a word that was taken for a cough while it spoke, and that it did not say itself.
+        // Without the time of each word, only a result that ends with the cough: later it may have said the word.
         let provedWord = dismissed && event.isFinal && event.confidence ?? 0 >= Self.surelyHeard && !match.others.isEmpty
+            && (!event.words.isEmpty || event.audio?.upperBound ?? .infinity <= (before.said?.upperBound ?? 0) + HeardSound.margin)
         if !heard.visible, !provedWord, queued.isEmpty, let speechEndedAt, let audio = event.audio,
            Self.wordCount(text) < tuning.bargeWords, !isPastSpeech(text, audio: audio, endedAt: speechEndedAt) { return }
         let wasEmpty = heard.isEmpty
         heard.audio = event.audio
         heard.said = event.words.first.map { min($0.said.lowerBound, event.words.last!.said.upperBound)...event.words.last!.said.upperBound }
             ?? event.audio.map { max($0.lowerBound, $0.upperBound - Self.lastWordS)...$0.upperBound }
-        if dismissed, event.words.isEmpty, let said = before.said, Self.normalized(text) == before.word { heard.said = said }
+        if dismissed, heard.said == nil, let said = before.said, Self.normalized(text) == before.word,
+           !sounds.contains(where: { $0.during.lowerBound >= said.upperBound && $0.speech >= HeardSound.talking }) {
+            heard.said = said                       // nobody spoke since: it is the cough again, not the word said after it
+        }
         heard.withOwnVoice = match.matched > 0
         // The transcriber adds a full stop, and confirms its words as final, seconds after you stopped (Italian,
         // 2026-12-10: the final came 2.8 to 4.7 s after the last word): only new words say you are still talking.
@@ -536,7 +541,7 @@ public struct VoiceTurn: Sendable {
         }
         if !heard.visible && !heard.isEmpty {
             if state == .listening {
-                if dismissed, event.isFinal, isHardlyHeard || soundsLikeNoise() {     // the reply ended meanwhile: still no turn of yours
+                if dismissed, soundsLikeNoise() || event.isFinal && isHardlyHeard {     // the reply ended meanwhile: still no turn of yours
                     heard = Heard()
                     return
                 }

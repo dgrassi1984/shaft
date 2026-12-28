@@ -587,6 +587,30 @@ struct VoiceDoubtTests {
         #expect((turn.state == .userTalking) == result.yours)
     }
 
+    /// The word itself, said for real after the cough that was written as it.
+    @Test(arguments: [nil, 3.4...6.6] as [ClosedRange<TimeInterval>?])
+    func theSameWordSaidAfterTheCoughStopsIt(audio: ClosedRange<TimeInterval>?) {
+        var turn = speaking()
+        _ = run(&turn, sound(3.4...3.5, noise: 0.95))
+        _ = turn.handle(heard("piove", 4))
+        _ = run(&turn, ticks(4.1...4.8) + sound(6.2...6.3, noise: 0.05, speech: 0.9))
+        let final = TranscriptEvent(text: "Piove.", isFinal: true, at: 7, audio: audio, confidence: 0.55)
+        #expect(turn.handle(.transcript(final)).contains(.stopReply))
+    }
+
+    /// The transcriber changes its mind about the cough once the reply has ended.
+    @Test func anotherSpellingOfTheCoughAfterTheReplyIsNoTurn() {
+        var turn = speaking()
+        _ = turn.handle(stream(.end, 3.95))
+        _ = run(&turn, sound(3.4...3.5, noise: 0.95))
+        _ = turn.handle(heard("piove", 4))
+        _ = run(&turn, [.speechFinished(id: 1, at: 3.6), .speechFinished(id: 2, at: 3.6)])
+        _ = turn.handle(heard("Pioveva", 5, said: 3.4...3.7))
+        #expect(turn.state == .listening)
+        _ = turn.handle(heard("Pioveva.", 6, final: true, sure: 0.55, said: 3.4...3.7))
+        #expect(turn.state == .listening)
+    }
+
     /// Said right after the last sentence and a cough, before the player told that it had ended.
     @Test(arguments: [true, false])
     func aWordRightAfterTheSpeechAndACoughIsYourTurn(timed: Bool) {
