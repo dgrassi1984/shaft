@@ -79,7 +79,8 @@ except `secrets/`, `config.env`, `drive.md`, and `shaft-docs/`. The profile bloc
 protected operator locations such as per-user temp/cache directories,
 `/private/tmp`, `/Users/Shared`, and `/Volumes`. Narrow temporary-file exceptions
 let `sips` convert images. If `getconf DARWIN_USER_TEMP_DIR` returns no usable path,
-the sandbox fails closed and the run refuses to start. It connects only to allowed model ports
+the sandbox fails closed and the run refuses to start. It cannot read the arguments, environment or memory of processes
+outside its own sandbox, SHAFT's and other instances' included; `ps`, `pgrep` and `pkill` do not work in it. It connects only to allowed model ports
 (`SHAFT_LLM_PORTS`, default 8780), the embedding service, its broker, and its
 egress proxy. Its environment is an allow-list (`sandbox.ENV_ALLOW`: `PATH`, `HOME`, `USER`, `LANG`, `TERM`,
 `COLUMNS`, `LINES`, `TZ`, `LC_*`) plus what the supervisor sets by name; every other inherited variable,
