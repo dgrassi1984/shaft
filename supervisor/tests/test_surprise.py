@@ -47,8 +47,9 @@ class Fixture:
         self.state = State(self.root)
         self.cfg = config.load(self.root, environ={"LLM_BASE_URL": "http://127.0.0.1:1/v1", "LLM_MODEL": "fake",
                                                  "MAX_STEPS_SLEEP": "4", "NAME": "wisp",
-                                                 "FORECAST": "off", "CURIOSITY_EVERY_CYCLES": "0"})
-        # FORECAST and the curiosity draw pin declare's result (D1 and CuriosityDrawTest set their own): the draw is
+                                                 "FORECAST": "off", "CURIOSITY_EVERY_CYCLES": "0",
+                                                 "WORKSPACE": "relevance"})
+        # WORKSPACE (off, declare adds what memory holds on the goal), FORECAST and the curiosity draw pin declare's result (D1 and CuriosityDrawTest set their own): the draw is
         # seeded by NAME, so with it on a test passed or failed by its fixture's name alone
         # Agent time fixed the day after the seeded surprises (clock.now() follows SHAFT_NOW, as in a replay)
         self.enterContext(mock.patch.dict(os.environ, {"SHAFT_ROOT": str(self.root), "SHAFT_NOW": "2026-10-13T08:00:00"},

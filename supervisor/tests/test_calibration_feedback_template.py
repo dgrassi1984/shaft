@@ -67,7 +67,7 @@ class Fixture:
         for folder in ("self", "memory", "inbox", "notes"):
             (self.root / folder).mkdir()
         self.state = State(self.root)
-        self.cfg = config.load(self.root, environ={"LLM_BASE_URL": "http://127.0.0.1:1/v1", "LLM_MODEL": "fake",
+        self.cfg = config.load(self.root, environ={"LLM_BASE_URL": "http://127.0.0.1:1/v1", "LLM_MODEL": "fake", "WORKSPACE": "relevance",
                                                  "MAX_STEPS_LIVE": str(STEPS),
                                                  "FORECAST": "off"})   # these pin declare's result; D1 has its own
         self.enterContext(mock.patch.dict(os.environ, {"SHAFT_ROOT": str(self.root)}, clear=True))
