@@ -10,7 +10,7 @@ _PREFIXES = {tag[:n] for tag in _TAGS for n in range(1, len(tag) + 1)}
 _LINK = ("(", "[", ":")
 _SPACE = re.compile(r"[ \t]*")
 _AFTER_LEAD = re.compile(r"[ \t]*(?:\r?\n(?![ \t]*\r?\n))?")
-_CLOSERS = "\"'”’)]}»"
+_CLOSERS = "\"'”’)]}»*_~"
 
 
 class Parts(NamedTuple):
@@ -52,8 +52,8 @@ class _Scanner:
         if char == "\n":
             if self.closing:
                 self.code, self.fenced, self.closing = "", False, False
-            elif self.line == "start" and not self.fenced:
-                self.code = ""        # inline code ends with its paragraph: a stray backtick must not hide a later tag
+            elif not self.fenced:
+                self.code = ""        # inline code ends with its line (as in tones): a stray backtick hides no later tag
             self.line, self.sentence = "start", ""
         else:
             if self.closing and not char.isspace():

@@ -54,7 +54,7 @@ class DeliveryTagsTest(unittest.TestCase):
             "[note](https://example.test)\n[voice][ref]\n[note]: https://example.test",
             "**[note]**(https://example.test)\n**[voice]* Other.",
             "Use a [voice] later.\n#347 [done] 2026-11-02",
-            "`x. [note] y`.\n``x\n[voice] y``",
+            "`x. [note] y`.\n``x. [voice] y``",
             "```example\n[note] Sample.\n```\n~~~\n[voice] Sample.\n~~~",
         ):
             self.assertEqual(delivery_tags.split(text), (None, text, text))
@@ -65,6 +65,13 @@ class DeliveryTagsTest(unittest.TestCase):
         answer = "[voice] Press the ` key.\n\n[note] Details."
         self.assertEqual(delivery_tags.split(answer), ("voice", "Press the ` key.\n\nDetails.", "Press the ` key."))
         self.assert_stream(answer, "[voice] Press the ` key.\n\n")
+        self.assert_stream("[voice] Press the ` key.\n[note] Details.", "[voice] Press the ` key.\n")
+
+    def test_a_note_after_an_emphasised_sentence(self):
+        """Bug guarded: "**It is open.** [note] ..." on one line was read aloud whole, with its tag."""
+        for said in ("**It is open.**", "_It is open._", "It is *open*."):
+            self.assertEqual(delivery_tags.split(f"[voice] {said} [note] Details."), ("voice", f"{said} Details.", said))
+            self.assert_stream(f"[voice] {said} [note] Details.", f"[voice] {said} ")
 
     def test_releases_text_and_resets_each_step(self):
         """Bug guarded: the stream held back finished speech or discarded a failed tag candidate."""
