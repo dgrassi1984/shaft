@@ -2850,7 +2850,7 @@ WARM_DONE = "request_done"   # the agent's end of one reply in `answer --loop` (
 WARM_TAKEN = "request_taken"  # the agent has read the request: from here on a Stop reaches the reply
 WARM_STOP_GRACE_S = 15       # a stopped reply must say it is done within this, or its process is ended
 WARM_POLL_S = 0.2            # how often a preparation looks whether the instance is free
-WARM_TAKEN_S = 3             # how long a Stop waits for that word (an older agent says nothing while it prepares)
+WARM_TAKEN_S = 3             # an agent whose code has no such word: a Stop goes at its first event, or after this
 WARM_PREPARE_GRACE_S = 3     # how long a reply waits for the preparation made for it, before it is stopped
 WARM_END_S = 5               # how long a quiet process has to leave on its own (EOF on stdin) before its group is ended
 
@@ -2894,7 +2894,8 @@ class Warm:
         self.wanted = 0                       # replies waiting for this session: a preparation then waits for nothing
         self.stopped_at: float | None = None  # when its Stop came
         self.requests = 0                     # requests written so far: each one's number
-        self.sent_at: float | None = None     # when the running one was written; None: not yet
+        self.sent_at: float | None = None     # when the running one was in the pipe; None: not yet
+        self.says_taken = False               # the running process's code has WARM_TAKEN
         self.taken = self.signalled = False   # the agent has it; its Stop was delivered
         self.last = time.monotonic()          # when its last reply ended (or it was made)
         self.closed = False
@@ -2989,10 +2990,10 @@ class Warm:
                     if self.stopped_at is not None or cancelled():
                         return None
                     self.requests += 1
-                    self.sent_at = time.monotonic()
                 try:
                     self.proc.stdin.write(json.dumps({**request, "request": self.requests}) + "\n")
                     self.proc.stdin.flush()
+                    self.sent_at = time.monotonic()
                 except OSError:                     # it ended in the pause, after the check above
                     return self._ended()
                 try:
@@ -3055,6 +3056,8 @@ class Warm:
                     protected.remove(Path(env["SHAFT_CODE_ROOT"]))
             raise
         self.proc, self.broker, self.env, self.code, self.config = proc, broker, env, code, config
+        talk = (code or {}).get("shaft/talk.py")
+        self.says_taken = isinstance(talk, bytes) and WARM_TAKEN.encode() in talk
         self.turn.broker, self.turn.handoffs_seen, self.turn.config_seen = broker, 0, 0   # this reply's, from here
         self.events, self.err = queue.Queue(), []
         self.presence = Presence(self.name, self.talk_id, str(proc.pid), folder="warm").__enter__()
@@ -3098,8 +3101,9 @@ class Warm:
         still waits for the line is taken for one of the reply before and dropped: the stopped reply then ran on,
         and the next one waited WARM_STOP_GRACE_S for a new process (five times, 2026-12-24..28)."""
         proc = self.proc                            # read once: the reply may end its process meanwhile
-        if (self.stopped_at is None or self.signalled or self.sent_at is None or proc is None or proc.poll() is not None
-                or not (self.taken or time.monotonic() - self.sent_at > WARM_TAKEN_S)):
+        if self.stopped_at is None or self.signalled or proc is None or proc.poll() is not None:
+            return
+        if not self.taken and (self.says_taken or self.sent_at is None or time.monotonic() - self.sent_at <= WARM_TAKEN_S):
             return
         self.signalled = True
         try:
@@ -3124,10 +3128,11 @@ class Warm:
                 return self._ended()
             if ev.get("type") == WARM_DONE:
                 return None
-            with self._sig:                         # any event says it: an older agent has no word for it
-                self.taken = True
+            word = ev.get("type") == WARM_TAKEN
+            with self._sig:                         # an older agent has no word for it: any event says it
+                self.taken = self.taken or (ev.get("request") == self.requests if word else not self.says_taken)
                 self._stop_taken()
-            if ev.get("type") != WARM_TAKEN:
+            if not word:
                 on_event(ev)
 
     def _ended(self) -> int | None:

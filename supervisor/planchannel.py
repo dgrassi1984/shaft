@@ -381,7 +381,8 @@ class Channel:
                 ("not_a_message", lambda: index < len(messages) - 1
                  and all(m["role"] == "user" for m in messages[index + 1:]))):
             if not ok():
-                self._stop_lost = word
+                # Without a mark, a step that failed by itself was not stopped by anyone.
+                self._stop_lost = "" if word == "no_mark" and old.error else word
                 return False
         if not old.event.is_set():
             old.error = self._failure(f"{self.label} step stopped by the operator", self.closed_error)

@@ -796,6 +796,13 @@ class ChannelTest(unittest.TestCase):
         usage = self.after(None)["usage"]
         self.assertEqual((usage["shaft_session"], usage["shaft_session_why"]), ("stopped", "no_mark"))
 
+    def test_a_reply_that_failed_by_itself_is_not_called_stopped_by_anyone(self):
+        self.stopped([{"text": "half"}], hang=True)
+        self.old.error = self.channel._failure("it failed")
+        self.old.event.set()
+        usage = self.after(None)["usage"]
+        self.assertEqual((usage["shaft_session"], usage.get("shaft_session_why")), ("stopped", None))
+
     def test_usage_that_comes_while_the_turn_is_stopping_is_counted(self):
         mark = self.stopped([{"text": "half"}], hang=True, usage_at_stop=7)
         with mock.patch.object(codex.planchannel.cloudllm, "_record") as record:

@@ -44,19 +44,19 @@ while True:
     n += 1
     with Path(".tmp/requests.jsonl").open("a") as f:
         f.write(json.dumps(req) + "\n")
-    if "request" in req and not Path(".tmp/no-word").exists():
-        emit(type="request_taken", request=req["request"])
-    if req.get("type") == "warm":
-        if Path(".tmp/hold-warm").exists():
-            end = time.monotonic() + 5
-            while Path(".tmp/hold-warm").exists() and time.monotonic() < end:
-                time.sleep(0.01)
-        if Path(".tmp/legacy-agent").exists():
-            emit(type="error", message="no user message")
-        emit(type="request_done")
-        continue
-    text = req["messages"][-1]["content"]
     try:
+        if "request" in req and not Path(".tmp/no-word").exists():
+            emit(type="request_taken", request=req["request"])
+        if req.get("type") == "warm":
+            if Path(".tmp/hold-warm").exists():
+                end = time.monotonic() + 5
+                while Path(".tmp/hold-warm").exists() and time.monotonic() < end:
+                    time.sleep(0.01)
+            if Path(".tmp/legacy-agent").exists():
+                emit(type="error", message="no user message")
+            emit(type="request_done")
+            continue
+        text = req["messages"][-1]["content"]
         emit(type="ready", name="wisp", pid=pid)
         script = Path(".tmp/script.json")
         if script.exists():
@@ -123,7 +123,7 @@ class WarmFixture:
         self.root = self.tmp / "instances" / self.name
         (self.root / ".tmp").mkdir(parents=True)
         (self.root / "config.env").write_text("LLM_MODEL=fake\n")
-        self.code = {"shaft/talk.py": b"v1"}
+        self.code = {"shaft/talk.py": b"v1 request_taken"}
         self.launched: list = []
         self.settled = mock.Mock(return_value=True)
         self.logged: list[str] = []
@@ -322,6 +322,29 @@ class WarmRunTest(WarmFixture, unittest.TestCase):
         _, got = self.ask(s, "go on")
         self.assertEqual(self.said(got), f"pid {pid} turn 2: go on")
 
+    def older(self):
+        """The instance's code is from before `request_taken`."""
+        self.code = {"shaft/talk.py": b"v0"}
+        (self.root / ".tmp/no-word").touch()
+
+    def test_a_stop_waits_for_this_requests_word_only(self):
+        """Bug guarded (Codex review): with the word in its code, an agent slow to start was signalled after 3 s all the
+        same, which ends a starting interpreter, or at another request's word."""
+        s, sent = self.warm(), []
+        s.says_taken, s.requests, s.sent_at, s.stopped_at = True, 8, time.monotonic() - 60, time.monotonic()
+        s.proc, s.events = mock.Mock(pid=4242, **{"poll.return_value": None}), runner.queue.Queue()
+        with mock.patch.object(runner.os, "killpg", side_effect=lambda pid, sig: sent.append(pid)):
+            s._stop_taken()
+            for ev in ({"type": "request_taken", "request": 7}, {"type": "request_done"}):
+                s.events.put(ev)
+            s._pump(lambda ev: None)
+            self.assertEqual(sent, [])
+            for ev in ({"type": "request_taken", "request": 8}, {"type": "interrupted"}, {"type": "request_done"}):
+                s.events.put(ev)
+            s._pump(lambda ev: None)
+        s.proc = None
+        self.assertEqual(sent, [4242])
+
     def stopped_unread(self, s) -> list[str]:
         """The events of a reply whose Stop comes when its line is written and the agent has not read it yet."""
         self.ask(s, "hello")
@@ -359,13 +382,13 @@ class WarmRunTest(WarmFixture, unittest.TestCase):
 
     def test_an_older_agent_is_stopped_at_its_first_event(self):
         """An instance not updated yet never says it took the request."""
-        (self.root / ".tmp/no-word").touch()
-        with mock.patch.object(runner, "WARM_STOP_GRACE_S", 5):
+        self.older()
+        with mock.patch.object(runner, "WARM_STOP_GRACE_S", 5), mock.patch.object(runner, "WARM_TAKEN_S", 60):
             self.assertEqual(self.stopped_unread(self.warm())[-1:], ["interrupted"])
 
     def test_an_older_agents_preparation_is_stopped_though_it_says_nothing(self):
         """Bug guarded: a Stop held for ever for a word that never comes."""
-        (self.root / ".tmp/no-word").touch()
+        self.older()
         (self.root / ".tmp/hold-warm").touch()
         s, stops, sent = self.warm(), [], []
         with mock.patch.object(runner, "WARM_TAKEN_S", 0.2), \
@@ -677,6 +700,7 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
             self.content(self.turn([{"role": "user", "content": "hello"}]))
         self.assertLess(time.monotonic() - began, 10)
         self.assertTrue(any("its preparation is stopped" in line for line in self.logged))
+        self.assertEqual(len(self.launched), 1)                # interrupted, not ended
         prewarm.join(3)
 
     def test_words_being_said_prepare_a_running_session_again(self):
