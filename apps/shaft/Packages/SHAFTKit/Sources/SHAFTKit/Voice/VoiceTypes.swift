@@ -32,7 +32,7 @@ public struct VoiceTuning: Sendable, Equatable, Codable {
     public var endpointS: TimeInterval
     /// Your turn is sent when you pause (`endpointS`). Off: only Send sends it, however long you pause.
     public var autoSend: Bool
-    /// Words of yours, heard while the instance thinks or speaks, that stop its speech (barge-in).
+    /// Words of yours, heard while the instance speaks, that stop it at once whatever they are (barge-in).
     public var bargeWords: Int
     /// No answer text and no tool for this long: the waiting sound starts, and a status that tells something is read.
     /// A tool still running after `fillerS × 3`: its name is read. At most one such line every `fillerS × 3`.
@@ -85,6 +85,8 @@ public struct TranscriptEvent: Sendable, Equatable {
     /// Each piece of `text` (about a word) with when it was said, on VoiceClock; empty when the source does not say
     /// (a volatile result never does).
     public var words: [Word]
+    /// How sure the transcriber is of the word it is surest of, 0…1; nil when it does not say (a volatile result never does).
+    public var confidence: Double?
 
     public struct Word: Sendable, Equatable {
         public var text: String
@@ -97,12 +99,13 @@ public struct TranscriptEvent: Sendable, Equatable {
     }
 
     public init(text: String, isFinal: Bool, at: TimeInterval, audio: ClosedRange<TimeInterval>? = nil,
-                words: [Word] = []) {
+                words: [Word] = [], confidence: Double? = nil) {
         self.text = text
         self.isFinal = isFinal
         self.at = at
         self.audio = audio
         self.words = words
+        self.confidence = confidence
     }
 }
 
@@ -182,7 +185,8 @@ public enum VoiceAction: Sendable, Equatable {
     case speak(id: Int, text: String, isStatus: Bool)
     /// Drop everything queued and stop the current utterance now (barge-in, stop, end).
     case stopSpeaking
-    /// Hold the speech where it is while you add something (true), and carry on from there (false).
+    /// Hold the speech where it is (true) while you add something, or until it is known whether a sound over it was you,
+    /// and carry on from there (false).
     case holdSpeaking(Bool)
     /// The working sound on or off.
     case workingSound(Bool)

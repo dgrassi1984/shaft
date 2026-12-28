@@ -13,9 +13,13 @@ import Foundation
 /// - **Talking over it stops it (barge-in).** Your words while it thinks or speaks stop its speech and the reply
 ///   itself (`.stopReply`): what you say then is a turn of its own, answered by a new reply, rather than an
 ///   interjection the reply it cut off would read at its next step and carry on (in the car, 2026-12-02, a turn cut
-///   off mid-thought could not be taken back). It takes `bargeWords` while anything is spoken, so a word of its own
-///   voice leaking past echo cancellation does not stop it; one word while it is silent, still thinking: nothing can
-///   leak then, and a turn cut off too early goes on with a word.
+///   off mid-thought could not be taken back). While it is silent, still thinking, any word does: nothing can leak
+///   then, and a turn cut off too early goes on with a word.
+/// - **A sound over it holds it, and only words stop it (#543).** While it speaks, the first thing heard that is not its
+///   own voice holds the speech where it is. A word people interrupt with ("no", "wait"), or `bargeWords` words, stops
+///   it. A cough or a throat cleared comes as no word ("M", "Ehm"), or as a piece of the word being played: once it is
+///   quiet the same speech goes on from there, nothing is sent and nothing is asked again. One other word waits, in
+///   silence, for the transcriber's final result, and stops it unless that says it was hardly heard (`Doubt`).
 /// - **Adding does not stop it.** After Add (`.add`), or when your words over it begin with "add" or "aggiungi"
 ///   (`addWords`), the speech is held where it is, what you say goes to the server as a message of the running reply
 ///   (read at the instance's next step, or answered right after it), and the speech carries on. What the reply says
@@ -24,13 +28,11 @@ import Foundation
 ///   microphone (`SpokenTimeline`): they stop nothing, add nothing and are never your turn, however many they are and
 ///   also when they are transcribed only after it finished speaking. Yours are heard as before, a repeated word of its
 ///   too, since you say it after it was played.
-/// - **Backchannels and echo are not interjections.** Words heard while it thinks or speaks that never reach that
-///   many words (an "okay" while it speaks) are dropped at the end of their turn and never sent. The one exception is
-///   a stop word.
+/// - **Echo is not an interjection**, and neither is a sound that was no word: dropped, never sent.
 /// - **A pause sends your turn only with `autoSend`.** Without it, you take as long as you like, and Send
 ///   (`.submit`) sends what you said. Send works with `autoSend` too, without waiting for the pause.
-/// - **"Stop" acts on the transcriber's final result**, not after the end-of-turn silence: a final result that makes
-///   the whole interrupting turn a stop word is already "said alone". `.stopReply` is sent only while a reply is
+/// - **"Stop" acts on the transcriber's final result**, or after a moment of silence while the speech is held, not
+///   after the end-of-turn silence: it is already "said alone". `.stopReply` is sent only while a reply is
 ///   still expected; when only its last sentences are still being spoken, speech stops and nothing is posted.
 /// - **A reply ends at `end`, or at a failure,** and the session returns to listening once the speech already
 ///   queued has been spoken. A failure (`sendFailed`, `streamClosed` with a message) leaves the reply it was
@@ -102,6 +104,12 @@ public struct VoiceTurn: Sendable {
     private var promotedUntil: TimeInterval?
     /// Those words were added to the reply: more of them in a late result is added too.
     private var promotedAdded = false
+    /// They were no words of yours (`goOn`): only what follows them is.
+    private var promotedDismissed = false
+    /// The speech is held while it is not known whether what was heard over it is you.
+    private var doubt: Doubt?
+    /// The time of the last tick or result, for what comes without one.
+    private var lastAt: TimeInterval = 0
 
     private var reply = Reply()
     private var chunker: any SpeechChunking
@@ -166,6 +174,7 @@ public struct VoiceTurn: Sendable {
         case .end(let at):
             out.append(.stopSpeaking)
             endAdding(at: at)
+            endDoubt(at: at)
             queued.removeAll()
             statusIds.removeAll()
             if working {
@@ -213,11 +222,13 @@ public struct VoiceTurn: Sendable {
         return soundRows
     }
 
-    private mutating func log(_ kind: VoiceSoundRow.Kind, _ text: String, _ match: SpokenTimeline.Match, at: TimeInterval) {
+    private mutating func log(_ kind: VoiceSoundRow.Kind, _ text: String, _ match: SpokenTimeline.Match, at: TimeInterval,
+                              held: TimeInterval? = nil, confidence: Double? = nil) {
         guard !timeline.isEmpty else { return }
         soundRows.append(VoiceSoundRow(kind: kind, state: state.rawValue, heard: String(text.suffix(300)),
                                        playing: String(timeline.lastText.prefix(300)), words: match.words,
-                                       matched: match.matched, lag_s: match.lag, at_s: at))
+                                       matched: match.matched, lag_s: match.lag, held_s: held,
+                                       confidence: confidence, at_s: at))
     }
 
     // MARK: - Inputs
@@ -227,13 +238,20 @@ public struct VoiceTurn: Sendable {
         case .start, .end, .announceVoiceSubstitution:
             break
         case .transcript(let event):
+            lastAt = event.at
             hear(event)
         case .captureFailed:
             break
         case .captureReset, .captureUnavailable:
             if case .captureUnavailable = input {
                 muted = true
-                if adding { out.append(.holdSpeaking(false)) }
+                if adding {
+                    timeline.hold(false, at: lastAt)
+                    out.append(.holdSpeaking(false))
+                }
+            }
+            if doubt != nil {                             // no more of it will be heard: a word is yours, a noise is not
+                if likelyYours.isEmpty { goOn(at: lastAt) } else { itWasYou(at: lastAt) }
             }
             if heard.visible && !heard.volatile.isEmpty { promoteVolatile() }
             forgetPromoted()
@@ -243,9 +261,12 @@ public struct VoiceTurn: Sendable {
             speak([line], status: true)
             if state == .listening { setState(.speaking) }
         case .voiced(let until):
-            if state != .speaking { voicedUntil = until }      // while it speaks, its own voice may be what was heard
+            if doubt != nil { doubt?.voiced(until: until) }
+            else if state != .speaking { voicedUntil = until } // while it speaks, its own voice may be what was heard
         case .tick(let at):
-            if endpointing && !muted { endTurnIfDue(at: at) }
+            lastAt = at
+            if doubt != nil { settleDoubt(at: at) }
+            else if endpointing && !muted { endTurnIfDue(at: at) }
             speakWhatRests(at: at)
             syncWorking(at: at)
             fillIfQuiet(at: at)
@@ -298,7 +319,11 @@ public struct VoiceTurn: Sendable {
                 speakingID = nil
                 speechEndedAt = at
             }
-            if queued.isEmpty { promotePastSpeech() }
+            if queued.isEmpty {
+                // Nothing left to go on with: a noise is dropped, a word may be the start of your turn.
+                if likelyYours.isEmpty { goOn(at: at) } else { endDoubt(at: at) }
+                promotePastSpeech()
+            }
             settle()
         case .mute(let on, let at):
             guard on != muted else { return }
@@ -312,6 +337,7 @@ public struct VoiceTurn: Sendable {
                     if autoSend { submit(at: at) }
                     else if !heard.volatile.isEmpty { promoteVolatile() }
                 } else {
+                    if doubt != nil { goOn(at: at) }
                     abandonTurn(at: at)
                 }
                 forgetPromoted()       // this capture has ended, so there is no late final to match
@@ -356,6 +382,12 @@ public struct VoiceTurn: Sendable {
         /// Each of `finals` with the audio it was heard in (nil: the source does not say).
         var pieces: [SaidTurn.Piece] = []
 
+        /// The words of `finals` and of `volatile` that are not the ones being played when they were heard.
+        var finalOthers: [String] = []
+        var volatileOthers: [String] = []
+        /// How sure the transcriber was of its surest word; nil until a final result says.
+        var confidence: Double?
+
         var isEmpty: Bool { finals.isEmpty && volatile.isEmpty }
         var live: String { (volatile.isEmpty ? finals : finals + [volatile]).joined(separator: " ") }
         var finalText: String { finals.joined(separator: " ") }
@@ -374,7 +406,8 @@ public struct VoiceTurn: Sendable {
                 moreAdded = promotedAdded
                 // The transcriber may have corrected a word in it ("alle nove", then "alle 9"): not new either. A
                 // final says when each word was said; a volatile is compared with the words already sent.
-                text = event.words.isEmpty ? Self.after(promoted, in: text)
+                text = promotedDismissed ? Self.afterNoise(promoted, in: text, final: event.isFinal)
+                    : event.words.isEmpty ? Self.after(promoted, in: text)
                     : event.words.filter { $0.said.lowerBound >= promotedUntil ?? 0 }.map(\.text).joined()
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 if event.isFinal { forgetPromoted() }
@@ -391,11 +424,24 @@ public struct VoiceTurn: Sendable {
                 }
             }
         }
+        // "Ehm, basta": the hum is no part of what you say over it, so "basta" is a command and "ehm" is not sent.
+        if !heard.visible, !silent, state == .thinking || state == .speaking {
+            let words = Self.normalized(text).split(separator: " ").map(String.init)
+            let hums = words.prefix(while: Self.isHum).count
+            if hums < words.count {
+                if hums > 0 { text = Self.dropping(hums, wordsOf: text) }
+                if doubt != nil, Self.isOnlyNoise(heard.finalText), !Self.isOnlyNoise(text) { heard = Heard() }
+            }
+        }
+        // A full stop alone (a click came as one): no word, and nothing that could become one.
+        if heard.isEmpty, Self.normalized(text).isEmpty { return }
         // Its own voice, whenever the transcriber tells. Once you are talking its speech is cut or held, and a result
         // that is all its own is still taken for yours: your words are never lost.
         let match = timeline.match(event, text: text)
         if !heard.visible, match.isEcho {
             heard.volatile = ""
+            heard.volatileOthers = []
+            if doubt != nil, heard.isEmpty { goOn(at: event.at) }        // its own voice after all
             if loggedEcho != nextId {                 // once for what was queued then: a leak repeats at every result
                 loggedEcho = nextId
                 log(.echo, text, match, at: event.at)
@@ -418,10 +464,13 @@ public struct VoiceTurn: Sendable {
         // The transcriber adds a full stop, and confirms its words as final, seconds after you stopped (Italian,
         // 2026-12-10: the final came 2.8 to 4.7 s after the last word): only new words say you are still talking.
         let newWords = Self.normalized(text) != Self.normalized(heard.volatile)
+        heard.volatileOthers = event.isFinal ? [] : match.strangers
         if event.isFinal {
             heard.volatile = ""
+            if let sure = event.confidence { heard.confidence = max(heard.confidence ?? 0, sure) }
             if !text.isEmpty {
                 heard.finals.append(text)
+                heard.finalOthers += event.confidence ?? 0 >= Self.surelyHeard ? match.others : match.strangers
                 heard.pieces.append(SaidTurn.Piece(text: text, audio: event.audio))
                 // The last word's own time when known: a correction ("nove", now "9") is no sign of you talking.
                 let saidUntil = event.words.last.map { $0.said.upperBound + Self.volatileEveryS } ?? event.at
@@ -449,11 +498,14 @@ public struct VoiceTurn: Sendable {
                 case true?:
                     log(.add, heard.live, match, at: event.at)
                     startAdding(at: event.at)
-                case nil where !event.isFinal: break   // one word that may become "aggiungi": the next result says
+                case nil where !event.isFinal:         // one word that may become "aggiungi": the next result says
+                    if !silent { startDoubt(match, at: event.at) }
                 default:
-                    if Self.wordCount(heard.live) >= bargeWords {
+                    if silent || saysItIsYou(final: event.isFinal) {
                         log(.barge, heard.live, match, at: event.at)
                         bargeIn(at: event.at)
+                    } else {
+                        startDoubt(match, at: event.at)
                     }
                 }
             }
@@ -473,8 +525,11 @@ public struct VoiceTurn: Sendable {
     /// Your words go to the reply under way: its speech waits for you.
     private mutating func startAdding(at: TimeInterval) {
         adding = true
-        timeline.hold(true, at: at)
-        out.append(.holdSpeaking(true))
+        if doubt == nil {
+            timeline.hold(true, at: at)
+            out.append(.holdSpeaking(true))
+        }
+        doubt = nil                            // held already, for what turned out to be this
         becomeVisible()
     }
 
@@ -488,16 +543,124 @@ public struct VoiceTurn: Sendable {
     /// You are talking over the reply, not adding to it: what it says meanwhile is dropped.
     private var talkingOver: Bool { state == .userTalking && !adding }
 
-    /// Words that talk over it: `bargeWords` while anything is spoken (its own voice may leak into the microphone),
-    /// one while it is silent, still thinking.
-    private var bargeWords: Int {
-        state == .thinking && queued.isEmpty ? 1 : tuning.bargeWords
+    /// Nothing is spoken or about to be: any word talks over it, and there is nothing to hold.
+    private var silent: Bool { state == .thinking && queued.isEmpty }
+
+    // MARK: - You, or a noise
+
+    /// The speech is held for something heard over it, until it is known whether that was you.
+    private struct Doubt {
+        var heldAt: TimeInterval
+        /// The last voice picked up once the held speech had died away: you may be going on.
+        var voicedUntil: TimeInterval?
+        var match: SpokenTimeline.Match
+
+        mutating func voiced(until: TimeInterval) {
+            if until > heldAt + VoiceTurn.tailS { voicedUntil = until }
+        }
+    }
+
+    /// The held speech still sounds this long (the way out, the room): a voice after it is not its own.
+    static let tailS: TimeInterval = 0.25
+    /// What was no word is over after this much quiet, and the speech goes on.
+    static let noiseQuietS: TimeInterval = 0.6
+    /// The same without words, where the microphone goes on picking up sound (a noisy place).
+    static let noiseLongestS: TimeInterval = 3
+    /// A word waits this long for its final result (in Italian it comes 2.5 to 4.2 s after it), then it is yours.
+    static let finalWaitS: TimeInterval = 4.5
+    /// Below this the transcriber hardly heard a word: noises made with a voice came at 0.28 to 0.86 and short words at 0.50
+    /// to 0.99 (synthetic voices, 2026-12-28), so it settles only what is plainly bad.
+    static let hardlyHeard = 0.45
+    /// From here a word is a word also where it is a piece of the one being played ("ma" over "macchina").
+    static let surelyHeard = 0.9
+
+    private mutating func startDoubt(_ match: SpokenTimeline.Match, at: TimeInterval) {
+        if doubt == nil {
+            doubt = Doubt(heldAt: at, match: match)
+            timeline.hold(true, at: at)
+            out.append(.holdSpeaking(true))
+        }
+        doubt?.match = match
+    }
+
+    /// The hold ends; what was heard is left as it is.
+    private mutating func endDoubt(at: TimeInterval) {
+        guard doubt != nil else { return }
+        doubt = nil
+        timeline.hold(false, at: at)
+        out.append(.holdSpeaking(false))
+    }
+
+    /// It was not you: the speech goes on from where it was held, and what was heard is forgotten, also when the
+    /// transcriber says it again.
+    private mutating func goOn(at: TimeInterval) {
+        guard let was = doubt else { return }
+        log(.resume, heard.live, was.match, at: at, held: at - was.heldAt, confidence: heard.confidence)
+        if !heard.volatile.isEmpty {
+            promoteVolatile()
+            promotedDismissed = true
+        }
+        heard = Heard()
+        endDoubt(at: at)
+    }
+
+    /// It was you, talking over it.
+    private mutating func itWasYou(at: TimeInterval) {
+        guard let was = doubt else { return }
+        log(.barge, heard.live, was.match, at: at, held: at - was.heldAt, confidence: heard.confidence)
+        bargeIn(at: at)
+        show(heard.live)
+    }
+
+    /// It was "stop", said alone.
+    private mutating func itWasStop(at: TimeInterval) {
+        guard let was = doubt else { return }
+        log(.stop, heard.live, was.match, at: at, held: at - was.heldAt)
+        if !heard.volatile.isEmpty { promoteVolatile() }       // its final result is not a turn
+        heard = Heard()
+        stop(at: at)
+    }
+
+    /// The words of `heard` that may be yours: words, not being played then, nor a piece of one that was. Of 7
+    /// interruptions by its own voice in the record (2026-12-24 to 28) 7 had a played word in them; of 14 of his, 1 had.
+    private var likelyYours: [String] {
+        (heard.finalOthers + heard.volatileOthers)
+            .filter { !Self.isNoise($0) }
+    }
+
+    /// Whether what was heard over the speech is surely you: enough words, or one that people interrupt with. A lone word
+    /// the speech itself says waits for the final result, which tells when it was said; so does "stop", said alone or not.
+    private func saysItIsYou(final: Bool) -> Bool {
+        let words = likelyYours
+        if final, let confidence = heard.confidence, confidence < Self.hardlyHeard,
+           !words.contains(where: Self.interrupting.contains) { return false }
+        if words.count >= tuning.bargeWords || final && !words.isEmpty { return true }
+        guard let word = words.first(where: Self.interrupting.contains), !Self.isStopWord(heard.live) else { return false }
+        return !timeline.says(word)
+    }
+
+    /// The clock moved on while the speech is held.
+    private mutating func settleDoubt(at: TimeInterval) {
+        guard let was = doubt else { return }
+        let sinceWords = at - heard.lastSpeechAt
+        let quiet = min(sinceWords, at - (was.voicedUntil ?? was.heldAt))
+        let over = quiet >= Self.noiseQuietS || at - was.heldAt >= Self.noiseLongestS       // however the noise changes
+        if heard.isEmpty {
+            if over { goOn(at: at) }
+        } else if Self.isStopWord(heard.live) {
+            if over { itWasStop(at: at) }
+        } else if likelyYours.isEmpty || heard.volatile.isEmpty {   // no word, or a final result that hardly heard one
+            if over { goOn(at: at) }
+        } else if at - was.heldAt >= Self.finalWaitS {
+            itWasYou(at: at)
+        }
     }
 
     /// You talk over the instance: its speech stops at once, and so does the reply (nothing of it is spoken any
     /// more). What you are saying becomes your next turn, answered by a new reply.
     private mutating func bargeIn(at: TimeInterval) {
         cutSpeech(.speech, at: at)
+        endDoubt(at: at)
         queued.removeAll()
         statusIds.removeAll()
         stopServerReply()
@@ -528,6 +691,10 @@ public struct VoiceTurn: Sendable {
     /// Send: what you said so far is your turn now. Said while it thinks or speaks, it talks over it, whatever its
     /// length.
     private mutating func submit(at: TimeInterval, allowEmpty: Bool = false) {
+        if doubt != nil {
+            if Self.isStopWord(heard.live) { itWasStop(at: at); return }
+            if likelyYours.isEmpty { goOn(at: at) }            // a cough is not sent
+        }
         guard !heard.isEmpty || allowEmpty else { return }
         if !heard.visible {
             if state == .thinking || state == .speaking { bargeIn(at: at) } else { becomeVisible() }
@@ -597,9 +764,12 @@ public struct VoiceTurn: Sendable {
 
     /// The volatile result counts as final.
     private mutating func promoteVolatile() {
+        if promotedDismissed { forgetPromoted() }              // that was no part of a turn
         promoted = [promoted, Self.normalized(heard.volatile)].compactMap { $0 }.joined(separator: " ")
         promotedUntil = heard.volatileUntil
         heard.finals.append(heard.volatile)
+        heard.finalOthers += heard.volatileOthers
+        heard.volatileOthers = []
         heard.pieces.append(SaidTurn.Piece(text: heard.volatile, audio: heard.audio))
         heard.volatile = ""
     }
@@ -608,6 +778,7 @@ public struct VoiceTurn: Sendable {
         promoted = nil
         promotedUntil = nil
         promotedAdded = false
+        promotedDismissed = false
     }
 
     /// What was heard is your turn: sent, unless it was only a backchannel or echo while it replied.
@@ -662,6 +833,7 @@ public struct VoiceTurn: Sendable {
     private mutating func stop(at: TimeInterval) {
         cutSpeech(.stop, at: at)
         endAdding(at: at)
+        endDoubt(at: at)
         queued.removeAll()
         statusIds.removeAll()
         stopServerReply()
@@ -912,6 +1084,7 @@ public struct VoiceTurn: Sendable {
     /// The reply is over and nothing is left to say: listening.
     private mutating func settle() {
         if queued.isEmpty && !replyOpen && (state == .thinking || state == .speaking) {
+            endDoubt(at: lastAt)
             if !heard.visible, let audio = heard.audio, let speechEndedAt,
                !isPastSpeech(heard.live, audio: audio, endedAt: speechEndedAt) {
                 abandonTurn(at: speechEndedAt)
@@ -1087,12 +1260,48 @@ public struct VoiceTurn: Sendable {
         return dropping(end.map { $0 + 1 } ?? old.count, wordsOf: text)
     }
 
+    /// The same after what was taken for a noise: only noises are left out, and before the final result also the very words
+    /// dismissed. Words the transcriber found in their place are yours, and so is what its final result still says.
+    static func afterNoise(_ noise: String, in text: String, final: Bool) -> String {
+        if isOnlyNoise(text) { return "" }
+        let old = noise.split(separator: " ").map(String.init), new = normalized(text).split(separator: " ").map(String.init)
+        var count = !final && new.starts(with: old) && !old.allSatisfy({ isNoise($0) && !isHum($0) }) ? old.count : 0
+        while count < new.count, isHum(new[count]) { count += 1 }
+        return dropping(count, wordsOf: text)
+    }
+
     static func wordCount(_ text: String) -> Int {
         normalized(text).split(separator: " ").count
     }
 
     /// "stop", "stop it", "basta", "fermati", said alone, in either language.
     static let stopWords: Set<String> = ["stop", "stop it", "basta", "fermati"]
+
+    /// Words that interrupt when said alone, in either language: no need to wait for a second one.
+    static let interrupting: Set<String> = [
+        "no", "nope", "yes", "yeah", "ok", "okay", "stop", "wait", "hold", "hey", "sorry", "enough", "right", "pause", "quiet",
+        "sì", "si", "basta", "fermati", "fermo", "ferma", "aspetta", "aspe", "ehi", "senti", "scusa", "scusami", "giusto",
+        "esatto", "pausa", "zitto", "silenzio", "zitta"]
+
+    /// What a cough, a throat cleared or a hum is written down as: a letter, no vowel ("mmh"), a doubled first consonant
+    /// ("mma"), or one of these.
+    static let noises: Set<String> = ["ah", "eh", "oh", "uh", "um", "hum", "ehm", "uhm", "em", "am", "er", "erm", "ahem",
+                                      "huh", "hah", "heh", "aha", "ahm"]
+
+    static func isNoise(_ word: String) -> Bool {
+        if word.contains(where: \.isNumber) { return false }
+        let letters = Array(word.folding(options: .diacriticInsensitive, locale: nil))
+        guard letters.count > 1 else { return true }
+        if noises.contains(word) || !letters.contains(where: { "aeiouy".contains($0) }) { return true }
+        return letters[0] == letters[1] && !"aeiou".contains(letters[0])
+    }
+
+    /// A noise that is no word at all: "e", "o", "I" are, when others follow them.
+    static func isHum(_ word: String) -> Bool {
+        isNoise(word) && !(word.count == 1 && word.folding(options: .diacriticInsensitive, locale: nil).contains { "aeiouy".contains($0) })
+    }
+
+    static func isOnlyNoise(_ text: String) -> Bool { normalized(text).split(separator: " ").allSatisfy { isNoise(String($0)) } }
 
     /// Words over the reply that begin with one of these add to it, in either language.
     static let addWords: Set<String> = ["add", "aggiungi", "aggiungo"]

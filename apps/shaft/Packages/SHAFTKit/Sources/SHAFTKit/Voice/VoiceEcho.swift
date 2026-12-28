@@ -31,6 +31,9 @@ struct SpokenTimeline: Sendable {
         var lag: TimeInterval?
         /// Words outside the matched subsequence, and the longest consecutive run of them.
         var others: [String] = []
+        /// Those of them that are not the beginning or the end of a longer word playing then either: how a leak is often
+        /// misheard ("mor" for "morbido"). A word people interrupt with always counts.
+        var strangers: [String] = []
         var longestOther = 0
         var otherIndices: [Int] = []
 
@@ -114,6 +117,9 @@ struct SpokenTimeline: Sendable {
         utterances.map { $0.start...max($0.start, min(now, ($0.end ?? now) + Self.latest)) }
     }
 
+    /// `word` is one of the last things played.
+    func says(_ word: String) -> Bool { utterances.suffix(2).contains { $0.words.contains { $0.text == word } } }
+
     /// How a transcriber's result compares with what was playing while it was said.
     /// The last word of a volatile result may be the start of a played word, except for "no" and commands.
     func match(_ event: TranscriptEvent, text: String) -> Match {
@@ -121,6 +127,7 @@ struct SpokenTimeline: Sendable {
         var match = Match(words: heard.count)
         guard !heard.isEmpty, !utterances.isEmpty else {
             match.others = heard
+            match.strangers = heard
             match.longestOther = heard.count
             match.otherIndices = Array(heard.indices)
             return match
@@ -179,6 +186,12 @@ struct SpokenTimeline: Sendable {
             }
         }
         match.others.reverse()
+        match.strangers = match.others.filter { word in
+            VoiceTurn.interrupting.contains(word) || !played.contains {
+                $0.text.count > word.count && ($0.text.hasPrefix(word) || $0.text.hasSuffix(word))
+                    && until >= $0.from - Self.earliest && min(from, until) <= $0.to + Self.latest
+            }
+        }
         match.otherIndices.reverse()
         // Every one of the first words found, up to the first that is not.
         while match.leading < heard.count, best[match.leading + 1][played.count].count == match.leading + 1 {
@@ -196,7 +209,7 @@ struct SpokenTimeline: Sendable {
 
     /// When each word of an utterance may have been played: exact in proportion for one heard whole, else at the pace.
     private func played(_ utterance: Utterance) -> [(text: String, from: TimeInterval, to: TimeInterval)] {
-        utterance.words.map { word in
+        utterance.words.compactMap { word in
             if let end = utterance.end {
                 let at = utterance.start + word.held
                     + (end - utterance.start - utterance.held) * min(1, word.at / utterance.length)
@@ -204,7 +217,9 @@ struct SpokenTimeline: Sendable {
             }
             let spread = pace == nil ? Self.unknownSpread : Self.knownSpread
             let after = word.at * (pace ?? Self.usualPace)
-            return (word.text, utterance.start + word.held + after / spread, utterance.start + word.held + after * spread)
+            let from = utterance.start + word.held + after / spread, to = utterance.start + word.held + after * spread
+            guard let heldAt else { return (word.text, from, to) }
+            return from > heldAt ? nil : (word.text, from, min(to, heldAt))       // held: nothing after that was played
         }
     }
 }
@@ -212,7 +227,7 @@ struct SpokenTimeline: Sendable {
 /// One thing the microphone heard while the instance spoke, or just after: kept on the server (§6.6), to tell from a real
 /// iPhone what is its own voice and what is yours.
 public struct VoiceSoundRow: Sendable, Equatable, Encodable {
-    public enum Kind: String, Sendable, Encodable { case barge, echo, stop, add }
+    public enum Kind: String, Sendable, Encodable { case barge, echo, stop, add, resume }
 
     public var kind: Kind
     public var state: String
@@ -221,6 +236,9 @@ public struct VoiceSoundRow: Sendable, Equatable, Encodable {
     public var words: Int
     public var matched: Int
     public var lag_s: Double?
+    /// `resume`: how long the speech was held before it went on, and how sure the transcriber was of what it had heard.
+    public var held_s: Double?
+    public var confidence: Double?
     /// Filled in by the session: the audio route, the microphone's level and the playback volume then.
     public var route: String?
     public var level_db: Double?

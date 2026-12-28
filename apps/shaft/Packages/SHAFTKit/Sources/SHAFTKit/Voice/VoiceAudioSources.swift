@@ -46,7 +46,7 @@ final class TranscriberPipeline: @unchecked Sendable {
         let transcriber = SpeechTranscriber(locale: Locale(identifier: language.localeIdentifier),
                                             transcriptionOptions: [],
                                             reportingOptions: [.volatileResults, .fastResults],
-                                            attributeOptions: [.audioTimeRange])
+                                            attributeOptions: [.audioTimeRange, .transcriptionConfidence])
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
             throw VoiceAudioError.noAnalyzerFormat
         }
@@ -65,7 +65,9 @@ final class TranscriberPipeline: @unchecked Sendable {
                     guard let pipeline, !pipeline.isStopped else { return }
                     let event = TranscriptEvent(text: text, isFinal: result.isFinal, at: VoiceClock.now(),
                                                 audio: pipeline.audio(of: result.range),
-                                                words: result.isFinal ? pipeline.words(of: result.text) : [])
+                                                words: result.isFinal ? pipeline.words(of: result.text) : [],
+                                                confidence: result.isFinal
+                                                    ? result.text.runs.compactMap(\.transcriptionConfidence).max() : nil)
                     pipeline.lock.withLock {
                         if !pipeline.stopped { onResult(event) }
                     }

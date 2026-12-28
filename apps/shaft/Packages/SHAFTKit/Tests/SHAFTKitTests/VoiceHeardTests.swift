@@ -218,7 +218,8 @@ struct VoiceEchoTests {
         var turn = asked()
         _ = turn.run(draft("La riunione è alle nove. " + sentence, 2), stepEnd(2.1), .speechStarted(id: 1, at: 3),
                      .speechFinished(id: 1, at: 4.7), .speechStarted(id: 2, at: 4.7))
-        #expect(turn.run(heard("alle nove", 5.9...6.8)).contains(.stopSpeaking))
+        #expect(turn.run(heard("alle nove", 5.9...6.8)) == [.holdSpeaking(true)])     // silent at once
+        #expect(turn.run(heard("Alle nove.", 5.9...6.8, final: true, late: 2.5)).contains(.stopSpeaking))
     }
 
     @Test func theSameWordsAfterItFinishedAreYours() {
