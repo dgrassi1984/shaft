@@ -257,6 +257,13 @@ class DescriptionTest(unittest.TestCase):
                          f"Join<{url}>\nAnn <ann@example.com>")
         self.assertEqual(cv._description(f"<p>Join <{url}></p>")[0], f"Join <{url}>")
 
+    def test_a_cut_never_leaves_half_an_address(self):
+        url = "https://example.com/" + "a" * 300
+        text, cut = cv._description("x " * 1995 + url + " tail")
+        self.assertTrue(cut and text.endswith(url))
+        self.assertEqual(cv._cut(url + " tail", 300), url)
+        self.assertEqual(cv._cut("ab cd", 3), "ab")
+
     def test_a_plain_address_keeps_parameters_that_look_like_entities(self):
         text = "https://example.com/a?x=1&region=eu&copy=2"
         self.assertEqual(cv._description(text)[0], text)

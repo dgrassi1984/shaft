@@ -7,11 +7,11 @@ public enum TextLinks {
     private static let address = try? NSRegularExpression(pattern: #"(?<![\w/@="'])https?://[^\s<>]+"#,
                                                           options: .caseInsensitive)
 
-    /// The text unchanged, its addresses as links.
-    public static func attributed(_ text: String) -> AttributedString {
+    /// The text unchanged, its addresses as links: all of them, or those `allowed` takes.
+    public static func attributed(_ text: String, allowed: (URL) -> Bool = { _ in true }) -> AttributedString {
         var result = AttributedString(text)
         for (range, url) in matches(in: text) {
-            if let range = Range(range, in: result) {
+            if allowed(url), let range = Range(range, in: result) {
                 result[range].link = url
             }
         }

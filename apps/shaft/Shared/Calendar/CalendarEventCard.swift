@@ -18,8 +18,8 @@ struct CalendarEventCard: View {
             header
             if let url = event.connectURL { connect(url) }
             actionButtons
-            if place != nil || !rooms.isEmpty { location }
-            if !event.guests.isEmpty || event.organizer != nil { people }
+            if place != nil || !event.otherRooms.isEmpty { location }
+            if !event.guests.isEmpty || event.organizer != nil || event.attendeesHidden == true { people }
             if let description = event.description, !description.isEmpty { about(description) }
             if !event.files.isEmpty { attachments }
             if let page = event.calendarPage {
@@ -76,14 +76,25 @@ struct CalendarEventCard: View {
 
     private func connect(_ url: URL) -> some View {
         VStack(alignment: .leading, spacing: Design.Space.s12) {
-            HStack(spacing: Design.Space.s8) {
+            HStack(alignment: .top, spacing: Design.Space.s8) {
                 Image(systemName: "video")
                     .foregroundStyle(Color.textSecondary)
                     .accessibilityHidden(true)
                 Link(destination: url) {
-                    Text(verbatim: CalendarLink.text(url))
-                        .lineLimit(1)
-                        .truncationMode(.tail)          // the host, at the start, always shows
+                    VStack(alignment: .leading, spacing: 0) {
+                        // Never cut: a long host can begin like a known service and end elsewhere.
+                        Text(verbatim: TextLinks.label(for: url))
+                            .fontWeight(.medium)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let path = CalendarLink.path(url) {
+                            Text(verbatim: path)
+                                .font(.caption)
+                                .foregroundStyle(Color.textSecondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                    .multilineTextAlignment(.leading)
                 }
                 .accessibilityLabel("Meeting link, \(CalendarLink.text(url))")
                 Spacer(minLength: Design.Space.s8)
@@ -120,17 +131,12 @@ struct CalendarEventCard: View {
         return location == event.connectURL?.absoluteString ? nil : location
     }
 
-    /// The booked rooms Google has not already written in the location.
-    private var rooms: [String] {
-        (event.rooms ?? []).filter { event.location?.contains($0) != true }
-    }
-
     private var location: some View {
         CardSection("Location") {
             if let place {
                 Label { linked(place) } icon: { Image(systemName: "location") }
             }
-            ForEach(Array(rooms.enumerated()), id: \.offset) { _, room in
+            ForEach(Array(event.otherRooms.enumerated()), id: \.offset) { _, room in
                 Label { Text(verbatim: room) } icon: { Image(systemName: "door.left.hand.closed") }
             }
         }
@@ -199,7 +205,7 @@ struct CalendarEventCard: View {
 
     private var attachments: some View {
         CardSection("Attachments") {
-            ForEach(event.files) { file in
+            ForEach(Array(event.files.enumerated()), id: \.offset) { _, file in
                 Link(destination: file.url) {
                     Label {
                         VStack(alignment: .leading, spacing: 0) {
@@ -217,7 +223,7 @@ struct CalendarEventCard: View {
     }
 
     private func linked(_ text: String) -> some View {
-        Text(TextLinks.attributed(text))
+        Text(TextLinks.attributed(text, allowed: CalendarLink.opens))
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
     }

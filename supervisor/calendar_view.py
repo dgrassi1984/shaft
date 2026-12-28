@@ -118,6 +118,15 @@ def _line(value, limit: int = 200) -> str | None:
     return " ".join(_clean(_string(value), multiline=True).split())[:limit] or None
 
 
+def _cut(text: str, limit: int) -> str:
+    """The first `limit` characters, and the rest of a web address they would break: half of one goes elsewhere."""
+    if len(text) <= limit:
+        return text
+    start = max(text.rfind(c, 0, limit) for c in " \n\t") + 1
+    word = re.compile(r"\S*").match(text, start, limit + 2048)
+    return text[:max(limit, word.end()) if re.search(r"https?://", word[0], re.I) else limit].rstrip()
+
+
 def _web_parts(url: str, schemes: tuple[str, ...]) -> SplitResult | None:
     if not url or "\\" in url or _CONTROLS.search(url) or any(c.isspace() for c in url):
         return None
@@ -208,7 +217,7 @@ def _description(value) -> tuple[str | None, bool]:
     else:
         plain = _clean(_ENTITY.sub(lambda m: unescape(m[0]), text), multiline=True)
     plain = re.sub(r"\n(?:[^\S\n]*\n)+", "\n\n", plain).strip()
-    return plain[:4000] or None, len(plain) > 4000
+    return _cut(plain, 4000) or None, len(plain) > 4000
 
 
 def _guests(ev: dict, address: str) -> dict:
@@ -273,7 +282,7 @@ def _row(alias: str, address: str, cal: dict, ev: dict) -> dict:
     return {"key": key, "title": _line(ev.get("summary")) or "(no title)",
             "start": start, "end": end or start, "all_day": whole, "account": alias, "calendar_id": cal["id"],
             "calendar": cal["title"], "color": cal["color"], "event_id": ev["id"],
-            "location": _line(ev["location"], 300),
+            "location": _cut(_line(ev["location"], 8192) or "", 300) or None,
             "people": [_line(_string(a.get("displayName")) or a["email"] or "?") or ""
                        for a in event_threads.others(ev, address)][:PEOPLE_SHOWN],
             "response": response if response in _RESPONSE_ORDER else None,

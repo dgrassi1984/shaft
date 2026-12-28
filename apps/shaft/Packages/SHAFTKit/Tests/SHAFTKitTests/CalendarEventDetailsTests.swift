@@ -222,4 +222,23 @@ struct CalendarEventDetailsTests {
         #expect(retreat.calendarPage == nil)
         #expect(retreat.files.isEmpty)
     }
+
+    @Test func anAddressWhoseUserNamePosesAsItsHostStaysText() {
+        let text = "https://meet.google.com@example.org/room or https://example.com/a"
+        let links = TextLinks.attributed(text, allowed: CalendarLink.opens).runs.compactMap(\.link)
+        #expect(links.map(\.absoluteString) == ["https://example.com/a"])
+    }
+
+    @Test func aRoomIsLeftOutOnlyWhenTheLocationNamesIt() throws {
+        func rooms(_ location: String) throws -> [String] {
+            try Self.decodeEvent(#"""
+            {"key":"k","title":"T","start":"2026-12-14","end":"2026-12-15","all_day":true,"account":"a","calendar_id":"c",
+             "calendar":"C","color":null,"event_id":"e","location":"\#(location)","people":[],"response":null,
+             "join_url":null,"recurring":false,"muted":false,"thread_id":null,"meeting_id":null,"rooms":["Room 1"]}
+            """#).otherRooms
+        }
+        #expect(try rooms("Room 12") == ["Room 1"])
+        #expect(try rooms("HQ, Room 1").isEmpty)
+        #expect(try rooms("Room 1").isEmpty)
+    }
 }

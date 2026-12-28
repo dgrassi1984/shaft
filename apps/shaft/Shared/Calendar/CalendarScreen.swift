@@ -166,7 +166,9 @@ private struct CalendarAgendaScreen: View {
         .sheet(item: $detail) { event in
             NavigationStack {
                 ScrollView {
-                    CalendarEventCard(event: event, actions: actions) { detail = nil }
+                    CalendarEventCard(event: store.listing?.events.first { $0.id == event.id } ?? event, actions: actions) {
+                        detail = nil
+                    }
                         .padding(Design.Space.gutter)
                 }
                 .background(Color.canvas)
@@ -412,7 +414,7 @@ struct CalendarActions {
         eventActions(event)
         if let url = event.connectURL {
             Divider()
-            Link(destination: url) { Label("Join", systemImage: "video") }
+            Link(destination: url) { Label("Join at \(TextLinks.label(for: url))", systemImage: "video") }
             joinAndRecordButton(event)
             Button("Copy Meeting Link", systemImage: "doc.on.doc") { Clipboard.copy(url.absoluteString) }
         }

@@ -4022,7 +4022,8 @@ someone else. `rooms` lists up to ten invited resource names or addresses.
 lists up to ten `{title, url}` links, the host standing in for a missing title. These links must use HTTPS and have a host, with no user
 credentials, whitespace, backslashes or control characters. They are at most 2048 characters.
 
-`description` is plain text or null and `description_cut` says whether it was shortened to 4000 characters.
+`description` is plain text or null and `description_cut` says whether it was shortened to 4000 characters
+(a location to 300), a web address at the cut kept whole.
 HTML becomes text with line breaks, bullets and decoded entities. Script and style content is dropped. An HTTP or
 HTTPS link shows its address if the link text differs from it. Text from the event loses control and bidirectional
 formatting characters, with newlines and tabs kept in descriptions. Single-line text has its whitespace collapsed

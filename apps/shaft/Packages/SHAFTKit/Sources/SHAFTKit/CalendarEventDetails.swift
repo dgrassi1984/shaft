@@ -19,20 +19,27 @@ public enum CalendarLink {
         return url
     }
 
-    /// What the reader sees of it: the real host, then the path, still percent-encoded so nothing hidden in it can
-    /// change how the line reads; never the query, where a passcode is.
-    public static func text(_ url: URL) -> String {
-        let host = TextLinks.label(for: url)
+    /// The rest of the address after its host, still percent-encoded so nothing hidden in it can change how the line
+    /// reads; never the query, where a passcode is.
+    public static func path(_ url: URL) -> String? {
         let path = url.path(percentEncoded: true)
-        guard !path.isEmpty, path != "/" else { return host }
-        return path.hasPrefix("/") ? host + path : "\(host)/\(path)"
+        return path.isEmpty || path == "/" ? nil : path
+    }
+
+    /// What the reader sees of it: the real host, then the path.
+    public static func text(_ url: URL) -> String {
+        TextLinks.label(for: url) + (path(url) ?? "")
+    }
+
+    /// Whether an address written in the event's text becomes a link: not one whose user name poses as its host.
+    public static func opens(_ url: URL) -> Bool {
+        url.user(percentEncoded: true) == nil && url.password(percentEncoded: true) == nil
     }
 }
 
-public struct CalendarFile: Identifiable, Equatable, Hashable, Sendable {
+public struct CalendarFile: Equatable, Hashable, Sendable {
     public let title: String
     public let url: URL
-    public var id: String { "\(url.absoluteString)\u{0}\(title)" }
 
     public init(title: String, url: URL) {
         self.title = title
@@ -64,6 +71,12 @@ public extension CalendarEvent {
         return people.map {
             CalendarGuest(name: $0, email: nil, response: nil, organizer: false, optional: false, me: false)
         }
+    }
+
+    /// The booked rooms the location does not already name, as Google writes them there.
+    var otherRooms: [String] {
+        let named = Set((location ?? "").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
+        return (rooms ?? []).filter { $0 != location && !named.contains($0) }
     }
 
     var guestTotal: Int {
