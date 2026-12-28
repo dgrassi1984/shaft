@@ -114,7 +114,9 @@ struct AccessStepView: View {
                             }
                             .disabled(steps.granting.running)
                         }
-                        Text("You can add more later in its Settings › Keys.")
+                        Text("You can add more later in its Settings › Keys. For a service with a user name and password, "
+                             + "or devices in their maker's cloud, ask \(name) in chat to set it up: it then waits there "
+                             + "for you to approve.")
                             .font(.callout).foregroundStyle(Color.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                         if let added = keysStore?.keys, !added.isEmpty {

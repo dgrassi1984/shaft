@@ -8,7 +8,7 @@ import json
 import re
 from unittest import mock
 
-from supervisor import messages, web, web_chat, web_pages, web_views
+from supervisor import messages, surface, web, web_chat, web_pages, web_views
 from supervisor.tests.test_web_chat import ME, ChatRoutesCase
 
 
@@ -203,7 +203,8 @@ class ThreadsWebTest(ChatRoutesCase):
                              headers={**self.headers, "content-type": "multipart/form-data; boundary=B"})
                 self.assertEqual(r.status, 200, r.body)
         bg.assert_called_once_with("wisp", ME, "note", [], mid="", cid="from")
-        send.assert_called_once_with("wisp", ME, "note", [], mid="", retry_of="", voice=False, cid="from")
+        send.assert_called_once_with("wisp", ME, "note", [], mid="", retry_of="", voice=False, cid="from",
+                                     surface=surface.web(""))
 
     def test_from_fragment_refreshes_and_watches_from(self):
         self.log(ts="2026-11-10T10:00:00", **{"from": "wisp"}, to="operator", file="m1.md", text="cycle news")

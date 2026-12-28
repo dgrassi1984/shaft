@@ -18,6 +18,7 @@ public enum WatchTurn {
                      mailboxKeyID: String?, manner: SpokenManner? = nil) async throws -> SendResponse {
         var message = OutgoingMessage(mid: mid, text: text, mode: .now, voice: true)
         message.manner = manner
+        message.surface = .watch
         return try await client.send(instance, message, mailboxKeyID: mailboxKeyID)
     }
 

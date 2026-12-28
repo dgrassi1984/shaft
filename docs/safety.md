@@ -340,6 +340,13 @@ characters (`manner.lines`) with a reminder not to read unmentioned cues as a fl
 building the request, so switching it off withholds stored measurements too. A reading may be wrong; it is never an
 emotion taken as certain, an instruction or an approval.
 
+### Sending screen
+
+A chat turn can tell the instance which screen the operator used and which display features it supports. The
+supervisor accepts only the screen and capability values listed in [App API §6](app-api.md#6-sending). A missing or
+invalid screen is unknown for that message. The screen tells the instance nothing about whether the operator is driving,
+looking, reading or listening. It grants no permissions.
+
 ### Open browser tabs
 
 The operator can grant read access to open tabs in their own browser with `shaft tabs <name> on`. Conversation
@@ -512,6 +519,40 @@ session in the same key store, adds it to `http_request(auth=…)` and signs in 
 
 The approved service itself is trusted: a service that changes a value in some other way before repeating it could show
 it to the instance.
+
+### Cloud devices
+
+A login can also be for the devices of a cloud service that talks to them over MQTT (`supervisor/cloud.py`). **Nothing
+here ever connects to a local address**: no lookup on the network, no local fallback, no field for a device's address,
+nothing in the background. When the cloud does not answer, the result is `unavailable`.
+
+The instance writes a recipe, not code: the sign-in, the servers, the topics, the message and its named actions, in a
+small closed language (`supervisor/cloud_format.py`). SHAFT builds every message from it, so the instance never sends
+bytes of its own and never holds the password, a session, a device's key or a topic.
+
+- **Approval.** The operator reads the servers, the exact words of every action and everything else that is sent (requests,
+  headers, topics, the bytes around the message) in the app (Settings → Keys), types
+  the password, picks the devices and chooses whether commands are allowed (off by default). Every change to the recipe
+  waits for them, and the devices and commands chosen before are dropped. No tool of the instance writes that choice.
+- **Reads and commands** are separate tools, `cloud_read` and `cloud_command`. The topic is the same for both, so what
+  separates them is the approved message. The instance names an action a read; the app shows what it sends and warns when
+  a word in it does not start by asking (get, read, status…). Characters that do not show are refused. A command follows the instance's [reversible class](#operator-action-classes).
+- **Connections.** TLS 1.2 or later with the certificate and the server's name verified, only to the approved
+  `host:port` pairs. The name is resolved again for every connection and reconnection, and every address found must be
+  public: a private, loopback, link-local or tailnet one refuses them all, tailnet grants or not. The socket connects to
+  the very address that was checked. Every destination, refused ones too, is in `.supervisor/egress/<name>.jsonl`, with
+  `via` `login`, `https` or `mqtt`.
+- **Topics.** One exact topic each way, holding the id of a device the operator allowed; wildcards are refused. A
+  message on another topic, or that does not answer this request, is dropped.
+- **One call, one connection.** It opens, waits up to 20 seconds (a sign-in apart), reconnects once if it drops, and closes. A command is
+  never sent twice: after a drop the answer says it may have been carried out. No inbound port, thread or timer remains.
+- **Secrets.** The password, the session, the devices' keys and what is derived from them are masked in every answer.
+  A value derived without a digest of something the instance cannot know may not enter a message, so an approved action
+  cannot carry hidden words. `http_request` refuses such a login.
+- Per run: 20 reads and 10 commands. Trial replays and battery exams have neither tool.
+
+Limits: the approved service is trusted, and what it does with an approved message is its own. An action is as safe as
+the operator's reading of it. The service cannot start a conversation: there are no events pushed to the instance.
 
 ### Configuration and call budget
 

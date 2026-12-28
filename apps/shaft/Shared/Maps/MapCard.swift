@@ -110,8 +110,9 @@ struct MapCard: View {
     private var apple: URL? { MapLinks.apple(current, road: road, stops: stops) }
 
     private func openApple(_ url: URL) {
-        if let shape = MapLinks.shape(url) { NSLog("SHAFT Maps: card %@", shape) }
-        openURL(url)
+        let destination = UXApp.mapsURL(url)
+        if let shape = MapLinks.shape(destination) { NSLog("SHAFT Maps: card %@", shape) }
+        openURL(destination)
     }
 
     var body: some View {

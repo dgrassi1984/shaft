@@ -47,7 +47,8 @@ CREDENTIALS = ("username", "password", "basic")   # basic: base64(username:passw
 RECIPE_MAX = 8000
 VALUE_MAX = 1000
 TOKEN_MIN, TOKEN_MAX = 6, 8000   # shorter is no session, and masking it would eat ordinary text
-SEEN_MAX = 20            # past tokens still masked after a new sign-in
+PART_MIN = 4             # in a cloud login a token may be one part of a credential
+SEEN_MAX = 60            # past tokens still masked after a new sign-in
 MIN_AGE_S = 60           # a session younger than this is not replaced: a wrong `expired` rule cannot sign in every call
 TRIES = 3                # refused sign-ins in a row before the supervisor slows down
 PAUSE_S = 600            # after HTTP 429 without a Retry-After
@@ -64,6 +65,10 @@ MASKED = "[your key]"
 
 class NotReady(PermissionError):
     """The login cannot be used now; the message says why and what to do, and holds no value."""
+
+
+class NoAnswer(NotReady):
+    """The service could not be reached to sign in: nothing is wrong with the login."""
 
 
 class Changed(ValueError):
@@ -143,8 +148,9 @@ def _known(what: str, given: dict, keys: set[str]) -> None:
         raise ValueError(f"{what} does not take {', '.join(extra)}; it takes {', '.join(sorted(keys))}")
 
 
-def recipe(hosts, login=None, tokens=None, send=None, lifetime=None, expired=None) -> dict:
-    """A checked recipe, {hosts, login, tokens, send, lifetime, expired}, or a ValueError saying what to correct."""
+def recipe(hosts, login=None, tokens=None, send=None, lifetime=None, expired=None, mqtt=None) -> dict:
+    """A checked recipe, {hosts, login, tokens, send, lifetime, expired}, or a ValueError saying what to correct. One
+    with `mqtt` is for a cloud service's devices (supervisor/cloud.py): no web request of the instance uses it."""
     hosts = [hosts] if isinstance(hosts, str) else hosts
     hosts = [h for h in hosts if not isinstance(h, str) or h.strip()] if isinstance(hosts, (list, tuple)) else []
     if not hosts:
@@ -154,7 +160,7 @@ def recipe(hosts, login=None, tokens=None, send=None, lifetime=None, expired=Non
     if login not in (None, "", {}):
         if not isinstance(login, dict):
             raise ValueError("login must be an object")
-        _known("login", login, {"url", "method", "headers", "form", "json"})
+        _known("login", login, {"url", "method", "headers", "query", "form", "json"})
         url = str(login.get("url") or "").strip()
         try:
             parts = urllib.parse.urlsplit(url)
@@ -169,6 +175,7 @@ def recipe(hosts, login=None, tokens=None, send=None, lifetime=None, expired=Non
         method = str(login.get("method") or "POST").upper()
         if method not in ("POST", "PUT", "PATCH"):
             raise ValueError("login.method must be POST, PUT or PATCH")
+        query = _fields("login.query", login.get("query"))
         form, body = _fields("login.form", login.get("form")), _fields("login.json", login.get("json"), flat=False)
         if form and body:
             raise ValueError("give login.form or login.json, not both")
@@ -176,10 +183,10 @@ def recipe(hosts, login=None, tokens=None, send=None, lifetime=None, expired=Non
         name = f"[{name}]" if ":" in name else name
         url = urllib.parse.urlunsplit(parts._replace(netloc=name + (f":{parts.port}" if parts.port else "")))
         signin = {"url": url, "method": method, "headers": _headers("login.headers", login.get("headers")),
-                  **({"form": form} if form else {}), **({"json": body} if body else {})}
-        if bad := sorted({n for n, _ in _places([signin["headers"], form, body])} - set(CREDENTIALS)):
+                  **({"query": query} if query else {}), **({"form": form} if form else {}), **({"json": body} if body else {})}
+        if bad := sorted({n for n, _ in _places([signin["headers"], query, form, body])} - set(CREDENTIALS)):
             raise ValueError(f"login uses {{{{{bad[0]}}}}}: it can use {', '.join(CREDENTIALS)}")
-        if not any(n in ("password", "basic") for n, _ in _places([signin["headers"], form, body])):
+        if not any(n in ("password", "basic") for n, _ in _places([signin["headers"], query, form, body])):
             raise ValueError("login never uses {{password}}")
     tokens = _fields("tokens", tokens)
     if bool(signin) != bool(tokens):
@@ -189,8 +196,23 @@ def recipe(hosts, login=None, tokens=None, send=None, lifetime=None, expired=Non
             raise ValueError(f"tokens: {name!r} is not a name you can use")
         if not where.strip():
             raise ValueError(f"tokens.{name} needs a path, e.g. result.session.id")
-    if not isinstance(send, dict):
+    if mqtt not in (None, "", {}):
+        from . import cloud_format
+        if not signin or not signin["url"].startswith("https:"):
+            raise ValueError("a login with mqtt needs login, over https, and tokens")
+        if send not in (None, "", {}) or expired not in (None, "", {}):
+            raise ValueError("a login with mqtt takes no send or expired: its messages are the actions of mqtt")
+        mqtt = cloud_format.check(mqtt, set(tokens))
+        if local := [h for h in hosts if cloud_format.local_name(h)]:
+            raise ValueError(f"{local[0]} is a local name: a login with mqtt uses only public hosts")
+        for step in mqtt["steps"]:
+            if not core.key_allows({"hosts": hosts}, urllib.parse.urlsplit(step["url"]).hostname or ""):
+                raise ValueError(f"mqtt: {step['url'][:200]} is on a host that is not among hosts")
+    else:
+        mqtt = None
+    if not isinstance(send, dict) and not mqtt:
         raise ValueError("send must say how your requests carry it: {\"headers\": {…}}, query or body")
+    send = send or {}
     _known("send", send, {"headers", "query", "body"})
     send = {k: v for k, v in {"headers": _headers("send.headers", send.get("headers")),
                               "query": _fields("send.query", send.get("query")),
@@ -200,7 +222,7 @@ def recipe(hosts, login=None, tokens=None, send=None, lifetime=None, expired=Non
     if bad := sorted(used - allowed):
         raise ValueError(f"send uses {{{{{bad[0]}}}}}: after a sign-in it can use only {', '.join(tokens)}" if signin
                          else f"send uses {{{{{bad[0]}}}}}: without a sign-in it can use {', '.join(CREDENTIALS)}")
-    if not used - {"username"}:
+    if not used - {"username"} and not mqtt:
         names = tokens if signin else ["password"]
         raise ValueError("send never uses " + " or ".join(f"{{{{{t}}}}}" for t in names))
     if lifetime not in (None, ""):
@@ -217,13 +239,16 @@ def recipe(hosts, login=None, tokens=None, send=None, lifetime=None, expired=Non
            "expired": expired or None}
     if len(json.dumps(out)) > RECIPE_MAX:
         raise ValueError(f"the recipe is over {RECIPE_MAX} characters")
+    if mqtt:
+        out["mqtt"] = mqtt
     return out
 
 
 def digest(rec: dict) -> str:
     """What the operator approves: the hosts, and every request that carries what they typed. Where the token sits, how
-    long it lasts and how it is sent back to those hosts can be corrected without asking them again."""
-    held = [rec["hosts"], rec["login"] or rec["send"]]
+    long it lasts and how it is sent back to those hosts can be corrected without asking them again. With `mqtt` they
+    approve every word: it says what a device can be told."""
+    held = rec if rec.get("mqtt") else [rec["hosts"], rec["login"] or rec["send"]]
     return hashlib.sha256(json.dumps(held, sort_keys=True).encode()).hexdigest()[:32]
 
 
@@ -305,6 +330,9 @@ def fill(root: Path, key: str, username: str, password: str, approved: str) -> N
         rec = entry.get("proposed") or entry["recipe"]
         if digest(rec) != approved:
             raise Changed("What this login asks for has just changed. Look at it again.")
+        if not rec.get("mqtt") or rec != entry.get("recipe"):   # chosen for another recipe: never back by itself
+            entry.pop("devices", None)
+            entry.pop("grant", None)
         entry["recipe"], entry["hosts"] = rec, rec["hosts"]
         entry["filled"] = os.urandom(8).hex()    # a sign-in still under way with the old values is not kept (_record)
         entry.pop("proposed", None)
@@ -316,7 +344,7 @@ def fill(root: Path, key: str, username: str, password: str, approved: str) -> N
             elif not entry.get(name):
                 raise ValueError(f"The {'user name' if name == 'username' else 'password'} is missing.")
         _drop_session(entry)
-        for k in ("refused", "tried", "problem", "answer", "retry_at"):
+        for k in ("refused", "tried", "problem", "answer", "retry_at", "steps_failed", "steps_tried", "server_refused"):
             entry.pop(k, None)
     core._change_secrets(root, put)
 
@@ -330,9 +358,16 @@ def _typed(what: str, value) -> str:
 
 def _drop_session(entry: dict) -> None:
     """End the session; its tokens stay masked (`seen`)."""
-    old = list((entry.pop("session", None) or {}).get("tokens", {}).values())
+    old = cloud_values(entry)
+    old = [*(entry.pop("session", None) or {}).get("tokens", {}).values(), *old]
     if old:
         entry["seen"] = [*old, *[t for t in entry.get("seen", []) if t not in old]][:SEEN_MAX]
+
+
+def cloud_values(entry: dict) -> list[str]:
+    """What a cloud login keeps beside its tokens: the values its steps found and each device's own."""
+    held = (entry.get("session") or {}).get("cloud") or {}
+    return [*(held.get("kept") or {}).values(), *(v for d in held.get("devices") or [] for v in d["keep"].values())]
 
 
 def sound(entry: dict) -> bool:
@@ -340,7 +375,7 @@ def sound(entry: dict) -> bool:
     recipes = [entry[k] for k in ("recipe", "proposed") if k in entry]
     return bool(recipes) and isinstance(entry.get("hosts"), list) and all(
         isinstance(r, dict) and isinstance(r.get("hosts"), list) and isinstance(r.get("send"), dict)
-        and isinstance(r.get("tokens"), dict) and {"login", "lifetime", "expired"} <= set(r) for r in recipes)
+        and isinstance(r.get("tokens"), dict) and isinstance(r.get("mqtt") or {}, dict) and {"login", "lifetime", "expired"} <= set(r) for r in recipes)
 
 
 def state(entry: dict) -> str:
@@ -361,7 +396,12 @@ def shown(entry: dict) -> dict:
     rec = entry.get("proposed") or entry["recipe"]
     return {"state": state(entry), "needs": needs(rec), "uses": uses(rec), "digest": digest(rec),
             "hosts": rec["hosts"], "url": rec["login"]["url"] if rec["login"] else None,
-            "problem": entry.get("problem")}
+            "problem": entry.get("problem"), **({"cloud": cloud} if (cloud := _cloud().shown(entry)) else {})}
+
+
+def _cloud():
+    from . import cloud                          # imported here: it is built on this module
+    return cloud
 
 
 def describe(key: str, entry: dict) -> str:
@@ -378,7 +418,7 @@ def describe(key: str, entry: dict) -> str:
     if now == "failed":
         return line + f"the last sign-in did not work: {entry['problem']}" + (
             f" · the answer's shape: {entry['answer']}" if entry.get("answer") else "")
-    return line + "ready"
+    return line + (offered if (offered := _cloud().offered(entry)) else "ready")
 
 
 # -- masking -----------------------------------------------------------------------------------------------------------
@@ -394,7 +434,8 @@ def secrets_of(entry: dict) -> set[str]:
             for n, how in _places((rec["login"] or rec["send"]) if rec else {}):
                 if n in ("password", "basic"):
                     out.add(_render("{{" + "|".join((n, *how)) + "}}", _credentials(entry)))
-    for token in [*((entry.get("session") or {}).get("tokens") or {}).values(), *entry.get("seen", [])]:
+    for token in [*((entry.get("session") or {}).get("tokens") or {}).values(), *cloud_values(entry),
+                  *entry.get("seen", [])]:
         out |= {token, *(f(token) for f in TRANSFORMS.values())}
         for rec in (entry.get("recipe"), entry.get("proposed")) if sound(entry) else ():
             for n, how in _places(rec["send"]) if rec and rec["login"] else ():
@@ -512,7 +553,7 @@ def at(data, path: str):
     return data
 
 
-def _token(where: str, headers, data) -> str:
+def _token(where: str, headers, data, least: int = TOKEN_MIN) -> str:
     kind, _, name = where.partition(":")
     if kind == "header" and name:
         value = headers.get(name.strip()) if headers else None
@@ -529,7 +570,7 @@ def _token(where: str, headers, data) -> str:
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         return ""
     value = str(value)
-    return value if TOKEN_MIN <= len(value) <= TOKEN_MAX and re.fullmatch(r"[ -~]+", value) else ""
+    return value if least <= len(value) <= TOKEN_MAX and re.fullmatch(r"[ -~]+", value) else ""
 
 
 def shape(data, clean=str, depth: int = 0) -> str:
@@ -679,11 +720,15 @@ def _sign_in(name: str, root: Path, key: str, entry: dict) -> dict:
         data, ctype = json.dumps(_render(login.get("json", {}), values)).encode(), "application/json"
     if not any(k.lower() == "content-type" for k in headers):
         headers["Content-Type"] = ctype
-    target = _granted(name, login["url"])
+    to = login["url"]
+    if "query" in login:
+        to += ("&" if urllib.parse.urlsplit(to).query else "?") + urllib.parse.urlencode(_render(login["query"], values))
+    # a cloud device's login never leaves the public internet, whatever the instance was granted
+    target = None if rec.get("mqtt") else _granted(name, login["url"])
     token = broker._granted.set(frozenset({target}) if target else frozenset())
     try:
         broker.check_public(login["url"])
-        req = urllib.request.Request(login["url"], data=data, headers=headers, method=login["method"])
+        req = urllib.request.Request(to, data=data, headers=headers, method=login["method"])
         try:
             with broker._opener_no_redirects.open(req, timeout=TIMEOUT_S) as resp:
                 status, rh, raw = resp.status, resp.headers, resp.read(ANSWER_MAX)
@@ -693,11 +738,11 @@ def _sign_in(name: str, root: Path, key: str, entry: dict) -> dict:
         quotes = isinstance(e, (http.client.BadStatusLine, http.client.UnknownProtocol)) \
             and not isinstance(e, http.client.RemoteDisconnected)   # what the service sent: never shown
         why = broker.NOT_HTTP if quotes else mask_text(entry, f"{type(e).__name__}: {e}")[:300]
-        raise NotReady(f"could not sign in to {', '.join(rec['hosts'])}: {why}") from None
+        raise NoAnswer(f"could not sign in to {', '.join(rec['hosts'])}: {why}") from None
     finally:
         broker._granted.reset(token)
     answer = _json(raw)
-    found = {n: _token(where, rh, answer) for n, where in rec["tokens"].items()}
+    found = {n: _token(where, rh, answer, PART_MIN if rec.get("mqtt") else TOKEN_MIN) for n, where in rec["tokens"].items()}
     tokens = found if status < 400 else {}       # a refusal's are only masked
     typed = {v for v in secrets_of({**entry, "session": None, "seen": []})}
     if values["password"] and any(v in t for t in tokens.values() for v in typed):   # it would then go in every request

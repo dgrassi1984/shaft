@@ -166,7 +166,8 @@ class RelayTest(ChatTest):
         self.assertEqual(headers["X-Shaft-Conversation"], chat["id"])
         self.assertEqual((headers["Authorization"], headers["Tailscale-User-Login"]), (f"Bearer {KEY}", ME))
         self.assertEqual(body, {"model": "wisp", "messages": [
-            {"role": "user", "content": "hello <b>\n\n" + web_chat.DOCS_NOTE}], "stream": True})
+            {"role": "user", "content": "hello <b>\n\n" + web_chat.DOCS_NOTE}], "stream": True,
+            "surface": {"on": "unknown"}})                      # sent with no screen named (#559)
         self.assertNotIn(KEY, (self.dir / "sup" / "web" / "chats" / f"{chat['id']}.json").read_text())
 
     def test_a_working_line_shows_while_the_reply_runs_and_goes_with_it(self):
@@ -745,7 +746,8 @@ class ChatRoutesTest(ChatRoutesCase):
                           headers={"content-type": ctype, "sec-fetch-site": "same-origin"})
         self.assertEqual((ok.status, no.status), (200, 403))
         # retry_of: Retry in place (P9); voice: typed unless the form says voice=1
-        send.assert_called_once_with("wisp", ME, "hi", [], mid="", retry_of="", voice=False)
+        send.assert_called_once_with("wisp", ME, "hi", [], mid="", retry_of="", voice=False,
+                                     surface={"on": "web", "can": ["cards", "documents", "directions"]})
 
     def test_issue_70_queue_routes_require_csrf(self):
         """Reverting #70 bypasses queuing and leaves cancellation unavailable to the paired page."""

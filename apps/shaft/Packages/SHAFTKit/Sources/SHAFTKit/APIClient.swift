@@ -67,6 +67,8 @@ public struct OutgoingMessage: Codable, Sendable, Equatable {
     public var looking: DeckLooking? = nil
     /// How a spoken message was said (`voice`), measured on this device: sent beside the text, never in it.
     public var manner: SpokenManner? = nil
+    /// Which screen sent this message; nil means this device's own app.
+    public var surface: MessageSurface? = nil
 
     public init(mid: String = OutgoingMessage.newMid(), text: String, mode: SendMode = .now, quotes: [Quote] = [],
                 retryOf: Int? = nil, files: [OutgoingFile] = [], voice: Bool = false, cid: String? = nil) {
@@ -81,7 +83,7 @@ public struct OutgoingMessage: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case mid, text, mode, quotes, retryOf, files, voice, cid, looking, manner
+        case mid, text, mode, quotes, retryOf, files, voice, cid, looking, manner, surface
     }
 
     /// The conversation id in every send mode, including `"from"`.
@@ -104,6 +106,7 @@ public struct OutgoingMessage: Codable, Sendable, Equatable {
         cid = try container.decodeIfPresent(String.self, forKey: .cid)
         looking = try container.decodeIfPresent(DeckLooking.self, forKey: .looking)
         manner = try? container.decodeIfPresent(SpokenManner.self, forKey: .manner)
+        surface = try? container.decodeIfPresent(MessageSurface.self, forKey: .surface)
     }
 
     /// A new message id: a lowercase UUID (§1.3).
@@ -435,7 +438,9 @@ public final class APIClient: Sendable {
 
     /// Answer a structured question. Refusals retain their status, code, message and existing answer.
     public func answer(_ instance: String, _ body: ChoiceAnswerRequest) async throws -> ChoiceAnswerResponse {
-        try await post("/app/v1/chat/\(instance)/answer", json: body)
+        var body = body
+        if body.surface == nil { body.surface = .device }
+        return try await post("/app/v1/chat/\(instance)/answer", json: body)
     }
 
     public func refreshMailDraft(_ instance: String, file: String) async throws -> MailDraft {
@@ -476,6 +481,8 @@ public final class APIClient: Sendable {
             }
         }
         if let cid = message.sentCid { form.addField("cid", cid) }
+        let surface = try Self.encode(message.surface ?? .device, path: path)
+        form.addField("surface", String(decoding: surface, as: UTF8.self))
         let bodyURL = FileManager.default.temporaryDirectory.appending(path: "shaft-upload-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: bodyURL) }
         do {
@@ -997,14 +1004,22 @@ public final class APIClient: Sendable {
     public func comment(_ instance: String, pid: String = APIClient.newPid(), doc: String, anchor: CommentAnchor?,
                         sha: String, text: String, send: String, cid: String? = nil) async throws -> CommentResponse {
         try await post("/app/v1/docs/\(instance)/comment",
-                       json: NewThreadBody(pid: pid, doc: doc, anchor: anchor, sha: sha, text: text, send: send, cid: cid))
+                       json: NewThreadBody(pid: pid, doc: doc, anchor: anchor, sha: sha, text: text, send: send,
+                                           cid: cid, surface: .device))
     }
 
     public func reply(_ instance: String, pid: String = APIClient.newPid(), thread: String, text: String,
                       send: String, cid: String? = nil) async throws -> CommentResponse {
-        var body = ["pid": pid, "thread": thread, "text": text, "send": send]
-        body["cid"] = cid
-        return try await post("/app/v1/docs/\(instance)/comment", json: body)
+        struct Body: Encodable {
+            let pid: String
+            let thread: String
+            let text: String
+            let send: String
+            let cid: String?
+            let surface: MessageSurface
+        }
+        return try await post("/app/v1/docs/\(instance)/comment",
+                              json: Body(pid: pid, thread: thread, text: text, send: send, cid: cid, surface: .device))
     }
 
     public func editComment(_ instance: String, pid: String, text: String) async throws -> CommentResponse {
@@ -1017,9 +1032,14 @@ public final class APIClient: Sendable {
 
     /// Send a stored post: `when` `"now"` (a chat message) or `"cycle"` (its inbox).
     public func sendComment(_ instance: String, pid: String, when: String, cid: String? = nil) async throws -> CommentResponse {
-        var body = ["pid": pid, "when": when]
-        body["cid"] = cid
-        return try await post("/app/v1/docs/\(instance)/comment/send", json: body)
+        struct Body: Encodable {
+            let pid: String
+            let when: String
+            let cid: String?
+            let surface: MessageSurface
+        }
+        return try await post("/app/v1/docs/\(instance)/comment/send",
+                              json: Body(pid: pid, when: when, cid: cid, surface: .device))
     }
 
     /// `state` `"resolved"` or `"open"`.
@@ -1368,9 +1388,33 @@ public final class APIClient: Sendable {
     }
 
     public func fillInstanceLogin(_ instance: String, name: String, username: String, password: String,
-                                  digest: String) async throws -> InstanceKeys {
-        try await post("/app/v1/keys/\(instance)/login",
-                       json: ["name": name, "username": username, "password": password, "digest": digest])
+                                  digest: String, cloud: Bool = false) async throws -> InstanceKeys {
+        struct Body: Encodable {
+            let name: String
+            let username: String
+            let password: String
+            let digest: String
+            let cloud: Bool?
+        }
+        return try await post("/app/v1/keys/\(instance)/login",
+                              json: Body(name: name, username: username, password: password, digest: digest,
+                                         cloud: cloud ? true : nil))
+    }
+
+    public func findInstanceDevices(_ instance: String, name: String) async throws -> InstanceKeys {
+        try await post("/app/v1/keys/\(instance)/devices", json: ["name": name])
+    }
+
+    public func setInstanceDevices(_ instance: String, name: String, digest: String, devices: [String],
+                                   commands: Bool) async throws -> InstanceKeys {
+        struct Body: Encodable {
+            let name: String
+            let digest: String
+            let devices: [String]
+            let commands: Bool
+        }
+        return try await post("/app/v1/keys/\(instance)/devices",
+                              json: Body(name: name, digest: digest, devices: devices, commands: commands))
     }
 
     /// Delete one stored key of an instance by name.
@@ -1496,10 +1540,11 @@ public final class APIClient: Sendable {
         var text: String
         var send: String
         var cid: String?
+        var surface: MessageSurface
 
         func encode(to encoder: any Encoder) throws {
             // `anchor` goes as null for the whole document, never absent.
-            enum Keys: String, CodingKey { case pid, doc, anchor, sha, text, send, cid }
+            enum Keys: String, CodingKey { case pid, doc, anchor, sha, text, send, cid, surface }
             var container = encoder.container(keyedBy: Keys.self)
             try container.encode(pid, forKey: .pid)
             try container.encode(doc, forKey: .doc)
@@ -1508,6 +1553,7 @@ public final class APIClient: Sendable {
             try container.encode(text, forKey: .text)
             try container.encode(send, forKey: .send)
             try container.encodeIfPresent(cid, forKey: .cid)
+            try container.encode(surface, forKey: .surface)
         }
     }
 

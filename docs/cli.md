@@ -263,6 +263,7 @@ shaft mcp [install|uninstall|serve|status]
 shaft share <name> [<folder>… | off [<folder or label>]]
 shaft secret <name> set <key> --hosts <host> [--header H] [--scheme S] [--refuse-existing] [--protect-google] [--json]
 shaft secret <name> login <key> [--json]
+shaft secret <name> devices <key> [--allow <id>,…|none [--commands on|off]] [--json]
 shaft secret <name> list|delete [<key>] [--json]
 shaft secret <name> google <key> <address> --client <client> [--scope gmail.modify|drive]
 ```
@@ -343,7 +344,9 @@ hostnames or URLs, reduced to their hostnames. Its default header is `Authorizat
 replaces an existing key unless `--refuse-existing` is given. `--protect-google` refuses to replace a Google login.
 `list` describes keys without their values, and `delete` removes them. `secret login` fills in a user name and password the instance
 asked for with `secret_login`: it prints where each would go, prompts for them (the password is not echoed; blank keeps
-the stored one) and signs in once to check. `secret google` authorizes an instance-owned
+the stored one) and signs in once to check. `secret devices` is for a login with [cloud devices](safety.md#cloud-devices): alone it asks the
+service for the devices again and prints the servers, each action with the message it sends, and what is allowed;
+`--allow` sets which devices the instance may use, and `--commands on` lets it command them too (off unless given). `secret google` authorizes an instance-owned
 Google key. The operator can also manage keys in the instance's app Settings → Keys. The app runs `set`, `list` and
 `delete` with `--json`: one object with `ok` and `keys` on success, or `ok: false`, `code` and `error` on refusal.
 The codes are `exists`, `not_found`, `refused` and `bad_request`.

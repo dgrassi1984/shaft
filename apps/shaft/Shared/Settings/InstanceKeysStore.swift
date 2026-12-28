@@ -22,6 +22,7 @@ final class InstanceKeysStore {
     }
 
     static let newerServerMessage = "This needs a newer SHAFT server."
+    private static let changedLoginMessage = "What this login asks for has changed."
 
     let instance: String
     private(set) var keys: [InstanceKey]?
@@ -96,7 +97,8 @@ final class InstanceKeysStore {
     }
 
     @discardableResult
-    func fillLogin(name: String, username: String, password: String, digest: String) async -> LoginOutcome {
+    func fillLogin(name: String, username: String, password: String, digest: String,
+                   cloud: Bool = false) async -> LoginOutcome {
         guard !saving, deleting == nil else { return .failed("Another change is already running.") }
         saving = true
         defer { saving = false }
@@ -108,7 +110,7 @@ final class InstanceKeysStore {
 
         do {
             let answer = try await client.fillInstanceLogin(instance, name: name, username: username,
-                                                            password: password, digest: digest)
+                                                            password: password, digest: digest, cloud: cloud)
             show(answer)
             if let warning = answer.warning {
                 return .warning(message(warning, fallback: "Saved, but the service could not be reached."))
@@ -126,11 +128,62 @@ final class InstanceKeysStore {
             let failure = APIError.from(error)
             if failure?.status == 409, failure?.code == "changed" {
                 await load()
-                return .changed(message(failure?.message, fallback: "What this login asks for has changed."))
+                return .changed(message(failure?.message, fallback: Self.changedLoginMessage))
             }
             if failure?.status == 404 { return .failed(Self.newerServerMessage) }
             return .failed(message(failure?.message ?? error.localizedDescription,
                                    fallback: "Couldn't save the login."))
+        }
+    }
+
+    func findDevices(name: String) async -> LoginOutcome {
+        await changeDevices(name: name) {
+            try await client.findInstanceDevices(instance, name: name)
+        } result: { login, warning in
+            if login?.state == "changed" || login?.state == "waiting" {
+                return .changed(warning ?? Self.changedLoginMessage)
+            }
+            if let warning { return .warning(warning) }
+            guard login?.cloud != nil else {
+                return .failed("The server did not return this login's devices.")
+            }
+            return .saved
+        }
+    }
+
+    func setDevices(name: String, digest: String, devices: [String], commands: Bool) async -> LoginOutcome {
+        await changeDevices(name: name) {
+            try await client.setInstanceDevices(instance, name: name, digest: digest,
+                                                devices: devices, commands: commands)
+        } result: { login, warning in
+            guard let login, let cloud = login.cloud, login.digest == digest,
+                  Set(cloud.devices.filter(\.allowed).map(\.id)) == Set(devices),
+                  cloud.commands == commands else {
+                return .failed("The server did not keep this choice. Look at it again.")
+            }
+            if let warning { return .warning(warning) }
+            return .saved
+        }
+    }
+
+    private func changeDevices(name: String, request: @MainActor () async throws -> InstanceKeys,
+                               result: (InstanceKeyLogin?, String?) -> LoginOutcome) async -> LoginOutcome {
+        guard !saving, deleting == nil else { return .failed("Another change is already running.") }
+        saving = true
+        defer { saving = false }
+        do {
+            let answer = try await request()
+            show(answer)
+            return result(answer.keys.first(where: { $0.name == name })?.login, answer.warning)
+        } catch {
+            guard !APIError.isCancellation(error) else { return .failed("Cancelled.") }
+            let failure = APIError.from(error)
+            if failure?.status == 409, failure?.code == "changed" {
+                await load()
+                return .changed(failure?.message ?? Self.changedLoginMessage)
+            }
+            if failure?.status == 404 { return .failed(Self.newerServerMessage) }
+            return .failed(failure?.message ?? error.localizedDescription)
         }
     }
 
@@ -213,10 +266,11 @@ final class InstanceLoginForm {
         guard canSave(saving: store.saving) else { return false }
         message = nil
         let result = await store.fillLogin(name: name, username: trimmedUsername, password: password,
-                                           digest: login.digest)
+                                           digest: login.digest, cloud: login.cloud != nil)
         switch result {
         case .saved:
             clearSecret()
+            update(from: store)
             return true
         case .warning(let warning):
             clearSecret()
@@ -245,6 +299,95 @@ final class InstanceLoginForm {
               let login = key.login else { return }
         address = key.address
         self.login = login
+    }
+}
+
+@MainActor
+@Observable
+final class InstanceDevicesForm {
+    let name: String
+    private var login: InstanceKeyLogin
+    private var needsReload = false
+    private(set) var cloud: InstanceKeyCloud
+    private(set) var message: String?
+    var allowed: Set<String>
+    var commands: Bool
+
+    init(name: String, login: InstanceKeyLogin, cloud: InstanceKeyCloud) {
+        self.name = name
+        self.login = login
+        self.cloud = cloud
+        allowed = Set(cloud.devices.filter(\.allowed).map(\.id))
+        commands = cloud.commands
+    }
+
+    var commandActions: [InstanceKeyCloud.Action] { cloud.actions.filter { $0.kind != "read" } }
+
+    func canFind(saving: Bool) -> Bool {
+        !saving && (login.state == "ready" || login.state == "failed")
+    }
+
+    func canSave(saving: Bool) -> Bool {
+        canFind(saving: saving) && !needsReload && !login.digest.isEmpty
+    }
+
+    func find(to store: InstanceKeysStore) async {
+        guard canFind(saving: store.saving) else { return }
+        message = nil
+        switch await store.findDevices(name: name) {
+        case .saved:
+            update(from: store, keepChoices: !needsReload)
+        case .warning(let warning), .problem(let warning):
+            update(from: store, keepChoices: !needsReload)
+            message = warning
+        case .changed(let change):
+            reviewChange(change, from: store)
+        case .failed(let failure):
+            message = failure
+        }
+    }
+
+    func submit(to store: InstanceKeysStore) async -> Bool {
+        guard canSave(saving: store.saving) else { return false }
+        message = nil
+        let devices = cloud.devices.map(\.id).filter { allowed.contains($0) }
+        switch await store.setDevices(name: name, digest: login.digest, devices: devices,
+                                      commands: !commandActions.isEmpty && commands) {
+        case .saved:
+            return true
+        case .changed(let change):
+            reviewChange(change, from: store)
+        case .warning(let failure), .problem(let failure), .failed(let failure):
+            message = failure
+        }
+        return false
+    }
+
+    private func reviewChange(_ change: String, from store: InstanceKeysStore) {
+        let previousDigest = login.digest
+        update(from: store, keepChoices: false)
+        needsReload = login.digest == previousDigest
+        let state = store.keys?.first(where: { $0.name == name })?.login?.state ?? login.state
+        message = (state == "changed" || state == "waiting")
+            ? change + " Open the login to review the new sign-in."
+            : change
+    }
+
+    private func update(from store: InstanceKeysStore, keepChoices: Bool) {
+        guard store.loadError == nil, let login = store.keys?.first(where: { $0.name == name })?.login,
+              let cloud = login.cloud else {
+            needsReload = true
+            return
+        }
+        if keepChoices && self.login.digest == login.digest {
+            allowed.formIntersection(cloud.devices.map(\.id))
+        } else {
+            allowed = Set(cloud.devices.filter(\.allowed).map(\.id))
+            commands = cloud.commands
+        }
+        self.login = login
+        self.cloud = cloud
+        needsReload = false
     }
 }
 

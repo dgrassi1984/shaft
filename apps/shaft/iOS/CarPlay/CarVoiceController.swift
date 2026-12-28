@@ -4,8 +4,7 @@ import UIKit
 
 /// One voice conversation on the car's screen: a voice control template over the list, driven by a
 /// `VoiceScreenModel` (the one the iPhone's voice screen uses). Mute shares the action row with Send or Add when
-/// both fit. The bar holds End, a Mute control on cars with fewer than two action slots, EN/IT, and Auto/Manual
-/// (whether a pause sends your turn).
+/// both fit. The bar holds End, EN/IT, and Auto/Manual, with room for a map when one is available.
 ///
 /// The screen says only the state, in a few words: nothing to read while driving. A start that fails becomes an alert
 /// with what is missing; Download fetches a missing speech model, OK ends.
@@ -25,28 +24,31 @@ final class CarVoiceController {
     let model: VoiceScreenModel
     private weak var interface: CPInterfaceController?
     private let finished: (CarVoiceController) -> Void
-    private lazy var template: CPVoiceControlTemplate = {
-        let made = CPVoiceControlTemplate(voiceControlStates: CarVoiceState.allCases.map { state($0) })
-        if #available(iOS 26.4, *) {
-            let end = CPBarButton(title: "End") { @Sendable [weak self] _ in
-                UXLog.shared.record(.control, "end", surface: .carplay)
-                CarMain.run { self?.end() }
-            }
-            var leading = [end]
-            if CarVoiceState.muteInBar(room: CPVoiceControlState.maximumActionButtonCount) {
-                leading.append(CPBarButton(title: "Mute") { @Sendable [weak self] _ in
-                    UXLog.shared.record(.control, "mute", surface: .carplay)
-                    CarMain.run {
-                        guard let self, let muted = self.model.session?.muted else { return }
-                        Task { await self.model.setMuted(!muted) }
-                    }
-                })
-            }
-            made.leadingNavigationBarButtons = leading
-            made.trailingNavigationBarButtons = [languageButton(), sendModeButton()]
+    private let openInMaps: @MainActor (ChatMap) async -> Bool?
+    private var route: ChatMap?
+    private var routeFetch: Task<Void, Never>?
+    private var routeRequest = 0
+    private var barLayout: (leading: [CarVoiceBarItem], trailing: [CarVoiceBarItem])?
+    private lazy var template = CPVoiceControlTemplate(voiceControlStates: CarVoiceState.allCases.map { state($0) })
+
+    private lazy var endButton = CPBarButton(title: "End") { @Sendable [weak self] _ in
+        UXLog.shared.record(.control, "end", surface: .carplay)
+        CarMain.run { self?.end() }
+    }
+
+    private lazy var muteButton = CPBarButton(title: "Mute") { @Sendable [weak self] _ in
+        UXLog.shared.record(.control, "mute", surface: .carplay)
+        CarMain.run {
+            guard let self, let muted = self.model.session?.muted else { return }
+            Task { await self.model.setMuted(!muted) }
         }
-        return made
-    }()
+    }
+
+    private lazy var routeButton = CPBarButton(title: "Route") { @Sendable [weak self] _ in
+        UXLog.shared.record(.control, "route", surface: .carplay)
+        CarMain.run { self?.openRoute() }
+    }
+
     /// What CarPlay shows now, and whether a dismissal or presentation is under way.
     private var shown = Modal.none
     /// The template this controller presented and believes is up: what CarPlay presents is checked against it, since
@@ -63,16 +65,20 @@ final class CarVoiceController {
     private var settle: Task<Void, Never>?
     private var choseSystemVoice = false
 
-    init(model: VoiceScreenModel, interface: CPInterfaceController, finished: @escaping (CarVoiceController) -> Void) {
+    init(model: VoiceScreenModel, interface: CPInterfaceController, openInMaps: @escaping @MainActor (ChatMap) async -> Bool?,
+         finished: @escaping (CarVoiceController) -> Void) {
         self.model = model
         self.interface = interface
+        self.openInMaps = openInMaps
         self.finished = finished
     }
 
     /// Show the conversation and start it (a model the iPhone already runs carries on).
     func present() {
         model.shownInCar = true
+        model.onReplyEnd = { [weak self] in self?.refreshRoute() }
         model.begin()
+        refreshRoute()
         watch()
     }
 
@@ -80,6 +86,8 @@ final class CarVoiceController {
     func stop() {
         stopped = true
         settle?.cancel()
+        routeFetch?.cancel()
+        model.onReplyEnd = nil
         model.shownInCar = false
     }
 
@@ -109,19 +117,8 @@ final class CarVoiceController {
             choseSystemVoice = false
         }
         let state = CarVoiceState(phase: phase, session: model.session?.state, muted: model.session?.muted)
-        if #available(iOS 26.4, *) {
-            let leading = template.leadingNavigationBarButtons
-            if leading.count > 1 {
-                leading[1].title = state == .muted ? "Unmute" : "Mute"
-                leading[1].isEnabled = state.canMute
-            }
-            let bar = template.trailingNavigationBarButtons
-            if let language = bar.first {
-                language.title = model.language == .en ? "EN" : "IT"
-                language.isEnabled = model.canSwitchLanguage
-            }
-            if bar.count > 1 { bar[1].title = Self.sendModeTitle(model.autoSend) }
-        }
+        if #available(iOS 26.4, *) { renderBar(state) }
+        if closed { routeFetch?.cancel() }
         if wanted != state { NSLog("SHAFT CarPlay: voice %@ (%@)", state.rawValue, model.instance) }
         if stateAt == nil || state != wanted {
             let at = ProcessInfo.processInfo.systemUptime
@@ -290,27 +287,83 @@ final class CarVoiceController {
     }
 
     /// Auto: a pause sends your turn. Manual: only Send does. Tapping switches, and the iPhone keeps the choice.
-    @available(iOS 26.4, *)
-    private func sendModeButton() -> CPBarButton {
-        CPBarButton(title: Self.sendModeTitle(model.autoSend)) { @Sendable [weak self] _ in
-            UXLog.shared.record(.control, "send_mode", surface: .carplay)
-            CarMain.run {
-                guard let self else { return }
-                self.model.setAutoSend(!self.model.autoSend)
-            }
+    private lazy var sendModeButton = CPBarButton(title: "Auto") { @Sendable [weak self] _ in
+        UXLog.shared.record(.control, "send_mode", surface: .carplay)
+        CarMain.run {
+            guard let self else { return }
+            self.model.setAutoSend(!self.model.autoSend)
         }
     }
 
     static func sendModeTitle(_ autoSend: Bool) -> String { autoSend ? "Auto" : "Manual" }
 
+    private lazy var languageButton = CPBarButton(title: "EN") { @Sendable [weak self] _ in
+        UXLog.shared.record(.control, "language", surface: .carplay)
+        CarMain.run {
+            guard let self else { return }
+            Task { await self.model.switchLanguage(to: self.model.language == .en ? .it : .en) }
+        }
+    }
+
     @available(iOS 26.4, *)
-    private func languageButton() -> CPBarButton {
-        CPBarButton(title: model.language == .en ? "EN" : "IT") { @Sendable [weak self] _ in
-            UXLog.shared.record(.control, "language", surface: .carplay)
-            CarMain.run {
-                guard let self else { return }
-                Task { await self.model.switchLanguage(to: self.model.language == .en ? .it : .en) }
+    private func renderBar(_ state: CarVoiceState) {
+        let map = route.flatMap { $0.isExpired ? nil : $0 }
+        let layout = CarVoiceState.barItems(room: CPVoiceControlState.maximumActionButtonCount, hasRoute: map != nil)
+        if layout.leading.contains(.mute) {
+            muteButton.title = state == .muted ? "Unmute" : "Mute"
+            muteButton.isEnabled = state.canMute
+        }
+        languageButton.title = model.language == .en ? "EN" : "IT"
+        languageButton.isEnabled = model.canSwitchLanguage
+        sendModeButton.title = Self.sendModeTitle(model.autoSend)
+        if let map { routeButton.title = map.placesOnly ? "Map" : "Route" }
+
+        guard barLayout?.leading != layout.leading || barLayout?.trailing != layout.trailing else { return }
+        barLayout = layout
+        template.leadingNavigationBarButtons = layout.leading.map(barButton)
+        template.trailingNavigationBarButtons = layout.trailing.map(barButton)
+    }
+
+    @available(iOS 26.4, *)
+    private func barButton(_ item: CarVoiceBarItem) -> CPBarButton {
+        switch item {
+        case .end: endButton
+        case .mute: muteButton
+        case .route: routeButton
+        case .language: languageButton
+        case .sendMode: sendModeButton
+        }
+    }
+
+    // MARK: Maps
+
+    private func refreshRoute() {
+        guard #available(iOS 26.4, *), !stopped, !model.closed else { return }
+        routeRequest += 1
+        guard routeFetch == nil else { return }
+        routeFetch = Task { [weak self] in
+            defer { self?.routeFetch = nil }
+            while let self, !Task.isCancelled, !self.model.closed {
+                let request = self.routeRequest
+                let ref = ChatRef(cid: self.model.cid) ?? .current
+                let replies = try? await CarPlaySceneDelegate.routeReplies(self.model.client, instance: self.model.instance, ref: ref)
+                guard !Task.isCancelled, !self.model.closed else { return }
+                if request != self.routeRequest { continue }
+                if let replies {
+                    self.route = CarVoiceState.latestRoute(in: replies, since: self.model.startedAt)
+                    self.renderBar(self.wanted)
+                }
+                return
             }
+        }
+    }
+
+    private func openRoute() {
+        guard let route, !route.isExpired, !stopped, !model.closed else { return }
+        Task {
+            guard !stopped, !model.closed, await openInMaps(route) == false,
+                  !stopped, !model.closed, let session = model.session else { return }
+            session.announce(session.language == .en ? "I couldn't open Maps." : "Non sono riuscito ad aprire Mappe.")
         }
     }
 
@@ -324,9 +377,7 @@ final class CarVoiceController {
     private func finish() {
         guard !didFinish else { return }
         didFinish = true
-        stopped = true
-        settle?.cancel()
-        model.shownInCar = false
+        stop()
         finished(self)
     }
 

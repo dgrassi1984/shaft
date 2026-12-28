@@ -138,7 +138,7 @@ struct ChatMapTests {
         #expect(fitted.text == "There is a map in SHAFT on your iPhone.")
     }
 
-    @Test func carUsesOnlyTheNewestReplyWithAUsableMap() throws {
+    @Test func issue558CarKeepsTheNewestUsableMapSinceVoiceStarted() throws {
         let map = try SHAFTJSON.decoder().decode(ChatMap.self, from: Data(mapJSON.utf8))
         let json = """
             {"key":"a1","k":1,"ts":"2026-12-22T14:00:00Z","content":"Route","activity":[],
@@ -146,18 +146,40 @@ struct ChatMapTests {
             """
         var reply = try SHAFTJSON.decoder().decode(AssistantItem.self, from: Data(json.utf8))
         reply.maps = [map]
-        #expect(CarVoiceState.latestRoute(in: [reply]) == map)
+        #expect(CarVoiceState.latestRoute(in: [reply], since: nil) == map)
         var newer = reply
         newer.ts = reply.ts.addingTimeInterval(60)
         newer.maps = []
-        #expect(CarVoiceState.latestRoute(in: [reply, newer]) == nil)
+        #expect(CarVoiceState.latestRoute(in: [reply, newer], since: nil) == nil)
+        #expect(CarVoiceState.latestRoute(in: [reply, newer], since: reply.ts) == map)
+        #expect(CarVoiceState.latestRoute(in: [reply, newer], since: newer.ts) == nil)
+        // An earlier trip is not offered in a new conversation.
+        #expect(CarVoiceState.latestRoute(in: [reply], since: newer.ts) == nil)
         var object = try #require(JSONSerialization.jsonObject(with: Data(mapJSON.utf8)) as? [String: Any])
+        object["id"] = "m-newer"
+        let newMap = try SHAFTJSON.decoder().decode(ChatMap.self, from: JSONSerialization.data(withJSONObject: object))
         object["computed_at"] = NSNull()
         let expired = try SHAFTJSON.decoder().decode(ChatMap.self, from: JSONSerialization.data(withJSONObject: object))
-        newer.maps = [expired]
-        #expect(CarVoiceState.latestRoute(in: [newer, reply]) == nil)
-        newer.maps = [map, expired]
-        #expect(CarVoiceState.latestRoute(in: [newer, reply]) == map)
+        let unusable = try SHAFTJSON.decoder().decode(ChatMap.self, from: Data("""
+            {"id":"m-empty","title":"Empty","mode":"car","created":"2026-12-22T14:00:00Z",
+             "computed_at":"\(ISO8601DateFormatter().string(from: Date()))"}
+            """.utf8))
+        newer.maps = [expired, unusable]
+        #expect(CarVoiceState.latestRoute(in: [newer, reply], since: nil) == nil)
+        #expect(CarVoiceState.latestRoute(in: [newer, reply], since: reply.ts) == map)
+        newer.maps = [map, newMap, expired, unusable]
+        #expect(CarVoiceState.latestRoute(in: [newer, reply], since: reply.ts) == newMap)
+        newer.ts = reply.ts
+        #expect(CarVoiceState.latestRoute(in: [reply, newer], since: reply.ts) == newMap)
+    }
+
+    @Test func issue450FromHereRemovesOnlyTheStartFromAppleMapsLinks() throws {
+        let base = "https://maps.apple.com/directions?"
+        let kept = "destination=A%20%26%20B&waypoint=1%2c2&waypoint=C%2BD&mode=driving&flag#map"
+        let url = try #require(URL(string: base + "source=A&source-place-id=123&saddr=B&%73ource=C&" + kept))
+        #expect(MapLinks.fromHere(url).absoluteString == base + kept)
+        let foreign = try #require(URL(string: "https://maps.apple.com.example/directions?source=A&saddr=B"))
+        #expect(MapLinks.fromHere(foreign) == foreign)
     }
 
     @Test func watchMapThinsTheSelectedRoadAndSurvivesOlderPayloadsAndSizeLimits() throws {

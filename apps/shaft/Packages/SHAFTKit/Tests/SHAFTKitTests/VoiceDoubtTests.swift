@@ -561,6 +561,70 @@ struct VoiceDoubtTests {
         #expect(actions.contains(.showTranscript(text)))
     }
 
+    /// The cough was dismissed; its final result came without times, so nothing linked it to the cough and it stopped the speech.
+    @Test(arguments: [nil, 3.4...3.7] as [ClosedRange<TimeInterval>?])
+    func theFinalResultForADismissedCoughDoesNotStopIt(audio: ClosedRange<TimeInterval>?) {
+        var turn = speaking()
+        _ = run(&turn, sound(3.4...3.5, noise: 0.95))
+        _ = turn.handle(heard("piove", 4))
+        #expect(run(&turn, ticks(4.1...4.8)) == [.holdSpeaking(false)])
+        let final = TranscriptEvent(text: "Piove.", isFinal: true, at: 6, audio: audio, confidence: 0.55)
+        #expect(turn.handle(.transcript(final)) == [])
+        #expect(run(&turn, ticks(6.1...7)) == [])
+    }
+
+    /// The speech ended while the cough held it: its final result is no turn of yours either, but a word is.
+    @Test(arguments: [(0.55, false), (0.95, true)], [3.6, 4.1])
+    func theFinalResultAfterTheReplyEnded(result: (sure: Double, yours: Bool), ended: Double) {
+        var turn = speaking()
+        _ = turn.handle(stream(.end, 3.95))
+        _ = run(&turn, sound(3.4...3.5, noise: 0.95))
+        _ = turn.handle(heard("piove", 4))
+        _ = run(&turn, [.speechFinished(id: 1, at: ended), .speechFinished(id: 2, at: ended)])
+        #expect(turn.state == .listening)
+        let actions = turn.handle(heard("Piove.", 6, final: true, sure: result.sure, said: 3.4...3.7))
+        #expect(actions.contains(.showTranscript("Piove.")) == result.yours)
+        #expect((turn.state == .userTalking) == result.yours)
+    }
+
+    /// The word itself, said for real after the cough that was written as it.
+    @Test(arguments: [nil, 3.4...6.6] as [ClosedRange<TimeInterval>?])
+    func theSameWordSaidAfterTheCoughStopsIt(audio: ClosedRange<TimeInterval>?) {
+        var turn = speaking()
+        _ = run(&turn, sound(3.4...3.5, noise: 0.95))
+        _ = turn.handle(heard("piove", 4))
+        _ = run(&turn, ticks(4.1...4.8) + sound(6.2...6.3, noise: 0.05, speech: 0.9))
+        let final = TranscriptEvent(text: "Piove.", isFinal: true, at: 7, audio: audio, confidence: 0.55)
+        #expect(turn.handle(.transcript(final)).contains(.stopReply))
+    }
+
+    /// The transcriber changes its mind about the cough once the reply has ended.
+    @Test func anotherSpellingOfTheCoughAfterTheReplyIsNoTurn() {
+        var turn = speaking()
+        _ = turn.handle(stream(.end, 3.95))
+        _ = run(&turn, sound(3.4...3.5, noise: 0.95))
+        _ = turn.handle(heard("piove", 4))
+        _ = run(&turn, [.speechFinished(id: 1, at: 3.6), .speechFinished(id: 2, at: 3.6)])
+        _ = turn.handle(heard("Pioveva", 5, said: 3.4...3.7))
+        #expect(turn.state == .listening)
+        _ = turn.handle(heard("Pioveva.", 6, final: true, sure: 0.55, said: 3.4...3.7))
+        #expect(turn.state == .listening)
+    }
+
+    /// Said right after the last sentence and a cough, before the player told that it had ended.
+    @Test(arguments: [true, false])
+    func aWordRightAfterTheSpeechAndACoughIsYourTurn(timed: Bool) {
+        var turn = speaking()
+        _ = turn.handle(stream(.end, 3.95))
+        _ = turn.handle(sound(3.5...3.5, noise: 0.95)[0])
+        let words = timed ? [TranscriptEvent.Word(text: "piove", said: 4.1...4.35)] : []
+        _ = turn.handle(heard("piove", 4.4, said: 3.5...4.4, words: words))
+        _ = run(&turn, [.speechFinished(id: 1, at: 4), .speechFinished(id: 2, at: 4)])
+        _ = turn.handle(sound(4.0...4.0, noise: 0.1, speech: 0.9)[0])
+        #expect(turn.handle(heard("Piove.", 6, final: true, sure: 0.6, said: 3.5...4.4, words: words)).contains(.showTranscript("Piove.")))
+        #expect(turn.state == .userTalking)
+    }
+
     @Test func twoWordsHardlyHeardAreStillTwoWords() {
         var turn = speaking()
         #expect(turn.handle(heard("Roma invece", 4, final: true, sure: 0.3)).contains(.stopReply))

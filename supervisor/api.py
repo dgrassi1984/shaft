@@ -63,7 +63,7 @@ from datetime import datetime
 from urllib.parse import unquote
 from http.server import BaseHTTPRequestHandler
 
-from . import alongside, core
+from . import alongside, core, surface as screens
 from .core import (jsonl_lines, API_TALKS as TALKS, IDLE_MINUTES, SUP_DIR, UnsafePath, instance_names, instance_root, knob, log,
                    paused, port, safe_write, secrets_env, set_secret_env, unlink_beneath, whole)
 from .httpserver import LocalServer
@@ -603,11 +603,13 @@ class Live:
             for line in held:
                 self._write(entry, line)
 
-    def interject(self, talk_id: str, text: str, voice: bool = False, manner: str = "") -> bool:
+    def interject(self, talk_id: str, text: str, voice: bool = False, manner: str = "",
+                  surface: dict | None = None) -> bool:
         """`voice`: the operator spoke it; the agent records it on the interjection's episode.
         `manner`: device-measured phrasing notes for a spoken interjection."""
         line = {"text": text, **({"voice": True} if voice else {}),
-                **({"manner": manner} if voice and manner else {})}
+                **({"manner": manner} if voice and manner else {}),
+                **({"surface": surface} if surface is not None else {})}
         with self.lock:
             talk = self.replies.get(talk_id)
             if talk is None:
@@ -975,17 +977,18 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(manner, str) or len(manner) > 4000:
             return self._error(400, "manner must be a string of at most 4000 characters")
         manner = manner.strip() if voice else ""
+        surface = screens.parse(body["surface"]) if "surface" in body else None
         if route == "/v1/chat/interject":
-            return self._interject(model, messages, cid, channel, voice, manner)
+            return self._interject(model, messages, cid, channel, voice, manner, surface=surface)
         rid = self.headers.get("X-Shaft-Request-Id") or None
         if rid is not None and not CONVERSATION_ID.match(rid):
             return self._error(400, "X-Shaft-Request-Id is 1-64 letters, digits, - or _")
         self._chat(model, messages, bool(body.get("stream")), app, cid, channel, rid, voice, body.get("cowork") is True,
-                   pick, body.get("tones") is True, manner)
+                   pick, body.get("tones") is True, manner, surface=surface)
 
     @staticmethod
     def _request(messages: list[dict], talk_id: str, app: str, voice: bool, channel: str = "api",
-                 cowork: bool = False, tones: bool = False, manner: str = "") -> dict:
+                 cowork: bool = False, tones: bool = False, manner: str = "", surface: dict | None = None) -> dict:
         """`channel`: a typed turn where the operator sees the working lines (INTERIM_CHANNELS) is told so. `cowork`:
         spoken in the Mac's Co-work mode (web_chat.cowork_thread): the agent answers with a delivery tag.
         `tones`: its voice can say a sentence in a tone (tones.py).
@@ -996,7 +999,8 @@ class Handler(BaseHTTPRequestHandler):
                              *(m for m in messages if m.get("role") != "system")],
                 "talk_id": talk_id, "client": app.split()[0][:40], **({"voice": True} if voice else {}),
                 **({"cowork": True} if voice and cowork else {}), **({"tones": True} if voice and tones else {}),
-                **({"manner": manner} if voice and manner else {})}
+                **({"manner": manner} if voice and manner else {}),
+                **({"surface": surface} if surface is not None else {})}
 
     def _warm(self, model: str, messages: list[dict], app: str, cid: str, channel: str, cowork: bool = False,
               pick: dict | None = None, text: str = "", tones: bool = False, changed: bool = False) -> None:
@@ -1071,14 +1075,14 @@ class Handler(BaseHTTPRequestHandler):
         self._json(202, {"ended": talk_id})
 
     def _interject(self, model: str, messages: list[dict], cid: str | None = None, channel: str = "api",
-                   voice: bool = False, manner: str = "") -> None:
+                   voice: bool = False, manner: str = "", surface: dict | None = None) -> None:
         """The last user message joins the reply running in this conversation (same first user message)."""
         text = _last_text(messages)
         if not text:
             return self._error(400, "the message to add is empty")
         talk_id = self.conversations.current(model, messages, cid)
         try:
-            ok = bool(talk_id) and self.live.interject(talk_id, text, voice, manner)
+            ok = bool(talk_id) and self.live.interject(talk_id, text, voice, manner, surface=surface)
         except (OSError, UnsafePath) as e:
             return self._error(500, f"could not pass it to {model}: {e}", "server_error")
         if not ok:
@@ -1147,7 +1151,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.holds.holds(talk_id):         # he closed Talk, or no Talk holds it: nothing to get ready for
             return
         session = Handler.voice.get(model, talk_id, **({"pick": pick} if pick else {}))
-        again = {**{k: v for k, v in request.items() if k not in ("answer", "manner")}, "type": "warm", "again": True,
+        again = {**{k: v for k, v in request.items() if k not in ("answer", "manner", "surface")},
+                 "type": "warm", "again": True,
                  "messages": [*request["messages"], {"role": "assistant", "content": request["answer"]}]}
         try:
             session.reply(again, lambda ev: None, cancelled=lambda: paused(model))
@@ -1174,7 +1179,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _chat(self, model: str, messages: list[dict], stream: bool, app: str, cid: str | None = None,
               channel: str = "api", rid: str | None = None, voice: bool = False, cowork: bool = False,
-              pick: dict | None = None, tones: bool = False, manner: str = "") -> None:
+              pick: dict | None = None, tones: bool = False, manner: str = "", surface: dict | None = None) -> None:
         events: queue.Queue = queue.Queue()
         procs: list = []
         if rid and not stream:
@@ -1198,7 +1203,7 @@ class Handler(BaseHTTPRequestHandler):
         # while the instance is paused or warm sessions are off, runs in a process of its own, as before.
         warm = (voice and stream and Handler.voice is not None and VOICE_SESSION_IDLE_S > 0 and not paused(model))
         stops: list = []                         # a warm turn's own stop (Warm.reply on_start)
-        request = self._request(messages, talk_id, app, voice, channel, cowork, tones, manner)
+        request = self._request(messages, talk_id, app, voice, channel, cowork, tones, manner, surface=surface)
 
         waits = Waits()
         timing = Timing(waits)

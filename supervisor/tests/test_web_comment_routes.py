@@ -3,7 +3,7 @@ import json
 import urllib.parse
 from unittest import mock
 
-from supervisor import core, doc_comments as comments, docs, web, web_chat
+from supervisor import core, doc_comments as comments, docs, surface, web, web_chat
 from supervisor.tests.test_web import ME, WebTest
 
 
@@ -38,7 +38,7 @@ class CommentRoutesTest(WebTest):
         return self.post(**{"pid": self.pid, "doc": "plan.md", "anchor": "", "sha": "seen-sha",
                             "text": "Question", **fields})
 
-    def sent(self, name, login, pid):
+    def sent(self, name, login, pid, **kwargs):
         comments.mark_sent(name, pid, "web-test#0")
         return {}, f"sent to {name}"
 
@@ -64,7 +64,7 @@ class CommentRoutesTest(WebTest):
         anchor = {"exact": "plan", "prefix": "a ", "suffix": "", "start": 2}
         with mock.patch.object(web_chat, "send_comment", side_effect=self.sent) as send:
             r = self.add(send="1", anchor=json.dumps(anchor))
-            send.assert_called_once_with("wisp", ME, self.pid)
+            send.assert_called_once_with("wisp", ME, self.pid, cid="", surface=surface.web(""))
         self.assertEqual(r.status, 200)
         self.assertIn(b"sent to wisp", r.body)
         self.assertEqual(comments.get_post("wisp", self.pid)["sent"], "web-test#0")
@@ -113,7 +113,7 @@ class CommentRoutesTest(WebTest):
         self.add()
         with mock.patch.object(web_chat, "send_comment", side_effect=self.sent) as send:
             r = self.post("send", pid=self.pid)
-            send.assert_called_once_with("wisp", ME, self.pid)
+            send.assert_called_once_with("wisp", ME, self.pid, cid="", surface=surface.web(""))
         self.assertEqual((r.status, r.headers["X-Thread"]), (200, "c1"))
         self.assertEqual(comments.get_post("wisp", self.pid)["sent"], "web-test#0")
         with mock.patch.object(web_chat, "_sync_copies") as sync:

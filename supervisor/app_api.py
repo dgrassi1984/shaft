@@ -1116,7 +1116,7 @@ def _receipts(req: Request, n: str) -> Response:
 def _send(req: Request, n: str) -> Response:
     """The web's /chat/<n>/send path: web_chat.send (a new reply, or an interjection while one runs), queue (after the
     running reply) or background (its next cycle). The same `mid` again is not sent twice (web_chat)."""
-    from . import manner, receipts, reply_links, voices, web_chat
+    from . import manner, receipts, reply_links, surface, voices, web_chat
     try:
         fields, files = web_chat.parse_multipart(req.headers.get("content-type", ""), req.body)
     except web_chat.Refused as e:
@@ -1160,6 +1160,7 @@ def _send(req: Request, n: str) -> Response:
             if target:
                 receipts.note(n, target, receipts.device_source(_platform(req)), "reply")
             return _said(said, chat=None, file=file or None)
+        context["surface"] = surface.parse(fields.get("surface"))
         if mode == "queue":
             chat, said = web_chat.queue(n, login, text, files, mid=mid, voice=voice, cid=fields.get("cid", ""),
                                         manner=parsed_manner, **context)
@@ -1185,9 +1186,11 @@ def _send(req: Request, n: str) -> Response:
 
 
 def _answer(req: Request, n: str) -> Response:
-    from . import receipts
-    return _json(200, _answer_question(n, _login(req), _body(req), client="app",
-                                       source=receipts.device_source(_platform(req))))
+    from . import receipts, surface
+    data = _body(req)
+    return _json(200, _answer_question(n, _login(req), data, client="app",
+                                       source=receipts.device_source(_platform(req)),
+                                       surface=surface.parse(data.get("surface"))))
 
 
 def answer_question(n: str, login: str, data: dict) -> dict:
@@ -1195,7 +1198,8 @@ def answer_question(n: str, login: str, data: dict) -> dict:
     return _answer_question(n, login, data, client="app")
 
 
-def _answer_question(n: str, login: str, data: dict, *, client: str, source: str = "") -> dict:
+def _answer_question(n: str, login: str, data: dict, *, client: str, source: str = "",
+                     surface: dict | None = None) -> dict:
     from . import action_ticket, docs_card, messages, outbox, questions, receipts, reply_links, web_chat
     from .core import SUP_DIR
     import fcntl
@@ -1270,7 +1274,7 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
             if cid == "from" or chat.get("state") == "ended" or web_chat.is_from(chat):
                 _, said = web_chat.background(n, login, text, [], mid=mid, cid=cid, in_reply_to=file, quoted=False)
             else:
-                _, said = web_chat.send(n, login, text, [], mid=mid, cid=cid, quoted=False)
+                _, said = web_chat.send(n, login, text, [], mid=mid, cid=cid, quoted=False, surface=surface)
         except BaseException as e:
             if isinstance(e, Exception) and draft and draft["app"] == "gmail" and answer["picked"] == [0]:
                 said = f"The email was sent. {n} was not told: {e}"   # nothing is left to press: the card closes
@@ -2438,7 +2442,7 @@ SEND_WHEN = {"": "", "now": "1", "cycle": "cycle"}        # the apps' words for 
 
 
 def _comment(req: Request, n: str, act: str | None = None) -> Response:
-    from . import doc_comments, web_chat
+    from . import doc_comments, surface, web_chat
     data = _body(req)
     form = {k: _str(data, k, "") for k in ("pid", "text", "thread", "doc", "sha", "state", "when")}
     if act in (None, "send") and (cid := _str(data, "cid", "")):
@@ -2454,7 +2458,7 @@ def _comment(req: Request, n: str, act: str | None = None) -> Response:
     elif act == "send" and form["when"] not in ("now", "cycle"):
         raise Refusal(400, "bad_request", 'when is "now" or "cycle".')
     try:
-        said, tid, chat = web.comment_action(n, _login(req), act, form)
+        said, tid, chat = web.comment_action(n, _login(req), act, form, surface=surface.parse(data.get("surface")))
     except (doc_comments.Refused, web_chat.Refused) as e:
         raise Refusal(409, "refused", f"refused: {e}") from None
     return _said(said, thread=tid, chat=chat)
@@ -4348,13 +4352,33 @@ def _fill_login(req: Request, n: str) -> Response:
     from .core import SECRET_NAME_RE
     data = _body(req)
     name, digest = data.get("name"), data.get("digest")
-    if set(data) - {"name", "username", "password", "digest"} or not isinstance(name, str) \
+    if set(data) - {"name", "username", "password", "digest", "cloud"} or type(data.get("cloud", False)) is not bool or not isinstance(name, str) \
             or not SECRET_NAME_RE.fullmatch(name) or not isinstance(digest, str) \
             or not re.fullmatch(r"[0-9a-f]{32}", digest) \
             or not all(isinstance(data.get(k, ""), str) for k in ("username", "password")):
         raise Refusal(400, "bad_request", "A login takes name, digest, username and password.")
     typed = {k: data.get(k, "") for k in ("username", "password")}
-    return _keys_verb(req, n, ["login", name, "--digest=" + digest], json.dumps(typed))
+    return _keys_verb(req, n, ["login", name, "--digest=" + digest, *(["--cloud"] if data.get("cloud") else [])], json.dumps(typed))
+
+
+def _key_devices(req: Request, n: str) -> Response:
+    """A cloud login's devices: {"name"} asks the service for them again; with digest, devices and commands it keeps the
+    operator's choice."""
+    from . import cloud_format
+    from .core import SECRET_NAME_RE
+    data = _body(req)
+    name = data.get("name")
+    if not isinstance(name, str) or not SECRET_NAME_RE.fullmatch(name):
+        raise Refusal(400, "bad_request", "A valid key name is required.")
+    if set(data) == {"name"}:
+        return _keys_verb(req, n, ["devices", name])
+    digest, ids, commands = data.get("digest"), data.get("devices"), data.get("commands")
+    if set(data) != {"name", "digest", "devices", "commands"} or not isinstance(digest, str) \
+            or not re.fullmatch(r"[0-9a-f]{32}", digest) or type(commands) is not bool or not isinstance(ids, list) \
+            or len(ids) > cloud_format.DEVICES_MAX or not all(cloud_format.device_id(i) for i in ids):
+        raise Refusal(400, "bad_request", "Devices take name, digest, a list of device ids and a boolean commands.")
+    return _keys_verb(req, n, ["devices", name, "--digest=" + digest, "--allow=" + (",".join(ids) or "none"),
+                               "--commands=" + ("on" if commands else "off")])
 
 
 def _delete_key(req: Request, n: str) -> Response:
@@ -4860,6 +4884,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/access/{N}", {"GET": _get_access, "POST": _set_access}),
     (rf"/keys/{N}", {"GET": _get_keys, "POST": _set_key}),
     (rf"/keys/{N}/login", {"POST": _fill_login}),
+    (rf"/keys/{N}/devices", {"POST": _key_devices}),
     (rf"/keys/{N}/delete", {"POST": _delete_key}),
     (rf"/ssh/{N}", {"GET": _ssh, "POST": _ssh}),
     (rf"/ssh/{N}/scan", {"POST": _ssh_scan}),

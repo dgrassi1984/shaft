@@ -216,10 +216,12 @@ public final class AppModel {
     public func answerNotification(_ request: ChoiceAnswerRequest?, instance: String?) async {
         let reason: String
         do {
-            guard let request, let instance else {
+            guard var request, let instance else {
                 throw APIError.badLink("The notification has no valid question or answer. Open the chat to answer it.")
             }
             guard let client = session?.store?.client else { throw APIError.notPaired }
+            // An iPhone notification can be answered from the Watch, and the app is not told which.
+            request.surface = .unknown
             _ = try await client.answer(instance, request)
             return
         } catch {

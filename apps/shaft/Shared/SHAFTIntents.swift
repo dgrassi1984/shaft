@@ -39,7 +39,9 @@ struct SendToInstanceIntent: AppIntent {
 
         do {
             let client = try ShortcutServer.client()
-            _ = try await client.send(instance.id, OutgoingMessage(text: content.text, mode: .now, files: content.files))
+            var message = OutgoingMessage(text: content.text, mode: .now, files: content.files)
+            message.surface = .unknown
+            _ = try await client.send(instance.id, message)
         } catch let error as APIError {
             throw ShortcutServer.error(error)
         }

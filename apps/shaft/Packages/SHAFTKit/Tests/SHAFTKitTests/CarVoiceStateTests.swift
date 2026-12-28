@@ -54,8 +54,25 @@ struct CarVoiceStateTests {
         #expect(CarVoiceState.muted.actions(room: 1) == [.send])
         #expect(CarVoiceState.thinking.actions(room: 0).isEmpty)
         #expect(CarVoiceState.thinking.actions(room: -1).isEmpty)
-        #expect(CarVoiceState.muteInBar(room: 1))
-        #expect(!CarVoiceState.muteInBar(room: 2))
+    }
+
+    @Test(arguments: [0, 1, 2, 3], [false, true])
+    func issue558BarKeepsEndAndMuteReachable(room: Int, hasRoute: Bool) {
+        let layout = CarVoiceState.barItems(room: room, hasRoute: hasRoute)
+        if room < 2 {
+            #expect(layout.leading == [.end, .mute])
+            #expect(layout.trailing == [.language, hasRoute ? .route : .sendMode])
+        } else {
+            #expect(layout.leading == (hasRoute ? [.end, .route] : [.end]))
+            #expect(layout.trailing == [.language, .sendMode])
+        }
+        #expect(layout.leading.count <= 2)
+        #expect(layout.trailing.count <= 2)
+        let bar = layout.leading + layout.trailing
+        #expect(bar.contains(.end))
+        for state in CarVoiceState.allCases where state.canMute {
+            #expect(bar.contains(.mute) || state.actions(room: room).contains(.mute))
+        }
     }
 
     @Test func onlyVoiceInstancesInServerOrder() throws {
