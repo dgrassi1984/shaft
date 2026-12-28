@@ -12,7 +12,6 @@ import re
 import threading
 import time
 from datetime import datetime, timedelta
-from html import unescape
 from urllib.parse import urlsplit
 
 from . import calendar as gcal, calendar_view, core, event_threads, google
@@ -92,7 +91,7 @@ def join_url(ev: dict) -> str | None:
     url = event_threads._link(ev)
     if url and _joinable(url):
         return url
-    for field in (ev.get("location") or "", unescape(ev.get("description") or "")):
+    for field in (ev.get("location") or "", calendar_view.unescape_entities(ev.get("description") or "")):
         for match in _URL.finditer(field):
             url = match.group().rstrip(".,;:'\">")
             if url.endswith(")") and url.count("(") < url.count(")"):

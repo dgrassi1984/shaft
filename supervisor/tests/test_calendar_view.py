@@ -250,12 +250,47 @@ class MalformedEventTest(CalendarBase):
         self.assertEqual((empty["start"], empty["attendees"], empty["organizer"]), ("", [], None))
 
 
+class SharedCalendarTest(unittest.TestCase):
+    def test_on_a_shared_calendar_the_operator_is_their_address_not_the_calendar(self):
+        team = "team@group.calendar.google.com"
+        ev = event("t", organizer={"email": team, "self": True}, guestsCanSeeOtherGuests=False, attendees=[
+            {"email": team, "displayName": "Team", "self": True, "responseStatus": "accepted"},
+            {"email": ME, "responseStatus": "declined"}])
+        row = cv._row("work", ME, WORK_CALS[1], ev)
+        self.assertEqual((row["response"], row["organizer"]["me"], row["attendees_hidden"]), ("declined", False, True))
+        self.assertEqual([(a["email"], a["me"]) for a in row["attendees"]], [(team, False), (ME, True)])
+        self.assertEqual(row["people"], [])
+
+
 class DescriptionTest(unittest.TestCase):
     def test_addresses_in_angle_brackets_are_kept_not_read_as_tags(self):
         url = "https://teams.microsoft.com/l/meetup-join/19%3a?a=1"
         self.assertEqual(cv._description(f"Join<{url}>\nAnn <ann@example.com>")[0],
                          f"Join<{url}>\nAnn <ann@example.com>")
         self.assertEqual(cv._description(f"<p>Join <{url}></p>")[0], f"Join <{url}>")
+
+    def test_a_link_shows_where_a_browser_would_go(self):
+        evil, good = "https://evil.example/a", "https://good.example/b"
+        for html, text in [
+                (f'<a href="{evil}" href="{good}">{good}</a>', f"{good} ({evil})"),
+                (f'<a href=" {evil} ">{good}</a>', f"{good} ({evil})"),
+                (f'<p><a href="{evil}"></a>See</p>', f"{evil} See"),
+                (f"<table><tr><td>{evil}</td><td>{good}</td></tr></table>", f"{evil} {good}"),
+                ("<p>https://example.com/a?x=1&region=eu&copy=2</p>", "https://example.com/a?x=1&region=eu&copy=2")]:
+            with self.subTest(html=html):
+                self.assertEqual(cv._description(html)[0], text)
+
+    def test_a_join_link_keeps_a_parameter_that_looks_like_an_entity(self):
+        url = "https://us02web.zoom.us/j/81234567890?region=eu&copy=2"
+        row = cv._row("work", ME, WORK_CALS[0], event("z", description=f"Join: {url}"))
+        self.assertEqual((row["join_url"], row["meeting_url"]), (url, url))
+
+    def test_words_in_angle_brackets_are_not_html(self):
+        for text in ("Deploy the <script> tag, then check logs", "Read the <notes> and bring <agenda>"):
+            self.assertEqual(cv._description(text)[0], text)
+
+    def test_an_address_too_long_to_keep_whole_is_left_out(self):
+        self.assertEqual(cv._description("Join https://example.com/" + "a" * 8000), ("Join", True))
 
     def test_a_cut_never_leaves_half_an_address(self):
         url = "https://example.com/" + "a" * 300

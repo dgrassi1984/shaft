@@ -123,8 +123,10 @@ def _cut(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
     start = max(text.rfind(c, 0, limit) for c in " \n\t") + 1
-    word = re.compile(r"\S*").match(text, start, limit + 2048)
-    return text[:max(limit, word.end()) if re.search(r"https?://", word[0], re.I) else limit].rstrip()
+    word = re.compile(r"\S*").match(text, start, limit + 2049)
+    if not re.search(r"https?://", word[0], re.IGNORECASE):
+        return text[:limit].rstrip()
+    return text[:start if word.end() > limit + 2048 else max(limit, word.end())].rstrip()
 
 
 def _web_parts(url: str, schemes: tuple[str, ...]) -> SplitResult | None:
@@ -167,9 +169,11 @@ class _Description(HTMLParser):
             self.break_line()
             if tag == "li":
                 self.out.append("• ")
+        elif tag in ("td", "th"):
+            self.out.append(" ")
         elif tag == "a":
             self.handle_endtag("a")
-            href = _string(dict(attrs).get("href"))
+            href = _string(next((v for k, v in attrs if k == "href"), "")).strip()   # the first, as a browser reads it
             if _web_parts(href, ("http", "https")):
                 self.link = (len(self.out), href)
 
@@ -182,7 +186,7 @@ class _Description(HTMLParser):
             start, href = self.link
             label = "".join(self.out[start:]).strip()
             if label != href:
-                self.out.append(f" ({href})" if label else href)
+                self.out.append(f" ({href})" if label else f" {href} ")
             self.link = None
 
     def handle_data(self, data):
@@ -197,25 +201,32 @@ class _Description(HTMLParser):
 
 # An address in angle brackets, as mail programs write one in plain text ("Join <https://…>"): never a tag.
 _BRACKETED = re.compile(r"<((?:https?://|mailto:)[^\s<>]+|[^\s<>@\"'=]+@[^\s<>\"'=]+)>", re.IGNORECASE)
-_TAG = re.compile(r"</?[a-zA-Z][^<>]*>")
-_ENTITY = re.compile(r"&(?:amp|lt|gt|quot|nbsp|#39);")
+# The tags that make a description HTML; other words in angle brackets ("the <notes>") are its own text.
+_TAG = re.compile(r"</?(?:a|b|i|u|s|p|br|hr|em|strong|span|div|font|ul|ol|li|h[1-6]|table|tbody|tr|td|th|pre|code|"
+                  r"blockquote|html|body|head|meta|img)(?:\s[^<>]*)?/?>", re.IGNORECASE)
+_BARE_AMP = re.compile(r"&(?!(?:[a-zA-Z][a-zA-Z0-9]*|#[0-9]+|#[xX][0-9a-fA-F]+);)")
+
+
+def unescape_entities(text: str) -> str:
+    """HTML entities decoded only where a semicolon ends them: `&region=` in an address is not "®ion="."""
+    return unescape(_BARE_AMP.sub("&amp;", text))
 
 
 def _description(value) -> tuple[str | None, bool]:
     """(text, cut). Google keeps a description written in its web page as HTML, one from elsewhere as it came: only
-    the first is parsed, since a parser reads `&region=` in a plain address as an entity."""
+    the first is parsed."""
     text = _BRACKETED.sub(lambda m: f"&lt;{m[1]}&gt;", _string(value))
     if _TAG.search(text):
         parser = _Description()
         try:
-            parser.feed(text)
+            parser.feed(_BARE_AMP.sub("&amp;", text))
             parser.close()
         except (AssertionError, ValueError):
             pass
         parser.handle_endtag("a")
         plain = "".join(parser.out)
     else:
-        plain = _clean(_ENTITY.sub(lambda m: unescape(m[0]), text), multiline=True)
+        plain = _clean(unescape_entities(text), multiline=True)
     plain = re.sub(r"\n(?:[^\S\n]*\n)+", "\n\n", plain).strip()
     return _cut(plain, 4000) or None, len(plain) > 4000
 
@@ -265,6 +276,12 @@ def _row(alias: str, address: str, cal: dict, ev: dict) -> dict:
           "conferenceData": {"entryPoints": [p for p in _objects(conference.get("entryPoints"))
                                              if _string(p.get("uri"))]},
           "location": _string(ev.get("location")), "description": _string(ev.get("description"))}
+    others = event_threads.others(ev, address)
+    if not (cal.get("primary") or cal["id"].casefold() == _string(address).casefold()):
+        # On a shared calendar Google's `self` is that calendar, not the operator: they are known by their address.
+        def own(person: dict) -> dict:
+            return {**person, "self": bool(address) and person["email"].casefold() == address.casefold()}
+        ev = {**ev, "organizer": own(ev["organizer"]), "attendees": [own(a) for a in ev["attendees"]]}
     response = gcal.own_response(ev)
     join = meeting_upcoming.join_url(ev)
     description, cut = _description(ev["description"])
@@ -284,7 +301,7 @@ def _row(alias: str, address: str, cal: dict, ev: dict) -> dict:
             "calendar": cal["title"], "color": cal["color"], "event_id": ev["id"],
             "location": _cut(_line(ev["location"], 8192) or "", 300) or None,
             "people": [_line(_string(a.get("displayName")) or a["email"] or "?") or ""
-                       for a in event_threads.others(ev, address)][:PEOPLE_SHOWN],
+                       for a in others][:PEOPLE_SHOWN],
             "response": response if response in _RESPONSE_ORDER else None,
             "join_url": join, "recurring": bool(ev.get("recurringEventId")), "series": series_key(ev),
             **_guests(ev, address), "meeting_url": _https(join or event_threads._link(ev)),
