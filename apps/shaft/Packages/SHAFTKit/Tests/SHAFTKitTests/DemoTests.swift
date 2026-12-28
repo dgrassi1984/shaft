@@ -106,6 +106,28 @@ struct DemoTests {
         #expect(reopened.content?.items == cleared.content?.items)
     }
 
+    @Test func demoCoworkReturnsOneEmptyThreadForToday() async throws {
+        let (session, root) = try session()
+        defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }
+        let client = try #require(session.store?.client)
+        let before = CoworkToday(enabled: true)
+        let first = try await client.coworkThread(instance: "wisp")
+        let second = try await client.coworkThread(instance: "wisp")
+        #expect(first.id == second.id)
+        #expect(first.title.hasPrefix("Co-work "))
+        let list = try await client.threads("wisp")
+        let thread = try #require(list.threads.first { $0.id == first.id })
+        let after = CoworkToday(enabled: true)
+        #expect((before.thread(in: list) ?? after.thread(in: list))?.id == first.id)
+        #expect(list.threads.filter { $0.cowork != nil }.count == 1)
+        #expect(thread.empty == true)
+        #expect(!thread.unread)
+        let opened = try await feed(client, "wisp", cid: first.id)
+        #expect(opened.content?.items.isEmpty == true)
+        _ = try await client.end("wisp", cid: first.id, ifEmpty: true)
+        #expect(try await client.chats("wisp").chats.allSatisfy { $0.id != first.id })
+    }
+
     @Test func demoForksFromMain() async throws {
         let (session, root) = try session()
         defer { session.leaveDemo(); try? FileManager.default.removeItem(at: root) }

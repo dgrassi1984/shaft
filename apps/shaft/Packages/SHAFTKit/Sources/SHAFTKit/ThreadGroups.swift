@@ -171,13 +171,25 @@ public struct ThreadGroups: Equatable, Sendable {
     /// Leave a thread out of the sections while it has a row of its own above them.
     public func excluding(_ id: String?) -> ThreadGroups {
         guard let id else { return self }
+        return excluding([id])
+    }
+
+    public func excluding(_ ids: Set<String>) -> ThreadGroups {
+        guard !ids.isEmpty else { return self }
         let visible = sections.compactMap { section -> Section? in
-            let rows = section.threads.filter { $0.id != id }
+            let rows = section.threads.filter { !ids.contains($0.id) }
             guard !rows.isEmpty || section.group.custom != nil else { return nil }
             return Section(group: section.group, threads: rows)
         }
         // A hidden movable row can still anchor a move in the server's order.
         return ThreadGroups(sections: visible, movable: movable)
+    }
+
+    /// Hide empty Co-work threads and any thread that has today's dedicated row.
+    public func excludingCowork(in list: ThreadsResponse, today: CoworkToday?) -> ThreadGroups {
+        var ids = Set(list.threads.filter(\.isEmptyCowork).map(\.id))
+        if let thread = today?.thread(in: list) { ids.insert(thread.id) }
+        return excluding(ids)
     }
 
     /// Group headers are worth their room when the threads fall in more than one section, or when the operator has a
@@ -260,6 +272,23 @@ public struct CoworkToday {
         return instances.compactMap { name in
             threads(name).flatMap { thread(in: $0) }.map { (name, $0) }
         }
+    }
+
+    public func starter(in instances: [String], preferred: String? = nil,
+                        threads: (String) -> ThreadsResponse?) -> String? {
+        guard day != nil, rows(in: instances, threads: threads).isEmpty else { return nil }
+        var starter: String?
+        var latest = ""
+        for name in instances {
+            guard let list = threads(name) else { continue }
+            if name == preferred { return name }
+            let day = list.threads.compactMap(\.cowork).max() ?? ""
+            if starter == nil || day > latest {
+                starter = name
+                latest = day
+            }
+        }
+        return starter
     }
 }
 

@@ -965,15 +965,14 @@ def _chats(req: Request, n: str) -> Response:
     meeting_ids = event_threads.thread_ids(n)
     reminder_ids = reminder_threads.thread_ids(n)
     out = []
-    for c in web_chat.chats(n):
-        if c.get("state") == "ended":
-            line, count = web_chat.excerpt(c)
-            out.append({"id": c["id"], "title": web_chat.title(c),
-                        "kind": _thread_kind(c["id"], c["id"] in meeting_ids, reminder_ids),
-                        "created": stamp(c.get("created")), "ended": stamp(c.get("ended")),
-                        "updated": stamp(web_chat.updated(n, c)),
-                        "excerpt": line, "messages": count,
-                        **({"why": c["ended_why"]} if c.get("ended_why") else {})})
+    for c in web_chat.archived_chats(n):
+        line, count = web_chat.excerpt(c)
+        out.append({"id": c["id"], "title": web_chat.title(c),
+                    "kind": _thread_kind(c["id"], c["id"] in meeting_ids, reminder_ids),
+                    "created": stamp(c.get("created")), "ended": stamp(c.get("ended")),
+                    "updated": stamp(web_chat.updated(n, c)),
+                    "excerpt": line, "messages": count,
+                    **({"why": c["ended_why"]} if c.get("ended_why") else {})})
     return _json(200, {"chats": out})
 
 

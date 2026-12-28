@@ -804,15 +804,30 @@ public final class InstancesStore {
     public func newThread(_ name: String, title: String? = nil, fork: ThreadFork? = nil, group: String? = nil,
                           opened: @MainActor (ChatRef) -> Void = { _ in },
                           refused: @MainActor (APIError) -> Void = { _ in }) async -> ChatRef? {
+        await openCreatedThread(name, opened: opened, group: group, refused: refused) {
+            try await client.newThread(name, title: title, fork: fork, group: group).chat.id
+        }
+    }
+
+    @discardableResult
+    public func openCowork(_ name: String, opened: @MainActor (ChatRef) -> Void = { _ in }) async -> ChatRef? {
+        await openCreatedThread(name, opened: opened) {
+            try await client.coworkThread(instance: name).id
+        }
+    }
+
+    private func openCreatedThread(_ name: String, opened: @MainActor (ChatRef) -> Void,
+                                   group: String? = nil, refused: @MainActor (APIError) -> Void = { _ in },
+                                   create: @MainActor () async throws -> String) async -> ChatRef? {
         guard !creatingThread.contains(name) else { return nil }
         TransitionClock.begin("new thread")
         creatingThread.insert(name)
         do {
-            let answer = try await client.newThread(name, title: title, fork: fork, group: group)
+            let id = try await create()
             creatingThread.remove(name)
-            createdThreads[name, default: []].insert(answer.chat.id)
+            createdThreads[name, default: []].insert(id)
             threadsGeneration[name, default: 0] += 1
-            let ref = ChatRef.thread(answer.chat.id)
+            let ref = ChatRef.thread(id)
             opened(ref)
             await refreshThreads(name)
             return ref

@@ -182,9 +182,16 @@ struct NativeChromePinTests {
         let browse = browseTail[..<browseEnd.lowerBound]
         let unread = try #require(browse.range(of: "UnreadRow("))
         let coworkRows = try #require(browse.range(of: "SidebarCowork.rows"))
+        let starter = try #require(browse.range(of: "SidebarCowork.starter(in: store, today: todayCowork)"))
         let work = try #require(browse.range(of: "WorkSidebarRow("))
         #expect(unread.lowerBound < coworkRows.lowerBound)
-        #expect(coworkRows.lowerBound < work.lowerBound)
+        #expect(coworkRows.lowerBound < starter.lowerBound)
+        #expect(starter.lowerBound < work.lowerBound)
+        let starterRow = browse[starter.lowerBound..<work.lowerBound]
+        #expect(starterRow.contains("CoworkRow(thread: nil"))
+        #expect(starterRow.contains("store.openCowork(name) { selection = ChatSelection(name, $0) }"))
+        #expect(starterRow.contains(".disabled(store.creatingThread.contains(name))"))
+        #expect(try shared("macOS/QuickOpenPanel.swift").contains("filter { !$0.isEmptyCowork }"))
     }
 
     /// Bug (iPad, 2026-12-17): the heartbeat footer's rings sat 16 pt left of the rows' marks (the list's own margin

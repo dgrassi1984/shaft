@@ -676,6 +676,19 @@ struct InstancesList: View {
                 threadRow(tag.instance, thread, in: nil, home: true, last: true)
                     .moveDisabled(true)
             }
+            if let name = SidebarCowork.starter(in: store, today: todayCowork) {
+                Button {
+                    Task { await store.openCowork(name) { selection = ChatSelection(name, $0) } }
+                } label: {
+                    CoworkRow(thread: nil, instance: store.instances.count > 1 ? name : nil)
+                }
+                .buttonStyle(.plain)
+                .disabled(store.creatingThread.contains(name))
+                .listRowInsets(SidebarMetrics.rowInsets)
+                .listRowSeparator(.hidden)
+                .listRowBackground(rowFill(selected: false))
+                .moveDisabled(true)
+            }
             if let work {
                 WorkSidebarRow(counts: store.waiting,
                                loading: !store.loaded && store.waiting == nil && store.error == nil, open: work)
@@ -810,7 +823,7 @@ struct InstancesList: View {
     private func instanceRow(_ row: InstanceRow) -> some View {
         let tag = ChatSelection(row.name, store.defaultRef(row.name))
         let list = store.threads(row.name)
-        let hasThreads = list?.threads.isEmpty == false || list?.groups?.isEmpty == false
+        let hasThreads = list?.threads.contains { !$0.isEmptyCowork } == true || list?.groups?.isEmpty == false
         return HStack(spacing: 4) {
             InstanceRowView(row: row, main: store.threads(row.name)?.from, collapsed: !isExpanded(row.name),
                             notes: store.pendingNotes[row.name]?.count ?? 0)
@@ -1146,7 +1159,8 @@ struct InstancesList: View {
         let open = store.instances.compactMap { row -> (String, [ThreadRow])? in
             guard let list = store.threads(row.name) else { return nil }
             let threads = ThreadListStyle.stored(styleRaw) == .latest
-                ? ThreadGroups.shown(list, raw: hiddenRaw, styleRaw: styleRaw).sections.flatMap(\.threads) : list.threads
+                ? ThreadGroups.shown(list, raw: hiddenRaw, styleRaw: styleRaw).sections.flatMap(\.threads)
+                : list.threads.filter { !$0.isEmptyCowork }
             let hits = threads.filter { ThreadSearch.matches(query, $0.title, $0.line) }
             return hits.isEmpty ? nil : (row.name, hits)
         }
