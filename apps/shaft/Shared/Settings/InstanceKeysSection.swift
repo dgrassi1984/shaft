@@ -5,12 +5,14 @@ enum InstanceKeySheetTarget: Identifiable {
     case add
     case replace(InstanceKey)
     case login(InstanceKey, InstanceKeyLogin)
+    case devices(InstanceKey, InstanceKeyLogin, InstanceKeyCloud)
 
     var id: String {
         switch self {
         case .add: "add"
         case .replace(let key): "replace:\(key.name)"
         case .login(let key, _): "login:\(key.name)"
+        case .devices(let key, _, _): "devices:\(key.name)"
         }
     }
 
@@ -53,15 +55,17 @@ struct InstanceKeysSection: View {
             Text("\(store.instance) uses a key by name in its web requests, only to the hosts you list. "
                  + "Neither it nor this app can see the value again. "
                  + "Then tell it in chat what the key is for, never the key itself. "
-                 + "For a service with a user name and password, ask \(store.instance) to set it up; "
-                 + "it then appears here for you to fill in.")
+                 + "For a service with a user name and password, including devices in their maker's cloud, "
+                 + "ask \(store.instance) to set it up. It then appears here for you to fill in.")
                 .foregroundStyle(Color.textSecondary)
         }
         .listRowBackground(Color.elevated)
     }
 
     private func needsReview(_ key: InstanceKey) -> Bool {
-        key.login?.state == "waiting" || key.login?.state == "changed"
+        guard let login = key.login else { return false }
+        return login.state == "waiting" || login.state == "changed"
+            || (login.state == "ready" && login.cloud?.devices.contains(where: \.allowed) == false)
     }
 
     private func keyRow(_ key: InstanceKey) -> some View {
@@ -106,6 +110,11 @@ struct InstanceKeysSection: View {
                     Button(loginButton(login)) { sheet = .login(key, login) }
                         .foregroundStyle(Color.brand)
                         .disabled(store.saving || store.deleting != nil)
+                    if let cloud = login.cloud, login.state == "ready" || login.state == "failed" {
+                        Button("Devices…") { sheet = .devices(key, login, cloud) }
+                            .foregroundStyle(Color.brand)
+                            .disabled(store.saving || store.deleting != nil)
+                    }
                 } else if !key.isGoogle && !key.isLogin {
                     Button("Replace…") { sheet = .replace(key) }
                         .foregroundStyle(Color.brand)
@@ -123,7 +132,12 @@ struct InstanceKeysSection: View {
     }
 
     private func loginStatus(_ login: InstanceKeyLogin) -> String? {
-        switch login.state {
+        if login.state == "ready", let cloud = login.cloud {
+            let names = cloud.devices.filter(\.allowed).map(\.name).joined(separator: ", ")
+            if names.isEmpty { return "No device allowed yet" }
+            return cloud.commands ? "Reads and commands \(names)" : "Reads \(names)"
+        }
+        return switch login.state {
         case "waiting": "Waiting for your user name and password"
         case "changed": "It wants to change how it signs in"
         case "failed": "Last sign-in failed: \(login.problem ?? "The service refused the sign-in.")"
@@ -150,9 +164,12 @@ struct InstanceKeysControls: ViewModifier {
         content
             .sheet(item: $sheet) { target in
                 if let store {
-                    if case .login(let key, let login) = target {
+                    switch target {
+                    case .login(let key, let login):
                         InstanceLoginSheet(store: store, key: key, login: login)
-                    } else {
+                    case .devices(let key, let login, let cloud):
+                        InstanceDevicesSheet(store: store, name: key.name, login: login, cloud: cloud)
+                    case .add, .replace:
                         InstanceKeySheet(store: store, replacing: target.replacing)
                     }
                 }

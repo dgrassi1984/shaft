@@ -41,7 +41,7 @@ class FixtureKeysTest(unittest.TestCase):
                 # Seeded keys on tundra, sorted by name; empty on wisp.
                 status, listed = request("/app/v1/keys/tundra", token=ios_token)
                 self.assertEqual(status, 200, listed)
-                self.assertEqual([k["name"] for k in listed["keys"]], ["drive", "github", "petshop"])
+                self.assertEqual([k["name"] for k in listed["keys"]], ["drive", "github", "petshop", "roverbot"])
                 self.assertEqual(listed["keys"][0]["kind"], "google")
                 self.assertEqual(listed["keys"][0]["address"], "assistant@example.com")
                 self.assertEqual(listed["keys"][1]["kind"], "key")
@@ -101,10 +101,78 @@ class FixtureKeysTest(unittest.TestCase):
                 }, token=ios_token)
                 self.assertEqual(status, 200, added)
                 self.assertNotIn(secret, json.dumps(added))
-                self.assertEqual([k["name"] for k in added["keys"]], ["drive", "github", "linear", "petshop"])
+                self.assertEqual([k["name"] for k in added["keys"]], ["drive", "github", "linear", "petshop", "roverbot"])
                 linear = next(k for k in added["keys"] if k["name"] == "linear")
                 self.assertEqual(linear["hosts"], ["api.linear.app", "uploads.linear.app"])
                 self.assertEqual((linear["header"], linear["scheme"]), ("Authorization", "Bearer"))
+
+                def rover(payload):
+                    return next(key["login"] for key in payload["keys"] if key["name"] == "roverbot")
+
+                devices_path = "/app/v1/keys/tundra/devices"
+                find = {"name": "roverbot"}
+                waiting = rover(listed)
+                self.assertEqual(waiting["cloud"]["servers"], ["mqtt.example.com:8883"])
+                self.assertEqual(waiting["cloud"]["devices"], [])
+                self.assertEqual(request(devices_path, "POST", find)[0], 401)
+                self.assertEqual(request(devices_path, "POST", find, token=ios_token)[0], 404)
+
+                sign_in = dict(find, username="operator", password="fixture-password", digest=waiting["digest"])
+                for unacknowledged in (sign_in, dict(sign_in, cloud=False)):
+                    status, refused = request(login_path, "POST", unacknowledged, token=ios_token)
+                    self.assertEqual(status, 409, refused)
+                    self.assertEqual(refused["error"]["code"], "refused")
+                    self.assertEqual(
+                        refused["error"]["message"],
+                        "This login is for cloud devices: update the SHAFT app to read what it does before you approve it.",
+                    )
+                self.assertEqual(request(login_path, "POST", dict(sign_in, cloud=1), token=ios_token)[0], 400)
+                status, after_refusals = request("/app/v1/keys/tundra", token=ios_token)
+                self.assertEqual(status, 200, after_refusals)
+                self.assertEqual(rover(after_refusals), waiting)
+
+                sign_in["cloud"] = True
+                status, signed_in = request(login_path, "POST", sign_in, token=ios_token)
+                self.assertEqual(status, 200, signed_in)
+                self.assertNotIn("fixture-password", json.dumps(signed_in))
+                ready = rover(signed_in)
+                self.assertEqual(ready["state"], "ready")
+                self.assertEqual([d["id"] for d in ready["cloud"]["devices"]], ["abc", "xyz"])
+                self.assertFalse(any(d["allowed"] for d in ready["cloud"]["devices"]))
+                self.assertFalse(ready["cloud"]["commands"])
+
+                grant = dict(find, digest=ready["digest"], devices=["abc"], commands=True)
+                for invalid in (
+                    dict(grant, devices=["bad,id"]),
+                    dict(grant, devices=["unknown"]),
+                    dict(grant, commands=1),
+                    dict(grant, digest="short"),
+                    dict(grant, extra=True),
+                ):
+                    status, rejected = request(devices_path, "POST", invalid, token=ios_token)
+                    self.assertEqual(status, 400, rejected)
+
+                status, stale = request(devices_path, "POST", dict(grant, digest="0" * 32), token=ios_token)
+                self.assertEqual(status, 409, stale)
+                self.assertEqual(stale["error"]["code"], "changed")
+                status, granted = request(devices_path, "POST", grant, token=ios_token)
+                self.assertEqual(status, 200, granted)
+                status, found = request(devices_path, "POST", find, token=ios_token)
+                self.assertEqual(status, 200, found)
+                self.assertEqual(rover(granted), rover(found))
+                self.assertEqual([d["id"] for d in rover(found)["cloud"]["devices"] if d["allowed"]], ["abc"])
+                self.assertTrue(rover(found)["cloud"]["commands"])
+
+                status, cleared = request(devices_path, "POST", dict(grant, devices=[], commands=False), token=ios_token)
+                self.assertEqual(status, 200, cleared)
+                self.assertFalse(any(d["allowed"] for d in rover(cleared)["cloud"]["devices"]))
+                self.assertFalse(rover(cleared)["cloud"]["commands"])
+                status, failed = request(login_path, "POST", dict(sign_in, password="wrong"), token=ios_token)
+                self.assertEqual(status, 200, failed)
+                self.assertEqual(rover(failed)["state"], "failed")
+                status, warning = request(devices_path, "POST", find, token=ios_token)
+                self.assertEqual(status, 200, warning)
+                self.assertEqual(warning["warning"], rover(failed)["problem"])
 
                 # Duplicate name without replace -> 409 exists.
                 status, exists = request("/app/v1/keys/tundra", "POST", {
@@ -153,14 +221,14 @@ class FixtureKeysTest(unittest.TestCase):
                 # Delete ordinary key and google key -> 200 fresh list.
                 status, after_linear = request("/app/v1/keys/tundra/delete", "POST", {"name": "linear"}, token=ios_token)
                 self.assertEqual(status, 200, after_linear)
-                self.assertEqual([k["name"] for k in after_linear["keys"]], ["drive", "github", "petshop"])
+                self.assertEqual([k["name"] for k in after_linear["keys"]], ["drive", "github", "petshop", "roverbot"])
 
                 status, after_drive = request("/app/v1/keys/tundra/delete", "POST", {"name": "drive"}, token=ios_token)
                 self.assertEqual(status, 200, after_drive)
-                self.assertEqual([k["name"] for k in after_drive["keys"]], ["github", "petshop"])
+                self.assertEqual([k["name"] for k in after_drive["keys"]], ["github", "petshop", "roverbot"])
                 status, after_login = request("/app/v1/keys/tundra/delete", "POST", {"name": "petshop"}, token=ios_token)
                 self.assertEqual(status, 200, after_login)
-                self.assertEqual([k["name"] for k in after_login["keys"]], ["github"])
+                self.assertEqual([k["name"] for k in after_login["keys"]], ["github", "roverbot"])
             finally:
                 mock.patch.stopall()
                 if previous is None:

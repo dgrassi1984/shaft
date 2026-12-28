@@ -41,6 +41,21 @@ struct InstanceKeysTests {
         """
     }
 
+    private nonisolated static func cloudJSON(state: String = "ready", digest: String = "original",
+                                             devices: String = "[]", hasCommand: Bool = true,
+                                             commands: Bool = false, warning: String = "null") -> String {
+        let actions = hasCommand
+            ? #"[{"name":"dock","kind":"command","about":"Return to the dock","sends":"{}","unsure":false}]"#
+            : "[]"
+        return """
+        {"keys":[{"name":"roverbot","kind":"login","login":{
+          "state":"\(state)","needs":["username","password"],"uses":[],"digest":"\(digest)","hosts":["api.example.com"],
+          "cloud":{"servers":["mqtt.example.com:8883"],"wire":["publishes to a/‹device›"],
+            "actions":\(actions),"devices":\(devices),"commands":\(commands)}
+        }}],"warning":\(warning)}
+        """
+    }
+
     private func makeLoginForm() throws -> InstanceLoginForm {
         let data = Data(Self.loginJSON(state: "waiting").utf8)
         let keys = try SHAFTJSON.decoder().decode(InstanceKeys.self, from: data)
@@ -72,6 +87,7 @@ struct InstanceKeysTests {
         let request = try #require(server.requests.first)
         #expect(request.json?["username"] as? String == "operator")
         #expect(request.json?["password"] as? String == "  sample password  ")
+        #expect(request.json?["cloud"] == nil)
 
         form.password = "sample"
         form.cancel()
@@ -145,6 +161,138 @@ struct InstanceKeysTests {
         server.answer { _ in .init(400, #"{"error":{"code":"bad_request","message":"Invalid: typed secret"}}"#) }
         #expect(await store.fillLogin(name: "petshop", username: "operator", password: "typed secret", digest: "original")
                 == .failed("Couldn't save the login."))
+    }
+
+    @Test func cloudSignInLoadsDevicesAndSavesOnlySelectedIDs() async throws {
+        let server = SetupStub()
+        let store = makeStore(server)
+        let waiting = try SHAFTJSON.decoder().decode(InstanceKeys.self, from: Data(Self.cloudJSON(state: "waiting").utf8))
+        let row = try #require(waiting.keys.first)
+        let form = InstanceLoginForm(key: row, login: try #require(row.login))
+        let first = #"{"id":"abc","name":"Kitchen robot","allowed":false}"#
+        let second = #"{"id":"xyz","name":"Hall robot","allowed":false}"#
+        server.answer { request in
+            if request.path.hasSuffix("/login") {
+                return .init(200, Self.cloudJSON(devices: "[\(first)]"))
+            }
+            return .init(200, Self.cloudJSON(devices: "[\(first),\(second)]", warning: #""Try again shortly.""#))
+        }
+        form.username = "operator"
+        form.password = "sample"
+        #expect(await form.submit(to: store))
+        #expect(form.password.isEmpty)
+        let signIn = try #require(server.requests.first)
+        #expect(signIn.json?["cloud"] as? Bool == true)
+        let cloud = try #require(form.login.cloud)
+        let devices = InstanceDevicesForm(name: form.name, login: form.login, cloud: cloud)
+        #expect(devices.cloud.devices.map(\.id) == ["abc"])
+        #expect(devices.allowed.isEmpty)
+        #expect(!devices.commands)
+        #expect(devices.commandActions.map(\.about) == ["Return to the dock"])
+        devices.allowed = ["abc"]
+        await devices.find(to: store)
+        #expect(devices.cloud.devices.map(\.id) == ["abc", "xyz"])
+        #expect(devices.allowed == ["abc"])
+        #expect(devices.message == "Try again shortly.")
+        let find = try #require(server.requests.last)
+        #expect((find.method, find.path) == ("POST", "/app/v1/keys/wisp/devices"))
+        #expect(find.json as? [String: String] == ["name": "roverbot"])
+
+        let selected = #"{"id":"abc","name":"Kitchen robot","allowed":true}"#
+        server.answer { _ in .init(200, Self.cloudJSON(devices: "[\(selected),\(second)]", commands: true)) }
+        devices.commands = true
+        #expect(await devices.submit(to: store))
+        let save = try #require(server.requests.last)
+        #expect((save.method, save.path) == ("POST", "/app/v1/keys/wisp/devices"))
+        #expect(save.json?["name"] as? String == "roverbot")
+        #expect(save.json?["digest"] as? String == "original")
+        #expect(save.json?["devices"] as? [String] == ["abc"])
+        #expect(save.json?["commands"] as? Bool == true)
+    }
+
+    @Test func deviceGrantRequiresTheServerToKeepTheChoice() async {
+        let server = SetupStub()
+        let store = makeStore(server)
+        let saved = #"[{"id":"abc","name":"Kitchen robot","allowed":true}]"#
+        server.answer { _ in .init(200, Self.cloudJSON(devices: saved, commands: true)) }
+
+        for (digest, devices, commands) in [("updated", ["abc"], true), ("original", ["xyz"], true),
+                                             ("original", ["abc"], false)] {
+            #expect(await store.setDevices(name: "roverbot", digest: digest, devices: devices, commands: commands)
+                    == .failed("The server did not keep this choice. Look at it again."))
+        }
+    }
+
+    @Test func changedDeviceGrantReloadsAndRequiresAReviewOfTheNewList() async throws {
+        let server = SetupStub()
+        let store = makeStore(server)
+        let known = #"[{"id":"abc","name":"Kitchen robot","allowed":true}]"#
+        let login = try #require(SHAFTJSON.decoder()
+            .decode(InstanceKeys.self, from: Data(Self.cloudJSON(devices: known).utf8)).keys.first?.login)
+        let form = InstanceDevicesForm(name: "roverbot", login: login, cloud: try #require(login.cloud))
+        #expect(form.allowed == ["abc"])
+        form.commands = true
+        let newDevices = #"[{"id":"xyz","name":"Hall robot","allowed":false}]"#
+        let selected = #"[{"id":"xyz","name":"Hall robot","allowed":true}]"#
+        server.answer { request in
+            if request.method == "GET" {
+                return .init(200, Self.cloudJSON(digest: "updated", devices: newDevices, hasCommand: false))
+            }
+            if request.json?["digest"] as? String == "updated" {
+                return .init(200, Self.cloudJSON(digest: "updated", devices: selected, hasCommand: false))
+            }
+            return .init(409, #"{"error":{"code":"changed","message":"Review the changed login."}}"#)
+        }
+        #expect(await form.submit(to: store) == false)
+        #expect(server.requests.map(\.method) == ["POST", "GET"])
+        #expect(form.message == "Review the changed login.")
+        #expect(form.cloud.devices.map(\.id) == ["xyz"])
+        #expect(form.allowed.isEmpty)
+        #expect(!form.commands)
+        #expect(form.commandActions.isEmpty)
+        form.allowed = ["xyz"]
+        form.commands = true
+        #expect(await form.submit(to: store))
+        #expect(server.requests.last?.json?["devices"] as? [String] == ["xyz"])
+        #expect(server.requests.last?.json?["commands"] as? Bool == false)
+
+        server.answer { _ in .init(404, #"{"error":{"code":"not_found","message":"Unknown route."}}"#) }
+        #expect(await store.findDevices(name: "roverbot") == .failed(InstanceKeysStore.newerServerMessage))
+    }
+
+    @Test func pendingLoginChangeBlocksDeviceGrantUntilSignInIsReviewed() async throws {
+        let server = SetupStub()
+        let store = makeStore(server)
+        let login = try #require(SHAFTJSON.decoder()
+            .decode(InstanceKeys.self, from: Data(Self.cloudJSON().utf8)).keys.first?.login)
+        let form = InstanceDevicesForm(name: "roverbot", login: login, cloud: try #require(login.cloud))
+        server.answer { request in
+            if request.method == "GET" {
+                return .init(200, Self.cloudJSON(state: "changed", digest: "proposed"))
+            }
+            return .init(409, #"{"error":{"code":"changed","message":"Review the changed login."}}"#)
+        }
+        #expect(await form.submit(to: store) == false)
+        #expect(form.message == "Review the changed login. Open the login to review the new sign-in.")
+        #expect(!form.canSave(saving: false))
+        #expect(await form.submit(to: store) == false)
+        #expect(server.requests.map(\.method) == ["POST", "GET"])
+    }
+
+    @Test(arguments: ["changed", "waiting"])
+    func findingDevicesForAnUnapprovedLoginPromptsReview(state: String) async throws {
+        let server = SetupStub()
+        let store = makeStore(server)
+        let login = try #require(SHAFTJSON.decoder()
+            .decode(InstanceKeys.self, from: Data(Self.cloudJSON().utf8)).keys.first?.login)
+        let form = InstanceDevicesForm(name: "roverbot", login: login, cloud: try #require(login.cloud))
+        server.answer { _ in .init(200, Self.cloudJSON(state: state, digest: "proposed")) }
+
+        await form.find(to: store)
+        #expect(form.message == "What this login asks for has changed. Open the login to review the new sign-in.")
+        #expect(!form.canFind(saving: false))
+        #expect(!form.canSave(saving: false))
+        #expect(server.requests.map(\.method) == ["POST"])
     }
 
     @Test func staleRecipeCannotBeResubmittedWhenReloadFails() async throws {

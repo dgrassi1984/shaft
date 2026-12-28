@@ -266,11 +266,48 @@ struct FixtureTests {
         #expect(login.hosts == ["api.petshop.example"])
         #expect(login.url == "https://api.petshop.example/user/login")
         #expect(login.problem == "Previous sign-in failed.")
+        #expect(login.cloud == nil)
         #expect(listed.keys[1].login?.state == "future")
         #expect(listed.keys[1].login?.url == nil)
         #expect(listed.keys[1].login?.problem == nil)
         #expect(listed.keys[2].login == nil)
         #expect(listed.warning == "Service unreachable.")
+    }
+
+    @Test func instanceLoginDecodesCloudAndKeepsLoginWhenCloudIsMalformed() throws {
+        let payload = Data(#"""
+        {"keys":[
+          {"name":"roverbot","kind":"login","login":{
+            "state":"ready","needs":[],"uses":[],"digest":"recipe","hosts":["api.example.com"],
+            "cloud":{"servers":["mqtt.example.com:8883"],"wire":["publishes to a/‹device›"],
+              "actions":[{"name":"status","kind":"read","about":"State and battery","sends":"{\"method\": \"report\"}","unsure":true}],
+              "devices":[{"id":"abc","name":"Kitchen robot","allowed":true}],"commands":false}
+          }},
+          {"name":"malformed","kind":"login","login":{
+            "state":"waiting","needs":["password"],"uses":[],"digest":"other","hosts":[],"cloud":{"devices":false}
+          }}
+        ]}
+        """#.utf8)
+        let listed = try SHAFTJSON.decoder().decode(InstanceKeys.self, from: payload)
+        let cloud = try #require(listed.keys[0].login?.cloud)
+        #expect(cloud.servers == ["mqtt.example.com:8883"])
+        #expect(cloud.wire == ["publishes to a/‹device›"])
+        let action = try #require(cloud.actions.first)
+        #expect(action.name == "status")
+        #expect(action.kind == "read")
+        #expect(action.about == "State and battery")
+        #expect(action.sends == #"{"method": "report"}"#)
+        #expect(action.unsure)
+        let device = try #require(cloud.devices.first)
+        #expect(device.id == "abc")
+        #expect(device.name == "Kitchen robot")
+        #expect(device.allowed)
+        #expect(!cloud.commands)
+        #expect(listed.keys[1].login?.state == "waiting")
+        #expect(listed.keys[1].login?.cloud == nil)
+        #expect(listed.keys[1].login?.digest == "")   // it cannot be approved unseen
+        let encoded = try SHAFTJSON.encoder().encode(listed)
+        #expect(try SHAFTJSON.decoder().decode(InstanceKeys.self, from: encoded) == listed)
     }
 
     @Test func standingOrdersDecodeAndTolerateOptionalAndUnknownFields() throws {

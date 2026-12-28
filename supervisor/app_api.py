@@ -4348,13 +4348,33 @@ def _fill_login(req: Request, n: str) -> Response:
     from .core import SECRET_NAME_RE
     data = _body(req)
     name, digest = data.get("name"), data.get("digest")
-    if set(data) - {"name", "username", "password", "digest"} or not isinstance(name, str) \
+    if set(data) - {"name", "username", "password", "digest", "cloud"} or type(data.get("cloud", False)) is not bool or not isinstance(name, str) \
             or not SECRET_NAME_RE.fullmatch(name) or not isinstance(digest, str) \
             or not re.fullmatch(r"[0-9a-f]{32}", digest) \
             or not all(isinstance(data.get(k, ""), str) for k in ("username", "password")):
         raise Refusal(400, "bad_request", "A login takes name, digest, username and password.")
     typed = {k: data.get(k, "") for k in ("username", "password")}
-    return _keys_verb(req, n, ["login", name, "--digest=" + digest], json.dumps(typed))
+    return _keys_verb(req, n, ["login", name, "--digest=" + digest, *(["--cloud"] if data.get("cloud") else [])], json.dumps(typed))
+
+
+def _key_devices(req: Request, n: str) -> Response:
+    """A cloud login's devices: {"name"} asks the service for them again; with digest, devices and commands it keeps the
+    operator's choice."""
+    from . import cloud_format
+    from .core import SECRET_NAME_RE
+    data = _body(req)
+    name = data.get("name")
+    if not isinstance(name, str) or not SECRET_NAME_RE.fullmatch(name):
+        raise Refusal(400, "bad_request", "A valid key name is required.")
+    if set(data) == {"name"}:
+        return _keys_verb(req, n, ["devices", name])
+    digest, ids, commands = data.get("digest"), data.get("devices"), data.get("commands")
+    if set(data) != {"name", "digest", "devices", "commands"} or not isinstance(digest, str) \
+            or not re.fullmatch(r"[0-9a-f]{32}", digest) or type(commands) is not bool or not isinstance(ids, list) \
+            or len(ids) > cloud_format.DEVICES_MAX or not all(cloud_format.device_id(i) for i in ids):
+        raise Refusal(400, "bad_request", "Devices take name, digest, a list of device ids and a boolean commands.")
+    return _keys_verb(req, n, ["devices", name, "--digest=" + digest, "--allow=" + (",".join(ids) or "none"),
+                               "--commands=" + ("on" if commands else "off")])
 
 
 def _delete_key(req: Request, n: str) -> Response:
@@ -4860,6 +4880,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/access/{N}", {"GET": _get_access, "POST": _set_access}),
     (rf"/keys/{N}", {"GET": _get_keys, "POST": _set_key}),
     (rf"/keys/{N}/login", {"POST": _fill_login}),
+    (rf"/keys/{N}/devices", {"POST": _key_devices}),
     (rf"/keys/{N}/delete", {"POST": _delete_key}),
     (rf"/ssh/{N}", {"GET": _ssh, "POST": _ssh}),
     (rf"/ssh/{N}/scan", {"POST": _ssh_scan}),

@@ -232,7 +232,7 @@ def setup(base: Path, port: int):
                             webpush, web_settings)
     from supervisor import __main__ as shaft_cli       # the real `first-reply` verb, on this folder (SUP_DIR below)
     from supervisor import setup as setup_access       # GET/POST /access answers (§18.6)
-    from supervisor import allowances, gdoc_edit
+    from supervisor import allowances, cloud_format, gdoc_edit
     from supervisor import calendar as calendar_mod, google as google_mod, mail as mail_mod   # never Google here
     from supervisor import telegram as telegram_mod    # the real pairing state, on this folder (SUP_DIR above)
     from supervisor import contacts, contacts_messages, redact
@@ -666,6 +666,29 @@ def setup(base: Path, port: int):
                     "url": "https://api.petshop.example/user/login", "problem": None,
                 },
             },
+            "roverbot": {
+                "name": "roverbot", "kind": "login", "hosts": [], "address": None,
+                "login": {
+                    "state": "waiting", "needs": ["username", "password"],
+                    "uses": ["user name, as typed", "password, as typed"],
+                    "digest": "0123456789abcdef0123456789abcdef", "hosts": ["api.example.com"],
+                    "url": "https://api.example.com/login", "problem": None,
+                    "cloud": {
+                        "servers": ["mqtt.example.com:8883"],
+                        "wire": ["GET https://api.example.com/v1/devices", "with Authorization: ‹token›",
+                                 "publishes to rover/‹device›/request", "listens to rover/‹device›/reply"],
+                        "actions": [
+                            {"name": "status", "kind": "read", "about": "State and battery",
+                             "sends": '{"method": "get_status"}', "unsure": False},
+                            {"name": "report", "kind": "read", "about": "Latest report",
+                             "sends": '{"method": "report"}', "unsure": True},
+                            {"name": "dock", "kind": "command", "about": "Return to the dock",
+                             "sends": '{"method": "dock"}', "unsure": False},
+                        ],
+                        "devices": [], "commands": False,
+                    },
+                },
+            },
         },
     }
 
@@ -739,21 +762,36 @@ def setup(base: Path, port: int):
             }
             return app_api._json(200, keys_payload(n))
 
+    def find_fixture_devices(cloud):
+        allowed = {device["id"] for device in cloud["devices"] if device["allowed"]}
+        cloud["devices"] = [
+            {"id": device_id, "name": label, "allowed": device_id in allowed}
+            for device_id, label in (("abc", "Kitchen robot"), ("xyz", "Hall robot"))
+        ]
+
     def fill_instance_login_route(req, n):
         body = app_api._body(req)
         name, digest = body.get("name"), body.get("digest")
         username, password = body.get("username", ""), body.get("password", "")
-        if (set(body) - {"name", "username", "password", "digest"}
+        cloud_acknowledged = body.get("cloud", False)
+        if (set(body) - {"name", "username", "password", "digest", "cloud"}
                 or not isinstance(name, str) or not key_name_re.fullmatch(name)
                 or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{32}", digest)
+                or not isinstance(cloud_acknowledged, bool)
                 or not isinstance(username, str) or not isinstance(password, str)):
-            raise app_api.Refusal(400, "bad_request", "A login takes name, digest, username and password.")
+            raise app_api.Refusal(400, "bad_request", "A login takes name, digest, username, password and optional boolean cloud.")
         username = username.strip()
         with keys_lock:
             row = keys_store.get(n, {}).get(name)
             if row is None or row["kind"] != "login":
                 raise app_api.Refusal(404, "not_found", f"No login named {name}.")
             login = row["login"]
+            cloud = login.get("cloud")
+            if cloud is not None and not cloud_acknowledged:
+                raise app_api.Refusal(
+                    409, "refused",
+                    "This login is for cloud devices: update the SHAFT app to read what it does before you approve it.",
+                )
             if digest != login["digest"]:
                 raise app_api.Refusal(409, "changed", "What this login asks for has changed. Look at it again.")
             if login["state"] == "waiting" and (not username or not password):
@@ -762,6 +800,43 @@ def setup(base: Path, port: int):
             row["address"] = username or row["address"]
             login.update(state="failed" if refused else "ready",
                          problem="The service refused the sign-in." if refused else None)
+            if not refused and cloud is not None:
+                find_fixture_devices(cloud)
+            return app_api._json(200, keys_payload(n))
+
+    def instance_devices_route(req, n):
+        body = app_api._body(req)
+        name = body.get("name")
+        if not isinstance(name, str) or not key_name_re.fullmatch(name):
+            raise app_api.Refusal(400, "bad_request", "A valid key name is required.")
+        find = set(body) == {"name"}
+        digest, ids, commands = body.get("digest"), body.get("devices"), body.get("commands")
+        if not find and (
+            set(body) != {"name", "digest", "devices", "commands"}
+            or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{32}", digest)
+            or not isinstance(ids, list) or len(ids) > cloud_format.DEVICES_MAX
+            or not all(cloud_format.device_id(device) for device in ids) or type(commands) is not bool
+        ):
+            raise app_api.Refusal(400, "bad_request", "Devices take name, digest, a list of device ids and a boolean commands.")
+        with keys_lock:
+            login = keys_store.get(n, {}).get(name, {}).get("login", {})
+            cloud = login.get("cloud")
+            if cloud is None or login["state"] == "waiting":
+                raise app_api.Refusal(404, "not_found", f"No approved cloud login named {name}.")
+            if find:
+                if login["state"] == "ready":
+                    find_fixture_devices(cloud)
+                payload = keys_payload(n)
+                if login["state"] == "failed":
+                    payload["warning"] = login["problem"]
+                return app_api._json(200, payload)
+            if digest != login["digest"] or login["state"] == "changed":
+                raise app_api.Refusal(409, "changed", "What this login asks for has changed. Look at it again.")
+            if unknown := set(ids) - {device["id"] for device in cloud["devices"]}:
+                raise app_api.Refusal(400, "bad_request", f"no device {min(unknown)} on this account")
+            cloud["commands"] = commands
+            for device in cloud["devices"]:
+                device["allowed"] = device["id"] in ids
             return app_api._json(200, keys_payload(n))
 
     def delete_instance_key_route(req, n):
@@ -1057,7 +1132,8 @@ def setup(base: Path, port: int):
         r"/messengers/signal/allow": {"POST": allow_signal},
         r"/server/restart": {"GET": server_restart, "POST": server_restart},
     }
-    key_patterns = {rf"/keys/{app_api.N}", rf"/keys/{app_api.N}/delete", rf"/keys/{app_api.N}/login"}
+    key_patterns = {rf"/keys/{app_api.N}", rf"/keys/{app_api.N}/delete", rf"/keys/{app_api.N}/login",
+                    rf"/keys/{app_api.N}/devices"}
     order_patterns = {rf"/orders/{app_api.N}", rf"/orders/{app_api.N}/drop"}
     urgent_alert_patterns = {rf"/urgent-alerts/{app_api.N}", rf"/urgent-alerts/{app_api.N}/cancel"}
     overridden_patterns = key_patterns | order_patterns | urgent_alert_patterns
@@ -1069,6 +1145,7 @@ def setup(base: Path, port: int):
         (rf"/calendar/{app_api.N}/(?P<action>thread|mute)", {"POST": calendar_action}),
         (rf"/keys/{app_api.N}", {"GET": instance_keys_route, "POST": instance_keys_route}),
         (rf"/keys/{app_api.N}/login", {"POST": fill_instance_login_route}),
+        (rf"/keys/{app_api.N}/devices", {"POST": instance_devices_route}),
         (rf"/keys/{app_api.N}/delete", {"POST": delete_instance_key_route}),
         (rf"/orders/{app_api.N}", {"GET": instance_orders_route, "POST": instance_orders_route}),
         (rf"/orders/{app_api.N}/drop", {"POST": drop_instance_order_route}),
