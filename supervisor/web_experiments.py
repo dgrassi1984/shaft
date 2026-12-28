@@ -59,7 +59,8 @@ def _card(name, item):
         rows = [r for r in experiments._rows(name) if r.get("item") == item]
         latest = {r["value"]: r for r in rows}
         statuses, dates = [], []
-        for _, value in experiments.KNOBS[item]:
+        arms = [value for _, value in experiments.KNOBS[item]]
+        for value in latest if arms == [None] else arms:   # None: the opposite of the default at the time of each trial
             row = latest.get(value)
             if row is None:
                 statuses.append(f"{value}: not run")
@@ -75,7 +76,7 @@ def _card(name, item):
                 statuses.append(f"{value}: no result (trial record missing)")
                 dates.append(row.get("queued", ""))
         if rows:
-            card.update(status="; ".join(statuses), last=max(dates) or "not recorded")
+            card.update(status="; ".join(statuses), last=max(dates, default="") or "not recorded")
         text = experiments.report(name, item)
         lines, keep = [], False
         for line in text.splitlines():

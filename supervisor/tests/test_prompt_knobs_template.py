@@ -124,6 +124,7 @@ class PromptKnobsTest(InstanceFixture, unittest.TestCase):
         self.assertNotIn("where you expect to look", text)
 
     def test_attention_schema_is_the_same_in_both_workspace_modes(self):
+        self.cfg.values["ATTENTION_SCHEMA"] = "on"
         for mode in ("off", "relevance"):
             with self.subTest(mode=mode):
                 self.cfg.values["WORKSPACE"] = mode

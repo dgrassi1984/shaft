@@ -135,6 +135,7 @@ class WorkspaceUnitTest(Fixture, unittest.TestCase):
 
 class LiveCycleTest(Fixture, unittest.TestCase):
     def test_every_mechanism_in_one_cycle(self):
+        self.cfg.values.update(WORKSPACE="relevance", ATTENTION_SCHEMA="on")
         self.operator_message()
         # a kind of action that failed two days ago and has not worked since; three comparable cycles for the forecast
         self.episode("2026-10-24T09:00:00", "Fix the orchard survey stats", [failing_write()])
@@ -209,6 +210,7 @@ class LiveCycleTest(Fixture, unittest.TestCase):
         self.assertNotIn("## My open commitments", fake.requests[0]["messages"][0]["content"])
 
     def test_a_broken_workspace_falls_back_to_recall(self):
+        self.cfg.values["WORKSPACE"] = "relevance"
         with mock.patch.object(workspace, "build", side_effect=RuntimeError("boom")):
             self.live([{"tool_calls": [("declare_intent", DECLARE)]}, {"tool_calls": [("finish_cycle", FINISH)]}])
         ep = self.last()
@@ -369,9 +371,10 @@ class KnobTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, mock.patch("sys.stderr", new_callable=io.StringIO) as err:
             with mock.patch.object(config, "parse_env_file", return_value={"WORKSPACE": "competitive"}):
                 cfg = config.load(Path(d), environ={"LLM_BASE_URL": "x", "LLM_MODEL": "m"})
-        self.assertEqual((cfg.WORKSPACE, cfg.sources["WORKSPACE"]), ("relevance", "default"))
+        default = config.FIELDS["WORKSPACE"][1]
+        self.assertEqual((cfg.WORKSPACE, cfg.sources["WORKSPACE"]), (default, "default"))
         self.assertIn("warning: WORKSPACE='competitive' from config.env: must be one of relevance, off; "
-                      "keeping 'relevance' [default]", err.getvalue())
+                      f"keeping {default!r} [default]", err.getvalue())
 
 
 if __name__ == "__main__":

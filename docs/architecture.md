@@ -435,9 +435,10 @@ before and after a self-change. Cycles judged before the ratings existed are rat
 `shaft judge backfill` (verdicts unchanged). Judged success and unsupported claims count only judges in today's
 rotation, and are given **per judge**: each judge's 7 days to the latest verdict against its 7 before, "too few" under
 10 verdicts. Judges differ several-fold on claims, so no figure pools two of them (judge mix plan).
-Below the head, stats section order is priority order: commitments, value and recent failure modes precede achieved difficulty,
-where the per-judge success line sits. The LIVE prompt keeps only the head of stats.md; its SECTIONS budget is
-5500 characters, but CONTEXT_CHARS can shrink it further.
+The stats section order is priority order: value grades, recent failure modes and commitments come first, then
+projects and message counts, then achieved difficulty, where the per-judge success line sits. Unused code is listed
+last. The LIVE prompt keeps only the head of stats.md; its SECTIONS budget is 4,000 characters, but CONTEXT_CHARS can
+shrink it further.
 
 Judges grade effectiveness first. `declare_intent` takes a checkable `success_criterion`, limited by
 `CRITERION_CHARS` (default 600), and refuses longer criteria with their length, the limit, how many
@@ -832,12 +833,12 @@ and the instance can end it. Replays cannot arm, end or send using an urgent ale
 properties only, each scored against what the instance does, none feeding probation or a reward, each agent-side
 mechanism behind a configuration knob (see `shaft experiment` for the knob trials). `DOUBTS=off` removes `finish_cycle`'s optional
 `doubts` parameter; it defaults to on. `LOOK_AHEAD=on` adds a live step 1 question about what the operator will
-need within 7 days, to prepare and offer in one line; it defaults to off. A live cycle's **workspace** (`shaft/workspace.py`)
+need within 7 days, to prepare and offer in one line; it defaults to off. A live cycle's **workspace** (`shaft/workspace.py`, off by default)
 ranks candidates from memory, open surprises, inbox, the improvement plan, unresolved failures, goals and open
 commitments by relevance to the cycle. It selects up to `WORKSPACE_K` items within automatic recall's
 1,800-character budget. It records the selections in the episode and broadcasts them after each step.
 After `declare_intent` it re-ranks the candidates using the declared goal and success criterion.
-The separate **attention** field (`attention`: up to four {source, why}) is scored against the tool
+The separate **attention** field (`attention`: up to four {source, why}; off by default) is scored against the tool
 log by `supervisor/attention.py`: a call touches its tool's source, mail, calendar, record, memory, web, or what a
 plugin's name says, the files in its arguments, in a run's command or in a script the cycle wrote and ran, a
 message's recipient and a plugin's code; free-text sources are split into paths and known sources, and one it cannot

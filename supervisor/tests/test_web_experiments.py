@@ -85,6 +85,18 @@ class ExperimentsTest(WebTest):
         self.assertIn('data-poll="/fragment/experiments?i=wisp"', body)
         self.assertIn("Status: not run", self.page("/fragment/experiments?i=empty"))
 
+    def test_an_attention_trial_shows_the_arm_it_ran(self):
+        """The arm is the opposite of the committed default: the card looked it up as None and showed an error."""
+        self.write("experiments/wisp.jsonl", [{"item": "attention", "value": "on", "knob": "ATTENTION_SCHEMA",
+                                               "trial": "t-on", "targets": {}, "queued": "2026-10-28T10:00:00"}])
+        path = self.sup / "trials" / "wisp" / "t-on" / "trial.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"id": "t-on", "status": "queued", "created": "2026-10-28T10:00:00",
+                                    "states": [{"ts": "a", "status": "done"}, {"ts": "b", "status": "pending"}]}))
+        body = self.page()
+        self.assertIn("on: running: 1 of 2 past cycles", body)
+        self.assertNotIn("Error:", body)
+
     def test_saved_failure_and_spend_without_result(self):
         self.write("experiments/wisp.jsonl", [{"item": "choice-blindness", "run": "2026-10-28T10:00:00",
                                                "status": "error", "error": "HTTP 502"}])

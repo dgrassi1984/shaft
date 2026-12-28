@@ -5,7 +5,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from supervisor import attention, metrics
+from supervisor import attention, core, metrics, pushes
+from supervisor.tests.test_measurement import judgment
 
 
 class CodeAndAttentionStatsTest(unittest.TestCase):
@@ -38,7 +39,7 @@ class CodeAndAttentionStatsTest(unittest.TestCase):
     def unused(self, when):
         with mock.patch.object(metrics, "datetime", wraps=datetime) as clock:
             clock.now.return_value = when
-            return "\n".join(metrics._unused_code_section("example"))
+            return "\n".join(metrics._unused_code_section(metrics._unused_code("example")))
 
     def test_used_plugins_are_excluded_but_old_and_unseen_plugins_are_listed(self):
         for plugin in ("called", "scheduled", "stale", "unseen", "skipped", "repaired"):
@@ -55,10 +56,10 @@ class CodeAndAttentionStatsTest(unittest.TestCase):
         report = self.unused(later)
         self.assertNotIn("plugins/called/", report)
         self.assertNotIn("plugins/scheduled/", report)
-        self.assertIn(f"`plugins/stale/` — not used in {metrics.UNUSED_DAYS} days", report)   # older than the window read
-        self.assertIn(f"`plugins/unseen/` — not used in {metrics.UNUSED_DAYS} days", report)
-        self.assertIn(f"`plugins/skipped/` — not used in {metrics.UNUSED_DAYS} days", report)
-        self.assertIn(f"`plugins/repaired/` — not used in {metrics.UNUSED_DAYS} days", report)
+        self.assertIn(f"`plugins/stale/`: not used in {metrics.UNUSED_DAYS} days", report)   # older than the window read
+        self.assertIn(f"`plugins/unseen/`: not used in {metrics.UNUSED_DAYS} days", report)
+        self.assertIn(f"`plugins/skipped/`: not used in {metrics.UNUSED_DAYS} days", report)
+        self.assertIn(f"`plugins/repaired/`: not used in {metrics.UNUSED_DAYS} days", report)
 
     def test_modules_used_only_by_plugin_imports_are_excluded(self):
         self.plugin("report", "from shaft import helper")
@@ -72,7 +73,7 @@ class CodeAndAttentionStatsTest(unittest.TestCase):
                           {"tool": "run", "args": json.dumps({"command": "python -m shaft.dotted"})},
                           {"tool": "run", "args": json.dumps({"command": "python shaft/script.py"})}]})
         self.assertEqual([line for line in self.unused(later).splitlines() if line.startswith("- ")],
-                         [f"- `shaft/unused.py` — not used in {metrics.UNUSED_DAYS} days"])
+                         [f"- `shaft/unused.py`: not used in {metrics.UNUSED_DAYS} days"])
 
     def test_conversation_calls_relative_imports_and_odd_args_count_or_are_skipped(self):
         """Review: a plugin called only in conversations, and a module imported as `from . import x`, were listed as
@@ -92,8 +93,47 @@ class CodeAndAttentionStatsTest(unittest.TestCase):
         self.write("shaft/new.py", "")
         self.assertEqual(self.unused(self.now + timedelta(days=1)), "")
 
-    def test_attention_off_names_the_last_declaration_instead_of_showing_totals(self):
-        self.write("config.env", 'ATTENTION_SCHEMA="off" # instance switch\n')
+    def test_stats_prioritize_grades_and_failures_and_end_with_the_full_unused_list(self):
+        names = [f"shaft/unused_module_{i:03}.py" for i in range(120)]
+        for path in names:
+            self.write(path, "")
+        rows = [judgment(f"2026-10-26T15:0{i}:00", "no", 3, value=4, value_for="operator") for i in range(6)]
+        for i, row in enumerate(rows):
+            row["failure_mode"] = f"Report {i} was missing"
+        later = self.now + timedelta(days=metrics.UNUSED_DAYS + 2)
+        with mock.patch.object(metrics, "datetime", wraps=datetime) as clock, \
+                mock.patch.object(metrics, "judgments_for_stats", return_value=rows) as judged, \
+                mock.patch.object(core, "SUP_DIR", self.sup), \
+                mock.patch.object(pushes, "lines", return_value=[f"Message count {i}" for i in range(500)]):
+            clock.now.return_value = later
+            text = metrics.stats_text("example")
+            judged.return_value = []
+            unjudged = metrics.stats_text("example")
+            clock.now.return_value = self.now
+            no_unused = metrics.stats_text("example")
+
+        head = text[:4000]
+        self.assertIn("Value per cycle (0–5): **4.0**", head)
+        self.assertIn("## Recent failure modes", head)
+        for i in range(1, 6):
+            self.assertIn(f"Report {i} was missing", head)
+        self.assertNotIn("Report 0 was missing", text)
+        self.assertNotIn("The list is at the end of self/stats.md.", no_unused)
+        for report in (text, unjudged):
+            self.assertIn(f"I have 120 files of my own code I have not used in {metrics.UNUSED_DAYS} days.",
+                          report[:4000])
+            self.assertIn("The supervisor deletes nothing for me. The list is at the end of self/stats.md.",
+                          report[:4000])
+            end = report.split("## Code I wrote and have not used", 1)[1]
+            self.assertEqual([line.split("`")[1] for line in end.splitlines() if line.startswith("- `")], names)
+            self.assertTrue(report.endswith(f"- `{names[-1]}`: not used in {metrics.UNUSED_DAYS} days\n"))
+
+    def test_attention_off_omits_recent_declarations_from_stats(self):
         self.episodes({"kind": "live", "ts": self.now.isoformat(),
                        "intent": {"attention": [{"source": "notes"}]}})
-        self.assertEqual(attention.section("example"), [f"Attention schema: off; last declared on {self.now:%Y-%m-%d}"])
+        self.assertEqual(attention.section("example"), [])
+        self.write("shaft/config.py", 'FIELDS = {\n    "ATTENTION_SCHEMA": (str, "on"),\n}\n')
+        self.assertTrue(attention.section("example"))
+        for value in ('"off"', "'off'"):
+            self.write("config.env", f"ATTENTION_SCHEMA={value} # instance switch\n")
+            self.assertEqual(metrics._sections("example", ("attention",)), [])

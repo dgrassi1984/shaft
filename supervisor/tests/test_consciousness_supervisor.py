@@ -185,12 +185,12 @@ class AttentionMissedTouchesTest(unittest.TestCase):
         e = ep(datetime.now().isoformat(), [call("read_file", {"path": "notes/a.md"}), call("web_search", {"query": "q"})],
                intent={"goal": "g", "attention": [{"source": "notes"}, {"source": "record"}]})
         with mock.patch.object(metrics, "live_episodes", return_value=[e]), \
-                mock.patch.object(attention, "safe_read", return_value=""):
+                mock.patch.object(attention, "safe_read", return_value="ATTENTION_SCHEMA=on"):
             lines = attention.section("x")
             self.assertIn("calls on a source I named: 50% on average", lines[2])
             self.assertIn("Named sources I never touched: 1 of 2", lines[3])
             e["ts"] = (datetime.now() - timedelta(days=metrics.TREND_DAYS + 1)).isoformat()
-            self.assertEqual(attention.section("x"), ["Attention schema: no cycle declared one in the window"])
+            self.assertEqual(attention.section("x"), [])
 
 
 class TargetsTest(unittest.TestCase):
@@ -249,6 +249,18 @@ class KnobChangeTest(unittest.TestCase):
     def test_refuses_config_env_override(self):
         with self.assertRaisesRegex(experiments.ExperimentError, "config.env sets OUTCOME_CARDS"):
             self.change(self.ENV)
+
+    def test_attention_trial_uses_the_opposite_default(self):
+        for default, other in (("off", "on"), ("on", "off")):
+            source = f'FIELDS = {{"ATTENTION_SCHEMA": (str, "{default}")}}'.encode()
+            with self.subTest(default=default), \
+                    mock.patch.object(trial, "committed_code", return_value={"shaft/config.py": source}), \
+                    mock.patch.object(experiments, "targets", return_value={"2026-10-26T10:00:00": "target"}), \
+                    mock.patch.object(experiments, "_append"), \
+                    mock.patch.object(trial, "create", return_value={"id": "test", "states": []}) as create:
+                experiments.queue("example", "attention")
+                self.assertEqual(create.call_args.args[1], {
+                    "shaft/config.py": source.replace(f'"{default}"'.encode(), f'"{other}"'.encode())})
 
 
 class BlindHoldsTest(unittest.TestCase):

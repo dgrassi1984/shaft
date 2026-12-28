@@ -627,8 +627,8 @@ class CommitmentsTest(unittest.TestCase):
                                sections(name, tuple(m for m in which if m == "commitments"))), \
              mock.patch.object(metrics, "SUP_DIR", self.sup):
             text = metrics.stats_text("x")
-        titles = ("## Promises I made and kept", "## What my cycles were worth",
-                  "## Recent failure modes", "## What I achieved", "## Success against my own criteria (raw)")
+        titles = ("## What my cycles were worth", "## Recent failure modes",
+                  "## Promises I made and kept", "## What I achieved", "## Success against my own criteria (raw)")
         for title in titles:
             self.assertEqual(text.count(title), 1)
         for before, after in zip(titles, titles[1:]):

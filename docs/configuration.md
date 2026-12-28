@@ -324,9 +324,9 @@ creating an instance with `git show template:shaft/config.py` and
 | `HANDOFF` | `'on'` | `on` |
 | `CURIOSITY_EVERY_CYCLES` | `5` | `5` |
 | `OUTCOME_CARDS` | `'on'` | uses built-in default |
-| `WORKSPACE` | `'relevance'` | uses built-in default |
+| `WORKSPACE` | `'off'` | uses built-in default |
 | `WORKSPACE_K` | `3` | uses built-in default |
-| `ATTENTION_SCHEMA` | `'on'` | uses built-in default |
+| `ATTENTION_SCHEMA` | `'off'` | uses built-in default |
 | `COMMITMENTS` | `'on'` | uses built-in default |
 | `FORECAST` | `'on'` | uses built-in default |
 | `GOAL_SLATE` | `'on'` | uses built-in default |
@@ -422,7 +422,7 @@ Off leaves the live instructions unchanged.
 
 ### Experimental mechanisms
 
-These settings switch the self-knowledge mechanisms, each on by default:
+These settings switch the self-knowledge mechanisms, on by default except `WORKSPACE` and `ATTENTION_SCHEMA`:
 `OUTCOME_CARDS` (on, off: before a kind of action that has been failing, the first such call in a
 cycle is held while the instance sees what comparable ones led to), `WORKSPACE` (`relevance` ranks the pool by
 relevance to the cycle and broadcasts the top `WORKSPACE_K` items after each step, `off` uses automatic recall),
@@ -431,7 +431,8 @@ the configured operator (`operator`) or peers from `list_instances`, settled in 
 and `FORECAST` (on, reserve, off: what comparable goals cost, or a fixed reserve rule). A value outside
 these keeps the default with a warning. The cards, attention, commitments and forecast experiments flip the
 knob's default in code and refuse an instance whose `config.env` sets it.
-The `addons` experiment skips knobs set in `config.env` and lists each skipped knob with its reason.
+The attention trial uses the opposite of the committed default.
+The `addons` experiment skips knobs set in `config.env` or already at the control setting, and lists each skipped knob with its reason.
 Outcome-card shell families and inspection exclusions are described in [architecture](architecture.md).
 Under the same COMMITMENTS setting, an operator promise needs the conversation open now or a message delivered
 to the operator in the same live cycle; unsourced ones become self records with a note. Self records expire 24 hours after due and remain in history
@@ -472,9 +473,9 @@ unreadable files render a line explaining their state.
 ### Standing context budgets
 
 Every section of the standing context (the system prompt of every run) has a budget: the self-model 10,000
-characters, personality 4,000, the skill list 3,000, facts 6,000, digests 3,500, goals `GOALS_CHARS`, journal
+characters, personality 4,000, the skill list 6,000, facts 9,000, digests 2,500, goals `GOALS_CHARS`, journal
 `CONTEXT_JOURNAL_CHARS`, the last sleep 3,000, the improvement plan 2,500, open commitments, projects and corrections
-3,000 each, stats 5,500 (template `shaft/prompts.py` `SECTIONS`). `CONTEXT_CHARS` (default 48,000, about what the
+3,000 each, stats 4,000 (template `shaft/prompts.py` `SECTIONS`). `CONTEXT_CHARS` (default 48,000, about what the
 standing slices came to before the self-model and the rest had any budget; 0 = no total) caps them together: when the
 sections want more, a section wanting less than its share keeps all of it and the others share the rest in proportion
 to their budgets. A cut section keeps its head (or, for facts and digests, its newest tail) and ends with a line saying
