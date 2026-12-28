@@ -14,7 +14,8 @@ FILE = "memory/corrections.jsonl"
 CLOSED_BY = ("fact", "code", "test", "not_accepted")
 ID = re.compile(r"k\d{4}-\d{4}-[1-9]\d*")
 FIELDS = ("what_was_wrong", "what_operator_said", "when", "conversation")
-KINDS = ("mistake", "revision")
+KINDS = ("mistake", "revision", "update")
+KIND_TEST = "Was it wrong when I did it, from what I had been told? yes: mistake; no: update"
 REOPEN_WINDOW = timedelta(days=7)
 # Cosine between embeddings of two corrections (what was wrong + what the operator said). Measured on one instance's
 # corrections of 2026-11-03..12-01: of 20 pairs it had linked by hand, 4 scored >= 0.75 and 7 >= 0.70; of 2,692 other
@@ -23,17 +24,18 @@ REOPEN_WINDOW = timedelta(days=7)
 REOPEN_LINK = 0.75
 EMBED_WAIT_S = 10   # the link is a help: a correction is never late for it
 REOPEN_HINT = 0.65
-RECORD = _spec("record_correction", "Record a mistake the operator corrected or a change they asked for on a draft. "
+RECORD = _spec("record_correction", f"Record a mistake the operator corrected, a draft revision, or an update. {KIND_TEST}. "
                "For the same correction of the same kind within 7 days, name its previous id in reopens.", {
-    "what_was_wrong": {"type": "string", "description": "Describe the error or, for a revision, the requested edit."},
+    "what_was_wrong": {"type": "string", "description": "Describe the error, requested revision, or what changed."},
     "what_operator_said": {"type": "string"},
-    "kind": {"type": "string", "enum": list(KINDS), "default": "mistake",
-             "description": "Use revision for an edit to a draft you are working on together, and mistake when the "
-                            "operator corrects an error or behaviour."},
+    "kind": {"type": "string", "enum": list(KINDS),
+             "description": "Revision is an edit to a draft you are working on together. Mistake is something wrong "
+                            "given what you could have known, including a repeat of something already corrected. "
+                            "Update is a new instruction, changed plan or preference, or newer fact."},
     "when": {"type": "string", "description": "Timestamp of the operator's correction in the transcript."},
     "reopens": {"type": ["string", "null"], "description": "The earlier correction's id (kMMDD-HHMM-n), null to "
                 'check for a similar correction, or "none" to record without a link.'}},
-    ["what_was_wrong", "what_operator_said", "when"])
+    ["what_was_wrong", "what_operator_said", "when", "kind"])
 CLOSE = _spec("close_correction", "Close an open correction with a change or an explicit reason not to accept it.", {
     "id": {"type": "string"}, "closed_by": {"type": "string", "enum": list(CLOSED_BY)},
     "evidence": {"type": "string", "description": "Name the episode, commit or fact; for not_accepted, also say why."},
@@ -135,6 +137,28 @@ def _similar_reopen(item: dict, when: datetime, items: dict[str, dict]) -> tuple
     return (cid, score) if score >= REOPEN_HINT else None
 
 
+def _update_guidance(root: Path, item: dict) -> str:
+    from . import memory
+    sources = ("fact, ", "notes/", "skills/")
+    passages = []
+
+    def search():
+        try:
+            hits = memory.search(root, _topic(item), k=5, where=lambda source: source.startswith(sources))
+            passages.extend(f"{hit.source}: {' '.join(hit.text.split())[:160]}" for hit in hits[:5])
+        except Exception:   # the update is already recorded
+            pass
+
+    worker = threading.Thread(target=search, daemon=True)
+    worker.start()
+    worker.join(EMBED_WAIT_S)
+    lines = "\nClosest passages to check:\n" + "\n".join(passages) if passages and not worker.is_alive() else ""
+    return (lines + "\nIn your next cycle or sleep, record the new fact with remember(fact, source, supersedes) "
+            "when it replaces an old one or remember(fact, source) when it is new, "
+            "correct the affected notes, skills and self-model passages, then close in sleep with "
+            "close_correction(id, closed_by='fact', evidence=...).")
+
+
 def record(root: Path, args: dict, conversation: str, now: datetime) -> str:
     """#107: two same-topic corrections recorded with reopens empty.
 
@@ -143,9 +167,9 @@ def record(root: Path, args: dict, conversation: str, now: datetime) -> str:
     if recorded. The writeup logs every result (recovery.log_corrections)."""
     item = {k: args.get(k) for k in FIELDS}
     item["conversation"] = conversation
-    kind = args.get("kind", "mistake")
+    kind = args.get("kind")
     if kind not in KINDS:
-        return "ERROR: not recorded: kind must be mistake or revision"
+        return f"ERROR: not recorded: kind is required and must be mistake, revision or update. {KIND_TEST}."
     item["kind"] = kind
     if isinstance(item["when"], str):   # copied from a transcript label: "[2026-10-29T14:08:39]"
         item["when"] = item["when"].strip().removeprefix("[").removesuffix("]").strip()
@@ -185,16 +209,17 @@ def record(root: Path, args: dict, conversation: str, now: datetime) -> str:
         n += 1
     cid = prefix + str(n)
     _append(root, {"event": "recorded", "id": cid, **item, "reopens": previous, "at": now.isoformat()})
+    result = f"correction {cid} recorded"
     if auto_linked is not None:
         closing = " Give what_failed when closing it." if kind == "mistake" else ""
-        return (f"correction {cid} recorded as reopening {auto_linked} (closest earlier correction in meaning: "
-                f"{line(items[auto_linked])}).{closing} Pass reopens: \"none\" next time when a "
-                "correction is not a repeat.")
-    if hint is not None:
+        result += (f" as reopening {auto_linked} (closest earlier correction in meaning: "
+                   f"{line(items[auto_linked])}).{closing} Pass reopens: \"none\" next time when a "
+                   "correction is not a repeat.")
+    elif hint is not None:
         closing = " and close it with what failed" if kind == "mistake" else ""
-        return (f"correction {cid} recorded with no link; the closest earlier one is {hint[0]} "
-                f"({line(items[hint[0]])}). If it is the same topic, say so in your journal{closing}.")
-    return f"correction {cid} recorded"
+        result += (f" with no link; the closest earlier one is {hint[0]} "
+                   f"({line(items[hint[0]])}). If it is the same topic, say so in your journal{closing}.")
+    return result + _update_guidance(root, item) if kind == "update" else result
 
 
 def close(root: Path, args: dict, now: datetime) -> str:
@@ -237,7 +262,7 @@ def line(it: dict) -> str:
     links = ([f"reopens {it['reopens']}"] if it["reopens"] else []) + (
         [f"reopened by {', '.join(it['reopened_by'])}"] if it.get("reopened_by") else [])
     kind = it.get("kind", "mistake")
-    label = "requested change" if kind == "revision" else "what was wrong"
+    label = {"revision": "requested change", "update": "what changed"}.get(kind, "what was wrong")
     return (f"{it['id']} ({it['when'][:16]}, {state}, {kind}){' [' + '; '.join(links) + ']' if links else ''}: "
             f"{label}: {_cut(it['what_was_wrong'])}; operator said: {_cut(it['what_operator_said'])}")
 
@@ -300,6 +325,13 @@ def block(root: Path, now: datetime) -> str:
                         f"; operator said: {it['what_operator_said']}")
             if (earlier := by_id.get(it["reopens"])) is not None:   # side by side: what the earlier fix was (#11)
                 rows.append(f"  - reopens {line(earlier)}")
-        return "\n".join([counts, f"Open revisions: {revisions}", *(rows or ["(none open)"])])
+        rows = [counts, f"Open revisions: {revisions}", *(rows or ["(none open)"])]
+        updates = sorted((it for it in items if it["kind"] == "update" and it["status"] == "open"),
+                         key=lambda it: _at(it["when"]))
+        if updates:
+            rows.append("Updates to bring into my facts and notes")
+            rows.extend(f"- {it['id']} ({it['when'][:16]}): {_cut(it['what_was_wrong'], 100)} -> "
+                        f"{_cut(it['what_operator_said'], 100)}" for it in reversed(updates[-5:]))
+        return "\n".join(rows)
     except Exception as e:   # a broken record must not prevent live or sleep
         return f"(my corrections could not be read: {type(e).__name__}: {e})"
