@@ -652,6 +652,7 @@ public final class VoiceSession {
         sendingPhotoCount += reserved.count
         var message = OutgoingMessage(text: text, mode: .now, files: reserved, voice: true, cid: cid)
         message.manner = manner
+        if shownInCar { message.surface = .carplay }
         UXLog.shared.beginSend(message, instance: instance, server: client.credential.baseURL,
                               surface: shownInCar ? .carplay : nil)
         pendingSends.append((message.mid, text))

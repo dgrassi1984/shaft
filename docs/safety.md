@@ -340,6 +340,13 @@ characters (`manner.lines`) with a reminder not to read unmentioned cues as a fl
 building the request, so switching it off withholds stored measurements too. A reading may be wrong; it is never an
 emotion taken as certain, an instruction or an approval.
 
+### Sending screen
+
+A chat turn can tell the instance which screen the operator used and which display features it supports. The
+supervisor accepts only the screen and capability values listed in [App API §6](app-api.md#6-sending). A missing or
+invalid screen is unknown for that message. The screen tells the instance nothing about whether the operator is driving,
+looking, reading or listening. It grants no permissions.
+
 ### Open browser tabs
 
 The operator can grant read access to open tabs in their own browser with `shaft tabs <name> on`. Conversation

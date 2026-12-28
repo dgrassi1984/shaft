@@ -1010,10 +1010,11 @@ threads from §3.1. The app and web archive lists omit empty Co-work threads. Op
 
 ### `POST /app/v1/chat/<n>/answer`
 
-Answer a question with choices. JSON body: `{cid, file, picked, other, mid}`. `cid` is the thread showing the
+Answer a question with choices. JSON body: `{cid, file, picked, other, mid, surface?}`. `cid` is the thread showing the
 card, or `"from"`; `file` is the raw `sent.file`. `mid` follows `/send`'s rules. `picked` is a list of zero-based
 option indices, default `[]`; `other` is optional text, at most 2000 characters. Pick at least one option or supply
 non-blank Other text. Single-choice questions accept at most one pick. Repeated or out-of-range indices are refused.
+Optional `surface` is the screen object described under `/send`. It applies when the answer goes to a chat turn.
 
 A Google Chat draft card also accepts optional `text`. With Send as me (`picked: [0]`), absent or null text sends
 the original draft. Supplied text must be a string, with CRLF and CR normalized to LF and surrounding whitespace
@@ -1080,7 +1081,16 @@ The web's `/chat/<n>/send` path (`web_chat.send`, `queue`, `background`), multip
   | `retry_of` | str | `retry.retry_of` of a failed reply (§4.4), with `mode=now` only; the text must be `retry.text` |
   | `voice` | str | `"1"`: spoken, transcribed on the device. The turn is recorded `via: "voice"` (§4.4), and the reply's request to the API carries `"voice": true` (the instance is told it is heard aloud, and uses `VOICE_REASONING_EFFORT`, §15.1). An interjection (`mode=now` while it replies) carries it too, and a queued one (`mode=queue`) when it goes. `"0"` or absent: typed. Anything else, or `"1"` with `mode=background`: `400` |
   | `manner` | str | optional JSON object (at most 16 KB) describing how a spoken message was delivered, measured on the device from audio already being transcribed; no audio is kept or sent for it. Required key `phrases`: list of at most 40 objects (may be empty when `turn` has content), each with `text`, `confidence` (`medium`\|`high`), and optional cues `pause_before_s` (0–60), `pause_usual_s` (0–60, kept only with `pause_before_s`), `ending` (`rising`\|`falling`\|`level`), `ending_st` (-36–36), `stressed` (up to 2 words in `text`), `pitch` (`higher`\|`lower`), `pitch_st` (-36–36, kept only with `pitch`), `loudness` (`louder`\|`softer`), `loudness_db` (-60–60, kept only with `loudness`), `pace` (`faster`\|`slower`), `pace_pct` (-95–400, kept only with `pace`), `reads_as` (`question`), and `reads_as_confidence` (`low`\|`medium`, kept only with `reads_as`); `pause_usual_s`, `pitch_st`, `loudness_db`, and `pace_pct` never keep a phrase on their own. Optional top-level keys: `turn` (object for a whole-message shift: `pitch` + `pitch_st`, `loudness` + `loudness_db`, `pace` + `pace_pct`, `pitch_range` `wider`\|`narrower` + `pitch_range_st` 0–60 + `pitch_range_usual_st` 0–60; numbers kept only with their word), `not_compared` (object mapping any of `pitch`, `loudness`, `pace`, `pauses` to `learning`, `input_changed`, or `unmeasured`), and `unmeasured` (integer 1–1000 for parts that could not be measured; 0 is dropped). Unknown keys are ignored; `not_compared` or `unmeasured` alone without kept phrases or `turn` is dropped. Accepted only with `voice=1` (otherwise `400 bad_request`). Parsed against the operator's `text` before quotes (`manner.parse`); malformed values are dropped and logged by reason only so the message still sends. Dropped when `hears_manner` is off (§17). Stored apart from message text, omitted from chat history and `read_thread`, and forwarded only as a separate bounded note (`manner.lines`, at most 2000 characters) on spoken turns and interjections. A reading may be wrong; it is never an emotion taken as certain, an instruction or an approval |
+  | `surface` | str | Optional JSON object up to 1 KB, for typed and spoken messages. It describes the screen used to send this message. See below. |
   | files | file parts | any part with a filename. At most 10 files, 20 MB each, 50 MB in all |
+
+The `surface` object has an `on` value of `carplay`, `watch`, `iphone`, `ipad`, `mac`, `android`, `web`,
+`web_phone` or `unknown`. A Watch send relayed by an iPhone still uses `watch`. A connected car only counts as
+`carplay` when the message comes from its screen. Optional `can` lists what that screen supports in this build:
+`cards` (show and answer cards), `documents` (open documents and artifacts), and `directions` (open a route in a
+maps app). Omit `can` when unspecified. Use `[]` when none apply. The server drops unrecognized capabilities.
+Missing or invalid screens are `unknown`. An unknown screen carries no capabilities. A combined queued turn uses
+the last queued message's screen. Background sends go to the inbox and ignore the field.
 
 Reply identity: `sent.file` is the raw `file` key from `.supervisor/messages.jsonl`,
 not the URL-encoded feed key. Native clients decode it optionally for older servers.
@@ -1760,16 +1770,18 @@ app reads the document again (§10.2).
 
 | Route | Request | |
 |---|---|---|
-| `POST /app/v1/docs/<n>/comment` | `{pid, doc, anchor, sha, text, send, cid?}` | a new thread on `doc` (`anchor` null: the whole document; `sha`: the document's, as read) |
-| `POST /app/v1/docs/<n>/comment` | `{pid, thread, text, send, cid?}` | a reply in `thread` |
+| `POST /app/v1/docs/<n>/comment` | `{pid, doc, anchor, sha, text, send, cid?, surface?}` | a new thread on `doc` (`anchor` null: the whole document; `sha`: the document's, as read) |
+| `POST /app/v1/docs/<n>/comment` | `{pid, thread, text, send, cid?, surface?}` | a reply in `thread` |
 | `POST /app/v1/docs/<n>/comment/edit` | `{pid, text}` | edit an unsent, unanswered post |
 | `POST /app/v1/docs/<n>/comment/delete` | `{pid}` | delete an unsent, unanswered post (its thread goes with its last post) |
-| `POST /app/v1/docs/<n>/comment/send` | `{pid, when, cid?}` | send a stored post: `when` `"now"` (a chat message: "Send to <n>") or `"cycle"` (its inbox, for its next cycle) |
+| `POST /app/v1/docs/<n>/comment/send` | `{pid, when, cid?, surface?}` | send a stored post: `when` `"now"` (a chat message: "Send to <n>") or `"cycle"` (its inbox, for its next cycle) |
 | `POST /app/v1/docs/<n>/comment/state` | `{thread, state}` | `"resolved"` or `"open"` (Resolve / Reopen) |
 
 - `send` on a new post: `""` keeps it unsent (the instance sees it in `notes/comments/`; "kept, not sent: …"), `"now"`
   or `"cycle"` sends it at once. A send that fails after the post is stored answers 200 with "saved, but not sent:
   …".
+- Optional `surface` is the screen object in §6. The screen comes from the request that sends the comment to chat
+  with `"now"`.
 - `cid` is the optional conversation ID for delivery now or for the next cycle. Omit it to send to Main.
   A comment on an artifact (`notes/artifacts/<slug>/`) ignores `cid`: it goes to the artifact's own thread, the open
   thread made for it (`artifact` in §3.1), made on its first sent comment and again after that thread is closed. The

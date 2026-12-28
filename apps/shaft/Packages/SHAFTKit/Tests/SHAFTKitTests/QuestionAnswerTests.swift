@@ -203,7 +203,7 @@ struct QuestionAnswerTests {
         #expect(request.method == "POST")
         #expect(request.header("Content-Type") == "application/json")
         let body = try #require(request.json)
-        #expect(body.count == 5)
+        #expect(body.count == 6)
         #expect(body["text"] == nil)
         #expect(body["mail"] == nil)
         #expect(body["cid"] as? String == "from")
@@ -211,6 +211,8 @@ struct QuestionAnswerTests {
         #expect(body["picked"] as? [Int] == [0, 1])
         #expect(body["other"] as? String == "Later")
         #expect(body["mid"] as? String == "answer-1")
+        let surfaceData = try JSONSerialization.data(withJSONObject: try #require(body["surface"]))
+        #expect(try SHAFTJSON.decoder().decode(MessageSurface.self, from: surfaceData) == .device)
     }
 
     @Test func draftAnswerPostsText() async throws {

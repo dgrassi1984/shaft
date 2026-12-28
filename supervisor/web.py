@@ -61,7 +61,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import BinaryIO, Callable
 
-from . import apns, mailbox, speech, web_icons, web_pages
+from . import apns, mailbox, speech, surface, web_icons, web_pages
 from .artifacts import POLICY as ARTIFACT_PAGE_POLICY
 from .artifacts import TEXT_HEADER_POLICY as TEXT_ARTIFACT_CSP
 from .artifacts import HEADER_POLICY as ARTIFACT_CSP    # an artifact page's own policy (_secured, _artifact)
@@ -804,7 +804,8 @@ def _post(req: Request, dev: str) -> Response:
                             for k in ("version", "to", "cc", "bcc", "subject", "text")}
         try:
             result = app_api._answer_question(m[1], (req.headers.get("tailscale-user-login") or "").lower(),
-                                              data, client="web", source="web")
+                                              data, client="web", source="web",
+                                              surface=surface.web(req.headers.get("user-agent", "")))
         except app_api.Refusal as e:
             error = json.loads(e.response.body)["error"]
             return _html(e.response.status, web_pages.h("<p>{t}</p>", t=error["message"]))
@@ -836,6 +837,7 @@ def _post(req: Request, dev: str) -> Response:
                 extra["looking"] = fields["looking"]
             if send is not web_chat.background:          # spoken: a turn of the chat, not the inbox
                 extra["voice"] = fields.get("voice") == "1"
+                extra["surface"] = surface.web(req.headers.get("user-agent", ""))
                 if fields.get("cid"):
                     extra["cid"] = fields["cid"]
             else:            # the thread it was written in (the plain page names the thread it shows): answered there
@@ -1100,7 +1102,8 @@ def _post(req: Request, dev: str) -> Response:
     if m := re.fullmatch(r"/docs/([A-Za-z0-9_-]+)/comment(?:/(edit|delete|send|state))?", req.path):
         if m[1] not in _names():
             return _not_found(req.path)
-        return _comment(m[1], (req.headers.get("tailscale-user-login") or "").lower(), m[2], req.form())
+        return _comment(m[1], (req.headers.get("tailscale-user-login") or "").lower(), m[2], req.form(),
+                        surface=surface.web(req.headers.get("user-agent", "")))
     if req.path in ("/push/subscribe", "/push/unsubscribe"):
         from . import webpush
         try:
@@ -1706,7 +1709,8 @@ def _favorite_doc(name: str, form: dict) -> Response:
     return _html(200, Html("<p>Added to favorites.</p>" if starred else "<p>Removed from favorites.</p>"))
 
 
-def comment_action(name: str, login: str, action: str | None, form: dict) -> tuple[str, str, str | None]:
+def comment_action(name: str, login: str, action: str | None, form: dict, *,
+                   surface: dict | None = None) -> tuple[str, str, str | None]:
     """A document comment: a new thread or a reply (`action` None), or edit, delete, send
     or state. Return the status, comment thread id and public conversation id if sent."""
     from . import doc_comments, messages, web_chat
@@ -1719,7 +1723,7 @@ def comment_action(name: str, login: str, action: str | None, form: dict) -> tup
             said = web_chat.send_comment_background(name, login, pid, cid=cid)
             note = messages.sent_mid(name, pid)
             return said, (note.get("thread") or web_chat.FROM) if note else None
-        chat, said = web_chat.send_comment(name, login, pid, **({"cid": cid} if cid else {}))
+        chat, said = web_chat.send_comment(name, login, pid, cid=cid, surface=surface)
         return said, chat.get("id")
 
     if action is None:
@@ -1766,10 +1770,10 @@ def comment_action(name: str, login: str, action: str | None, form: dict) -> tup
     return said, tid, web_chat.public_id(name, destination)
 
 
-def _comment(name: str, login: str, action: str | None, form: dict) -> Response:
+def _comment(name: str, login: str, action: str | None, form: dict, *, surface: dict | None = None) -> Response:
     from . import doc_comments, web_chat
     try:
-        said, tid, chat = comment_action(name, login, action, form)
+        said, tid, chat = comment_action(name, login, action, form, surface=surface)
     except (doc_comments.Refused, web_chat.Refused) as e:
         return _html(409, web_pages.h("<p>refused: {e}</p>", e=str(e)))
     headers = {"X-Thread": tid}

@@ -88,7 +88,7 @@ class Api(private val pairing: Pairing?, private val base: String = pairing?.bas
     // -- answers (§6, §24) ----------------------------------------------------------------------------------------
     fun answer(instance: String, cid: String, file: String, picked: List<Int>, other: String?) {
         val body = JSONObject().put("cid", cid).put("file", file).put("picked", JSONArray(picked))
-            .put("mid", mid())
+            .put("mid", mid()).put("surface", JSONObject(SURFACE))
         if (!other.isNullOrBlank()) body.put("other", other)
         post("/chat/${instance}/answer", body)
     }
@@ -112,6 +112,7 @@ class Api(private val pairing: Pairing?, private val base: String = pairing?.bas
         val form = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart("cid", "from").addFormDataPart("text", text).addFormDataPart("mid", mid())
             .addFormDataPart("mode", "now").addFormDataPart("voice", "1")
+            .addFormDataPart("surface", SURFACE)
         return JSONObject(call(request("/chat/$instance/send").post(form.build()).build())).optString("said")
     }
 
@@ -175,6 +176,8 @@ class Api(private val pairing: Pairing?, private val base: String = pairing?.bas
     }
 
     companion object {
+        private const val SURFACE = """{"on":"android","can":["cards"]}"""
+
         fun mid(): String = UUID.randomUUID().toString().lowercase()
 
         val HTTP: OkHttpClient = OkHttpClient.Builder()
