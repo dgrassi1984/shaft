@@ -268,7 +268,7 @@ class ReplayEgressTest(unittest.TestCase):
 
 class AddressFallbackTest(unittest.TestCase):
     def handler(self):
-        with mock.patch.object(egress, "ThreadingHTTPServer") as server, \
+        with mock.patch.object(egress, "LocalServer") as server, \
                 mock.patch.object(egress.threading, "Thread"):
             proxy = egress.Egress("wisp", Path("unused"))
             proxy.start()

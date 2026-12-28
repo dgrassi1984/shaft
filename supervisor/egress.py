@@ -21,11 +21,12 @@ import select
 import socket
 import threading
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Callable
 from urllib.parse import urlsplit
 
+from .httpserver import LocalServer
 from .jsonl import jsonl_lines
 
 CONNECT_TIMEOUT_S = 20
@@ -85,7 +86,7 @@ class Egress:
         self.refuse = refuse or (lambda host, port: None)
         self.on_refused = on_refused or (lambda host, port, why: None)
         self.token = secrets.token_hex(16)
-        self.server: ThreadingHTTPServer | None = None
+        self.server: LocalServer | None = None
         self._lock = threading.Lock()
 
     # -- lifecycle -----------------------------------------------------------------------------------------
@@ -203,7 +204,7 @@ class Egress:
 
             do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = _forward
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = LocalServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         return self

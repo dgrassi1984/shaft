@@ -30,10 +30,11 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 from html.parser import HTMLParser
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 from . import core, judge, maps, redact, screen, tabs, tailnet, voices
+from .httpserver import LocalServer
 from .core import NETWORK_ERRORS, NO_FALLBACK, any_model, fallback_model, jsonl_lines, knob, whole
 
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0 Safari/537.36"
@@ -1683,7 +1684,7 @@ class Broker:
         self.handoffs: list[dict] = []           # coding tasks delegated during this run
         self.as_of: datetime | None = None       # record() shows only what was known before this (trial replays)
         self.config_writes: list[dict] = []      # config.env lines the instance set (set_config) during this run
-        self.server: ThreadingHTTPServer | None = None
+        self.server: LocalServer | None = None
         # Its Python environment (supervisor/pyenv.py) lives in its real folder; a copy (trial replay, battery)
         # reads it there, read-only.
         real = (project / "instances" / name).resolve()
@@ -2062,7 +2063,7 @@ class Broker:
                             self.wfile.write(b"data: " + json.dumps(msg).encode() + b"\n\n")
                             self.wfile.flush()
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = LocalServer(("127.0.0.1", 0), Handler)
         self._run_event("start")   # before the first call can be served
         if self._observes_ledger():   # the copy starts before the run can record a correction and close it
             from . import orders
