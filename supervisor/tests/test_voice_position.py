@@ -502,5 +502,5 @@ class ChangedWarmRunnerTest(WarmFixture, unittest.TestCase):
         updated = {**warm, "changed": True, "messages": [{"role": "assistant", "content": "Heard words."}]}
         self.assertIsNone(session.reply(updated, lambda ev: None))
         requests = list(map(json.loads, (self.root / ".tmp/requests.jsonl").read_text().splitlines()))
-        self.assertEqual(requests, [warm, updated])
+        self.assertEqual(requests, [{**warm, "request": 1}, {**updated, "request": 2}])
         self.assertEqual(len(self.launched), 1)
