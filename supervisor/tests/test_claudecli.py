@@ -952,11 +952,7 @@ with subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'], st
     bridge.stdin.close()
 ''')
         fake.chmod(0o700)
-        instance = root / 'instance'
-        instance.mkdir()
-        profile = instance / 'sandbox.sb'
-        profile.write_text(claude.sandbox.profile(instance, Path.home(), []))
-        probe = instance / 'probe.py'
+        probe = root / 'probe.py'
         probe.write_text('''
 import ctypes, json, os, sys
 
@@ -991,9 +987,11 @@ print(json.dumps([inspect(pid) for pid in sys.argv[1:]]))
                     if not line:
                         self.fail(proc.stderr.read())
                     received, bridge_pid = json.loads(line)
-                    result = subprocess.run(claude.sandbox.wrap(profile, [
-                        str(Path(sys.executable).resolve()), str(probe), str(proc.pid), str(bridge_pid)]),
-                        cwd=instance, env={'PATH': '/usr/bin:/bin'}, capture_output=True, text=True, timeout=4)
+                    # The probe runs outside any sandbox: it can read at least what an instance can, and the control
+                    # stays readable whatever the instance profile denies.
+                    result = subprocess.run([
+                        str(Path(sys.executable).resolve()), str(probe), str(proc.pid), str(bridge_pid)],
+                        cwd=root, env={'PATH': '/usr/bin:/bin'}, capture_output=True, text=True, timeout=4)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(json.loads(result.stdout), [[True, False], [True, False]])
                     self.assertTrue(received)
