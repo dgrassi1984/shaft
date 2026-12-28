@@ -1,6 +1,21 @@
 import Foundation
 
 public enum MapLinks {
+    /// The same Apple Maps link starting from the current location: Maps on CarPlay refuses a fixed start (#450).
+    public static func fromHere(_ url: URL) -> URL {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: true),
+              components.host?.lowercased() == "maps.apple.com",
+              let query = components.percentEncodedQuery else { return url }
+        let items = query.split(separator: "&", omittingEmptySubsequences: false)
+        let kept = items.filter { item in
+            let name = String(item.prefix { $0 != "=" }).removingPercentEncoding
+            return name != "source" && name != "source-place-id" && name != "saddr"
+        }
+        guard kept.count != items.count else { return url }
+        components.percentEncodedQuery = kept.isEmpty ? nil : kept.joined(separator: "&")
+        return components.url ?? url
+    }
+
     /// Describe an Apple Maps link for logging without including any location or other link text.
     public static func shape(_ url: URL) -> String? {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: true),

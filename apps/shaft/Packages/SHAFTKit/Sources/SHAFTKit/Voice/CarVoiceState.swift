@@ -5,6 +5,10 @@ public enum CarVoiceAction: String, Sendable {
     case mute, send, add
 }
 
+public enum CarVoiceBarItem: Sendable {
+    case end, mute, route, language, sendMode
+}
+
 /// What CarPlay's voice screen shows of a voice session: five states, the most a voice control template takes.
 /// Muted wins over the rest so the mute control offers Unmute while the microphone is off.
 public enum CarVoiceState: String, CaseIterable, Sendable {
@@ -49,7 +53,7 @@ public enum CarVoiceState: String, CaseIterable, Sendable {
     public var canAdd: Bool { self == .thinking || self == .speaking }
 
     /// The action row, in order: Mute (or Unmute), then Send or Add. With fewer slots than that, Send or Add stays and
-    /// Mute moves to the bar (`muteInBar`). Two slots (the car's usual count) keep both: Add once pushed Mute out.
+    /// Mute moves to the bar. Two slots keep both.
     public func actions(room: Int) -> [CarVoiceAction] {
         var actions: [CarVoiceAction] = []
         if canMute { actions.append(.mute) }
@@ -61,14 +65,28 @@ public enum CarVoiceState: String, CaseIterable, Sendable {
         return Array(actions.suffix(max(room, 0)))
     }
 
-    /// Whether Mute needs the navigation bar because the action row cannot hold it beside Send or Add.
-    public static func muteInBar(room: Int) -> Bool { room < 2 }
+    public static func barItems(room: Int, hasRoute: Bool) -> (leading: [CarVoiceBarItem], trailing: [CarVoiceBarItem]) {
+        if room < 2 {
+            return ([.end, .mute], [.language, hasRoute ? .route : .sendMode])
+        }
+        return (hasRoute ? [.end, .route] : [.end], [.language, .sendMode])
+    }
 
-    /// The newest answer can offer its last usable map when the conversation closes.
-    public static func latestRoute(in replies: [AssistantItem]) -> ChatMap? {
-        replies.max(by: { $0.ts < $1.ts })?.maps.last(where: { map in
-            !map.isExpired && MapLinks.apple(map, road: map.road, stops: Set(map.stops.indices)) != nil
-        })
+    /// With `since` (when the conversation started), its newest usable map, kept through answers without one; nil when it
+    /// gave none, so the voice screen never offers an earlier trip. Without it, the newest reply's map.
+    public static func latestRoute(in replies: [AssistantItem], since: Date?) -> ChatMap? {
+        func usableMap(_ reply: AssistantItem) -> ChatMap? {
+            reply.maps.last { map in
+                !map.isExpired && MapLinks.apple(map, road: map.road, stops: Set(map.stops.indices)) != nil
+            }
+        }
+        // Feed timestamps have second precision. For equal times, prefer the later item in the feed.
+        let newestFirstForTies = replies.reversed()
+        if let since {
+            return newestFirstForTies.filter { $0.ts >= since && usableMap($0) != nil }
+                .max(by: { $0.ts < $1.ts }).flatMap(usableMap)
+        }
+        return newestFirstForTies.max(by: { $0.ts < $1.ts }).flatMap(usableMap)
     }
 
     /// The instances the car offers: those whose voice mode is on, in the server's order.

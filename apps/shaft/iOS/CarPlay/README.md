@@ -15,19 +15,28 @@ What the car shows:
 |---|---|---|
 | Starting | permissions, the voice, the audio | End |
 | Listening | waiting for you, or you are talking | Mute, Send, End |
-| Thinking | your turn was sent, nothing spoken yet | Mute, End |
-| Speaking | the reply is being spoken | Mute, End |
-| Muted | the microphone is off, whatever else is happening | Unmute, End |
+| Thinking | your turn was sent, nothing spoken yet | Mute, Add, End |
+| Speaking | the reply is being spoken | Mute, Add, End |
+| Muted | the microphone is off, whatever else is happening | Unmute, Send, End |
 
 The bar has EN/IT and Auto/Manual. Auto: a pause (1.5 s by default, the iPhone's voice settings) sends your turn, and
 Send sends it sooner. Manual: only Send does, however long you pause. The choice is the iPhone's "Send when I pause"
-setting, switched live from either. Talking while it thinks or speaks stops the reply (one word while it thinks in
-silence, two while it speaks, so its own voice leaking into the microphone does not), and what you say is answered by
-a new reply. When the car shows fewer than three buttons, Mute gives way to Send. The screen has nothing to read beyond the state. A start that fails becomes an alert with what is
-missing, and never asks the driver to pick up the iPhone. A missing speech model offers Download. The car never shows
+setting, switched live from either. Add sends what you say next to the reply while it continues. Talking while it
+thinks or speaks stops the reply (one word while it thinks in silence, two while it speaks, so its own voice leaking
+into the microphone does not), and what you say is answered by a new reply. With two action slots, Mute shares the
+action row with Send or Add. With fewer slots, Mute moves to the bar, and a single action slot goes to Send or Add.
+The screen shows the conversation state. A start that fails becomes an alert with what is missing, and never asks
+the driver to pick up the iPhone. A missing speech model offers Download. The car never shows
 a permission prompt or asks for a voice. It uses the instance's voice for the chosen language. If that voice is
 missing, CarPlay announces the substitute. It tries the same voice at another quality, then another voice of the
 same locale, then the system voice.
+
+When a reply in this conversation shows a route, tap **Route** on the voice screen to open it in Maps on the car screen. Maps still asks
+you to tap **Go**. SHAFT leaves the screen and the conversation continues. If Maps interrupts the audio,
+`VoiceAudioGraph` resumes it when iOS allows it. A map of places uses the **Map** button. When the car has fewer than
+two action slots and shows **Route** or **Map**, Auto/Manual is available in the iPhone's voice settings.
+After End, the route is a row of the list, with its title; there the newest answer's route from before the
+conversation is offered too.
 
 ## The entitlement
 

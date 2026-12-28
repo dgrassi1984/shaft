@@ -46,6 +46,8 @@ final class VoiceScreenModel {
     private var stopping: Task<Void, Never>?
     private var began = false
     @ObservationIgnored private var openedAt: TimeInterval?
+    private(set) var startedAt: Date?
+    @ObservationIgnored var onReplyEnd: (@MainActor () -> Void)?
     private var logSurface: UXSurface? { inCar || shownInCar ? .carplay : nil }
     /// Closed for good (End anywhere, the screen or the car gone): whatever shows it lets go.
     private(set) var closed = false
@@ -100,6 +102,8 @@ final class VoiceScreenModel {
         guard !began else { return }
         began = true
         openedAt = ProcessInfo.processInfo.systemUptime
+        // The server timestamps replies to the second.
+        startedAt = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
         UXLog.shared.record(.voice, "open", surface: logSurface)
         // Registered now so the car finds it while it starts; a model that then starts talking takes the place of any
         // other (start), and a second one never displaces the one that holds the audio.
@@ -271,6 +275,7 @@ final class VoiceScreenModel {
         }
         #endif
         made.shownInCar = inCar || shownInCar
+        made.onReplyEnd = { [weak self] in self?.onReplyEnd?() }
         do {
             try await made.start()
         } catch {
