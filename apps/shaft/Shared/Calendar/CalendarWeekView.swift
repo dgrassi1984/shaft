@@ -479,7 +479,7 @@ private struct WeekAllDayBlock: View {
     }
 }
 
-private struct WeekEntryPopover: View {
+struct WeekEntryPopover: View {
     let entry: CalendarWeekEntry
     let actions: CalendarActions
     let dismiss: () -> Void
@@ -501,35 +501,38 @@ private struct WeekEntryPopover: View {
     @ViewBuilder private var sheet: some View {
         #if os(iOS)
         if horizontalSizeClass == .compact {
-            ScrollView { content }
+            ScrollView { compact }
                 .presentationCompactAdaptation(.sheet)
-                .presentationDetents([.medium])
+                .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         } else {
-            content.frame(width: 300)
+            popover
         }
         #else
-        content.frame(width: 300)
+        popover
         #endif
     }
 
-    @ViewBuilder
-    private var content: some View {
+    #if os(iOS)
+    @ViewBuilder private var compact: some View {
         switch entry {
         case .event(let event):
-            VStack(alignment: .leading, spacing: Design.Space.s12) {
-                CalendarEventSummary(event: event, expanded: true, actions: actions)
-                Divider()
-                VStack(alignment: .leading, spacing: Design.Space.s8) {
-                    actions.eventMenu(event, onTrigger: dismiss)
-                }
-                .buttonStyle(.borderless)
-            }
-            .padding(Design.Space.s16)
-
-        case .proposal(let proposal):
-            CalendarProposalContent(proposal: proposal, actions: actions, onTrigger: dismiss)
-                .padding(Design.Space.s16)
+            CalendarEventCard(event: event, actions: actions, dismiss: dismiss)
+                .padding(Design.Space.gutter)
+        case .proposal(let proposal): content(proposal)
         }
+    }
+    #endif
+
+    @ViewBuilder private var popover: some View {
+        switch entry {
+        case .event(let event): CalendarEventPopover(event: event, actions: actions, dismiss: dismiss)
+        case .proposal(let proposal): content(proposal).frame(width: 300)
+        }
+    }
+
+    private func content(_ proposal: CalendarProposal) -> some View {
+        CalendarProposalContent(proposal: proposal, actions: actions, onTrigger: dismiss)
+            .padding(Design.Space.s16)
     }
 }
