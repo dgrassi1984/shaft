@@ -355,8 +355,8 @@ def front(cfg, state: State, inbox: list[tuple[str, str]], system: str) -> tuple
     ws = workspace.Workspace("off")
     if cfg.WORKSPACE != "off":
         try:
-            ws = workspace.build_for_queries(state.root, cfg.WORKSPACE, queries=queries, shown=system, now=clock.now(),
-                                             inbox=inbox, plan=plan, goals=goals, k=cfg.WORKSPACE_K)
+            ws = workspace.build(state.root, cfg.WORKSPACE, about=queries, shown=system, now=clock.now(), inbox=inbox,
+                                 plan=plan, goals=goals, k=cfg.WORKSPACE_K)
         except Exception as e:   # a workspace that cannot be built falls back to recall: it must never stop a cycle
             ws = workspace.Workspace("off", errors=[f"{type(e).__name__}: {e}"[:200]])
     return ws, ws.block() if ws.mode != "off" else memory.recall(state.root, queries, shown=system)

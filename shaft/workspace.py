@@ -205,17 +205,12 @@ class Workspace:
         return out
 
 
-def build(root: Path, mode: str, *, about: str, shown: str, now: datetime, inbox: list[tuple[str, str]], plan: str,
-          goals: str, k: int = 3) -> Workspace:
-    """Build a workspace for one query."""
-    return build_for_queries(root, mode, queries=about, shown=shown, now=now, inbox=inbox, plan=plan, goals=goals, k=k)
-
-
-def build_for_queries(root: Path, mode: str, *, queries: str | list[str], shown: str, now: datetime,
-                      inbox: list[tuple[str, str]], plan: str, goals: str, k: int = 3) -> Workspace:
+def build(root: Path, mode: str, *, about: str | list[str], shown: str, now: datetime, inbox: list[tuple[str, str]],
+          plan: str, goals: str, k: int = 3) -> Workspace:
     """Gather every codelet's items, score them and pick the winners. A codelet that fails is left out and said in
-    the record. Memory searches each query separately, and relevance uses their joined text."""
-    about = queries if isinstance(queries, str) else "\n".join(queries)
+    the record: the workspace must never stop a cycle. `about` is one query or several: memory is searched with each
+    on its own, relevance is measured against all of them together."""
+    queries, about = about, about if isinstance(about, str) else "\n".join(about)
     mode = mode if mode in MODES else "relevance"
     ws = Workspace(mode, k=max(1, k), about=about)
     if mode == "off":
