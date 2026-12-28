@@ -24,7 +24,7 @@ def _at(value) -> datetime | None:
         return None
 
 
-KINDS = ("mistake", "revision")   # the template's corrections.KINDS
+KINDS = ("mistake", "revision", "update")   # the template's corrections.KINDS
 
 
 def _fold(text: str) -> dict[str, dict]:
@@ -67,7 +67,7 @@ def alerts(name: str, cycles: int, now: datetime) -> list[dict]:
         return []
     try:
         items = _fold(core.safe_read(core.INSTANCES / name, FILE, ""))
-        # a revision asked on a draft is not something the instance did wrong: it raises no alert
+        # Aging alerts apply only to mistakes.
         opened = [it for it in items.values() if it["status"] == "open" and it["kind"] == "mistake"]
         if not opened:
             return []

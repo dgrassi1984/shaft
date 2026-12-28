@@ -19,10 +19,10 @@ if not hasattr(corrections, "found"):
 NOW = datetime(2026, 11, 20, 9, 0)
 PRINTER = {"what_was_wrong": "asked the operator which printer queue to use for the office printer",
            "what_operator_said": "the printer queue is in notes/printer.md, look it up instead of asking me",
-           "when": "2026-11-14T10:00:00"}
+           "when": "2026-11-14T10:00:00", "kind": "mistake"}
 CITATIONS = {"what_was_wrong": "summary had no links to the documents it cited",
              "what_operator_said": "always include links in document citations",
-             "when": "2026-11-15T11:00:00"}
+             "when": "2026-11-15T11:00:00", "kind": "mistake"}
 
 
 class CorrectionsFirstTest(InstanceFixture, unittest.TestCase):

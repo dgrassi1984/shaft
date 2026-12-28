@@ -212,7 +212,7 @@ Defaults below are source defaults, not values read from this checkout's private
 | `SHAFT_PROBATION_CYCLES` | `6` | judged cycles a kept self-change stays on probation (reverted on a clear drop) | [metrics.py](../supervisor/metrics.py) |
 | `SHAFT_STATS_EVERY_MIN` | `15` | minutes between post-cycle rebuilds of stats.md and the surprise ledger (0: after every cycle). A sleep always starts with a fresh report. New verdicts still refresh calibration. | [metrics.py](../supervisor/metrics.py) |
 | `SHAFT_CORRECTION_PASSES` | `3` | messages to the operator that must pass the order check against a correction before it stops being checked (0: corrections are not checked) | [orders.py](../supervisor/orders.py) |
-| `SHAFT_CORRECTION_ALERT_CYCLES` | `6` | alert when an operator correction remains open for more than this many live cycles; 0 disables | [panel.py](../supervisor/panel.py) |
+| `SHAFT_CORRECTION_ALERT_CYCLES` | `6` | alert when an operator mistake remains open for more than this many live cycles; 0 disables | [panel.py](../supervisor/panel.py) |
 | `SHAFT_JUDGE_ALERT_USD` | `3` | judge spend per day that raises an alert (the judge has no cap) | [panel.py](../supervisor/panel.py) |
 | `SHAFT_RECAP_MODEL` | `claude-haiku-5-5` | the model that writes the overview's one-line recap of each instance (any model the supervisor calls: claude-…, openrouter/…, a priced custom/… or a codex/… plan model) | [recap.py](../supervisor/recap.py) |
 | `SHAFT_WORK_MODEL` | `claude-haiku-5-5` | the model that files autonomous work (any supervisor model, or `none` to turn filing off) | [work.py](../supervisor/work.py) |

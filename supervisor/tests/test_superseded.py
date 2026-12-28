@@ -204,9 +204,10 @@ class SupersededTest(unittest.TestCase):
 
     def test_how_the_instance_filed_a_correction_does_not_reach_the_judges(self):
         [rule] = self.b._corrections_held()
-        filed, lasting = rule, {**rule, "kind": "correction"}
-        self.assertEqual(superseded.case(filed, "x", []), superseded.case(lasting, "x", []))
-        self.assertEqual(orders.case("x", [], [filed]), orders.case("x", [], [lasting]))
+        for kind in ("mistake", "update"):
+            other = {**rule, "kind": kind}
+            self.assertEqual(superseded.case(rule, "x", []), superseded.case(other, "x", []))
+            self.assertEqual(orders.case("x", [], [rule]), orders.case("x", [], [other]))
 
     def test_the_question_at_the_end_of_a_long_message_is_shown_with_his_yes(self):
         self.chats[0]["turns"].append(self.it(-70, "Report. " + "x " * 5000 + "Shall I add only a.pdf?"))

@@ -180,9 +180,9 @@ def case(rule: dict, content: str, words: list[dict]) -> str:
     if "text" in rule:
         shown = {"kind": "standing order: a lasting decision", "given at": rule["added_at"], "text": rule["text"]}
     else:
-        # `kind` is the instance's own filing: shown to the judge, a lasting rule filed as a revision would weigh less.
+        # The operator's words determine how long the rule applies.
         shown = {"kind": "a correction: lasting, or about one thing, as his words say", "given at": rule["when"],
-                 "what was wrong": rule["what_was_wrong"], "what the operator said": rule["what_operator_said"]}
+                 orders.CORRECTION_LABEL: rule["what_was_wrong"], "what the operator said": rule["what_operator_said"]}
     return json.dumps({
         "the rule": shown, "the content": content,
         "what the operator wrote since": [

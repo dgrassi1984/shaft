@@ -149,7 +149,7 @@ class CorrectionLedgerTest(InstanceFixture, unittest.TestCase):
 
     def mimo_args(self, **over):
         return {"what_was_wrong": "Wrote the recap in Italian", "what_operator_said": "Write recaps in English!",
-                "when": "[2026-10-29T09:12:00]", "reopens": "null", **over}
+                "when": "[2026-10-29T09:12:00]", "kind": "mistake", "reopens": "null", **over}
 
     def test_writeup_with_correction_tool_must_not_claim_no_tools(self):
         with mock.patch.dict("os.environ", {"SHAFT_MAIL": "mail", "SHAFT_GDRIVE": "drive",
@@ -221,11 +221,12 @@ class CorrectionLedgerTest(InstanceFixture, unittest.TestCase):
                       (self.root / "logs" / "run.log").read_text())
 
     def test_each_refusal_names_the_field_and_value(self):
-        base = {"what_was_wrong": "w", "what_operator_said": "s"}
+        base = {"what_was_wrong": "w", "what_operator_said": "s", "kind": "mistake"}
         self.assertIn("when 'yesterday' is not a timestamp",
                       corrections.record(self.root, {**base, "when": "yesterday"}, "api-1", NOW))
         self.assertIn("what_operator_said must be non-empty text",
-                      corrections.record(self.root, {"what_was_wrong": "w", "when": "2026-10-29T09:00"}, "api-1", NOW))
+                      corrections.record(self.root, {"what_was_wrong": "w", "when": "2026-10-29T09:00",
+                                                     "kind": "mistake"}, "api-1", NOW))
         self.assertEqual(corrections.fold(self.root), {})
 
     def test_schema_types_are_restored_from_strings(self):

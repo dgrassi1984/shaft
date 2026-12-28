@@ -389,7 +389,7 @@ class OrdersTest(unittest.TestCase):
             self.assertTrue(self.send("A status note.")["ok"])
         self.assertEqual(orders.corrections("m", self.b.root)[0]["passes"], 2)
         refused = self.send()
-        self.assertIn("correction k1028-1100-1 (what was wrong: re-asked about retiring", refused["error"])
+        self.assertIn("correction k1028-1100-1 (what was wrong or changed: re-asked about retiring", refused["error"])
         self.assertEqual(orders.corrections("m", self.b.root)[0]["passes"], 0)   # the count starts again
         for _ in range(3):
             self.assertTrue(self.send("A status note.")["ok"])

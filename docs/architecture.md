@@ -682,8 +682,13 @@ Operator corrections are extracted during the conversation writeup in `shaft/rec
 The writeup reads every saved turn in bounded transcript pages and offers `record_correction` before
 it writes the journal entry. Open conversations remain excluded. Each correction in
 `memory/corrections.jsonl` gets an id such as `k1028-1405-1`, its original timestamp and conversation id,
-what was wrong, and what the operator said. The model links the same correction within seven days
-with `reopens`. Live and sleep prompts show open items and the seven-day reopened count, including
+what was wrong or changed, and what the operator said. The required kind is `mistake` for an error
+given what the instance could have known, `revision` for an edit to a draft in progress, or `update`
+for a new instruction, changed plan or preference, or newer fact. Older rows without a kind read as
+mistakes. The model links the same correction of the same kind within seven days with `reopens`.
+Recording an update names the current facts, notes and skills whose words are closest, to reconcile with it (and with
+the self-model) in the next cycle or sleep. Sleep can close the update with the resulting fact as evidence.
+Live and sleep prompts show open items and the seven-day reopened count for mistakes, including
 an error line if the ledger cannot be read. Tool arguments are typed back to their schema first (`tools.coerce_args`:
 a model that sends `"null"` or `"120"` as text gets JSON null or 120), a refusal names the field and the value it got,
 every call's result goes to `logs/run.log` and the `talk_recovered` episode (`corrections`), and the journal entry ends
@@ -734,8 +739,8 @@ marked hypotheses there.
 Sleep step 9 asks for `close_correction(id, closed_by, evidence)`: `fact` after a fact change citing
 the correction, `code` after a commit or plugin change, `test`, or `not_accepted` with a reason.
 Evidence names the episode, commit or fact. An omitted closure leaves the item open.
-The supervisor reads the ledger without importing template code. `panel.alerts` emits the stable id
-`correction:<instance>:<id>` after more than `SHAFT_CORRECTION_ALERT_CYCLES` live cycles since the correction.
+The supervisor reads the ledger without importing template code. For an open mistake, `panel.alerts` emits the stable id
+`correction:<instance>:<id>` after more than `SHAFT_CORRECTION_ALERT_CYCLES` live cycles since it was recorded.
 The default is 6, and 0 disables the alert. A missing, unreadable or malformed ledger raises no alert.
 
 ### Standing orders

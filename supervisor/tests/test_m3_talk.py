@@ -333,7 +333,7 @@ class CorrectionsTest(InstanceFixture, unittest.TestCase):
 
     def record(self, **overrides):
         args = {"what_was_wrong": "Delayed replies", "what_operator_said": "Answer first",
-                "when": NOW.isoformat(), "reopens": None, **overrides}
+                "when": NOW.isoformat(), "kind": "mistake", "reopens": None, **overrides}
         return corrections.record(self.root, args, "conversation-1", NOW)
 
     def test_numbering_append_only_reopens_counts_and_contract(self):
@@ -429,7 +429,7 @@ class CorrectionsTest(InstanceFixture, unittest.TestCase):
             if len(seen) == 1:
                 return Reply("", tool_calls=[tool("record_correction", {
                     "what_was_wrong": "Delayed replies", "what_operator_said": "Answer first",
-                    "when": NOW.isoformat(), "reopens": None})])
+                    "when": NOW.isoformat(), "kind": "mistake", "reopens": None})])
             return Reply("Recorded the correction.")
         client.stream.side_effect = stream
         with mock.patch.dict(os.environ, {"SHAFT_OPEN_TALKS": "conversation-1"}):
