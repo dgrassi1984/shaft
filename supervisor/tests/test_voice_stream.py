@@ -876,6 +876,20 @@ class CoworkTest(VoiceTest):
                 self.wait_for(lambda: len(self.fake.bodies("/v1/chat/warm")) == n, what="the warm request")
                 self.assertEqual(self.fake.bodies("/v1/chat/warm")[-1].get("cowork"), at_mac)
 
+    def test_an_interrupted_answer_prepares_again_for_the_screen_that_talks(self):
+        """Bug guarded: a message typed on the Mac during an iPhone Talk prepared its next turn for Co-work."""
+        cid = json.loads(self.api("/app/v1/chat/wisp/cowork", "POST", {}).body)["chat"]["id"]
+        chat = web_chat.load(cid)
+        chat["turns"] = [{**turn("user", "2026-12-28T10:00:00", "am I free?"), "via": "voice", "surface": {"on": "iphone"}},
+                         {**turn("user", "2026-12-28T10:00:00", "tomorrow"), "interjected": True, "surface": {"on": "mac"}},
+                         turn("assistant", "2026-12-28T10:00:00", "You are free.")]
+        web_chat.save(chat)
+        self.fake.warm_hold.set()
+        web_chat._run_voice_warm(chat, web_chat._warm_requests.get(cid), turn_index=2)
+        (warm,) = self.fake.bodies("/v1/chat/warm")
+        self.assertIs(warm["changed"], True)
+        self.assertNotIn("cowork", warm)
+
     def test_typed_in_cowork_or_spoken_elsewhere_carries_no_cowork(self):
         cid = json.loads(self.api("/app/v1/chat/wisp/cowork", "POST", {}).body)["chat"]["id"]
         self.sent(self.send(text="typed", mid="c-2", cid=cid))

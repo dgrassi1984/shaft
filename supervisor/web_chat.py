@@ -1171,6 +1171,11 @@ def in_cowork(chat: dict, surface: dict | None) -> bool:
     return bool(chat.get("cowork")) and (surface or screens.UNKNOWN).get("on") in ("mac", "unknown")
 
 
+def _last_spoken(turns: list[dict]) -> dict:
+    """The last of these turns the operator said aloud: a message typed on another device meanwhile moves no Talk."""
+    return next((t for t in reversed(turns) if t["role"] == "user" and t.get("via") == "voice"), {})
+
+
 def _delivery_kind(parts: delivery_tags.Parts) -> str:
     if not parts.lead:
         return "voice" if _speakable(parts.aloud) else "note"
@@ -2324,7 +2329,7 @@ def _voice_reply_heard(chat: dict, k: int, turn: dict, asked: list[dict], follow
     closed = turn.get("talk_closed")
     if closed == "before":
         return False
-    if in_cowork(chat, asked[-1].get("surface") if asked else None):
+    if turn.get("delivery") or in_cowork(chat, _last_spoken(asked).get("surface")):
         return listened or live
     if any(mid.startswith("watch-") for t in asked for mid in (t.get("mid"), *(t.get("mids") or [])) if mid):
         return live or receipts.known(chat["instance"], {"kind": "chat", "chat": chat["id"], "k": k},
@@ -2441,8 +2446,8 @@ def _run_voice_warm(chat: dict, request: tuple[object, bool] | None, text: str =
         warm_voice(current, text, over, stale=stale, surface=surface)
     elif (current["state"] == "idle" and not _turn_cleared(current, turn_index)
             and not current["turns"][turn_index].get("retried")):
-        said = next((t for t in reversed(current["turns"][:turn_index]) if t["role"] == "user"), {})
-        warm_voice(current, changed=True, stale=stale, surface=said.get("surface"))
+        warm_voice(current, changed=True, stale=stale,
+                   surface=_last_spoken(current["turns"][:turn_index]).get("surface"))
 
 
 def _close_talk(chat: dict) -> None:

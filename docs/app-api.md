@@ -1441,7 +1441,8 @@ title and creation time. Otherwise the first call creates a thread. Later calls 
 is open. Response 200: `{"chat": {"id", "title"},
 "said": "today's Co-work thread"}`. A spoken (`voice=1`) message sent from the Mac, or by an app that names no
 `surface`, tells the instance it is in Co-work. From any other screen it is an ordinary Talk: the instance is not told
-the operator is at his Mac, and the answer carries no `delivery`. In Co-work the answer can
+the operator is at his Mac, and the answer carries no `delivery`; tags it writes anyway are taken out, and a `[note]`
+section after speech stays unspoken. In Co-work the answer can
 begin with `[done]` for a short confirmation, `[voice]` for speech, or `[note]` for reading later. A later `[note]`
 starts a section for reading. A later `[voice]` or `[done]` resumes speech. A standalone leading `[note]` leaves the
 full text available if the operator chooses to hear it in Talk.
