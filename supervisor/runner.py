@@ -2935,6 +2935,7 @@ class Warm:
                 self.wanted -= 1
 
     def _reply(self, request, on_event, on_start, on_wait, cancelled, warming, waited):
+        asked = None                                # the preparation stopped for this reply
         while not self.lock.acquire(timeout=0 if warming else 0.5):
             if warming:
                 return Warm.BUSY
@@ -2943,8 +2944,8 @@ class Warm:
             # What a preparation does the reply would do itself, so it may finish; one that hangs (the embedding service)
             # must not hold the reply it is for.
             stop, over = self.stop_preparing, time.monotonic() - waited > WARM_PREPARE_GRACE_S
-            if stop and over:
-                self.stop_preparing = None
+            if stop and over and stop is not asked:
+                asked = stop                        # never cleared here: by now it may be the next preparation's
                 log(f"{self.name}: warm {self.talk_id}: its preparation is stopped, a reply waits for it")
                 stop()
         try:

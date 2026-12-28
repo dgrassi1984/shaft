@@ -462,7 +462,7 @@ class WarmRunTest(WarmFixture, unittest.TestCase):
         with mock.patch.object(runner, "WARM_STOP_GRACE_S", grace), mock.patch.object(runner, "WARM_END_S", 0.5):
             t = threading.Thread(target=ask, daemon=True)
             t.start()
-            self.assertTrue(wait_for(lambda: stops))
+            self.assertTrue(wait_for(lambda: s.requests == 2))   # past the last look before the write
             time.sleep(0.5)
             then(stops[0], pid)
             t.join(10)
@@ -519,18 +519,39 @@ class WarmRunTest(WarmFixture, unittest.TestCase):
     def test_a_failed_replys_error_is_not_hidden_by_its_clean_up(self):
         """Bug guarded (Codex review): the clean-up's own error was raised in place of why the reply failed."""
         s = self.warm()
-        end, failed = s._end_process, []
+        end, failed, pids = s._end_process, [], []
 
         def once(why):
+            end(why)
             if not failed:
                 failed.append(why)
                 raise OSError("disk full")
-            end(why)
         with mock.patch.object(runner, "WARM_END_S", 0.5), mock.patch.object(s, "_end_process", once), \
                 self.assertRaises(KeyError):
-            self.ask(s, "hello", lambda ev: {}["text"])
+            self.ask(s, "hello", lambda ev: pids.append(s.proc.pid) or {}["text"])
+        self.assertFalse(alive(pids[0]))
         self.assertTrue(any("disk full" in line for line in self.logged))
         self.assertFalse(runner.is_busy(self.name))
+
+    def test_a_waiting_reply_leaves_the_next_preparations_stop_in_place(self):
+        """Bug guarded (Codex review): a reply that stopped one preparation cleared the Stop of whichever ran by then, so
+        nothing could stop that one if it hung."""
+        s, stopped, cancelled = self.warm(), [], threading.Event()
+        later = lambda: stopped.append("later")
+        s.stop_preparing = lambda: (stopped.append("first"), setattr(s, "stop_preparing", later))
+        s.lock.acquire()
+        with mock.patch.object(runner, "WARM_PREPARE_GRACE_S", 0):
+            t = threading.Thread(target=lambda: s.reply({"messages": []}, lambda ev: None, cancelled=cancelled.is_set))
+            t.start()
+            try:
+                self.assertTrue(wait_for(lambda: "later" in stopped))
+                time.sleep(1.2)
+                self.assertIs(s.stop_preparing, later)
+            finally:
+                cancelled.set()
+                t.join(5)
+                s.lock.release()
+        self.assertEqual(stopped, ["first", "later"])          # each asked once
 
     def test_closing_a_session_stops_a_preparation_that_hangs(self):
         """Bug guarded (Codex review): with another model picked, the next turn closed this session first, and waited for
