@@ -52,8 +52,8 @@ class CorrectionKindsTest(unittest.TestCase):
     def test_order_checks_label_updates_as_changes(self):
         items = corrections._fold(_rec("k1217-0900-1", "2026-12-17T09:00:00", "update"))
         update = items["k1217-0900-1"]
-        self.assertIn("what changed: w", orders.case("Draft", [], [update]))
-        self.assertEqual(json.loads(superseded.case(update, "Draft", []))["the rule"]["what changed"], "w")
+        self.assertIn("what was wrong or changed: w", orders.case("Draft", [], [update]))
+        self.assertEqual(json.loads(superseded.case(update, "Draft", []))["the rule"]["what was wrong or changed"], "w")
 
 
 if __name__ == "__main__":

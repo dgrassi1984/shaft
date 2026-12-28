@@ -182,7 +182,7 @@ def case(rule: dict, content: str, words: list[dict]) -> str:
     else:
         # The operator's words determine how long the rule applies.
         shown = {"kind": "a correction: lasting, or about one thing, as his words say", "given at": rule["when"],
-                 orders.correction_label(rule): rule["what_was_wrong"], "what the operator said": rule["what_operator_said"]}
+                 orders.CORRECTION_LABEL: rule["what_was_wrong"], "what the operator said": rule["what_operator_said"]}
     return json.dumps({
         "the rule": shown, "the content": content,
         "what the operator wrote since": [

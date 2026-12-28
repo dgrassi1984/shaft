@@ -677,8 +677,8 @@ what was wrong or changed, and what the operator said. The required kind is `mis
 given what the instance could have known, `revision` for an edit to a draft in progress, or `update`
 for a new instruction, changed plan or preference, or newer fact. Older rows without a kind read as
 mistakes. The model links the same correction of the same kind within seven days with `reopens`.
-Recording an update looks for related current facts, notes, skills and self-model passages to reconcile
-in the next cycle or sleep. Sleep can close the update with the resulting fact as evidence.
+Recording an update names the current facts, notes and skills whose words are closest, to reconcile with it (and with
+the self-model) in the next cycle or sleep. Sleep can close the update with the resulting fact as evidence.
 Live and sleep prompts show open items and the seven-day reopened count for mistakes, including
 an error line if the ledger cannot be read. Tool arguments are typed back to their schema first (`tools.coerce_args`:
 a model that sends `"null"` or `"120"` as text gets JSON null or 120), a refusal names the field and the value it got,
