@@ -50,6 +50,8 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/chatmodel.py` | `Refused` | `display_name`, `pick`, `key`, `env`, `shown`, `menu` |
 | `supervisor/claude_notes.py` | `Refused` | `granted`, `instances`, `secret_values`, `scrub`, `send` |
 | `supervisor/claudecli.py` | `Channel` | `serves`, `models`, `home`, `child_env`, `login_status`, `efforts` |
+| `supervisor/cloud.py` | `Unavailable` | `is_cloud`, `live`, `grant`, `devices`, `set_grant`, `shown`, `offered`, `usable`, `ready`, `call` |
+| `supervisor/cloud_format.py` | `Bad` | `server`, `local_name`, `check`, `device_id`, `shown`, `wire`, `made_values`, `fresh`, `fill`, `words`, `derived`, `arguments`, `aes`, `topics`, `message`, `at`, `answer`, `rehearse` |
 | `supervisor/cloudllm.py` | `CloudError` | `fallback_label`, `custom_price`, `daily_cap`, `billed`, `usd`, `prompt_size`, `spent_today`, `to_anthropic`, `claude_thinking`, `from_anthropic`, `complete`, `openrouter_reasoning`, `decide`, `openrouter_stream`, `custom_stream`, `as_sse`, `efforts` |
 | `supervisor/coder.py` | `CoderError` | `spent_today`, `write`, `check_targets`, `test_in_scratch`, `delegate` |
 | `supervisor/codexcli.py` | `CodexFailure`, `CodexClosed`, `CodexSecurity`, `Channel`, `LoginStopped` | `serves`, `find_bin`, `bin_source`, `bin_error`, `login_env`, `models`, `rate_limit`, `outage`, `report_failure`, `report_success`, `device_login`, `efforts` |
@@ -72,6 +74,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/deck.py` | `Missing`, `Changed` | `image_path`, `is_deck`, `state`, `image`, `header_policy`, `assemble`, `page`, `summary`, `edit`, `looking` |
 | `supervisor/deck_history.py` | — | `lock`, `writing`, `record`, `log_error`, `record_best_effort`, `versions`, `version`, `restore`, `record_changes`, `operator_only`, `pending`, `deleted`, `renamed`, `document_renamed`, `forget_document`, `take_notices`, `put_back_notices`, `deliver_cycle` |
 | `supervisor/delete.py` | `Refused`, `Edit`, `Found` | `own_files`, `shared_edits`, `find`, `archive`, `delete` |
+| `supervisor/delivery_tags.py` | `Parts`, `Stream` | `split`, `leading_prefix`, `shown_offset` |
 | `supervisor/deploy.py` | `StepFailed`, `Waiting`, `AlreadyRunning` | `preflight`, `fetch`, `step_main`, `step_template`, `update`, `scheduler`, `services`, `verify`, `run`, `check` |
 | `supervisor/dictate_worker.py` | — | `main` |
 | `supervisor/dictation.py` | `Refused` | `hints`, `check_clip`, `warm`, `transcribe` |
@@ -123,7 +126,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/listen_worker.py` | `Progress`, `Engines` | `hints`, `calendar_event`, `speaker_caps`, `recover`, `recorder_problems`, `process_next`, `main` |
 | `supervisor/localmodel.py` | — | `server_of`, `is_service`, `pinned_by`, `idle_exit_due`, `answers`, `plist`, `pack_problem`, `ensure`, `down_problem` |
 | `supervisor/location.py` | `Refused` | `check`, `record`, `forget`, `set_background`, `background`, `reports`, `state`, `text` |
-| `supervisor/logins.py` | `NotReady`, `Changed` | `is_login`, `recipe`, `digest`, `needs`, `uses`, `propose`, `fill`, `sound`, `state`, `shown`, `describe`, `secrets_of`, `mask_text`, `masked`, `packed`, `at`, `shape`, `ended`, `plain_http_allowed`, `session`, `stored`, `same_use`, `attach` |
+| `supervisor/logins.py` | `NotReady`, `NoAnswer`, `Changed` | `is_login`, `recipe`, `digest`, `needs`, `uses`, `propose`, `fill`, `cloud_values`, `sound`, `state`, `shown`, `describe`, `secrets_of`, `mask_text`, `masked`, `packed`, `at`, `shape`, `ended`, `plain_http_allowed`, `session`, `stored`, `same_use`, `attach` |
 | `supervisor/loudness.py` | `Leveler` | — |
 | `supervisor/mail.py` | `NotVisible`, `HistoryExpired` | `labels`, `label_id`, `visible`, `get_thread`, `row`, `search`, `history_now`, `history`, `header`, `attachments`, `body_text`, `sender_line`, `render`, `pick_attachment`, `attachment_bytes`, `reply_defaults`, `build_message`, `create_draft`, `update_draft`, `label_message`, `draft_message_id`, `draft_message`, `draft_full`, `draft_thread_has_mail`, `draft_pages`, `read_draft`, `send_draft`, `find_sent`, `parse_addresses`, `draft_fields`, `draft_differences`, `draft_reply`, `draft_attachment_parts`, `draft_attachment_data`, `draft_attachment_name`, `draft_attachment_index`, `recipient_list`, `edit_draft` |
 | `supervisor/mail_card.py` | `Changed`, `Unknown` | `card_text`, `register`, `post`, `replaced`, `refresh`, `validate`, `differs`, `send`, `sent_note`, `shown` |
@@ -144,6 +147,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/migrate.py` | `Stop`, `Step`, `Runner` | `command` |
 | `supervisor/mind.py` | `MindError` | `minds_dir`, `store`, `exists`, `git`, `init`, `head`, `require`, `commit`, `at`, `files`, `archive`, `show`, `log`, `backfill`, `check`, `check_every_commit`, `cutover`, `guard_project`, `describe` |
 | `supervisor/modelcall.py` | `Answer`, `Call`, `ModelCallError`, `InvalidAnswer`, `NoAnswerYet` | `available`, `reads_images`, `ask`, `valid`, `codex_channel` |
+| `supervisor/mqtt.py` | `Lost`, `Refused`, `NotAllowed`, `Session` | `public_addresses`, `context`, `dial`, `packet` |
 | `supervisor/nightreplay.py` | `Meter` | `path`, `rows`, `night_of`, `eligible`, `due`, `picks`, `original_cost`, `hint_text`, `judge_model`, `run`, `record_failure`, `record_text`, `stats_lines` |
 | `supervisor/notices.py` | `Notice`, `Delivery` | `shipped`, `baseline`, `discard_baseline` |
 | `supervisor/opconfig.py` | `Refused` | `backend_label`, `backend`, `model_choices`, `base_url_for`, `model_efforts`, `effort_choices`, `fields`, `voice_mode`, `coupled`, `set_values`, `drive`, `set_drive`, `config_command`, `drive_command` |
@@ -196,6 +200,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/ssh.py` | `Refused`, `Result` | `check_label`, `check_host`, `check_port`, `check_user`, `check_host_key`, `fingerprint`, `hosts`, `get`, `resolve`, `keys_dir`, `scan`, `add`, `remove`, `set_mode`, `trust`, `execute`, `test`, `remote_path`, `get_command`, `put_command`, `log_path`, `logged`, `runs`, `shown` |
 | `supervisor/ssh_card.py` | — | `visible`, `card_text`, `propose`, `claim`, `told` |
 | `supervisor/superseded.py` | — | `is_his`, `lines`, `words_since`, `case`, `look`, `history` |
+| `supervisor/surface.py` | — | `parse`, `web` |
 | `supervisor/surprise.py` | — | `flag`, `kind_of`, `episodes`, `events`, `recurrence`, `cycles`, `baseline`, `report`, `command`, `inward`, `fold`, `ledger`, `disposition`, `disposition_text`, `p2_class`, `stats_lines`, `write_ledger`, `coin_comparison`, `m5_report`, `m5_command` |
 | `supervisor/tabs.py` | `ActionError` | `hostname`, `visible`, `openable`, `unavailable`, `access`, `link`, `browsers`, `work`, `answer`, `open_page`, `close`, `call`, `controls`, `remember`, `foreign` |
 | `supervisor/tailnet.py` | — | `parse`, `host_port`, `now`, `not_live`, `keys_for`, `access`, `change`, `command` |
@@ -271,6 +276,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_chat_whatsapp_drafts.py` | `SendingChat`, `WriteListTest`, `OutboxTest`, `DraftBrokerTest`, `DraftCardAnswerTest`, `DraftPromptTest` | — |
 | `supervisor/tests/test_claude_notes.py` | `NotesTest`, `McpTest` | — |
 | `supervisor/tests/test_claudecli.py` | `DummyBridge`, `ChannelTest`, `MappingTest`, `WiringTest` | `body` |
+| `supervisor/tests/test_cloud.py` | `Response`, `HTTPS`, `CloudTest` | `key_recipe`, `md5`, `wire_json`, `cipher`, `frame`, `request_body`, `answer_frame`, `mqtt_text`, `packet`, `receive`, `audit_connect`, `home_auth` |
 | `supervisor/tests/test_coder_providers.py` | `Loopback`, `Case`, `OpenAIToolsTest`, `CodexTest`, `CredentialTest` | `openai_reply` |
 | `supervisor/tests/test_codex_wiring.py` | `Case`, `BrokerTest`, `ModelsTest`, `AccountingTest`, `CLITest` | `reply`, `iter_stream` |
 | `supervisor/tests/test_codexcli.py` | `CodexDiscoveryTest`, `CodexLogRetentionTest`, `RateLimitsTest`, `ChannelTest` | `body`, `assistant` |
@@ -301,6 +307,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_deck_export.py` | `DeckExportTests` | — |
 | `supervisor/tests/test_deck_runtime.py` | `DeckRuntimeTests` | — |
 | `supervisor/tests/test_deliveries_6.py` | `DeliveriesTest` | `message` |
+| `supervisor/tests/test_delivery_tags.py` | `DeliveryTagsTest` | — |
 | `supervisor/tests/test_deploy.py` | `FakeServices`, `FakeClock`, `DeployTest`, `TemplateTagConventionTest` | `git`, `commit` |
 | `supervisor/tests/test_dictation.py` | `DictationTest` | `clip` |
 | `supervisor/tests/test_distinct.py` | `StripTest`, `ScoreTest`, `DistinctEndToEndTest` | `pairs_with`, `texts_in`, `clean`, `verdict` |
@@ -498,6 +505,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_stats_rebuild.py` | `Clock`, `StatsRebuildTest` | `fixture`, `benchmark` |
 | `supervisor/tests/test_superseded.py` | `SupersededTest` | `passes` |
 | `supervisor/tests/test_supervision.py` | `BrokerTest`, `DnsRebindingTest`, `EnforcementTest`, `StatsTest`, `CloudTranslationTest`, `RunToolTest`, `AgentEnvironmentTest`, `AgentPythonOnPathTest`, `SymlinkEscapeTest`, `FinetuneGuardTest`, `ProbationTest` | — |
+| `supervisor/tests/test_surface.py` | `ParseTest`, `ChatSurfaceTest`, `ApiSurfaceTest`, `PrepareSurfaceTest` | — |
 | `supervisor/tests/test_surprise.py` | `Fixture`, `RuleAndFoldContractTest`, `PredictionLoopTest`, `QueueGuardTest`, `CuriosityDrawTest`, `SleepDispositionTest` | — |
 | `supervisor/tests/test_surprise_judge.py` | `SurpriseJudgeTest` | — |
 | `supervisor/tests/test_surprise_ledger.py` | `LedgerTest` | — |
