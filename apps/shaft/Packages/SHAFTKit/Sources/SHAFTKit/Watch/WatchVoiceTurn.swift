@@ -5,8 +5,8 @@ import Foundation
 ///
 /// watchOS has no speech recogniser, so what was said is known only once the iPhone has had the whole utterance
 /// transcribed. An interruption cannot wait for that: a voice over the reply holds the reply at once, and the held reply
-/// goes on if it was no interruption. What tells is the sound itself: its own voice stops when the reply is held, yours
-/// goes on. Only a sound that ends with the hold (a short word, or its own voice) is judged by its words.
+/// goes on from there if it was no interruption: a cough or a laugh, however long, or its own voice (issue 543). Its own
+/// voice stops when the reply is held, yours goes on: then its words are yours even if they are the reply's.
 struct WatchVoiceTurn: Sendable {
     enum State: Equatable, Sendable {
         case listening
@@ -24,6 +24,8 @@ struct WatchVoiceTurn: Sendable {
         case begin
         /// It ended: have it transcribed, and answer with `heard`.
         case finish
+        /// It had ended, but you go on while the iPhone does not answer: what you say now belongs to it.
+        case goOn
         /// It was no speech: forget it.
         case drop
         case holdSpeech, resumeSpeech, stopSpeech
@@ -40,7 +42,16 @@ struct WatchVoiceTurn: Sendable {
     /// The reply is held since then, for this utterance, and how much voice went on after it.
     private var heldAt: TimeInterval?
     private var afterHold: TimeInterval = 0
-    /// It ended with the hold: its words say whose it was.
+    /// The reply waits for what was said: it goes on if that was nothing.
+    private var held = false
+    /// The iPhone does not answer (with the wrist down watchOS may refuse the way to it). A pause then ends nothing: all
+    /// you say is one utterance until it answers, as nothing is taken while one is transcribed.
+    private var unanswered = false
+    /// A new voice while the last utterance is transcribed: when it began and was last heard, and its length. It goes on
+    /// with that one while the iPhone does not answer, and is a new utterance if the reply waited for that one and it was
+    /// nothing.
+    private var next: (began: TimeInterval, last: TimeInterval, voiced: TimeInterval)?
+    /// It ended with the hold, so its words may be the reply's own.
     private var doubtful = false
     /// It began over the reply; and the reply ended meanwhile, so there is nothing to go on with.
     private(set) var overReply = false
@@ -78,7 +89,15 @@ struct WatchVoiceTurn: Sendable {
         meter.hear(level: level, endingAt: at)
         let voice = meter.voicedUntil == at
         switch state {
-        case .understanding, .waiting:
+        case .understanding:
+            if stuck {
+                next = nil
+            } else if voice {
+                if let last = next?.last, at - last > Self.gap, next?.voiced ?? 0 < Self.onsetOverSpeech { next = nil }
+                next = (next?.began ?? at, at, (next?.voiced ?? 0) + Self.frameS)
+            }
+            return goOn()
+        case .waiting:
             return []
         case .listening, .speaking:
             let over = state == .speaking
@@ -92,6 +111,7 @@ struct WatchVoiceTurn: Sendable {
             state = .hearing
             guard over else { return [.begin] }
             heldAt = at
+            held = true
             overReply = true
             return [.holdSpeech, .begin]
         case .hearing:
@@ -99,33 +119,91 @@ struct WatchVoiceTurn: Sendable {
             if let heldAt {
                 if voice, at - heldAt > Self.tail { afterHold += Self.frameS }
                 if afterHold >= Self.yours {
-                    self.heldAt = nil
-                    return [.stopSpeech]
+                    self.heldAt = nil                    // no longer its own voice: the longer pause ends it
+                    return []
                 }
                 guard at - last >= Self.doubtfulEnd else { return [] }
                 doubtful = true
             } else {
-                guard at - last >= Self.endpoint || at - (began ?? at) >= Self.longest else { return [] }
+                guard at - last >= Self.endpoint && !unanswered || isFull else { return [] }
             }
             state = .understanding
             return [.finish]
         }
     }
 
-    /// What the utterance said: nil when it could not be transcribed.
+    /// The iPhone did not answer. False when what was said may be no speech at all: the held reply does not wait for that.
+    mutating func phoneSilent() -> (kept: Bool, actions: [Action]) {
+        guard state == .hearing || state == .understanding && !doubtful else { return (false, []) }
+        unanswered = true
+        return (true, goOn())
+    }
+
+    /// The iPhone answers again: a pause ends your turn as before.
+    mutating func phoneAnswered() { unanswered = false }
+
+    /// As long as a turn can be: it ends here, whether or not the iPhone answers, and nothing more is taken.
+    private var isFull: Bool { now - (began ?? now) >= Self.longest }
+
+    /// Nothing more of what you say is kept until the iPhone answers.
+    var stuck: Bool { unanswered && state == .understanding && isFull }
+
+    /// When your voice was last heard in the turn under way.
+    var voicedAt: TimeInterval? { state == .hearing ? last : nil }
+
+    /// The words of what did not get there are back, while you may just have begun to go on: those words are then not all.
+    mutating func wordsBack() -> [Action] {
+        guard let next else { return [] }
+        return goOn(after: now - next.last <= Self.gap ? 0 : Self.onset)
+    }
+
+    private mutating func goOn(after onset: TimeInterval = Self.onset) -> [Action] {
+        guard unanswered, state == .understanding, !doubtful, !isFull, let next, next.voiced >= onset else { return [] }
+        last = next.last
+        self.next = nil
+        state = .hearing
+        return [.goOn]
+    }
+
+    /// The iPhone refused what is being said (what was said is answered with `heard`): it is lost, and it is your turn
+    /// again.
+    mutating func refused() -> [Action] {
+        guard state == .hearing else { return [] }
+        let stop: [Action] = held ? [.stopSpeech] : []
+        next = nil
+        forget()
+        state = .listening
+        return stop + [.drop]
+    }
+
+    /// What the utterance said: empty when there were no words in it, nil when it could not be transcribed.
     mutating func heard(_ text: String?) -> [Action] {
         guard state == .understanding else { return [] }
-        let doubtful = doubtful, overReply = overReply, replyOver = replyOver, peak = peak
+        let doubtful = doubtful, held = held, overReply = overReply, replyOver = replyOver, peak = peak
         forget()
         let words = Self.words(text ?? "")
-        if doubtful {
-            if words.isEmpty || isOwn(words) {
-                overSpeech = max(overSpeech, peak * 1.5)
-                state = replyOver ? .listening : .speaking
-                return [.resumeSpeech]
+        let noise = text != nil && words.allSatisfy(SpokenNoise.isNoise)
+        if held, noise || doubtful && (words.isEmpty || isOwn(words)) {
+            // What may be its own voice raises the mark; a loud cough written down as one must not make it deaf to you.
+            if doubtful, words.isEmpty || !noise { overSpeech = max(overSpeech, peak * 1.5) }
+            // A voice only just begun counts too: the reply must not go on over your first word.
+            if let next, next.voiced >= Self.onsetOverSpeech || now - next.last <= Self.gap {
+                began = next.began
+                last = next.last
+                voiced = next.voiced
+                self.held = true
+                self.overReply = true
+                self.replyOver = replyOver
+                self.next = nil
+                state = .hearing
+                return [.begin]
             }
+            next = nil
+            state = replyOver ? .listening : .speaking
+            return [.resumeSpeech]
         }
-        let stop: [Action] = doubtful ? [.stopSpeech] : []
+        next = nil
+        let stop: [Action] = held ? [.stopSpeech] : []
         guard let text, !words.isEmpty, !(overReply && Self.stopWords.contains(words.joined(separator: " "))) else {
             state = .listening
             return stop
@@ -156,27 +234,33 @@ struct WatchVoiceTurn: Sendable {
         }
     }
 
-    /// The sound broke off for a moment and opens again by itself: what you were saying is lost, and the rest goes on.
+    /// The sound broke off, and opens again by itself: what you said so far is kept, and what you say then goes on with
+    /// it. A voice over the reply that may be the reply's own is not.
     mutating func soundBroke() -> [Action] {
         meter = VoiceActivityMeter()
-        guard state == .hearing else {
-            // What was said is whole, or it is not your turn.
-            if state == .listening || state == .speaking { forget() }
-            return []
+        switch state {
+        case .listening, .speaking: forget()
+        case .understanding, .waiting: break
+        case .hearing:
+            guard heldAt == nil else {
+                forget()
+                state = .listening
+                return [.stopSpeech, .drop]
+            }
+            last = now                      // the pause that ends it is counted in the sound that comes back
+            guard held else { return [] }
+            replyOver = true                // it does not come back, even if this was only a cough
+            return [.stopSpeech]
         }
-        let stop: [Action] = overReply ? [.stopSpeech] : []
-        forget()
-        state = .listening
-        return stop + [.drop]
+        return []
     }
 
-    /// The sound was taken away (another app, a call): whatever was being said is lost.
+    /// The sound was taken away (another app, a call), and the reply with it, until you resume. What you said is kept.
     mutating func soundLost() -> [Action] {
-        let wasHearing = state == .hearing
-        if state != .waiting { state = .listening }
-        forget()
-        meter = VoiceActivityMeter()
-        return wasHearing ? [.drop] : []
+        let actions = soundBroke()
+        if state == .speaking { state = .listening }
+        if state == .understanding, held { replyOver = true }
+        return actions
     }
 
     private mutating func note(_ level: Float, at: TimeInterval) {
@@ -186,6 +270,9 @@ struct WatchVoiceTurn: Sendable {
         if state != .hearing { peak = max(peak, level) }
     }
 
+    /// How much of the sound so far an utterance that begins now needs from before it.
+    var before: TimeInterval { Self.preRoll + min(next.map { now - $0.began } ?? 0, Self.longest) }
+
     private mutating func forget() {
         began = nil
         voiced = 0
@@ -193,6 +280,7 @@ struct WatchVoiceTurn: Sendable {
         heldAt = nil
         afterHold = 0
         doubtful = false
+        held = false
         overReply = false
         replyOver = false
     }
@@ -201,7 +289,7 @@ struct WatchVoiceTurn: Sendable {
     private func isOwn(_ words: [String]) -> Bool {
         var rest = Self.words(spoken.joined(separator: " "))[...], missed = 0
         for (index, word) in words.enumerated() {
-            let cutShort = index == words.count - 1
+            let cutShort = index == words.count - 1 && !SpokenNoise.interrupting.contains(word)      // "no" is not "nobody"
             guard let found = rest.firstIndex(where: { $0 == word || cutShort && $0.hasPrefix(word) }) else {
                 missed += 1
                 continue

@@ -1304,7 +1304,10 @@ except for `why: "end"`, cleared or retried turns, or if Talk has since closed.
 
 - **Auth:** §1.2.
 - **Body:** `{"cid": str, "rows": [object]}`, at most 50 rows. Each row requires `kind` (`"barge"`, `"echo"`,
-  `"stop"` or `"add"`). Other retained fields are `state`, `heard`, `playing`, `route`, `words`, `matched`, `lag_s`,
+  `"stop"`, `"add"` or `"resume"`: a sound that was no word held the speech, which then went on). Other retained fields
+  are `state`, `heard`, `playing`, `route`, `words`, `matched`, `lag_s`, `held_s` (how long it was held), `confidence`
+  (the transcriber's, 0 to 1), `sound` and `sound_sure` (a cough, laugh or the like that the app's sound classifier
+  heard there, and how surely, 0 to 1), `decided` (`"words"` or `"sound"`: what settled it, on a row with `held_s`),
   `level_db`, `volume` and `at_s`. Strings are cut to 300 characters and numbers must be finite. Unknown keys are dropped.
 - **Response 200:** `{"kept": n}` with the number of rows saved. The server periodically trims to the latest 5000 rows in
   `voice_audio.jsonl` under the supervisor's state directory, with `ts`, `instance` and `chat` on each row.
@@ -4015,13 +4018,35 @@ prepares its thread here.
 accounts is listed once). Each has `key`, `title`, `start` and `end` (an ISO date-time in the server's zone, or for an
 all-day event (`all_day: true`) a date, the end excluded as Google gives it), `account`, `calendar_id`, `calendar` (its
 title), `color` (the calendar's, or null), `event_id`, `location` (or null), `people` (the others invited, at most 20),
-`response` (`accepted`, `declined`, `maybe`, `not answered`, or null when the operator is not invited), `join_url`
+`response` (`accepted`, `declined`, `maybe`, `not answered`, or null without an invitation response), `join_url`
 (as in §20.7), `recurring`, `muted` (its series opens no event thread for this instance), `thread_id` (this
 instance's open thread for the event, or null: a quiet thread nobody wrote in counts as none) and `meeting_id` (the
 latest recording Listen tied to the event, or null). `proposals` are the instances' pending calendar changes whose new
 start falls in the window (`id`, `instance`, `headline`, `title`, `start`, `end`, `all_day`, `calendar`), decided with
 §24. `problems` lists `{account, message, fix?}` for each account or calendar that could not be read; the rest is still
 listed. `accounts` is the number of signed-in Google accounts (0: nothing to show until one signs in).
+
+Each event also has `organizer` (`{name, email, me}`, or null), and `attendees` (up to 100 invited people, including
+the operator, each `{name, email, response, organizer, optional, me}`). Names and addresses may be null. The organiser
+has at least one of the two. `me` marks the signed-in account. The organiser comes first, then the operator, then
+people who accepted, answered maybe, have yet to answer, have an unknown response, or declined. Within each group,
+names or addresses sort without regard to case. Unknown responses are null. `attendee_counts` has integer `total`,
+`accepted`, `declined`, `maybe` and `not_answered` counts over all received people, even beyond the first 100.
+`attendees_hidden` is true if Google omitted attendees or the guest list is private on an event organised by
+someone else. `rooms` lists up to ten invited resource names or addresses.
+
+`meeting_url` is the join link or the event's own video conference link, or null. It can point to any service.
+`event_url` is the event's Google Calendar page on `www.google.com` or `calendar.google.com`, or null. `attachments`
+lists up to ten `{title, url}` links, the host standing in for a missing title. These links must use HTTPS and have a host, with no user
+credentials, whitespace, backslashes or control characters. They are at most 2048 characters.
+
+`description` is plain text or null and `description_cut` says whether it was shortened to 4000 characters
+(a location to 300), a web address at the cut kept whole.
+HTML becomes text with line breaks, bullets and decoded entities. Script and style content is dropped. An HTTP or
+HTTPS link shows its address if the link text differs from it. Text from the event loses control and bidirectional
+formatting characters, with newlines and tabs kept in descriptions. Single-line text has its whitespace collapsed
+and is limited to 200 characters, or 300 for a location. Clients accept any of these added fields missing or null
+when talking to an older server.
 
 `thread` returns the event's open thread of instance `n`, or opens one and records it in the instance's event-thread
 state as the pass does (so the pass never opens a second one), with a note giving the instance the event and asking

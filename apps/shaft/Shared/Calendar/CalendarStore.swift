@@ -218,6 +218,20 @@ enum AgendaItem: Identifiable {
         let finish = end.formatted(date: sameDay ? .omitted : .abbreviated, time: .shortened)
         return "\(start) – \(finish)"
     }
+
+    /// The day too, for a card shown away from its day: "Monday, Dec 28 · 10:00 – 10:30". An all-day event names its
+    /// last day, not the day after it that Google ends it on.
+    var dayAndTimeLabel: String {
+        guard let startDate else { return timeLabel }
+        let day = Date.FormatStyle.dateTime.weekday(.wide).month(.abbreviated).day()
+        let first = startDate.formatted(day)
+        guard allDay else { return "\(first) · \(timeLabel)" }
+        if let end = CalendarDate.parse(dates.end, allDay: true),
+           let last = CalendarDate.calendar.date(byAdding: .day, value: -1, to: end), last > startDate {
+            return "\(first) – \(last.formatted(day)) · \(timeLabel)"
+        }
+        return "\(first) · \(timeLabel)"
+    }
 }
 
 enum CalendarActionError: LocalizedError {

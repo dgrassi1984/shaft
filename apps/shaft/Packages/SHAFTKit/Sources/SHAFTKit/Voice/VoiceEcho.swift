@@ -16,6 +16,8 @@ struct SpokenTimeline: Sendable {
         var end: TimeInterval?
         /// How long it was held in all.
         var held: TimeInterval = 0
+        /// When it was, each time.
+        var pauses: [ClosedRange<TimeInterval>] = []
     }
 
     struct Match: Equatable {
@@ -31,6 +33,11 @@ struct SpokenTimeline: Sendable {
         var lag: TimeInterval?
         /// Words outside the matched subsequence, and the longest consecutive run of them.
         var others: [String] = []
+        /// Those of them that are not the beginning or the end of a longer word playing then either: how a leak is often
+        /// misheard ("mor" for "morbido"). A word people interrupt with always counts.
+        var strangers: [String] = []
+        /// Those that may be the same word being played, though it is not known closely enough when it was.
+        var doubtful: Set<String> = []
         var longestOther = 0
         var otherIndices: [Int] = []
 
@@ -86,6 +93,7 @@ struct SpokenTimeline: Sendable {
         guard let since = heldAt else { return }
         heldAt = nil
         for index in utterances.indices where utterances[index].end == nil {
+            utterances[index].pauses.append(since...max(since, at))
             let said = (since - utterances[index].start - utterances[index].held) / (pace ?? Self.usualPace)
             for word in utterances[index].words.indices where utterances[index].words[word].at > said {
                 utterances[index].words[word].held += at - since
@@ -110,8 +118,21 @@ struct SpokenTimeline: Sendable {
     }
 
     /// When it was playing, up to `now`, with the time a leak takes to be heard: sound then may be its own.
+    /// Nothing was while it was held: what you said then is yours alone.
     func played(until now: TimeInterval) -> [ClosedRange<TimeInterval>] {
-        utterances.map { $0.start...max($0.start, min(now, ($0.end ?? now) + Self.latest)) }
+        utterances.flatMap { utterance in
+            var pauses = utterance.pauses
+            if let heldAt, utterance.end == nil { pauses.append(heldAt...max(heldAt, now)) }
+            var from = utterance.start, ranges: [ClosedRange<TimeInterval>] = []
+            for pause in pauses {
+                ranges.append(from...max(from, min(now, pause.upperBound, pause.lowerBound + Self.latest)))
+                from = pause.upperBound
+            }
+            if from < now || ranges.isEmpty {
+                ranges.append(from...max(from, min(now, (utterance.end ?? now) + Self.latest)))
+            }
+            return ranges
+        }
     }
 
     /// How a transcriber's result compares with what was playing while it was said.
@@ -121,6 +142,7 @@ struct SpokenTimeline: Sendable {
         var match = Match(words: heard.count)
         guard !heard.isEmpty, !utterances.isEmpty else {
             match.others = heard
+            match.strangers = heard
             match.longestOther = heard.count
             match.otherIndices = Array(heard.indices)
             return match
@@ -179,6 +201,14 @@ struct SpokenTimeline: Sendable {
             }
         }
         match.others.reverse()
+        for index in match.otherIndices {
+            let word = heard[index], said = times?[index] ?? min(from, until)...until
+            let then = played.filter { said.upperBound >= $0.from - Self.earliest && said.lowerBound <= $0.to + Self.latest }
+            if then.contains(where: { $0.text == word }) { match.doubtful.insert(word) }
+            if VoiceTurn.interrupting.contains(word) || !then.contains(where: {
+                $0.text.count > word.count && ($0.text.hasPrefix(word) || $0.text.hasSuffix(word))
+            }) { match.strangers.append(word) }
+        }
         match.otherIndices.reverse()
         // Every one of the first words found, up to the first that is not.
         while match.leading < heard.count, best[match.leading + 1][played.count].count == match.leading + 1 {
@@ -196,7 +226,7 @@ struct SpokenTimeline: Sendable {
 
     /// When each word of an utterance may have been played: exact in proportion for one heard whole, else at the pace.
     private func played(_ utterance: Utterance) -> [(text: String, from: TimeInterval, to: TimeInterval)] {
-        utterance.words.map { word in
+        utterance.words.compactMap { word in
             if let end = utterance.end {
                 let at = utterance.start + word.held
                     + (end - utterance.start - utterance.held) * min(1, word.at / utterance.length)
@@ -204,7 +234,9 @@ struct SpokenTimeline: Sendable {
             }
             let spread = pace == nil ? Self.unknownSpread : Self.knownSpread
             let after = word.at * (pace ?? Self.usualPace)
-            return (word.text, utterance.start + word.held + after / spread, utterance.start + word.held + after * spread)
+            let from = utterance.start + word.held + after / spread, to = utterance.start + word.held + after * spread
+            guard let heldAt else { return (word.text, from, to) }
+            return from > heldAt ? nil : (word.text, from, min(to, heldAt))       // held: nothing after that was played
         }
     }
 }
@@ -212,7 +244,7 @@ struct SpokenTimeline: Sendable {
 /// One thing the microphone heard while the instance spoke, or just after: kept on the server (§6.6), to tell from a real
 /// iPhone what is its own voice and what is yours.
 public struct VoiceSoundRow: Sendable, Equatable, Encodable {
-    public enum Kind: String, Sendable, Encodable { case barge, echo, stop, add }
+    public enum Kind: String, Sendable, Encodable { case barge, echo, stop, add, resume }
 
     public var kind: Kind
     public var state: String
@@ -221,6 +253,13 @@ public struct VoiceSoundRow: Sendable, Equatable, Encodable {
     public var words: Int
     public var matched: Int
     public var lag_s: Double?
+    /// `resume`: how long the speech was held before it went on, and how sure the transcriber was of what it had heard.
+    public var held_s: Double?
+    public var confidence: Double?
+    /// `HeardSound`: what the sound was, when it was no speech, how surely, and whether that settled it or the words did.
+    public var sound: String?
+    public var sound_sure: Double?
+    public var decided: String?
     /// Filled in by the session: the audio route, the microphone's level and the playback volume then.
     public var route: String?
     public var level_db: Double?

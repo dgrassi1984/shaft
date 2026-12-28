@@ -840,7 +840,8 @@ final class CoworkSession {
         let now = VoiceClock.now()
         if speechInterruption != nil {
             let name = livePlayback.flatMap { liveReplies[$0.id]?.target.instance } ?? deliveries.first?.target.instance ?? instance
-            if speechInterruption?.shouldStop(for: event, name: name, ownVoice: ownVoice) == true {
+            if speechInterruption?.shouldStop(for: event, name: name, ownVoice: ownVoice,
+                                                 sounds: source?.0.sounds(after: now - HeardSound.keptS) ?? []) == true {
                 lastHeard = now
                 interruptDelivery()
                 routeDelivery(at: now)

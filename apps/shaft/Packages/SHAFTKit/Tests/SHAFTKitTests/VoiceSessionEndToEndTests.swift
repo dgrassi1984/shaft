@@ -353,6 +353,48 @@ final class VoiceSessionEndToEndTests: XCTestCase {
         print("e2e barge-in:", log.all.map { String(format: "%.2f %@", $0.at - log.all[0].at, $0.what) })
     }
 
+    /// Issue 543: a hum over the speech stopped it for good. It waits and goes on from there: no sentence twice or lost,
+    /// nothing sent, nothing stopped on the server.
+    func testAHumWhileItSpeaksPausesItAndItGoesOn() async throws {
+        let log = Log()
+        let (session, client) = try await session([
+            (try spokenFile("Tell me the long story now."), at: 0.5),
+            (try spokenFile("hmm", voice: "Daniel"), at: 10),
+        ], log: log)
+        defer { Task { await session.end() } }
+        try await wait(90, "the whole story spoken") { log.first("finish Lantern number 10 ") != nil && session.state == .listening }
+        let what = log.all.map(\.what)
+        XCTAssertNil(log.first("stopAll"), "\(what)")
+        XCTAssertEqual(what.filter { $0.hasPrefix("hold ") }, ["hold on", "hold off"])
+        for n in 1...10 {
+            XCTAssertEqual(what.filter { $0.hasPrefix("start Lantern number \(n) ") }.count, 1, "sentence \(n) once")
+        }
+        let on = try XCTUnwrap(log.first("hold on")), off = try XCTUnwrap(log.first("hold off"))
+        XCTAssertLessThan(off - on, 1.5, "it goes on soon after the quiet")
+        let turns = try await spokenTurns(client)
+        XCTAssertEqual(turns.count, 1, "\(turns.map(\.text))")
+        print("e2e hum: held \(String(format: "%.2f", off - on)) s;", log.all.map { String(format: "%.2f %@", $0.at - log.all[0].at, $0.what) })
+    }
+
+    /// Issue 543, the other side: one short word still stops it.
+    func testNoWhileItSpeaksStopsIt() async throws {
+        let log = Log()
+        let (session, client) = try await session([
+            (try spokenFile("Tell me the long story now."), at: 0.5),
+            (try spokenFile("no", voice: "Daniel"), at: 10),
+        ], log: log)
+        defer { Task { await session.end() } }
+        try await wait(40, "the speech to stop") { log.first("stopAll") != nil }
+        XCTAssertNil(log.first("start Lantern number 10 "))
+        var turns: [UserItem] = []
+        for _ in 0..<100 where turns.count < 2 {
+            try await Task.sleep(for: .milliseconds(100))
+            turns = try await spokenTurns(client)
+        }
+        XCTAssertTrue(turns.last?.text.lowercased().hasPrefix("no") ?? false, "\(turns.map(\.text))")
+        print("e2e no:", log.all.map { String(format: "%.2f %@", $0.at - log.all[0].at, $0.what) })
+    }
+
     /// Words that begin with "add" while it speaks: the speech waits and goes on from there, nothing is stopped or
     /// lost, and what you said reaches the server in the same conversation.
     func testAddingWhileItSpeaksHoldsTheSpeechAndGoesOn() async throws {

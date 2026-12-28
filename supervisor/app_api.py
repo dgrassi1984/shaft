@@ -1693,7 +1693,9 @@ def _voice_utf8(value: str) -> None:
         raise Refusal(400, "bad_request", "Voice strings must be valid UTF-8.") from None
 
 
-VOICE_LOG_FIELDS = ("kind", "state", "heard", "playing", "route", "words", "matched", "lag_s", "level_db", "volume", "at_s")
+VOICE_LOG_KINDS = ("barge", "echo", "stop", "add", "resume")
+VOICE_LOG_FIELDS = ("kind", "state", "heard", "playing", "route", "words", "matched", "lag_s", "held_s", "confidence", "sound",
+                    "sound_sure", "decided", "level_db", "volume", "at_s")
 
 
 def _voice_log(req: Request, n: str) -> Response:
@@ -1711,8 +1713,8 @@ def _voice_log(req: Request, n: str) -> Response:
         raise Refusal(400, "bad_request", "rows is a list of at most 50 audio observations.")
     kept = []
     for row in rows:
-        if not isinstance(row, dict) or row.get("kind") not in ("barge", "echo", "stop", "add"):
-            raise Refusal(400, "bad_request", "Each row needs a kind: barge, echo, stop or add.")
+        if not isinstance(row, dict) or row.get("kind") not in VOICE_LOG_KINDS:
+            raise Refusal(400, "bad_request", "Each row needs a kind: barge, echo, stop, add or resume.")
         clean = {}
         for k in VOICE_LOG_FIELDS:
             if k not in row:

@@ -542,7 +542,10 @@ its breath: if your voice goes on, or what was heard is not the reply's own word
 turn; otherwise it goes on from where it was. "Stop" or "basta" alone only stops it. What you say while the instance is
 still thinking is not taken. The turns are decided in SHAFTKit's `Watch/WatchVoiceTurn.swift` from sound levels, so they
 are tested without a microphone; `watchOS/WatchVoiceAudio.swift` records and plays through one engine for the system's
-echo cancellation. **Dictate** is the single turn with the watch's own dictation.
+echo cancellation. With the wrist down watchOS may refuse the way to the iPhone, so what you say is kept until its words
+are back (`Watch/WatchVoiceUpload.swift`): the watch taps your wrist, asks again every two seconds and when it is raised,
+and takes all you say meanwhile as one turn, up to 100 seconds. It taps again and says so when nothing more fits. A break
+in the sound, or a call, keeps what you had said too. **Dictate** is the single turn with the watch's own dictation.
 
 To send messages away from your iPhone, turn on **Apple Watch without iPhone** in the Mac app's Server settings.
 Keep SHAFT open on the paired Mac and sign in to the same iCloud account on the Mac and Apple Watch. After enabling

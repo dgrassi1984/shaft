@@ -216,6 +216,12 @@ private struct WatchConversationView: View {
                     }
                 }
             }
+            if voice.phoneSilent {
+                Label(voice.full ? "Your iPhone isn't answering. What you said is kept, but nothing more until it answers."
+                          : "Your iPhone isn't answering. Go on: what you say is kept and sent when it does.",
+                      systemImage: "iphone.slash")
+                    .font(.caption2).foregroundStyle(.orange)
+            }
             if let said = voice.said {
                 Text(said).font(.caption2).foregroundStyle(.secondary)
             }

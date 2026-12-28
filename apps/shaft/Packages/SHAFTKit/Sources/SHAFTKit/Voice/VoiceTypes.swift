@@ -32,7 +32,7 @@ public struct VoiceTuning: Sendable, Equatable, Codable {
     public var endpointS: TimeInterval
     /// Your turn is sent when you pause (`endpointS`). Off: only Send sends it, however long you pause.
     public var autoSend: Bool
-    /// Words of yours, heard while the instance thinks or speaks, that stop its speech (barge-in).
+    /// Words of yours, heard while the instance speaks, that stop it at once whatever they are (barge-in).
     public var bargeWords: Int
     /// No answer text and no tool for this long: the waiting sound starts, and a status that tells something is read.
     /// A tool still running after `fillerS × 3`: its name is read. At most one such line every `fillerS × 3`.
@@ -85,6 +85,8 @@ public struct TranscriptEvent: Sendable, Equatable {
     /// Each piece of `text` (about a word) with when it was said, on VoiceClock; empty when the source does not say
     /// (a volatile result never does).
     public var words: [Word]
+    /// How sure the transcriber is of the word it is surest of, 0…1; nil when it does not say (a volatile result never does).
+    public var confidence: Double?
 
     public struct Word: Sendable, Equatable {
         public var text: String
@@ -97,12 +99,22 @@ public struct TranscriptEvent: Sendable, Equatable {
     }
 
     public init(text: String, isFinal: Bool, at: TimeInterval, audio: ClosedRange<TimeInterval>? = nil,
-                words: [Word] = []) {
+                words: [Word] = [], confidence: Double? = nil) {
         self.text = text
         self.isFinal = isFinal
         self.at = at
         self.audio = audio
         self.words = words
+        self.confidence = confidence
+    }
+
+    /// The first words of `text` were left out: their times go too, so that `count` words are left, each with its own.
+    mutating func keepLast(_ count: Int) {
+        var left = words.reduce(0) { $0 + VoiceTurn.wordCount($1.text) }
+        while left > count, let first = words.first {
+            left -= VoiceTurn.wordCount(first.text)
+            words.removeFirst()
+        }
     }
 }
 
@@ -131,6 +143,8 @@ public enum VoiceInput: Sendable, Equatable {
     /// The microphone last picked up a voice at this time (`VoiceActivityMeter`), before the transcriber has any word
     /// of it. Sent before a tick whenever it changed; a source that cannot tell sends none.
     case voiced(until: TimeInterval)
+    /// What a moment of the sound was (`HeardSound`). Sent before a tick; a source that cannot tell sends none.
+    case sound(HeardSound)
     /// The clock moved on. The conductor sends one at least every 100 ms.
     case tick(at: TimeInterval)
     /// The send of your turn answered (§6); `said` is its status line.
@@ -182,7 +196,8 @@ public enum VoiceAction: Sendable, Equatable {
     case speak(id: Int, text: String, isStatus: Bool)
     /// Drop everything queued and stop the current utterance now (barge-in, stop, end).
     case stopSpeaking
-    /// Hold the speech where it is while you add something (true), and carry on from there (false).
+    /// Hold the speech where it is (true) while you add something, or until it is known whether a sound over it was you,
+    /// and carry on from there (false).
     case holdSpeaking(Bool)
     /// The working sound on or off.
     case workingSound(Bool)
@@ -236,6 +251,8 @@ public protocol TranscriptSource: AnyObject, Sendable {
     /// The loudest the microphone picked up in the last moments (RMS, 0…1), after echo cancellation; nil when the
     /// source cannot tell.
     var recentLevel: Float? { get }
+    /// What the sound was in the windows that ended after `time`, oldest first; none when the source cannot tell.
+    func sounds(after time: TimeInterval) -> [HeardSound]
     /// Whether it also measures how you say things (`manner`). Off: nothing is measured.
     func measureManner(_ on: Bool)
     /// How a turn was said, from the same sound; nil when that is off, was not clear enough, or cannot be told here.
@@ -246,6 +263,7 @@ public extension TranscriptSource {
     func finish() async { await stop() }
     var voicedUntil: TimeInterval? { nil }
     var recentLevel: Float? { nil }
+    func sounds(after time: TimeInterval) -> [HeardSound] { [] }
     func measureManner(_ on: Bool) {}
     func manner(of turn: SaidTurn) -> SpokenManner? { nil }
 }

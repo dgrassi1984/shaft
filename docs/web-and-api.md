@@ -1211,7 +1211,8 @@ set by `SHAFT_APP_API_FIXTURES`.
   voice per language. In CarPlay, **Auto** sends after a pause of 1.5 seconds by default. **Manual** waits for **Send**.
   Tap **Route** to open directions in Maps on the car screen, where Maps asks for **Go** while the conversation
   continues offscreen, with `VoiceAudioGraph` resuming interrupted audio when iOS allows it.
-  Talking over a reply stops it and starts the next turn. If the assigned voice is unavailable, CarPlay announces
+  Talking over a reply stops it and starts the next turn; a cough or another sound that is no word only pauses the voice,
+  which goes on from the same point, and leaves a reply still being written alone. If the assigned voice is unavailable, CarPlay announces
   the substitute once. See [the contract](app-api.md#61-get-appv1chatnstream--the-reply-as-it-streams).
 - **Unread and the badge.** Native apps and the PWA share the operator's marks in
   `.supervisor/web/seen.json`. A conversation is unread when its newest instance timestamp is later than its mark,
