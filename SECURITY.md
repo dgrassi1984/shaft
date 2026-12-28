@@ -185,7 +185,9 @@ web UI pages keep every tailnet check, and answer no one until `shaft web on` re
   (`OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `SCRAPEBADGER_API_KEY`, `SHAFT_CUSTOM_API_KEY`, `HF_TOKEN`): the server's own keys
   and logins, Google clients and Telegram tokens cannot be written there. Set `CLAUDE_CODE_OAUTH_TOKEN`
   through `shaft secrets set` in the terminal. A key or token travels on the verb's stdin,
-  never in its arguments, a log line or an answer. The Google client's JSON goes on the stdin of `shaft google client`,
+  never in its arguments, a log line or an answer. SHAFT sends the stored Claude token to Claude Code through
+  an inherited pipe. Only the pipe's descriptor number appears in the child environment. The Google client's JSON
+  goes on the stdin of `shaft google client`,
   which the app runs as a local process.
 - **One restart barrier.** A restart of a running api, web or telegram service (`shaft api on`, `shaft api restart`,
   `shaft web on`, the app's API restart) holds `.supervisor/restarting.lock` and restarts nothing while an instance is

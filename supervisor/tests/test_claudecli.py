@@ -3,8 +3,10 @@ from contextlib import redirect_stdout
 from datetime import date
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import queue
+import select
 import subprocess
 import sys
 import tempfile
@@ -37,6 +39,9 @@ def record(v):
 def send(v):
  with lock: print(json.dumps(v), flush=True)
 record({'argv':args, 'pid':os.getpid(), 'env':dict(os.environ), 'server':server})
+if fd := os.environ.get('CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR'):
+ with os.fdopen(int(fd), 'rb') as token:
+  record({'received_token': token.read() == b'example-oauth-credential'})
 if scenario.get('bridge'):
  bridge = subprocess.Popen([server['command'],*server['args']],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
  def read():
@@ -259,6 +264,17 @@ class ChannelTest(unittest.TestCase):
         with self.assertRaisesRegex(planchannel.ChannelFailure, 'Claude login missing; run shaft claude login'):
             self.channel.complete(body())
 
+    def test_stored_token_login_errors_instruct_replacement(self):
+        self.secrets.return_value = {claude.OAUTH_TOKEN: 'example-oauth-credential'}
+        remedy = 'run claude setup-token, then shaft secrets set CLAUDE_CODE_OAUTH_TOKEN'
+        self.login.return_value = {'loggedIn': False}
+        with self.assertRaisesRegex(planchannel.ChannelFailure, remedy):
+            self.channel.complete(body())
+        self.login.return_value = {'loggedIn': True}
+        self.scenario(mode='login')
+        with self.assertRaisesRegex(planchannel.ChannelFailure, remedy):
+            self.channel.complete(body())
+
     def test_expired_login_reports_setup_token_without_echoing_diagnostics(self):
         name, token = 'CLAUDE_CODE_OAUTH_TOKEN', 'example-oauth-credential'
         self.secrets.return_value = {name: token}
@@ -275,7 +291,8 @@ class ChannelTest(unittest.TestCase):
                     self.assertEqual(str(caught.exception),
                         f'Claude login expired; run claude setup-token, then shaft secrets set {name}')
                     launch = [row for row in self.wire() if 'argv' in row][-1]
-                    self.assertEqual(launch['env'][name], token)
+                    self.assertNotIn(name, launch['env'])
+                    self.assertTrue(any(row.get('received_token') for row in self.wire()))
                     self.assertNotIn(token, str(launch['argv']))
                     self.assertNotIn(token, str(c.log.call_args_list))
                 finally:
@@ -854,34 +871,139 @@ class MappingTest(unittest.TestCase):
 
 
 class AuthenticationTest(unittest.TestCase):
-    def test_child_environment_reads_token_each_time_and_omits_empty_values(self):
-        name = 'CLAUDE_CODE_OAUTH_TOKEN'
+    def test_child_environment_omits_token_and_descriptor_from_parent(self):
+        name, descriptor = 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR'
         folder = Path('/unused')
-        with mock.patch.object(core, 'secrets_env', side_effect=[{name: 'example-oauth-credential'}, {}, {name: ''}]):
-            self.assertEqual(claude.child_env(folder, folder)[name], 'example-oauth-credential')
-            self.assertNotIn(name, claude.child_env(folder, folder))
-            self.assertNotIn(name, claude.child_env(folder, folder))
+        with mock.patch.object(core, 'secrets_env', return_value={name: 'example-oauth-credential'}) as secrets, \
+                mock.patch.dict(os.environ, {name: 'parent-example-credential', descriptor: '99'}):
+            env = claude.child_env(folder, folder)
+        secrets.assert_not_called()
+        self.assertNotIn(name, env)
+        self.assertNotIn(descriptor, env)
 
-    def test_status_uses_token_and_interactive_login_drops_it(self):
+    def test_status_uses_pipe_and_interactive_login_refuses_stored_token(self):
         from supervisor.__main__ import cmd_claude
         name, token = 'CLAUDE_CODE_OAUTH_TOKEN', 'example-oauth-credential'
-        status = subprocess.CompletedProcess([], 0, '{"loggedIn":true,"authMethod":"oauth_token"}')
-        with mock.patch.object(core, 'secrets_env', return_value={name: token}), \
-                mock.patch.object(claude, 'home', return_value=Path('/unused')), \
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        fake = root / 'claude'
+        fake.write_text(f'#!{sys.executable}\n' + '''
+import json, os, sys
+if sys.argv[1:] == ['auth', 'status']:
+    authenticated = False
+    if fd := os.environ.get('CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR'):
+        with os.fdopen(int(fd)) as token:
+            authenticated = token.read() == 'example-oauth-credential'
+    print(json.dumps({'loggedIn': authenticated and 'CLAUDE_CODE_OAUTH_TOKEN' not in os.environ,
+                      'authMethod': 'oauth_token'}))
+elif sys.argv[1:] == ['auth', 'login']:
+    sys.exit(0)
+else:
+    sys.exit(1)
+''')
+        fake.chmod(0o700)
+        with mock.patch.object(core, 'secrets_env', return_value={name: token}) as secrets, \
+                mock.patch.object(core, 'set_secret_env') as save, \
+                mock.patch.object(claude, 'BIN', str(fake)), mock.patch.object(claude, 'home', return_value=root), \
                 mock.patch.object(claude, 'token_expiry', return_value=date(2027, 12, 28)), \
-                mock.patch.object(claude.subprocess, 'run', return_value=status) as run, \
                 mock.patch.object(planchannel, 'saved_rate', return_value=None), \
-                mock.patch.object(planchannel, 'outage', return_value=None), redirect_stdout(StringIO()) as out:
+                mock.patch.object(planchannel, 'outage', return_value=None), redirect_stdout(StringIO()) as out, \
+                mock.patch('sys.stderr', new_callable=StringIO) as err:
             self.assertEqual(cmd_claude('status'), 0)
+            self.assertEqual(cmd_claude('login'), 1)
+            save.assert_not_called()
+            with mock.patch.object(claude, 'login_status', return_value={'loggedIn': False}):
+                self.assertEqual(cmd_claude('status'), 0)
+            secrets.return_value = {}
             self.assertEqual(cmd_claude('login'), 0)
-        status_call, login_call = run.call_args_list
-        self.assertEqual(status_call.args[0][-2:], ['auth', 'status'])
-        self.assertEqual(status_call.kwargs['env'][name], token)
-        self.assertEqual(login_call.args[0][-2:], ['auth', 'login'])
-        self.assertNotIn(name, login_call.kwargs['env'])
-        self.assertNotIn(token, str(status_call.args + login_call.args))
+            self.assertEqual(cmd_claude('status'), 0)
+        self.assertIn('takes precedence over interactive login', err.getvalue())
+        self.assertIn(f'shaft secrets unset {name}', err.getvalue())
         self.assertEqual(out.getvalue().splitlines()[0], 'Claude login: present (long-lived token)')
         self.assertIn('Estimated token expiry: 2027-12-28', out.getvalue())
+        self.assertIn(f'Claude login: missing; run claude setup-token, then shaft secrets set {name}', out.getvalue())
+        self.assertIn('Claude login: missing; run shaft claude login', out.getvalue())
+
+    def test_parent_closes_pipe_on_failed_launch(self):
+        folder = Path('/unused')
+        fds = os.pipe()
+        with mock.patch.object(core, 'secrets_env', return_value={claude.OAUTH_TOKEN: 'example-oauth-credential'}), \
+                mock.patch.object(os, 'pipe', return_value=fds), \
+                mock.patch.object(subprocess, 'Popen', side_effect=FileNotFoundError) as popen:
+            with self.assertRaises(FileNotFoundError):
+                claude._launch_claude(['/missing'], folder, folder)
+        self.assertEqual(popen.call_args.kwargs['pass_fds'], (fds[0],))
+        for fd in fds:
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+
+    @unittest.skipUnless(sys.platform == 'darwin' and Path(claude.sandbox.SANDBOX_EXEC).exists(), 'macOS sandbox-exec')
+    def test_oauth_pipe_is_readable_in_seatbelt_and_absent_from_procargs(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(dir='/tmp', prefix='ct-'))).resolve()
+        fake = root / 'claude'
+        fake.write_text(f'#!{sys.executable}\n' + '''
+import json, os, subprocess, sys
+with os.fdopen(int(os.environ['CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR']), 'rb') as token:
+    received = token.read() == b'example-oauth-credential'
+# A Python child: macOS hides the environment of its own binaries such as /bin/cat, and the control would prove nothing.
+with subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                      close_fds=False) as bridge:
+    print(json.dumps([received, bridge.pid]), flush=True)
+    sys.stdin.buffer.read()
+    bridge.stdin.close()
+''')
+        fake.chmod(0o700)
+        instance = root / 'instance'
+        instance.mkdir()
+        profile = instance / 'sandbox.sb'
+        profile.write_text(claude.sandbox.profile(instance, Path.home(), []))
+        probe = instance / 'probe.py'
+        probe.write_text('''
+import ctypes, json, os, sys
+
+sysctl = ctypes.CDLL('/usr/lib/libSystem.B.dylib', use_errno=True).sysctl
+sysctl.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_uint, ctypes.c_void_p,
+                   ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p, ctypes.c_size_t]
+
+def inspect(pid):
+    # Darwin CTL_KERN, KERN_PROCARGS2. Only inspect the synthetic processes supplied by the test.
+    mib = (ctypes.c_int * 3)(1, 49, int(pid))
+    data = ctypes.create_string_buffer(1024 * 1024)
+    size = ctypes.c_size_t(len(data))
+    if sysctl(mib, len(mib), data, ctypes.byref(size), None, 0):
+        raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()))
+    contents = data.raw[:size.value]
+    return [b'EXAMPLE_CONTROL=example-visible-control\\0' in contents,
+            b'example-oauth-credential' in contents]
+
+print(json.dumps([inspect(pid) for pid in sys.argv[1:]]))
+''')
+        base_env = claude.child_env(root, root)
+        base_env['EXAMPLE_CONTROL'] = 'example-visible-control'
+        with mock.patch.object(claude, 'BIN', str(fake)), \
+                mock.patch.object(claude, 'child_env', return_value=base_env), \
+                mock.patch.object(core, 'secrets_env', return_value={claude.OAUTH_TOKEN: 'example-oauth-credential'}):
+            argv = claude._seatbelt([str(fake)], root, root)
+            with claude._launch_claude(argv, root, root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, text=True) as proc:
+                try:
+                    self.assertTrue(select.select([proc.stdout], [], [], 3)[0], 'fake Claude did not start')
+                    line = proc.stdout.readline()
+                    if not line:
+                        self.fail(proc.stderr.read())
+                    received, bridge_pid = json.loads(line)
+                    result = subprocess.run(claude.sandbox.wrap(profile, [
+                        str(Path(sys.executable).resolve()), str(probe), str(proc.pid), str(bridge_pid)]),
+                        cwd=instance, env={'PATH': '/usr/bin:/bin'}, capture_output=True, text=True, timeout=4)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout), [[True, False], [True, False]])
+                    self.assertTrue(received)
+                finally:
+                    proc.stdin.close()
+                    try:
+                        proc.wait(timeout=1)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
 
     def test_secret_commands_accept_token_and_redact_its_value(self):
         from supervisor import opsecrets, redact
@@ -920,6 +1042,19 @@ class AuthenticationTest(unittest.TestCase):
             record.write_text(json.dumps({'date': '2026-12-29'}))
             claude.warn_token_expiry(date(2027, 12, 26))
             self.assertEqual(push.call_count, 3)
+
+    def test_warns_once_after_expiry_even_if_earlier_warnings_were_sent(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        record = root / 'claude_token.json'
+        for warned in ([], [14, 3]):
+            with self.subTest(warned=warned), mock.patch.object(core, 'SUP_DIR', root), \
+                    mock.patch('supervisor.broker.notify_provider') as notify:
+                record.write_text(json.dumps({'date': '2026-12-28', 'warned': warned}))
+                claude.warn_token_expiry(date(2028, 1, 10))
+                claude.warn_token_expiry(date(2028, 1, 11))
+                notify.assert_called_once()
+                self.assertIn('probably expired', notify.call_args.args[0])
+                self.assertIn('2027-12-28', notify.call_args.args[1])
 
 
 class WiringTest(unittest.TestCase):

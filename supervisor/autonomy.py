@@ -542,9 +542,10 @@ def _peer_deliveries() -> set[tuple[str, str, str]]:
     return {(r.get("to"), r.get("file"), r.get("from")) for r in rows if r.get("kind") in ("note", "question")}
 
 
-def _peer_messages(name: str, since: str, senders: set[str], deliveries):
+def _peer_messages(name: str, since: str, senders: set[str], deliveries, *, newest_first=False):
     root = INSTANCES / name
-    for file in list_beneath(root, "inbox"):
+    files = list_beneath(root, "inbox")
+    for file in reversed(files) if newest_first else files:
         match = re.fullmatch(r"(\d{8}-\d{6}-\d{6})-from-(.+)\.md", file)
         if not match or match[1] < since or match[2] == name or match[2] not in senders:
             continue
@@ -570,14 +571,20 @@ def finish_plan_wait(name: str, since: str, failure: tuple[datetime, str] | None
             at, reason = failure
             wait = waits.setdefault(name, {"since": since, "told": []})
             wait.update(since=min(since, wait["since"]), at=at.isoformat(), reason=reason)
+            if not wait["since"] and not wait.get("notice_since"):
+                # Keep the whole inbox eligible for retry. For notices, start at the first wake's
+                # message or, for a first cycle without a message wake, at that cycle's start.
+                wake = (st.get("message_wakes") or {}).get(name, {})
+                wait["notice_since"] = (wake.get("first_message_stamp") or message_cutoff(st, name)
+                                        or at.strftime("%Y%m%d-%H%M%S-%f"))
             _write_json(STATE, st)
 
             def told(file):
                 wait["told"].append(file)
                 _write_json(STATE, st)
 
-            for _, file, sender in _peer_messages(name, wait["since"], set(instance_names()) - {"operator"},
-                                                  cache(_peer_deliveries)):
+            for _, file, sender in _peer_messages(name, wait.get("notice_since", wait["since"]),
+                                                  set(instance_names()) - {"operator"}, cache(_peer_deliveries)):
                 if file in wait["told"]:
                     continue
                 if sender in answered:
@@ -631,7 +638,8 @@ def message_wakes(now: datetime, st: dict, names: list[str], children: dict) -> 
                 continue
             if senders is None:
                 senders = set(instance_names()) - {"operator"}
-            for stamp, _, sender in _peer_messages(name, slot[0], senders, deliveries):
+            first = slot[1] is not None and not slot[0]
+            for stamp, _, sender in _peer_messages(name, slot[0], senders, deliveries, newest_first=first):
                 with editing_lock():
                     # A manual cycle or another schedule writer may have run since the scheduler read st.
                     fresh = _state()
@@ -643,6 +651,10 @@ def message_wakes(now: datetime, st: dict, names: list[str], children: dict) -> 
                     if n is not None:
                         n += 1
                         last.update(day=now.date().isoformat(), n=n)
+                        if not slot[0]:
+                            last["first_message_stamp"] = stamp
+                        else:
+                            last.pop("first_message_stamp", None)
                     last["at"] = now.isoformat()
                     _write_json(STATE, fresh)
                 if n == MESSAGE_WAKES_PER_DAY:
