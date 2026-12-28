@@ -96,6 +96,12 @@ When an older server lacks release notes, What's new offers **Update server** on
 installation. The sheet reloads the notes after a successful update or restart. The local Mac can also restart
 an older server that lacks the restart route once the app verifies the checkout.
 
+## Sign in to Claude
+
+On Mac, iPhone, and iPad, open **Settings → Server → Claude** to see the server's sign-in state and estimated
+expiry. Choose **Sign In** or **Renew**, finish in the browser, and paste the code into SHAFT if Claude shows one.
+The [server Mac needs Claude Code installed](../../docs/local-model.md#claude-plan-routing).
+
 ## Meeting shortcuts
 
 Say "Record a meeting with SHAFT" or "Stop recording my meeting with SHAFT" to Siri, or run
@@ -352,7 +358,9 @@ After the pair step the wizard goes on to Model while the server has no instance
 a server with instances opens the app. The Model step's "Sign in" for ChatGPT runs `shaft codex login --json` from the install. The app tries
 to open the relayed `url` once and shows the page link and `code` with copy controls. It shows recent `say` lines
 while waiting. If the page is still missing after 20 seconds, it shows a notice and the executable path from `codex`.
-A final `ok` reports success or carries an `error`. Cancel terminates the command, which stops Codex. The Access step grants the
+A final `ok` reports success or carries an `error`. Cancel terminates the command, which stops Codex.
+The Model step also offers optional Claude sign-in. Continue after saving and testing the chosen setup provider.
+The Access step grants the
 non-Google rows through `/access/<n>`, `/setup/secret` and `/setup/telegram*`. The optional **Signal and WhatsApp**
 row guides the operator through Full Disk Access for SHAFT and **Always Allow** for Signal on the server Mac.
 Continue grants every conversation for each selected app. Choose individual conversations later in the instance's

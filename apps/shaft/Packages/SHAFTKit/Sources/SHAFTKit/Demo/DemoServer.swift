@@ -371,6 +371,8 @@ private final class DemoState: @unchecked Sendable {
     private var askFirstEnabled: Set<String> = []
     private static let sampleAllowanceID = "a-0123456789ab"
     private var sampleAllowanceStopped = false
+    private var claudeSignedIn = false
+    private var claudeLogin: ClaudeLoginStatus.State = .none
     private var sampleAllowanceExpiry: Date { now.addingTimeInterval(7 * 86400) }
     private var eventThreadsEnabled: Set<String> = ["ada"]
     private var eventThreadsQuiet: Set<String> = []
@@ -2078,6 +2080,43 @@ private final class DemoState: @unchecked Sendable {
         return .json(workGroupFields(name, work: work).merging(["work": work]) { _, new in new })
     }
 
+    private func claudeResponse(_ method: String, route: [String], json: [String: Any]) -> DemoResponse {
+        let url = "https://claude.ai/oauth/authorize?state=example"
+        switch (method, route) {
+        case ("GET", []):
+            let expiry = Calendar.current.date(byAdding: .year, value: 1, to: now) ?? now
+            return .json(["login": claudeSignedIn ? "ok" : "missing", "long_lived": claudeSignedIn,
+                          "expires": claudeSignedIn ? DemoData.day(expiry) as Any : NSNull(), "problem": NSNull()])
+        case ("POST", ["login"]):
+            if (claudeLogin == .waiting || claudeLogin == .checking), json["restart"] as? Bool != true {
+                return .error(409, code: "refused", message: "Claude sign-in is already in progress.")
+            }
+            claudeLogin = .waiting
+            return .json(["url": url])
+        case ("GET", ["login"]):
+            let state = claudeLogin
+            if state == .checking {
+                claudeSignedIn = true
+                claudeLogin = .done
+            }
+            return .json(["state": state.rawValue, "url": state == .waiting ? url as Any : NSNull(), "error": NSNull()])
+        case ("POST", ["login", "code"]):
+            guard claudeLogin == .waiting else {
+                return .error(409, code: "refused", message: "No Claude sign-in is waiting for a code.")
+            }
+            guard let code = json["code"] as? String, !code.isEmpty else {
+                return .error(400, code: "bad_request", message: "Paste the one-line code from Claude.")
+            }
+            claudeLogin = .checking
+            return .json(["state": "waiting"])
+        case ("DELETE", ["login"]):
+            claudeLogin = .none
+            return .json(["state": "none"])
+        default:
+            return .unavailable
+        }
+    }
+
     func handle(_ request: URLRequest, body: Data) -> DemoResponse {
         lock.withLock {
             completeReplies()
@@ -2087,6 +2126,11 @@ private final class DemoState: @unchecked Sendable {
             let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
             func value(_ name: String) -> String? { query.first { $0.name == name }?.value }
             let json = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
+            if parts.starts(with: ["plans", "claude"]) {
+                var response = claudeResponse(method, route: Array(parts.dropFirst(2)), json: json)
+                response.headers["Cache-Control"] = "no-store"
+                return response
+            }
             // Always the api this app needs, so a later app never finds its own demo "too old".
             if parts == ["version"], method == "GET" {
                 return .json(["server": "demo", "api": max(1, ServerCompatibility.minimumServerAPI)])

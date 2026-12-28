@@ -29,6 +29,7 @@ from .core import SUP_DIR, cloud_model, knob, positive_int
 
 PREFIX = 'claudecode/'
 OAUTH_TOKEN = 'CLAUDE_CODE_OAUTH_TOKEN'
+RENEW = f'Renew in the app’s Settings, or run claude setup-token, then shaft secrets set {OAUTH_TOKEN}.'
 
 
 def _token_record(path: Path) -> tuple[dict, date | None]:
@@ -87,8 +88,7 @@ def warn_token_expiry(today: date) -> None:
     except OSError as e:
         core.log(f'Claude token warning could not be recorded: {e}')
         return
-    notify_provider('Claude token expiring', f'Estimated expiry: {expiry.isoformat()}. Run claude setup-token, then '
-                    f'shaft secrets set {OAUTH_TOKEN}.', 'claudecode', core.log)
+    notify_provider('Claude token expiring', f'Estimated expiry: {expiry.isoformat()}. {RENEW}', 'claudecode', core.log)
 
 
 def serves(model):
@@ -112,7 +112,7 @@ def _percent(value):
 HOME, _ = knob("SHAFT_CLAUDE_HOME", str(SUP_DIR / 'claude-home'), Path,
     'private Claude Code configuration and login directory', group='Claude', services=('runs', 'api'))
 BIN, _ = knob("SHAFT_CLAUDE_BIN", str(Path.home() / '.local/bin/claude'), str,
-    'Claude Code CLI executable', group='Claude', services=('runs', 'api'))
+    'Claude Code CLI executable', group='Claude', services=('runs', 'api', 'web'))
 MODELS, _ = knob("SHAFT_CLAUDE_MODELS", 'claudecode/claude-opus-5-5,claudecode/claude-sonnet-5-5', _models,
     'Claude models offered to instances through the Claude plan, comma separated', group='Claude', services=('runs', 'api'))
 WEEKLY_PCT, _ = knob("SHAFT_CLAUDE_WEEKLY_PCT", '85', _percent,
@@ -332,7 +332,7 @@ class Channel(planchannel.Channel):
         if self._login_checked is None or time.monotonic() - self._login_checked >= 30:
             status = login_status()
             if not isinstance(status, dict) or status.get('loggedIn') is not True:
-                raise self.failure('Claude login missing; run shaft claude login')
+                raise self.failure(f'Claude login missing. {RENEW}')
             self._login_checked = time.monotonic()
 
     def _open_session(self, model, system, tools, effort):
@@ -606,13 +606,13 @@ class Channel(planchannel.Channel):
                     # Classify only; never echo the result text (it can quote the prompt).
                     text = str(message.get('result', '')).lower()
                     if 'not logged in' in text:
-                        reason = 'Claude login missing; run shaft claude login'
+                        reason = f'Claude login missing. {RENEW}'
                     elif 'usage limit' in text:
                         reason = 'Claude usage limit reached'
                     elif ('failed to authenticate' in text or 'oauth' in text
                           or (re.search(r'\blog ?in\b', text) and
                               any(word in text for word in ('expir', 'time limit', 'cannot be renewed')))):
-                        reason = 'Claude login expired; run claude setup-token, then shaft secrets set ' + OAUTH_TOKEN
+                        reason = f'Claude login expired. {RENEW}'
                     elif 'limit reached' in text:
                         reason = 'Claude usage limit reached'
                     else:

@@ -250,13 +250,13 @@ class ChannelTest(unittest.TestCase):
 
     def test_missing_login_fails_before_launch(self):
         self.login.return_value = {'loggedIn': False}
-        with self.assertRaisesRegex(planchannel.ChannelFailure, 'Claude login missing; run shaft claude login'):
+        with self.assertRaisesRegex(planchannel.ChannelFailure, 'Claude login missing. Renew in the app'):
             self.channel.complete(body())
         self.assertEqual(self.wire(), [])
 
     def test_login_error_result(self):
         self.scenario(mode='login')
-        with self.assertRaisesRegex(planchannel.ChannelFailure, 'Claude login missing; run shaft claude login'):
+        with self.assertRaisesRegex(planchannel.ChannelFailure, 'Claude login missing. Renew in the app'):
             self.channel.complete(body())
 
     def test_expired_login_reports_setup_token_without_echoing_diagnostics(self):
@@ -273,7 +273,8 @@ class ChannelTest(unittest.TestCase):
                     with self.assertRaises(planchannel.ChannelFailure) as caught:
                         c.complete(body())
                     self.assertEqual(str(caught.exception),
-                        f'Claude login expired; run claude setup-token, then shaft secrets set {name}')
+                        f'Claude login expired. Renew in the app’s Settings, or run claude setup-token, '
+                        f'then shaft secrets set {name}.')
                     launch = [row for row in self.wire() if 'argv' in row][-1]
                     self.assertEqual(launch['env'][name], token)
                     self.assertNotIn(token, str(launch['argv']))
@@ -917,6 +918,8 @@ class AuthenticationTest(unittest.TestCase):
             self.assertEqual(json.loads(record.read_text())['warned'], [14, 3])
             self.assertEqual(push.call_args.args[0]['tag'], 'provider:claudecode')
             self.assertIn('2027-12-28', push.call_args.args[0]['body'])
+            self.assertIn('Renew in the app’s Settings', push.call_args.args[0]['body'])
+            self.assertIn('claude setup-token', push.call_args.args[0]['body'])
             record.write_text(json.dumps({'date': '2026-12-29'}))
             claude.warn_token_expiry(date(2027, 12, 26))
             self.assertEqual(push.call_count, 3)

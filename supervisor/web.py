@@ -48,6 +48,7 @@ import mimetypes
 import os
 import re
 import secrets
+import signal
 import socket
 import stat
 import sys
@@ -2762,10 +2763,25 @@ def serve() -> int:
     tailnet = url() if allowed_hosts() or not LOCAL else "none (local only)"
     print(f"SHAFT web UI on http://127.0.0.1:{PORT} (tailnet: {tailnet}"
           + (f"; Mac app: http://127.0.0.1:{PORT}/app/v1" if LOCAL else "") + f") — {datetime.now():%H:%M}")
+    from .claudelogin import login as claude_login
+    stop_handlers = {}
+
+    def stop(signum, _frame):
+        for sig in stop_handlers:
+            signal.signal(sig, signal.SIG_IGN)
+        raise SystemExit(128 + signum)
+
     try:
+        if threading.current_thread() is threading.main_thread():
+            for sig in (signal.SIGTERM, signal.SIGHUP):
+                if signal.getsignal(sig) != signal.SIG_IGN:
+                    stop_handlers[sig] = signal.signal(sig, stop)
         server.serve_forever()
     finally:
+        claude_login.cancel(stopping=True)
         speech.stop_all()
+        for sig, previous in stop_handlers.items():
+            signal.signal(sig, previous)
     return 0
 
 

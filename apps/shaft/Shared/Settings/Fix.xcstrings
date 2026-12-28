@@ -11,6 +11,36 @@
         }
       }
     },
+    "Cancel": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Annulla"
+          }
+        }
+      }
+    },
+    "Cancelling Claude sign-in…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Annullamento dell’accesso a Claude…"
+          }
+        }
+      }
+    },
+    "Checking Claude sign-in…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verifica dell’accesso a Claude…"
+          }
+        }
+      }
+    },
     "Choose Log in again and tick every box.": {
       "localizations": {
         "it": {
@@ -21,12 +51,122 @@
         }
       }
     },
+    "Claude": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Claude"
+          }
+        }
+      }
+    },
+    "Code (only if Claude shows one)": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Codice (solo se Claude ne mostra uno)"
+          }
+        }
+      }
+    },
     "Copy command": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
             "value": "Copia comando"
+          }
+        }
+      }
+    },
+    "Could not cancel Claude sign-in.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile annullare l’accesso a Claude."
+          }
+        }
+      }
+    },
+    "Could not check Claude sign-in progress.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile verificare lo stato dell’accesso a Claude."
+          }
+        }
+      }
+    },
+    "Could not read the Claude plan status.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile leggere lo stato del piano Claude."
+          }
+        }
+      }
+    },
+    "Could not start Claude sign-in.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile avviare l’accesso a Claude."
+          }
+        }
+      }
+    },
+    "Could not submit the code. Paste the one-line code shown by Claude.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile inviare il codice. Incolla il codice su una riga mostrato da Claude."
+          }
+        }
+      }
+    },
+    "Estimated expiry: %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scadenza stimata: %@"
+          }
+        }
+      }
+    },
+    "Expired": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scaduto"
+          }
+        }
+      }
+    },
+    "Finish Demo Sign-In": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Completa l’accesso nella demo"
+          }
+        }
+      }
+    },
+    "Finish in the browser": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Completa l’accesso nel browser"
           }
         }
       }
@@ -131,12 +271,142 @@
         }
       }
     },
+    "Not signed in": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accesso non effettuato"
+          }
+        }
+      }
+    },
+    "Open Claude in Browser": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apri Claude nel browser"
+          }
+        }
+      }
+    },
     "Open Google Cloud": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
             "value": "Apri Google Cloud"
+          }
+        }
+      }
+    },
+    "Opening Claude sign-in…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apertura della pagina di accesso a Claude…"
+          }
+        }
+      }
+    },
+    "Optional sign-in for Claude Code routing.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accesso facoltativo per usare il piano Claude Code."
+          }
+        }
+      }
+    },
+    "Renew": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rinnova"
+          }
+        }
+      }
+    },
+    "Restart Claude sign-in?": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ricominciare l’accesso a Claude?"
+          }
+        }
+      }
+    },
+    "Restart Sign-In": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ricomincia l’accesso"
+          }
+        }
+      }
+    },
+    "Restarting ends any Claude sign-in in progress on the server.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questa azione interrompe qualsiasi accesso a Claude già in corso sul server."
+          }
+        }
+      }
+    },
+    "Sign In": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accedi"
+          }
+        }
+      }
+    },
+    "Signed in": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accesso effettuato"
+          }
+        }
+      }
+    },
+    "Submit Code": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invia codice"
+          }
+        }
+      }
+    },
+    "The server did not give a valid Claude sign-in page.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il server non ha fornito un indirizzo valido per la pagina di accesso a Claude."
+          }
+        }
+      }
+    },
+    "The server no longer has this Claude sign-in.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questa procedura di accesso a Claude non è più attiva sul server."
           }
         }
       }
@@ -157,6 +427,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Poi accedi di nuovo dall’app SHAFT sul Mac che fa girare SHAFT, oppure esegui lì il comando copiato."
+          }
+        }
+      }
+    },
+    "Try Again": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Riprova"
+          }
+        }
+      }
+    },
+    "Waiting for Claude…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In attesa di Claude…"
           }
         }
       }

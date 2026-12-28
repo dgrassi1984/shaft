@@ -4105,6 +4105,50 @@ def _check_new_google_account(alias: str, address: str) -> None:
         raise Refusal(409, "refused", "That address is already signed in under another account name.")
 
 
+def _claude_plan(req: Request) -> Response:
+    from . import claudelogin
+    return _json(200, claudelogin.plan_status())
+
+
+def _claude_login_body(req: Request) -> dict:
+    if len(req.body) > 4096:
+        raise Refusal(413, "too_large", "The Claude sign-in request is too large.")
+    try:
+        return _body(req)
+    except (Refusal, RecursionError):
+        raise Refusal(400, "bad_request", "Send a JSON object for Claude sign-in.") from None
+
+
+def _claude_login(req: Request) -> Response:
+    from .claudelogin import Refused, login
+    if req.method == "GET":
+        return _json(200, login.status())
+    if req.method == "DELETE":
+        login.cancel()
+        return _json(200, {"state": "none"})
+    body = _claude_login_body(req)
+    restart = body.get("restart", False)
+    if set(body) - {"restart"} or type(restart) is not bool:
+        raise Refusal(400, "bad_request", "Send an optional boolean restart for Claude sign-in.")
+    try:
+        return _json(200, {"url": login.start(restart=restart)})
+    except Refused as exc:
+        raise Refusal(409, "refused", str(exc)) from None
+
+
+def _claude_login_code(req: Request) -> Response:
+    from .claudelogin import Refused, login
+    body = _claude_login_body(req)
+    code = body.get("code")
+    if (set(body) != {"code"} or not isinstance(code, str) or not re.fullmatch(r"[!-~]{1,1024}", code)
+            or "sk-ant-oat" in code):
+        raise Refusal(400, "bad_request", "Paste the one-line code from the Claude sign-in page.")
+    try:
+        return _json(200, {"state": login.submit(code)})
+    except Refused as exc:
+        raise Refusal(409, "refused", str(exc)) from None
+
+
 def _google_login(req: Request, alias: str) -> Response:
     """Start, check, or cancel a new login. An empty POST logs an existing account in again."""
     from . import core, google
@@ -4921,6 +4965,9 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/messengers/signal/allow", {"POST": _allow_signal}),
     (r"/google/clients", {"GET": _google_clients, "POST": _google_clients}),
     (rf"/google/{ALIAS}/labels", {"GET": _google_labels}),
+    (r"/plans/claude", {"GET": _claude_plan}),
+    (r"/plans/claude/login", {"GET": _claude_login, "POST": _claude_login, "DELETE": _claude_login}),
+    (r"/plans/claude/login/code", {"POST": _claude_login_code}),
     (rf"/google/{ALIAS}/login", {"GET": _google_login, "POST": _google_login, "DELETE": _google_login}),
     (r"/google/[^/]*/login", {"POST": _invalid_google_alias, "DELETE": _invalid_google_alias}),
     (rf"/google/{ALIAS}/documents", {"GET": _google_documents, "POST": _google_documents}),

@@ -229,6 +229,38 @@ struct SetupStepsTests {
         #expect(steps.loginOpened == false)
     }
 
+    @Test func optionalClaudeSignInDoesNotSaveOrCheckTheWizardProvider() async throws {
+        let f = try Fixture(step: .model)
+        let plan = "/app/v1/plans/claude"
+        let login = plan + "/login"
+        f.server.answer { request in
+            switch (request.method, request.path) {
+            case ("POST", login): .init(200, #"{"url":"https://claude.ai/oauth/authorize?state=example"}"#)
+            case ("GET", login): .init(200, #"{"state":"done"}"#)
+            case ("GET", plan): .init(200, #"{"login":"ok","long_lived":true}"#)
+            default: .init(404, #"{"error":{"code":"not_found","message":"Not found."}}"#)
+            }
+        }
+        let steps = f.setup.steps
+        steps.form = ProviderForm(kind: .codex)
+        let signIn = f.store.claudeSignIn
+        #expect(await signIn.start()?.host() == "claude.ai")
+        #expect(!steps.busy)
+        // The stub completes on the first poll. Bound the test if a change prevents completion.
+        let polling = Task { await signIn.follow() }
+        for _ in 0..<200 where signIn.isPolling { try await Task.sleep(for: .milliseconds(5)) }
+        polling.cancel()
+        await polling.value
+        #expect(signIn.plan?.login == .ok)
+        #expect(f.server.requests.map(\.path) == [login, login, plan])
+        #expect(try steps.form.request().get() == ProviderRequest(provider: "codex"))
+        #expect(steps.saved == nil)
+        #expect(steps.checked == nil)
+        #expect(!SetupContinue.enabled(.model, SetupContinue.Context(
+            saved: steps.saved, checked: steps.checked, checkPassed: steps.check?.ok == true,
+            current: try steps.form.request().get())))
+    }
+
     @Test func theKeyGoesFirstAndIsNeverKept() async throws {
         let f = try Fixture(step: .model)
         f.server.answer { request in

@@ -92,6 +92,7 @@ public final class InstancesStore {
     @ObservationIgnored private var pollingPaths: [String: Int] = [:]
     public let services: ServicesStore
     public let serverRestarter: ServerRestarter
+    public let claudeSignIn: ClaudeSignIn
     @ObservationIgnored private var chats: [ChatKey: ChatStore] = [:]
     /// Each instance's open threads, as `GET /app/v1/threads/<n>` last answered (§3.1).
     public private(set) var threadStates: [String: ThreadsState] = [:]
@@ -120,6 +121,7 @@ public final class InstancesStore {
         self.pageMarks = PageMarks(client: client)
         self.services = ServicesStore(client: client, sleep: sleep)
         self.serverRestarter = ServerRestarter(client: client, sleep: sleep)
+        self.claudeSignIn = ClaudeSignIn(client: client)
         self.services.attach(to: self)
         self.serverRestarter.attach(to: self)
         outbox.sender = client

@@ -197,14 +197,24 @@ at most once every ten minutes. See [configuration](configuration.md).
 
 ## Claude plan routing
 
-Install Claude Code first. The default executable is `~/.local/bin/claude`;
-`SHAFT_CLAUDE_BIN` overrides it. For unattended runs, run `claude setup-token` outside
-the sandbox. Supply the token as one line on stdin to
-`bin/shaft secrets set CLAUDE_CODE_OAUTH_TOKEN`. SHAFT stores it in the supervisor's
-`.env` and passes it in the environment for new Claude plan processes and the status check.
+Install Claude Code on the server Mac first. The default executable is `~/.local/bin/claude`.
+`SHAFT_CLAUDE_BIN` overrides it.
+
+On a paired Mac, iPhone, or iPad, open **Settings → Server → Claude** and choose **Sign In** or
+**Renew**. Finish in the browser. If Claude shows a code, paste it into SHAFT. The server checks the
+new token with a single Haiku turn before saving it. The row shows the sign-in state, any known problem,
+and the estimated expiry when available. It appears on servers with the [Claude sign-in API](app-api.md#31-claude-plan-sign-in).
+
+The Mac setup wizard also offers optional Claude sign-in in its **Model** step. Choose and test
+OpenRouter, ChatGPT (Codex), or Custom to continue setup. After setup, choose the Claude Code backend in
+the instance's **Settings → Model**.
+
+From a terminal, run `claude setup-token` outside the sandbox and supply the token as one line on
+stdin to `bin/shaft secrets set CLAUDE_CODE_OAUTH_TOKEN`. SHAFT stores the token in the supervisor's
+`.env`.
 SHAFT estimates expiry at one year from the day the operator saves the token. The scheduler uses the same
 notification path as a Claude outage to warn the operator 14 days and 3 days before that estimate.
-Replace the token the same way when it is due to expire.
+Renew the token in **Settings → Server → Claude** or from the terminal when it is due to expire.
 
 The operator can also use `bin/shaft claude login` for an interactive login.
 Claude Code uses that login when no token is configured. The sandbox allows Claude Code

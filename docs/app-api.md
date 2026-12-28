@@ -4187,6 +4187,56 @@ The iPhone also records a `notice` named `watch_sound` each time the Apple Watch
 The server adds the platform, version and build as `p`, `v` and `b`. Reports read daily files by local arrival
 date and deduplicate by `(s, q)`. See [interaction log safety](safety.md#native-app-interaction-log).
 
+## 31. Claude plan sign-in
+
+These routes require a paired bearer and work on loopback and over the tailnet. Paths below are relative to
+`/app/v1`. All responses have `Cache-Control: no-store`.
+
+| Method | Path | Successful response |
+|---|---|---|
+| GET | `/plans/claude` | 200, `{"login":"ok","long_lived":true,"expires":"2027-12-28","problem":null}` |
+| POST | `/plans/claude/login` | 200, `{"url":"https://claude.ai/oauth/authorize?…"}` |
+| GET | `/plans/claude/login` | 200, `{"state":"waiting","url":"https://claude.ai/oauth/authorize?…","error":null}` |
+| POST | `/plans/claude/login/code` | 200, `{"state":"waiting"}` |
+| DELETE | `/plans/claude/login` | 200, `{"state":"none"}` |
+
+`GET /plans/claude` describes the server’s Claude plan sign-in. `login` is `ok`, `missing`, or `expired`.
+`long_lived` reports whether a stored token is present, even if its login is expired. `expires` is the estimated
+expiry as a local calendar date (`YYYY-MM-DD`), or null when the saved date is unavailable. A past date or a
+recorded expired-login outage gives `expired`. A recorded missing-login outage gives `missing` if no expiry
+applies. With no stored token or recorded login outage, an interactive CLI sign-in gives `ok` with
+`long_lived: false` and `expires: null`. The server caches the CLI check for 60 seconds and waits at most
+two seconds for a fresh result. Until the first check finishes, it can report `missing`.
+`problem` is a short display string or null. It can describe a provider outage even with `login: "ok"`.
+
+Start with an empty body or `{}`. Start waits up to 20 seconds for the authorize URL. Open it in the device's
+browser and poll GET for progress. There is one attempt for the whole server. A concurrent start returns
+`409 refused`, including while the previous attempt is opening or checking. Send `{"restart":true}` to cancel
+that attempt and start a fresh one. An attempt lasts up to ten minutes from start, including verification.
+
+If the browser shows a code, POST `{"code":"<copied code>"}` and continue polling. Paste the code verbatim
+as one line of printable ASCII without spaces (1–1024 characters). The app can trim surrounding copy-and-paste
+whitespace. The server rejects values containing the token prefix `sk-ant-oat`. A successful POST means delivery
+is queued. The browser may complete through a local callback when
+it runs on the server Mac, in which case the app can poll without submitting a code.
+
+| State | `url` | `error` | Meaning |
+|---|---|---|---|
+| `none` | null | null | No attempt is visible, including while its URL is being prepared. |
+| `waiting` | string | null | Complete browser sign-in. The server may also be processing a submitted code. |
+| `checking` | null | null | The server is verifying the new token with one plan turn. |
+| `done` | null | null | The verified token was saved. Refresh `GET /plans/claude`. |
+| `failed` | null | string | Display the error and offer a fresh start. |
+
+DELETE clears the attempt and stops any work still in progress. A restart of the web service also clears
+the attempt. A failed verification leaves the previous token in place. The code and token never appear in a
+response. Treat the authorize URL, including its query, as sensitive and keep it out of app logs.
+
+Malformed payloads return `400 bad_request`, and bodies over 4 KiB return `413 too_large`. Start returns
+`409 refused` if it is already in progress, is cancelled, or cannot provide a URL. Code submission returns
+`409 refused` when no attempt is waiting or a code has already been submitted. A code rejected by Claude
+appears as `failed` in the next GET. Errors use the envelope in §1.5.
+
 ## Appendix A. Implementation notes
 
 These Python server refactor notes describe internal implementation, not additional wire fields.
