@@ -321,7 +321,7 @@ class ClaudePlanRoutesTest(ClaudeFixture, LocalTest):
         self.assertEqual(json.loads(response.body), {"state": "waiting", "url": URL, "error": None})
         self.assertEqual(response.headers["Cache-Control"], "no-store")
         err = self.error(self.local_api(self.attempt, "POST", bearer=second), 409, "refused")
-        self.assertIn("another device", err["message"])
+        self.assertIn("already in progress", err["message"])
         loopback = {"host": self.local, "login": None}
         self.assertEqual(self.get(self.attempt, method="POST", data={"restart": True}, bearer=second, **loopback),
                          {"url": URL})
