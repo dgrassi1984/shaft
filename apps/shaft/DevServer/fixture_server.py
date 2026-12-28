@@ -476,25 +476,86 @@ def setup(base: Path, port: int):
     muted_series = set()
 
     def calendar_events():
+        from supervisor import calendar_view
+
         now = datetime.now().astimezone().replace(second=0, microsecond=0)
         today = now.date()
-        rows = []
 
-        def event(event_id, title, start, end, **fields):
-            row = dict(key=f"{event_id}|", title=title, start=start.isoformat(), end=end.isoformat(),
-                       all_day=not isinstance(start, datetime), account="example", calendar_id=ME,
-                       calendar="Primary", color="#4285f4", event_id=event_id, location=None, people=[],
-                       response=None, join_url=None, recurring=False, muted=False, thread_id=None, meeting_id=None)
-            return {**row, **fields}
+        def event(event_id, title, start, end, calendar="Primary", calendar_id=ME, color="#4285f4", **fields):
+            point = "dateTime" if isinstance(start, datetime) else "date"
+            row = calendar_view._row("example", ME, dict(id=calendar_id, title=calendar, color=color),
+                                     dict(id=event_id, summary=title, start={point: start.isoformat()},
+                                          end={point: end.isoformat()}, **fields))
+            del row["series"]
+            return dict(row, muted=False, thread_id=None, meeting_id=None)
 
-        rows.append(event("retreat", "Team retreat", today, today + timedelta(days=2),
-                          calendar="Team", calendar_id=GOOGLE_CALENDARS[1]["id"], color="#34a853"))
-        rows.append(event("weekly", "Weekly sync", now + timedelta(hours=1), now + timedelta(hours=2),
-                          recurring=True, location="Room 2", people=["Ann", "Bob", "Casey", "Drew"],
-                          response="accepted"))
-        rows.append(event("join", "Planning call", now + timedelta(hours=3), now + timedelta(hours=4),
-                          join_url="https://example.com/meeting", response="maybe"))
-        rows.append(event("transcript", "Quarterly planning", now - timedelta(hours=1), now - timedelta(minutes=30)))
+        def guest(name, status, **fields):
+            return dict(displayName=name, email=f"{name.lower().replace(' ', '.')}@example.com",
+                        responseStatus=status, **fields)
+
+        coordinator = guest("Ann Rivera", "accepted", organizer=True)
+        operator = dict(displayName="Robin Ellis", email=ME, self=True, responseStatus="accepted")
+        weekly_guests = [coordinator, operator, guest("Bob Mercer", "tentative", optional=True),
+                         guest("Casey Lane", "needsAction"), guest("Drew Sutton", "declined"),
+                         guest("Ellis Ford", "unknown"),
+                         dict(displayName="Room 2", email="room2@example.com", resource=True)]
+        planner = guest("June Calder", "accepted", organizer=True)
+        planning_guests = [planner, dict(operator, responseStatus="tentative")]
+        planning_guests += [guest(f"{first} {last}", "accepted" if last == "Bell" else "needsAction")
+                            for first in ("Avery", "Blair", "Cameron", "Devon", "Emery", "Frankie", "Gray", "Harper")
+                            for last in ("Bell", "Hale", "Park", "Reed")]
+        planning_description = (
+            '<p>We will use this call to agree on the order of work for the spring program. Read the '
+            '<a href="https://example.com/planning/brief">planning brief</a> first and bring one proposed date, '
+            'one dependency and one question for the group.</p>'
+            '<p>We have an hour together. We will spend the first ten minutes on decisions from the previous call, '
+            'the next thirty minutes on the work below and the last twenty minutes on owners and dates. '
+            'If you need to leave early, add your input to the brief before the call.</p>'
+            '<ul>'
+            '<li>Review the venues. Check the proposed dates against the room calendar and confirm which rooms '
+            'have step-free access, microphones and space for a remote presenter. Bring a second date for any room '
+            'that cannot be held through Friday.</li>'
+            '<li>Agree on a deadline for the program. List the decisions the editorial group needs before it can '
+            'send the draft for review. Include time for checking the schedule against the venue hours and for '
+            'getting updated speaker biographies.</li>'
+            '<li>Check staffing for registration, the help desk and the afternoon sessions. Pair each lead with '
+            'someone who can cover their break, and mark the shifts that still need volunteers. Use the '
+            '<a href="https://example.com/planning/roster">draft roster</a> to flag overlaps.</li>'
+            '<li>Decide when to send the first note to participants. Confirm the contact address and the dates '
+            'that belong in the message. Keep the travel details in a separate note until the venue confirms '
+            'the rooms and the group has reviewed the accessibility information.</li>'
+            '<li>Review the equipment list with the people who will open and close each room. Identify who can '
+            'pick up the spare cables and batteries, who will test the remote audio and where the written '
+            'instructions will be kept during the program.</li>'
+            '</ul>'
+            '<p>Record each decision in the <a href="https://example.com/planning/notes">shared notes</a> with '
+            'an owner and a date. If a date depends on a reply we are still waiting for, record when we will ask '
+            'again and who will follow up. Leave time to read the decisions back to the group before we close.</p>'
+            '<p>After the call, the lead for each item should review the notes and make corrections by noon '
+            'the next day. We will use the corrected notes to update the schedule, check the remaining open '
+            'questions and prepare the next meeting. If you have a conflict with an assigned date, add a '
+            'suggested replacement and let the other people assigned to that item know.</p>'
+        )
+        rows = [
+            event("retreat", "Team retreat", today, today + timedelta(days=2),
+                  calendar="Team", calendar_id=GOOGLE_CALENDARS[1]["id"], color="#34a853",
+                  location="Willow Conference Center", description="Two days of team planning and workshops."),
+            event("weekly", "Weekly sync", now + timedelta(hours=1), now + timedelta(hours=2),
+                  recurringEventId="weekly", location="Room 2", organizer=coordinator, attendees=weekly_guests,
+                  hangoutLink="https://meet.google.com/abc-defg-hij",
+                  description='<p>Review last week and agree on owners. Bring the '
+                              '<a href="https://example.com/weekly/agenda">agenda</a>.</p>',
+                  attachments=[dict(title="Weekly notes", fileUrl="https://example.com/weekly/notes")],
+                  htmlLink="https://www.google.com/calendar/event?eid=fixture"),
+            event("join", "Planning call", now + timedelta(hours=3), now + timedelta(hours=4),
+                  organizer=planner, attendees=planning_guests,
+                  hangoutLink="https://us02web.zoom.us/j/81234567890?pwd=invented",
+                  description=planning_description,
+                  location="North entrance of the Willow Conference Center, second floor, past the reception desk "
+                           "and through the glass doors to the Cedar room. The elevator is beside the west stairs. "
+                           "Check in at reception for a visitor badge and ask for the spring program planning group."),
+            event("transcript", "Quarterly planning", now - timedelta(hours=1), now - timedelta(minutes=30)),
+        ]
         return sorted(rows, key=lambda row: row["start"])
 
     def event_thread(req, n, event):

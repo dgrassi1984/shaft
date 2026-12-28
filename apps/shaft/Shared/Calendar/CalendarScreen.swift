@@ -166,9 +166,8 @@ private struct CalendarAgendaScreen: View {
         .sheet(item: $detail) { event in
             NavigationStack {
                 ScrollView {
-                    CalendarEventSummary(event: event, expanded: true, actions: actions)
+                    CalendarEventCard(event: event, actions: actions) { detail = nil }
                         .padding(Design.Space.gutter)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .background(Color.canvas)
                 .uxScreen("event")
@@ -359,7 +358,7 @@ private struct CalendarAgendaScreen: View {
                 .buttonStyle(.plain)
                 .accessibilityHint("Shows event details")
             #else
-            CalendarEventSummary(event: event, actions: actions)
+            CalendarAgendaEvent(event: event, actions: actions)
             #endif
             Menu {
                 actions.eventMenu(event)
@@ -403,12 +402,35 @@ struct CalendarActions {
     let joinAndRecord: (URL) async throws -> Void
     let recording: Bool
 
-    func eventColor(_ hex: String) -> Color {
-        Color(hexRGB: hex) ?? .brand
+    func eventColor(_ hex: String?) -> Color {
+        hex.flatMap { Color(hexRGB: $0) } ?? .brand
+    }
+
+    /// What an event offers in a menu: its actions, and its meeting's link.
+    @ViewBuilder
+    func eventMenu(_ event: CalendarEvent) -> some View {
+        eventActions(event)
+        if let url = event.connectURL {
+            Divider()
+            Link(destination: url) { Label("Join", systemImage: "video") }
+            joinAndRecordButton(event)
+            Button("Copy Meeting Link", systemImage: "doc.on.doc") { Clipboard.copy(url.absoluteString) }
+        }
     }
 
     @ViewBuilder
-    func eventMenu(_ event: CalendarEvent, onTrigger: (() -> Void)? = nil) -> some View {
+    func joinAndRecordButton(_ event: CalendarEvent, onTrigger: (() -> Void)? = nil) -> some View {
+        if let url = event.joinUrl, CalendarDate.parse(event.end, allDay: event.allDay).map({ $0 > .now }) == true {
+            Button("Join & Record", systemImage: "record.circle") {
+                onTrigger?()
+                run { try await joinAndRecord(url) }
+            }
+            .disabled(store.working || recording)
+        }
+    }
+
+    @ViewBuilder
+    func eventActions(_ event: CalendarEvent, onTrigger: (() -> Void)? = nil) -> some View {
         Button(event.threadId == nil ? "Open Thread" : "Go to Thread", systemImage: "bubble.left") {
             onTrigger?()
             run {
@@ -430,13 +452,6 @@ struct CalendarActions {
             }
         }
         .disabled(store.working)
-        if let url = event.joinUrl, CalendarDate.parse(event.end, allDay: event.allDay).map({ $0 > .now }) == true {
-            Button("Join & Record", systemImage: "record.circle") {
-                onTrigger?()
-                run { try await joinAndRecord(url) }
-            }
-            .disabled(store.working || recording)
-        }
         if let id = event.meetingId {
             Button("Transcript", systemImage: "doc.text") {
                 onTrigger?()
@@ -512,12 +527,11 @@ struct CalendarActions {
 
 struct CalendarEventSummary: View {
     let event: CalendarEvent
-    var expanded: Bool = false
     let actions: CalendarActions
 
     var body: some View {
         let ended = CalendarDate.parse(event.end, allDay: event.allDay).map { $0 <= .now } ?? false
-        let people = expanded ? event.people[...] : event.people.prefix(3)
+        let people = event.people.prefix(3)
         let more = event.people.count - people.count
         HStack(alignment: .top, spacing: Design.Space.s8) {
             Circle()
@@ -563,6 +577,26 @@ struct CalendarEventSummary: View {
         .accessibilityElement(children: .combine)
     }
 }
+
+#if os(macOS)
+/// An event of the agenda, with its card in a popover: a day after another, an all-day event has a row, and a
+/// popover, in each.
+private struct CalendarAgendaEvent: View {
+    let event: CalendarEvent
+    let actions: CalendarActions
+    @State private var showing = false
+
+    var body: some View {
+        Button { showing = true } label: { CalendarEventSummary(event: event, actions: actions) }
+            .buttonStyle(.plain)
+            .accessibilityHint("Shows event details")
+            .popover(isPresented: $showing) {
+                CalendarEventPopover(event: event, actions: actions) { showing = false }
+                    .uxScreen("event")
+            }
+    }
+}
+#endif
 
 struct CalendarProposalContent: View {
     let proposal: CalendarProposal

@@ -966,12 +966,37 @@ private final class DemoState: @unchecked Sendable {
             let association = "\(name)/\(id)"
             let recurring = id == eventID
             let thread = calendarThreads[association] ?? (name == "ada" && recurring && order[name]?.contains(id) == true ? id : nil)
+            let reviewOrganizer: [String: Any] = ["name": "Ann", "email": "ann@example.com", "me": false]
+            let organizer: Any = allDay ? NSNull() as Any : reviewOrganizer as Any
+            let attendees: [[String: Any]] = allDay ? [] : [
+                ["name": "Ann", "email": "ann@example.com", "response": "accepted",
+                 "organizer": true, "optional": false, "me": false],
+                ["name": "Robin", "email": "operator@example.com", "response": "accepted",
+                 "organizer": false, "optional": false, "me": true],
+                ["name": "Ben", "email": "ben@example.com", "response": "maybe",
+                 "organizer": false, "optional": false, "me": false],
+                ["name": "Cara", "email": "cara@example.com", "response": "not answered",
+                 "organizer": false, "optional": true, "me": false],
+                ["name": "Dan", "email": "dan@example.com", "response": "declined",
+                 "organizer": false, "optional": false, "me": false],
+            ]
+            let counts: [String: Int] = allDay
+                ? ["total": 0, "accepted": 0, "declined": 0, "maybe": 0, "not_answered": 0]
+                : ["total": 5, "accepted": 2, "declined": 1, "maybe": 1, "not_answered": 1]
+            let attachments: [[String: Any]] = allDay ? [] : [
+                ["title": "Q4 review deck", "url": "https://example.com/q4-review-deck.pdf"],
+            ]
             return ["key": "\(id)|", "title": title, "start": start, "end": end, "all_day": allDay, "account": "demo",
                     "calendar_id": "primary", "calendar": "Work", "color": allDay ? "#34a853" : "#4285f4",
-                    "event_id": id, "location": allDay ? NSNull() as Any : "Room 2", "people": allDay ? [] : ["Ann"],
+                    "event_id": id, "location": allDay ? NSNull() as Any : "Room 2",
+                    "people": allDay ? [] : ["Ann", "Ben", "Cara", "Dan"],
                     "response": allDay ? NSNull() as Any : "accepted", "join_url": NSNull(), "recurring": recurring,
                     "muted": calendarMuted.contains(association), "thread_id": thread as Any? ?? NSNull(),
-                    "meeting_id": NSNull()]
+                    "meeting_id": NSNull(), "organizer": organizer, "attendees": attendees, "attendee_counts": counts,
+                    "attendees_hidden": false, "rooms": [] as [String],
+                    "meeting_url": allDay ? NSNull() as Any : "https://meet.google.com/abc-defg-hij",
+                    "description": allDay ? NSNull() as Any : "Review Q4 numbers and next quarter's priorities. Notes: https://example.com/q4-review",
+                    "description_cut": false, "event_url": NSNull(), "attachments": attachments]
         }
 
         var events: [[String: Any]] = []

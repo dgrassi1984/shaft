@@ -27,7 +27,7 @@ public struct CalendarEvent: Codable, Identifiable, Sendable {
     public let account: String
     public let calendarId: String
     public let calendar: String
-    public let color: String
+    public let color: String?
     public let eventId: String
     public let location: String?
     public let people: [String]
@@ -37,6 +37,82 @@ public struct CalendarEvent: Codable, Identifiable, Sendable {
     public var muted: Bool
     public var threadId: String?
     public let meetingId: String?
+    public let organizer: CalendarPerson?
+    public let attendees: [CalendarGuest]?
+    public let attendeeCounts: CalendarGuestCounts?
+    public let attendeesHidden: Bool?
+    public let rooms: [String]?
+    public let meetingUrl: String?
+    public let description: String?
+    public let descriptionCut: Bool?
+    public let eventUrl: String?
+    public let attachments: [CalendarAttachment]?
+}
+
+public struct CalendarPerson: Codable, Equatable, Hashable, Sendable {
+    public let name: String?
+    public let email: String?
+    public let me: Bool
+
+    public init(name: String?, email: String?, me: Bool) {
+        self.name = name
+        self.email = email
+        self.me = me
+    }
+}
+
+public struct CalendarGuest: Codable, Equatable, Hashable, Sendable {
+    public let name: String?
+    public let email: String?
+    public let response: String?
+    public let organizer: Bool
+    public let optional: Bool
+    public let me: Bool
+
+    public init(name: String?, email: String?, response: String?, organizer: Bool, optional: Bool, me: Bool) {
+        self.name = name
+        self.email = email
+        self.response = response
+        self.organizer = organizer
+        self.optional = optional
+        self.me = me
+    }
+}
+
+public struct CalendarGuestCounts: Codable, Equatable, Hashable, Sendable {
+    public let total: Int
+    public let accepted: Int
+    public let declined: Int
+    public let maybe: Int
+    public let notAnswered: Int
+
+    public init(total: Int, accepted: Int, declined: Int, maybe: Int, notAnswered: Int) {
+        self.total = total
+        self.accepted = accepted
+        self.declined = declined
+        self.maybe = maybe
+        self.notAnswered = notAnswered
+    }
+}
+
+public struct CalendarAttachment: Codable, Equatable, Hashable, Sendable {
+    public let title: String
+    public let url: String
+
+    private enum CodingKeys: String, CodingKey {
+        case title, url
+    }
+
+    public init(title: String, url: String) {
+        self.title = title
+        self.url = url
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
+        url = try container.decode(String.self, forKey: .url)
+    }
 }
 
 public struct CalendarProposal: Codable, Identifiable, Sendable {
