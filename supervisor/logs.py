@@ -115,6 +115,7 @@ def rotate(path: Path, *, can_trim=None) -> None:
     folder.mkdir(mode=0o700, exist_ok=True)
     stage = folder / f".{path.name}.rotate"
     trimmed = path.with_name(f".{path.name}.trim")
+    unused = None   # the archive while the live file still holds its lines: a failure here must not leave both
     try:
         stage.unlink(missing_ok=True)
         trimmed.unlink(missing_ok=True)
@@ -133,16 +134,19 @@ def rotate(path: Path, *, can_trim=None) -> None:
             stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
             archive = folder / f"{path.stem}-{stamp}.log.gz"
             os.link(stage, archive)
+            unused = archive
             _sync_dir(folder)
             _sync_dir(path.parent)
             # Look again after syncing, for older brokers that still append without the lock.
             if (can_trim is not None and not can_trim()) or _version(path.stat()) != _version(current):
-                archive.unlink()
                 return
             os.replace(trimmed, path)
+            unused = None
             _keep_late_lines(live, current.st_size, path)
             _sync_dir(path.parent)
     finally:
+        if unused is not None:
+            unused.unlink(missing_ok=True)
         stage.unlink(missing_ok=True)
         trimmed.unlink(missing_ok=True)
 

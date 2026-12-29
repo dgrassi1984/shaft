@@ -260,6 +260,14 @@ class EnsureTest(unittest.TestCase):
                 saved = b"".join(gzip.decompress(a.read_bytes()) for a in logs.archives(path))
                 self.assertEqual(saved + path.read_bytes(), contents)
 
+    def test_the_scheduler_never_waits_for_a_model_start(self):
+        path = self.dir / "com.shaft.model.log"
+        path.write_bytes(b"model output\n" * 100)
+        with mock.patch.multiple(logs, ROTATE_BYTES=512, KEEP_BYTES=128), localmodel.starting_model(), \
+                mock.patch.object(localmodel, "_launchctl", side_effect=AssertionError("it did not wait its turn")):
+            localmodel.rotate_log()
+        self.assertEqual(logs.archives(path), [])
+
     def test_failed_rotation_is_logged_and_the_model_still_starts(self):
         (self.dir / "com.shaft.model.plist").touch()
         (self.dir / "com.shaft.model.log").write_text("output")

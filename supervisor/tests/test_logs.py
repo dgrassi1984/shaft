@@ -89,6 +89,14 @@ class LogTest(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), b"seed\n" * 150 + b"legacy append\n")
         self.assertEqual(logs.archives(self.path), [])
 
+    def test_a_failure_after_the_archive_is_named_leaves_no_second_copy(self):
+        before = b"seed\n" * 150
+        self.path.write_bytes(before)
+        with mock.patch.object(logs.os, "replace", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            self.rotate()
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(logs.archives(self.path), [])
+
     def test_append_into_the_file_just_replaced_is_carried_over(self):
         """A process on code without the lock opens the log, the rotation replaces it, and only then it writes."""
         self.path.write_bytes(b"seed\n" * 150)

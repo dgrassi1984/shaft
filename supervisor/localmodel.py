@@ -172,9 +172,10 @@ def _rotate_log(job: str) -> None:
 
 def rotate_log() -> None:
     """The scheduler's turn at it, for a server that stays stopped or is rarely started."""
-    if logs.oversized(SUP_DIR / f"{LABEL}.log"):
-        with starting_model() as locked:
-            if locked:
+    path = SUP_DIR / f"{LABEL}.log"
+    if logs.oversized(path):
+        with suppress(BlockingIOError):   # a start holds it: the scheduler never waits for one
+            with logs.maintenance(path, blocking=False):
                 _rotate_log(f"gui/{os.getuid()}/{LABEL}")
 
 
