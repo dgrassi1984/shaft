@@ -1545,7 +1545,7 @@ def second_pending(names: list[str] | None = None) -> int:
 def _stashed_own(name: str, episode_ts: str) -> list[str]:
     """The instance's models for a stashed cycle whose case was stashed without them (before stashes carried them):
     the same own_models the main judge excluded."""
-    ep = next((e for e in live_episodes(name) if e["ts"] == episode_ts), None)
+    ep = next((e for e in indexed_live_episodes(name) if e["ts"] == episode_ts), None)
     return own_models(name, ep)
 
 
@@ -2296,7 +2296,7 @@ def ran_out_by_model(name: str, js: list[dict], last: int = 2 * WINDOW) -> list[
     went from 13% to 54% after a switch at 16 steps, and nothing it read showed it)."""
     model_of = {j.get("episode_ts"): j.get("model") or "unrecorded" for j in js if j.get("episode_ts")}
     runs: dict[str, list[bool]] = {}
-    for ep in live_episodes(name):
+    for ep in indexed_live_episodes(name):
         if ep.get("ts") in model_of:
             runs.setdefault(model_of[ep["ts"]], []).append(not ep.get("finish") or ep.get("wrapped_up") == "deadline")
     if not runs:
@@ -3051,7 +3051,7 @@ def _used(files: list[str], tools: set[str]) -> bool:
 
 
 def _tools_by_cycle(name: str) -> dict[str, set[str]]:
-    return {ep["ts"]: {t.get("tool", "") for t in ep.get("tools", [])} for ep in live_episodes(name)}
+    return {ep["ts"]: {t.get("tool", "") for t in ep.get("tools", [])} for ep in indexed_live_episodes(name)}
 
 
 def chance_of_drop(before: list[float], after: list[float]) -> float:

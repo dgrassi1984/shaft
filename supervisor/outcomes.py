@@ -275,7 +275,7 @@ def offer_lines(name: str, now: datetime | None = None, weeks: int = 3) -> list[
     if not self_judged:
         return []
     cycles = []
-    for episode in metrics.live_episodes(name):
+    for episode in metrics.indexed_live_episodes(name):
         stamp = episode.get("ts")
         start = pushes._time(episode.get("run_started"))
         end = pushes._time(stamp)

@@ -384,15 +384,34 @@ def _same_origin(req: Request) -> bool:
 
 _snap: dict = {"at": 0.0, "snap": None}
 _snap_lock = threading.Lock()
+_rail_snap: dict = {"at": 0.0, "snap": None}
+_rail_snap_lock = threading.Lock()
+RAIL_ALERTS_S = 30.0
 
 
 def overview() -> dict:
     """The TUI's overview data (dashboard.snapshot + panel.extras), shared by every open page for a second."""
+    global _snap
     from . import dashboard, panel
     with _snap_lock:
         if _snap["snap"] is None or time.monotonic() - _snap["at"] >= 1.0:
-            _snap.update(snap=panel.extras(dashboard.snapshot()), at=time.monotonic())
+            _snap = {"snap": panel.extras(dashboard.snapshot()), "at": time.monotonic()}
         return _snap["snap"]
+
+
+def _rail_snapshot() -> dict:
+    """What the rail and an instance's live line show: the instances at most a second old, and the alert count at most
+    RAIL_ALERTS_S. Every open page asks for the rail every few seconds, and the alerts read whole logs."""
+    from . import dashboard
+    with _rail_snap_lock:
+        full, now = _snap, time.monotonic()
+        if full["snap"] is None or now - full["at"] >= RAIL_ALERTS_S:
+            return overview()
+        if now - full["at"] < 1.0:
+            return full["snap"]
+        if _rail_snap["snap"] is None or now - _rail_snap["at"] >= 1.0:
+            _rail_snap.update(snap={**dashboard.snapshot(), "alerts": full["snap"].get("alerts")}, at=now)
+        return _rail_snap["snap"]
 
 
 def _static(name: str, versioned: bool = False) -> Response:
@@ -1240,7 +1259,7 @@ def _get(req: Request, csrf: str) -> Response | None:
         return _html(200, web_pages.heartbeat_rows(heartbeat.summary(visible)["instances"]))
     if path == "/fragment/rail":
         current = qs.get("c", "")
-        return _html(200, web_pages.rail(names, current, overview(), _rail_chats(names),
+        return _html(200, web_pages.rail(names, current, _rail_snapshot(), _rail_chats(names),
                                          _rail_thread(names, current, qs.get("t", ""))))
     if m := re.match(r"^/fragment/i/([A-Za-z0-9_-]+)/cycles-next$", path):
         if m[1] not in names:
@@ -1881,7 +1900,7 @@ def _next_cycle(name: str) -> str:
 
 
 def _live(name: str) -> dict:
-    return next((i for i in overview()["instances"] if i["name"] == name), {})
+    return next((i for i in _rail_snapshot()["instances"] if i["name"] == name), {})
 
 
 def _artifact_listing(name: str) -> tuple[list[dict], Html]:

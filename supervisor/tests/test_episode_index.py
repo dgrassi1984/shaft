@@ -4,7 +4,10 @@ import tarfile
 from datetime import datetime, timedelta
 from unittest import mock
 
-from supervisor import battery, commitments, core, delete, idle, judge, judge_probe, metrics, runner, unrecorded, use_regrade
+from supervisor import (
+    battery, commitments, core, corrections, delete, families, idle, judge, judge_probe, messages, metrics, outcomes,
+    projects, pushback, runner, unrecorded, use_regrade, wakereasons,
+)
 from supervisor.tests.test_idle_exit import IsolatedCase, NOW
 
 
@@ -26,6 +29,97 @@ class EpisodeIndexTest(IsolatedCase):
 
     def projected(self):
         return metrics.projected_episodes(self.root, "test", lambda row: {"ts": row["ts"]})
+
+    def compare_readers(self, read, *args):
+        with mock.patch.object(metrics, "indexed_live_episodes", side_effect=metrics.live_episodes):
+            full = read("ember", *args)
+        with mock.patch.object(metrics, "live_episodes", side_effect=AssertionError("full history read")) as read_full:
+            indexed = read("ember", *args)
+        read_full.assert_not_called()
+        self.assertEqual(indexed, full)
+        return indexed
+
+    def test_correction_alert_ages_only_live_cycles(self):
+        self.write(self.root / corrections.FILE, [{
+            "event": "recorded", "id": "k1101-0900-1", "when": "2026-11-01T09:00:00",
+            "what_was_wrong": "Wrong total", "what_operator_said": "Recount", "conversation": "one",
+        }])
+        self.write(self.today, [self.b, {**self.a, "ts": "2026-11-02T11:00:00"}])
+        alert, = self.compare_readers(corrections.alerts, 1, NOW)
+        self.assertIn("open for 2 live cycles", alert["text"])
+
+    def open_project(self):
+        pid = "p1101-0900-1"
+        self.write(self.root / projects.FILE, [{
+            "event": "opened", "id": pid, "at": "2026-11-01T09:00:00", "deadline": "2026-11-30T00:00:00",
+            "name": "Report", "success": "Report sent", "budget_calls": 3,
+        }])
+        self.write(self.old, [{**self.a, "intent": {"project": pid}, "project_usage": {"calls": 4, "usd": 0.25}}])
+        return pid
+
+    def test_project_section_reports_indexed_budget(self):
+        pid = self.open_project()
+        with mock.patch.object(projects, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = NOW
+            lines = self.compare_readers(projects.section)
+        self.assertTrue(any(pid in line and "past boundary: budget_calls" in line and "calls 4/3" in line
+                            for line in lines), lines)
+
+    def test_project_panel_reports_indexed_usage(self):
+        self.open_project()
+
+        def panel_without_memo(name):
+            with mock.patch.object(projects, "_USAGE_MEMO", {}):
+                return projects.panel(name, NOW)
+
+        row, = self.compare_readers(panel_without_memo)["rows"]
+        self.assertEqual((row["calls"], row["usd"], row["health"]), (4, 0.25, "past boundary: budget_calls"))
+
+    def test_wake_reasons_include_indexed_project_boundary(self):
+        pid = self.open_project()
+        self.assertEqual(self.compare_readers(wakereasons.reasons, NOW),
+                         [(f"project:{pid}", f"project {pid} is past its boundary (budget_calls)")])
+
+    def test_probation_tools_come_from_indexed_live_cycles(self):
+        self.write(self.today, [{**self.b, "tools": [{"tool": "send_message"}]}])
+        self.assertEqual(self.compare_readers(metrics._tools_by_cycle), {self.a["ts"]: {"read_file"}})
+
+    def test_stashed_judge_models_include_the_indexed_cycle_model(self):
+        self.write(self.root / "logs/llm_usage.jsonl",
+                   [{"ts": self.a["ts"], "purpose": "live", "model": "example-model"}])
+        self.assertEqual(self.compare_readers(metrics._stashed_own, self.a["ts"]), ["example-model"])
+
+    def test_cutoff_rates_use_indexed_finish(self):
+        second = {**self.a, "ts": "2026-11-02T11:00:00", "finish": {"criterion_met": "yes"}}
+        self.write(self.today, [self.b, second])
+        judgments = [{"episode_ts": ep["ts"], "model": "example-model"} for ep in (self.a, second)]
+        line, = self.compare_readers(metrics.ran_out_by_model, judgments)
+        self.assertIn("example-model 50% of 2", line)
+
+    def test_family_changes_use_indexed_run_windows(self):
+        self.write(self.old, [{**self.a, "run_started": "2026-11-01T09:30:00"}])
+        self.write(self.sup / "judgments/ember.jsonl", [{"episode_ts": self.a["ts"], "goal": "Example"}])
+        with mock.patch.object(metrics, "change_outcomes",
+                               return_value=[{"ts": "2026-11-01T09:45:00", "outcome": "passed"}]):
+            family, = self.compare_readers(families.families)
+        self.assertEqual((family["changes_kept"], family["changes_survived"]), (1, 1))
+
+    def test_offer_counts_use_indexed_run_windows(self):
+        self.write(self.old, [{**self.a, "run_started": "2026-11-01T09:30:00"}])
+        self.write(self.sup / "judgments/ember.jsonl", [{"episode_ts": self.a["ts"], "origin": "self"}])
+        offer = {"ts": "2026-11-01T09:45:00", "evidence": "reply", "quoted": True}
+        with mock.patch.object(outcomes, "records", return_value=[offer]):
+            line, = self.compare_readers(outcomes.offer_lines, datetime(2026, 11, 2), 1)
+        self.assertIn("1 — replied by quote 1", line)
+
+    def test_pushback_archive_uses_retained_send_message_payload(self):
+        sent = datetime(2026, 11, 1, 9, 59, 30)
+        send = {"tool": "send_message", "args": '{"to":"operator","text":"Disagree"}', "result": "delivered"}
+        self.write(self.old, [{**self.a, "run_started": "2026-11-01T09:30:00", "tools": [*self.a["tools"], send]}])
+        messages.record(self.sup, self.base / "push.md", "ember", "operator", "note", sent, "Disagree")
+        self.write(self.sup / "dismissals.jsonl", [{"action": "archive", "ts": self.a["ts"], "ref": "push.md"}])
+        self.assertEqual(self.compare_readers(pushback.annoyance, [{"episode_ts": self.a["ts"], "pushback": "cited"}],
+                                              NOW), 1)
 
     def test_projected_day_is_retried_after_read_failure(self):
         read = metrics._read_index_rows

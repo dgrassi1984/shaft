@@ -457,7 +457,7 @@ class PlanTest(Fixture):
         (root / 'memory').mkdir()
         (root / 'memory/projects.jsonl').write_text(json.dumps({'event': 'opened', 'id': 'p2026-1106-1', 'at': '2026-11-01T00:00:00',
             'name': 'report', 'success': 'delivered', 'deadline': '2026-12-01T00:00:00'}) + '\n')
-        with mock.patch.object(metrics, 'live_episodes', return_value=[]), mock.patch.object(metrics, 'judgments', return_value=[]):
+        with mock.patch.object(metrics, 'indexed_live_episodes', return_value=[]), mock.patch.object(metrics, 'judgments', return_value=[]):
             self.config('codex/gpt-5.4')
             self.assertIn('plan: no per-call cost', '\n'.join(projects.section('m')))
             self.config('openrouter/model')

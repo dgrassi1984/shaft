@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from supervisor import core, dashboard, web, web_pages
+from supervisor import core, dashboard, panel, web, web_pages
 
 HOST = "mac.tail1234.ts.net:8444"
 ME = "operator@example.com"
@@ -34,6 +34,8 @@ def live_snap(**inst) -> dict:
 
 
 class WebTest(unittest.TestCase):
+    real_overview = staticmethod(web.overview)
+
     def setUp(self):
         self.sup = Path(tempfile.mkdtemp(prefix="shaft-web-"))
         self.addCleanup(shutil.rmtree, self.sup, True)
@@ -89,6 +91,32 @@ class WhoMayUseItTest(WebTest):
         r = self.req("/overview", cookie=self.paired())
         self.assertEqual(r.status, 200)
         self.assertIn(b"wisp", r.body)
+
+    def test_the_rail_does_not_rebuild_the_overview_at_every_poll(self):
+        """2026-12-29: one page left open in a browser rebuilt the overview with every poll of its rail: 63% of a core
+        and 501 GB read in 19 hours."""
+        cookie = self.paired()
+        alerts = [{"id": "test", "text": "Test alert"}]
+        with mock.patch.object(web, "overview", self.real_overview), mock.patch.object(web, "_snap", {"at": 0.0, "snap": None}), \
+                mock.patch.object(web, "_rail_snap", {"at": 0.0, "snap": None}), \
+                mock.patch.object(web, "_names", return_value=["wisp"]), \
+                mock.patch.object(web.time, "monotonic") as clock, \
+                mock.patch.object(dashboard, "snapshot", side_effect=lambda: snap(state=state)) as built, \
+                mock.patch.object(panel, "extras", side_effect=lambda s: {**s, "alerts": list(alerts)}) as extras:
+            def rail(at):
+                clock.return_value = at
+                return self.req("/fragment/rail", cookie=cookie).body
+            state = "idle"
+            self.assertIn(b'title="alerts">1</span>', rail(100.0))
+            state = "in a cycle"
+            for at in (103.0, 103.5, 118.0):
+                body = rail(at)
+                self.assertIn(b"data-in-cycle", body)                      # the instances are fresh
+                self.assertIn(b'title="alerts">1</span>', body)            # and the count stays
+            self.assertEqual((extras.call_count, built.call_count), (1, 3))
+            alerts.clear()
+            self.assertNotIn(b'title="alerts"', rail(130.0))
+            self.assertEqual(extras.call_count, 2)
 
     def test_a_forged_device_cookie_refused(self):
         dev, _ = self.paired().split("=", 1)[1].split(".")

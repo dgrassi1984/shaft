@@ -314,9 +314,9 @@ class RanOutByModelTest(unittest.TestCase):
                {"kind": "live", "ts": "u4", "finish": "done"}, {"kind": "live", "ts": "x", "finish": None}]
         js = [{"episode_ts": f"t{i}", "model": "old"} for i in range(4)] + \
              [{"episode_ts": f"u{i}", "model": "new"} for i in range(5)]
-        with mock.patch.object(metrics, "live_episodes", return_value=eps):
+        with mock.patch.object(metrics, "indexed_live_episodes", return_value=eps):
             line, = metrics.ran_out_by_model("wisp", js)
         self.assertIn("old 0% of 4", line)
         self.assertIn("new 80% of 5", line)            # 3 unfinished + 1 deadline wrap-up; x is unjudged
-        with mock.patch.object(metrics, "live_episodes", return_value=[]):
+        with mock.patch.object(metrics, "indexed_live_episodes", return_value=[]):
             self.assertEqual(metrics.ran_out_by_model("wisp", js), [])

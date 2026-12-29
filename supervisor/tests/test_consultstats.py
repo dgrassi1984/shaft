@@ -116,8 +116,12 @@ class ConsultStatsTest(unittest.TestCase):
                            row("2026-10-25T10:03:00", "openrouter/google/gemini-4-argon", 0.0, 0.2,
                                run_started="2026-10-25T09:50:00", error="HTTP 404: no endpoints")])
         self.write_episodes([episode("2026-10-25T10:00:00")])
-        self.assertEqual(consultstats.models_in("x", episode("2026-10-25T10:00:00")),
-                         {GLM, CLAUDE, "openrouter/xiaomi/mimo-v2.6-pro"})
+        ep = episode("2026-10-25T10:00:00")
+        with mock.patch.object(metrics, "indexed_live_episodes", side_effect=metrics.live_episodes):
+            full = consultstats.models_in("x", ep)
+        with mock.patch.object(metrics, "live_episodes", side_effect=AssertionError("full history read")):
+            self.assertEqual(consultstats.models_in("x", ep), full)
+        self.assertEqual(full, {GLM, CLAUDE, "openrouter/xiaomi/mimo-v2.6-pro"})
 
     def test_section_empty_without_rows(self):
         self.assertEqual(consultstats.section("x"), [])
@@ -137,7 +141,11 @@ class ConsultStatsTest(unittest.TestCase):
             {"episode_ts": "2026-10-26T10:00:00", "criterion_met": "no", "value": 1},
             {"episode_ts": "2026-10-27T10:00:00", "criterion_met": "yes", "value": 2},
         ]
-        lines = consultstats.section("x")
+        with mock.patch.object(metrics, "indexed_live_episodes", side_effect=metrics.live_episodes):
+            full = consultstats.section("x")
+        with mock.patch.object(metrics, "live_episodes", side_effect=AssertionError("full history read")):
+            lines = consultstats.section("x")
+        self.assertEqual(lines, full)
         self.assertEqual(lines[0], "## Consulting other models (last 7 days)")
         self.assertEqual(lines[1], "- I spent $0.38 consulting in the last 7 days ($0.05/day); today $0.00 of my "
                                    "$3.00 daily consult allowance.")
