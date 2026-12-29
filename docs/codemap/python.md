@@ -357,6 +357,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_grokcli.py` | `DummyBridge`, `ChannelTest`, `RetentionTest`, `WiringTest`, `MappingTest` | `body`, `png_image`, `assistant` |
 | `supervisor/tests/test_group_context.py` | `GroupContextTest` | — |
 | `supervisor/tests/test_heartbeat.py` | `RollingUsageTest`, `CycleHeartbeatTest`, `AppHeartbeatTest`, `WebHeartbeatTest`, `HeartbeatClientTest`, `SourceLineTest` | — |
+| `supervisor/tests/test_hostspool.py` | `HostSpoolTest` | `before_wait` |
 | `supervisor/tests/test_httpserver.py` | `LocalServerTest` | — |
 | `supervisor/tests/test_idle_exit.py` | `IsolatedCase`, `IdleExitTest` | — |
 | `supervisor/tests/test_idle_improvement_template.py` | `ImprovementListTest`, `SleepEntryCheckTest` | `tool` |
