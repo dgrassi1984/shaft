@@ -53,6 +53,17 @@ class InstanceStateTest(unittest.TestCase):
                              ("in a cycle", "13:47", "thinking (step 1) · 4s", "Check figures"))
             spend.assert_not_called()
 
+    def test_resumed_cycle_ignores_leftover_paused_phase(self):
+        pid = os.getpid()
+        tmp = self.root / ".tmp"
+        cycle = {"pid": pid, "ts": 100, "phase": "paused", "goal": "Check figures"}
+        (tmp / "cycle.json").write_text(json.dumps(cycle))
+        state = dashboard.live_activity("example", now=400)
+        self.assertEqual((state["state"], state["doing"], state["goal"]),
+                         ("in a cycle", "", "Check figures"))
+        (tmp / f"paused-{pid}").touch()
+        self.assertEqual(dashboard.live_activity("example", now=400)["state"], "live paused for a conversation")
+
     def test_newer_reply_wins_until_its_process_exits(self):
         pid, reply = os.getpid(), os.getpid() + 1
         tmp = self.root / ".tmp"

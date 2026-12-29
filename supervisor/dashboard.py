@@ -194,8 +194,6 @@ def live_activity(name: str, now: float | None = None) -> dict:
             doing = f"{act.get('tool')} {act.get('args') or ''}".strip()
         elif act.get("phase") == "thinking":
             doing = f"thinking (step {act.get('step')})"
-        elif act.get("phase") == "paused":
-            doing = "paused"
         doing = f"{doing} · {since:.0f}s" if doing else ""
     goal = act.get("goal", "")
     if state == "in a cycle" and (not isinstance(goal, str) or not goal.strip()):
