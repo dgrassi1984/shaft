@@ -208,8 +208,13 @@ def _load(file):
 @contextmanager
 def store(name):
     file = path(name)
-    file.parent.mkdir(parents=True, exist_ok=True)
-    with file.with_suffix(".lock").open("a") as lock:
+    lock_file = file.with_suffix(".lock")
+    try:
+        lock = lock_file.open("a")
+    except FileNotFoundError:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        lock = lock_file.open("a")
+    with lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         data = _load(file)
         before = copy.deepcopy(data)

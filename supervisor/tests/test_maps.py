@@ -58,6 +58,21 @@ class MapsTest(unittest.TestCase):
         answer = (b or self.b)._map_route("brook", "hill")
         return re.search(r"m-[a-f0-9]{8}", answer)[0]
 
+    def test_store_skips_mkdir_for_an_existing_folder(self):
+        maps.path("example").parent.mkdir()
+        with patch.object(Path, "mkdir") as mkdir, maps.store("example") as data:
+            self.assertEqual(data, {"maps": [], "usual": []})
+        mkdir.assert_not_called()
+
+    def test_store_recreates_a_deleted_folder(self):
+        file = maps.path("example")
+        with maps.store("example"):
+            pass
+        file.with_suffix(".lock").unlink()
+        file.parent.rmdir()
+        id = self.route()
+        self.assertEqual(json.loads(file.read_text())["maps"][0]["id"], id)
+
     def test_expiry(self):
         id = self.route()
         self.b._map_along(id, "coffee")

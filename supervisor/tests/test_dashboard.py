@@ -44,12 +44,29 @@ class InstanceStateTest(unittest.TestCase):
         self.assertEqual((s["model"], s["every"]), ("cloud mimo-v2.6-pro", "30 min"))
 
     def test_live_activity_reads_goal_and_start_without_spend(self):
-        self.write_activity(os.getpid(), phase="thinking", step=1, goal="Check figures")
+        cycle = {"pid": os.getpid(), "ts": 100, "phase": "thinking", "step": 1, "goal": "Check figures"}
+        (self.root / ".tmp/cycle.json").write_text(json.dumps(cycle))
+        self.assertEqual(dashboard.activity(self.root), cycle)
         with mock.patch.object(dashboard, "_usd_today") as spend:
-            state = dashboard.live_activity("example")
-            self.assertEqual((state["state"], state["since"], state["goal"]),
-                             ("in a cycle", "13:47", "Check figures"))
+            state = dashboard.live_activity("example", now=104)
+            self.assertEqual((state["state"], state["since"], state["doing"], state["goal"]),
+                             ("in a cycle", "13:47", "thinking (step 1) · 4s", "Check figures"))
             spend.assert_not_called()
+
+    def test_newer_reply_wins_until_its_process_exits(self):
+        pid, reply = os.getpid(), os.getpid() + 1
+        tmp = self.root / ".tmp"
+        cycle = {"pid": pid, "ts": 100, "phase": "paused", "goal": "Check figures"}
+        (tmp / "cycle.json").write_text(json.dumps(cycle))
+        (tmp / f"paused-{pid}").touch()
+        alive = {pid, reply}
+        with mock.patch.object(dashboard, "_alive", side_effect=alive.__contains__):
+            self.write_activity(reply, ts=99, phase="thinking")
+            self.assertEqual(dashboard.activity(self.root), cycle)
+            self.write_activity(reply, ts=101, phase="thinking")
+            self.assertEqual(dashboard.activity(self.root), {"pid": reply, "ts": 101, "phase": "thinking"})
+            alive.remove(reply)
+            self.assertEqual(dashboard.activity(self.root), cycle)
 
     def test_cycle_goal_survives_activity_rewritten_during_pause_and_resume(self):
         pid = os.getpid()
@@ -106,8 +123,29 @@ class InstanceStateTest(unittest.TestCase):
 
     def test_a_dead_process_activity_is_not_shown(self):
         self.write_activity(2 ** 22 + 4321, phase="thinking", step=3, goal="old")
+        self.assertEqual(dashboard.activity(self.root), {})
         s = dashboard.instance_state("wisp")
         self.assertEqual((s["doing"], s["goal"]), ("", ""))
+
+    def test_malformed_status_is_not_shown(self):
+        pid = os.getpid()
+        for filename in ("activity.json", "cycle.json"):
+            path = self.root / ".tmp" / filename
+            for value in (None, [], {}, {"pid": pid}, {"pid": pid, "ts": {}}, {"pid": pid, "ts": True},
+                          {"pid": pid, "ts": "100"}, {"pid": pid, "ts": float("inf")}, {"pid": pid, "ts": 10**400},
+                          {"pid": 0, "ts": 100}, {"pid": True, "ts": 100}, {"pid": str(pid), "ts": 100},
+                          {"pid": 1 << 100, "ts": 100}):
+                with self.subTest(filename=filename, value=value):
+                    path.write_text(json.dumps(value))
+                    self.assertEqual(dashboard.activity(self.root), {})
+            path.write_text("{")
+            self.assertEqual(dashboard.activity(self.root), {})
+            path.unlink()
+            target = self.root / "status.json"
+            target.write_text(json.dumps({"pid": pid, "ts": 100}))
+            path.symlink_to(target)
+            self.assertEqual(dashboard.activity(self.root), {})
+            path.unlink()
 
     def test_a_cycle_paused_for_a_conversation(self):
         self.write_activity(os.getpid(), phase="paused")

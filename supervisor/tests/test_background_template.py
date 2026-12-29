@@ -109,13 +109,22 @@ class CycleSideTest(BackgroundCase):
         self.assertIn("asked for this work to stop", json.dumps(fake.requests[0]["messages"]))
 
     def test_two_runs_at_once_never_mix_what_each_is_doing(self):
-        (self.root / ".tmp/activity.json").write_text(json.dumps({"pid": 1, "goal": "the reply's"}))
-        with mock.patch.dict(os.environ, {"SHAFT_ROOT": str(self.root)}), \
-                mock.patch.dict(pausing._state, {"cycle": True}):
-            pausing.activity(keep=True, phase="thinking", step=2)
-        self.assertNotIn("goal", json.loads((self.root / ".tmp/activity.json").read_text()))
-        mine = json.loads((self.root / ".tmp/cycle.json").read_text())
-        self.assertEqual((mine["pid"], mine["step"]), (os.getpid(), 2))
+        activity = self.root / ".tmp/activity.json"
+        cycle = self.root / ".tmp/cycle.json"
+        reply = json.dumps({"pid": 1, "goal": "the reply's"})
+        activity.write_text(reply)
+        with mock.patch.dict(os.environ, {"SHAFT_ROOT": str(self.root)}):
+            with mock.patch.dict(pausing._state, cycle=True):
+                pausing.activity(keep=True, phase="thinking", step=2)
+            self.assertEqual(activity.read_text(), reply)
+            cycle_text = cycle.read_text()
+            mine = json.loads(cycle_text)
+            self.assertEqual((mine["pid"], mine["step"]), (os.getpid(), 2))
+            for installed in (False, True):
+                with mock.patch.dict(pausing._state, cycle=False, installed=installed):
+                    pausing.activity(phase="thinking", step=3)
+                self.assertEqual(json.loads(activity.read_text())["step"], 3)
+                self.assertEqual(cycle.read_text(), cycle_text)
 
     def test_an_inbox_message_archived_by_a_reply_meanwhile_does_not_end_the_cycle(self):
         inbox = self.root / "inbox"

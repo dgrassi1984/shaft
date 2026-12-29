@@ -802,19 +802,20 @@ CONTROL = re.compile(r"^(pause|paused|pausable|deadline|notes)-(\d+)(?:\.jsonl)?
 
 
 def _clean_tmp(root: Path) -> None:
-    """Remove pause/deadline files and the activity file of runs that are gone — never a live run's: the
+    """Remove pause/deadline and status files of runs that are gone — never a live run's: the
     conversation's write-up once deleted a paused cycle's pause file and resumed it while the instance was
     still the conversation's (2026-10-13)."""
     for entry in list_beneath(root, ".tmp"):   # nothing reached through a link is listed, read or removed
         m = CONTROL.match(entry)
         if m and not _pid_alive(int(m.group(2))):
             unlink_beneath(root, f".tmp/{entry}")
-    try:
-        act = safe_read(root, ".tmp/activity.json", "")
-        if act and not _pid_alive(int(json.loads(act).get("pid", 0))):
-            unlink_beneath(root, ".tmp/activity.json")
-    except (OSError, ValueError, AttributeError):
-        unlink_beneath(root, ".tmp/activity.json")
+    for status in (".tmp/activity.json", ".tmp/cycle.json"):
+        try:
+            act = safe_read(root, status, "")
+            if act and not _pid_alive(int(json.loads(act).get("pid", 0))):
+                unlink_beneath(root, status)
+        except (OSError, ValueError, AttributeError, TypeError, OverflowError, RecursionError):
+            unlink_beneath(root, status)
     if not alongside.active(root.name):          # left by a supervisor that crashed
         unlink_beneath(root, ".tmp/beside")
 
