@@ -315,6 +315,88 @@ class ServedTest(unittest.TestCase):
         ep = episode()
         self.assertEqual(served.Record("ember").check(ep, ep["tools"][0]), "")
 
+    def test_check_does_not_read_other_runs_calls(self):
+        name = "example"
+        self.add_run(name=name)
+        self.keep(name=name)
+        for offset in range(1, 21):
+            run = (START - timedelta(minutes=offset)).isoformat()
+            self.keep(name=name, run=run)
+        record = served.Record(name)
+        other_rows_read = 0
+
+        class Rows(list):
+            def __iter__(self):
+                nonlocal other_rows_read
+                for row in super().__iter__():
+                    other_rows_read += row["run"] != RUN
+                    yield row
+
+        record.by_tool["fetch_page"] = Rows(record.by_tool["fetch_page"])
+        ep = episode()
+        self.assertEqual(record.check(ep, ep["tools"][0]), "")
+        self.assertEqual(other_rows_read, 0)
+
+    def test_check_matches_a_scan_in_run_and_file_order(self):
+        name = "example"
+        self.add_run(name=name)
+        self.add_run(name=name, kind="api", end=None)
+        later = self.add_run(name=name, start=START + timedelta(minutes=1), kind="talk", end=None)
+        during = START + timedelta(minutes=5)
+        args = served.args_digest("fetch_page", episode()["tools"][0]["args"])
+        for run, kind, talk, at, result in (
+            (later, "talk", "second", during, "second reply"),
+            (RUN, "api", "first", during, "first reply"),
+            (RUN, "live", None, START - served.SLACK, "cycle"),
+            (RUN, None, None, END + served.SLACK, "shared"),
+            (RUN, "live", None, START - served.SLACK - timedelta(seconds=1), "too early"),
+            (RUN, "api", "first", END + served.SLACK + timedelta(seconds=1), "too late"),
+            (None, None, None, during, "no run"),
+        ):
+            served.keep(name, "fetch_page", result, run=run, kind=kind, talk=talk, at=at, args=args)
+        record = served.Record(name)
+        live, talks = [(RUN, "live")], [(RUN, "api"), (later, "talk")]
+        for kind, talk, tool, result, keys in (
+            ("live", None, "fetch_page", "cycle", live),
+            ("live", None, "fetch_page", "first reply", live),
+            ("live", None, "fetch_page", "too early", live),
+            ("live", None, "fetch_page", "no run", live),
+            ("live", None, "web_search", "missing", live),
+            ("talk", "first", "fetch_page", "first reply", talks),
+            ("talk", "first", "fetch_page", "second reply", talks),
+            ("talk", "first", "fetch_page", "too late", talks),
+            ("talk", "second", "fetch_page", "second reply", talks),
+            ("talk", None, "fetch_page", "shared", talks),
+        ):
+            with self.subTest(kind=kind, talk=talk, tool=tool, result=result):
+                ep = {**episode(tool=tool, result=result, kind=kind), "talk_id": talk}
+                rows = [row for run, run_kind in keys for row in record.by_tool.get(tool, ())
+                        if row.get("run") == run and row.get("kind") in (None, run_kind)
+                        and record.runs[run, run_kind]["start"] - served.SLACK <= row["at"] <= END + served.SLACK
+                        and (talk is None or row.get("talk") in (None, talk))]
+                if not rows:
+                    verdict = f"the supervisor served no successful {tool} call in that run"
+                else:
+                    verdict = "" if any(served.matches(row, result) for row in rows) else (
+                        "result differs from the supervisor's record")
+                with mock.patch.object(served, "matches", wraps=served.matches) as matches:
+                    self.assertEqual(record.check(ep, ep["tools"][0]), verdict)
+                    self.assertEqual(matches.call_args_list, [mock.call(row, result) for row in rows])
+
+    def test_runs_for_reuses_selection_and_returns_a_fresh_list(self):
+        name = "example"
+        self.add_run(name=name)
+        record = served.Record(name)
+        ep = episode()
+        with mock.patch.object(record, "runs", wraps=record.runs) as runs:
+            record.runs_for(ep, END).clear()
+            self.assertEqual(record.runs_for(ep, END), [(RUN, "live")])
+            runs.items.assert_called_once_with()
+        self.assertEqual(record.runs_for(ep, END + timedelta(minutes=1)), [])
+        self.assertEqual(record.runs_for(episode(kind="sleep"), END), [])
+        with self.assertRaises(TypeError):
+            record.runs_for(episode(kind=[]), END)
+
     def test_marker_numbers_are_ascii_digits(self):
         """Regression (#8 final review): fullwidth digits in the marker's length matched."""
         self.assertFalse(served.matches(served.fingerprint(LONG), cut(LONG).replace("9000 chars", "9\uff10\uff10\uff10 chars")))
