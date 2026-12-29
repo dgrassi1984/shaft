@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from supervisor import core, dashboard, panel, web, web_pages
+from supervisor import core, dashboard, panel, recap, web, web_pages
 
 HOST = "mac.tail1234.ts.net:8444"
 ME = "operator@example.com"
@@ -128,6 +128,24 @@ class WhoMayUseItTest(WebTest):
                 mock.patch.object(web.time, "monotonic", return_value=105.0), \
                 mock.patch.object(dashboard, "snapshot", side_effect=snapshot_during_an_action):
             self.assertEqual(len(web._rail_snapshot()["alerts"]), 1)
+
+    def test_the_rail_retries_failed_alerts_after_one_second(self):
+        with mock.patch.object(web, "overview", self.real_overview), \
+                mock.patch.object(web, "_snap", {"at": 0.0, "snap": None}), \
+                mock.patch.object(web, "_rail_snap", {"at": 0.0, "snap": None}), \
+                mock.patch.object(web.time, "monotonic", return_value=100.0) as clock, \
+                mock.patch.object(dashboard, "snapshot", side_effect=snap), \
+                mock.patch.object(recap, "load", return_value={}), mock.patch.object(recap, "running", return_value=False), \
+                mock.patch.object(panel, "dismissed", return_value=set()), \
+                mock.patch.object(panel, "costs", return_value={"today": {"total": 0}}), \
+                mock.patch.object(panel, "alerts", side_effect=[OSError("test"), []]) as alerts:
+            self.assertEqual(web._rail_snapshot()["alerts"][0]["id"], "panel")
+            clock.return_value = 100.5
+            self.assertEqual(web._rail_snapshot()["alerts"][0]["id"], "panel")
+            alerts.assert_called_once()
+            clock.return_value = 101.0
+            self.assertEqual(web._rail_snapshot()["alerts"], [])
+            self.assertEqual(alerts.call_count, 2)
 
     def test_a_forged_device_cookie_refused(self):
         dev, _ = self.paired().split("=", 1)[1].split(".")

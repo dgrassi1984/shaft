@@ -102,7 +102,7 @@ def submitted(row: dict) -> bool:
 
 def models_in(name: str, ep: dict) -> set[str]:
     """The models this live episode sent a prompt to (`submitted`): the vendors that saw its work."""
-    eps = metrics.indexed_live_episodes(name)
+    eps = metrics.checked_live_episodes(name)
     found: set[str] = set()
     for row in rows(name):
         if cycle_of(name, row, eps) != ep.get("ts"):
@@ -168,7 +168,7 @@ def section(name: str, cap=None) -> list[str]:
         secs = f"{sum(d['seconds']) / len(d['seconds']):.0f}s" if d["seconds"] else "?"
         lines.append(f"- {_display(m)}: {d['calls']} call(s), {_usd(d['usd'])}, {secs} each, {d['errors']} error(s)")
 
-    eps = metrics.indexed_live_episodes(name)
+    eps = metrics.checked_live_episodes(name)
     consulted_ts = {t for r in window if r.get("run") == "live" and submitted(r)
                     if (t := cycle_of(name, r, eps))}
     window_eps = [ep for ep in eps if (t := _ts(ep.get("ts"))) is not None and since <= t <= now]

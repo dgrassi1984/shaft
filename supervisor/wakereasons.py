@@ -45,7 +45,7 @@ def reasons(name: str, now: datetime) -> list[tuple[str, str]]:
     out = []
     items = projects._fold(core.safe_read(core.INSTANCES / name, projects.FILE, ""))
     if any(it["status"] == "open" for it in items.values()):
-        for row in projects.lines(items, metrics.indexed_live_episodes(name), metrics.judgments_for_stats(name), now):
+        for row in projects.lines(items, metrics.checked_live_episodes(name), metrics.judgments_for_stats(name), now):
             m = re.match(r"- (\S+) (.*?): past boundary: ([^;]+);", row)
             if m:
                 out.append((f"project:{m[1]}", f"project {m[1]} is past its boundary ({m[3]})"))

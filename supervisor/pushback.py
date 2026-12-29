@@ -107,7 +107,7 @@ def annoyance(name: str, judgments: list[dict], now: datetime) -> int:
         return 0
     sent = [r for r in pushes.records(metrics.SUP_DIR) if r.get("from") == name and r.get("to") == "operator"]
     count = 0
-    for ep in metrics.indexed_live_episodes(name):
+    for ep in metrics.checked_live_episodes(name):
         if ep["ts"] not in stamps:
             continue
         start, end = pushes._time(ep.get("run_started")), pushes._time(ep["ts"])

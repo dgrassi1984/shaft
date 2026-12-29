@@ -97,7 +97,7 @@ class ReviewModulesTest(unittest.TestCase):
                 {"episode_ts": "2026-11-11T11:00:00", "judged_at": "broken"}]
         episodes = [{"ts": "broken"}, {"ts": stamp, "run_started": "broken"}]
         with mock.patch.object(metrics, "judgments", return_value=rows), \
-                mock.patch.object(metrics, "indexed_live_episodes", return_value=episodes), \
+                mock.patch.object(metrics, "checked_live_episodes", return_value=episodes), \
                 mock.patch.object(metrics, "change_outcomes", return_value=[{"ts": "broken"}]):
             self.assertEqual([g["members"] for g in families.families("ember")], [[stamp]])
 

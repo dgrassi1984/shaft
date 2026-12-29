@@ -31,7 +31,9 @@ class EpisodeIndexTest(IsolatedCase):
         return metrics.projected_episodes(self.root, "test", lambda row: {"ts": row["ts"]})
 
     def compare_readers(self, read, *args):
-        with mock.patch.object(metrics, "indexed_live_episodes", side_effect=metrics.live_episodes):
+        with mock.patch.object(metrics, "_PROJECTED", {}), \
+                mock.patch.object(metrics, "_index_rows",
+                                  side_effect=lambda root, stamp, *a, **k: metrics._parse_episode_file(root, stamp)):
             full = read("ember", *args)
         with mock.patch.object(metrics, "live_episodes", side_effect=AssertionError("full history read")) as read_full:
             indexed = read("ember", *args)
@@ -47,6 +49,18 @@ class EpisodeIndexTest(IsolatedCase):
         self.write(self.today, [self.b, {**self.a, "ts": "2026-11-02T11:00:00"}])
         alert, = self.compare_readers(corrections.alerts, 1, NOW)
         self.assertIn("open for 2 live cycles", alert["text"])
+
+        unreadable = self.folder / "2026-11-03.jsonl"
+        self.write(unreadable, [{**self.a, "ts": "2026-11-03T10:00:00"}])
+        read = metrics.safe_read
+
+        def fail_one_day(root, rel, *args, **kwargs):
+            if rel.endswith(unreadable.name):
+                raise PermissionError("test")
+            return read(root, rel, *args, **kwargs)
+
+        with mock.patch.object(metrics, "safe_read", side_effect=fail_one_day):
+            self.assertEqual(corrections.alerts(self.root.name, 1, NOW), [])
 
     def open_project(self):
         pid = "p1101-0900-1"
@@ -75,6 +89,26 @@ class EpisodeIndexTest(IsolatedCase):
         row, = self.compare_readers(panel_without_memo)["rows"]
         self.assertEqual((row["calls"], row["usd"], row["health"]), (4, 0.25, "past boundary: budget_calls"))
 
+    def test_project_panel_retries_a_failed_day_without_a_stamp_change(self):
+        self.open_project()
+        name = self.root.name
+        read = metrics.safe_read
+
+        def fail_one_day(root, rel, *args, **kwargs):
+            if rel.endswith(self.old.name):
+                raise error
+            return read(root, rel, *args, **kwargs)
+
+        with mock.patch.object(projects, "_USAGE_MEMO", {}) as memo:
+            with mock.patch.object(metrics, "safe_read", side_effect=fail_one_day):
+                error = PermissionError("test")
+                self.assertIn("PermissionError", projects.panel(name, NOW)["error"])
+                self.assertNotIn(name, memo)
+                error = core.TooBig("test")
+                self.assertEqual(projects.panel(name, NOW)["rows"][0]["calls"], 0)
+                self.assertNotIn(name, memo)
+            self.assertEqual(projects.panel(name, NOW)["rows"][0]["calls"], 4)
+
     def test_wake_reasons_include_indexed_project_boundary(self):
         pid = self.open_project()
         self.assertEqual(self.compare_readers(wakereasons.reasons, NOW),
@@ -83,6 +117,26 @@ class EpisodeIndexTest(IsolatedCase):
     def test_probation_tools_come_from_indexed_live_cycles(self):
         self.write(self.today, [{**self.b, "tools": [{"tool": "send_message"}]}])
         self.assertEqual(self.compare_readers(metrics._tools_by_cycle), {self.a["ts"]: {"read_file"}})
+
+    def test_unreadable_day_blocks_probation_check_and_status(self):
+        name = self.root.name
+        path = metrics._probation_path(name)
+        path.parent.mkdir(parents=True)
+        original = json.dumps([{"commit": "a" * 40, "files": ["plugins/read_file/main.py"], "judged_before": 0}], indent=1)
+        path.write_text(original)
+        read = metrics.safe_read
+
+        def fail_one_day(root, rel, *args, **kwargs):
+            if rel.endswith(self.old.name):
+                raise PermissionError("test")
+            return read(root, rel, *args, **kwargs)
+
+        with mock.patch.object(metrics, "safe_read", side_effect=fail_one_day):
+            for check in (metrics.check_probation, metrics.probation_status):
+                with self.subTest(check=check.__name__), self.assertRaises(OSError):
+                    check(name)
+        self.assertEqual(path.read_text(), original)
+        self.assertEqual(metrics._tools_by_cycle(name), {self.a["ts"]: {"read_file"}})
 
     def test_stashed_judge_models_include_the_indexed_cycle_model(self):
         self.write(self.root / "logs/llm_usage.jsonl",

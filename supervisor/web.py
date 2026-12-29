@@ -411,6 +411,8 @@ def _rail_snapshot() -> dict:
             return overview()
         if now - at < 1.0:
             return full
+        if full.get("spend", 0) is None:   # panel.extras signals a failed calculation
+            return overview()
         if _rail_snap["snap"] is None or now - _rail_snap["at"] >= 1.0:
             _rail_snap.update(snap={**dashboard.snapshot(), "alerts": full.get("alerts")}, at=now)
         return _rail_snap["snap"]

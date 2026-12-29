@@ -117,7 +117,7 @@ class ConsultStatsTest(unittest.TestCase):
                                run_started="2026-10-25T09:50:00", error="HTTP 404: no endpoints")])
         self.write_episodes([episode("2026-10-25T10:00:00")])
         ep = episode("2026-10-25T10:00:00")
-        with mock.patch.object(metrics, "indexed_live_episodes", side_effect=metrics.live_episodes):
+        with mock.patch.object(metrics, "checked_live_episodes", side_effect=metrics.live_episodes):
             full = consultstats.models_in("x", ep)
         with mock.patch.object(metrics, "live_episodes", side_effect=AssertionError("full history read")):
             self.assertEqual(consultstats.models_in("x", ep), full)
@@ -141,7 +141,7 @@ class ConsultStatsTest(unittest.TestCase):
             {"episode_ts": "2026-10-26T10:00:00", "criterion_met": "no", "value": 1},
             {"episode_ts": "2026-10-27T10:00:00", "criterion_met": "yes", "value": 2},
         ]
-        with mock.patch.object(metrics, "indexed_live_episodes", side_effect=metrics.live_episodes):
+        with mock.patch.object(metrics, "checked_live_episodes", side_effect=metrics.live_episodes):
             full = consultstats.section("x")
         with mock.patch.object(metrics, "live_episodes", side_effect=AssertionError("full history read")):
             lines = consultstats.section("x")

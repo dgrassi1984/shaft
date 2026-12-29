@@ -23,7 +23,7 @@ def _changes(name: str, groups: list[dict], as_of: datetime | None) -> None:
     owners = {ts: group for group in groups for ts in group["members"]}
     windows = []
     previous = None
-    episodes = [ep for ep in metrics.indexed_live_episodes(name) if metrics._ts(ep.get("ts")) is not None]
+    episodes = [ep for ep in metrics.checked_live_episodes(name) if metrics._ts(ep.get("ts")) is not None]
     for ep in sorted(episodes, key=lambda ep: metrics._ts(ep["ts"])):
         end = metrics._ts(ep["ts"])
         start = metrics._ts(ep["run_started"]) if ep.get("run_started") else previous

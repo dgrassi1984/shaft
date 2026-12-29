@@ -586,7 +586,7 @@ def shared_episodes(full: bool = False):
     _REBUILD.episodes = {}
     _REBUILD.index = {}
     _REBUILD.full = full
-    _REBUILD.changed = set()
+    _REBUILD.changed = {}
     try:
         yield
     finally:
@@ -617,10 +617,10 @@ def _frozen_stamp_matches(stamp: tuple, actual: tuple | None) -> bool:
     return actual == stamp[1:] or bool(actual and actual[:2] == stamp[1:3] and actual[-1] > stamp[-1])
 
 
-def _changed_episode(root: Path, stamp: tuple) -> None:
-    changed = getattr(_REBUILD, "changed", set())
+def _changed_episode(root: Path, stamp: tuple, error: OSError) -> None:
+    changed = getattr(_REBUILD, "changed", {})
     if (root, stamp) not in changed:
-        changed.add((root, stamp))
+        changed[root, stamp] = not isinstance(error, FileNotFoundError)
         log(f"{root.name}: episode file {stamp[0]} changed; left to the next measurement")
 
 
@@ -723,10 +723,14 @@ def _index_row(row: dict) -> dict:
     return small
 
 
-def _index_rows(root: Path, stamp: tuple, path: Path, unreadable=None) -> list[dict]:
+def _index_rows(root: Path, stamp: tuple, path: Path, unreadable=None, *, raise_read_errors=False) -> list[dict]:
     cache = getattr(_REBUILD, "index", None)
-    key = (root, path, stamp, _frozen(root))
-    if (root, stamp) in getattr(_REBUILD, "changed", ()):
+    frozen = _frozen(root)
+    key = (root, path, stamp, frozen)
+    changed = getattr(_REBUILD, "changed", {})
+    if (root, stamp) in changed:
+        if raise_read_errors and (frozen or changed[root, stamp]):
+            raise OSError(f"could not read episode file {stamp[0]}")
         if unreadable is not None:
             unreadable.add(stamp[0])
         return []
@@ -736,7 +740,9 @@ def _index_rows(root: Path, stamp: tuple, path: Path, unreadable=None) -> list[d
         rows = [_IndexedEpisode(row, stamp, i) for i, row in enumerate(_read_index_rows(root, stamp, path))]
     except (OSError, UnsafePath, core.TooBig) as e:
         if isinstance(e, OSError):
-            _changed_episode(root, stamp)
+            if raise_read_errors and (frozen or not isinstance(e, FileNotFoundError)):
+                raise
+            _changed_episode(root, stamp, e)
         if unreadable is not None:
             unreadable.add(stamp[0])
         return []
@@ -798,8 +804,10 @@ def _index_path(root: Path, fname: str) -> Path:
     return SUP_DIR / "episode-index" / root.name / (fname.removesuffix(".jsonl") + ".json")
 
 
-def _indexed_records(root: Path, stamps: tuple, unreadable=None) -> list[dict]:
-    return [row for stamp in stamps for row in _index_rows(root, stamp, _index_path(root, stamp[0]), unreadable)]
+def _indexed_records(root: Path, stamps: tuple, unreadable=None, *, raise_read_errors=False) -> list[dict]:
+    return [row for stamp in stamps
+            for row in _index_rows(root, stamp, _index_path(root, stamp[0]), unreadable,
+                                   raise_read_errors=raise_read_errors)]
 
 
 def indexed_episodes(root: Path) -> list[dict]:
@@ -808,8 +816,8 @@ def indexed_episodes(root: Path) -> list[dict]:
     return _indexed_episodes(root)
 
 
-def _indexed_episodes(root: Path, unreadable=None) -> list[dict]:
-    return _indexed_records(root, _indexed_stamps(root, unreadable), unreadable)
+def _indexed_episodes(root: Path, unreadable=None, *, raise_read_errors=False) -> list[dict]:
+    return _indexed_records(root, _indexed_stamps(root, unreadable), unreadable, raise_read_errors=raise_read_errors)
 
 
 def _indexed_stamps(root: Path, unreadable) -> tuple:
@@ -830,8 +838,13 @@ def _indexed_stamps(root: Path, unreadable) -> tuple:
 
 def projected_episodes(root: Path, label: str, project, *, unreadable=None) -> list[dict]:
     """Keep only the small rows returned by project (None skips a row). Treat returned rows as read-only."""
+    return _projected_episodes(root, label, project, unreadable=unreadable)
+
+
+def _projected_episodes(root: Path, label: str, project, *, unreadable=None, raise_read_errors=False) -> list[dict]:
     if _frozen(root):
-        return [small for row in _indexed_episodes(root, unreadable) if (small := project(row)) is not None]
+        indexed = _indexed_episodes(root, unreadable, raise_read_errors=raise_read_errors)
+        return [small for row in indexed if (small := project(row)) is not None]
     if unreadable is None:
         unreadable = set()
     key = (root, label)
@@ -843,7 +856,8 @@ def projected_episodes(root: Path, label: str, project, *, unreadable=None) -> l
             fname = stamp[0]
             hit = previous.get(fname)
             if hit is None or hit[0] != stamp or (root, stamp) in getattr(_REBUILD, "changed", ()):
-                indexed = _index_rows(root, stamp, _index_path(root, fname), unreadable)
+                indexed = _index_rows(root, stamp, _index_path(root, fname), unreadable,
+                                      raise_read_errors=raise_read_errors)
                 hit = (stamp, tuple(small for row in indexed if (small := project(row)) is not None))
             if fname not in unreadable:
                 days[fname] = hit
@@ -857,6 +871,12 @@ def projected_episodes(root: Path, label: str, project, *, unreadable=None) -> l
 
 def indexed_live_episodes(name: str) -> list[dict]:
     return [rec for rec in indexed_episodes(INSTANCES / name) if rec.get("kind") == "live"]
+
+
+def checked_live_episodes(name: str, *, unreadable=None) -> list[dict]:
+    """Keep the full reader's I/O error behavior while reading the index."""
+    rows = _indexed_episodes(INSTANCES / name, unreadable, raise_read_errors=True)
+    return [rec for rec in rows if rec.get("kind") == "live"]
 
 
 def indexed_live_episodes_with_errors(name: str):
@@ -1382,8 +1402,8 @@ def _pending_cases(name: str, js: list[dict], frozen: dict | None = None,
             continue
         try:
             ep = full_episode(INSTANCES / name, ep)
-        except OSError:
-            _changed_episode(INSTANCES / name, ep.stamp)
+        except OSError as e:
+            _changed_episode(INSTANCES / name, ep.stamp, e)
             continue
         case = {"ep": ep, "draw": ep["ts"] not in left, "cited": ep["ts"] in cited}
         # The shared parse preserves record identity even if two records have the same timestamp.
@@ -1545,7 +1565,7 @@ def second_pending(names: list[str] | None = None) -> int:
 def _stashed_own(name: str, episode_ts: str) -> list[str]:
     """The instance's models for a stashed cycle whose case was stashed without them (before stashes carried them):
     the same own_models the main judge excluded."""
-    ep = next((e for e in indexed_live_episodes(name) if e["ts"] == episode_ts), None)
+    ep = next((e for e in checked_live_episodes(name) if e["ts"] == episode_ts), None)
     return own_models(name, ep)
 
 
@@ -2296,7 +2316,7 @@ def ran_out_by_model(name: str, js: list[dict], last: int = 2 * WINDOW) -> list[
     went from 13% to 54% after a switch at 16 steps, and nothing it read showed it)."""
     model_of = {j.get("episode_ts"): j.get("model") or "unrecorded" for j in js if j.get("episode_ts")}
     runs: dict[str, list[bool]] = {}
-    for ep in indexed_live_episodes(name):
+    for ep in checked_live_episodes(name):
         if ep.get("ts") in model_of:
             runs.setdefault(model_of[ep["ts"]], []).append(not ep.get("finish") or ep.get("wrapped_up") == "deadline")
     if not runs:
@@ -3051,7 +3071,10 @@ def _used(files: list[str], tools: set[str]) -> bool:
 
 
 def _tools_by_cycle(name: str) -> dict[str, set[str]]:
-    return {ep["ts"]: {t.get("tool", "") for t in ep.get("tools", [])} for ep in indexed_live_episodes(name)}
+    episodes, unreadable = indexed_live_episodes_with_errors(name)
+    if unreadable:
+        raise OSError(f"could not read episode files: {', '.join(sorted(unreadable))}")
+    return {ep["ts"]: {t.get("tool", "") for t in ep.get("tools", [])} for ep in episodes}
 
 
 def chance_of_drop(before: list[float], after: list[float]) -> float:

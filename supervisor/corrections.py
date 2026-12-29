@@ -72,8 +72,9 @@ def alerts(name: str, cycles: int, now: datetime) -> list[dict]:
         if not opened:
             return []
         # Kept per day by projected_episodes: every page of the web UI counts these cycles.
-        stamps = metrics.projected_episodes(core.INSTANCES / name, "live-ts",
-                                            lambda ep: ep.get("ts") if ep.get("kind") == "live" else None)
+        stamps = metrics._projected_episodes(core.INSTANCES / name, "live-ts",
+                                             lambda ep: ep.get("ts") if ep.get("kind") == "live" else None,
+                                             raise_read_errors=True)
         ends = [at for ts in stamps if (at := _at(ts)) is not None and at <= _at(now.isoformat())]
         out = []
         for it in opened:
