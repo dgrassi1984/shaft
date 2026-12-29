@@ -93,13 +93,13 @@ class ModelTurnsTest(InstanceFixture, unittest.TestCase):
         def resume(_):
             self.assertTrue(ack.exists())
             self.assertEqual(ran, [1])             # acknowledged before the second call
-            self.assertEqual(json.loads((self.root / ".tmp" / "activity.json").read_text())["phase"], "paused")
+            self.assertEqual(json.loads((self.root / ".tmp" / "cycle.json").read_text())["phase"], "paused")
             pause.unlink()
 
         def batch(*ns):
             return Reply("", tool_calls=[{"id": f"{n}", "name": "tick", "arguments": json.dumps({"n": n})} for n in ns])
         call = mock.Mock(side_effect=[batch(1, 2, 3), batch(*again), Reply("done")])
-        with mock.patch.dict(pausing._state, installed=True, requested=False, in_call=False), \
+        with mock.patch.dict(pausing._state, installed=True, cycle=True, requested=False, in_call=False), \
              mock.patch.object(pausing.time, "sleep", side_effect=resume) as wait:
             out = agent.run(None, messages, Toolbox(self.root), max_tokens=100, purpose="test", max_steps=max_steps,
                             call=call,

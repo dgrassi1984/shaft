@@ -11,6 +11,7 @@ import re
 import subprocess
 import time
 from datetime import date, datetime
+from math import isfinite
 from pathlib import Path
 
 from . import messages
@@ -47,26 +48,37 @@ def _alive(pid: int) -> bool:
         return True
 
 
-def activity(root: Path) -> dict:
-    """The instance's own live status (.tmp/activity.json), if the process that wrote it is still running."""
+def _running_status(root: Path, filename: str) -> dict:
     try:   # the instance writes it: never read through a link (core.safe_read)
-        a = json.loads(safe_read(root, ".tmp/activity.json", "{}", errors="replace"))
-    except ValueError:
-        return {}
-    if not isinstance(a, dict):
-        return {}
-    return a if _alive(int(a.get("pid", 0))) else {}
+        status = json.loads(safe_read(root, f".tmp/{filename}", "{}", errors="replace"))
+        pid = status.get("pid") if isinstance(status, dict) else None
+        if type(pid) is int and pid > 0 and _alive(pid):
+            return status
+    except (OSError, ValueError, OverflowError, RecursionError):
+        pass
+    return {}
+
+
+def activity(root: Path) -> dict:
+    """The newest status written by a live run."""
+    newest = {}
+    for filename in ("activity.json", "cycle.json"):
+        status = _running_status(root, filename)
+        stamp = status.get("ts")
+        try:
+            if type(stamp) in (int, float) and isfinite(stamp) and (not newest or stamp > newest["ts"]):
+                newest = status
+        except OverflowError:
+            pass
+    return newest
 
 
 def running_cycle(root: Path) -> dict | None:
     """The live cycle's own status, which survives replies to the operator."""
-    try:
-        cycle = json.loads(safe_read(root, ".tmp/cycle.json", "{}", errors="replace"))
-        pid = cycle.get("pid") if isinstance(cycle, dict) else None
-        if type(pid) is not int or pid <= 0 or not _alive(pid):
-            return None
-    except (ValueError, OverflowError, RecursionError):
+    cycle = _running_status(root, "cycle.json")
+    if not cycle:
         return None
+    pid = cycle["pid"]
     goal = cycle.get("goal")
     started = cycle.get("started")
     try:

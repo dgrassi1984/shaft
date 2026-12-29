@@ -138,8 +138,11 @@ class TabsTest(BrowserCase):
         self.assert_spool_empty()
         pending = self.start_call("read", {"tab": "def456/7"}, timeout=30)
         work = self.work(SECOND)
-        clock = SimpleNamespace(time=time.time, sleep=time.sleep, monotonic=lambda: time.monotonic() + 60)
+        clock = SimpleNamespace(time=time.time, monotonic=lambda: time.monotonic() + 60)
         with mock.patch.object(hostspool, "time", clock):
+            wake = self.spool / "wake"
+            wake.touch()
+            wake.unlink()
             with self.assertRaisesRegex(tabs.Refused, "did not answer in time"):
                 pending.result()
         self.assertEqual(self.answer(work, page(), SECOND).status, 409)

@@ -2,11 +2,11 @@
 demand (the overview's `a`) by a small model — SHAFT_RECAP_MODEL, default Claude Haiku 5.5, or any model the
 supervisor can call (modelcall: openrouter/…, a priced custom/…, codex/…).
 
-The model reads only the instance's records, never asks the instance: its live status (.tmp/activity.json, through
-the panel's snapshot), the cycles and conversations of the last hour (memory/episodes, panel.transcripts), the
-broker's log of its supervisor-tool calls (which covers a cycle still running: its episode is written when it
-ends), and the messages it sent or received. Each recap is kept in .supervisor/recaps.json with the time it was
-written, so the panel shows how old it is and a restarted panel keeps it; a recap that failed says why. Every call
+The model reads only the instance's records, never asks the instance: its live status (.tmp/cycle.json or
+.tmp/activity.json, through the panel's snapshot), the cycles and conversations of the last hour (memory/episodes,
+panel.transcripts), the broker's log of its supervisor-tool calls (which covers a cycle still running: its episode is
+written when it ends), and the messages it sent or received. Each recap is kept in .supervisor/recaps.json with the
+time it was written, so the panel shows how old it is and a restarted panel keeps it; a recap that failed says why. Every call
 is logged in .supervisor/recap_usage.jsonl and counted in the panel's costs (panel.costs, "recaps").
 """
 from __future__ import annotations

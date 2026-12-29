@@ -524,11 +524,15 @@ class CleanupTest(unittest.TestCase):
             (tmp / f"{name}-{gone}").write_text("x")
             (tmp / f"{name}-{alive}").write_text("x")
         (tmp / "activity.json").write_text(json.dumps({"pid": gone}))
+        (tmp / "cycle.json").write_text(json.dumps({"pid": alive}))
         (tmp / "memory-index.json").write_text("{}")
         runner._clean_tmp(root)
         left = sorted(p.name for p in tmp.iterdir())
         self.assertEqual(left, sorted([f"{n}-{alive}" for n in ("pause", "paused", "pausable", "deadline")]
-                                      + ["memory-index.json"]))
+                                      + ["cycle.json", "memory-index.json"]))
+        (tmp / "cycle.json").write_text(json.dumps({"pid": gone}))
+        runner._clean_tmp(root)
+        self.assertFalse((tmp / "cycle.json").exists())
 
 
 class OldCodeTest(unittest.TestCase):
