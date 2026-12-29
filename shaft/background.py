@@ -1,8 +1,9 @@
 """My cycle at work while I talk with the operator. Stdlib only.
 
 When the operator talks with me aloud, my cycle goes on beside the conversation (the supervisor's alongside.py) in a
-process of its own. The two sides meet in .tmp/: the cycle says what it is doing in cycle.json, and reads at each step
-what a reply left for it in notes-<its pid>.jsonl: what was said meanwhile, an instruction, or the operator's stop."""
+process of its own. The cycle reports its activity in .tmp/cycle.json for replies and the supervisor's live view. At
+each step it reads what a reply left in .tmp/notes-<its pid>.jsonl: what was said meanwhile, an instruction, or the
+operator's stop."""
 from __future__ import annotations
 
 import json
@@ -32,11 +33,21 @@ def begin(root: Path) -> None:
     show(root, phase="starting")
 
 
+def _write_status(path: Path, fields: dict) -> None:
+    tmp = path.with_name(f"{path.name}.{os.getpid()}")
+    data = json.dumps(fields, ensure_ascii=False)
+    try:
+        tmp.write_text(data)
+    except FileNotFoundError:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(data)
+    os.replace(tmp, path)
+
+
 def show(root: Path, **fields) -> None:
-    """The cycle's side: what it does now, merged into cycle.json. Never fails the run."""
+    """Merge this cycle's activity into .tmp/cycle.json. Never fails the run."""
     try:
         path, now = _file(root), {}
-        path.parent.mkdir(parents=True, exist_ok=True)
         try:
             now = json.loads(path.read_text())
         except (OSError, ValueError):
@@ -44,10 +55,8 @@ def show(root: Path, **fields) -> None:
         if not isinstance(now, dict) or now.get("pid") != os.getpid():
             now = {"pid": os.getpid(), "started": time.time()}
         now.update(fields, ts=time.time())
-        tmp = path.with_name(f"cycle.json.{os.getpid()}")
-        tmp.write_text(json.dumps(now, ensure_ascii=False))
-        os.replace(tmp, path)
-    except OSError:
+        _write_status(path, now)
+    except (OSError, ValueError, TypeError):
         pass
 
 

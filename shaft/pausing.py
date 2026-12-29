@@ -85,22 +85,19 @@ def wait_while_paused() -> None:
 
 
 def activity(**fields) -> None:
-    """What I am doing right now, for the supervisor's live view (`shaft top`): .tmp/activity.json, replaced
-    at each step. Never fails the run."""
+    """Report each step for `shaft top` in .tmp/cycle.json for a live cycle or .tmp/activity.json for any other run.
+    Never fails the run."""
     try:
-        tmp = _root() / ".tmp"
-        tmp.mkdir(parents=True, exist_ok=True)
-        path = tmp / "activity.json"
-        keep, current = fields.pop("keep", False), {}
-        if _state["cycle"]:                  # what my replies read of it while the operator talks with me
+        keep = fields.pop("keep", False)
+        if _state["cycle"]:
             background.show(_root(), **fields)
+            return
+        path, current = _root() / ".tmp" / "activity.json", {}
         if keep and path.exists():
             current = json.loads(path.read_text())
-            if current.get("pid") != os.getpid():      # another run of mine at work beside this one
+            if not isinstance(current, dict) or current.get("pid") != os.getpid():
                 current = {}
         current.update(fields, ts=time.time(), pid=os.getpid())
-        mine = tmp / f"activity.json.{os.getpid()}"
-        mine.write_text(json.dumps(current, ensure_ascii=False))
-        os.replace(mine, path)
-    except (OSError, ValueError):
+        background._write_status(path, current)
+    except (OSError, ValueError, TypeError):
         pass
