@@ -117,21 +117,25 @@ struct WidgetReloadState: Sendable {
         }
     }
 
-    static func mayChangeWidgets(method: String?, path: String) -> Bool {
-        guard let method, ["POST", "PUT", "PATCH", "DELETE"].contains(method) else { return false }
+    enum Effect: Equatable {
+        case none
+        /// The app's own rows show it once it is answered. Until then the widgets may be behind.
+        case whileInFlight
+        /// The server's view may change before the app's rows do.
+        case change
+    }
+
+    static func effect(method: String?, path: String) -> Effect {
+        guard let method, ["POST", "PUT", "PATCH", "DELETE"].contains(method) else { return .none }
         let parts = path.split(separator: "/").dropFirst(2)
         switch parts.first {
-        case "push", "receipts", "transcribe": return false
-        case "chat":
-            // Chat seen is already reflected in InstancesStore. Leaving a chat does not change its widget row.
-            if parts.count == 3, parts.last == "seen" || parts.last == "away" { return false }
-            if parts.count == 4, parts.dropFirst(2).first == "voice" { return false }
-        case "location":
-            // Keep actual arrival reports. Only toggling the background status is bookkeeping.
-            if parts.last == "background" { return false }
-        default: break
+        case "push", "receipts", "transcribe": return .none
+        case "chat" where parts.count == 3 && parts.last == "seen": return .whileInFlight
+        case "chat" where parts.count == 3 && parts.last == "away": return .none
+        // Keep actual arrival reports. Only toggling the background status is bookkeeping.
+        case "location" where parts.last == "background": return .none
+        default: return .change
         }
-        return true
     }
 }
 

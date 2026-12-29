@@ -1698,13 +1698,13 @@ public final class APIClient: Sendable {
 
     func send(_ request: URLRequest, path: String, upload: URL? = nil) async throws -> (Data, HTTPURLResponse) {
         #if os(iOS)
-        let affectsWidgets = WidgetReloadState.mayChangeWidgets(method: request.httpMethod, path: path)
-        if affectsWidgets { widgetReloadState.withLock { $0.pendingWrites += 1 } }
+        let widgetEffect = WidgetReloadState.effect(method: request.httpMethod, path: path)
+        if widgetEffect != .none { widgetReloadState.withLock { $0.pendingWrites += 1 } }
         defer {
-            if affectsWidgets {
+            if widgetEffect != .none {
                 widgetReloadState.withLock {
                     $0.pendingWrites -= 1
-                    $0.change = UUID()
+                    if widgetEffect == .change { $0.change = UUID() }
                 }
             }
         }

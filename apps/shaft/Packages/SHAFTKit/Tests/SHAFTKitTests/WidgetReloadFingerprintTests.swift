@@ -58,14 +58,16 @@ struct WidgetReloadFingerprintTests {
     @Test
     func actionRequestsInvalidateAndRoutineHousekeepingDoesNot() {
         for path in ["/app/v1/chat/example/answer", "/app/v1/reminders/example/complete",
-                     "/app/v1/approvals/example/approve", "/app/v1/unread/read"] {
-            #expect(WidgetReloadState.mayChangeWidgets(method: "POST", path: path))
+                     "/app/v1/approvals/example/approve", "/app/v1/unread/read", "/app/v1/chat/example/voice/heard"] {
+            #expect(WidgetReloadState.effect(method: "POST", path: path) == .change)
         }
-        for path in ["/app/v1/chat/example/seen", "/app/v1/chat/example/away", "/app/v1/push/register",
-                     "/app/v1/receipts/example", "/app/v1/location/background", "/app/v1/transcribe/warm"] {
-            #expect(!WidgetReloadState.mayChangeWidgets(method: "POST", path: path))
+        for path in ["/app/v1/chat/example/away", "/app/v1/push/register", "/app/v1/receipts/example",
+                     "/app/v1/location/background", "/app/v1/transcribe/warm"] {
+            #expect(WidgetReloadState.effect(method: "POST", path: path) == .none)
         }
-        #expect(!WidgetReloadState.mayChangeWidgets(method: "GET", path: "/app/v1/waiting"))
+        // Leaving the app while a read mark is on its way: the row still says unread, so nothing looks changed.
+        #expect(WidgetReloadState.effect(method: "POST", path: "/app/v1/chat/example/seen") == .whileInFlight)
+        #expect(WidgetReloadState.effect(method: "GET", path: "/app/v1/waiting") == .none)
     }
 
     @Test
