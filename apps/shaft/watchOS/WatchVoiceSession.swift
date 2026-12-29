@@ -9,7 +9,9 @@ import WatchKit
 @Observable
 final class WatchVoiceSession {
     /// Whom you are talking with, nil while closed.
-    private(set) var instance: String?
+    private(set) var instance: String? {
+        didSet { if instance != oldValue { onOpenChanged?() } }
+    }
     private(set) var state = WatchVoiceTurn.State.listening
     private(set) var starting = false
     /// The sound was taken away (a call), or does not stay open: Resume opens it again.
@@ -32,6 +34,7 @@ final class WatchVoiceSession {
     @ObservationIgnored var onSend: ((String, String) -> Void)?
     /// It goes on after a pause: read what came meanwhile.
     @ObservationIgnored var onResumed: ((String) -> Void)?
+    @ObservationIgnored var onOpenChanged: (() -> Void)?
 
     @ObservationIgnored private let speaker: WatchSpeaker
     @ObservationIgnored private var audio: WatchVoiceAudio?

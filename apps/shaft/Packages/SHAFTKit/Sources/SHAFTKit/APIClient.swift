@@ -1,4 +1,7 @@
 import Foundation
+#if os(iOS)
+import Synchronization
+#endif
 
 /// What a paired device holds: where the server is and its bearer (§1.2, §2). Kept in the Keychain (`PairingStore`).
 public struct ServerCredential: Codable, Sendable, Equatable {
@@ -123,6 +126,9 @@ public final class APIClient: Sendable {
     public let thumbnailSessionID = UUID()
     /// Each instance's last voices answer from this server (§17), from any voice route: what voice mode speaks with.
     let knownVoices: KnownVoices
+    #if os(iOS)
+    let widgetReloadState = Mutex(WidgetReloadState())
+    #endif
 
     public init(credential: ServerCredential, session: URLSession = .shared, cache: ResponseCache? = nil) {
         self.cache = cache
@@ -1646,11 +1652,33 @@ public final class APIClient: Sendable {
     func conditionalGet<T: Decodable & Sendable>(
         _ path: String, etag: String?, query: [URLQueryItem] = [], caching: Bool = false
     ) async throws -> Conditional<T> {
+        #if os(iOS)
+        let widgetRead = WidgetReloadState.Read(rawValue: path)
+        let widgetReadID = widgetRead.map { read in widgetReloadState.withLock { $0.startRead(read) } }
+        var widgetValue: T?
+        var widgetReadSucceeded = false
+        defer {
+            if !Task.isCancelled, let widgetRead, let widgetReadID {
+                widgetReloadState.withLock {
+                    $0.recordRead(widgetRead, id: widgetReadID, value: widgetValue, succeeded: widgetReadSucceeded)
+                }
+            }
+        }
+        #endif
         var request = makeRequest("GET", path, query: query)
         if let etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
         let (data, response) = try await send(request, path: path)
-        if response.statusCode == 304 { return .notModified }
+        if response.statusCode == 304 {
+            #if os(iOS)
+            widgetReadSucceeded = true
+            #endif
+            return .notModified
+        }
         let value: T = try Self.decode(data, path: path)
+        #if os(iOS)
+        widgetReadSucceeded = true
+        if widgetRead != nil { widgetValue = value }
+        #endif
         let etag = response.value(forHTTPHeaderField: "ETag")
         if caching, response.statusCode == 200 {
             await cache?.store(data, etag: etag, for: Self.cacheKey(path, query: query))
@@ -1669,6 +1697,18 @@ public final class APIClient: Sendable {
     }
 
     func send(_ request: URLRequest, path: String, upload: URL? = nil) async throws -> (Data, HTTPURLResponse) {
+        #if os(iOS)
+        let affectsWidgets = WidgetReloadState.mayChangeWidgets(method: request.httpMethod, path: path)
+        if affectsWidgets { widgetReloadState.withLock { $0.pendingWrites += 1 } }
+        defer {
+            if affectsWidgets {
+                widgetReloadState.withLock {
+                    $0.pendingWrites -= 1
+                    $0.change = UUID()
+                }
+            }
+        }
+        #endif
         do {
             return try await Self.perform(request, session: session, path: path, upload: upload)
         } catch {

@@ -27,6 +27,7 @@ struct CoworkUnsentTests {
         let store = CoworkUnsent(file: file)
         #expect(store.items.isEmpty)
         #expect(store.storageError)
+        #expect(!store.needsFlushRetry)
         store.flush()
         #expect(store.storageError)
         #expect(!manager.fileExists(atPath: file.path))
@@ -58,6 +59,7 @@ struct CoworkUnsentTests {
                   immediately: true)
         #expect(store.storageError)
         #expect(try file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true)
+        #expect(!store.needsFlushRetry)
     }
 
     @Test func corruptFileThatCannotBeMovedIsNeverOverwritten() throws {

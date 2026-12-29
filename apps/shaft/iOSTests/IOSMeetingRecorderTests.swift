@@ -8,6 +8,7 @@ struct IOSMeetingRecorderTests {
     private final class Audio: IOSMeetingAudio {
         var onEvent: ((IOSMeetingAudioEvent) -> Void)?
         var canResume = true
+        var resumeAttempts = 0
         var currentTime: TimeInterval = 0
         var level: Float = 0
         var decibels: Float = -40
@@ -35,6 +36,7 @@ struct IOSMeetingRecorderTests {
         func pause() { paused = true }
 
         func resume() throws -> Bool {
+            resumeAttempts += 1
             guard canResume, paused, let file else { return false }
             let handle = try FileHandle(forWritingTo: file)
             defer { try? handle.close() }
@@ -157,6 +159,38 @@ struct IOSMeetingRecorderTests {
         fixture.audio.onEvent?(.interrupted)
         recorder.updateUploadContext(foreground: true, client: nil)
 
+        #expect(!recorder.interrupted)
+        recorder.stop()
+        #expect(try String(contentsOf: fixture.file("caf"), encoding: .utf8) == "beforeafter")
+    }
+
+    @Test func interruptionRetriesBackOffAndCapAtFiveIntervals() {
+        let delays = (0...6).map { DeviceMeetingCapture.interruptionRetryDelay(.milliseconds(20), attempt: $0) }
+        #expect(delays == [20, 40, 80, 100, 100, 100, 100].map { .milliseconds($0) })
+    }
+
+    @Test(arguments: [true, false])
+    func interruptionEndRestartsRetriesWhenTheMicrophoneIsStillBusy(shouldResume: Bool) async throws {
+        let fixture = Fixture()
+        fixture.retryInterval = .milliseconds(200)
+        let recorder = fixture.recorder
+        await recorder.start()
+        fixture.audio.canResume = false
+        fixture.audio.onEvent?(.interrupted)
+
+        let deadline = ContinuousClock.now + .seconds(4)
+        while fixture.audio.resumeAttempts < 3, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(fixture.audio.resumeAttempts == 3)
+        fixture.audio.onEvent?(.interruptionEnded(shouldResume: shouldResume))
+        #expect(fixture.audio.resumeAttempts == (shouldResume ? 4 : 3))
+        fixture.audio.canResume = true
+        // From the start again the next try is one interval away, not the five it had grown to.
+        let retryDeadline = ContinuousClock.now + .milliseconds(800)
+        while recorder.interrupted, ContinuousClock.now < retryDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
         #expect(!recorder.interrupted)
         recorder.stop()
         #expect(try String(contentsOf: fixture.file("caf"), encoding: .utf8) == "beforeafter")

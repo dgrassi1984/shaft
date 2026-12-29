@@ -138,6 +138,7 @@ public final class SHAFTSession {
     /// Unpair on the server and here.
     public func unpair() async {
         if isDemo { leaveDemo(); return }
+        store?.flushDrafts()
         do {
             try await pairing.unpair()
             let cache = store?.client.cache
@@ -153,6 +154,7 @@ public final class SHAFTSession {
     /// Forget the pairing here only (the server could not be reached).
     public func forget() {
         if isDemo { leaveDemo(); return }
+        store?.flushDrafts()
         try? pairing.forget()
         close()
         loss = .operatorChose
@@ -191,6 +193,7 @@ public final class SHAFTSession {
         let outbox = try Outbox(directory: LocalFiles.namespaced(self.outbox.directory, origin: credential.baseURL))
         let drafts = try DraftStore(directory: LocalFiles.namespaced(self.drafts.directory, origin: credential.baseURL))
         store?.onBadge = nil
+        store?.retireDrafts()
         store?.stop()
         store?.discardReceipts()
         registeredTimeSensitive = nil
@@ -207,6 +210,7 @@ public final class SHAFTSession {
     }
 
     private func close() {
+        store?.retireDrafts()
         store?.client.cache?.invalidate()
         store?.client.thumbnailCache?.invalidate()
         store?.onBadge = nil

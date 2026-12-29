@@ -147,8 +147,9 @@ Give an instance screen access in that instance's **Settings → Access**.
 
 - The extension reads the server with the app's pairing (`WidgetLoader` in SHAFTKit) and keeps the last answer: with
   the Mac out of reach a widget shows it dimmed, with its time.
-- They refresh every 30 minutes, when the app leaves the screen, and when the server sends a WidgetKit push
-  (docs/app-api.md §11.5). The push carries no content. The system decides when a refresh really runs.
+- They refresh every 30 minutes and when the server sends a WidgetKit push (docs/app-api.md §11.5). When the app leaves
+  the screen, it also asks for a refresh if the widget content changed or the app cannot tell. The push carries no
+  content. The system decides when a refresh really runs.
 - A widget has no text field and no microphone, so Write, Dictate and Talk open the app (`StartChatIntent`, `ChatScreen`).
   They are intents, not `shaft://` links, which any app can open. The Lock Screen runs no widget button: its Talk is
   a link with a key made from the pairing (`ChatStartLink`).
@@ -512,6 +513,8 @@ Co-work pauses for other processes using the microphone, with exceptions for the
 Recognition services.
 Turning Co-work on or changing its language checks permissions and the model, including in Hold mode. The setup wizard
 also offers both English and Italian speech models.
+Co-work checks microphone availability while it is enabled. When Co-work is off, it responds to pairing
+and settings changes and retries any unsent request that still needs to be saved to disk.
 The global Talk shortcut works while Co-work is on. Wait for the listening sound before speaking. Hold the shortcut
 and release it to send, or tap once to start and again to send. A tap waits for the microphone to become ready.
 Releasing a hold before it is ready, or a pause or start failure that prevents listening, gives a short sound and a
@@ -562,8 +565,11 @@ Keep SHAFT open on the paired Mac and sign in to the same iCloud account on the 
 it, open SHAFT on your iPhone with the Watch nearby so it can share the mailbox key. The Watch sends sealed
 requests through your private iCloud database. The Mac app picks them up, talks to the server and writes back
 sealed answers. The Watch retries unconfirmed uploads when SHAFT opens again, using the original request date.
-While the app is in the foreground, the Watch polls every two seconds for two minutes, then every ten seconds for
-up to fifteen minutes. Dictated turns and checks for their replies continue every minute for up to 24 hours.
+With the wrist raised, the Watch polls every two seconds for two minutes, then every ten seconds until fifteen minutes
+have passed. With the wrist lowered, it checks every fifteen seconds for the first two minutes, then every minute.
+Raise your wrist to check again without interrupting an upload or check already in progress. An open voice conversation
+waiting for a reply keeps the faster schedule. Dictated turns and checks for their replies continue every minute after
+fifteen minutes for up to 24 hours.
 If you grant notification permission, a completed dictated reply can show the alert “SHAFT replied”.
 Opening a chat or refreshing the instance list
 does not send an alert. The Mac refuses requests over an hour old. It leaves records for other keys alone

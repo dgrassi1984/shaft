@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import Observation
 import os
 import SHAFTKit
 import Testing
@@ -7,6 +8,69 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct CoworkSessionTests {
+    @Observable
+    @MainActor
+    private final class Pairing {
+        var store: InstancesStore?
+    }
+
+    @Test func idleCoWorkTracksPairingAndWakesForTheEnabledDefault() async throws {
+        let suite = "shaft-cowork-idle-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(CoworkSession.Mode.hold.rawValue, forKey: "cowork.mode")
+        let folder = FileManager.default.temporaryDirectory.appending(path: suite)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = SetupStub()
+        let store = InstancesStore(client: APIClient(credential: server.credential, session: server.session),
+                                   outbox: try Outbox(directory: folder.appending(path: "outbox")),
+                                   drafts: DraftStore(directory: folder.appending(path: "drafts")))
+        defer { store.stop() }
+        let file = folder.appending(path: "unsent.json")
+        let item = CoworkUnsent.Item(text: "Unsent request", instance: "example", language: .en,
+                                    credential: server.credential)
+        CoworkUnsent(file: file).put(item, immediately: true)
+        let pairing = Pairing()
+        var reads = 0
+        let system = TestCoworkSystem()
+        let session = CoworkSession(defaults: defaults, system: system, unsentFile: file) {
+            reads += 1
+            return pairing.store
+        }
+        defer { session.shutdown() }
+        session.startMonitoring()
+        #expect(system.unsentNotifications == 1)
+        #expect(!session.canRetry(item))
+        let idleReads = reads
+        try await Task.sleep(for: .milliseconds(1_100))
+        #expect(reads == idleReads)
+
+        pairing.store = store
+        try await waitUntil { session.canRetry(item) }
+        #expect(session.state == .off)
+        defaults.set(true, forKey: "cowork.enabled")
+        try await waitUntil { session.enabled && system.prepared == [.en] }
+        defaults.set(false, forKey: "cowork.enabled")
+        try await waitUntil { !session.enabled }
+        #expect(system.starts == 0)
+    }
+
+    @Test func idleCoWorkRetriesAnUnsentWriteAfterStorageRecovers() async throws {
+        try await withLiveSession(seedUnsent: true, waitForReady: false, enableForTest: false) { session, system, feed in
+            let item = try #require(session.notSent.first)
+            let file = feed.file
+            try FileManager.default.removeItem(at: file)
+            try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+            session.discard(item)
+            #expect(session.unsentStorageError)
+            try FileManager.default.removeItem(at: file)
+            try await waitUntil { !session.unsentStorageError }
+            #expect(feed.persisted == session.notSent)
+            #expect(feed.persisted.count == 1)
+            #expect(system.starts == 0)
+        }
+    }
+
     @Test(arguments: CoworkSession.Mode.allCases)
     func talkRefusedWhileMicrophoneBusy(mode: CoworkSession.Mode) async throws {
         try await withLiveSession(mode: mode, configure: { $0.microphoneUser = "Phone" }, waitForReady: false) { session, system, _ in
@@ -1010,12 +1074,13 @@ private final class TestCoworkSystem: CoworkSystem {
         finish = nil
     }
     func notify(id: String, target: ChatTarget, line: String) {}
-    func notifyUnsent() {}
+    private(set) var unsentNotifications = 0
+    func notifyUnsent() { unsentNotifications += 1 }
 }
 
 private final class LiveFeedStub: @unchecked Sendable {
     private let lock = NSLock()
-    private let file: URL
+    let file: URL
     private var failing = false
     private var sends = 0
     private var transcriptions = 0

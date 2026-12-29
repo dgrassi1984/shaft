@@ -52,6 +52,28 @@ struct WatchTurnRecoveryTests {
         #expect(recovery.begin(sent: sent, now: sent.addingTimeInterval(130)) != nil)
     }
 
+    @Test func theNextCheckUsesConfirmationCadenceTimeoutAndTurnExpiry() throws {
+        let turn = WatchWaitingTurn(instance: "example", mid: "m", chat: nil, text: "Hello.", sent: sent)
+        var recovery = WatchTurnRecovery()
+        #expect(recovery.nextCheck(for: turn, after: sent) == sent.addingTimeInterval(10))
+
+        let first = recovery.begin(sent: sent, now: sent.addingTimeInterval(10))
+        let fast = try #require(first)
+        #expect(recovery.nextCheck(for: turn, after: sent.addingTimeInterval(10)) == sent.addingTimeInterval(30))
+        let fastDone = recovery.finish(fast)
+        #expect(fastDone)
+        #expect(recovery.nextCheck(for: turn, after: sent.addingTimeInterval(10)) == sent.addingTimeInterval(13))
+
+        let second = recovery.begin(sent: sent, now: sent.addingTimeInterval(118))
+        let slowing = try #require(second)
+        let slowingDone = recovery.finish(slowing)
+        #expect(slowingDone)
+        #expect(recovery.nextCheck(for: turn, after: sent.addingTimeInterval(118)) == sent.addingTimeInterval(128))
+        let last = sent.addingTimeInterval(86_390)
+        _ = recovery.begin(sent: sent, now: last)
+        #expect(recovery.nextCheck(for: turn, after: last) == sent.addingTimeInterval(86_400))
+    }
+
     @Test func waitingTurnSurvivesWatchTerminationButExpiresAfterOneDay() throws {
         let turn = WatchWaitingTurn(instance: "tundra", mid: "m", chat: "web-1", text: "Hello.", sent: sent, said: "Sent.")
         let data = try JSONEncoder().encode(["tundra": turn])
@@ -71,6 +93,7 @@ struct WatchTurnRecoveryTests {
         #expect(turn.canEnd(at: sent.addingTimeInterval(60)))
         let confirmed = WatchWaitingTurn(instance: "tundra", mid: "m", chat: "web-1", text: "Hello.", sent: sent, said: "Sent.")
         #expect(confirmed.isDue(at: sent))
+        #expect(confirmed.isDue(at: sent.addingTimeInterval(-10)))
         #expect(confirmed.canEnd(at: sent))
         let restored = try JSONDecoder().decode(WatchWaitingTurn.self, from: JSONEncoder().encode(turn))
         #expect(restored == turn)

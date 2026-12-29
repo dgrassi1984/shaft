@@ -24,7 +24,7 @@ struct NavigationStoreRegressionTests {
         for ref in [ChatRef.from, .thread("web-a")] {
             let chat = store.chat("example", ref)
             chat.draft.text = "Offline message"
-            #expect(try store.drafts.load("example", cid: ref.draftKey).text == "Offline message")
+            #expect(try store.drafts.load("example", cid: ref.draftKey).isEmpty)
             let result = await chat.send()
             guard case .failure(let error) = result else {
                 Issue.record("Sent while offline")
@@ -34,8 +34,12 @@ struct NavigationStoreRegressionTests {
             let entry = try #require(store.outbox.entries.first { $0.cid == ref.draftKey })
             #expect(entry.text == "Offline message")
             #expect(entry.state == .notSent)
+            #expect(try store.drafts.load("example", cid: ref.draftKey).isEmpty)
         }
         #expect(store.outbox.entries.count == 2)
+        try await Task.sleep(for: .milliseconds(650))
+        #expect(try store.drafts.load("example", cid: "from").isEmpty)
+        #expect(try store.drafts.load("example", cid: "web-a").isEmpty)
 
         server.setAnswer { request in
             request.path == "/app/v1/instances"
@@ -164,8 +168,9 @@ struct NavigationStoreRegressionTests {
         try store.drafts.save(Draft(text: "Old", quotes: [Quote(quote: "old quote")], attachments: [oldFile]), for: "example")
         try store.drafts.save(Draft(text: "New", attachments: [newFile]), for: "example", cid: "web-b")
         let destination = store.chat("example", .thread("web-b"))
+        destination.draft.text = "New with edits"
         await store.refreshThreads("example")
-        #expect(destination.draft.text == "New\n\nOld")
+        #expect(destination.draft.text == "New with edits\n\nOld")
         #expect(destination.draft.quotes == [Quote(quote: "old quote")])
         #expect(destination.draft.attachments.count == 2)
         let bytes = try destination.draft.attachments.map {
@@ -174,7 +179,10 @@ struct NavigationStoreRegressionTests {
         #expect(bytes == [Data("new".utf8), Data("old".utf8)])
         #expect(try store.drafts.load("example").isEmpty)
         await store.refreshThreads("example")
-        #expect(destination.draft.text == "New\n\nOld")
+        try await Task.sleep(for: .milliseconds(650))
+        #expect(try store.drafts.load("example").isEmpty)
+        #expect(try store.drafts.load("example", cid: "web-b") == destination.draft)
+        #expect(destination.draft.text == "New with edits\n\nOld")
     }
 
     /// 2026-12-03: threads were hand-ordered; pins put one on top at once, and the server's answer (pinned first,

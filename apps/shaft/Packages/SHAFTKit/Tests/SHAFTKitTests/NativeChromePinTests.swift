@@ -385,7 +385,7 @@ struct NativeChromePinTests {
         let mac = try shared("macOS/MacRoot.swift")
         #expect(mac.contains("!dictation.onShow, let chat = dictation.chat {\n                    DictationPill("))
         // Where nothing on screen could stop it any more, it stops: the window closed, unpaired, the thread ended.
-        #expect(mac.contains("if closing { Task { await FieldDictation.stopAny() } }"))
+        #expect(mac.contains("if closing {\n            polledStore?.flushDrafts()\n            Task { await FieldDictation.stopAny() }"))
         #expect(mac.contains(".onDisappear {\n            Task { await FieldDictation.stopAny() }"))
         #expect(try shared("Shared/Root/SessionViews.swift").contains("await FieldDictation.stop(in: chat(ended.instance, ref))"))
     }

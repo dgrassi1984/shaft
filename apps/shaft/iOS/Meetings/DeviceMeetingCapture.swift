@@ -149,15 +149,10 @@ final class DeviceMeetingCapture {
             self.recording = recording
             audio.pause()
             onInterruption?(true)
-            interruptionTask = Task { [weak self, retryInterval] in
-                while !Task.isCancelled {
-                    do { try await Task.sleep(for: retryInterval) } catch { return }
-                    guard let self else { return }
-                    self.tryResume()
-                }
-            }
+            restartInterruptionRetries()
         case .interruptionEnded(let shouldResume):
             if shouldResume { tryResume() }
+            else { restartInterruptionRetries() }
         case .routeChanged(let input, let stillRecording):
             let time = max(audio.currentTime, recording.interruption?.start ?? 0)
             let note = "Audio input disconnected. Current input: \(input)."
@@ -173,6 +168,31 @@ final class DeviceMeetingCapture {
     }
 
     func tryResume() {
+        resumeRecording()
+        restartInterruptionRetries()
+    }
+
+    static func interruptionRetryDelay(_ interval: Duration, attempt: Int) -> Duration {
+        interval * [1, 2, 4, 5][min(attempt, 3)]
+    }
+
+    private func restartInterruptionRetries() {
+        interruptionTask?.cancel()
+        interruptionTask = nil
+        guard let deadline = recording?.interruption?.deadline else { return }
+        interruptionTask = Task { [weak self, retryInterval] in
+            var attempt = 0
+            while !Task.isCancelled {
+                let retryAt = ContinuousClock.now + Self.interruptionRetryDelay(retryInterval, attempt: attempt)
+                do { try await Task.sleep(until: min(retryAt, deadline), clock: .continuous) } catch { return }
+                guard let self, !Task.isCancelled else { return }
+                self.resumeRecording()
+                attempt += 1
+            }
+        }
+    }
+
+    private func resumeRecording() {
         guard var recording, let interruption = recording.interruption else { return }
         // Past the limit the meeting is over, even if the microphone is free again (review 2026-11-27: an app
         // suspended for hours resumed the old meeting when brought back).
@@ -183,9 +203,9 @@ final class DeviceMeetingCapture {
         guard (try? audio.resume()) == true else { return }
         recording.endGap(at: audio.currentTime, now: now())
         self.recording = recording
-        onInterruption?(false)
         interruptionTask?.cancel()
         interruptionTask = nil
+        onInterruption?(false)
     }
 
     private func finish(problem failure: String? = nil, stoppedBy reason: MeetingEndReason? = nil, at date: Date? = nil) {

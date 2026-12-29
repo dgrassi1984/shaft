@@ -24,6 +24,10 @@ public struct WidgetSnapshot: Codable, Sendable, Equatable {
         return instances.first { $0.name == name }
     }
 
+    static func nextReminder(in reminders: [Reminder], after now: Date) -> Date? {
+        reminders.filter { $0.active && !$0.due }.compactMap(\.fireAt).filter { $0 > now }.min()
+    }
+
     /// The items a widget with room for a few shows: the oldest of each kind before a second of any, a due reminder
     /// first, as it can be completed right there. In the list's own order two approvals would hide everything else.
     public func highlights(_ limit: Int) -> [WaitingItem] {
@@ -112,7 +116,7 @@ public struct WidgetLoader: Sendable {
                   case .value(let instances, _) = try await instancesAnswer else { throw URLError(.badServerResponse) }
             var next: Date?
             if waiting.items.isEmpty, case .value(let list, _)? = try? await client.reminders() {
-                next = (list.reminders + list.undated).filter { $0.active && !$0.due }.compactMap(\.fireAt).filter { $0 > now }.min()
+                next = WidgetSnapshot.nextReminder(in: list.reminders + list.undated, after: now)
             }
             let snapshot = WidgetSnapshot(fetchedAt: now, waiting: waiting.items, instances: instances.instances,
                                           nextReminder: next)
