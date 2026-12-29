@@ -152,6 +152,6 @@ class CitedGradeReviewFollowupsTest(unittest.TestCase):
                     'project_usage': {'calls': 0, 'usd': 0}} for row in rows]
             with mock.patch.object(core, 'safe_read', return_value=''), \
                     mock.patch.object(projects, '_fold', return_value={'p': item}), \
-                    mock.patch.object(metrics, 'live_episodes', return_value=eps), \
+                    mock.patch.object(metrics, 'checked_live_episodes', return_value=eps), \
                     mock.patch.object(projects, 'datetime', fixtures.Clock):
                 self.assertIn('judged no/partial streak 0', '\n'.join(projects.section('m')))

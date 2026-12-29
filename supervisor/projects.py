@@ -140,7 +140,7 @@ def section(name: str) -> list[str]:
         items = _fold(core.safe_read(core.INSTANCES / name, FILE, ""))
         if not any(it["status"] == "open" for it in items.values()):
             return ["## Projects", "Open projects: 0"]
-        rows = lines(items, metrics.live_episodes(name), metrics.judgments_for_stats(name), datetime.now())
+        rows = lines(items, metrics.checked_live_episodes(name), metrics.judgments_for_stats(name), datetime.now())
         if _plan_channel(name):
             rows = [re.sub(r"USD [^;]+", "plan: no per-call cost", row) for row in rows]
         return ["## Projects", f"Open projects: {len(rows)}", *rows]
@@ -161,11 +161,13 @@ def _panel_usage(name: str, opened: list[tuple[str, dict]]) -> dict:
     if hit and hit[0] == key:
         return hit[1]
 
-    episodes = metrics.live_episodes(name)
+    unreadable = set()
+    episodes = metrics.checked_live_episodes(name, unreadable=unreadable)
     judged = {r["episode_ts"]: r.get("criterion_met")
               for r in metrics.judgments_for_stats(name) if not r.get("left_out")}
     usage = {pid: _usage(pid, episodes, judged) for pid, _ in opened}
-    _USAGE_MEMO[name] = (key, usage)
+    if not unreadable:
+        _USAGE_MEMO[name] = (key, usage)
     return usage
 
 

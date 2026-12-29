@@ -18,7 +18,7 @@ class FamiliesTest(unittest.TestCase):
         self.episodes = []
         self.enterContext(mock.patch.object(metrics, "change_outcomes", return_value=[]))
         self.enterContext(mock.patch.object(metrics, "judgments", return_value=self.rows))
-        self.enterContext(mock.patch.object(metrics, "live_episodes", return_value=self.episodes))
+        self.enterContext(mock.patch.object(metrics, "checked_live_episodes", return_value=self.episodes))
 
     def row(self, minute, resembles=None, **fields):
         ts = (datetime(2026, 1, 1) + timedelta(minutes=minute)).isoformat()

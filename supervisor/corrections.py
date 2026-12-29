@@ -71,8 +71,11 @@ def alerts(name: str, cycles: int, now: datetime) -> list[dict]:
         opened = [it for it in items.values() if it["status"] == "open" and it["kind"] == "mistake"]
         if not opened:
             return []
-        ends = [at for ep in metrics.live_episodes(name) if (at := _at(ep.get("ts"))) is not None
-                and at <= _at(now.isoformat())]
+        # Kept per day by projected_episodes: every page of the web UI counts these cycles.
+        stamps = metrics._projected_episodes(core.INSTANCES / name, "live-ts",
+                                             lambda ep: ep.get("ts") if ep.get("kind") == "live" else None,
+                                             raise_read_errors=True)
+        ends = [at for ts in stamps if (at := _at(ts)) is not None and at <= _at(now.isoformat())]
         out = []
         for it in opened:
             count = sum(at > _at(it["when"]) for at in ends)

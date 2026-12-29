@@ -449,7 +449,8 @@ class CorrectionsTest(InstanceFixture, unittest.TestCase):
         self.enterContext(mock.patch.object(core, "long_pauses", return_value=[]))
         self.enterContext(mock.patch.object(panel, "CORRECTION_ALERT_CYCLES", 2))
         episodes = []
-        self.enterContext(mock.patch.object(metrics, "live_episodes", side_effect=lambda name: episodes))
+        self.enterContext(mock.patch.object(metrics, "_projected_episodes", side_effect=lambda root, label, project, **kw:
+                                            [kept for ep in episodes if (kept := project(ep)) is not None]))
         cost = {"caps": [], "judge_today_total": 0, "judge_alert": 3}
         def alerts():
             return panel.alerts({}, NOW + timedelta(hours=1), cost)

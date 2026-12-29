@@ -43,9 +43,9 @@ class CorrectionKindsTest(unittest.TestCase):
         text = "\n".join([_rec("k1217-0900-1", "2026-12-17T09:00:00"),
                           _rec("k1217-0901-1", "2026-12-17T09:01:00", "revision"),
                           _rec("k1217-0902-1", "2026-12-17T09:02:00", "update")])
-        eps = [{"ts": f"2026-12-17T1{i}:00:00", "kind": "live"} for i in range(5)]
+        stamps = [f"2026-12-17T1{i}:00:00" for i in range(5)]
         with mock.patch.object(corrections.core, "safe_read", return_value=text), \
-                mock.patch.object(corrections.metrics, "live_episodes", return_value=eps):
+                mock.patch.object(corrections.metrics, "_projected_episodes", return_value=stamps):
             out = corrections.alerts("x", 2, datetime(2026, 12, 17, 20))
         self.assertEqual([a["id"] for a in out], ["correction:x:k1217-0900-1"])
 

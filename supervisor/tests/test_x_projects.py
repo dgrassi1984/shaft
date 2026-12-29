@@ -110,7 +110,7 @@ class ProjectsTest(InstanceFixture, unittest.TestCase):
         """#106: a damaged record renders a line; stats uses its own fold and names open projects."""
         pid = self.open()
         with mock.patch.object(core, "INSTANCES", self.root.parent), \
-             mock.patch.object(metrics, "live_episodes", return_value=[]), \
+             mock.patch.object(metrics, "checked_live_episodes", return_value=[]), \
              mock.patch.object(metrics, "judgments", return_value=[]):
             self.assertIn("Open projects: 1", host_projects.section(self.root.name))
             self.assertIn(pid, "\n".join(host_projects.section(self.root.name)))
