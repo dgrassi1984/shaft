@@ -18,11 +18,12 @@ that you are recording, then tap **Record**. SHAFT records one channel from the 
 other apps' audio and phone call audio out of the recording. End voice mode before recording a meeting.
 
 Start with SHAFT in the foreground. The microphone keeps recording when the screen locks or SHAFT
-goes into the background. A phone call or Siri can pause the recording. The app waits for it to end (up to
-three hours), notes the gap and resumes in the same file if iOS allows it. Paused time is not in the audio, so the
-gap records its clock length (`wall_seconds` in the sidecar): the transcript marks each gap where audio paused and
-says how long nothing was recorded. If the microphone cannot resume, SHAFT keeps the partial recording and says why
-it stopped: a notification when SHAFT is in the background, and a banner above the chat until Meetings is opened.
+goes into the background. A phone call or Siri can pause the recording. The app tries again after one, two, then four
+seconds, and every five seconds after that, for up to three hours. Returning to the app or getting permission from
+the system to resume prompts an immediate attempt. SHAFT resumes in the same file when iOS allows it. It records
+the gap's duration (`wall_seconds` in the sidecar), and the transcript shows where and for how long the audio paused.
+If the microphone cannot resume, SHAFT keeps the partial recording. The reason appears in a notification in the
+background and in a banner above the chat until Meetings is opened.
 A compact capsule centered below the header in chats and Reminders shows **Recording**, a red mark, and the elapsed
 time. While paused, it says **Paused** and the mark and time turn amber. Tap the status to open Meetings. The capsule
 and the meeting's toolbar both have a **Stop** button. The Live Activity shows a red record mark and the elapsed

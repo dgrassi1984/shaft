@@ -646,6 +646,7 @@ public final class VoiceSession {
     }
 
     private func send(_ text: String, adding: Bool = false, manner: SpokenManner? = nil) {
+        draftOwner?.flushDrafts()
         let reserved = pendingPhotos
         photos.removeAll()
         failedPhotos.removeAll()

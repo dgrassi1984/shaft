@@ -397,6 +397,7 @@ struct ThreadsTests {
         #expect(FileManager.default.fileExists(atPath: aFile.path))
 
         // On disk too, and after a quit.
+        store.flushDrafts()
         #expect(try store.drafts.load("wisp", cid: Self.threadA).text == "About the ledger")
         #expect(try store.drafts.load("wisp", cid: Self.threadB).text == "About the close")
         #expect(try store.drafts.load("wisp").isEmpty)
@@ -456,6 +457,7 @@ struct ThreadsTests {
         store.outbox.sender = sender
         let from = store.chat("wisp", .from)
         from.draft.text = "Check the nightly totals"
+        store.flushDrafts()
         #expect(try store.drafts.load("wisp", cid: "from").text == "Check the nightly totals")
         _ = await from.send(mode: .now)
         #expect(sender.sent.first?.message.mode == .now)

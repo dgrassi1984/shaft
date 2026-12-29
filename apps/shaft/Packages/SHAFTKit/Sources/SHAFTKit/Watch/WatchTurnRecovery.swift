@@ -19,10 +19,12 @@ public struct WatchWaitingTurn: Codable, Equatable, Sendable {
         self.said = said
     }
 
-    public func isCurrent(at now: Date) -> Bool { now.timeIntervalSince(sent) < 24 * 3600 }
+    var expiresAt: Date { sent.addingTimeInterval(24 * 3600) }
+    public func isCurrent(at now: Date) -> Bool { now < expiresAt }
 
     /// A send with no confirmation yet is checked after 10 s: its answer can be lost on the way back to the watch.
-    public func isDue(at now: Date) -> Bool { said != nil || now.timeIntervalSince(sent) >= 10 }
+    var firstCheckAt: Date { said == nil ? sent.addingTimeInterval(10) : sent }
+    public func isDue(at now: Date) -> Bool { said != nil || now >= firstCheckAt }
 
     /// Whether "no reply and none running" can end the turn: an unconfirmed message may still be on its way.
     public func canEnd(at now: Date) -> Bool { said != nil || now.timeIntervalSince(sent) >= 60 }
@@ -33,15 +35,33 @@ public struct WatchTurnRecovery: Sendable {
     public private(set) var outstanding: UUID?
     private var started: Date?
     private var nothingCount = 0
+    private static let earlyInterval: TimeInterval = 3
+    private static let timeout: TimeInterval = 20
 
     public init() {}
 
     public static func interval(sent: Date, now: Date) -> TimeInterval {
-        now.timeIntervalSince(sent) < 120 ? 3 : 10
+        now.timeIntervalSince(sent) < 120 ? earlyInterval : 10
+    }
+
+    /// Call after trying a check. An unreachable iPhone may leave no check started, so retry on the usual cadence.
+    public func nextCheck(for turn: WatchWaitingTurn, after now: Date) -> Date {
+        if !turn.isDue(at: now) { return turn.firstCheckAt }
+        let next: Date
+        if let started, outstanding != nil {
+            next = started.addingTimeInterval(Self.timeout)
+        } else if let started {
+            let fast = started.addingTimeInterval(Self.earlyInterval)
+            next = started.addingTimeInterval(Self.interval(sent: turn.sent, now: max(fast, now)))
+        } else {
+            next = now
+        }
+        let retry = now.addingTimeInterval(Self.interval(sent: turn.sent, now: now))
+        return min(turn.expiresAt, next > now ? next : retry)
     }
 
     public mutating func expire(at now: Date) -> Bool {
-        guard outstanding != nil, let started, now.timeIntervalSince(started) >= 20 else { return false }
+        guard outstanding != nil, let started, now.timeIntervalSince(started) >= Self.timeout else { return false }
         outstanding = nil
         nothingCount = 0
         return true

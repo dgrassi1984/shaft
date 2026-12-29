@@ -752,7 +752,10 @@ final class MacPresence {
 
     private func update(closing: Bool) {
         if let window, width != window.frame.width { width = window.frame.width }
-        if closing { Task { await FieldDictation.stopAny() } }    // nothing left on screen says that it listens
+        if closing {
+            polledStore?.flushDrafts()
+            Task { await FieldDictation.stopAny() }    // nothing left on screen says that it listens
+        }
         #if DEBUG
         // A dev run on a locked or sleeping screen (MacDevSession): every window there counts as covered.
         switch MacDevSession.directory != nil ? ProcessInfo.processInfo.environment["SHAFT_DEV_PRESENCE"] : nil {
@@ -771,6 +774,8 @@ final class MacPresence {
 
     /// Only a change redraws: every app switch reads the window's state again.
     private func set(_ next: ScenePhase) {
-        if phase != next { phase = next }
+        guard phase != next else { return }
+        if next == .background { polledStore?.flushDrafts() }
+        phase = next
     }
 }

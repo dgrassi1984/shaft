@@ -232,6 +232,16 @@ struct MailboxCourierTests {
         }
     }
 
+    @Test func wristDownSlowsMailboxPollingUntilTheWatchNeedsAFastReply() throws {
+        let envelope = try MailboxCrypto.seal(.request(Self.request), with: Self.key, created: Self.now)
+        var entry = WatchMailboxPending(envelope: envelope, request: Self.request)
+        #expect(WatchMailboxPending.pollInterval([entry], after: Self.now.addingTimeInterval(119), fast: false) == 15)
+        #expect(WatchMailboxPending.pollInterval([entry], after: Self.now.addingTimeInterval(120), fast: false) == 60)
+        #expect(WatchMailboxPending.pollInterval([entry], after: Self.now.addingTimeInterval(120), fast: true) == 10)
+        entry.pollStarted = Self.now.addingTimeInterval(120)
+        #expect(WatchMailboxPending.pollInterval([entry], after: Self.now.addingTimeInterval(120), fast: false) == 15)
+    }
+
     @Test func watchQuitBeforePutResendsTheOriginalSealedEnvelopeAndDate() async throws {
         let original = try MailboxCrypto.seal(.request(Self.request), with: Self.key,
                                               created: Self.now.addingTimeInterval(-3601))

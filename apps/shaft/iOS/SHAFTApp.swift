@@ -22,9 +22,9 @@ struct SHAFTApp: App {
             IOSRoot(model: delegate.model, recorder: delegate.meetings, pendingInvitation: $pendingInvitation)
                 .environment(delegate.locationSharing)
                 .onChange(of: scenePhase, initial: true) {
+                    if scenePhase != .active { delegate.model.session?.store?.flushDrafts() }
                     updateMeetingUploads()
-                    // What was read or answered here leaves the widgets as the app does.
-                    if scenePhase == .background { WidgetCenter.shared.reloadAllTimelines() }
+                    if scenePhase == .background { delegate.reloadWidgetTimelines() }
                     if scenePhase == .active {
                         delegate.model.session?.store?.retryReceipts()
                         delegate.locationSharing.becameActive()
@@ -34,7 +34,7 @@ struct SHAFTApp: App {
                 }
                 .overlay { UXFirstDraw().frame(width: 1, height: 1).allowsHitTesting(false) }
                 .onChange(of: meetingClient.map(ObjectIdentifier.init)) {
-                    WidgetCenter.shared.reloadAllTimelines()        // paired, unpaired or paired anew
+                    delegate.reloadWidgetTimelines(force: true)     // paired, unpaired or paired anew
                     updateMeetingUploads()
                     delegate.configureMessageLocation()
                     delegate.locationSharing.updateSession()
@@ -150,6 +150,23 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         guard let session = model.session, !session.isDemo else { return nil }
         return session.store?.client
     }
+
+    func reloadWidgetTimelines(force: Bool = false) {
+        let fingerprint: Data?
+        if let session = model.session, !session.isDemo, let store = session.store {
+            fingerprint = store.widgetReloadFingerprint()
+        } else if let session = model.session, session.credential == nil, session.problem == nil {
+            fingerprint = Data()
+        } else {
+            fingerprint = nil
+        }
+        let defaults = UserDefaults.standard
+        let key = "widgets.lastReload"
+        if !force, let fingerprint, defaults.data(forKey: key) == fingerprint { return }
+        defaults.set(fingerprint, forKey: key)
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
     lazy var locationSharing = LocationSharing { [weak self] in
         guard let session = self?.model.session, session.isPaired, !session.isDemo else { return nil }
         return session.store?.client
@@ -224,6 +241,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         model.didRegister(token: deviceToken)
+    }
+
+    func applicationWillTerminate(_ application: UIApplication) {
+        model.session?.store?.flushDrafts()
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error) {
@@ -313,7 +334,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         background.onExpiration = { send.cancel() }
         defer { background.end() }
         await send.value
-        WidgetCenter.shared.reloadAllTimelines()
+        reloadWidgetTimelines(force: true)
     }
 
     private func actOnReminder(_ reminder: String, _ action: String, _ firedFor: String?) async {
@@ -322,7 +343,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         background.onExpiration = { send.cancel() }
         defer { background.end() }
         await send.value
-        WidgetCenter.shared.reloadAllTimelines()
+        reloadWidgetTimelines(force: true)
     }
 
     private func sendAnswer(_ request: ChoiceAnswerRequest?, instance: String?) async {
@@ -331,6 +352,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         background.onExpiration = { send.cancel() }
         defer { background.end() }
         await send.value
-        WidgetCenter.shared.reloadAllTimelines()
+        reloadWidgetTimelines(force: true)
     }
 }

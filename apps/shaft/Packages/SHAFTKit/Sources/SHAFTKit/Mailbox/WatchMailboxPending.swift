@@ -53,8 +53,14 @@ public struct WatchMailboxPending: Codable, Equatable, Sendable {
     }
 
     public static func pollInterval(_ pending: some Sequence<WatchMailboxPending>, after now: Date) -> TimeInterval {
+        pollInterval(pending, after: now, fast: true)
+    }
+
+    public static func pollInterval(_ pending: some Sequence<WatchMailboxPending>, after now: Date,
+                                    fast: Bool) -> TimeInterval {
         pending.filter { $0.pollUntil > now }.map { entry -> TimeInterval in
             let age = now.timeIntervalSince(entry.pollStarted ?? entry.created)
+            if !fast { return age < 120 ? 15 : 60 }
             if age < 120 { return 2 }
             if age < 900 { return 10 }
             return 60

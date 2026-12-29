@@ -228,6 +228,8 @@ final class CoworkSession {
     private var lastRefresh = -Double.infinity
     private var devStartPending = false
     private var devOverride = false
+    private var monitoring = false
+    @ObservationIgnored private var defaultsObserver: NSObjectProtocol?
     private var monitor: Task<Void, Never>?
     private var pause = CoworkInputPause()
     private var blockage: Pause?
@@ -388,6 +390,8 @@ final class CoworkSession {
     }
 
     func startMonitoring() {
+        guard !monitoring else { return }
+        monitoring = true
         #if DEBUG
         devStartPending = ProcessInfo.processInfo.environment["SHAFT_DEV_COWORK"] == "1"
         if devStartPending {
@@ -395,19 +399,61 @@ final class CoworkSession {
             enabled = true
         }
         #endif
-        guard monitor == nil else { return }
+        defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification,
+                                                                  object: defaults, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.defaultsChanged() }
+        }
+        defaultsChanged()
+        observeMonitorInputs()
         notifyUnsentIfNeeded()
+    }
+
+    private func defaultsChanged() {
+        guard monitoring else { return }
+        segmentAudio.setEnabled(VoicePreferences.refineDictation(defaults: defaults))
+        guard !devOverride else { return }
+        let wanted = defaults.bool(forKey: "cowork.enabled")
+        if wanted != enabled { setEnabled(wanted) }
+    }
+
+    private func observeMonitorInputs() {
+        guard monitoring else { return }
+        let (store, isEmpty) = withObservationTracking {
+            let store = pairedStore()
+            _ = unsent.needsFlushRetry
+            return (store, notSent.isEmpty)
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeMonitorInputs() }
+        }
+        if isEmpty { notifiedUnsent = false }
+        updateConnection(to: store)
+        updateMonitor()
+    }
+
+    private var needsMonitor: Bool { monitoring && (enabled || devStartPending || unsent.needsFlushRetry) }
+
+    private func updateMonitor() {
+        guard needsMonitor else {
+            monitor?.cancel()
+            monitor = nil
+            return
+        }
+        guard monitor == nil else { return }
         monitor = Task { [weak self] in
-            while !Task.isCancelled {
+            defer { if !Task.isCancelled { self?.monitor = nil } }
+            while !Task.isCancelled, self?.needsMonitor == true {
                 self?.tick()
-                try? await Task.sleep(for: .seconds(1))
+                guard self?.needsMonitor == true else { return }
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
             }
         }
     }
 
     func shutdown() {
-        monitor?.cancel()
-        monitor = nil
+        monitoring = false
+        if let defaultsObserver { NotificationCenter.default.removeObserver(defaultsObserver) }
+        defaultsObserver = nil
+        updateMonitor()
         cancelPreparation()
         resetConnection()
     }
@@ -423,10 +469,15 @@ final class CoworkSession {
         } else {
             cancelPreparation()
             stopCapture()
+            interruptDelivery()
+            quietWake?.cancel()
+            quietWake = nil
         }
         resetRetry()
+        updateConnection(to: pairedStore())
         if on, !wasEnabled { prepareDictation() }
         tick()
+        updateMonitor()
     }
 
     #if DEBUG
@@ -589,21 +640,20 @@ final class CoworkSession {
         enabled && blockage == nil && startError == nil && ready
     }
 
-    private func tick() {
-        if notSent.isEmpty { notifiedUnsent = false }
-        if unsent.storageError { unsent.flush() }
-        let store = pairedStore()
-        if client !== store?.client {
-            resetConnection()
-            client = store?.client
-            notifyUnsentIfNeeded()
-            if !devOverride, let data = defaults.data(forKey: "cowork.thread") {
-                threads = try? JSONDecoder().decode(DailyThreads.self, from: data)
-            }
+    private func updateConnection(to store: InstancesStore?) {
+        guard client !== store?.client else { return }
+        resetConnection()
+        client = store?.client
+        notifyUnsentIfNeeded()
+        if !devOverride, let data = defaults.data(forKey: "cowork.thread") {
+            threads = try? JSONDecoder().decode(DailyThreads.self, from: data)
         }
+    }
+
+    private func tick() {
+        if unsent.needsFlushRetry { unsent.flush() }
         let now = VoiceClock.now()
-        segmentAudio.setEnabled(VoicePreferences.refineDictation(defaults: defaults))
-        if let store, enabled || devStartPending {
+        if let store = pairedStore(), enabled || devStartPending {
             if let first = store.instances.first, devStartPending || instance.isEmpty {
                 devStartPending = false
                 instance = first.name
@@ -616,11 +666,8 @@ final class CoworkSession {
             }
         }
 
-        guard enabled else {
-            if ready || starting != nil { stopCapture() }
-            interruptDelivery()
-            return
-        }
+        guard enabled else { return }
+        segmentAudio.setEnabled(VoicePreferences.refineDictation(defaults: defaults))
         if let pauseUntil, pauseUntil <= Date() { self.pauseUntil = nil }
         updateBlockage(at: now)
         if mode == .manual, ready { expireManualDraft(at: now) }

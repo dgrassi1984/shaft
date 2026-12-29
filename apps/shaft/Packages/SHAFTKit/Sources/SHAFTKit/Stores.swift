@@ -94,6 +94,7 @@ public final class InstancesStore {
     public let serverRestarter: ServerRestarter
     public let claudeSignIn: ClaudeSignIn
     @ObservationIgnored private var chats: [ChatKey: ChatStore] = [:]
+    @ObservationIgnored private(set) var draftWritesAllowed = true
     /// Each instance's open threads, as `GET /app/v1/threads/<n>` last answered (§3.1).
     public private(set) var threadStates: [String: ThreadsState] = [:]
     public private(set) var threadsRead: [String: ReadState] = [:]
@@ -129,6 +130,17 @@ public final class InstancesStore {
         self.serverRestarter.attach(to: self)
         outbox.sender = client
         unread.onUnpaired = { [weak self] error in self?.report(error) }
+    }
+
+    isolated deinit { flushDrafts() }
+
+    public func flushDrafts() {
+        for chat in chats.values { chat.flushDraft() }
+    }
+
+    func retireDrafts() {
+        draftWritesAllowed = false
+        for chat in chats.values { chat.retireDraft() }
     }
 
     public func retryReceipts() {
@@ -519,6 +531,7 @@ public final class InstancesStore {
     }
 
     public func stop() {
+        flushDrafts()
         backgroundEnabled = false
         services.stop()
         cancelHeartbeat()
@@ -551,6 +564,7 @@ public final class InstancesStore {
     public func chat(_ name: String, _ ref: ChatRef = .current) -> ChatStore {
         let key = ChatKey(instance: name, ref: ref)
         if let store = chats[key] { return store }
+        flushDrafts()
         let store = ChatStore(instance: name, ref: ref, owner: self)
         chats[key] = store
         return store
@@ -1112,8 +1126,13 @@ public final class InstancesStore {
     /// draft.
     @discardableResult
     private func adoptCurrent(_ name: String, into cid: String) -> Bool {
+        let destination: ChatRef = cid == ChatRef.fromID ? .from : .thread(cid)
+        let source = chats[ChatKey(instance: name, ref: .current)]
+        let target = chats[ChatKey(instance: name, ref: destination)]
         let moved: Bool
         do {
+            try source?.savePendingDraft()
+            try target?.savePendingDraft()
             moved = try drafts.adoptCurrent(name, into: cid)
         } catch {
             report(.transport(code: (error as NSError).code,
@@ -1121,11 +1140,8 @@ public final class InstancesStore {
             return false
         }
         if moved {
-            if let store = chats[ChatKey(instance: name, ref: .current)] { store.draft = Draft() }
-            let destination: ChatRef = cid == ChatRef.fromID ? .from : .thread(cid)
-            if let store = chats[ChatKey(instance: name, ref: destination)] {
-                store.draft = (try? drafts.load(name, cid: cid)) ?? Draft()
-            }
+            source?.replaceSavedDraft(Draft())
+            if let target { target.replaceSavedDraft((try? drafts.load(name, cid: cid)) ?? Draft()) }
         }
         return true
     }
@@ -1135,12 +1151,13 @@ public final class InstancesStore {
         outbox.restoreLegacyCurrent(name)
         do {
             let source = chats[ChatKey(instance: name, ref: .from)]
+            let current = chats[ChatKey(instance: name, ref: .current)]
+            try source?.savePendingDraft()
+            try current?.savePendingDraft()
             let moved = try drafts.moveDraft(name, from: ChatRef.fromID, into: nil, draft: source?.draft)
             if moved {
-                source?.draft = Draft()
-                if let current = chats[ChatKey(instance: name, ref: .current)] {
-                    current.draft = try drafts.load(name)
-                }
+                source?.replaceSavedDraft(Draft())
+                if let current { current.replaceSavedDraft(try drafts.load(name)) }
             }
         } catch {
             report(.transport(code: (error as NSError).code,
@@ -1258,9 +1275,9 @@ public final class ChatStore {
     public private(set) var connection: Connection = .idle
     /// Every turn instead of the last 80 (§4.1): set by `showEarlier()`.
     public private(set) var showingAll = false
-    /// What the composer holds; kept on disk as it changes.
+    /// What the composer holds; typing is saved after a short pause.
     public var draft: Draft {
-        didSet { if !loadingVoiceDraft { saveDraft() } }
+        didSet { scheduleDraftSave(from: oldValue) }
     }
     /// The last action's answer, for the status line (`said`).
     public private(set) var said: String?
@@ -1279,6 +1296,7 @@ public final class ChatStore {
     private var confirmedCards: [String: PinnedCard] = [:]
 
     @ObservationIgnored private weak var owner: InstancesStore?
+    @ObservationIgnored private let draftFiles: DraftStore
     @ObservationIgnored private let watchFlag = WatchFlag()
     @ObservationIgnored private var pollTask: Task<Void, Never>?
 
@@ -1286,8 +1304,11 @@ public final class ChatStore {
         self.instance = instance
         self.ref = ref
         self.owner = owner
+        draftFiles = owner.drafts
         draft = ref.isEarlier ? Draft() : (try? owner.drafts.load(instance, cid: ref.draftKey)) ?? Draft()
     }
+
+    isolated deinit { flushDraft() }
 
     var client: APIClient? { owner?.client }
 
@@ -1461,6 +1482,7 @@ public final class ChatStore {
     }
 
     public func stop() {
+        flushDraft()
         if pollTask != nil { owner?.endFeed(instance, ref: ref) }
         pollTask?.cancel()
         pollTask = nil
@@ -1547,6 +1569,7 @@ public final class ChatStore {
     @discardableResult
     public func send(mode: SendMode, looking: DeckLooking?) async -> Result<SendResponse, APIError> {
         guard let owner, !isEarlier, canWrite else { return .failure(.notPaired) }
+        flushDraft()
         var message = OutgoingMessage(text: draft.text, mode: mode, quotes: draft.quotes,
                                       files: owner.drafts.outgoingFiles(draft, for: instance, cid: ref.draftKey),
                                       cid: ref.draftKey)
@@ -1597,8 +1620,13 @@ public final class ChatStore {
                 restored.attachments.append(copy)
             }
         }
-        draft = restored
-        owner.outbox.discard(mid)
+        do {
+            try draftFiles.save(restored, for: instance, cid: ref.draftKey)
+            replaceSavedDraft(restored)
+            owner.outbox.discard(mid)
+        } catch {
+            reportDraftSaveError(error)
+        }
     }
 
     /// Drop a not-sent message.
@@ -2126,33 +2154,84 @@ public final class ChatStore {
     }
 
     private var canWrite: Bool {
+        guard owner?.draftWritesAllowed == true else { return false }
         switch ref {
-        case .earlier: false
-        case .current: owner?.threadsState(instance) == .unsupported
-        case .thread, .from: owner?.threadsState(instance) != .unsupported
+        case .earlier: return false
+        case .current: return owner?.threadsState(instance) == .unsupported
+        case .thread, .from: return owner?.threadsState(instance) != .unsupported
         }
     }
 
-    @ObservationIgnored private var loadingVoiceDraft = false
+    @ObservationIgnored private var replacingSavedDraft = false
+    @ObservationIgnored private var draftSaveTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingDraft: (value: Draft, firstEdit: ContinuousClock.Instant)?
 
     func appendVoiceDraft(_ text: String) throws {
-        guard let owner else { throw APIError.notPaired }
+        guard owner?.draftWritesAllowed == true else { throw APIError.notPaired }
+        try savePendingDraft()
         var updated = draft
         updated.text = [updated.text, text].filter { !$0.isEmpty }.joined(separator: "\n\n")
-        try owner.drafts.save(updated, for: instance, cid: ref.draftKey)
-        loadingVoiceDraft = true
-        draft = updated
-        loadingVoiceDraft = false
+        try draftFiles.save(updated, for: instance, cid: ref.draftKey)
+        replaceSavedDraft(updated)
     }
 
-    private func saveDraft() {
-        guard !isEarlier, canWrite, let owner else { return }
-        do {
-            try owner.drafts.save(draft, for: instance, cid: ref.draftKey)
-        } catch {
-            actionError = .transport(code: (error as NSError).code,
-                                     message: "Could not keep the draft: \(error.localizedDescription)")
+    func replaceSavedDraft(_ value: Draft) {
+        draftSaveTask?.cancel()
+        draftSaveTask = nil
+        pendingDraft = nil
+        replacingSavedDraft = true
+        draft = value
+        replacingSavedDraft = false
+    }
+
+    static func draftSaveDeadline(firstEdit: ContinuousClock.Instant, lastEdit: ContinuousClock.Instant)
+        -> ContinuousClock.Instant {
+        min(lastEdit + .milliseconds(500), firstEdit + .seconds(2))
+    }
+
+    private func scheduleDraftSave(from previous: Draft) {
+        guard !replacingSavedDraft, canWrite, draft != previous else { return }
+        let now = ContinuousClock.now
+        let first = pendingDraft?.firstEdit ?? now
+        let deadline = Self.draftSaveDeadline(firstEdit: first, lastEdit: now)
+        pendingDraft = (draft, first)
+        if deadline <= now || draft.text.isEmpty || draft.quotes != previous.quotes || draft.attachments != previous.attachments {
+            flushDraft()
+            return
         }
+        draftSaveTask?.cancel()
+        draftSaveTask = Task { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.flushDraft()
+        }
+    }
+
+    func savePendingDraft() throws {
+        draftSaveTask?.cancel()
+        draftSaveTask = nil
+        guard let pendingDraft else { return }
+        do {
+            try draftFiles.save(pendingDraft.value, for: instance, cid: ref.draftKey)
+        } catch {
+            reportDraftSaveError(error)
+            throw error
+        }
+        self.pendingDraft = nil
+    }
+
+    public func flushDraft() {
+        try? savePendingDraft()
+    }
+
+    func retireDraft() {
+        flushDraft()
+        pendingDraft = nil
+    }
+
+    private func reportDraftSaveError(_ error: any Error) {
+        actionError = .transport(code: (error as NSError).code,
+                                 message: "Could not keep the draft: \(error.localizedDescription)")
     }
 }
 

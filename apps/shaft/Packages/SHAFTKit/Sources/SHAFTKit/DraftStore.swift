@@ -54,7 +54,8 @@ public struct DraftStore: Sendable {
     public func save(_ draft: Draft, for instance: String, cid: String? = nil) throws {
         let key = try Self.key(instance, cid)
         if draft.isEmpty {
-            try? FileManager.default.removeItem(at: draftURL(key))
+            do { try FileManager.default.removeItem(at: draftURL(key)) }
+            catch let error as CocoaError where error.code == .fileNoSuchFile { }
         } else {
             try LocalFiles.write(try SHAFTJSON.encoder().encode(draft), to: draftURL(key))
         }

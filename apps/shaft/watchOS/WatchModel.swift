@@ -41,7 +41,12 @@ final class WatchModel: NSObject {
     private var mailboxKey = WatchMailboxKeychain.read()
     private let mailbox = CloudMailbox()
     private var mailboxActive = false
+    private var mailboxForeground = false
     private var mailboxPoll: Task<Void, Never>?
+    private var mailboxSleep: Task<Bool, Never>?
+    private var mailboxPollNow = false
+    private var voiceWaiting: Bool { voice.isOpen && voice.instance.map { waiting[$0] != nil } == true }
+    private var mailboxPollingAllowed: Bool { mailboxForeground || voiceWaiting || !uploads.isEmpty }
     private var mailboxToken: Data?
     private var mailboxSubscribed = false
     private var mailboxSubscriptionAttempted = false
@@ -69,6 +74,7 @@ final class WatchModel: NSObject {
     private var checks: [String: WatchTurnRecovery] = [:]
     private var delivered = UserDefaults.standard.stringArray(forKey: "watchDeliveredMids") ?? []
     private var checkLoop: Task<Void, Never>?
+    private var checkSleep: Task<Void, Never>?
     private var foreground = false
     /// An open conversation keeps the app running with the wrist down, and its reply is looked for as on screen.
     private var awake: Bool { foreground || voice.isOpen }
@@ -84,6 +90,10 @@ final class WatchModel: NSObject {
         super.init()
         voice.onSend = { [weak self] text, instance in self?.send(text, to: instance) }
         voice.onResumed = { [weak self] in self?.speakDeferred($0) }
+        voice.onOpenChanged = { [weak self] in
+            self?.startChecks()
+            self?.startMailboxPoll()
+        }
         if let data = UserDefaults.standard.data(forKey: Self.waitingKey),
            let saved = try? JSONDecoder().decode([String: WatchWaitingTurn].self, from: data) {
             for turn in saved.values where turn.isCurrent(at: Date()) {
@@ -126,6 +136,8 @@ final class WatchModel: NSObject {
         }
         checks[instance] = nil
         checkProblem[instance] = nil
+        checkSleep?.cancel()
+        mailboxSleep?.cancel()
     }
 
     func talkScene(active: Bool, foreground: Bool) {
@@ -134,8 +146,7 @@ final class WatchModel: NSObject {
         sceneActive = active
         self.foreground = foreground
         if !awake {
-            checkLoop?.cancel()
-            checkLoop = nil
+            checkSleep?.cancel()
             return                                  // a reply being read goes on (the audio background mode)
         }
         if becameActive || becameForeground {
@@ -256,12 +267,20 @@ final class WatchModel: NSObject {
     }
 
     private func startChecks() {
+        checkSleep?.cancel()
         guard awake, checkLoop == nil, !waiting.isEmpty else { return }
         checkLoop = Task {
-            defer { if !Task.isCancelled { checkLoop = nil } }
-            while !Task.isCancelled, !waiting.isEmpty {
+            defer { checkLoop = nil }
+            while awake, !waiting.isEmpty {
                 checkWaiting()
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                let now = Date()
+                guard let next = waiting.values.map({ turn in
+                    (checks[turn.instance] ?? WatchTurnRecovery()).nextCheck(for: turn, after: now)
+                }).min() else { return }
+                let sleep = Task { do { try await Task.sleep(for: .seconds(max(0, next.timeIntervalSinceNow))) } catch {} }
+                checkSleep = sleep
+                await sleep.value
+                checkSleep = nil
             }
         }
     }
@@ -311,6 +330,7 @@ final class WatchModel: NSObject {
             guard let self, self.waiting[instance]?.mid == turn.mid,
                   self.checks[instance]?.finish(id) == true else { return }
             self.checked(answer, instance: instance, mid: turn.mid)
+            self.startChecks()
         }
     }
 
@@ -466,6 +486,7 @@ final class WatchModel: NSObject {
         waiting[instance] = WatchWaitingTurn(instance: instance, mid: mid, chat: nil, text: text, sent: sent)
         saveWaiting()
         startChecks()
+        startMailboxPoll()
         ask(.send(instance: instance, text: text, mid: mid)) { [weak self] answer in
             // The reply may have come before this answer (or its error): keep it then.
             guard let self, self.lastSent[instance]?.mid == mid, !self.delivered.contains(mid) else { return }
@@ -536,18 +557,17 @@ final class WatchModel: NSObject {
         })
     }
 
-    func mailboxScene(active: Bool) {
+    func mailboxScene(active: Bool, foreground: Bool) {
+        let becameActive = active && !mailboxActive
         mailboxActive = active
-        if active {
+        mailboxForeground = foreground
+        if becameActive {
             mailboxSignIn.becameActive()
             mailboxSubscriptionAttempted = false
             prunePending()
             queueUnconfirmedUploads()
-            startMailboxPoll()
-        } else {
-            mailboxPoll?.cancel()
-            mailboxPoll = nil
         }
+        startMailboxPoll(immediately: becameActive)
     }
 
     private func receiveMailboxKey(_ data: Data?) {
@@ -557,6 +577,9 @@ final class WatchModel: NSObject {
         if mailboxKey != nil { clearReceipts() }
         mailboxPoll?.cancel()
         mailboxPoll = nil
+        mailboxSleep?.cancel()
+        mailboxSleep = nil
+        mailboxPollNow = false
         mailboxKey = key
         mailboxToken = nil
         mailboxProblem = nil
@@ -649,11 +672,15 @@ final class WatchModel: NSObject {
         }
     }
 
-    private func startMailboxPoll() {
-        guard mailboxActive, mailboxSignIn.canPoll, mailboxPoll == nil, let mailbox, let key = mailboxKey else { return }
+    private func startMailboxPoll(immediately: Bool = false) {
+        if let mailboxSleep {
+            mailboxPollNow = mailboxPollNow || immediately
+            mailboxSleep.cancel()
+        }
+        guard mailboxPollingAllowed, mailboxSignIn.canPoll, mailboxPoll == nil, let mailbox, let key = mailboxKey else { return }
         mailboxPoll = Task {
             defer { if !Task.isCancelled { mailboxPoll = nil } }
-            repeat {
+            while !Task.isCancelled, mailboxPollingAllowed {
                 var backoff: TimeInterval = 0
                 do {
                     mailboxProblem = nil
@@ -671,17 +698,39 @@ final class WatchModel: NSObject {
                 }
                 updateMailboxStatus()
                 guard mailboxSignIn.canPoll else { return }
-                if !uploads.isEmpty { continue }
-                guard let deadline = WatchMailboxPending.pollDeadline(pending.values, after: Date()) else { return }
-                let delay = max(backoff, WatchMailboxPending.pollInterval(pending.values, after: Date()))
-                do { try await Task.sleep(for: .seconds(min(delay, max(0, deadline.timeIntervalSinceNow)))) }
-                catch { return }
+                await waitForMailboxPoll(after: Date(), backoff: backoff)
+                guard !Task.isCancelled else { return }
                 if uploads.isEmpty, WatchMailboxPending.pollDeadline(pending.values, after: Date()) == nil {
                     updateMailboxStatus()
                     return
                 }
-            } while !Task.isCancelled
+            }
         }
+    }
+
+    /// Scene and upload events can change the next poll without interrupting any CloudKit operation.
+    private func waitForMailboxPoll(after completed: Date, backoff: TimeInterval) async {
+        while !Task.isCancelled, mailboxPollingAllowed, uploads.isEmpty, !mailboxPollNow {
+            let now = Date()
+            guard let deadline = WatchMailboxPending.pollDeadline(pending.values, after: now) else { break }
+            let interval = WatchMailboxPending.pollInterval(pending.values, after: now, fast: mailboxActive || voiceWaiting)
+            let next = min(deadline, completed.addingTimeInterval(max(backoff, interval)))
+            guard next > now else { break }
+            let sleep = Task {
+                do {
+                    try await Task.sleep(for: .seconds(next.timeIntervalSince(now)))
+                    return true
+                } catch {
+                    return false
+                }
+            }
+            mailboxSleep = sleep
+            let elapsed = await sleep.value
+            guard !Task.isCancelled else { return }
+            mailboxSleep = nil
+            if elapsed { break }
+        }
+        mailboxPollNow = false
     }
 
     private func fetchAnswers(_ mailbox: CloudMailbox, key: MailboxKey) async throws {

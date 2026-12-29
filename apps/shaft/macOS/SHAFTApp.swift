@@ -249,9 +249,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         mailbox.refreshIfOff()
     }
 
-    func applicationDidResignActive(_ notification: Notification) { UXApp.presence(false) }
+    func applicationDidResignActive(_ notification: Notification) {
+        model.session?.store?.flushDrafts()
+        UXApp.presence(false)
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
+        model.session?.store?.flushDrafts()
         UXApp.presence(false)
         UXLog.shared.flush()
     }
@@ -319,6 +323,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// index, which no decoder opens); it is sent at the next launch. The window and the menu bar say a recording is
     /// running; a Sparkle update relaunch also comes here.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        model.session?.store?.flushDrafts()
         if finishingVoiceForQuit { return .terminateCancel }
         if VoiceScreenModel.hasWorkForQuit {
             finishingVoiceForQuit = true

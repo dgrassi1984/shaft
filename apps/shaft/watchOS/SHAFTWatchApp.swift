@@ -12,8 +12,7 @@ struct SHAFTWatchApp: App {
                 .environment(model)
                 .task { model.activate() }
                 .onChange(of: scenePhase, initial: true) { _, phase in
-                    // A lowered wrist (inactive) leaves the mailbox as it is; raising it tries again.
-                    if phase != .inactive { model.mailboxScene(active: phase == .active) }
+                    model.mailboxScene(active: phase == .active, foreground: phase != .background)
                     model.talkScene(active: phase == .active, foreground: phase != .background)
                     guard phase == .active else { return }
                     model.meetings.becameActive()

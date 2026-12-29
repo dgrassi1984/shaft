@@ -37,6 +37,7 @@ public final class CoworkUnsent {
 
     public private(set) var items: [Item] = []
     public private(set) var storageError = false
+    public var needsFlushRetry: Bool { storageError && dirty && readable && file != nil }
     private let file: URL?
     private var readable = true
     private var dirty = false
