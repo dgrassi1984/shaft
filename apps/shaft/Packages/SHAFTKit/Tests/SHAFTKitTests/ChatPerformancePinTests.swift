@@ -4,16 +4,31 @@ import Testing
 /// What keeps the chat screen quick (measured on a Release build against `fixture_server.py act rich`, 2026-11-26):
 /// each pin names the stall that came back without it.
 struct ChatPerformancePinTests {
-    private func source(_ path: String) throws -> String {
-        let repo = URL(filePath: #filePath)
+    private var appSources: URL {
+        URL(filePath: #filePath)
             .deletingLastPathComponent()  // SHAFTKitTests
             .deletingLastPathComponent()  // Tests
             .deletingLastPathComponent()  // SHAFTKit
             .deletingLastPathComponent()  // Packages
             .deletingLastPathComponent()  // shaft
-            .deletingLastPathComponent()  // apps
-            .deletingLastPathComponent()  // repository
-        return try String(contentsOf: repo.appending(path: "apps/shaft/" + path), encoding: .utf8)
+    }
+
+    private func source(_ path: String) throws -> String {
+        try String(contentsOf: appSources.appending(path: path), encoding: .utf8)
+    }
+
+    @Test("SwiftUI symbol pulses kept a covered Mac window at 8–37% CPU during a cycle")
+    func coveredWindowPulsesStayOffTheSwiftUIUpdateLoop() throws {
+        for directory in ["Shared/Root", "Shared/Feed"] {
+            let folder = appSources.appending(path: directory)
+            let files = try FileManager.default.subpathsOfDirectory(atPath: folder.path())
+            for file in files where file.hasSuffix(".swift") {
+                let code = try source("\(directory)/\(file)")
+                #expect(!code.contains(".symbolEffect(.pulse"), "Found a SwiftUI pulse in \(file)")
+            }
+        }
+        let symbol = try source("Shared/Design/PulsingSymbol.swift")
+        #expect(symbol.contains("CABasicAnimation(keyPath: \"opacity\")"))
     }
 
     /// An eager VStack built, rendered and measured all 80 turns at every chat switch: the main thread was held

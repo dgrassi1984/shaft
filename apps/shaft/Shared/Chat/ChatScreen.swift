@@ -918,11 +918,6 @@ enum StateIcon {
         if state.hasPrefix("in conversation") || state.hasPrefix("in a conversation") { return "bubble.left.and.bubble.right" }
         return "circle"
     }
-
-    /// The only pulse in the app (spec §2.4): replying, and in a cycle.
-    static func pulses(_ state: String, replying: Bool) -> Bool {
-        replying || state.hasPrefix("in a cycle")
-    }
 }
 
 /// What the title's popover says, top to bottom: what the instance is doing and what a message does now; what it works

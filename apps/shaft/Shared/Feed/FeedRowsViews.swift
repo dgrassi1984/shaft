@@ -58,6 +58,12 @@ struct LiveReplyView: View {
     @Environment(ChatScreenModel.self) private var screen
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    // The size of .caption, the row's font.
+    #if os(macOS)
+    @ScaledMetric(relativeTo: .caption) private var replySymbolSize: CGFloat = 10
+    #else
+    @ScaledMetric(relativeTo: .caption) private var replySymbolSize: CGFloat = 12
+    #endif
     @State private var steps = false
 
     var body: some View {
@@ -93,10 +99,8 @@ struct LiveReplyView: View {
                            : AnyLayout(HStackLayout(spacing: Design.Space.s4))
         return layout {
             HStack(spacing: Design.Space.s4) {
-                Image(systemName: StateIcon.symbol("", replying: true))
-                    .foregroundStyle(Color.brand)
-                    .symbolEffect(.pulse, isActive: !reduceMotion)
-                    .accessibilityHidden(true)
+                PulsingSymbol(name: StateIcon.symbol("", replying: true), pointSize: replySymbolSize,
+                              tint: .brand, medium: true)
                     .padding(.trailing, 2)
                 TimelineView(.periodic(from: reply.started, by: 1)) { context in
                     Text("replying · \(Stamp.elapsed(since: reply.started, now: context.date))")

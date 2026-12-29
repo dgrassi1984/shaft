@@ -209,7 +209,8 @@ app offers Resume from Settings. Pause-all hides nothing.
 
 - **Auth:** §1.2.
 - **Conditional:** the response carries an `ETag`; with a matching `If-None-Match` the answer is `304`. The app polls
-  it every few seconds while on screen.
+  it every four seconds while on screen. The Mac polls every 15 seconds while its main window is off screen to
+  keep the Dock badge current, and refreshes as soon as the window is shown again.
 - **Response 200:**
 
   | Field | Type | |

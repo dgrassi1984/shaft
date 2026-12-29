@@ -1,7 +1,7 @@
 import Foundation
 
 /// The list and the flattened responses to Contacts actions (app API §25).
-public struct ContactsResponse: Codable, Sendable {
+public struct ContactsResponse: Codable, Equatable, Sendable {
     public let ready: Bool
     public let settingUp: Bool
     public let problem: String?
@@ -13,7 +13,7 @@ public struct ContactsResponse: Codable, Sendable {
     public let invitation: ContactInvitationPreview?
 }
 
-public struct Contact: Codable, Identifiable, Sendable {
+public struct Contact: Codable, Equatable, Identifiable, Sendable {
     public let id: String
     public let name: String
     public let person: String
@@ -85,7 +85,7 @@ public enum ContactEndReason: String, Codable, Sendable {
     }
 }
 
-public struct ContactInvitationPreview: Codable, Sendable {
+public struct ContactInvitationPreview: Codable, Equatable, Sendable {
     public let from: String?
     public let mailbox: String
 }

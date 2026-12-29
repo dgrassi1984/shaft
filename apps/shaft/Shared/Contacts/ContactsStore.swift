@@ -12,9 +12,9 @@ final class ContactsStore {
     private(set) var contactsRead = ReadState()
     var loadError: String? { contactsRead.failure }
     var actionError: String?
-    private var etag: String?
-    private var writeRevision = 0
-    private var reads = 0
+    @ObservationIgnored private var etag: String?
+    @ObservationIgnored private var writeRevision = 0
+    @ObservationIgnored private var reads = 0
 
     init(client: APIClient) {
         self.client = client
@@ -32,29 +32,31 @@ final class ContactsStore {
         return .seconds(30)
     }
 
-    func refresh() async {
+    func refresh(polling: Bool = false) async {
         guard !busy else { return }
         // The newest read wins. One that waited for an earlier read would end with nothing when the pane is built
         // again and the earlier read's task is cancelled.
         reads += 1
         let read = reads
-        refreshing = true
-        defer { if read == reads { refreshing = false } }
+        // Only the first load and explicit refreshes need visible progress.
+        if !refreshing, !polling || contactsRead.isPending(hasRows: response != nil) { refreshing = true }
+        defer { if read == reads, refreshing { refreshing = false } }
         let revision = writeRevision
         do {
             let result = try await client.contacts(etag: etag)
             guard !Task.isCancelled, revision == writeRevision, read == reads else { return }
             if case let .value(answer, tag) = result {
-                response = answer
+                if response != answer { response = answer }
                 etag = tag
             }
-            contactsRead.succeed()
+            if !contactsRead.confirmed { contactsRead.succeed() }
         } catch {
             guard !Task.isCancelled, revision == writeRevision, read == reads else { return }
             guard let api = APIError.from(error) else { return }
-            contactsRead.fail(api.status == 404
+            let message = api.status == 404
                 ? String(localized: "Contacts needs a newer SHAFT server. Update it in Settings → Server.")
-                : api.message)
+                : api.message
+            if contactsRead.failure != message { contactsRead.fail(message) }
         }
     }
 

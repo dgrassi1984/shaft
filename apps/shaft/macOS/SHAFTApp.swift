@@ -257,6 +257,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        state.presence.observeInstances(model)
         mailbox.observe(model)
         screenHost.observe(model)
         // A recording whose upload did not finish (the app quit, no server) goes out once the session has opened.

@@ -54,6 +54,141 @@ struct StoresTests {
         #expect(reported == [0, 0, 0, 0])
     }
 
+    @Test("A covered Mac window polls every 15 seconds and showing it wakes only one poll")
+    func coveredWindowSlowsThePollAndShowingItWakesIt() async throws {
+        let folder = try temporaryFolder("covered-list")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = StubServer { _ in .json(200, #"{"instances": [], "badge": 0}"#) }
+        let sleeps = Mutex<[Duration]>([])
+        let store = InstancesStore(client: server.client, outbox: try Outbox(directory: folder),
+                                   drafts: DraftStore(directory: folder), sleep: { delay in
+            sleeps.withLock { $0.append(delay) }
+            try await Task.sleep(for: .seconds(3600))
+        })
+        let release = AsyncStream<Void>.makeStream()
+        defer { store.stop(); release.continuation.finish() }
+        func listRequests() -> Int { server.requests.filter { $0.path == "/app/v1/instances" }.count }
+
+        store.setWindowOnScreen(false)
+        store.start()
+        try #require(await eventually(within: .seconds(2)) { sleeps.withLock { $0 } == [.seconds(15)] })
+        #expect(listRequests() == 1)
+
+        let holdNext = Atomic(true)
+        server.setAnswer { request in
+            var answer = StubServer.Response.notModified
+            if request.path == "/app/v1/instances", holdNext.exchange(false, ordering: .relaxed) {
+                answer.beforeReply = { for await _ in release.stream { break } }
+            }
+            return answer
+        }
+        store.setWindowOnScreen(true)
+        try #require(await eventually(within: .seconds(2)) { listRequests() == 2 })
+        store.setWindowOnScreen(false)
+        store.setWindowOnScreen(true)
+        store.start()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(listRequests() == 2)
+
+        release.continuation.finish()
+        try #require(await eventually(within: .seconds(2)) { sleeps.withLock { $0 } == [.seconds(15), .seconds(4)] })
+        #expect(listRequests() == 3)
+        store.setWindowOnScreen(false)
+        try #require(await eventually(within: .seconds(2)) {
+            sleeps.withLock { $0 } == [.seconds(15), .seconds(4), .seconds(15)]
+        })
+        #expect(listRequests() == 3)
+    }
+
+    @Test("A closed Mac window still updates the Dock badge on a cached 304 and a changed 200")
+    func coveredWindowKeepsReportingDockBadges() async throws {
+        let folder = try temporaryFolder("covered-badge")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let cache = ResponseCache(directory: folder.appending(path: "cache"))
+        await cache.store(Data(#"{"instances":[],"badge":2}"#.utf8), etag: "cached", for: "/app/v1/instances")
+        let first = Atomic(true)
+        let server = StubServer { request in
+            guard request.path == "/app/v1/instances" else { return .json(200, #"{"conversations":[]}"#) }
+            return first.exchange(false, ordering: .relaxed) ? .notModified : .json(200, #"{"instances":[],"badge":3}"#)
+        }
+        let firstSleep = Atomic(true)
+        let sleeps = Mutex<[Duration]>([])
+        let store = InstancesStore(client: APIClient(credential: server.credential, session: server.session, cache: cache),
+                                   outbox: try Outbox(directory: folder), drafts: DraftStore(directory: folder),
+                                   sleep: { delay in
+            sleeps.withLock { $0.append(delay) }
+            if !firstSleep.exchange(false, ordering: .relaxed) { try await Task.sleep(for: .seconds(3600)) }
+        })
+        defer { store.stop() }
+        var reported: [Int] = []
+        store.onBadge = { reported.append($0) }
+        store.setWindowOnScreen(false)
+        store.start()
+        try #require(await eventually(within: .seconds(2)) { reported.count == 2 })
+        #expect(reported == [2, 3])
+        #expect(sleeps.withLock { $0.first } == .seconds(15))
+        #expect(server.requests.first { $0.path == "/app/v1/instances" }?.header("If-None-Match") == "cached")
+    }
+
+    @Test("Unchanged list and note polls do not redraw SwiftUI while the Mac window is covered")
+    func unchangedPollsDoNotNotifyListOrNotesObservers() async throws {
+        let folder = try temporaryFolder("quiet-poll")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let list = #"{"instances":[],"badge":0}"#
+        let notes = #"{"notes":[{"text":"First"}]}"#
+        let server = StubServer { .json(200, $0.path == "/app/v1/instances" ? list : notes) }
+        let store = try makeStore(server, folder: folder)
+        await store.refresh()
+        await store.refreshNotes("example")
+        #expect(store.listRead.confirmed)
+        #expect(store.notesRead["example"]?.confirmed == true)
+
+        let rowsChanged = Atomic(false)
+        let notesChanged = Atomic(false)
+        let listReadChanged = Atomic(false)
+        let notesReadChanged = Atomic(false)
+        withObservationTracking {
+            _ = (store.loaded, store.error, store.instances, store.paused, store.reminders, store.approvals,
+                 store.meetings, store.waiting, store.pins, store.pinsSupported, store.docPinsSupported, store.badge)
+        } onChange: { rowsChanged.store(true, ordering: .relaxed) }
+        withObservationTracking { _ = store.pendingNotes["example"] }
+        onChange: { notesChanged.store(true, ordering: .relaxed) }
+        withObservationTracking { _ = store.listRead }
+        onChange: { listReadChanged.store(true, ordering: .relaxed) }
+        withObservationTracking { _ = store.notesRead["example"] }
+        onChange: { notesReadChanged.store(true, ordering: .relaxed) }
+
+        await store.refresh()
+        await store.refreshNotes("example")
+        server.setAnswer { $0.path == "/app/v1/instances" ? .notModified : .json(200, notes) }
+        await store.refresh()
+        await store.refreshNotes("example")
+        #expect({ !rowsChanged.load(ordering: .relaxed) }())
+        #expect({ !notesChanged.load(ordering: .relaxed) }())
+        #expect({ !listReadChanged.load(ordering: .relaxed) }())
+        #expect({ !notesReadChanged.load(ordering: .relaxed) }())
+
+        server.setAnswer {
+            $0.path == "/app/v1/instances"
+                ? .json(200, NavigationTests.instances)
+                : .json(200, #"{"notes":[{"text":"Second"}]}"#)
+        }
+        await store.refresh()
+        await store.refreshNotes("example")
+        #expect({ rowsChanged.load(ordering: .relaxed) }())
+        #expect({ notesChanged.load(ordering: .relaxed) }())
+        #expect({ !listReadChanged.load(ordering: .relaxed) }())
+        #expect({ !notesReadChanged.load(ordering: .relaxed) }())
+
+        server.setAnswer { _ in .json(500, #"{"error":{"code":"failed","message":"Unavailable"}}"#) }
+        await store.refresh()
+        await store.refreshNotes("example")
+        #expect({ listReadChanged.load(ordering: .relaxed) }())
+        #expect({ notesReadChanged.load(ordering: .relaxed) }())
+        #expect(store.listRead.failure == "Unavailable")
+        #expect(store.notesRead["example"]?.failure == "Unavailable")
+    }
+
     /// Document pins (§10.5.2): Pin is offered once the server lists `sidebar_pins`, a document joins the artifacts in
     /// that one list, and unpinning one leaves the artifact of the same instance pinned.
     @Test func aDocumentPinJoinsTheArtifactsInTheSidebar() async throws {
