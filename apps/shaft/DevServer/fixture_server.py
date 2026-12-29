@@ -35,7 +35,7 @@ fakes is what lies outside the web service, as supervisor/tests/test_app_api.py 
   `act -- google [address [alias [-scope …]]]` stands in for that login. Labels and calendars come from the fixture.
   The grants use the real setters, which refuse unknown labels and calendars and labels containing "Refused".
 
-    python3 apps/shaft/DevServer/fixture_server.py serve --dir /tmp/shaft-fixture --port 8899 [--simctl <udid>] [--slow-seen 5] [--slow-comment 6]
+    python3 apps/shaft/DevServer/fixture_server.py serve --dir /tmp/shaft-fixture --port 8899 [--simctl <udid>] [--slow-seen 5] [--slow-comment 6] [--idle-hours 12]
     python3 apps/shaft/DevServer/fixture_server.py pair  --dir /tmp/shaft-fixture --port 8899 [--name iphone-app]
     python3 apps/shaft/DevServer/fixture_server.py act   --dir /tmp/shaft-fixture --port 8899 <what> [text]
 
@@ -70,6 +70,9 @@ Invite and Reinvite use an in-process mailbox at https://mailbox.example. They n
 
 `--slow-seen SECONDS` holds every "mark seen" answer that long, so leaving a chat at once cancels the request in flight.
 `--slow-comment SECONDS` holds every comment write that long, as a busy instance's lock does: the composer must close at once.
+
+The server stops if --dir disappears or after 12 hours with no request. A request or stream in progress keeps it
+running. --idle-hours changes the interval. Use 0 to disable the idle timeout.
 
 Run it from the repository root with the python the supervisor uses (3.12). Never point --dir at the real data.
 """
@@ -3178,6 +3181,62 @@ def _act_meeting(base: Path, args: list[str]) -> None:
                          "proposal <instance> [name]")
 
 
+def serve(base: Path, port: int, handler, idle_hours: float, ready) -> int:
+    from supervisor.httpserver import LocalServer
+
+    idle_seconds = idle_hours * 3600
+
+    class FixtureServer(LocalServer):
+        daemon_threads = True
+        timeout = min(0.5, idle_seconds) if idle_seconds else 0.5
+
+        def __init__(self):
+            super().__init__(("127.0.0.1", port), handler)
+            self.activity = threading.Lock()
+            self.active = 0
+            self.last_request = time.monotonic()
+
+        def process_request(self, request, address):
+            with self.activity:
+                self.active += 1
+            try:
+                super().process_request(request, address)
+            except Exception:
+                self.request_ended()
+                raise
+
+        def process_request_thread(self, request, address):
+            try:
+                super().process_request_thread(request, address)
+            finally:
+                self.request_ended()
+
+        def request_ended(self):
+            with self.activity:
+                self.active -= 1
+                self.last_request = time.monotonic()
+
+        def idle(self):
+            with self.activity:
+                return idle_seconds and not self.active and time.monotonic() - self.last_request >= idle_seconds
+
+    with FixtureServer() as server:
+        ready(server.server_address)
+        try:
+            while True:
+                if not base.is_dir():
+                    reason = "its fixture directory disappeared"
+                    break
+                if server.idle():
+                    reason = f"no requests for {idle_hours:g} hours"
+                    break
+                server.handle_request()
+        except KeyboardInterrupt:
+            reason = "interrupted"
+    print(f"SHAFT fixture server stopped: {reason}", flush=True)
+    return 0
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("command", choices=("serve", "pair", "act"))
@@ -3189,7 +3248,10 @@ def main() -> int:
     p.add_argument("--slow-seen", type=float, default=0, help="seconds to hold each mark-seen answer")
     p.add_argument("--slow-end", type=float, default=0, help="seconds to hold each conversation end")
     p.add_argument("--slow-comment", type=float, default=0, help="seconds to hold each comment write")
+    p.add_argument("--idle-hours", type=float, default=12, help="hours without requests before serve stops (default: 12, 0: never)")
     a = p.parse_args()
+    if not math.isfinite(a.idle_hours) or a.idle_hours < 0:
+        p.error("--idle-hours must be a finite nonnegative number")
     if a.port in (8444, 8785, 8781):
         raise SystemExit(f"port {a.port} belongs to a running SHAFT service: choose another")
     if a.command == "act" and a.rest and a.rest[0] == "work":
@@ -3233,16 +3295,13 @@ def main() -> int:
         web.comment_action = slow_comment
     from supervisor.version import record_service
     record_service("web", {"port": a.port})             # as web.serve does: the version the app's Settings shows
-    from supervisor.httpserver import LocalServer
-    server = LocalServer(("127.0.0.1", a.port), web.Handler)
-    server.daemon_threads = True
-    print(f"SHAFT fixture server on http://127.0.0.1:{a.port} over {a.dir.resolve()}", flush=True)
-    print(f"pair: {web.new_pairing(a.name)}", flush=True)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    return 0
+
+    def ready(address):
+        host, port = address
+        print(f"SHAFT fixture server on http://{host}:{port} over {a.dir.resolve()}", flush=True)
+        print(f"pair: {web.new_pairing(a.name)}", flush=True)
+
+    return serve(a.dir.absolute(), a.port, web.Handler, a.idle_hours, ready)
 
 
 if __name__ == "__main__":

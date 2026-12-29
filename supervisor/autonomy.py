@@ -34,7 +34,7 @@ from datetime import datetime, timedelta
 from functools import cache
 from pathlib import Path
 
-from . import gate, localmodel, update_retry
+from . import gate, localmodel, logs, update_retry
 from .core import (CYCLE_TIMEOUT_S, INSTANCES, PROJECT, PYTHON, SLEEP_TIMEOUT_S, SUP_DIR, file_stamp, instance_config,
                    instance_names, knob, list_beneath, log, paused, positive_int, say, set_update_queued, update_queued,
                    wake_on_messages)
@@ -177,12 +177,13 @@ def service(name: str, action: str) -> int:
             return 1
         job = f"{domain}/{label}"
         kick = ()   # never -k: a scheduler launchd started meanwhile is left running, not replaced
-        if _launchctl("print", job, timeout=15).returncode != 0:
-            r = _launchctl("bootstrap", domain, str(path), timeout=15)
-            if r.returncode != 0:
-                print(f"{label}: launchctl bootstrap failed: {r.stderr.strip()}", file=sys.stderr)
-                return 1
-        r = _launchctl("kickstart", *kick, job, timeout=15)
+        with localmodel.starting_model() if name == "model" else contextlib.nullcontext():
+            if _launchctl("print", job, timeout=15).returncode != 0:
+                r = _launchctl("bootstrap", domain, str(path), timeout=15)
+                if r.returncode != 0:
+                    print(f"{label}: launchctl bootstrap failed: {r.stderr.strip()}", file=sys.stderr)
+                    return 1
+            r = _launchctl("kickstart", *kick, job, timeout=15)
         if r.returncode != 0:
             print(f"{label}: launchctl kickstart failed: {r.stderr.strip()}", file=sys.stderr)
         return r.returncode
@@ -197,15 +198,16 @@ def service(name: str, action: str) -> int:
     path.write_bytes(plistlib.dumps(_plist(name)))
     # bootout returns before launchd has let go of the old job: a bootstrap right after it failed with
     # "5: Input/output error" and left the service unloaded (`shaft model on`, 2026-10-19; it worked a moment later).
-    for _ in range(BOOTSTRAP_TRIES):
-        r = _launchctl("bootstrap", domain, str(path))
-        if r.returncode == 0:
-            break
-        time.sleep(0.5)
-    if r.returncode != 0:
-        print(f"{label}: launchctl bootstrap failed: {r.stderr.strip()}", file=sys.stderr)
-        return 1
-    _launchctl("kickstart", f"{domain}/{label}")   # an explicit start works even in on-demand-only mode
+    with localmodel.starting_model() if name == "model" else contextlib.nullcontext():
+        for _ in range(BOOTSTRAP_TRIES):
+            r = _launchctl("bootstrap", domain, str(path))
+            if r.returncode == 0:
+                break
+            time.sleep(0.5)
+        if r.returncode != 0:
+            print(f"{label}: launchctl bootstrap failed: {r.stderr.strip()}", file=sys.stderr)
+            return 1
+        _launchctl("kickstart", f"{domain}/{label}")   # an explicit start works even in on-demand-only mode
     log(f"service {name} on")
     detail = {"model": "started now; exits when idle, started again on demand (localmodel.py)",
               "watchdog": "runs at login and every five minutes"}
@@ -778,8 +780,31 @@ def serve(poll_s: int = 30) -> int:
     stop_children_on_signal(children)
     drain: dict | None = None   # the drain-restart under way (drain_tick)
     _scheduler_heartbeat(first=True)
+    broker_log = SUP_DIR / "broker.log"
+    rotate_after = model_log_after = 0.0
     while True:
         _scheduler_heartbeat()
+        if time.monotonic() >= rotate_after:
+            try:
+                if logs.oversized(broker_log):
+                    with contextlib.ExitStack() as stack:
+                        try:
+                            stack.enter_context(logs.maintenance(broker_log, blocking=False))
+                        except BlockingIOError:   # a delete or another rotation holds it
+                            pass
+                        else:
+                            logs.rotate(broker_log)
+            except Exception as e:
+                rotate_after = time.monotonic() + 3600
+                with contextlib.suppress(OSError):
+                    log(f"scheduler: broker.log rotation failed: {e}")
+        if time.monotonic() >= model_log_after:   # hourly: a long log of a running server waits for it to stop
+            model_log_after = time.monotonic() + 3600
+            try:
+                localmodel.rotate_log()
+            except Exception as e:
+                with contextlib.suppress(OSError):
+                    log(f"scheduler: the model server's log was not rotated: {e}")
         for job, (proc, started) in list(children.items()):
             if proc.poll() is not None and job == "gate warm":      # it says how it ended itself (warm_ended)
                 warm_ended(warm, proc.returncode, time.monotonic() - started)

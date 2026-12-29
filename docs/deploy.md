@@ -68,6 +68,16 @@ The update step also emits JSON progress lines with `"progress": "update"` and a
 shows each instance's name and position as its update starts. The estimate comes from recent recorded shared test
 runs. Without recorded runs, the app says this can take several minutes. The update result clears the progress.
 
+## Service logs
+
+The scheduler shortens `.supervisor/broker.log` once it passes about 20 MiB, and `.supervisor/com.shaft.model.log`
+(checked hourly, and before an on-demand model start) once launchd says no model server runs: a running one still
+writes through the file launchd opened. The last MiB stays in the live file. The rest goes to a dated gzip file in
+`.supervisor/log-archive/`, checked before the live file is shortened, and is never deleted by age. A failure is
+logged and tried again an hour later. It never stops a tool call or a model start. A process still on code from before
+the rotation writes without its lock during a deploy: a line it adds to the file just replaced is carried over. See
+`supervisor/logs.py`, `rotate`, `supervisor/autonomy.py`, `serve`, and `supervisor/localmodel.py`, `rotate_log`.
+
 ## Cutting a release
 
 Ship the supervisor and template together. Queued replies use the supervisor's thread IDs to match work saved by

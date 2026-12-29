@@ -566,6 +566,10 @@ the operator's reading of it. The service cannot start a conversation: there are
 recorded, so the gate can tell its lines from yours; you may edit the file at any time, even mid-run.
 Per-run token, call budget
 (`SHAFT_BROKER_MAX_CALLS`, default 60), everything logged in `.supervisor/broker.log`.
+The scheduler archives older lines when this log exceeds about 20 MiB. It verifies and syncs each gzip archive in
+`.supervisor/log-archive/` before trimming the live log. Tool records, including trial replays, and recaps can read
+the archives. Rotation keeps archives indefinitely. Instance deletion purges the instance's lines from the live
+broker log and its archives. See `supervisor/logs.py` and `supervisor/delete.py`, `shared_edits`.
 
 ### Tool quotas
 

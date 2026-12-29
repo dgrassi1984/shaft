@@ -18,6 +18,7 @@ from unittest import mock
 from supervisor import api, battery, core, delete, jobs, kill, metrics, mind, order, reminders, telegram, thread_groups, trial, urgent_alerts
 from supervisor.kill import Proc
 from supervisor.runner import run_lock
+from supervisor.tests.process_helpers import WATCH_PARENT
 
 PY = sys.executable
 
@@ -132,11 +133,11 @@ class KillTest(unittest.TestCase):
         """`python -c … -m supervisor wake kdx` starting `python -c … -m shaft live` in the folder; (holder, agent)."""
         pidfile = self.tmp / "agent.pid"
         # Publish the PID after the agent has installed any signal handler.
-        agent_code = ("import os, time\n"
+        agent_code = (WATCH_PARENT +
                       f"{agent_code}\n"
                       f"with open({str(pidfile)!r}, 'w') as f: f.write(str(os.getpid()))\n"
                       "time.sleep(60)\n")
-        code = ("import subprocess, sys; p = subprocess.Popen([sys.executable, '-c', %r, '-m', 'shaft', 'live'], "
+        code = WATCH_PARENT + ("import subprocess, sys; p = subprocess.Popen([sys.executable, '-c', %r, '-m', 'shaft', 'live'], "
                 "cwd=%r); sys.exit(p.wait() or 0)") % (agent_code, str(self.root))
         h = subprocess.Popen([PY, "-c", code, "-m", "supervisor", "wake", "kdx"], cwd=self.tmp)
         self.procs.append(h)

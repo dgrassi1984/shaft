@@ -20,10 +20,11 @@ import subprocess
 import time
 import urllib.parse
 import urllib.request
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
-from . import bonsai_lora
-from .core import (NETWORK_ERRORS, gigabytes, instance_config, instance_names, knob, log, positive_int, temperature,
+from . import bonsai_lora, logs
+from .core import (NETWORK_ERRORS, SUP_DIR, gigabytes, instance_config, instance_names, knob, log, positive_int, temperature,
                    whole)
 
 PORT = 8780   # SHAFT's own Bonsai server (bonsai_server.py); the first SHAFT_LLM_PORTS entry by default
@@ -126,18 +127,73 @@ def ensure(who: str, timeout_s: float | None = None) -> None:
         raise
 
 
+def _rotation_failed(error: Exception) -> None:
+    with suppress(OSError):
+        log(f"{LABEL}.log rotation failed: {error}")
+
+
+@contextmanager
+def starting_model():
+    """Serialize starts through SHAFT with the check and rotation of the model log."""
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(logs.maintenance(SUP_DIR / f"{LABEL}.log"))
+        except OSError as e:
+            _rotation_failed(e)
+            yield False
+        else:
+            yield True
+
+
+def _stopped(job: str) -> bool:
+    """Whether launchd runs no model server and is not about to restart one that failed. Anything unclear is a no."""
+    r = _launchctl("print", job)
+    if r.returncode != 0:
+        return "could not find service" in f"{r.stdout}{r.stderr}".lower()   # not loaded, so not running
+    fields = {}
+    for line in r.stdout.splitlines():
+        key, sep, value = line.strip().partition(" = ")
+        if sep:
+            fields.setdefault(key, value)
+    return (fields.get("state") == "not running" and "pid" not in fields
+            and fields.get("last exit code", "0") in ("0", "(never exited)"))
+
+
+def _rotate_log(job: str) -> None:
+    """Shorten the server's log if it is long and nothing writes it: launchd's open file would go on into the replaced
+    one. Called with starting_model held; a failure is logged and stops nothing."""
+    path = SUP_DIR / f"{LABEL}.log"
+    try:
+        if logs.oversized(path) and _stopped(job):
+            logs.rotate(path, can_trim=lambda: _stopped(job))
+    except Exception as e:
+        _rotation_failed(e)
+
+
+def rotate_log() -> None:
+    """The scheduler's turn at it, for a server that stays stopped or is rarely started."""
+    if logs.oversized(SUP_DIR / f"{LABEL}.log"):
+        with starting_model() as locked:
+            if locked:
+                _rotate_log(f"gui/{os.getuid()}/{LABEL}")
+
+
 def _start(who: str, timeout_s: float | None) -> None:
     if problem := pack_problem():
         raise RuntimeError(problem)
     if not plist().exists():
         raise RuntimeError(f"the local model server is not installed ({plist()} missing): shaft model on")
     domain, started = f"gui/{os.getuid()}", time.monotonic()
-    r = _launchctl("kickstart", f"{domain}/{LABEL}")   # no-op if it is starting already
-    if r.returncode != 0:   # booted out (e.g. by hand) but still installed: load it, then start it
-        _launchctl("bootstrap", domain, str(plist()))
-        r = _launchctl("kickstart", f"{domain}/{LABEL}")
-        if r.returncode != 0:
-            raise RuntimeError(f"could not start {LABEL}: launchctl kickstart: {(r.stderr or r.stdout).strip()}")
+    job = f"{domain}/{LABEL}"
+    with starting_model() as locked:
+        if locked:
+            _rotate_log(job)
+        r = _launchctl("kickstart", job)   # no-op if it is starting already
+        if r.returncode != 0:   # booted out (e.g. by hand) but still installed: load it, then start it
+            _launchctl("bootstrap", domain, str(plist()))
+            r = _launchctl("kickstart", job)
+            if r.returncode != 0:
+                raise RuntimeError(f"could not start {LABEL}: launchctl kickstart: {(r.stderr or r.stdout).strip()}")
     deadline = started + (START_TIMEOUT_S if timeout_s is None else timeout_s)
     while not answers():
         if time.monotonic() > deadline:
