@@ -10,7 +10,7 @@ import Testing
 struct CoworkSessionTests {
     @Observable
     @MainActor
-    private final class Pairing {
+    final class Pairing {
         var store: InstancesStore?
     }
 
