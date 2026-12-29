@@ -238,10 +238,15 @@ class Record:
                                                                   "kind": row.get("kind")})
             if row.get("event") == "end":
                 entry["end"] = max(entry["end"] or at, at)
+        self._runs_for_cache: dict[tuple, list[tuple]] = {}
         self.by_tool: dict[str, list[dict]] = {}
+        self._by_tool_run: dict[tuple[str, str], list[dict]] = {}
         for row in jsonl.rows(folder / f"{name}.jsonl"):
-            if isinstance(row.get("tool"), str) and (at := _at(row.get("ts"))) is not None:
-                self.by_tool.setdefault(row["tool"], []).append({**row, "at": at})
+            if isinstance(tool := row.get("tool"), str) and (at := _at(row.get("ts"))) is not None:
+                row = {**row, "at": at}
+                self.by_tool.setdefault(tool, []).append(row)
+                if isinstance(run := row.get("run"), str):
+                    self._by_tool_run.setdefault((tool, run), []).append(row)
 
     def runs_for(self, ep: dict, end: datetime) -> list[tuple]:
         """The runs an episode that ended at `end` may have been written in, by the supervisor's record: of the runs of
@@ -249,14 +254,17 @@ class Record:
         conversation every conversation's run going on then (several may be open at once: the calls are told apart by
         the conversation they served, `talk`)."""
         kinds = EPISODE_RUNS.get(ep.get("kind"))
+        cache_key = kinds, end
+        if (cached := self._runs_for_cache.get(cache_key)) is not None:
+            return cached.copy()
         going = sorted((r["start"], key) for key, r in self.runs.items()
                        if (r["kind"] in kinds if kinds else r["kind"] not in ("live", "sleep"))
                        and r["start"] <= end
                        and end <= (r["end"] + SLACK if r["end"] is not None
                                    else r["start"] + OPEN_RUN.get(r["kind"], OPEN_TALK)))
-        if not going:
-            return []
-        return [going[-1][1]] if kinds else [key for _, key in going]
+        selected = [going[-1][1]] if going and kinds else [key for _, key in going]
+        self._runs_for_cache[cache_key] = selected
+        return selected.copy()
 
     def check(self, ep: dict, call: dict) -> str | None:
         from .broker import SPECS
@@ -272,8 +280,8 @@ class Record:
         if not keys:
             return "the supervisor has no record of a run of this instance going on when that episode ended"
         talk = ep.get("talk_id") if isinstance(ep.get("talk_id"), str) else None
-        served = [r for key in keys for r in self.by_tool.get(tool, ()) if r.get("run") == key[0]
-                  and r.get("kind") in (None, key[1]) and self.runs[key]["start"] - SLACK <= r["at"] <= end + SLACK
+        served = [r for key in keys for r in self._by_tool_run.get((tool, key[0]), ())
+                  if r.get("kind") in (None, key[1]) and self.runs[key]["start"] - SLACK <= r["at"] <= end + SLACK
                   and (talk is None or r.get("talk") in (None, talk))]
         if not served:
             return f"the supervisor served no successful {tool} call in that run"
