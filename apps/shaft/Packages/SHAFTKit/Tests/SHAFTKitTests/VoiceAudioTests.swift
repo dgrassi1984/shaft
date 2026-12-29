@@ -44,41 +44,38 @@ private func rms(_ samples: ArraySlice<Float>) -> Float {
 private let sayHung = Mutex(false)
 
 extension XCTestCase {
-    /// English test speech in a temporary AIFF, made with `say` (written to the file, never played).
-    /// Each attempt is bounded because a hung `say` once blocked the whole suite. Once it has hung, the tests after
-    /// skip at once: a minute each would add up to a quarter of an hour.
-    /// The file is removed when the test ends.
-    func spokenFile(_ text: String, voice name: String = "Samantha") throws -> URL {
+    /// Test speech in a temporary AIFF, removed at teardown. A hung `say` skips later attempts.
+    func spokenFile(
+        _ text: String, voice name: String = "Samantha", fallback: Bool = true,
+        unavailable: String = "/usr/bin/say could not write test speech"
+    ) throws -> URL {
         #if os(macOS)
         if sayHung.withLock({ $0 }) { throw XCTSkip("/usr/bin/say hung in an earlier test") }
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("shaft-voice-\(UUID().uuidString).aiff")
         addTeardownBlock { try? FileManager.default.removeItem(at: url) }
-        var timedOut = false
-        for voice in [["-v", name], []] {
+        let voices = fallback ? [["-v", name], []] : [["-v", name]]
+        for voice in voices {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/say")
             process.arguments = voice + ["-o", url.path, text]
+            process.standardError = FileHandle.nullDevice
             let exited = DispatchSemaphore(value: 0)
             process.terminationHandler = { _ in exited.signal() }
             try process.run()
             if exited.wait(timeout: .now() + 30) == .timedOut {
-                timedOut = true
-                process.terminate()
+                if process.isRunning { process.terminate() }
                 if exited.wait(timeout: .now() + 2) == .timedOut, process.isRunning {
                     kill(process.processIdentifier, SIGKILL)
                     _ = exited.wait(timeout: .now() + 2)
                 }
-                try? FileManager.default.removeItem(at: url)
-                continue
+                sayHung.withLock { $0 = true }
+                throw XCTSkip("/usr/bin/say timed out after 30 s writing test speech")
             }
-            process.waitUntilExit()
             if process.terminationStatus == 0, FileManager.default.fileExists(atPath: url.path) { return url }
+            try? FileManager.default.removeItem(at: url)
         }
-        if timedOut { sayHung.withLock { $0 = true } }
-        throw XCTSkip(timedOut
-            ? "/usr/bin/say timed out after 30 s writing test speech"
-            : "/usr/bin/say could not write test speech")
+        throw XCTSkip(unavailable)
         #else
         throw XCTSkip("test speech is made with /usr/bin/say, which only the Mac has")
         #endif

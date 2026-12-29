@@ -6,6 +6,7 @@ when idle and unpinned, launchd does not restart that exit, and every path that 
 from __future__ import annotations
 
 import contextlib
+import gzip
 import io
 import plistlib
 import shutil
@@ -16,7 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest import mock
 
-from supervisor import autonomy, bonsai_lora, bonsai_server, localmodel
+from supervisor import autonomy, bonsai_lora, bonsai_server, localmodel, logs
 
 LOCAL = "http://127.0.0.1:8780/v1"
 
@@ -183,7 +184,8 @@ class EnsureTest(unittest.TestCase):
         self.dir = Path(tempfile.mkdtemp(prefix="shaft-ensure-"))
         self.addCleanup(shutil.rmtree, self.dir, True)
         self.calls = []
-        for p in (mock.patch.object(localmodel, "plist", return_value=self.dir / "com.shaft.model.plist"),
+        for p in (mock.patch.object(localmodel, "SUP_DIR", self.dir),
+                  mock.patch.object(localmodel, "plist", return_value=self.dir / "com.shaft.model.plist"),
                   mock.patch.object(localmodel, "pack_problem", return_value=None),
                   mock.patch.object(localmodel, "_launchctl", side_effect=self.launchctl),
                   mock.patch.object(localmodel, "log"), mock.patch.object(localmodel.time, "sleep")):
@@ -192,7 +194,7 @@ class EnsureTest(unittest.TestCase):
 
     def launchctl(self, *args):
         self.calls.append(args[0])
-        return NS(returncode=0, stdout="", stderr="")
+        return NS(returncode=0, stdout=getattr(self, "launchd_state", ""), stderr="")
 
     def test_a_running_server_is_left_alone(self):
         with mock.patch.object(localmodel, "answers", return_value=True):
@@ -204,6 +206,77 @@ class EnsureTest(unittest.TestCase):
         with mock.patch.object(localmodel, "answers", side_effect=[False, False, True]):
             localmodel.ensure("kiln's live")
         self.assertEqual(self.calls, ["kickstart"])
+
+    def test_only_a_confirmed_stopped_job_rotates_its_log_before_kickstart(self):
+        (self.dir / "com.shaft.model.plist").touch()
+        path = self.dir / "com.shaft.model.log"
+        contents = b"model output\n" * 100
+        for state, statuses, should_rotate in (
+            ("state = running\npid = 123", None, False),
+            ("state = waiting", None, False),
+            ("state = not running\nlast exit code = 70", None, False),
+            ("state = not running", ["state = not running", "state = running\npid = 123"], False),
+            ("state = not running\nlast exit code = 0", None, True),
+        ):
+            with self.subTest(state=state, statuses=statuses):
+                self.calls.clear()
+                path.write_bytes(contents)
+                prints = iter(statuses or [state, state])
+
+                def launchctl(command, *args):
+                    self.calls.append(command)
+                    if command == "print":
+                        return NS(returncode=0, stdout=next(prints), stderr="")
+                    self.assertEqual(bool(logs.archives(path)), should_rotate)
+                    return NS(returncode=0, stdout="", stderr="")
+
+                with mock.patch.object(localmodel, "answers", side_effect=[False, True]), \
+                        mock.patch.object(localmodel, "_launchctl", side_effect=launchctl), \
+                        mock.patch.multiple(logs, ROTATE_BYTES=512, KEEP_BYTES=128):
+                    localmodel.ensure("example")
+                self.assertEqual(self.calls[-1], "kickstart")
+                if should_rotate:
+                    archive, = logs.archives(path)
+                    self.assertEqual(gzip.decompress(archive.read_bytes()) + path.read_bytes(), contents)
+                else:
+                    self.assertEqual(path.read_bytes(), contents)
+
+    def test_the_scheduler_shortens_the_log_of_a_server_that_is_not_loaded(self):
+        """A server booted out for good never starts, so the rotation before a start would never come."""
+        path = self.dir / "com.shaft.model.log"
+        contents = b"model output\n" * 100
+        for answer, should_rotate in (
+            (NS(returncode=113, stdout="", stderr='Bad request.\nCould not find service "com.shaft.model" in domain'), True),
+            (NS(returncode=1, stdout="", stderr="Input/output error"), False),
+        ):
+            with self.subTest(answer=answer):
+                path.write_bytes(contents)
+                for old in logs.archives(path):
+                    old.unlink()
+                with mock.patch.object(localmodel, "_launchctl", return_value=answer), \
+                        mock.patch.multiple(logs, ROTATE_BYTES=512, KEEP_BYTES=128):
+                    localmodel.rotate_log()
+                self.assertEqual(bool(logs.archives(path)), should_rotate)
+                saved = b"".join(gzip.decompress(a.read_bytes()) for a in logs.archives(path))
+                self.assertEqual(saved + path.read_bytes(), contents)
+
+    def test_the_scheduler_never_waits_for_a_model_start(self):
+        path = self.dir / "com.shaft.model.log"
+        path.write_bytes(b"model output\n" * 100)
+        with mock.patch.multiple(logs, ROTATE_BYTES=512, KEEP_BYTES=128), localmodel.starting_model(), \
+                mock.patch.object(localmodel, "_launchctl", side_effect=AssertionError("it did not wait its turn")):
+            localmodel.rotate_log()
+        self.assertEqual(logs.archives(path), [])
+
+    def test_failed_rotation_is_logged_and_the_model_still_starts(self):
+        (self.dir / "com.shaft.model.plist").touch()
+        (self.dir / "com.shaft.model.log").write_text("output")
+        self.launchd_state = "state = not running"
+        with mock.patch.object(localmodel, "answers", side_effect=[False, True]), \
+                mock.patch.object(logs, "ROTATE_BYTES", 1), mock.patch.object(logs, "rotate", side_effect=OSError("disk full")):
+            localmodel.ensure("example")
+        self.assertEqual(self.calls, ["print", "kickstart"])
+        localmodel.log.assert_any_call("com.shaft.model.log rotation failed: disk full")
 
     def test_not_installed_fails_and_says_how_to_install(self):
         with mock.patch.object(localmodel, "answers", return_value=False):

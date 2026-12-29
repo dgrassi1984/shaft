@@ -178,15 +178,10 @@ final class VoiceSessionEndToEndTests: XCTestCase {
     /// server keeps, beside the unchanged words, that the pitch fell or rose. Needs a voice that can ask (Luca Enhanced).
     func testTheSameWordsAskedAndStatedReachTheServerWithTheirEndings() async throws {
         for (mark, ending) in [(".", "falling"), ("?", "rising")] {
-            let clip = FileManager.default.temporaryDirectory.appendingPathComponent("manner-\(UUID().uuidString).aiff")
-            defer { try? FileManager.default.removeItem(at: clip) }
-            let say = Process()
-            say.executableURL = URL(fileURLWithPath: "/usr/bin/say")
-            say.arguments = ["-v", "Luca (Enhanced)", "-o", clip.path, "Il documento è pronto\(mark)"]
-            say.standardError = Pipe()
-            try say.run()
-            say.waitUntilExit()
-            guard say.terminationStatus == 0 else { throw XCTSkip("no Luca (Enhanced) voice on this Mac") }
+            let clip = try spokenFile(
+                "Il documento è pronto\(mark)", voice: "Luca (Enhanced)", fallback: false,
+                unavailable: "no Luca (Enhanced) voice on this Mac"
+            )
 
             let (session, client) = try await session([(clip, at: 0.5)], log: Log(), language: .it)
             var turns: [UserItem] = []

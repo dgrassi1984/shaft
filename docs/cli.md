@@ -822,7 +822,8 @@ jobs, batteries, and trial replays. A live run still settles its journal, gate, 
 
 `shaft delete` removes the instance folder, branch, mind store, supervisor records, and Telegram token. It
 also removes probation history, saved head verdicts, idle exits, unrecorded-order findings and locks, and its
-provenance and episode indexes (`supervisor/delete.py`, `own_files`). It
+provenance and episode indexes (`supervisor/delete.py`, `own_files`). Its broker log lines are removed from both
+the live log and the gzip archives. It
 refuses active instances; kill first. It asks for the name unless `--yes` is set. By default it archives the
 mind store, branch bundle, supervisor records, purged shared-record rows, and instance folder in
 `.supervisor/deleted/<name>-<stamp>.tar.gz`, with `RESTORE.md`. The folder excludes `.git`, `.venv`, `.uv`,

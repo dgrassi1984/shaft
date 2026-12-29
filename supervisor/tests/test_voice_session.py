@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import threading
@@ -22,10 +23,11 @@ from supervisor import api, core, kill, runner
 from supervisor.kill import Proc
 from supervisor.tests import test_api as base
 from supervisor.tests import test_voice_api as voice_api
+from supervisor.tests.process_helpers import WATCH_PARENT
 
 # A stand-in for `python -m shaft answer --loop` (template talk.answer_loop): one request per line, its events, then
 # request_done. Its content names its pid and how many requests it has taken, so a test sees which process answered.
-AGENT = r'''
+AGENT = WATCH_PARENT + r'''
 import json, os, signal, sys, time
 from pathlib import Path
 pid, n = os.getpid(), 0
@@ -587,6 +589,33 @@ class WarmRunTest(WarmFixture, unittest.TestCase):
         self.assertFalse(alive(pid))
 
 
+class FakeAgentLifetimeTest(unittest.TestCase):
+    def test_agent_exits_when_its_parent_leaves_with_stdin_still_open(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / ".tmp").mkdir()
+        parent_code = f"""
+import os, subprocess, sys
+agent = subprocess.Popen([sys.executable, "-c", {AGENT!r}], stdout=subprocess.PIPE)
+print(agent.pid, flush=True)
+for _ in range(2):
+    if not agent.stdout.readline():
+        sys.exit(1)
+os._exit(0)
+"""
+        with subprocess.Popen([sys.executable, "-c", parent_code], cwd=folder, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE) as parent:
+            parent.stdin.write(b'{"messages":[{"content":"deaf"}]}\n')
+            parent.stdin.flush()
+            try:
+                self.assertEqual(parent.wait(timeout=5), 0)
+                pid = int(parent.stdout.readline())
+                self.addCleanup(lambda: alive(pid) and os.kill(pid, signal.SIGKILL))
+                self.assertTrue(wait_for(lambda: not alive(pid), timeout=3))
+            finally:
+                if parent.poll() is None:
+                    parent.kill()
+
+
 class WarmTargetsTest(unittest.TestCase):
     def test_kill_stops_a_quiet_voice_sessions_agent(self):
         """Bug guarded: `shaft kill` missing the API's warm agent (its parent is the API, its command no `-m shaft`:
@@ -1050,7 +1079,7 @@ class DeleteAndUpdateTest(WarmFixture, unittest.TestCase):
             pass
         found = mock.Mock()
         found.anything.return_value = True
-        with mock.patch.object(delete, "find", return_value=found), \
+        with mock.patch.multiple(delete, find=mock.Mock(return_value=found), _find=mock.Mock(return_value=found)), \
                 mock.patch.object(kill, "running", lambda n: ["1 process(es) in its folder"] if alive(pid) else []), \
                 mock.patch.object(delete, "set_paused", side_effect=Past):
             with self.assertRaises(Past):                       # past the busy check: not refused
@@ -1070,8 +1099,7 @@ class UpdateEndsWarmTest(unittest.TestCase):
         p = mock.patch.object(runner, "SUP_DIR", sup)
         p.start()
         self.addCleanup(p.stop)
-        import subprocess
-        agent = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+        agent = subprocess.Popen([sys.executable, "-c", WATCH_PARENT + "time.sleep(60)"], start_new_session=True)
         self.addCleanup(agent.kill)
         reaper = threading.Thread(target=agent.wait, daemon=True)   # its keeper reaps it, as Warm._read does
         reaper.start()

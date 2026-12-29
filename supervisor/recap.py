@@ -20,7 +20,7 @@ import time
 from collections import Counter
 from datetime import datetime
 
-from . import modelcall
+from . import logs, modelcall
 from .core import SUP_DIR, any_model, knob
 
 MODEL, _ = knob(
@@ -107,16 +107,12 @@ def _episodes(name: str, since: str) -> list[str]:
 
 def _broker(name: str, since: str, n: int = 40) -> list[str]:
     """The instance's supervisor-tool calls in the window (model calls left out: they say nothing of the task)."""
-    try:
-        with (SUP_DIR / "broker.log").open("rb") as f:
-            f.seek(0, 2)
-            f.seek(max(0, f.tell() - 400_000))
-            lines = f.read().decode(errors="replace").splitlines()[1:]
-    except OSError:
-        return []
     stamp = since.replace("T", " ")
-    mine = [l for l in lines if l[1:20] >= stamp and l[22:].startswith(f"{name} ") and not l[22:].startswith(f"{name} llm ")]
-    return [f"{l[12:17]} {_one(redact(l[22 + len(name) + 1:]), 200)}" for l in mine[-n:]]
+    subject = f"{name} "
+    rows = logs.recent(SUP_DIR / "broker.log", n, tail_bytes=400_000, since=stamp,
+                       keep=lambda l: l[1:20] >= stamp and l[22:].startswith(subject)
+                       and not l[22:].startswith(f"{subject}llm "))
+    return [f"{l[12:17]} {_one(redact(l[22 + len(subject):]), 200)}" for l in rows]
 
 
 def _messages(name: str, since: str) -> list[str]:

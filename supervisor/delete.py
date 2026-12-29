@@ -14,6 +14,7 @@ instances/<name>/ for it — that would recreate a half folder that blocks `shaf
 """
 from __future__ import annotations
 
+import gzip
 import io
 import json
 import os
@@ -23,13 +24,14 @@ import subprocess
 import tarfile
 import tempfile
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 from itertools import count
 from pathlib import Path
 from typing import Callable
 
-from . import order
+from . import logs, order
 from .core import INSTANCES, NAME_RE, PROJECT, SUP_DIR, git, jsonl_lines, log, set_paused
 
 ARCHIVES = "deleted"
@@ -285,9 +287,12 @@ def shared_edits(name: str) -> list[Edit]:
              Edit(s / "doorbell.jsonl", _jsonl(lambda r: mine(r.get("instance")))),
              Edit(s / "judge_usage.jsonl", _jsonl(lambda r: str(r.get("purpose", "")).split()[-1:] == [name])),
              Edit(s / "messages.jsonl", _jsonl(lambda r: name in (r.get("from"), r.get("to"))))]
-    for log_file in ("supervisor.log", "broker.log", "trials/broker.log", "battery/broker.log", "top-actions.log",
-                     "web-actions.log"):
-        edits.append(Edit(s / log_file, _log_lines(name)))
+    broker_log = s / "broker.log"
+    purge_log = _log_lines(name)
+    edits.append(Edit(broker_log, purge_log, lambda: logs.append_lock(broker_log)))
+    edits.extend(Edit(path, purge_log) for path in logs.archives(broker_log))
+    for log_file in ("supervisor.log", "trials/broker.log", "battery/broker.log", "top-actions.log", "web-actions.log"):
+        edits.append(Edit(s / log_file, purge_log))
     return [e for e in edits if e.path.exists()]
 
 
@@ -295,17 +300,27 @@ def _rewrite(edit: Edit, apply: bool) -> list:
     """What `edit` takes out of its file now; with `apply`, the file without it. A writer that appends meanwhile
     (the ledgers are appended by other processes, without a lock) makes it read and filter again: nothing appended
     is lost."""
+    compressed = edit.path.suffix == ".gz"
+    raw_log = compressed or edit.path == SUP_DIR / "broker.log"
     for _ in range(20):
         try:
             before = edit.path.stat()
-            text = edit.path.read_text()
+            if compressed:
+                text = gzip.decompress(edit.path.read_bytes()).decode("utf-8", errors="surrogateescape")
+            elif raw_log:
+                text = edit.path.read_bytes().decode("utf-8", errors="surrogateescape")
+            else:
+                text = edit.path.read_text()
         except FileNotFoundError:
             return []
         new, taken = edit.purge(text)
         if not apply or not taken:
             return taken
+        if compressed:
+            logs.replace_archive(edit.path, new.encode("utf-8", errors="surrogateescape"), before.st_mode & 0o777)
+            return taken
         tmp = edit.path.with_name(f".{edit.path.name}.delete-{os.getpid()}")
-        tmp.write_text(new)
+        tmp.write_text(new, errors="surrogateescape" if raw_log else None)
         os.chmod(tmp, before.st_mode & 0o777)
         now = edit.path.stat()
         if (now.st_size, now.st_mtime_ns) == (before.st_size, before.st_mtime_ns):
@@ -382,6 +397,11 @@ class Found:
 
 
 def find(name: str) -> Found:
+    with logs.maintenance(SUP_DIR / "broker.log") if SUP_DIR.is_dir() else nullcontext():
+        return _find(name)
+
+
+def _find(name: str) -> Found:
     from . import mind
     folder = INSTANCES / name
     branch = bool(git("rev-parse", "--verify", "-q", f"refs/heads/instance/{name}", check=False).stdout.strip())
@@ -432,7 +452,10 @@ def _write_archive(f: Found, stamp: str, part: Path) -> None:
             tar.add(p, arcname=arc)
         for edit, taken in f.edits:
             body = "".join(t if isinstance(t, str) else json.dumps(t, ensure_ascii=False) + "\n" for t in taken)
-            _add_bytes(tar, f"purged/{edit.path.relative_to(SUP_DIR)}", body.encode())
+            relative = edit.path.relative_to(SUP_DIR)
+            if relative.suffix == ".gz":
+                relative = relative.with_suffix("")   # the purged rows are plain text inside the tar
+            _add_bytes(tar, f"purged/{relative}", body.encode(errors="surrogateescape"))
         _add_bytes(tar, "RESTORE.md", RESTORE.format(name=f.name, stamp=stamp, archive=part.name).encode())
     with tarfile.open(part, "r:gz") as tar:   # every member decompressed once: a truncated archive fails here
         for member in tar:
@@ -479,8 +502,10 @@ def delete(name: str, *, keep_archive: bool = True, say=print) -> int:
     if left := kill.running(name):
         raise Refused(f"{name} is busy ({'; '.join(left)}): shaft kill {name} first")
     try:
-        with run_lock(name, wait=False, kind="delete"):   # nor a reply or a cycle started by hand
-            found = find(name)                              # as it is now, under the lock
+        broker_log = SUP_DIR / "broker.log"
+        with run_lock(name, wait=False, kind="delete"), logs.maintenance(broker_log):
+            logs.discard_staging(broker_log)
+            found = _find(name)   # keep rotation out between collecting rows for the backup and purging them
             if not found.anything():
                 raise Refused(f"no instance named {name!r}, it was just deleted")
             set_paused(name, True, reason="a delete")

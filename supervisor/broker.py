@@ -33,7 +33,7 @@ from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
-from . import core, judge, maps, redact, screen, tabs, tailnet, voices
+from . import core, judge, logs, maps, redact, screen, tabs, tailnet, voices
 from .httpserver import LocalServer
 from .core import NETWORK_ERRORS, NO_FALLBACK, any_model, fallback_model, jsonl_lines, knob, whole
 
@@ -2656,8 +2656,12 @@ class Broker:
     def _log(self, line: str) -> None:
         line, _ = redact.scrub(line, self._log_values())
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
-        with self.log_path.open("a") as f:
-            f.write(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {line}\n")
+        with contextlib.ExitStack() as stack:
+            if self.log_path == core.SUP_DIR / "broker.log":
+                with contextlib.suppress(OSError):   # without the lock the line is still written, as before rotation
+                    stack.enter_context(logs.append_lock(self.log_path, shared=True))
+            with self.log_path.open("a") as f:
+                f.write(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {line}\n")
 
     # -- tools ---------------------------------------------------------------------
     def _web_search(self, query: str, page: int = 1) -> str:
@@ -4133,7 +4137,7 @@ class Broker:
                                          keep=lambda l: mine in l and logged(l))[-limit:])
         elif kind == "tools":
             mine = f"] {self.name} "
-            text = "\n".join(_tail_lines(self.tools_log, 20000, keep=lambda l: mine in l and logged(l))[-limit:])
+            text = "\n".join(logs.recent(self.tools_log, limit, keep=lambda l: mine in l and logged(l)))
         elif kind == "consults":
             from . import consult
             start = ((self.as_of or datetime.now()) - timedelta(days=7)).isoformat(timespec="seconds")

@@ -14,6 +14,8 @@ import urllib.request
 from pathlib import Path
 from types import SimpleNamespace as NS
 
+from supervisor.tests.process_helpers import WATCH_PARENT
+
 try:
     import mlx_lm.server   # noqa: F401
 except ImportError:          # the supervisor's own test run uses the system Python, without MLX
@@ -24,7 +26,7 @@ METAL_ERROR = "[metal::malloc] Resource limit (499000) exceeded."
 
 # mlx_lm's real HTTP server and ResponseGenerator, with a stub model provider; the generation thread raises the
 # production error when it starts a batch (in production it was the next decode step, on the same thread).
-SERVER = f"""
+SERVER = WATCH_PARENT + f"""
 import sys
 from types import SimpleNamespace as NS
 import mlx_lm.server as S
