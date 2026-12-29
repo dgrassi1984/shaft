@@ -13,16 +13,16 @@ import json
 import os
 import re
 import secrets
+import select
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from . import core
 
 LIVE_S = 40      # a host that has not called for this long is gone
 KEEP_S = 120     # any spool file older than this is swept
-LOOK_S = 0.1
 ID = re.compile(r"[0-9a-f]{32}", re.IGNORECASE)
 
 
@@ -38,13 +38,46 @@ class Spool:
     def __init__(self, folder: str, noun: str, gone: str):
         self.folder, self.noun, self.gone = folder, noun, gone
 
+    @staticmethod
+    def _open(path: Path, name: str, flags: int) -> int:
+        try:
+            return os.open(path / name, flags, 0o600)
+        except FileNotFoundError:
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
+            return os.open(path / name, flags, 0o600)
+
     @contextmanager
     def locked(self):
         path = core.SUP_DIR / self.folder
-        path.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with os.fdopen(os.open(path / ".lock", os.O_CREAT | os.O_RDWR, 0o600), "r+") as lock:
+        with os.fdopen(self._open(path, ".lock", os.O_CREAT | os.O_RDWR), "r+") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             yield path
+
+    @contextmanager
+    def watch(self):
+        """Yields wait(seconds), which returns when the folder has changed since the watch opened, whichever process
+        changed it, or when the time is up. Every write here creates, renames or removes a file, so none is missed."""
+        path = core.SUP_DIR / self.folder
+        fd = self._open(path, "", os.O_RDONLY)
+        try:
+            with closing(select.kqueue()) as queue:
+                # Arm before looking so changes between the look and the wait are queued.
+                event = select.kevent(fd, filter=select.KQ_FILTER_VNODE, flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+                                      fflags=select.KQ_NOTE_WRITE | select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME)
+                queue.control([event], 0)
+
+                def wait(seconds):
+                    # The directory may have been replaced before the watch was armed.
+                    try:
+                        if not os.path.samestat(os.fstat(fd), path.stat()):
+                            return
+                    except FileNotFoundError:
+                        return
+                    queue.control(None, 1, seconds)
+
+                yield wait
+        finally:
+            os.close(fd)
 
     @staticmethod
     def write(path: Path, data: dict) -> None:
@@ -113,20 +146,22 @@ class Spool:
                 raise Conflict(f"This {self.noun} is not linked. Send its link again.")
             self.write(file, {**row, **(note or {}), "seen": now})
         while True:
-            with self.locked() as path:
-                now = time.time()
-                for file in sorted(path.glob("request-*.json")):
-                    row = self.read(file)
-                    if row["host"] == host and now < row["expires"]:
-                        request = row["request"]
-                        file.rename(path / f"work-{request['id']}.json")
-                        if linked := self.read(self.host_path(path, host)):   # it now works on this, and calls again only after
-                            self.write(self.host_path(path, host), {**linked, "seen": now})
-                        return request
-            left = deadline - time.monotonic()
-            if left <= 0:
-                return None
-            time.sleep(min(LOOK_S, left))
+            with self.watch() as changed:
+                with self.locked() as path:
+                    now = time.time()
+                    for file in sorted(path.glob("request-*.json")):
+                        row = self.read(file)
+                        if row["host"] == host and now < row["expires"]:
+                            request = row["request"]
+                            file.rename(path / f"work-{request['id']}.json")
+                            # It now works on this, and calls again only after.
+                            if linked := self.read(self.host_path(path, host)):
+                                self.write(self.host_path(path, host), {**linked, "seen": now})
+                            return request
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return None
+                changed(left)
 
     def answer(self, host: str, id: str, payload: dict) -> None:
         if not all(isinstance(v, str) and ID.fullmatch(v) for v in (host, id)):
@@ -158,22 +193,27 @@ class Spool:
                                {"host": host, "expires": time.time() + left, "request": {"id": id, "op": op, "args": args}})
             waiting = dict(pending)
             while waiting:
-                with self.locked() as path:
-                    now = time.time()
-                    for host, id in list(waiting.items()):
-                        file = path / f"answer-{id}.json"
-                        if row := self.read(file):
-                            file.unlink()
-                            results[host] = row
-                        elif now - self.read(self.host_path(path, host)).get("seen", 0) >= LIVE_S:
-                            results[host] = {"ok": False, "message": self.gone}
-                        else:
-                            continue
-                        del waiting[host]
-                left = deadline - time.monotonic()
-                if not waiting or left <= 0:
-                    break
-                time.sleep(min(LOOK_S, left))
+                with self.watch() as changed:
+                    gone_at = float("inf")
+                    with self.locked() as path:
+                        now = time.time()
+                        for host, id in list(waiting.items()):
+                            file = path / f"answer-{id}.json"
+                            if row := self.read(file):
+                                file.unlink()
+                                results[host] = row
+                            else:
+                                host_gone_at = self.read(self.host_path(path, host)).get("seen", 0) + LIVE_S
+                                if now < host_gone_at:
+                                    gone_at = min(gone_at, host_gone_at)
+                                    continue
+                                results[host] = {"ok": False, "message": self.gone}
+                            del waiting[host]
+                    left = deadline - time.monotonic()
+                    if not waiting or left <= 0:
+                        break
+                    # A quiet host can expire without changing the directory.
+                    changed(max(0, min(left, gone_at - time.time())))
             return {host: results.get(host, {"ok": False, "message": late}) for host in hosts}
         finally:
             with self.locked() as path:
