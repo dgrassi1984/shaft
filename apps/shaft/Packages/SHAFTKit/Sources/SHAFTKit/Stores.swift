@@ -109,6 +109,9 @@ public final class InstancesStore {
     @ObservationIgnored private var heartbeatETag: String?
     @ObservationIgnored private var heartbeatDue: ContinuousClock.Instant?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private var pollSleep: Task<Void, Error>?
+    @ObservationIgnored private var windowOnScreen = true
+    @ObservationIgnored private var refreshWhenShown = false
     @ObservationIgnored let sleep: @Sendable (Duration) async throws -> Void
 
     public init(client: APIClient, outbox: Outbox, drafts: DraftStore,
@@ -186,27 +189,31 @@ public final class InstancesStore {
                 let unreadChanged = unreadAt != unreadCounts
                 unreadAt = unreadCounts
                 cachedBadge = nil
-                instances = answer.instances
+                if instances != answer.instances { instances = answer.instances }
                 if unreadChanged { refreshUnread() }
-                paused = answer.paused ?? []
-                reminders = answer.reminders
-                approvals = answer.approvals
-                meetings = answer.meetings
-                waiting = answer.waiting
+                let paused = answer.paused ?? []
+                if self.paused != paused { self.paused = paused }
+                if reminders != answer.reminders { reminders = answer.reminders }
+                if approvals != answer.approvals { approvals = answer.approvals }
+                if meetings != answer.meetings { meetings = answer.meetings }
+                if waiting != answer.waiting { waiting = answer.waiting }
                 if pinsCurrent {
-                    pins = answer.sidebarPins ?? answer.pins ?? []
-                    pinsSupported = answer.sidebarPins != nil || answer.pins != nil
-                    docPinsSupported = answer.sidebarPins != nil
+                    let pins = answer.sidebarPins ?? answer.pins ?? []
+                    let pinsSupported = answer.sidebarPins != nil || answer.pins != nil
+                    let docPinsSupported = answer.sidebarPins != nil
+                    if self.pins != pins { self.pins = pins }
+                    if self.pinsSupported != pinsSupported { self.pinsSupported = pinsSupported }
+                    if self.docPinsSupported != docPinsSupported { self.docPinsSupported = docPinsSupported }
                 }
                 reportBadge(answer.badge)
             }
-            loaded = true
-            listRead.succeed()
-            error = nil
+            if !loaded { loaded = true }
+            if !listRead.confirmed { listRead.succeed() }
+            if error != nil { error = nil }
             await pageMarks.retryPending()
         } catch {
             guard !Task.isCancelled, let error = APIError.from(error) else { return }
-            listRead.fail(error)
+            if listRead.failure != error.message { listRead.fail(error) }
             report(error)
         }
     }
@@ -431,7 +438,7 @@ public final class InstancesStore {
     }
 
     private func refreshUnread() {
-        guard backgroundEnabled, pollTask != nil || client.cache != nil else { return }
+        guard backgroundEnabled, pollTask?.isCancelled == false || client.cache != nil else { return }
         unreadTask?.cancel()
         unreadTask = Task { [unread] in await unread.refresh() }
     }
@@ -471,20 +478,42 @@ public final class InstancesStore {
         threadStates[name] = .loaded(cached.value)
     }
 
-    /// Poll the list while it is on screen (§3: "every few seconds"), and the threads of each instance whose row moved.
+    /// Keep the Dock badge current when the Mac window is off screen.
+    public func setWindowOnScreen(_ shown: Bool) {
+        guard windowOnScreen != shown else { return }
+        windowOnScreen = shown
+        refreshWhenShown = shown
+        pollSleep?.cancel()
+    }
+
+    /// Poll the list (§3) and the threads of each instance whose row moved.
     public func start(every interval: Duration = .seconds(4)) {
-        guard pollTask == nil else { return }
+        guard pollTask?.isCancelled != false else { return }
         backgroundEnabled = true
         unreadAt = nil
-        pollTask = Task { [weak self, sleep] in
+        pollTask = Task { [weak self, sleep, previous = pollTask] in
+            // A stop followed immediately by start must let the cancelled request unwind.
+            await previous?.value
+            guard !Task.isCancelled else { return }
             await self?.restoreResponses()
             await self?.unread.restore()
             while !Task.isCancelled {
                 guard let self else { return }
+                self.refreshWhenShown = false
                 await self.refresh()
                 guard !Task.isCancelled else { return }
                 await self.refreshMovedThreads()
-                do { try await sleep(interval) } catch { return }
+                while !Task.isCancelled, !self.refreshWhenShown {
+                    let delay = self.windowOnScreen ? interval : .seconds(15)
+                    let sleeping = Task { try await sleep(delay) }
+                    self.pollSleep = sleeping
+                    let result = await sleeping.result
+                    self.pollSleep = nil
+                    if !sleeping.isCancelled {
+                        guard case .success = result else { return }
+                        break
+                    }
+                }
             }
         }
     }
@@ -494,7 +523,8 @@ public final class InstancesStore {
         services.stop()
         cancelHeartbeat()
         pollTask?.cancel()
-        pollTask = nil
+        pollSleep?.cancel()
+        pollSleep = nil
         unreadTask?.cancel()
         unreadTask = nil
         prefetchTask?.cancel()
@@ -503,6 +533,11 @@ public final class InstancesStore {
         prefetchRequest = nil
         prefetchPending.removeAll()
         prefetching = nil
+    }
+
+    /// Wait for a stopped poll before polling with a replacement store.
+    public func waitForStoppedListPoll() async {
+        if let pollTask, pollTask.isCancelled { await pollTask.value }
     }
 
     public func row(_ name: String) -> InstanceRow? {
@@ -871,22 +906,22 @@ public final class InstancesStore {
     public func refreshNotes(_ name: String) async {
         let generation = (notesGeneration[name] ?? 0) + 1
         notesGeneration[name] = generation
+        let notes: [PendingNote]
         do {
-            let notes = try await client.notes(name).notes ?? []
+            notes = try await client.notes(name).notes ?? []
             guard !Task.isCancelled, notesGeneration[name] == generation else { return }
-            pendingNotes[name] = notes
-            notesRead[name, default: ReadState()].succeed()
         } catch {
             guard !Task.isCancelled, notesGeneration[name] == generation,
                   let error = APIError.from(error) else { return }
-            if error.status == 404 {             // a server without the route has no notes waiting
-                pendingNotes[name] = []
-                notesRead[name, default: ReadState()].succeed()
+            guard error.status == 404 else {
+                if notesRead[name]?.failure != error.message { notesRead[name, default: ReadState()].fail(error) }
+                if error.isUnpaired { report(error) }
                 return
             }
-            notesRead[name, default: ReadState()].fail(error)
-            if error.isUnpaired { report(error) }
+            notes = []                          // a server without the route has no notes waiting
         }
+        if pendingNotes[name] != notes { pendingNotes[name] = notes }
+        if notesRead[name]?.confirmed != true { notesRead[name, default: ReadState()].succeed() }
     }
 
     public func cancelNote(_ name: String, note: PendingNote) async {
@@ -1153,13 +1188,13 @@ public final class InstancesStore {
     }
 
     private func reportBadge(_ count: Int) {
-        badge = count
+        if badge != count { badge = count }
         badgeKnown = true
         onBadge?(count)
     }
 
     func report(_ error: APIError) {
-        self.error = error
+        if self.error != error { self.error = error }
         if error.isUnpaired { onUnpaired?() }
     }
 }

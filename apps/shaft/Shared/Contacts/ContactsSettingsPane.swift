@@ -65,7 +65,7 @@ struct ContactsSettingsPane: View {
             guard let interval = pollInterval else { return }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: interval) } catch { return }
-                await store.refresh()
+                await store.refresh(polling: true)
             }
         }
         #if DEBUG

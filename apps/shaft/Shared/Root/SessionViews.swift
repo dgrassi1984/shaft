@@ -9,11 +9,13 @@ import UIKit
 #endif
 
 /// What every platform shell shows first: why SHAFT could not start, the pairing screen, or — paired — `paired` with
-/// the instances store in the environment. It polls the chat list while the app is in front.
+/// the instances store in the environment. On iOS it polls the chat list while the app is in front.
 struct SessionRoot<Paired: View>: View {
     let model: AppModel
     @ViewBuilder var paired: (SHAFTSession, InstancesStore) -> Paired
+    #if !os(macOS)
     @Environment(\.scenePhase) private var scenePhase
+    #endif
 
     var body: some View {
         Group {
@@ -26,10 +28,12 @@ struct SessionRoot<Paired: View>: View {
                         ContactsPolling(client: store.client) { paired(session, store) }
                             .id(ObjectIdentifier(store))
                             .environment(store)
+                            #if !os(macOS)
                             .onAppear { if scenePhase == .active { store.start() } }
                             .onChange(of: scenePhase) { _, phase in
                                 if phase == .active { store.start() } else { store.stop() }
                             }
+                            #endif
                     }
                 } else {
                     PairingView(session: session)
@@ -180,7 +184,6 @@ struct ConversationStateMark: View {
     let state: String
     let waiting: String?
     let failed: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     fileprivate static let boxSize: CGFloat = 16
 
     var body: some View {
@@ -188,10 +191,8 @@ struct ConversationStateMark: View {
             if waiting != nil || state == "waiting" {
                 Image(systemName: "clock").foregroundStyle(Color.textSecondary)
             } else if state == "replying" {
-                Image(systemName: "circle.fill")
+                PulsingSymbol(name: "circle.fill", pointSize: 7, tint: .brand)
                     .font(.system(size: 7))
-                    .foregroundStyle(Color.brand)
-                    .symbolEffect(.pulse, isActive: !reduceMotion)
             } else if failed {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.system(size: 13)).foregroundStyle(Color.danger)
@@ -217,7 +218,6 @@ struct ConversationStateMark: View {
 private struct InstanceStateMark: View {
     let row: InstanceRow
     let main: FromRow?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let state = ConversationRowState(row: row, main: main)
@@ -227,8 +227,8 @@ private struct InstanceStateMark: View {
                     .font(.system(size: 13))
                     .scaleEffect(0.85)
             } else if row.state.hasPrefix("in a cycle") || row.state.contains("running") {
-                Image(systemName: "circle.fill").font(.system(size: 7)).foregroundStyle(Color.warning)
-                    .symbolEffect(.pulse, isActive: !reduceMotion)
+                PulsingSymbol(name: "circle.fill", pointSize: 7, tint: .warning)
+                    .font(.system(size: 7))
             } else if row.state.hasPrefix("sleeping") {
                 Image(systemName: "bed.double").font(.system(size: 11)).foregroundStyle(Color.textSecondary)
             } else if row.state.contains("paused") {

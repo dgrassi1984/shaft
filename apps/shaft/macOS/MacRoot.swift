@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SHAFTKit
 import SwiftUI
 
@@ -7,6 +8,7 @@ import SwiftUI
 @MainActor
 @Observable
 final class MacState {
+    let presence = MacPresence()
     /// What the detail pane shows: the chat chosen, Meetings or Reminders.
     var workVisit = WorkVisit()
     var place: SidebarPlace = .chat {
@@ -272,7 +274,9 @@ struct MacRoot: View {
         .frame(minWidth: Self.minimumWidth, minHeight: 480)
         // The reading surface behind everything, the title bar's area too.
         .containerBackground(Color.canvas, for: .window)
+        .background(WindowReader { state.presence.track($0) })
         .onAppear {
+            state.presence.recheck()
             state.openWindow = openWindow
             #if DEBUG
             state.openDevSettings = openSettings
@@ -321,7 +325,7 @@ struct MacChats: View {
     @AppStorage(SidebarCowork.storageKey) private var coworkToday = false
     @State private var sidebarNow = Date()
     @State private var contactsVisit = 0
-    @State private var presence = MacPresence()
+    private var presence: MacPresence { state.presence }
     @State private var closing: PageCloseDelegate?
     @State private var columns = NavigationSplitViewVisibility.automatic
     /// The sidebar made room for the documents, and comes back when they go.
@@ -445,7 +449,6 @@ struct MacChats: View {
         .documentsInspector(state.activeShell, store: store, isPresented: state.sidebarPlace == .chat && !state.tabs.splitShown
                             ? nil : .constant(false))
         .background(WindowReader { window in
-            presence.track(window)
             // The window closes as a quit does: the tabs that hold something are asked first.
             if let window, closing == nil {
                 let asks = PageGuard()
@@ -687,11 +690,38 @@ struct MacChats: View {
 @MainActor
 @Observable
 final class MacPresence {
-    private(set) var phase: ScenePhase = .active
+    private(set) var phase: ScenePhase = .background
     /// The window's width.
     private(set) var width: CGFloat = .infinity
     @ObservationIgnored private weak var window: NSWindow?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    @ObservationIgnored private weak var polledStore: InstancesStore?
+    @ObservationIgnored private var pollHandoff: Task<Void, Never>?
+
+    // The badge needs the list poll even when the window's views are gone.
+    func observeInstances(_ model: AppModel) {
+        let (store, shown) = withObservationTracking {
+            let store = model.session?.store
+            let shown = phase != .background
+            if case .needsNewerServer = store?.compatibility { return (nil as InstancesStore?, shown) }
+            return (store, shown)
+        } onChange: { [weak self, weak model] in
+            Task { @MainActor in
+                if let model { self?.observeInstances(model) }
+            }
+        }
+        store?.setWindowOnScreen(shown)
+        guard polledStore !== store else { return }
+        let previous = polledStore
+        previous?.stop()
+        polledStore = store
+        pollHandoff = Task { [weak self, weak store, handoff = pollHandoff] in
+            await handoff?.value
+            await previous?.waitForStoppedListPoll()
+            guard let store, self?.polledStore === store else { return }
+            store.start()
+        }
+    }
 
     func track(_ window: NSWindow?) {
         guard let window else { return }
@@ -721,21 +751,26 @@ final class MacPresence {
     func recheck() { update(closing: false) }
 
     private func update(closing: Bool) {
-        if let window { width = window.frame.width }
+        if let window, width != window.frame.width { width = window.frame.width }
         if closing { Task { await FieldDictation.stopAny() } }    // nothing left on screen says that it listens
         #if DEBUG
         // A dev run on a locked or sleeping screen (MacDevSession): every window there counts as covered.
         switch MacDevSession.directory != nil ? ProcessInfo.processInfo.environment["SHAFT_DEV_PRESENCE"] : nil {
-        case "front": phase = closing ? .background : .active; return
-        case "shown": phase = closing ? .background : .inactive; return
+        case "front": set(closing ? .background : .active); return
+        case "shown": set(closing ? .background : .inactive); return
         default: break
         }
         #endif
         guard let window, !closing, window.isVisible, !window.isMiniaturized, !NSApp.isHidden,
               window.occlusionState.contains(.visible) else {
-            phase = .background
+            set(.background)
             return
         }
-        phase = NSApp.isActive && (window.isKeyWindow || window.isMainWindow) ? .active : .inactive
+        set(NSApp.isActive && (window.isKeyWindow || window.isMainWindow) ? .active : .inactive)
+    }
+
+    /// Only a change redraws: every app switch reads the window's state again.
+    private func set(_ next: ScenePhase) {
+        if phase != next { phase = next }
     }
 }

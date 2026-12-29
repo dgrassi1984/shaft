@@ -23,7 +23,7 @@ struct ContactsPolling<Content: View>: View {
             .task(id: interval) {
                 guard let interval else { return }
                 while !Task.isCancelled {
-                    await store.refresh()
+                    await store.refresh(polling: true)
                     do { try await Task.sleep(for: interval) } catch { return }
                 }
             }
