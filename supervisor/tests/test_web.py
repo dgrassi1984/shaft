@@ -118,6 +118,17 @@ class WhoMayUseItTest(WebTest):
             self.assertNotIn(b'title="alerts"', rail(130.0))
             self.assertEqual(extras.call_count, 2)
 
+    def test_an_action_while_the_rail_reads_the_live_status_does_not_drop_the_poll(self):
+        """An action clears the shared overview: a rail poll already past its check read None and answered nothing."""
+        held = {"at": 100.0, "snap": {**snap(), "alerts": [{"id": "test", "text": "Test alert"}]}}
+        def snapshot_during_an_action():
+            held["snap"] = None
+            return snap()
+        with mock.patch.object(web, "_snap", held), mock.patch.object(web, "_rail_snap", {"at": 0.0, "snap": None}), \
+                mock.patch.object(web.time, "monotonic", return_value=105.0), \
+                mock.patch.object(dashboard, "snapshot", side_effect=snapshot_during_an_action):
+            self.assertEqual(len(web._rail_snapshot()["alerts"]), 1)
+
     def test_a_forged_device_cookie_refused(self):
         dev, _ = self.paired().split("=", 1)[1].split(".")
         self.assertEqual(self.req(cookie=f"shaft_device={dev}.{'0' * 43}").status, 403)

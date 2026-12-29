@@ -404,13 +404,15 @@ def _rail_snapshot() -> dict:
     RAIL_ALERTS_S. Every open page asks for the rail every few seconds, and the alerts read whole logs."""
     from . import dashboard
     with _rail_snap_lock:
-        full, now = _snap, time.monotonic()
-        if full["snap"] is None or now - full["at"] >= RAIL_ALERTS_S:
+        # Read once: an action clears the overview while the live status is being read.
+        held, now = _snap, time.monotonic()
+        full, at = held["snap"], held["at"]
+        if full is None or now - at >= RAIL_ALERTS_S:
             return overview()
-        if now - full["at"] < 1.0:
-            return full["snap"]
+        if now - at < 1.0:
+            return full
         if _rail_snap["snap"] is None or now - _rail_snap["at"] >= 1.0:
-            _rail_snap.update(snap={**dashboard.snapshot(), "alerts": full["snap"].get("alerts")}, at=now)
+            _rail_snap.update(snap={**dashboard.snapshot(), "alerts": full.get("alerts")}, at=now)
         return _rail_snap["snap"]
 
 
