@@ -470,7 +470,28 @@ def build_message(address: str, to: list[str], cc: list[str], bcc: list[str], su
     return msg.as_bytes()
 
 
+_FIELD = re.compile(rb"([!-9;-~]+):[^\n]*\n(?:[ \t][^\n]*\n)*")
+
+
+def _mime_last(raw: bytes) -> bytes:
+    """The message with MIME-Version and Content-* after its other headers, and nothing else changed. Gmail's API is
+    reported to deliver nothing to a Cc or Bcc written after them, though its Sent copy shows it. A changed header is
+    added at the end (edit_draft), and Gmail may still hold drafts written that way."""
+    end = re.search(rb"\n\r?\n", raw)
+    size = end.start() + 1 if end else len(raw)
+    first, mime, at = [], [], 0
+    while at < size:
+        field = _FIELD.match(raw, at, size)
+        if not field:   # not a header as we know it: the message is left alone
+            return raw
+        name, at = field[1].lower(), field.end()
+        (mime if name == b"mime-version" or name.startswith(b"content-") else first).append(field[0])
+    return b"".join(first + mime) + raw[size:]
+
+
 def _multipart(metadata: dict, raw: bytes) -> tuple[bytes, str]:
+    """The upload of a draft saved or sent, its headers in the order Gmail needs."""
+    raw = _mime_last(raw)
     boundary = "shaft-" + uuid.uuid4().hex
     return (f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".encode()
             + json.dumps(metadata).encode()
