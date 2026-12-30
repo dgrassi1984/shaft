@@ -663,6 +663,7 @@ FAILURE_WHY = {"connection": "The connection to the instance failed.",
                "service": "The service could not finish the reply.",
                "model": "The model could not finish the reply.",
                "interrupted": "The reply was interrupted before it finished."}
+RESTARTED = "interrupted: the web service restarted while it replied"
 RETRY_CONFIRM = "Actions may already have run. Send it again anyway?"
 
 
@@ -1472,7 +1473,7 @@ def reap() -> None:
             c["turns"].append({"role": "assistant", "content": _so_far(c, r), "ts": _now(),
                                **({"model": r["model"]} if r.get("model") else {}),
                                "activity": r.get("activity", []),
-                               "note": "interrupted: the web service restarted while it replied",
+                               "note": RESTARTED,
                                "note_kind": "interrupted", "note_retry": False,
                                "retry_text": "" if r.get("interjections") else request,
                                **({"asked": asked} if asked else {})})
@@ -1821,6 +1822,17 @@ def _spoken_text(turn: dict, omit_remainder: bool) -> str:
     return result
 
 
+def _cut_off(turn: dict) -> str:
+    """Said to the instance under an answer that was stopped or broke off: read as it is, half a sentence is its answer."""
+    note = turn["note"]
+    kind = turn.get("note_kind", "stopped" if note == "stopped by you" else "unknown")
+    why = ("the web service restarted" if note == RESTARTED else
+           {"stopped": "the operator stopped this reply", "connection": "the connection was lost",
+            "interrupted": "the reply was interrupted"}.get(kind, "the reply failed"))
+    return (f"[Cut off here: {why}. This is only what was on screen by then, maybe just a working line, "
+            "not a finished answer.]")
+
+
 def _dialogue(chat: dict, history: list[dict] | None = None, *,
               fresh: bool = False, voiced: bool = False,
               identities: bool = False) -> list[tuple[str, str, str, bool, dict]]:
@@ -1865,6 +1877,8 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
                                                                     and k <= u["after"] < len(turns)))]
                 omit_remainder = (bool(following) or voiced) and all(u.get("all_spoken", u.get("via") == "voice") for u in following)
             text = _spoken_text(t, omit_remainder)
+        elif text.strip() and t["role"] == "assistant" and t.get("note"):
+            text += "\n\n" + _cut_off(t)
         who = _turn_sender(name, t)
         if identities and receipts.written_reply(t):
             who["id"] = f"turn {k}"

@@ -389,7 +389,9 @@ request's stream is the same stream with extra chunks in between: each has an em
 **Text while it is written.** Each piece of text the model writes in a typed `web` reply is sent at once as `writing`.
 The chat shows it as the answer so far (`reply.answer`). It may still be a working line: when a tool call follows, a
 `writing` event with `again` takes it out of the answer, and `said` shows it above the status line. A reply stopped or cut off while it was
-writing keeps the text that was on screen. `SHAFT_LIVE_TEXT=off` holds the text until the step ends, as before.
+writing keeps the text that was on screen. The instance reads it with a line under it saying that it was cut off, and why.
+`SHAFT_LIVE_TEXT=off` holds the text until the step ends. It does not change what counts as the answer: the text before a
+tool call that is skipped as a repeat is a working line either way.
 
 **Working lines.** On a typed turn from the web UI or Telegram (`X-Shaft-Channel: web|telegram`), the system message
 the API adds tells the instance that its narration is shown while it works: before its tools run it writes one short

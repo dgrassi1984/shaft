@@ -605,6 +605,17 @@ class OpenSessionTest(unittest.TestCase):
         self.assertIn(cut, sent[3]["content"])
         self.assertTrue(sent[3]["content"].endswith("And tomorrow?"))
 
+    def test_a_kept_and_a_new_process_both_read_that_an_answer_was_cut_off(self):
+        """Bug guarded (review): after a Stop the half sentence read as the whole answer."""
+        from supervisor import web_chat
+        cut = "Sun\n\n" + web_chat._cut_off({"note": "stopped by you", "note_kind": "stopped"})
+        again = [ASKED[0], {"role": "assistant", "content": cut}, AGAIN[-1]]
+        kept = self.two({}, lambda root, state: None, again)[1]["messages"]
+        self.assertEqual(kept[2]["content"], "Sunny.")                # its session's own words, then how it reads now
+        self.assertIn(cut, kept[3]["content"])
+        new = two_turns(None, lambda root, state: None, again=again, spoken=False)[0][1]["messages"]
+        self.assertEqual(new[2]["content"], cut)
+
     def test_a_typed_exchange_after_the_answer_is_told(self):
         again = [*AGAIN[:2], {"role": "user", "content": "The code is 42"}, {"role": "assistant", "content": "Noted."}, AGAIN[-1]]
         sent = self.two({}, lambda root, state: None, again)[1]["messages"]
