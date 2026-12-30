@@ -1582,22 +1582,69 @@ def save_doc(name: str, login: str, form: dict, written=None) -> tuple[str, str,
     return _tell_doc_saved(name, login, path, old, text, form, written)
 
 
+_AUTOSAVED_KEPT = 20                   # a document's last autosaves told apart from one sent again
+
+
+def _autosaved_path(name: str) -> Path:
+    from . import core
+    if not core.NAME_RE.fullmatch(name):
+        raise ValueError("invalid instance name")
+    return core.SUP_DIR / "web" / "doc-autosaves" / f"{name}.json"
+
+
+def _autosaved(name: str) -> dict[str, list]:
+    """The last autosaves in each document: [`save_id`, what it dropped], the newest last. On disk, as the answer that
+    never arrived may be the one a restart cut off. A row that is not one is skipped: it must not stop a save."""
+    try:
+        kept = json.loads(_autosaved_path(name).read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(kept, dict):
+        return {}
+    return {path: [r for r in rows if isinstance(r, list) and len(r) == 2 and isinstance(r[1], list)]
+            for path, rows in kept.items() if isinstance(rows, list)}
+
+
+def _note_autosaved(name: str, path: str, save_id: str, dropped: list[str]) -> None:
+    from . import order
+    kept = _autosaved(name)
+    kept[path] = [*kept.get(path, []), [save_id, dropped]][-_AUTOSAVED_KEPT:]
+    try:
+        order._write(_autosaved_path(name), kept)
+    except OSError as e:                       # the document is saved: only one sent again could be merged twice
+        print(f"web: autosave of {name} not noted: {e}", file=sys.stderr)
+
+
 def autosave_doc(name: str, login: str, form: dict, written=None) -> tuple[str, str, str, str, list[str]]:
-    """Merge into an existing document, retrying the compare-and-set if the instance writes first."""
-    from . import docs
+    """Merge into an existing document, retrying the compare-and-set if the instance writes first. One sent again with
+    its `save_id`, as its answer never arrived, is in already: merged twice, its words could be there twice."""
+    from . import core, docs
     path = docs._rel(_doc_save_path(form))
+    with core.config_lock(_autosaved_path(name)):
+        return _autosave_doc(name, login, form, path, written)
+
+
+def _autosave_doc(name: str, login: str, form: dict, path: str, written) -> tuple[str, str, str, str, list[str]]:
+    from . import docs
     base = form["base"].replace("\r\n", "\n")
     mine = form.get("text", "").replace("\r\n", "\n")
+    save_id = form.get("save_id", "")
     for attempt in range(3):
         old, old_sha = docs.read(name, path)
         if old is None:
             raise _doc_save_refused(name, path, mine, old_sha, f"notes/docs/{path} is not there (any more)")
+        if save_id and (was := next((d for i, d in _autosaved(name).get(path, []) if i == save_id), None)) is not None:
+            return "saved", path, old_sha, old, was
         merged, dropped = docs.merge3(base, old.replace("\r\n", "\n"), mine)
         merged = merged.replace("\r", "\n")     # The CLI reads its input with universal newlines.
         if merged == old:
+            if save_id and mine != base:       # in already, and still known if the document is put back meanwhile
+                _note_autosaved(name, path, save_id, dropped)
             return "saved", path, old_sha, old, dropped
         ok, last = _set_doc(name, path, merged, old_sha)
         if ok:
+            if save_id:
+                _note_autosaved(name, path, save_id, dropped)
             said, rel, new_sha = _tell_doc_saved(name, login, path, old, merged, form, written, autosave=True)
             return said, rel, new_sha, merged, dropped
         if attempt == 2 or last != f"refused: notes/docs/{path} changed since you looked":
