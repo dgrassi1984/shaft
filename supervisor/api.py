@@ -91,6 +91,9 @@ TYPED_SESSION_IDLE_S, _ = knob(
 PREPARE_TYPED, _ = knob(
     "SHAFT_PREPARE_TYPED", "on", core.on_off, "prepare a typed session while the operator writes in the apps",
     group="Runs and conversations", services=("api",))
+LIVE_TEXT, _ = knob(
+    "SHAFT_LIVE_TEXT", "on", core.on_off, "show a typed reply in the apps and web chat while the model writes it",
+    group="Runs and conversations", services=("api",))
 COWORK_SESSION_IDLE_S, _ = knob(
     "SHAFT_COWORK_SESSION_IDLE_S", "1800", whole, "seconds a Co-work conversation (the Mac's always-listening mode) "
     "keeps its instance's process up between requests, which come minutes apart; capped by SHAFT_IDLE_MINUTES",
@@ -1467,6 +1470,7 @@ class Handler(BaseHTTPRequestHandler):
         content, step, notes, error, ended, heard = [], [], [], None, None, 0
         tools_ran = interrupted = False
         spoken = stream and voice
+        shown = stream and not voice and channel == "web" and LIVE_TEXT      # its text is sent as it comes
         interim = None                                   # Telegram's working lines (telegram.Interim), once one came
         working = ""                                     # a working line not yet sent as its `said` event
 
@@ -1475,12 +1479,12 @@ class Handler(BaseHTTPRequestHandler):
             step's text goes out at once as `draft` pieces (the app speaks them) and is still held in `step` as above;
             `step_end` then says whether it was the answer (its whole text also comes as `content`) or narration
             before a tool call (only reasoning). A typed stream gets none of them, except the web chat's, which gets
-            the status events (waiting for another thread, started), `said`, a working line confirmed as
-            narration (INTERIM_NOTE), whole, and `writes_tracked` and `wrote`, what each tool call wrote (its
+            the status events (waiting for another thread, started), `writing`, a step's text as it comes (`again`: what
+            came is discarded, SHAFT_LIVE_TEXT), `said`, a working line confirmed as narration (INTERIM_NOTE), whole, and `writes_tracked` and `wrote`, what each tool call wrote (its
             cards): every other client's successful typed stream is byte for byte what it was before voice and threads
             (test_voice_api, test_voice_session)."""
             if spoken or (stream and channel == "web"
-                          and shaft_event.get("type") in ("status", "said", "writes_tracked", "wrote")):
+                          and shaft_event.get("type") in ("status", "writing", "said", "writes_tracked", "wrote")):
                 self.wfile.write(_chunk(cid, model, {}, shaft_event=shaft_event))
 
         try:
@@ -1517,11 +1521,16 @@ class Handler(BaseHTTPRequestHandler):
                     if spoken:
                         event(type="draft", text=ev["text"])
                         self.wfile.flush()
+                    elif shown:
+                        event(type="writing", text=ev["text"])
+                        self.wfile.flush()
                     continue
                 if t in ("tool_start", "tool_end"):
                     tools_ran = True
                 if t == "retry" and step:       # a call cut off at max_tokens is discarded and asked again (llm._answer):
                     event(type="step_end", answer=False)   # its text was never the answer, nor in the agent's record
+                    if shown:
+                        event(type="writing", text="", again=True)
                     step = []
                 if t == "tool_start" and step:           # that step called tools: its text was narration
                     event(type="step_end", answer=False)

@@ -890,7 +890,7 @@ def reply_of(chat: dict | None) -> dict | None:
     relay = _relays.get(chat.get("id", ""))
     watch = ({"stream_id": relay.id, "watch_mids": relay.watch_mids}
              if relay and relay.watch_mids and relay.ended is None else {})
-    answer = r.get("answer") or ""
+    answer = r.get("answer") or r.get("writing") or ""
     if chat.get("cowork"):
         answer = delivery_tags.split(answer, partial=True).shown
     return {"started": r.get("started") or "", "activity": list(r.get("activity") or []), "answer": answer,
@@ -1465,7 +1465,7 @@ def reap() -> None:
             r = c.get("reply") or {}
             # The request may have reached the API and run tools, so this is not a safe retry: Retry asks first.
             request, _, asked = _retry_request(c["turns"], r, len(c["turns"]))
-            c["turns"].append({"role": "assistant", "content": r.get("answer") or "", "ts": _now(),
+            c["turns"].append({"role": "assistant", "content": r.get("answer") or r.get("writing") or "", "ts": _now(),
                                **({"model": r["model"]} if r.get("model") else {}),
                                "activity": r.get("activity", []),
                                "note": "interrupted: the web service restarted while it replied",
@@ -2100,6 +2100,7 @@ def _run(relay: Relay) -> None:
     cid = relay.cid
     answer, activity, error, heard, last_save = "", [], None, None, 0.0   # heard: None until the API says
     said: list[str] = []                         # its working lines (api.INTERIM_NOTE), shown while it runs
+    writing = ""                                 # the step's text so far: shown as the answer until it proves a working line
     status, posted, exc, tools, error_kind = None, False, None, None, None
     timing = None                                   # where the reply's time went, as the API measured it (Timing)
     complete = False
@@ -2191,6 +2192,12 @@ def _run(relay: Relay) -> None:
                             save(chat)
                 if isinstance(se, dict) and se.get("type") in ("writes_tracked", "wrote"):
                     relay.note_writes(se)
+                if isinstance(se, dict) and se.get("type") == "writing":
+                    if not writing.strip():
+                        last_save = 0.0                  # its first words are shown at once
+                    writing = "" if se.get("again") else writing + str(se.get("text") or "")
+                if isinstance(se, dict) and se.get("type") == "said":
+                    writing = ""                         # it was a working line: below it is shown as one
                 if isinstance(se, dict) and se.get("type") == "said" and str(se.get("text") or "").strip():
                     said.append(" ".join(untagged(str(se["text"])).split()))
                     last_save = 0.0                      # shown at once, not up to SAVE_EVERY_S later
@@ -2210,11 +2217,13 @@ def _run(relay: Relay) -> None:
                     activity.append(untagged(delta["reasoning_content"]).strip())
                 if delta.get("content"):
                     answer += delta["content"]
+                    writing = ""
                 if time.monotonic() - last_save >= SAVE_EVERY_S:
                     last_save = time.monotonic()
                     with _lock(cid):
                         chat = load(cid)
-                        chat["reply"].update(activity=activity[-200:], answer=unmarked(answer), said=said[-SAID_KEEP:])
+                        chat["reply"].update(activity=activity[-200:], answer=unmarked(answer), writing=writing,
+                                             said=said[-SAID_KEEP:])
                         sent = chat["reply"].get("interjections", 0)
                         save(chat)
             if not complete and not error and not relay.stopped:
@@ -2231,6 +2240,8 @@ def _run(relay: Relay) -> None:
             pass
     if voiced:
         flush_draft()
+    if not answer and (relay.stopped or exc is not None):
+        answer = writing                         # cut off while it wrote: what was on screen stays
     # Older APIs put an error in the answer. Keep partial content, but remove the whole-answer error wrapper.
     if not relay.stopped:
         wrapped = _STREAM_ERROR.fullmatch(answer.strip())

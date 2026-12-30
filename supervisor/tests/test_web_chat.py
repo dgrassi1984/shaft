@@ -48,6 +48,7 @@ class FakeApi:
         self.heard, self.interject_status, self.end_status, self.end_type = 0, 202, 202, "not_found"
         self.pause = time.sleep                      # between a held reply's keep-alives
         self.said = None                             # a working line (api INTERIM_NOTE) sent before the reasoning
+        self.events = []                             # shaft_events sent first (the text as it is written)
         fake = self
 
         class H(BaseHTTPRequestHandler):
@@ -70,6 +71,8 @@ class FakeApi:
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
                 try:
+                    for ev in fake.events:
+                        self.wfile.write(chunk({}, shaft_event=ev))
                     if fake.said:
                         self.wfile.write(chunk({}, shaft_event={"type": "said", "text": fake.said}))
                     self.wfile.write(chunk({"reasoning_content": "🔧 read_file notes.md\n"}))
@@ -193,6 +196,54 @@ class RelayTest(ChatTest):
         c = self.wait_idle(chat["id"], 15)
         self.assertIsNone(web_chat.reply_of(c))
         self.assertNotIn("said", c["turns"][-1])
+
+    def running(self, events: list, shown) -> dict:
+        """A chat whose reply sent `events` and is held, once `shown(reply)` is true."""
+        self.api.events = events
+        self.api.hold.set()
+        chat, _ = say("che tempo fa?", [])
+        end = time.monotonic() + 10
+        while time.monotonic() < end:
+            c = web_chat.load(chat["id"])
+            if (reply := web_chat.reply_of(c)) and shown(reply):
+                return c
+            time.sleep(0.05)
+        self.fail(f"never shown: {web_chat.reply_of(web_chat.load(chat['id']))}")
+
+    @staticmethod
+    def writing(*pieces):
+        return [{"type": "writing", "text": p} for p in pieces]
+
+    def test_the_answer_shows_while_it_is_written_and_is_saved_once(self):
+        """Bug guarded: the apps showed the dots until the last word was written, then the whole answer at once."""
+        c = self.running(self.writing("È ", "**sereno"), lambda r: r["answer"].startswith("È"))
+        self.assertEqual(web_chat.reply_of(c)["said"], [])
+        self.api.hold.clear()
+        c = self.wait_idle(c["id"], 15)
+        self.assertEqual(c["turns"][-1]["content"], "Answer 1.")          # what it ended with, the pieces not added
+
+    def test_text_that_proves_a_working_line_leaves_the_answer(self):
+        """Bug guarded: "I will check the mail" left standing as the answer, or shown twice, once its tool ran."""
+        line = "Controllo il meteo."
+        c = self.running([*self.writing(line), {"type": "said", "text": line}], lambda r: r["said"])
+        reply = web_chat.reply_of(c)
+        self.assertEqual((reply["said"], reply["answer"]), ([line], ""))
+
+    def test_text_asked_again_is_not_shown_before_its_second_writing(self):
+        events = [*self.writing("Metà"), {"type": "writing", "text": "", "again": True}, *self.writing("Tutto")]
+        c = self.running(events, lambda r: "Tutto" in r["answer"])
+        self.assertEqual(web_chat.reply_of(c)["answer"], "Tutto")
+
+    def test_a_reply_cut_off_while_it_writes_keeps_what_was_on_screen(self):
+        """Bug guarded: Stop, or a restart of the web server, made the text he was reading disappear."""
+        c = self.running(self.writing("È sereno, "), lambda r: r["answer"])
+        path = web_chat._dir() / f"{c['id']}.json"
+        kept = path.read_text()
+        web_chat.stop(c["id"])
+        self.assertEqual(self.wait_idle(c["id"], 15)["turns"][-1]["content"].strip(), "È sereno,")
+        path.write_text(kept)                                              # as a dead web server leaves it
+        web_chat.reap()
+        self.assertEqual(web_chat.load(c["id"])["turns"][-1]["content"].strip(), "È sereno,")
 
     def test_the_next_message_carries_the_conversation_so_far(self):
         chat, _ = say("one", [])
