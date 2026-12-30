@@ -297,7 +297,8 @@ function findContextOffset(text, context) {
   return Math.max(0, Math.min(text.length, expected));
 }
 
-// Where the selected words stand now: of several, those with most of the same text on both sides, then the nearest.
+// Where the selected words stand now: of several, those with most of the same text on both sides, then the nearest. With
+// neither side whole they may be the same words elsewhere, and are not taken.
 function findSelected(text, words, anchor, head) {
   const [start, end] = anchor.offset <= head.offset ? [anchor, head] : [head, anchor];
   let best = -1, bestScore = -1, bestDist = Infinity;
@@ -306,6 +307,7 @@ function findSelected(text, words, anchor, head) {
     let left = 0, right = 0;
     while (left < before.length && left < at && text[at - 1 - left] === before[before.length - 1 - left]) left++;
     while (right < after.length && text[at + words.length + right] === after[right]) right++;
+    if (left < before.length && right < after.length) continue;
     const dist = Math.abs(at - start.offset);
     if (left + right > bestScore || (left + right === bestScore && dist < bestDist)) {
       [best, bestScore, bestDist] = [at, left + right, dist];

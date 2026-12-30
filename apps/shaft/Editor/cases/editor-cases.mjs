@@ -978,6 +978,18 @@ test('a selection stays when words are added right before it', async () => {
   });
 });
 
+test('a selection whose words are gone is not moved to the same words elsewhere', async () => {
+  await reading(async ({ window, load, document, messages }) => {
+    await load('Alpha Beta Gamma\n\nZeta Beta Omega\n');
+    const node = document.querySelector('.ProseMirror p').firstChild;
+    window.getSelection().setBaseAndExtent(node, 6, node, 10);
+    document.dispatchEvent(new window.Event('selectionchange'));
+    await new Promise(resolve => setTimeout(resolve, 60));
+    await load('Alpha Kappa Gamma\n\nZeta Beta Omega\n');
+    assert.equal(window.getSelection().toString(), '');
+  });
+});
+
 test('the app is told which version is in', async () => {
   await reading(async ({ window, messages }) => {
     await window.ShaftEditorHost.load(window.btoa('Sage'), 1, 'view', true, 7);

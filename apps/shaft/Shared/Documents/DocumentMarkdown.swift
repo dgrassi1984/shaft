@@ -111,12 +111,14 @@ private struct HeldComments: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func updateUIView(_ view: UIView, context: Context) {
-        let changed = context.coordinator.version.map { $0 != version } ?? false
+        let before = context.coordinator.version
         context.coordinator.version = version
-        guard changed, !context.coordinator.holding, let scroll = view.enclosingScroll,
+        guard let before, before != version, !context.coordinator.holding, let scroll = view.enclosingScroll,
               scroll.contentOffset.y + scroll.adjustedContentInset.top > 1 else { return }
         let bottom = view.convert(view.bounds, to: scroll).maxY - scroll.contentOffset.y
-        guard bottom < scroll.bounds.height / 2 else { return }     // most of what is in sight is comments
+        // With the text as it was, only what is above it came or went: all of it is held. With another text, the comments
+        // in sight are.
+        guard before.text == version.text || bottom < scroll.bounds.height - scroll.adjustedContentInset.bottom else { return }
         context.coordinator.holding = true
         // After this update's layout, with whatever came or went above the text.
         DispatchQueue.main.async { [coordinator = context.coordinator] in
