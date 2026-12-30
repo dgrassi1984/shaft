@@ -786,6 +786,165 @@ test('caret() and placeCaret() restore caret across insertions above, after-cont
   });
 });
 
+// jsdom lays nothing out: each passage gets a height by its length, one under the other, so a scroll can be checked.
+async function reading(run) {
+  const native = new JSDOM('<!doctype html><main data-shaft-native-editor></main>', {
+    runScripts: 'outside-only', pretendToBeVisual: true,
+  });
+  const messages = [];
+  const { window } = native;
+  const { document } = window;
+  const page = document.documentElement;
+  Object.defineProperty(document, 'scrollingElement', { configurable: true, value: page });
+  window.TextDecoder = TextDecoder;
+  window.Range.prototype.getBoundingClientRect = () => new window.DOMRect();
+  window.Range.prototype.getClientRects = () => [];
+  const passages = () => [...document.querySelectorAll('.ProseMirror :is(p, h1, h2, pre)')];
+  const height = element => 20 * Math.max(1, Math.ceil(element.textContent.length / 40));
+  window.Element.prototype.getBoundingClientRect = function () {
+    const all = passages(), at = all.indexOf(this);
+    if (at < 0) return new window.DOMRect();
+    const top = all.slice(0, at).reduce((sum, element) => sum + height(element), 0) - page.scrollTop;
+    return new window.DOMRect(0, top, 300, height(this));
+  };
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 100 });
+  window.webkit = { messageHandlers: { shaftEditor: { postMessage: m => messages.push(JSON.parse(JSON.stringify(m))) } } };
+  runInContext(bundle, native.getInternalVMContext());
+  const bridge = window.ShaftEditorHost;
+  const encode = text => Buffer.from(text).toString('base64');
+  try {
+    await run({
+      window, document, page, messages, bridge, encode,
+      load: (text, mode = 'view') => bridge.load(encode(text), 1, mode, true),
+      annotate: suggestions => bridge.setAnnotations(encode(JSON.stringify({ threads: [], suggestions }))),
+      top: text => passages().find(element => element.textContent.startsWith(text)).getBoundingClientRect().top,
+    });
+  } finally { window.close(); }
+}
+
+const garden = Array.from({ length: 20 }, (_, i) => `Bed ${i + 1} holds sage.`);
+const longer = 'Bed 2 holds sage, and thyme, and mint, and rye, and oats, and all that the bakery asks for.';
+const text = lines => lines.join('\n\n') + '\n';
+const having = (at, ...lines) => garden.toSpliced(at, 1, ...lines);
+
+test('bug: accepting a suggestion sent the reader to the top of the document', async () => {
+  for (const mode of ['view', 'suggest', 'edit']) {
+    await reading(async ({ load, page, top }) => {
+      await load(text(garden), mode);
+      page.scrollTop = 205;
+      const before = top('Bed 11 ');
+      await load(text(having(1, longer)), mode);
+      assert.equal(top('Bed 11 '), before);
+      assert.equal(page.scrollTop, 245);
+    });
+  }
+});
+
+test('the apps ask for the place to be kept at every load', async () => {
+  const swift = await readFile(new URL('../../Shared/Documents/DocumentRichEditor.swift', import.meta.url), 'utf8');
+  assert.deepEqual(swift.match(/ShaftEditorHost\.load\(.*?\)"\)/g)?.map(call => call.slice(-9)), [', true)")']);
+});
+
+test('what is read stays in place whatever changed: above, below, removed, all suggestions at once', async () => {
+  for (const lines of [having(1), having(1, 'New.', garden[1]), having(15, longer), having(1, longer).toSpliced(14, 1, longer)]) {
+    await reading(async ({ load, page, top }) => {
+      await load(text(garden));
+      page.scrollTop = 205;
+      const before = top('Bed 11 ');
+      await load(text(lines));
+      assert.equal(top('Bed 11 '), before);
+    });
+  }
+});
+
+test('a passage changed at the top of the screen leaves the next one in place, and one that fills it stays', async () => {
+  await reading(async ({ load, page, top }) => {
+    await load(text(garden));
+    page.scrollTop = 205;
+    const next = top('Bed 12 ');
+    await load(text(having(10, longer)));
+    assert.equal(top('Bed 12 '), next);
+  });
+  await reading(async ({ load, page, top }) => {
+    const long = 'Bed 11 holds sage. '.repeat(20);
+    await load(text(having(10, long)));
+    page.scrollTop = 220;
+    const before = top('Bed 11 ');
+    await load(text(having(10, long.replace('sage', 'rye'))).replace(garden[1], longer));
+    assert.equal(top('Bed 11 '), before);
+  });
+});
+
+test('of passages that read the same, the reader stays at theirs', async () => {
+  await reading(async ({ load, page, document }) => {
+    const beds = Array.from({ length: 20 }, () => 'Empty bed.');
+    beds[12] = 'Bakery.';
+    await load(text(beds));
+    page.scrollTop = 205;
+    const place = () => document.querySelectorAll('.ProseMirror p')[page.scrollTop > 205 ? 11 : 10].getBoundingClientRect().top;
+    const before = place();
+    await load(text(['New bed.', ...beds]));
+    assert.equal(page.scrollTop, 225);
+    assert.equal(place(), before);
+  });
+});
+
+test('a suggestion rejected or drawn above does not move what is read', async () => {
+  await reading(async ({ load, page, top, annotate }) => {
+    await load(text(garden));
+    page.scrollTop = 205;
+    const before = top('Bed 11 ');
+    annotate([{ id: 'p:0', old: garden[1], new: longer, applies: true }]);
+    assert.ok(page.scrollTop > 205);
+    assert.equal(top('Bed 11 '), before);
+    annotate([]);
+    assert.equal(page.scrollTop, 205);
+    assert.equal(top('Bed 11 '), before);
+  });
+});
+
+test('at the very top of the document what is added there is seen', async () => {
+  await reading(async ({ load, page }) => {
+    await load(text(garden));
+    await load(text(['New bed.', ...garden]));
+    assert.equal(page.scrollTop, 0);
+  });
+});
+
+test('the page is never emptied while a newer version is made ready, nor the place lost when two come at once', async () => {
+  await reading(async ({ load, page, top, document, messages }) => {
+    await load(text(garden));
+    page.scrollTop = 205;
+    const before = top('Bed 11 ');
+    const first = load(text(having(1)));
+    assert.equal(document.querySelectorAll('.ProseMirror p').length, 20);
+    const second = load(text(having(1, longer)));
+    assert.equal(document.querySelectorAll('.ProseMirror p').length, 20);
+    await Promise.all([first, second]);
+    assert.equal(document.querySelectorAll('.ProseMirror').length, 1);
+    assert.equal(top('Bed 11 '), before);
+    assert.equal(messages.filter(m => m.type === 'loaded').length, 2);
+    assert.deepEqual(messages.filter(m => m.type === 'error'), []);
+  });
+});
+
+test('text selected to read or comment stays selected while its words are there', async () => {
+  await reading(async ({ window, document, load, messages }) => {
+    const wait = () => new Promise(resolve => setTimeout(resolve, 30));
+    await load(text(garden));
+    const words = [...document.querySelectorAll('.ProseMirror p')][10].firstChild;
+    window.getSelection().setBaseAndExtent(words, 0, words, 6);
+    document.dispatchEvent(new window.Event('selectionchange'));
+    await wait();
+    assert.equal(messages.at(-1).anchor.exact, 'Bed 11');
+    await load(text(having(1, longer)));
+    assert.equal(window.getSelection().toString(), 'Bed 11');
+    assert.equal(messages.findLast(m => m.type === 'selection').anchor.exact, 'Bed 11');
+    await load(text(having(10, 'The bakery.')));
+    assert.equal(window.getSelection().toString(), '');
+  });
+});
+
 test('bridge load with keep restores scroll, focus, and caret when text is inserted above', async () => {
   const native = new JSDOM('<!doctype html><html><body><main data-shaft-native-editor></main></body></html>', {
     runScripts: 'outside-only', pretendToBeVisual: true,

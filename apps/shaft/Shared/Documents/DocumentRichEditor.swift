@@ -49,6 +49,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
 
     /// The page is up and holds the document.
     private(set) var loaded = false
+    /// The page has shown the document: while a newer version is put in, the last one stays in sight.
+    private(set) var shown = false
     /// The editor could map every block of the document to its source: in-place saving keeps what was not touched.
     private(set) var lossless = true
     private(set) var dirty = false
@@ -79,11 +81,11 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     let find = PageFind()
 
     fileprivate weak var webView: WKWebView?
+    /// The page's script runs, and takes a document.
+    private var ready = false
     private var markdown: String
     private var zoom: Double
     private var mode: DocumentMode
-    /// The next load keeps the reader's scroll and caret (a newer version put in while editing).
-    private var keepPlace = false
     private var annotations: Data?
     private var pending: CheckedContinuation<Answer, Never>?
     private var pendingProposals: CheckedContinuation<Result<[Proposal], DocumentProblem>, Never>?
@@ -150,12 +152,12 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         webView?.evaluateJavaScript("ShaftEditorHost.discard()")
     }
 
-    /// The document as it now reads, after the page was reloaded with a newer version. `keep`: the reader stays where
-    /// they were, the caret after the same words (the instance's changes merged in while editing).
-    func reload(markdown: String, keep: Bool = false) {
+    /// The document as it now reads: a suggestion accepted, the instance's changes. In every mode the passage being read
+    /// stays where it is on screen, and the caret after the same words.
+    func reload(markdown: String) {
         self.markdown = markdown
-        keepPlace = keep
-        guard loaded else { return }
+        // Not `loaded`: a version that comes while another is being put in takes its place.
+        guard ready else { return }
         loaded = false
         // The new version's text replaces the page: a selection in the old one is not in it any more.
         selection = nil
@@ -196,9 +198,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
 
     fileprivate func pageReady() {
         let encoded = Data(markdown.utf8).base64EncodedString()
-        let keep = keepPlace
-        keepPlace = false
-        webView?.evaluateJavaScript("ShaftEditorHost.load('\(encoded)', \(zoom), '\(mode.rawValue)', \(keep))")
+        // `true`: what is on the page already is this same document, so its place is kept.
+        webView?.evaluateJavaScript("ShaftEditorHost.load('\(encoded)', \(zoom), '\(mode.rawValue)', true)")
     }
 
     nonisolated func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -234,7 +235,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         MainActor.assumeIsolated {
             let end = PageSelection.end(rect, zoom: message.webView?.pageZoom ?? 1)
             switch type {
-            case "ready": pageReady()
+            case "ready":
+                ready = true
+                pageReady()
             case "link":
                 if let href {
                     #if os(macOS)
@@ -247,6 +250,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
                 }
             case "loaded":
                 loaded = true
+                shown = true
                 lossless = flag
                 dirty = false
                 sendAnnotations()
@@ -485,7 +489,7 @@ struct DocumentSurface: View {
                                     dictate: { commentOnSelection(dictate: true) })
             .background(Color.canvas)
             .overlay {
-                if !bridge.loaded && bridge.failure == nil { ProgressView() }
+                if !bridge.shown && bridge.failure == nil { ProgressView() }
             }
             .pageFind(bridge.find)
             .safeAreaBar(edge: .top) {
@@ -582,10 +586,10 @@ struct DocumentSurface: View {
     }
 
     /// The editor shows `text`, the server's version `sha`.
-    private func show(_ text: String, sha: String, keep: Bool = false) {
+    private func show(_ text: String, sha: String) {
         self.sha = sha
         loadedText = text
-        bridge.reload(markdown: text, keep: keep)
+        bridge.reload(markdown: text)
     }
 
     private func startAutosave() {
@@ -594,7 +598,7 @@ struct DocumentSurface: View {
         }
         saver.apply = { [bridge] text in
             loadedText = text
-            bridge.reload(markdown: text, keep: true)
+            bridge.reload(markdown: text)
         }
         saver.current = { [bridge] in
             if case .markdown(let text) = await bridge.save() { return text }
