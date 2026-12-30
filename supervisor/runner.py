@@ -2895,6 +2895,7 @@ WARM_STOP_GRACE_S = 15       # a stopped reply must say it is done within this, 
 WARM_POLL_S = 0.2            # how often a preparation looks whether the instance is free
 WARM_TAKEN_S = 3             # an agent whose code has no such word: a Stop goes at its first event, or after this
 WARM_PREPARE_GRACE_S = 3     # how long a reply waits for the preparation made for it, before it is stopped
+WARM_PREPARE_MAX_S = 60      # a typed preparation holds the instance: past this it is stopped, whoever waits
 WARM_END_S = 5               # how long a quiet process has to leave on its own (EOF on stdin) before its group is ended
 
 
@@ -3016,7 +3017,7 @@ class Warm:
                 raise
             except RunRefused:                      # Turn.begin said it (_refused)
                 return REFUSED
-            token = object()
+            token, prepared = object(), False
             try:
                 if warming and self.typed:
                     talk = (self.turn.before.get("code") or {}).get("shaft/talk.py")
@@ -3050,8 +3051,17 @@ class Warm:
                         return None
                     self.requests += 1
                 try:
+                    if self.typed and warming:
+                        failed = []                     # the agent says an error and goes on: it is not ready then
+
+                        def watched(ev: dict) -> None:
+                            failed.extend(["error"] if ev.get("type") == "error" else [])
+                            on_event(ev)
+                        code = self._typed_reply(request, watched, WARM_PREPARE_MAX_S)
+                        prepared = code is None and not failed        # its request_done came
+                        return code
                     if self.typed:
-                        return self._typed_reply(request, on_event)
+                        return self._typed_reply(request, on_event, CYCLE_TIMEOUT_S)
                     return self._exchange(request, on_event)
                 except BaseException:               # its agent is still replying: the next reply would read this one's
                     try:                            # events, and end at its request_done
@@ -3076,7 +3086,7 @@ class Warm:
                     self._forget_status()
                     self.turn.end()
                     self.last = time.monotonic()
-                    if warming and self.typed and self.alive() and self.stopped_at is None:
+                    if prepared and self.alive() and self.stopped_at is None:
                         self.prepared_at = self.last
         finally:
             self.lock.release()
@@ -3106,10 +3116,9 @@ class Warm:
         finally:
             _note_fallback(self.model, self.broker)
 
-    def _typed_reply(self, request, on_event):
+    def _typed_reply(self, request, on_event, budget: int):
         """Bound each reply as in _run. A sent request to an older agent has no reliable acknowledgement:
         never replay it. A timeout or Stop has spent this turn even if the agent never read it."""
-        budget = CYCLE_TIMEOUT_S
         overran = threading.Event()
         done, watcher = _bound_driven(self.name, self.kind, self.proc, self.root, budget, overran)
         try:

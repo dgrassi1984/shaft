@@ -301,6 +301,7 @@ when the operator starts writing. Web chat sends no such request. The web server
 messages to `/v1/chat/warm` with `typed: true` on the web channel. The API skips busy instances and older agents.
 Preparation builds the prompt, reads unwritten conversations and warms the memory index without opening a model
 session or holding Talk. A reply can join its own preparation. A scheduled cycle stays due while preparation runs.
+A message in another conversation stops it, and one that takes 60 s is stopped.
 The first typed reply to reuse a process prepared before the request arrived has `prepared: true` in
 `reply_timings.jsonl`. The stream omits this field.
 

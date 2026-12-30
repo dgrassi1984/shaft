@@ -278,6 +278,7 @@ class Timing:
         self.waits = waits
         self.launched = self.ready = self.asked = self.answered = None
         self.process: str | None = None
+        self.sent = waits.t0                                 # when the message came, before its records were written
         self.prepared_before_send = False
         self.writing: float | None = None
         self.worded: float | None = None                     # the reply's first text: what a listener hears first
@@ -785,6 +786,13 @@ class VoiceSessions:
                 ended = True
         return ended
 
+    def stop_typed_preparations(self, name: str) -> None:
+        """A reply to a message is worth more than preparing for one that may never be sent."""
+        with self.lock:
+            stops = [s.stop_preparing for s in self.sessions.values() if s.name == name and s.typed]
+        for stop in filter(None, stops):
+            stop()
+
     def why_end(self, s: Warm, names: set[str]) -> str | None:
         if s.closed:
             return "ended"
@@ -1175,7 +1183,7 @@ class Handler(BaseHTTPRequestHandler):
         def on_start(stop) -> None:
             if not voice:
                 timing.process = "warm" if session.started == launches else "started"
-                timing.prepared_before_send = session.prepared_at is not None and session.prepared_at < timing.waits.t0
+                timing.prepared_before_send = session.prepared_at is not None and session.prepared_at < timing.sent
                 session.prepared_at = None
             if started is not None:
                 started()
@@ -1259,7 +1267,7 @@ class Handler(BaseHTTPRequestHandler):
     def _chat(self, model: str, messages: list[dict], stream: bool, app: str, cid: str | None = None,
               channel: str = "api", rid: str | None = None, voice: bool = False, cowork: bool = False,
               pick: dict | None = None, tones: bool = False, manner: str = "", surface: dict | None = None) -> None:
-        waits = Waits()
+        asked = time.monotonic()
         events: queue.Queue = queue.Queue()
         procs: list = []
         if rid and not stream:
@@ -1284,7 +1292,9 @@ class Handler(BaseHTTPRequestHandler):
         stops: list = []                         # a warm turn's own stop (Warm.reply on_start)
         request = self._request(messages, talk_id, app, voice, channel, cowork, tones, manner, surface=surface)
 
+        waits = Waits()
         timing = Timing(waits)
+        timing.sent = asked
         if not voice:
             timing.process = "cold"
         logged_wait = []
@@ -1397,6 +1407,8 @@ class Handler(BaseHTTPRequestHandler):
                     while b := busy_with(model):
                         if (warm and b.startswith(own)) or (b.startswith("api ") and runner.sharing(model)):
                             break                       # replies of other threads took it meanwhile: join them
+                        if b.startswith("api-warm:typed:") and Handler.voice is not None:   # another conversation's
+                            Handler.voice.stop_typed_preparations(model)
                         waits.mark(b)
                         if cancelled.is_set():          # the client left while waiting: never run it later
                             log_wait("left")
