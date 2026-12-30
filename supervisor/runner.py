@@ -2738,9 +2738,7 @@ def _access(name: str) -> tuple | None:
 
 def _end_calls(name: str, root: Path, broker) -> None:
     """Before a settle: nothing the reply or run asked its broker for goes on writing under it (Broker.end_calls)."""
-    broker.end_calls()
-    left, broker.left_running = broker.left_running, []
-    if left:
+    if left := broker.end_calls():
         what = ", ".join(left)
         log(f"{name}: still running when the reply or run that asked for it ended, so stopped: {what}")
         journal_note(root, "Supervisor: stopped with my reply or run", f"This was still going when what I was doing "

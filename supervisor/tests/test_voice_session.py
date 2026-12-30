@@ -140,7 +140,7 @@ class WarmFixture:
         self.logged: list[str] = []
 
         def launch(name, root, kind, agent_args, budget, approved=None, shared=False):
-            broker = mock.Mock(handoffs=[], config_writes=[], counts={}, calls=0, live_voice=False,
+            broker = mock.Mock(handoffs=[], **{"end_calls.return_value": []}, config_writes=[], counts={}, calls=0, live_voice=False,
                                access=runner._access(name))
             self.launched.append({"broker": broker, "args": list(agent_args), "code": approved})
             return broker, [sys.executable, "-c", AGENT], {"PATH": "/usr/bin:/bin"}

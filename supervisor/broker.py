@@ -2216,21 +2216,20 @@ class Broker:
             yield
 
     def end_calls(self) -> list[str]:
-        """Before what a reply or run changed is settled, end what it left running here, and say what that was. Its
-        agent waits 120 s for a tool and a Stop does not wait at all, but a `run` goes on for up to 300 s, and it is
-        this process's child, not the agent's: it wrote the instance's code while the next run's gate tested it, and
-        that newer version was put back (_check_kept, _put_back). A command is stopped, never waited for: the operator's
-        next message is waiting. A coding handoff goes on, and applies nothing."""
+        """Before what a reply or run changed is settled, end what it left running here, and say what that was (each once,
+        also what `stop` ended). Its agent waits 120 s for a tool and a Stop does not wait at all, but a `run` goes on for
+        up to 300 s, and it is this process's child, not the agent's: it wrote the instance's code while the next run's
+        gate tested it, and that newer version was put back (runner._check_kept, _put_back). A command is stopped, never
+        waited for: the operator's next message is waiting. A coding handoff goes on, and applies nothing."""
         from .gate import stop_group
         with _late:
             self.era += 1
-            going = getattr(self, "_going", {})
-            commands = [(p, what) for p, what in going.items() if isinstance(p, subprocess.Popen)]
-            left = list(going.values())
+            going = self.__dict__.setdefault("_going", {})
+            commands = [p for p in going if isinstance(p, subprocess.Popen)]
+            left = self.__dict__.pop("_ended", []) + list(going.values())
             going.clear()
-        for proc, _ in commands:
+        for proc in commands:
             stop_group(proc)
-        self.left_running = getattr(self, "left_running", []) + left       # until the settle says it (runner._end_calls)
         return left
 
     @contextlib.contextmanager
@@ -2245,7 +2244,7 @@ class Broker:
                 going.pop(key, None)
 
     def stop(self) -> None:
-        self.end_calls()
+        self._ended = self.end_calls()               # said by the settle that follows
         if (stop := getattr(self, "_ledger_stop", None)) is not None:
             stop.set()
             self._ledger_stop = None
@@ -3937,6 +3936,8 @@ class Broker:
             stop_group(proc)   # and on every other way out: nothing it put in the background outlives it (B9)
             going.close()
             os.unlink(prof)
+        if (era := _asked_in.get()) is not None and era != self.era:
+            status = f"stopped, as the reply or run that asked for it ended or paused ({status})"
         _shutil.rmtree(home / ".cache", ignore_errors=True)
         return self._run_result(root, f"{status} · {time.monotonic() - started:.1f} s",
                                 [("stdout", out or "")] + ([("stderr", err)] if err else []))
