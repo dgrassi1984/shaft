@@ -63,7 +63,7 @@ from datetime import datetime
 from urllib.parse import unquote
 from http.server import BaseHTTPRequestHandler
 
-from . import alongside, core, surface as screens
+from . import alongside, core, localmodel, surface as screens
 from .core import (jsonl_lines, API_TALKS as TALKS, IDLE_MINUTES, SUP_DIR, UnsafePath, instance_names, instance_root, knob, log,
                    paused, port, safe_write, secrets_env, set_secret_env, unlink_beneath, whole)
 from .httpserver import LocalServer
@@ -1059,6 +1059,15 @@ class Handler(BaseHTTPRequestHandler):
                 **({"manner": manner} if voice and manner else {}),
                 **({"surface": surface} if surface is not None else {})}
 
+    @staticmethod
+    def _on_local_model(name: str, pick: dict | None) -> bool:
+        from . import chatmodel
+        try:
+            url = chatmodel.env(name, pick).get("LLM_BASE_URL") if pick else ""
+            return localmodel.is_service(url or runner.instance_config(name).get("LLM_BASE_URL", ""))
+        except (Exception, SystemExit):      # noqa: BLE001 — the launch refuses it, saying why
+            return False
+
     def _warm(self, model: str, messages: list[dict], app: str, cid: str, channel: str, cowork: bool = False,
               pick: dict | None = None, text: str = "", tones: bool = False, changed: bool = False,
               *, typed: bool = False, surface: dict | None = None) -> None:
@@ -1073,6 +1082,8 @@ class Handler(BaseHTTPRequestHandler):
             why = "warm sessions are off"
         elif paused(model):
             why = "the instance is paused"
+        elif typed and self._on_local_model(model, pick):
+            why = "the local model may have to be loaded first"     # minutes, with the instance held: only for a reply
         elif typed and (busy_with(model) or runner.replying(model) or runner.settling(model).locked()):
             why = "the instance is busy"
         else:
@@ -1396,7 +1407,7 @@ class Handler(BaseHTTPRequestHandler):
                         b.startswith("api ") and runner.sharing(model)):
                     if not b.startswith(("talk", "api", MEASURING, *PAUSABLE)):
                         request_yield([model])          # anything else: ask it to wrap up
-                    what = ("preparing a typed session" if b.startswith("api-warm:typed:") else
+                    what = ("preparing a typed session" if b.startswith(runner.PREPARING_TYPED) else
                             "warming a voice session" if b.startswith("api-warm:") else
                             "in another conversation" if b.startswith(("talk", "api")) else
                             "pausing its cycle for you" if b.startswith(PAUSABLE) else
@@ -1407,7 +1418,7 @@ class Handler(BaseHTTPRequestHandler):
                     while b := busy_with(model):
                         if (warm and b.startswith(own)) or (b.startswith("api ") and runner.sharing(model)):
                             break                       # replies of other threads took it meanwhile: join them
-                        if b.startswith("api-warm:typed:") and Handler.voice is not None:   # another conversation's
+                        if b.startswith(runner.PREPARING_TYPED) and Handler.voice is not None:   # another conversation's
                             Handler.voice.stop_typed_preparations(model)
                         waits.mark(b)
                         if cancelled.is_set():          # the client left while waiting: never run it later
