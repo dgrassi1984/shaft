@@ -38,7 +38,7 @@ from . import gate, localmodel, logs, update_retry
 from .core import (CYCLE_TIMEOUT_S, INSTANCES, PROJECT, PYTHON, SLEEP_TIMEOUT_S, SUP_DIR, file_stamp, instance_config,
                    instance_names, knob, list_beneath, log, paused, positive_int, say, set_update_queued, update_queued,
                    wake_on_messages)
-from .runner import Busy, is_busy, run_agent
+from .runner import PREPARING_TYPED, Busy, is_busy, run_agent
 
 AGENTS = Path.home() / "Library" / "LaunchAgents"
 WAKE_DEFAULT_MIN = 120                  # minutes between wakes when config.env does not say
@@ -431,6 +431,8 @@ def decide_wakes(now: datetime, st: dict, names: list[str], interval_of, awake_o
         if interval is None or (last and now - datetime.fromisoformat(last) < interval):
             continue
         why = awake_of(name)
+        if why and why.startswith(PREPARING_TYPED):
+            continue   # still due next tick: a speculative preparation must not spend a wake
         if why:
             skip[name] = why
             continue
@@ -1474,7 +1476,12 @@ def wake(name: str) -> int:
         from . import alongside    # while he talks aloud, it waits for the turn being answered, then starts beside it
         return run_agent(name, "live", ["live"], interactive=False, wait_lock=alongside.talking(name))
     except Busy:
-        log(f"{name}: wake skipped — it is already awake ({_awake(name) or 'another run'})")
+        why = _awake(name)
+        # A typed preparation slipped in after this wake was recorded: it waits, or goes on when it has ended already.
+        if not why or why.startswith(PREPARING_TYPED):
+            with contextlib.suppress(Busy):
+                return run_agent(name, "live", ["live"], interactive=False, wait_lock=bool(why))
+        log(f"{name}: wake skipped — it is already awake ({why or 'another run'})")
         return 0
 
 
@@ -1484,7 +1491,7 @@ def start_wake(name: str) -> str:
     the reason, an instance that is paused or already awake."""
     if paused(name):
         raise RuntimeError(f"{name} is paused (shaft resume {name})")
-    if (why := _awake_for_cycle(name)):
+    if (why := _awake_for_cycle(name)) and not why.startswith(PREPARING_TYPED):     # wake() waits for a preparation
         raise RuntimeError(f"{name} is already awake ({why})")
     from .core import ToolSettingsError, tool_access
     try:

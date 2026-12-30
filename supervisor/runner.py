@@ -445,9 +445,14 @@ def waiting_replies(name: str) -> list[str]:
     return out
 
 
+PREPARING_TYPED = "api-warm:typed:"      # busy_with: a typed reply is being prepared; it gives way to anything real
+
+
 def reply_running(name: str) -> bool:
-    """A queued or running reply, including the API run that may still be settling its changes."""
-    return bool(replying(name)) or (busy_with(name) or "").startswith("api")
+    """A queued or running reply, including the API run that may still be settling its changes. A preparation is not
+    one: nobody waits for it, and it ends with the API."""
+    by = busy_with(name) or ""
+    return bool(replying(name)) or by.startswith("api") and not by.startswith(PREPARING_TYPED)
 
 
 def Reply(name: str, kind: str) -> Presence:
@@ -1624,11 +1629,12 @@ DRIVEN_LINGER_S = 15   # how long a driven run's output may stay open after the 
 DRIVEN_POLL_S = 2      # how often the bound on a driven run looks
 
 
-def _timed_out(name: str, root: Path, kind: str, budget: int) -> int:
+def _timed_out(name: str, root: Path, kind: str, budget: int, noted: bool = True) -> int:
     log(f"{name}: {kind} killed after {budget}s budget")
     print(f"{name}: {kind} exceeded its {budget}s budget and was stopped.", file=sys.stderr)
-    journal_note(root, "Supervisor: run stopped", f"My {kind} run was stopped after its {budget // 60}-minute "
-                 "budget, before I finished it. Whatever I had already written to my files was kept.")
+    if noted:
+        journal_note(root, "Supervisor: run stopped", f"My {kind} run was stopped after its {budget // 60}-minute "
+                     "budget, before I finished it. Whatever I had already written to my files was kept.")
     return 124
 
 
@@ -2896,11 +2902,15 @@ def _conversation(name: str, root: Path, kind: str, agent_args: list[str], talk_
 
 # -- a warm conversation: one agent process kept between the replies of an API conversation ----------
 WARM_DONE = "request_done"   # the agent's end of one reply in `answer --loop` (template talk.answer_loop)
+# The word an agent's code has when it prepares a typed reply without a model call (template talk.PREPARES_TYPED). An
+# older one opens a model session at every preparation: it gets none for typing.
+TYPED_PREPARE = b"prepares_typed"
 WARM_TAKEN = "request_taken"  # the agent has read the request: from here on a Stop reaches the reply
 WARM_STOP_GRACE_S = 15       # a stopped reply must say it is done within this, or its process is ended
 WARM_POLL_S = 0.2            # how often a preparation looks whether the instance is free
 WARM_TAKEN_S = 3             # an agent whose code has no such word: a Stop goes at its first event, or after this
 WARM_PREPARE_GRACE_S = 3     # how long a reply waits for the preparation made for it, before it is stopped
+WARM_PREPARE_MAX_S = 60      # a typed preparation holds the instance: past this it is stopped, whoever waits
 WARM_END_S = 5               # how long a quiet process has to leave on its own (EOF on stdin) before its group is ended
 
 
@@ -2926,6 +2936,7 @@ class Warm:
 
     CLOSED = "closed"   # reply(): the session was ended before it took the reply; ask a new one
     BUSY = "busy"       # a warm-up gives way to a session or instance already in use
+    UNSUPPORTED = "unsupported"
     ALREADY = "already"  # a live process has already taken a request
 
     def __init__(self, name: str, kind: str, agent_args: list[str], talk_id: str, model: dict | None = None):
@@ -2950,6 +2961,7 @@ class Warm:
         self.last = time.monotonic()          # when its last reply ended (or it was made)
         self.closed = False
         self.started = 0                      # processes started so far
+        self.prepared_at: float | None = None  # a finished typed preparation, consumed by the first reply
         self.typed = False
         self.idle_s: int | None = None        # typed or Co-work, else the voice default
 
@@ -3005,10 +3017,13 @@ class Warm:
                 return None
             try:
                 if warming:
-                    if self.alive() and not (request.get("text") or request.get("again") or request.get("changed")):
+                    if self.alive() and not self.access_changed() and not (request.get("text") or request.get("again") or request.get("changed")):
+                        if self.typed:
+                            self.last = time.monotonic()
                         return Warm.ALREADY
-                    self.turn.try_begin_warm(self.talk_id, lambda: not self.wanted and not self.closed
-                                             and not cancelled() and on_wait is not None and on_wait())
+                    key = "typed:" + self.talk_id if self.typed else self.talk_id
+                    self.turn.try_begin_warm(key, lambda: not self.wanted and not self.closed
+                                             and not cancelled() and not self.typed and on_wait is not None and on_wait())
                 else:
                     self.turn.begin(on_wait)
             except Busy:
@@ -3017,14 +3032,20 @@ class Warm:
                 raise
             except RunRefused:                      # Turn.begin said it (_refused)
                 return REFUSED
-            token = object()
+            token, prepared = object(), False
             try:
+                if warming and self.typed:
+                    talk = (self.turn.before.get("code") or {}).get("shaft/talk.py")
+                    if not isinstance(talk, bytes) or TYPED_PREPARE not in talk:
+                        self.turn.release()
+                        return Warm.UNSUPPORTED
                 if self.typed and self.started and not self.alive():
                     return Warm.CLOSED
                 if self.proc is not None and not self._current():
                     self._end_process("it is stale" if self.alive() else "it had ended")
                 if self.proc is None:
                     self._start()
+                    self.prepared_at = None
                 self.broker.new_reply(retry_plan=self.typed)      # a reply's limits are a run's
                 if self.typed and self.model:
                     self.model.pop("fallback", None)              # an earlier reply's: this one asks the plan again
@@ -3045,8 +3066,17 @@ class Warm:
                         return None
                     self.requests += 1
                 try:
+                    if self.typed and warming:
+                        failed = []                     # the agent says an error and goes on: it is not ready then
+
+                        def watched(ev: dict) -> None:
+                            failed.extend(["error"] if ev.get("type") == "error" else [])
+                            on_event(ev)
+                        code = self._typed_reply(request, watched, WARM_PREPARE_MAX_S)
+                        prepared = code is None and not failed        # its request_done came
+                        return code
                     if self.typed:
-                        return self._typed_reply(request, on_event)
+                        return self._typed_reply(request, on_event, CYCLE_TIMEOUT_S)
                     return self._exchange(request, on_event)
                 except BaseException:               # its agent is still replying: the next reply would read this one's
                     try:                            # events, and end at its request_done
@@ -3071,6 +3101,8 @@ class Warm:
                     self._forget_status()
                     self.turn.end()
                     self.last = time.monotonic()
+                    if prepared and self.alive() and self.stopped_at is None:
+                        self.prepared_at = self.last
         finally:
             self.lock.release()
 
@@ -3099,10 +3131,9 @@ class Warm:
         finally:
             _note_fallback(self.model, self.broker)
 
-    def _typed_reply(self, request, on_event):
+    def _typed_reply(self, request, on_event, budget: int):
         """Bound each reply as in _run. A sent request to an older agent has no reliable acknowledgement:
         never replay it. A timeout or Stop has spent this turn even if the agent never read it."""
-        budget = CYCLE_TIMEOUT_S
         overran = threading.Event()
         done, watcher = _bound_driven(self.name, self.kind, self.proc, self.root, budget, overran)
         try:
@@ -3111,7 +3142,7 @@ class Warm:
             done.set()
             watcher.join(timeout=30)
         if overran.is_set():
-            return _timed_out(self.name, self.root, self.kind, budget)
+            return _timed_out(self.name, self.root, self.kind, budget, noted=request.get("type") != "warm")
         if self.proc is None and self.stopped_at is None and not self.taken and (self.says_taken or self.sent_at is None):
             return Warm.CLOSED
         return code

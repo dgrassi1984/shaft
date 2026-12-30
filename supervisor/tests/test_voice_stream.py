@@ -171,6 +171,27 @@ class VoiceTest(AppTest):
 
 
 class VoiceWarmAdmissionTest(AppTest):
+    def test_typed_prepare_refuses_drafts_and_sends_only_the_real_typed_reply_settings(self):
+        path = "/app/v1/chat/wisp/prepare"
+        for body in ({"text": ""}, {"other": True}, {"cid": 42}):
+            self.assertEqual(self.api(path, "POST", body).status, 400)
+        self.assertEqual(self.api(path, "POST", {}).status, 200)
+        chat = web_chat.new_thread("wisp", ME)
+        called = threading.Event()
+        with mock.patch.object(web_chat, "prepare_typed", side_effect=lambda *args: called.set()) as prepare:
+            self.assertEqual(self.api(path, "POST", {"cid": chat["id"]}).status, 202)
+            self.assertTrue(called.wait(2))
+        chat, surface = prepare.call_args.args
+        chat["cowork"] = True
+        chat["model_once"] = {"model": "example"}
+        warm = web_chat._reply_body(chat, surface, preparing=True)
+        chat["reply"] = {"model": chat["model_once"]}
+        reply = web_chat._reply_body(chat, surface)
+        self.assertTrue(warm.pop("typed"))
+        self.assertTrue(reply.pop("stream"))
+        self.assertEqual(warm, reply)
+        self.assertNotIn("text", warm)
+
     def test_voice_off_refuses_warming(self):
         """Bug guarded: the warm route starts a voice process even though voice is off."""
         with mock.patch.object(web_chat, "warm_voice") as warm:

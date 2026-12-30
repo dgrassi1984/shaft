@@ -296,6 +296,16 @@ time, never relying on a check made a moment before; as in a voice session, the 
 changed since, with the time, comes with the message.
 Telegram, other typed API channels, non-streamed requests and paused instances use a new process for each reply.
 
+With `SHAFT_PREPARE_TYPED` on, the native apps ask for [typed preparation](app-api.md#61a-post-appv1chatnprepare--prepare-a-typed-reply)
+when the operator starts writing. Web chat sends no such request. The web server posts the conversation's system
+messages to `/v1/chat/warm` with `typed: true` on the web channel. The API skips busy instances and older agents.
+Preparation builds the prompt, reads unwritten conversations and warms the memory index without opening a model
+session or holding Talk. A reply can join its own preparation. A scheduled cycle stays due while preparation runs.
+A message in another conversation stops it, and one that takes 60 s is stopped. It is skipped when the reply would come
+from the local model, which may have to be loaded first. It does not hold back a restart or a wake.
+The first typed reply to reuse a process prepared before the request arrived has `prepared: true` in
+`reply_timings.jsonl`. The stream omits this field.
+
 **Voice session.** A spoken, streamed turn (`"voice": true`, `"stream": true`) is answered by its conversation's
 warm process: the instance's agent (`answer --loop`) is started at the conversation's first spoken turn and kept up
 between turns, so its broker, its model session (Codex: one session for the conversation, not one per turn) and its

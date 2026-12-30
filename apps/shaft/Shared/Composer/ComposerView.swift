@@ -149,6 +149,10 @@ struct ComposerView: View {
         let chat = chat
         return Binding(get: { chat.draft.text }, set: { text in
             guard chat.draft.text != text else { return }
+            if !text.isEmpty {
+                chat.prepareTyped(chat.draft.text.isEmpty ? .firstCharacter : .edit,
+                                  speaking: screen.showVoice || FieldDictation.active(in: chat) != nil)
+            }
             chat.draft.text = text
             FieldDictation.noteEdit(in: chat, text: text)
         })
@@ -342,7 +346,10 @@ struct ComposerView: View {
                          maxHeight: maxHeight, focusRequest: screen.focusComposerRequest,
                          onKey: sendKey, onPaste: paste)
             .onChange(of: composerFocused) { _, focused in
-                if focused { UXLog.shared.record(.compose, "focus") }
+                if focused {
+                    UXLog.shared.record(.compose, "focus")
+                    chat.prepareTyped(.focus, speaking: screen.showVoice || FieldDictation.active(in: chat) != nil)
+                }
             }
             .frame(height: textHeight)
             .composerFieldEdges()

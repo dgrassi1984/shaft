@@ -5,7 +5,7 @@
                                (non-streamed): asked again, the same answer, not run again (Answered)
   POST /v1/chat/interject      a message for the conversation whose reply is still running: the instance reads it at
                                its next step and its reply covers it (202), or 409 when no reply is running
-  POST /v1/chat/warm           prepare an idle conversation's voice process with its system messages
+  POST /v1/chat/warm           prepare an idle conversation's voice or typed process with its system messages
   POST /v1/chat/end            the conversation is over: write-up requested (202), 404 if none is open, 409 while it replies
   POST /v1/inbox/<instance>    the doorbell: drop a message in its inbox (read at its next wake), and
                                optionally wake it now — for scripts, a phone shortcut, CI on the tailnet
@@ -63,7 +63,7 @@ from datetime import datetime
 from urllib.parse import unquote
 from http.server import BaseHTTPRequestHandler
 
-from . import alongside, core, surface as screens
+from . import alongside, core, localmodel, surface as screens
 from .core import (jsonl_lines, API_TALKS as TALKS, IDLE_MINUTES, SUP_DIR, UnsafePath, instance_names, instance_root, knob, log,
                    paused, port, safe_write, secrets_env, set_secret_env, unlink_beneath, whole)
 from .httpserver import LocalServer
@@ -87,6 +87,9 @@ VOICE_SESSION_IDLE_S, _ = knob(
 TYPED_SESSION_IDLE_S, _ = knob(
     "SHAFT_TYPED_SESSION_IDLE_S", "90", whole, "seconds to keep a process between streamed typed web replies "
     "(one per instance, three in all); 0: every typed reply starts its own process",
+    group="Runs and conversations", services=("api",))
+PREPARE_TYPED, _ = knob(
+    "SHAFT_PREPARE_TYPED", "on", core.on_off, "prepare a typed session while the operator writes in the apps",
     group="Runs and conversations", services=("api",))
 COWORK_SESSION_IDLE_S, _ = knob(
     "SHAFT_COWORK_SESSION_IDLE_S", "1800", whole, "seconds a Co-work conversation (the Mac's always-listening mode) "
@@ -275,6 +278,8 @@ class Timing:
         self.waits = waits
         self.launched = self.ready = self.asked = self.answered = None
         self.process: str | None = None
+        self.sent = waits.t0                                 # when the message came, before its records were written
+        self.prepared_before_send = False
         self.writing: float | None = None
         self.worded: float | None = None                     # the reply's first text: what a listener hears first
         self.prepared: dict[str, float] = {}                 # the agent's own parts of `memory`
@@ -455,7 +460,7 @@ class Conversations:
         key = self._key(model, messages, cid)
         with self.lock:
             t = self.talks.get(key)
-            if cid and not any(m.get("role") == "user" for m in messages):   # voice warm-up
+            if cid and not any(m.get("role") == "user" for m in messages):   # preparation
                 if t and not t.get("written"):
                     return t["talk_id"]
                 # Only a real reply opens the conversation on disk, where deploy, routing and recovery see it.
@@ -503,8 +508,8 @@ class Conversations:
         unseen in between). Idle time was counted from the request alone, so a reply longer than SHAFT_IDLE_MINUTES
         had its conversation written up under it, and the next message opened a new one (B12, review of 2026-10-24)."""
         with self.lock:
-            # The voice sweep has its own idle timer. Drop unused ids from memory without scheduling recovery.
-            cutoff = time.monotonic() - max(IDLE_MINUTES * 60, VOICE_SESSION_IDLE_S)
+            # Drop unused ids from memory without scheduling recovery.
+            cutoff = time.monotonic() - max(IDLE_MINUTES * 60, VOICE_SESSION_IDLE_S, TYPED_SESSION_IDLE_S)
             self.prepared = {k: entry for k, entry in self.prepared.items() if entry[1] > cutoff}
             names = set(instance_names())
             gone = [k for k, t in self.talks.items() if t.get("model") not in names]
@@ -728,13 +733,15 @@ class VoiceSessions:
         """None when making room would hold up the reply."""
         return self._get(model, talk_id, True, TYPED_SESSION_IDLE_S, pick)
 
-    def _get(self, model, talk_id, typed, idle_s, pick):
+    def _get(self, model, talk_id, typed, idle_s, pick, preparing=False):
         from . import chatmodel
         key = talk_id, typed
         while True:
             with self.lock:
                 changed = next((s for (tid, _), s in self.sessions.items() if tid == talk_id and not s.closed
                                 and (s.name != model or chatmodel.key(s.model) != chatmodel.key(pick))), None)
+                if changed and preparing:
+                    return None   # only a reply may replace a session on another model
                 s = self.sessions.get(key)
                 evict = None
                 if typed and not changed and (s is None or s.closed):
@@ -778,6 +785,13 @@ class VoiceSessions:
             if self._end_quiet(key, s, why):
                 ended = True
         return ended
+
+    def stop_typed_preparations(self, name: str) -> None:
+        """A reply to a message is worth more than preparing for one that may never be sent."""
+        with self.lock:
+            stops = [s.stop_preparing for s in self.sessions.values() if s.name == name and s.typed]
+        for stop in filter(None, stops):
+            stop()
 
     def why_end(self, s: Warm, names: set[str]) -> str | None:
         if s.closed:
@@ -992,6 +1006,11 @@ class Handler(BaseHTTPRequestHandler):
             if not cid or not isinstance(messages, list) or any(
                     not isinstance(m, dict) or m.get("role") != "system" for m in messages):
                 return self._error(400, "warm needs X-Shaft-Conversation and a list of system messages")
+            if body.get("typed") is True:
+                if channel != "web" or set(body) - {"model", "messages", "typed", "shaft_model", "surface"}:
+                    return self._error(400, "typed preparation takes only web chat settings")
+                return self._warm(model, messages, app, cid, channel, pick=pick, typed=True,
+                                  surface=screens.parse(body.get("surface")))
             text = body.get("text", "")
             if not isinstance(text, str):
                 return self._error(400, "text is what the operator has said so far")
@@ -1040,16 +1059,33 @@ class Handler(BaseHTTPRequestHandler):
                 **({"manner": manner} if voice and manner else {}),
                 **({"surface": surface} if surface is not None else {})}
 
+    @staticmethod
+    def _on_local_model(name: str, pick: dict | None) -> bool:
+        from . import chatmodel
+        try:
+            url = chatmodel.env(name, pick).get("LLM_BASE_URL") if pick else ""
+            return localmodel.is_service(url or runner.instance_config(name).get("LLM_BASE_URL", ""))
+        except (Exception, SystemExit):      # noqa: BLE001 — the launch refuses it, saying why
+            return False
+
     def _warm(self, model: str, messages: list[dict], app: str, cid: str, channel: str, cowork: bool = False,
-              pick: dict | None = None, text: str = "", tones: bool = False, changed: bool = False) -> None:
+              pick: dict | None = None, text: str = "", tones: bool = False, changed: bool = False,
+              *, typed: bool = False, surface: dict | None = None) -> None:
         """`text`: the operator is speaking, and this is what was heard so far. A running session then prepares again
         (template talk.prepare); `changed` reopens it after an interrupted spoken answer."""
         start = time.monotonic()
         why = None
-        if Handler.voice is None or VOICE_SESSION_IDLE_S <= 0:
+        mode = "typed" if typed else "voice"
+        if typed and not PREPARE_TYPED:
+            why = "typed preparation is off"
+        elif Handler.voice is None or (TYPED_SESSION_IDLE_S if typed else VOICE_SESSION_IDLE_S) <= 0:
             why = "warm sessions are off"
         elif paused(model):
             why = "the instance is paused"
+        elif typed and self._on_local_model(model, pick):
+            why = "the local model may have to be loaded first"     # minutes, with the instance held: only for a reply
+        elif typed and (busy_with(model) or runner.replying(model) or runner.settling(model).locked()):
+            why = "the instance is busy"
         else:
             try:
                 # None starts while a deploy restarts the services. One running never holds a restart up (it ends with
@@ -1057,9 +1093,13 @@ class Handler(BaseHTTPRequestHandler):
                 with core.admitting():
                     talk_id = self.conversations.talk_id(
                         model, [m for m in messages if m.get("role") == "system"], cid, channel)
-                request = {**self._request(messages, talk_id, app, voice=True, cowork=cowork, tones=tones), "type": "warm",
-                           **({"text": text} if text else {}), **({"changed": True} if changed else {})}
-                if not cowork or text:            # Co-work listens all day: only a request being said holds
+                request = self._request(messages, talk_id, app, not typed, channel, cowork, tones, surface=surface)
+                request["type"] = "warm"
+                if text and not typed:
+                    request["text"] = text
+                if changed and not typed:
+                    request["changed"] = True
+                if not typed and (not cowork or text):            # Co-work listens all day: only a request being said holds
                     self.holds.keep(model, talk_id, COWORK_HOLD_S if cowork else TALK_HOLD_S)
 
                 def skip() -> bool:
@@ -1076,22 +1116,27 @@ class Handler(BaseHTTPRequestHandler):
                         why = "the agent rejected the warm-up"
 
                 if not skip():
-                    session = Handler.voice.get(model, talk_id, COWORK_SESSION_IDLE_S if cowork else None,
-                                                **({"pick": pick} if pick else {}))
-                    code = session.reply(request, on_event, cancelled=skip, on_wait=lambda: self.holds.holds(talk_id))
+                    if typed:
+                        session = Handler.voice._get(model, talk_id, True, TYPED_SESSION_IDLE_S, pick, preparing=True)
+                        code = session.reply(request, on_event, cancelled=skip) if session else Warm.BUSY
+                    else:
+                        session = Handler.voice.get(model, talk_id, COWORK_SESSION_IDLE_S if cowork else None,
+                                                    **({"pick": pick} if pick else {}))
+                        code = session.reply(request, on_event, cancelled=skip, on_wait=lambda: self.holds.holds(talk_id))
                     if code is not None:
-                        why = {Warm.BUSY: "the instance or voice session is busy",
-                               Warm.ALREADY: "the voice session is already running",
-                               Warm.CLOSED: "the voice session ended",
+                        why = {Warm.BUSY: f"the instance or {mode} session is busy",
+                               Warm.UNSUPPORTED: "the agent does not support typed preparation",
+                               Warm.ALREADY: f"the {mode} session is already running",
+                               Warm.CLOSED: f"the {mode} session ended",
                                REFUSED: "the supervisor refused to start the agent"}.get(code, "the agent exited")
             except core.Restarting as e:
                 why = str(e)
             except Exception as e:
                 why = f"{type(e).__name__}: {e}"
         if why is not None:
-            log(f"{model}: voice session not warmed ({why})")
+            log(f"{model}: {mode} session not warmed ({why})")
             return self._json(200, {"warming": False, "why": why})
-        log(f"{model}: voice session warmed in {time.monotonic() - start:.1f}s")
+        log(f"{model}: {mode} session warmed in {time.monotonic() - start:.1f}s")
         self._json(200, {"warming": True})
 
     def _end(self, model: str, messages: list[dict], cid: str | None) -> None:
@@ -1149,6 +1194,8 @@ class Handler(BaseHTTPRequestHandler):
         def on_start(stop) -> None:
             if not voice:
                 timing.process = "warm" if session.started == launches else "started"
+                timing.prepared_before_send = session.prepared_at is not None and session.prepared_at < timing.sent
+                session.prepared_at = None
             if started is not None:
                 started()
             events.put({"type": "status", "phase": "started"})
@@ -1219,6 +1266,7 @@ class Handler(BaseHTTPRequestHandler):
             log(Timing.line(model, title, spent))
             row = {"ts": datetime.now().isoformat(timespec="seconds"), "instance": model, "talk_id": talk_id,
                    "channel": channel, "title": title[:120], "answered": answered,
+                   **({"prepared": True} if timing.prepared_before_send and timing.process == "warm" else {}),
                    **({"spoken": spoken} if spoken else {}), **spent}
             with (SUP_DIR / REPLY_TIMINGS).open("a") as f:
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -1230,6 +1278,7 @@ class Handler(BaseHTTPRequestHandler):
     def _chat(self, model: str, messages: list[dict], stream: bool, app: str, cid: str | None = None,
               channel: str = "api", rid: str | None = None, voice: bool = False, cowork: bool = False,
               pick: dict | None = None, tones: bool = False, manner: str = "", surface: dict | None = None) -> None:
+        asked = time.monotonic()
         events: queue.Queue = queue.Queue()
         procs: list = []
         if rid and not stream:
@@ -1256,6 +1305,7 @@ class Handler(BaseHTTPRequestHandler):
 
         waits = Waits()
         timing = Timing(waits)
+        timing.sent = asked
         if not voice:
             timing.process = "cold"
         logged_wait = []
@@ -1352,11 +1402,13 @@ class Handler(BaseHTTPRequestHandler):
                 b = busy_with(model)
                 # This talk's warm-up never joins the reply queue. Warm.reply waits for it on the session lock.
                 # Replies to other threads holding it together (run_lock shared), spoken or typed, are joined.
-                if b and not (warm and voice and b.startswith(f"api-warm:{talk_id} ")) and not (
+                own = f"api-warm:{talk_id} " if voice else f"api-warm:typed:{talk_id} "
+                if b and not (warm and b.startswith(own)) and not (
                         b.startswith("api ") and runner.sharing(model)):
                     if not b.startswith(("talk", "api", MEASURING, *PAUSABLE)):
                         request_yield([model])          # anything else: ask it to wrap up
-                    what = ("warming a voice session" if b.startswith("api-warm:") else
+                    what = ("preparing a typed session" if b.startswith(runner.PREPARING_TYPED) else
+                            "warming a voice session" if b.startswith("api-warm:") else
                             "in another conversation" if b.startswith(("talk", "api")) else
                             "pausing its cycle for you" if b.startswith(PAUSABLE) else
                             "measuring its last cycle; it lends itself to you" if b.startswith(MEASURING) else
@@ -1364,8 +1416,10 @@ class Handler(BaseHTTPRequestHandler):
                             "finishing a run")
                     events.put({"type": "status", "phase": f"waiting: {model} is {what} ({b})"})
                     while b := busy_with(model):
-                        if b.startswith("api ") and runner.sharing(model):
+                        if (warm and b.startswith(own)) or (b.startswith("api ") and runner.sharing(model)):
                             break                       # replies of other threads took it meanwhile: join them
+                        if b.startswith(runner.PREPARING_TYPED) and Handler.voice is not None:   # another conversation's
+                            Handler.voice.stop_typed_preparations(model)
                         waits.mark(b)
                         if cancelled.is_set():          # the client left while waiting: never run it later
                             log_wait("left")
