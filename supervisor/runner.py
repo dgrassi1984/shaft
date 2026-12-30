@@ -2737,13 +2737,21 @@ def _access(name: str) -> tuple | None:
 
 
 def _end_calls(name: str, root: Path, broker) -> None:
-    """Before a settle: nothing the reply or run asked its broker for goes on writing under it (Broker.end_calls)."""
-    if left := broker.end_calls():
-        what = ", ".join(left)
-        log(f"{name}: still running when the reply or run that asked for it ended, so stopped: {what}")
-        journal_note(root, "Supervisor: stopped with my reply or run", f"This was still going when what I was doing "
-                     f"ended, so it was stopped: {what}. Files a command had already written are kept and checked with "
-                     "the rest; if I still need it, I run it again.")
+    """Before a settle: nothing the reply or run asked its broker for goes on writing under it (Broker.end_calls), nor
+    what a command started in a session of its own. The settle follows whatever happens here."""
+    from . import kill
+    try:
+        left = broker.end_calls()
+        if not left:
+            return
+        kill.end_left_in(root)
+        log(f"{name}: {len(left)} call(s) still running when the reply or run that asked for them ended, so stopped")
+        # Which, only where the secrets it was given are taken out again (the mind's scrub, at the settle).
+        journal_note(root, "Supervisor: stopped with my reply or run", "This was still going when what I was doing "
+                     f"ended, so it was stopped: {', '.join(left)}. Files a command had already written are kept and "
+                     "checked with the rest; if I still need it, I run it again.")
+    except Exception as e:
+        log(f"{name}: ending what the reply or run left running failed ({type(e).__name__}: {e})")
 
 
 class Turn:

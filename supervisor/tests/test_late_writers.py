@@ -3,16 +3,19 @@ code while the next run's gate tested it, and that newer version was put back (f
 from __future__ import annotations
 
 import contextlib
+import json
 import signal
 import subprocess
 import sys
 import threading
 import time
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from supervisor import broker, coder, runner, sandbox
+from supervisor import broker, coder, gate, runner, sandbox
 from supervisor.tests import test_protected_snapshot as snapshots
 
 
@@ -123,8 +126,66 @@ class LateWritersTest(unittest.TestCase):
             t.join(10)
         self.assertIsInstance(self.answers[0], broker.Late)
         self.assertFalse((self.root / "plugins/late").exists())
-        self.assertFalse(self.b.handoffs[-1]["applied"])
+        self.assertEqual(self.b.handoffs, [])                       # nor counted among the next reply's
         self.assertIn("a coding handoff", (self.root / "memory/journal.md").read_text())
+
+    def test_a_request_that_waited_before_its_tool_is_still_the_old_replys(self):
+        """Bug guarded (review): it took the era of the next reply, having waited for the ledger while its own ended."""
+        waiting, go_on = threading.Event(), threading.Event()
+        self.b.start()
+        self.addCleanup(self.b.stop)
+
+        def observe():
+            waiting.set()
+            go_on.wait(10)
+        request = urllib.request.Request(f"http://127.0.0.1:{self.b.port}/tools/run", method="POST",
+                                         data=json.dumps({"command": "touch notes/late"}).encode(),
+                                         headers={"X-Shaft-Token": self.b.token, "Content-Type": "application/json"})
+
+        def ask():
+            try:
+                with urllib.request.urlopen(request, timeout=20) as r:
+                    self.answers.append(r.read().decode())
+            except urllib.error.HTTPError as e:
+                self.answers.append(e.read().decode())
+        with mock.patch.object(self.b, "_observe_ledger", side_effect=observe):
+            t = threading.Thread(target=ask, daemon=True)
+            t.start()
+            self.assertTrue(waiting.wait(10))
+            self.b.end_calls()
+            go_on.set()
+            t.join(20)
+        self.assertIn("has ended; nothing was done", self.answers[0])
+        self.assertFalse((self.root / "notes/late").exists())
+
+    def test_a_download_that_comes_late_is_not_saved(self):
+        """Bug guarded (review): `save_to` may name a code file, and was written whenever the answer came."""
+        t = self.asked(lambda: threading.Event().wait(0.3) or self.b._save_answer("plugins/late.py", 200, {}, b"x", None))
+        self.b.end_calls()
+        t.join(10)
+        self.assertIsInstance(self.answers[0], broker.Late)
+        self.assertFalse((self.root / "plugins/late.py").exists())
+
+    def test_interrupted_while_it_ends_them_a_command_is_still_known(self):
+        """Bug guarded (review): forgotten before it was stopped, the retry found nothing and it went on writing."""
+        going = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
+        self.addCleanup(going.wait)
+        self.addCleanup(going.kill)
+        with self.b._goes_on(going, "the command `sleep 60`"):
+            with mock.patch.object(gate, "stop_group", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                self.b.end_calls()
+            self.assertEqual(self.b.end_calls(), ["the command `sleep 60`"])
+        self.assertIsNotNone(going.poll())
+
+    def test_a_settle_follows_though_the_stop_could_not_be_said(self):
+        with self.b._goes_on(object(), "x"), mock.patch.object(runner, "journal_note", side_effect=IsADirectoryError):
+            runner._end_calls("kiln", self.root, self.b)
+
+    def test_the_commands_text_is_not_in_the_log(self):
+        with self.b._goes_on(object(), "the command `curl -H example-token`"), mock.patch.object(runner, "log") as log:
+            runner._end_calls("kiln", self.root, self.b)
+        log.assert_called_once()
+        self.assertNotIn("example-token", str(log.call_args_list))
 
     def test_what_the_broker_ended_as_it_stopped_is_still_said_at_the_settle(self):
         with self.b._goes_on(object(), "the command `sleep`"):

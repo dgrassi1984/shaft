@@ -1934,6 +1934,7 @@ class Broker:
                 self._reply(404, {"ok": False, "error": "not found"})
 
             def do_POST(self):
+                asked_in = broker.era      # first of all: what comes before the tool can wait, and its reply may end meanwhile
                 if not self._authorised():
                     return
                 if self.path != "/tools/record":
@@ -1942,7 +1943,7 @@ class Broker:
                 from . import cloudllm, ledger
                 token = ledger.charges.set(broker._project_charges)
                 source = cloudllm.usage_source.set(broker.usage_source())
-                era = _asked_in.set(broker.era)
+                era = _asked_in.set(asked_in)
                 try:
                     return self._post()
                 finally:
@@ -2208,12 +2209,14 @@ class Broker:
     era = 0                     # one more at each end of a reply or run (end_calls)
 
     @contextlib.contextmanager
-    def _still_asked(self):
-        """To start a command, or write what the gate checks: never once the reply that asked for it has ended."""
+    def _still_asked(self, done=None):
+        """To start a command, or write what the gate checks: never once the reply that asked for it has ended. `done`:
+        the call (_goes_on) that is over once this is written."""
         with _late:
             if (era := _asked_in.get()) is not None and era != self.era:
                 raise Late("the reply or run that asked for this has ended; nothing was done")
             yield
+            self.__dict__.get("_going", {}).pop(done, None)
 
     def end_calls(self) -> list[str]:
         """Before what a reply or run changed is settled, end what it left running here, and say what that was (each once,
@@ -2221,16 +2224,26 @@ class Broker:
         up to 300 s, and it is this process's child, not the agent's: it wrote the instance's code while the next run's
         gate tested it, and that newer version was put back (runner._check_kept, _put_back). A command is stopped, never
         waited for: the operator's next message is waiting. A coding handoff goes on, and applies nothing."""
-        from .gate import stop_group
+        from .gate import STOP_GRACE_S, stop_group
         with _late:
             self.era += 1
             going = self.__dict__.setdefault("_going", {})
-            commands = [p for p in going if isinstance(p, subprocess.Popen)]
-            left = self.__dict__.pop("_ended", []) + list(going.values())
-            going.clear()
-        for proc in commands:
-            stop_group(proc)
-        return left
+            ended = self.__dict__.setdefault("_ended", [])
+            commands = {p: what for p, what in going.items() if isinstance(p, subprocess.Popen)}
+            for key in [k for k in going if k not in commands]:
+                ended.append(going.pop(key))
+        for proc in commands:                       # all of them first: they share one grace
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGTERM)
+        until = time.monotonic() + STOP_GRACE_S
+        for proc, what in commands.items():         # each known until it is gone: interrupted here, `stop` ends the rest
+            stop_group(proc, max(0.0, until - time.monotonic()))
+            with _late:
+                going.pop(proc, None)
+                ended.append(what)
+        with _late:
+            self._ended = []
+        return ended
 
     @contextlib.contextmanager
     def _goes_on(self, key, what: str):
@@ -4007,9 +4020,11 @@ class Broker:
         if len(task.strip()) < 20:
             raise ValueError("describe the task: what to change and why")
         try:
-            with self._goes_on(object(), "a coding handoff (nothing of it is applied)"):
-                r = coder.delegate(self.root, self.name, task, self._still_asked)
-        except (coder.CoderError, Late) as e:
+            with self._goes_on(key := object(), "a coding handoff (nothing of it is applied)"):
+                r = coder.delegate(self.root, self.name, task, lambda: self._still_asked(key))
+        except Late:                                 # of a reply that is over: not one of the next reply's two
+            raise
+        except coder.CoderError as e:
             self.handoffs.append({"task": task, "applied": False, "error": str(e)})
             raise
         r["task"] = task
@@ -4084,7 +4099,8 @@ class Broker:
             if os.path.lexists(self._root() / save_as):
                 raise ValueError(f"{save_as} already exists: save to a new path, check it, then replace the file "
                                  "with run")
-            safe_write_bytes(self._root(), save_as, r.stdout)
+            with self._still_asked():
+                safe_write_bytes(self._root(), save_as, r.stdout, exclusive=True)
             lines = r.stdout.count(b"\n")
             return (f"saved {save_as}: {path} as it was after {commit} ({len(r.stdout)} bytes, {lines} lines). "
                     "Nothing else was changed.")
@@ -4558,7 +4574,8 @@ class Broker:
         if secret and secret.encode() in raw:
             raw = raw.replace(secret.encode(), b"[your key]")
         self._new_file(rel, "save_to")
-        safe_write_bytes(self._root(), rel, raw)
+        with self._still_asked():
+            safe_write_bytes(self._root(), rel, raw, exclusive=True)
         return f"{head}\n\nsaved {rel}: {len(raw)} bytes, sha256 {hashlib.sha256(raw).hexdigest()}"
 
     def _secret_set(self, name: str, value: str, hosts, header: str = "Authorization", scheme: str = "Bearer") -> str:
