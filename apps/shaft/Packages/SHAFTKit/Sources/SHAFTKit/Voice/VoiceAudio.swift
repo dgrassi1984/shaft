@@ -230,8 +230,12 @@ public final class VoiceAudioGraph: @unchecked Sendable {
 
     /// `handler` runs each time the engine was made anew: nothing queued on the players from before will play, and no
     /// completion of theirs can be waited for.
-    func addResetHandler(_ handler: @escaping @Sendable () -> Void) {
-        lock.withLock { resetHandlers.append(handler) }
+    /// Gives `resets` as it was then: each later one is told.
+    func addResetHandler(_ handler: @escaping @Sendable () -> Void) -> Int {
+        lock.withLock {
+            resetHandlers.append(handler)
+            return resetCount
+        }
     }
 
     /// Queue a sound of its own on one of the players and play it, if the engine runs. In one step under the lock: a player
@@ -477,6 +481,7 @@ public final class VoiceAudioGraph: @unchecked Sendable {
             }
             built = false
             connected = false
+            if playbackOnly { running = false }     // its owner's session went too: only its owner starts it again
             if running && interrupted { attachPlayers() }          // no start before the call ends
             tapFormat = nil                        // the microphone tap is installed on the new input at the next start
             repairWaits = false

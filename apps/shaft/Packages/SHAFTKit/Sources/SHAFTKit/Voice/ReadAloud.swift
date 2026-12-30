@@ -152,7 +152,7 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
             self.output = nil
             self.graph = nil
             clip = nil
-            Self.sessionQueue.async {
+            DispatchQueue.global(qos: .utility).async {      // not the session's queue: the next reading needs it
                 output?.stopAll()
                 graph?.stop()
             }

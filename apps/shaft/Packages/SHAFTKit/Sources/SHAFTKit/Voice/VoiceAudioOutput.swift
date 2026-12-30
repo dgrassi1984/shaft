@@ -97,8 +97,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     }
 
     private func followResets() {
-        resets = graph.resets
-        graph.addResetHandler { [weak self] in
+        resets = graph.addResetHandler { [weak self] in
             guard let self else { return }
             queue.async { self.beginAnew() }
         }
