@@ -466,7 +466,7 @@ private struct UnreadReplyBox: View {
         VStack(alignment: .leading, spacing: Design.Space.s8) {
             ForEach(chat.draft.quotes.indices, id: \.self) { index in
                 UnreadQuoteRow(chat: chat, index: index, instance: instance, focused: $focused,
-                               dictates: dictateAnswer == index, sending: sending)
+                               dictates: dictateAnswer == index, sending: sending, send: send)
                     .onAppear {
                         // Read once by its 🎙 as it is made: cleared after, so a card drawn again does not start anew.
                         if dictateAnswer == index { DispatchQueue.main.async { dictateAnswer = nil } }
@@ -474,10 +474,7 @@ private struct UnreadReplyBox: View {
             }
             if chat.draft.quotes.isEmpty || !chat.draft.text.isEmpty {
                 HStack(alignment: .bottom, spacing: Design.Space.s4) {
-                    TextField("Message", text: mainText, axis: .vertical)
-                        .textFieldStyle(.plain)
-                        .lineLimit(1...8)
-                        .focused($focused, equals: Self.mainField)
+                    ReplyField(placeholder: "Message", text: mainText, focused: $focused, index: Self.mainField, send: send)
                         .padding(Design.Space.s8)
                     DictateButton(FieldDictation.of(chat), text: mainText, instance: instance)
                         .id(ObjectIdentifier(FieldDictation.of(chat)))
@@ -522,16 +519,20 @@ private struct UnreadReplyBox: View {
         }
     }
 
+    private var canSend: Bool {
+        !sending && (!chat.draft.isEmpty || FieldDictation.hasPendingAudio(in: chat))
+    }
+
     private var sendButton: some View {
         Button("Send", action: send)
             .compactPrimary()
-            .disabled(sending || (chat.draft.isEmpty && !FieldDictation.hasPendingAudio(in: chat)))
+            .disabled(!canSend)
     }
 
     /// As the composer sends: dictation stops first (its refinement waited for briefly), its last words kept; the
     /// conversation is marked read once it has gone.
     private func send() {
-        guard !sending else { return }
+        guard canSend else { return }
         sending = true
         error = nil
         Task {
@@ -557,6 +558,7 @@ private struct UnreadQuoteRow: View {
     /// Send is under way (waiting for dictation's last words): no new dictation and no card taken out, which would
     /// shift the answers under it.
     let sending: Bool
+    let send: () -> Void
 
     private var quote: Quote? { chat.draft.quotes.indices.contains(index) ? chat.draft.quotes[index] : nil }
 
@@ -589,10 +591,7 @@ private struct UnreadQuoteRow: View {
                 .accessibilityLabel("Remove this quote")
             }
             HStack(alignment: .bottom, spacing: Design.Space.s4) {
-                TextField("Your answer to this", text: answer, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .lineLimit(1...8)
-                    .focused(focused, equals: index)
+                ReplyField(placeholder: "Your answer to this", text: answer, focused: focused, index: index, send: send)
                     .padding(Design.Space.s8)
                 DictateButton(dictation, text: answer, instance: instance, startsAtOnce: dictates)
                     .id(ObjectIdentifier(dictation))

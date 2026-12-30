@@ -28,6 +28,10 @@ extension NSAttributedString.Key {
     static let inlineCode = NSAttributedString.Key("io.github.dgrassi1984.shaft.inlineCode")
     /// On a Markdown rule's paragraph: the layout manager draws it as a hairline across the column.
     static let thematicRule = NSAttributedString.Key("io.github.dgrassi1984.shaft.thematicRule")
+    static let footnoteRule = NSAttributedString.Key("io.github.dgrassi1984.shaft.footnoteRule")
+    static let footnoteReference = NSAttributedString.Key("io.github.dgrassi1984.shaft.footnoteReference")
+    /// On a footnote's list item at the end of the text: its 1-based number, so a click on its reference scrolls here.
+    static let footnoteNote = NSAttributedString.Key("io.github.dgrassi1984.shaft.footnoteNote")
 }
 
 /// Markdown as AppKit text, for a message's text view on the Mac (MessageTextView): the same blocks as iOS
@@ -159,20 +163,40 @@ enum MarkdownAttributed {
                        scale: CGFloat = 1, design: NSFontDescriptor.SystemDesign = .default,
                        comments: Bool = false) -> Rendered {
         let font = reading(font, scale: scale, design: design)
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .full,
-                                                              failurePolicy: .returnPartiallyParsedIfPossible)
-        guard let parsed = try? AttributedString(markdown: TableColumns.aligned(AgentMarkdown.normalized(markdown)), options: options) else {
+        let normalized = AgentMarkdown.normalized(markdown)
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible,
+            appliesSourcePositionAttributes: normalized.contains(Footnotes.scheme))
+        guard let parsed = try? AttributedString(markdown: TableColumns.aligned(normalized), options: options) else {
             let text = NSMutableAttributedString(string: markdown, attributes: [.font: font,
                                                                                 .foregroundColor: MacColor.textPrimary])
             return finish(text: text, codeBlocks: [], tables: [], scale: scale, design: design)
         }
-        var builder = Builder(font: font, scale: scale, design: design, streamingCode: endsInsideCodeFence(markdown),
-                              comments: comments)
+        let footnotes = Footnotes.splitDrawn(normalized).flatMap { _ in footnotesList(in: parsed) }
+        var builder = Builder(font: font, scale: scale, design: design,
+                              streamingCode: footnotes == nil && endsInsideCodeFence(markdown),
+                              comments: comments, footnotesList: footnotes?.list, footnoteRule: footnotes?.rule)
         for run in parsed.runs {
             builder.add(String(parsed[run.range].characters), intent: run.presentationIntent,
                         inline: run.inlinePresentationIntent, link: run.link)
         }
         return builder.finish()
+    }
+
+    /// The identity of the trailing ordered list holding footnotes, when the text has footnote references and ends
+    /// with a thematic break followed by an ordered list.
+    private static func footnotesList(in parsed: AttributedString) -> (rule: Int, list: Int)? {
+        var blocks: [(identity: Int, kind: PresentationIntent.Kind)] = []
+        for run in parsed.runs {
+            if let outer = run.presentationIntent?.components.last,
+               blocks.last?.identity != outer.identity {
+                blocks.append((outer.identity, outer.kind))
+            }
+        }
+        guard blocks.count >= 2,
+              case .orderedList = blocks[blocks.count - 1].kind,
+              case .thematicBreak = blocks[blocks.count - 2].kind else { return nil }
+        return (blocks[blocks.count - 2].identity, blocks[blocks.count - 1].identity)
     }
 
     /// Plain text as the operator wrote it (`OperatorText`): quoted lines as a quote, fenced code as code, the rest
@@ -372,6 +396,9 @@ enum MarkdownAttributed {
         let streamingCode: Bool
         /// A document's text, with its commented passages marked (`render`'s `comments`).
         var comments = false
+        /// The trailing ordered list that holds the document's footnotes, if any.
+        let footnotesList: Int?
+        let footnoteRule: Int?
         let out = NSMutableAttributedString()
         var codeBlocks: [CodeBlock] = []
         /// The leaf block the last run belonged to; a new one starts a new paragraph.
@@ -399,8 +426,10 @@ enum MarkdownAttributed {
         }
 
         init(font: NSFont, scale: CGFloat, design: NSFontDescriptor.SystemDesign = .default, streamingCode: Bool,
-             comments: Bool = false) {
+             comments: Bool = false, footnotesList: Int? = nil, footnoteRule: Int? = nil) {
             self.comments = comments
+            self.footnotesList = footnotesList
+            self.footnoteRule = footnoteRule
             self.font = font
             self.scale = scale
             self.design = design
@@ -419,7 +448,8 @@ enum MarkdownAttributed {
                 if out.length > 0, !out.string.hasSuffix("\n") {
                     let before = out.attributes(at: out.length - 1, effectiveRange: nil)
                     out.append(NSAttributedString(string: "\n", attributes: before.filter {
-                        ![.link, .backgroundColor, .inlineCode].contains($0.key)
+                        ![.link, .backgroundColor, .inlineCode, .footnoteNote, .footnoteReference, .toolTip,
+                          .underlineStyle].contains($0.key)
                     }))
                 }
                 closeCode(unless: leaf)
@@ -431,8 +461,13 @@ enum MarkdownAttributed {
             guard let style = blockStyle else { return }
             var attributes: [NSAttributedString.Key: Any] = [.paragraphStyle: style.paragraph,
                                                               .foregroundColor: style.color]
+            if let footnotesList, components.count >= 2, components.last?.identity == footnotesList,
+               case .listItem(let ordinal) = components[components.count - 2].kind {
+                attributes[.footnoteNote] = ordinal
+            }
             attributes[.font] = runFont(base: style.font, inline: inline, code: style.code)
             let passage = comments && CommentHighlight.threads(in: link) != nil
+            let footnote = Footnotes.referenceNumber(in: link, text: text)
             if let inline, inline.contains(.strikethrough), !passage {      // a passage's mark, not a strikethrough
                 attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
             }
@@ -444,17 +479,21 @@ enum MarkdownAttributed {
                 attributes[.link] = link
                 attributes[.backgroundColor] = MacColor.passage
                 attributes[.foregroundColor] = MacColor.textPrimary
+            } else if let footnote, let link {
+                attributes[.link] = link
+                attributes[.foregroundColor] = MacColor.brand
+                attributes[.toolTip] = String(localized: "Footnote \(footnote)")
+                attributes[.footnoteReference] = out.length // Keep adjacent references in separate runs.
             } else if let link, ChatLink.isLink(link) {
                 attributes[.link] = link
-                if comments {
-                    attributes[.foregroundColor] = MacColor.brand
-                    attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
-                }
+                attributes[.foregroundColor] = MacColor.brand
+                attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
             }
             if style.rule {
                 // Foundation hands a rule over as three em-dashes: it is a line, not text.
                 text = " "
                 attributes[.thematicRule] = true
+                if let footnoteRule, leaf == footnoteRule { attributes[.footnoteRule] = true }
             }
             if newBlock {
                 if let marker = style.marker {
@@ -467,7 +506,11 @@ enum MarkdownAttributed {
                     }
                     var markerAttributes = attributes
                     markerAttributes[.font] = style.font
+                    markerAttributes[.foregroundColor] = style.color
                     markerAttributes.removeValue(forKey: .link)
+                    markerAttributes.removeValue(forKey: .underlineStyle)
+                    markerAttributes.removeValue(forKey: .toolTip)
+                    markerAttributes.removeValue(forKey: .footnoteReference)
                     markerAttributes.removeValue(forKey: .backgroundColor)
                     markerAttributes.removeValue(forKey: .inlineCode)
                     // A task item shows its box where the bullet was (full width, the box before the text).

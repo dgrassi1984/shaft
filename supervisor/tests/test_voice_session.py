@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import http.client
 import contextlib
+import io
 import json
 import os
 import shutil
@@ -433,6 +434,17 @@ class WarmRunTest(WarmFixture, unittest.TestCase):
         self.assert_next_reply_starts_a_new_process(
             s, lambda: runner.core._update_tool_settings(self.name, off=["delegate_coding"]))
 
+    def test_a_typed_session_never_answers_with_a_folder_no_longer_shared(self):
+        """Bug guarded: the folder stayed open to the process kept between two typed replies."""
+        runner.core._update_tool_settings(self.name, shared=[{"label": "work", "path": str(self.tmp)}])
+        s = self.warm()
+        s.typed = True
+        self.ask(s, "hello")
+        self.assertIn("work", s.broker.access[2])
+        self.assert_next_reply_starts_a_new_process(
+            s, lambda: runner.core._update_tool_settings(self.name, shared=None))
+        self.assertEqual(s.broker.access[2], {})
+
     def test_a_status_left_by_the_reply_is_not_shown_in_the_pause(self):
         """Bug guarded: a status counts while its process lives, so the panel said "thinking" all through a pause."""
         s, status = self.warm(), self.root / ".tmp" / "activity.json"
@@ -789,6 +801,214 @@ class WarmTargetsTest(unittest.TestCase):
         self.assertEqual(kill.targets("kdx", procs, root), ([31, 32], []))
 
 
+class TypedPreparationTest(WarmFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        for target, attr, value in ((api, "TALKS", self.sup / "api_talks.json"), (core, "SUP_DIR", self.sup),
+                                    (api, "SUP_DIR", self.sup), (api, "paused", lambda n: False),
+                                    (api, "instance_names", lambda: [self.name]), (api, "log", self.logged.append),
+                                    (runner, "instance_config", lambda n: {}),
+                                    (api, "instance_root", lambda n: self.root)):
+            self.enterContext(mock.patch.object(target, attr, value))
+        self.handler = h = object.__new__(api.Handler)
+        h.live, h.conversations, h.holds = api.Live(), api.Conversations(), api.TalkHolds()
+        h.headers = {}
+        h.send_response = h.send_header = h.end_headers = mock.Mock()
+        h._client_gone = lambda: False
+        sessions = api.VoiceSessions(h.conversations.is_open)
+        sessions.sweeper = threading.current_thread()
+        self.enterContext(mock.patch.object(api.Handler, "voice", sessions))
+        self.addCleanup(lambda: [s.close("test over") for s in sessions.sessions.values()])
+
+    def typed_prepare(self):
+        h = self.handler
+        body = json.dumps({"model": self.name, "messages": [], "typed": True}).encode()
+        h.path, h.rfile = "/v1/chat/warm", io.BytesIO(body)
+        h.headers = {"Content-Length": str(len(body)), "X-Shaft-Conversation": "chat-1",
+                     "X-Shaft-Channel": "web", "User-Agent": "SHAFT web UI"}
+        h._authorised = lambda: True
+        h._json = mock.Mock()
+        h.do_POST()
+        return h._json.call_args.args[1]
+
+    def reply(self, word):
+        self.handler.wfile = io.BytesIO()
+        self.handler._chat(self.name, [{"role": "user", "content": word}], True, "SHAFT web UI", "chat-1", "web")
+        self.assertTrue(wait_for(lambda: not runner.replying(self.name)))
+        return self.handler.wfile.getvalue().decode()
+
+    def test_typed_prepare_never_launches_an_older_agent_or_bypasses_the_switches(self):
+        for knob, off in (("PREPARE_TYPED", False), ("TYPED_SESSION_IDLE_S", 0)):
+            with mock.patch.object(api, knob, off):
+                self.assertFalse(self.typed_prepare()["warming"])
+        self.assertFalse(api.Handler.voice.sessions)
+        self.assertIn("does not support", self.typed_prepare()["why"])
+        self.assertFalse(self.launched)
+
+    def test_typed_prepare_neither_waits_for_a_run_or_settle_nor_evicts_busy_sessions(self):
+        with runner.run_lock(self.name, wait=False, kind="live"):
+            self.assertIn("busy", self.typed_prepare()["why"])
+        with runner.settling(self.name):
+            self.assertIn("busy", self.typed_prepare()["why"])
+        with contextlib.ExitStack() as locks:
+            for name in ("ada", "ember", "wisp"):
+                locks.enter_context(api.Handler.voice.typed(name, name).lock)
+            self.assertIn("busy", self.typed_prepare()["why"])
+        self.assertFalse(self.launched)
+        self.assertFalse(self.handler.holds.ids())
+
+    def test_repeated_typed_prepare_refreshes_idle_without_another_request_or_a_talk(self):
+        self.code["shaft/talk.py"] += runner.TYPED_PREPARE
+        self.assertTrue(self.typed_prepare()["warming"])
+        s = next(iter(api.Handler.voice.sessions.values()))
+        s.last -= 60
+        before = time.monotonic()
+        self.assertFalse(self.typed_prepare()["warming"])
+        self.assertGreaterEqual(s.last, before)
+        self.assertEqual(s.requests, 1)
+        self.assertFalse(api.TALKS.exists())
+        s.last -= api.TYPED_SESSION_IDLE_S + 1
+        api.Handler.voice.sweep()
+        self.assertFalse(s.alive())
+
+    def test_a_process_with_access_taken_away_is_not_ready(self):
+        """Bug guarded: a preparation called a process ready that the reply then had to replace, and started cold."""
+        self.code["shaft/talk.py"] += runner.TYPED_PREPARE
+        s = self.warm()
+        s.typed = True
+        request = {"type": "warm", "talk_id": s.talk_id}
+        s.reply(request, lambda ev: None)
+        old = s.proc.pid
+        self.assertEqual(s.reply(request, lambda ev: None), runner.Warm.ALREADY)
+        core._update_tool_settings(self.name, off=["trial"])
+        self.assertNotEqual(s.reply(request, lambda ev: None), runner.Warm.ALREADY)
+        self.assertNotEqual(s.proc.pid, old)
+        self.assertFalse(s.access_changed())
+
+    def test_only_the_first_reply_after_preparation_is_marked_and_only_in_the_log(self):
+        self.code["shaft/talk.py"] += runner.TYPED_PREPARE
+        self.assertTrue(self.typed_prepare()["warming"])
+        for word in ("hello", "again"):
+            chunks = self.reply(word)
+            self.assertNotIn('"prepared"', chunks)
+        rows = [json.loads(line) for line in (self.sup / api.REPLY_TIMINGS).read_text().splitlines()]
+        self.assertEqual([r.get("prepared") for r in rows], [True, None])
+        warm, reply, _ = map(json.loads, (self.root / ".tmp/requests.jsonl").read_text().splitlines())
+        self.assertEqual(warm["messages"], reply["messages"][:-1])
+        for key in ("client", "voice", "tones", "cowork", "talk_id"):
+            self.assertEqual(warm.get(key), reply.get(key))
+
+    def test_typed_reply_does_not_join_a_voice_preparation_of_the_same_conversation(self):
+        tid = self.handler.conversations.talk_id(self.name, [], "chat-1", "web")
+        with mock.patch.object(api, "busy_with", side_effect=[f"api-warm:{tid} since 12:00", None]):
+            self.assertIn("warming a voice session", self.reply("hello"))
+
+    def test_a_wake_already_recorded_is_not_spent_on_a_racing_typed_preparation(self):
+        from supervisor import autonomy
+        with runner.run_lock(self.name, wait=False, kind="api-warm:typed:api-test"), \
+                mock.patch.object(autonomy, "record") as record, \
+                mock.patch.object(autonomy, "run_agent", side_effect=[runner.Busy(self.name), 0]) as run:
+            self.assertEqual(autonomy.wake(self.name), 0)
+            record.assert_called_once_with("wake", self.name)
+            self.assertEqual([call.kwargs["wait_lock"] for call in run.call_args_list], [False, True])
+        with mock.patch.object(autonomy, "record"), \
+                mock.patch.object(autonomy, "run_agent", side_effect=[runner.Busy(self.name), 0]) as run:
+            autonomy.wake(self.name)                             # it ended meanwhile: the wake was lost (review)
+            self.assertEqual([call.kwargs["wait_lock"] for call in run.call_args_list], [False, False])
+
+    def test_a_preparation_never_waits_for_the_local_model(self):
+        """Bug guarded (review): it loaded the local model, up to 300 s with the instance held and no way to stop it."""
+        self.code["shaft/talk.py"] += runner.TYPED_PREPARE
+        service = f"http://127.0.0.1:{api.localmodel.PORT}/v1"
+        with mock.patch.object(runner, "instance_config", return_value={"LLM_BASE_URL": service}):
+            self.assertIn("local model", self.typed_prepare()["why"])
+        with mock.patch("supervisor.chatmodel.env", return_value={"LLM_BASE_URL": service}):
+            self.assertTrue(api.Handler._on_local_model(self.name, {"model": "example"}))
+        with mock.patch.object(runner, "instance_config", return_value={"LLM_BASE_URL": service}), \
+                mock.patch("supervisor.chatmodel.env", return_value={"LLM_BASE_URL": "broker"}):
+            self.assertFalse(api.Handler._on_local_model(self.name, {"model": "example"}))      # this chat's own model
+        self.assertFalse(self.launched)
+
+    def test_a_preparation_is_no_reply_and_does_not_refuse_a_wake(self):
+        """Bug guarded (review): a message's wake was refused, and a restart put off, for a reply nobody had asked for."""
+        from supervisor import autonomy
+        with runner.run_lock(self.name, wait=False, kind=f"{runner.PREPARING_TYPED}api-test"):
+            self.assertFalse(runner.reply_running(self.name))
+            with mock.patch.object(autonomy.subprocess, "Popen") as start, mock.patch.object(autonomy, "log"), \
+                    mock.patch.object(autonomy, "SUP_DIR", self.sup), mock.patch.object(autonomy, "paused", return_value=False):
+                self.assertIn("started", autonomy.start_wake(self.name))
+            start.assert_called_once()
+        with runner.run_lock(self.name, wait=False, kind="api"):
+            self.assertTrue(runner.reply_running(self.name))
+            with mock.patch.object(autonomy, "paused", return_value=False), self.assertRaises(RuntimeError):
+                autonomy.start_wake(self.name)
+
+    def hung_preparation(self) -> threading.Thread:
+        self.code["shaft/talk.py"] += runner.TYPED_PREPARE
+        hold = self.root / ".tmp/hold-warm"
+        hold.touch()
+        self.addCleanup(hold.unlink, missing_ok=True)
+        worker = threading.Thread(target=self.typed_prepare, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 10)
+        self.assertTrue(wait_for(lambda: (self.root / ".tmp/requests.jsonl").exists(), 3))
+        return worker
+
+    def test_a_reply_elsewhere_stops_a_preparation(self):
+        """Bug guarded (review): a message in another thread waited for as long as the preparation of this one held on."""
+        self.hung_preparation()
+        self.handler.wfile = io.BytesIO()
+        began = time.monotonic()
+        self.handler._chat(self.name, [{"role": "user", "content": "hello"}], True, "SHAFT web UI", "chat-2", "web")
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertIn("[DONE]", self.handler.wfile.getvalue().decode())
+
+    def test_a_preparation_that_hangs_lets_the_instance_go(self):
+        """Bug guarded (review): it held the run lock for a whole cycle's budget, 40 minutes, with nobody waiting."""
+        with mock.patch.object(runner, "WARM_PREPARE_MAX_S", 1), mock.patch.object(runner, "journal_note") as note:
+            self.hung_preparation().join(15)
+            note.assert_not_called()                             # no run of the instance's own was stopped
+            self.assertIsNone(runner.busy_with(self.name))
+        self.assertTrue(all(s.prepared_at is None for s in api.Handler.voice.sessions.values()))
+
+    def test_a_preparation_that_failed_is_not_marked_as_done(self):
+        """Bug guarded (review): the reply after it was measured as prepared."""
+        self.code["shaft/talk.py"] += runner.TYPED_PREPARE
+        s = self.warm()
+        s.typed = True
+        pump = s._pump
+
+        def failing(on_event):
+            on_event({"type": "error", "message": "no memory"})
+            return pump(on_event)
+        with mock.patch.object(s, "_pump", failing):
+            s.reply({"type": "warm", "talk_id": s.talk_id}, lambda ev: None)
+        self.assertTrue(s.alive())
+        self.assertIsNone(s.prepared_at)
+
+    def test_typed_reply_joins_its_hung_preparation_without_spending_a_cycle_or_holding_talk(self):
+        from datetime import datetime, timedelta
+        from supervisor import autonomy
+        self.code["shaft/talk.py"] += runner.TYPED_PREPARE
+        hold = self.root / ".tmp/hold-warm"
+        hold.touch()
+        self.addCleanup(hold.unlink, missing_ok=True)
+        worker = threading.Thread(target=self.typed_prepare, daemon=True)
+        worker.start()
+        self.assertTrue(wait_for(lambda: (self.root / ".tmp/requests.jsonl").exists(), 3))
+        self.assertFalse(runner.replying(self.name))
+        self.assertFalse(self.handler.holds.ids())
+        self.assertTrue(runner.busy_with(self.name).startswith("api-warm:typed:"))
+        self.assertEqual(autonomy.decide_wakes(datetime.now(), {}, [self.name], lambda _: timedelta(hours=1),
+                                               autonomy._awake_for_cycle), ({}, {}))
+        with mock.patch.object(runner, "WARM_PREPARE_GRACE_S", 0):
+            self.reply("hello")
+        worker.join(3)
+        self.assertTrue(any("its preparation is stopped" in line for line in self.logged))
+        self.assertEqual(len(self.launched), 1)
+        self.assertNotIn("prepared", json.loads((self.sup / api.REPLY_TIMINGS).read_text()))
+
+
 class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
     """Through the HTTP API: spoken, streamed turns with X-Shaft-Conversation go to the conversation's session."""
 
@@ -1115,7 +1335,7 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
         script.write_text(json.dumps(voice_api.WEATHER))
         typed = self.turn([{"role": "user", "content": "weather in Rome?"}], voice=False)
         script.unlink()
-        self.assertEqual(voice_api.untimed(typed), voice_api.TYPED_STATUS)
+        self.assertEqual(voice_api.untimed(typed), voice_api.TYPED_LIVE)
         writing = api.Handler.voice.typed(self.name, voice.talk_id)
         self.assertIs(writing.broker.live_voice, False)
         self.assertEqual(set(runner.warm_pids(self.name).values()), {voice.proc.pid, writing.proc.pid})

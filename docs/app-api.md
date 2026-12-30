@@ -841,7 +841,7 @@ before its cutoff.
 |---|---|---|---|
 | `started` | timestamp | version | "replying since 14:05", and the clock |
 | `activity` | list of str | live | what it has done so far, oldest first; the last line is what it is doing now |
-| `answer` | str | live | the answer so far, Markdown, as it streams; `""` before the first word (show the typing dots) |
+| `answer` | str | live | the answer so far, Markdown, as it streams; `""` before the first word (show the typing dots). It can become empty again: text before a tool call was a working line and moves to `said` |
 | `said` | list of str | live | its working lines, oldest first, at most 20: what it said it is about to check or do before its tools ran, in its own words. Shown above the status line while it runs; the finished reply keeps them among its `activity` |
 
 The reply's Stop is `POST /app/v1/chat/<n>/stop` (§7.2), offered when `can_stop`. When the reply ends, the answer
@@ -1228,6 +1228,17 @@ A voice turn: send with `voice=1` and `mode=now`, then open the stream with no `
 The send starts the reply before it answers, so the stream has it. When the send was an interjection, the stream is
 the reply already running: continue it with the `reply` and `after` you hold.
 Keep the source of the drafts played aloud, by step, to report where playback was interrupted (§6.5).
+
+### 6.1a `POST /app/v1/chat/<n>/prepare` — prepare a typed reply
+
+Use the paired device's bearer (§1.2). Send `{}` for Main or `{"cid":"web-example"}` for a thread.
+Only the optional string `cid` is accepted. Any other field, including `text`, returns 400. Never send the draft.
+
+The app asks on composer focus on iPhone and iPad and on the first character on Mac. Further edits can refresh
+the idle timer once a minute per conversation. A 404 ends the requests for that instance until relaunch.
+
+- 202 `{"warming":true}` accepts the request for background preparation. A busy instance can still skip it.
+- 200 `{"warming":false,"why":"there is no open chat"}` explains a skip. The request creates no conversation.
 
 ### 6.2 `POST /app/v1/chat/<n>/voice/warm` — prepare the voice session
 
@@ -1710,6 +1721,7 @@ view. Exceeding the raw-read limit currently returns `500 internal`, not `409 to
 Convert the document to Word on the server. Returns `200` with DOCX bytes
 (`application/vnd.openxmlformats-officedocument.wordprocessingml.document`) and an attachment
 filename formed from the file stem and `.docx`.
+Footnotes (`[^1]`) become Word footnotes.
 
 #### `GET /app/v1/docs/<n>/google` and `POST /app/v1/docs/<n>/google`
 
@@ -2325,7 +2337,9 @@ Cloud-cap null means the per-instance override is off, matching `shaft limits ..
 default cap still applies. It does not mean unlimited cloud spending.
 
 A stale `expect` gives `409 stale` with `settings` inside `error`, containing the fresh settings. A writer refusal
-gives `409 refused` with its message. Config saves retain the domain writer's compare-and-set. Tool writers compare and atomically replace under the tools-file lock, shared with CLI and web writes.
+gives `409 refused` with its message. Config saves retain the domain writer's compare-and-set. Tool writers compare
+and atomically replace under the tools-file lock, shared with CLI and web writes. If the tool settings file cannot
+be read, the update returns `409 refused` with the reason and leaves the file untouched.
 
 Pause and resume share the web action's command path. A pause applies now; a running cycle stops at its next turn.
 Their bodies may be empty.
@@ -2739,6 +2753,7 @@ language, an unavailable voice, or a voice another instance holds.
 | POST | `/voices/<n>` | `{"language", "identifier"}`: pick that voice (`by: "operator"`); `{"language", "clear": true}`: no voice for that language; `{"speed": number}`: playback speed (`0.5`–`2.0`, default `1.0`); `{"emotion": bool}`: whether its sentences can have a tone; or `{"hears_manner": bool}`: whether the instance receives spoken-manner notes | 200, the voices object |
 | POST | `/voices/<n>/proposals/<id>` | `{"accept": bool, "reason": str}` (`reason` optional): the instance is told either way, with the reason on a rejection | 200, the voices object |
 | POST | `/voices/report` | `{"platform": "ios" or "macos", "voices": [{identifier, name, language, quality}]}`: the device's installed voices (`AVSpeechSynthesisVoice.speechVoices()`), replacing that platform's list | 200, `{"available": …}` |
+| POST | `/chat/<n>/prepare` | Optional `cid` only (§6.1a) | 200 or 202, preparation status |
 | POST | `/chat/<n>/voice/warm` | Optional `cid`, `text`, `over` (§6.2) | 200 or 202, preparation status |
 | POST | `/chat/<n>/voice/heard` | `cid`, `mid`, `turn_end_s`, `total_s` (§6.4) | 200 |
 | POST | `/chat/<n>/voice/position` | `cid`, `reply`, `before`, `heard`, `cut`, `cut_heard`, `why` (§6.5) | 200 |

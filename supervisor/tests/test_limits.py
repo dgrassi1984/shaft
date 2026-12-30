@@ -52,7 +52,7 @@ class LimitsTest(unittest.TestCase):
     def test_tool_writers_serialize_read_modify_write(self):
         import threading
         entered, release = threading.Event(), threading.Event()
-        real = core._tool_settings
+        real = core._read_tool_settings
         def read(name):
             result = real(name)
             if threading.current_thread().name == "first-writer":
@@ -66,7 +66,7 @@ class LimitsTest(unittest.TestCase):
                 answers.append("saved")
             except core.StaleSetting:
                 answers.append("stale")
-        with mock.patch.object(core, "_tool_settings", side_effect=read):
+        with mock.patch.object(core, "_read_tool_settings", side_effect=read):
             first = threading.Thread(target=write, args=("web",), name="first-writer")
             second = threading.Thread(target=write, args=("telegram",))
             first.start()

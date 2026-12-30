@@ -296,6 +296,16 @@ time, never relying on a check made a moment before; as in a voice session, the 
 changed since, with the time, comes with the message.
 Telegram, other typed API channels, non-streamed requests and paused instances use a new process for each reply.
 
+With `SHAFT_PREPARE_TYPED` on, the native apps ask for [typed preparation](app-api.md#61a-post-appv1chatnprepare--prepare-a-typed-reply)
+when the operator starts writing. Web chat sends no such request. The web server posts the conversation's system
+messages to `/v1/chat/warm` with `typed: true` on the web channel. The API skips busy instances and older agents.
+Preparation builds the prompt, reads unwritten conversations and warms the memory index without opening a model
+session or holding Talk. A reply can join its own preparation. A scheduled cycle stays due while preparation runs.
+A message in another conversation stops it, and one that takes 60 s is stopped. It is skipped when the reply would come
+from the local model, which may have to be loaded first. It does not hold back a restart or a wake.
+The first typed reply to reuse a process prepared before the request arrived has `prepared: true` in
+`reply_timings.jsonl`. The stream omits this field.
+
 **Voice session.** A spoken, streamed turn (`"voice": true`, `"stream": true`) is answered by its conversation's
 warm process: the instance's agent (`answer --loop`) is started at the conversation's first spoken turn and kept up
 between turns, so its broker, its model session (Codex: one session for the conversation, not one per turn) and its
@@ -374,7 +384,14 @@ Only the reply's last step is its `content`: text written before a tool call is 
 call cut off at its token limit is dropped when the call is asked again (`retry`), as the instance drops it. A `voice`
 request's stream is the same stream with extra chunks in between: each has an empty delta and a top-level
 `shaft_event`. Typed streams with `X-Shaft-Channel: web` also carry `status` events, including `started` once the reply holds the instance,
-and `said` events.
+`writing` and `said` events.
+
+**Text while it is written.** Each piece of text the model writes in a typed `web` reply is sent at once as `writing`.
+The chat shows it as the answer so far (`reply.answer`). It may still be a working line: when a tool call follows, a
+`writing` event with `again` takes it out of the answer, and `said` shows it above the status line. A reply stopped or cut off while it was
+writing keeps the text that was on screen. The instance reads it with a line under it saying that it was cut off, and why.
+`SHAFT_LIVE_TEXT=off` holds the text until the step ends. It does not change what counts as the answer: the text before a
+tool call that is skipped as a repeat is a working line either way.
 
 **Working lines.** On a typed turn from the web UI or Telegram (`X-Shaft-Channel: web|telegram`), the system message
 the API adds tells the instance that its narration is shown while it works: before its tools run it writes one short
@@ -393,6 +410,7 @@ announcement, and says plainly when it corrects it. The chat keeps only that mes
 | `shaft_event.type` | Fields | Sent |
 |---|---|---|
 | `draft` | `text` | each piece of text the model writes, as it arrives, before the step is known to be the answer |
+| `writing` | `text`, `again` | typed `web` streams, with `SHAFT_LIVE_TEXT`: each piece of text as it arrives, before the step is known to be the answer. `again: true`: the text of this step was not the answer (a tool call follows, or the model is asked again) |
 | `said` | `text` | a step's whole text, once it went on to call a tool (narration): `voice` and typed `web` streams |
 | `step_end` | `answer` (bool) | after a step's drafts: `true` when that text is the answer (its whole text then comes as `content`), `false` when the step went on to call a tool (narration) or the model call was cut off at its token limit and asked again (that text is discarded) |
 | `status` | `phase`, `detail` | each status of the reply, the wait for a running cycle included |
@@ -717,6 +735,12 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   before the table, `<!-- columns: 30% 50% 20% -->` and a blank line, each a share of the text width. Other
   Markdown readers ignore the comment. The web view and the Word export use the widths too. A comment whose number of widths
   differs from the table's columns, or whose widths add up to more than 100%, does not apply and shows as text.
+  The editor's toolbar stays in sight while the document scrolls. Its footnote button (x¹, or ⌥⌘F) puts a number at the
+  caret and opens its note at the end of the document. Click the number to go to the note, and the note's number to
+  come back. Notes are numbered by their place in the text. Deleting the number deletes its note. Cutting and
+  pasting it takes the note along. In the file a footnote is `[^1]` in the text and `[^1]: The note.` below; the label
+  need not match the number shown. A bracketed number such as `[3]` is ordinary text. The Word and Google Docs exports
+  make real footnotes; print and PDF put the notes at the end of the document.
   **History** lists saved versions newest first, with their author, time and the number of lines added and removed.
   Select a version to read its Markdown. **Changes** shows its diff against the previous version. **Restore this
   version** asks before saving an older version as the current document. If the file changed since you opened the
@@ -1246,7 +1270,9 @@ set by `SHAFT_APP_API_FIXTURES`.
   in its card, and the **🎙** beside it does the same with the answer already dictating. A selection quotes part of a
   reply: on the Mac with **↩ Reply** / **+ Quote** and its 🎙 beside the selection, on iPhone and iPad with **Quote…**.
   The answer is the conversation's own draft, so **Open Chat** shows it in the composer and **Close** keeps it there;
-  **Send** (Cmd-Enter) sends it to that conversation and marks it read. A thread that has ended has no Reply.
+  **Send** sends it to that conversation and marks it read. On a hardware keyboard, Return or Cmd-Return sends and
+  Shift- or Option-Return adds a line. Return on the on-screen keyboard adds a line. A thread that has ended has no Reply.
+  The same Return, Shift-Return and Option-Return keys work when typing an **Other…** answer to a choice question.
 - **🎙 beside every Reply and Comment (apps).** Wherever a Reply or a Comment button shows over a message, a card, a
   selection, a comment thread or an artifact, a microphone stands beside it: it does the same and starts dictating
   into the new answer or comment at once (the selection and long-press menus offer **Dictate Reply** and

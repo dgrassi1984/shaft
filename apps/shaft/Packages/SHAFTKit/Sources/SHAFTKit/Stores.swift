@@ -2156,6 +2156,13 @@ public final class ChatStore {
         return result
     }
 
+    public func prepareTyped(_ event: TypedPreparation.Event, speaking: Bool) {
+        guard let client, TypedPreparation.shared.shouldAsk(event, server: client.credential.baseURL,
+            instance: instance, ref: ref, writable: canWrite && content?.archived != true,
+            replying: feed?.reply != nil, speaking: speaking) else { return }
+        Task { [instance, ref] in await client.prepareTyped(instance, cid: ref.seenID) }
+    }
+
     private var canWrite: Bool {
         guard owner?.draftWritesAllowed == true else { return false }
         switch ref {

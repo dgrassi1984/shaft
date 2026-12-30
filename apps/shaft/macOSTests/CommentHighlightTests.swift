@@ -164,4 +164,40 @@ struct CommentHighlightTests {
         #expect(CommentHighlight.threads(in: URL(string: "https://example.com/c1")) == nil)
         #expect(CommentHighlight.threads(in: nil) == nil)
     }
+
+    @Test func aPassageSpanningAFootnoteReferenceMarksBothSidesAndKeepsPlainText() throws {
+        let source = "Rome fell[^1] in 476.\n\n[^1]: Western Empire.\n"
+        let out = try check(source, "Rome fell in 476")
+        #expect(out.contains("[~~Rome fell~~](shaft-comment:c1)[¹](shaft-footnote:1)[~~&#32;in 476~~](shaft-comment:c1)"))
+
+        let inNote = try check(source, "Western Empire")
+        #expect(inNote.contains("1. [~~Western Empire~~](shaft-comment:c1)."))
+
+        let inTable = "| a[^1] b | c |\n|---|---|\n| 1 | 2 |\n\n[^1]: Note.\n"
+        let markedTable = try check(inTable, "a b")
+        #expect(markedTable.contains("[~~a~~](shaft-comment:c1)[¹](shaft-footnote:1)[~~&#32;b~~](shaft-comment:c1)"))
+    }
+
+    @Test func anAnchorForTheSecondWordInAFootnoteMarksOnlyThatWord() throws {
+        let source = "A[^x]\n\n[^x]: N N"
+        let rendered = RenderedText.plain(source) as NSString
+        let range = rendered.range(of: "N", options: .backwards)
+        let anchor = try #require(Anchoring.anchor(in: rendered as String, range: range))
+        let marked = CommentHighlight.marked(source, threads: [try make("c1", anchor: anchor)])
+        #expect(RenderedText.plain(marked) == rendered as String)
+        #expect(marked.hasSuffix("1. N [~~N~~](shaft-comment:c1)"))
+    }
+
+    @Test func lookalikeFootnoteLinksKeepTheirWordsInTheSourceMap() throws {
+        let source = "[important](shaft-footnote:abc) [important](shaft-footnote:1) important"
+            + " [²](shaft-footnote:1) ²[^x]\n\n[^x]: Note"
+        let rendered = RenderedText.plain(source) as NSString
+        for word in ["important", "²"] {
+            let range = rendered.range(of: word, options: .backwards)
+            let anchor = try #require(Anchoring.anchor(in: rendered as String, range: range))
+            let marked = CommentHighlight.marked(source, threads: [try make("c1", anchor: anchor)])
+            #expect(marked.contains("[~~\(word)~~](shaft-comment:c1)"))
+            #expect(RenderedText.plain(marked) == rendered as String)
+        }
+    }
 }

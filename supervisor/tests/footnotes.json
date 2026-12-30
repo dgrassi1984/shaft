@@ -1,0 +1,150 @@
+{
+ "about": "Footnotes read the same on the web, in the apps and in Word: supervisor/web_md.py and SHAFTKit's Footnotes.swift are both tested on these. body: the text without its notes, each reference as the number shown; notes: each note's own Markdown, in the order shown.",
+ "cases": [
+  {
+   "name": "two notes, numbered by first reference, not by label",
+   "markdown": "A[^b] and B[^a].\n\n[^a]: Alpha.\n[^b]: Beta.\n",
+   "body": "A⟦1⟧ and B⟦2⟧.\n\n",
+   "notes": [
+    "Beta.",
+    "Alpha."
+   ]
+  },
+  {
+   "name": "bracketed numbers are never footnotes",
+   "markdown": "See [3], [12] and [^1].\n\n[^1]: Note.\n\n[3] Rossi, 1999.\n",
+   "body": "See [3], [12] and ⟦1⟧.\n\n\n[3] Rossi, 1999.\n",
+   "notes": [
+    "Note."
+   ]
+  },
+  {
+   "name": "a reference without its note stays as written",
+   "markdown": "Text[^1] here.\n",
+   "body": "Text[^1] here.\n",
+   "notes": []
+  },
+  {
+   "name": "a note nobody references stays as written",
+   "markdown": "Text.\n\n[^1]: Orphan.\n",
+   "body": "Text.\n\n[^1]: Orphan.\n",
+   "notes": []
+  },
+  {
+   "name": "the same note twice keeps one number",
+   "markdown": "A[^x], B[^y], C[^x].\n\n[^x]: X.\n[^y]: Y.\n",
+   "body": "A⟦1⟧, B⟦2⟧, C⟦1⟧.\n\n",
+   "notes": [
+    "X.",
+    "Y."
+   ]
+  },
+  {
+   "name": "code is left alone",
+   "markdown": "`[^1]` and [^1].\n\n```\n[^1] [^2]\n[^2]: no\n```\n\n[^1]: Note with `[^1]` code.\n",
+   "body": "`[^1]` and ⟦1⟧.\n\n```\n[^1] [^2]\n[^2]: no\n```\n\n",
+   "notes": [
+    "Note with `[^1]` code."
+   ]
+  },
+  {
+   "name": "an escaped reference is text",
+   "markdown": "A \\[^1] B[^1].\n\n[^1]: Note.\n",
+   "body": "A \\[^1] B⟦1⟧.\n\n",
+   "notes": [
+    "Note."
+   ]
+  },
+  {
+   "name": "a note of several paragraphs",
+   "markdown": "A[^1].\n\n[^1]: First\n    line.\n\n    Second.\n\nAfter.\n",
+   "body": "A⟦1⟧.\n\n\nAfter.\n",
+   "notes": [
+    "First\nline.\n\nSecond."
+   ]
+  },
+  {
+   "name": "a lazy line belongs to its note",
+   "markdown": "A[^1].\n\n[^1]: First\nlazy.\n\nAfter.\n",
+   "body": "A⟦1⟧.\n\n\nAfter.\n",
+   "notes": [
+    "First\nlazy."
+   ]
+  },
+  {
+   "name": "a one-word note and an address are notes, not link definitions",
+   "markdown": "A[^1] B[^2].\n\n[^1]: Smith\n[^2]: https://example.com\n",
+   "body": "A⟦1⟧ B⟦2⟧.\n\n",
+   "notes": [
+    "Smith",
+    "https://example.com"
+   ]
+  },
+  {
+   "name": "an empty note",
+   "markdown": "A[^1].\n\n[^1]:\n",
+   "body": "A⟦1⟧.\n\n",
+   "notes": [
+    ""
+   ]
+  },
+  {
+   "name": "a note that references another",
+   "markdown": "A[^1].\n\n[^2]: Second.\n[^1]: See[^2].\n",
+   "body": "A⟦1⟧.\n\n",
+   "notes": [
+    "See⟦2⟧.",
+    "Second."
+   ]
+  },
+  {
+   "name": "the first of two notes with one label counts",
+   "markdown": "A[^1].\n\n[^1]: One.\n[^1]: Two.\n",
+   "body": "A⟦1⟧.\n\n[^1]: Two.\n",
+   "notes": [
+    "One."
+   ]
+  },
+  {
+   "name": "labels match whatever their case",
+   "markdown": "A[^Note].\n\n[^note]: N.\n",
+   "body": "A⟦1⟧.\n\n",
+   "notes": [
+    "N."
+   ]
+  },
+  {
+   "name": "followed by a parenthesis it is still a note",
+   "markdown": "A[^1](see).\n\n[^1]: N.\n",
+   "body": "A⟦1⟧(see).\n\n",
+   "notes": [
+    "N."
+   ]
+  },
+  {
+   "name": "in tables, headings, lists and quotes",
+   "markdown": "# T[^1]\n\n- i[^2]\n\n> q[^3]\n\n| a[^4] | b |\n| --- | --- |\n| c | d |\n\n[^1]: 1\n[^2]: 2\n[^3]: 3\n[^4]: 4\n",
+   "body": "# T⟦1⟧\n\n- i⟦2⟧\n\n> q⟦3⟧\n\n| a⟦4⟧ | b |\n| --- | --- |\n| c | d |\n\n",
+   "notes": [
+    "1",
+    "2",
+    "3",
+    "4"
+   ]
+  },
+  {
+   "name": "a note holding a list and fenced code",
+   "markdown": "A[^1].\n\n[^1]: Intro.\n\n    - x\n    - y\n\n    ```\n    code\n\n    more\n    ```\n",
+   "body": "A⟦1⟧.\n\n",
+   "notes": [
+    "Intro.\n\n- x\n- y\n\n```\ncode\n\nmore\n```"
+   ]
+  },
+  {
+   "name": "indented code is not a note",
+   "markdown": "A[^1].\n\n    [^1]: code\n",
+   "body": "A[^1].\n\n    [^1]: code\n",
+   "notes": []
+  }
+ ]
+}

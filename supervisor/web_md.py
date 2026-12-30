@@ -3,7 +3,7 @@ journals — rendered so that it reads as they meant it, and never runs as marku
 
 Safety, the one rule: nothing the text holds reaches the page unescaped. The pieces that must not be escaped twice
 (code spans, backslash escapes, links) are cut out first and kept as finished, escaped HTML behind placeholders;
-everything else is escaped whole before any emphasis is applied; links go only to http(s) and mailto; images become
+everything else is escaped whole before any emphasis is applied; external links go only to http(s) and mailto; images become
 links (the page's CSP loads no image from elsewhere); alignment is a class (the CSP allows no inline style).
 
 Blocks: ATX headings (# is the page's h2: the page has its own h1), paragraphs with hard breaks (two trailing spaces
@@ -12,13 +12,21 @@ fenced code (``` or ~~~, with its language), tables (with alignment), horizontal
 or following the last numbered item outside code interrupt paragraphs. A paragraph or list item
 written as one line of points, "Lead: a · b · c", is its lead over a bullet list of the points. Inline: `code`, **bold** /
 __bold__, *em* / _em_, ~~strike~~, [links](https://…), <https://…> and bare https:// addresses, \\escapes.
+Referenced GFM footnotes use generated fragment IDs and render after the body. Their numbers and back links
+are omitted from comment anchor text.
 """
 from __future__ import annotations
 
+import hashlib
 import html
 import re
+from bisect import bisect_right
+from collections import ChainMap
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from functools import reduce
+from heapq import merge
+from html.parser import HTMLParser
 from operator import add
 
 from .web_pages import Html, clean
@@ -43,10 +51,32 @@ def esc(s: str) -> str:
 
 def render(text: str) -> Html:
     """The whole text, as the page shows it."""
-    src = _FRONT_MATTER.sub("", _source(str(text)), count=1)
+    source = _source(str(text))
+    src = _FRONT_MATTER.sub("", source, count=1)
+    body, notes = footnotes(src)
     references: dict[str, str] = {}
-    lines = _numbered_sections(src.split("\n"), references)
-    return Html(f'<div class="md">{_blocks(lines, references)}</div>')
+    content = _blocks(_numbered_sections(body.split("\n"), references), references)
+    if notes:
+        key = hashlib.sha256(source.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+        seen = set()
+
+        def ref(match: re.Match) -> str:
+            n = match[1]
+            first = f' id="fnref-{key}-{n}"' if n not in seen else ""
+            seen.add(n)
+            return f'<sup class="fnref"><a{first} href="#fn-{key}-{n}">{n}</a></sup>'
+
+        rendered = [content, '<section class="footnotes"><hr><ol>']
+        for n, note in enumerate(notes, 1):
+            local: dict[str, str] = {}
+            lines = _numbered_sections(note.split("\n"), local if "]:" in note else None)
+            blocks = _blocks(lines, ChainMap(local, references) if local else references)
+            back = f'<a class="fnback" href="#fnref-{key}-{n}" aria-label="Back to the text">↩</a>'
+            blocks = blocks[:-4] + back + "</p>" if blocks.endswith("</p>") else blocks + back
+            rendered.append(f'<li id="fn-{key}-{n}">{blocks}</li>')
+        rendered.append("</ol></section>")
+        content = _FN_RENDERED.sub(ref, "".join(rendered))
+    return Html(f'<div class="md">{content}</div>')
 
 
 def _source(text: str) -> str:
@@ -56,7 +86,7 @@ def _source(text: str) -> str:
 # -- inline ----------------------------------------------------------------------------------------------------------
 _CODE = re.compile(r"(`+)(.+?)(?<!`)\1(?!`)", re.S)
 _ESCAPE = re.compile(r"\\([!-/:-@\[-`{-~])")
-_AUTOLINK = re.compile(r"<((?:https?://|mailto:)[^\s<>]+)>")
+_AUTOLINK = re.compile(r"<((?:https?://|mailto:)[^\s<>" + OPEN + CLOSE + r"]+)>")
 # The destination never holds a placeholder (a code span or an autolink cut out before): it would expand inside
 # href="…" and break out of the attribute (W16, review 2026-10-24). _BARE excludes them the same way.
 _URL = r"[^\s()<>" + OPEN + CLOSE + r"]"
@@ -65,7 +95,7 @@ _LINK_TEXT = r"(!?)\[((?:[^\[\]]|\[[^\[\]]*\])*)\]"
 _LINK = re.compile(_LINK_TEXT + r"\(\s*<?(" + _DESTINATION + r")>?"
                    r"(?:\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)")
 _REFERENCE = re.compile(_LINK_TEXT + r"(?:\[([^\[\]]*)\])?")
-_DEFINITION = re.compile(r"^ {0,3}\[((?:\\.|[^\\\[\]]){1,999})\]:[ \t]*(?:<([^<>\s]*)>|(" + _DESTINATION + r"))"
+_DEFINITION = re.compile(r"^ {0,3}\[(?!\^)((?:\\.|[^\\\[\]]){1,999})\]:[ \t]*(?:<([^<>\s]*)>|(" + _DESTINATION + r"))"
                          r"""(?:[ \t]+(?:"(?:\\.|[^\\"])*"|'(?:\\.|[^\\'])*'|\((?:\\.|[^\\()])*\)))?[ \t]*$""")
 _BARE = re.compile(r"(?<![\w/@=\"'])(https?://[^\s<>" + OPEN + CLOSE + r"]+)")
 _STRONG = (re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*"), re.compile(r"(?<![\w_])__(?=\S)(.+?)(?<=\S)__(?![\w_])"))
@@ -73,11 +103,35 @@ _EM = (re.compile(r"(?<![*\w])\*(?=[^\s*])(.+?)(?<=[^\s*])\*(?![*\w])"),
        re.compile(r"(?<![\w_])_(?=[^\s_])(.+?)(?<=[^\s_])_(?![\w_])"))
 _STRIKE = re.compile(r"~~(?=\S)(.+?)(?<=\S)~~")
 _PLACE = re.compile(OPEN + r"(\d+)" + CLOSE)
+_FN_REF = re.compile(r"\[\^([^\s\[\]\\]+)\]")
+_FN_DEF = re.compile(r"^ {0,3}" + _FN_REF.pattern + ":")
+_FN_MARK = re.compile(OPEN + r"f(\d+)" + CLOSE)
+_FN_RENDERED = re.compile(OPEN + r"r(\d+)" + CLOSE)
+_FN_MARK_SPLIT = re.compile("(" + OPEN + r"r\d+" + CLOSE + ")")
+_INLINE_TAG = re.compile(r"<(/?)(b|i|s|code)>")
 
 
 def _anchor(url: str, inner: str) -> str:
     return f'<a href="{esc(url)}" rel="noopener noreferrer" target="_blank">{inner}</a>'
 
+
+
+def _footnote_link(url: str, label: str) -> str:
+    """Keep note links outside the outer link, reopening any inline formatting."""
+    out, tags = [], []
+    for part in _FN_MARK_SPLIT.split(label):
+        if _FN_RENDERED.fullmatch(part):
+            out.append("".join(f"<{tag}>" for tag in tags) + part
+                       + "".join(f"</{tag}>" for tag in reversed(tags)))
+        elif part:
+            opening = "".join(f"<{tag}>" for tag in tags)
+            for match in _INLINE_TAG.finditer(part):
+                if not match[1]:
+                    tags.append(match[2])
+                elif tags and tags[-1] == match[2]:
+                    tags.pop()
+            out.append(_anchor(url, opening + part + "".join(f"</{tag}>" for tag in reversed(tags))))
+    return "".join(out)
 
 def _trim_bare_url(url: str) -> tuple[str, str]:
     tail = ""
@@ -111,7 +165,7 @@ def _reference_key(label: str) -> str:
 
 def _reference_url(match: re.Match, references: dict[str, str], raw: dict[str, str] | None = None) -> str | None:
     image, label, reference = match.groups()
-    if image or label.startswith("^"):
+    if image or label.startswith("^") or reference and reference.startswith("^"):
         return None
     key = reference or label
     if raw:
@@ -142,8 +196,10 @@ def _inline(text: str, links: bool = True, kept: list[str] | None = None,
                 shown = "🖼 " + (inline(label, links=False, kept=kept) if label.strip() else "image")
             if not url.lower().startswith(SCHEMES):        # javascript:, data:, a path: the text only, never a link
                 return keep(shown)
+            if OPEN + "r" in shown:
+                return keep(_footnote_link(url, shown))
             return keep(_anchor(url, shown))
-        s = _LINK.sub(lambda m: link(*m.groups()), s)
+        s = _LINK.sub(lambda m: m[0] if m[2].startswith("^") and _FN_REF.fullmatch(f"[{m[2]}]") else link(*m.groups()), s)
         if references:
             def reference(m: re.Match) -> str:
                 url = _reference_url(m, references, raw)
@@ -154,6 +210,8 @@ def _inline(text: str, links: bool = True, kept: list[str] | None = None,
             url, tail = _trim_bare_url(m[1])
             return keep(_anchor(url, esc(url))) + tail
         s = _BARE.sub(bare, s)
+    if "[^" in s:
+        s = _FN_REF.sub(lambda m: keep(esc(m[0])), s)
     s = esc(s)
     for rx in _STRONG:
         s = rx.sub(r"<b>\1</b>", s)
@@ -162,11 +220,11 @@ def _inline(text: str, links: bool = True, kept: list[str] | None = None,
         s = rx.sub(r"<i>\1</i>", s)
     while _PLACE.search(s):                               # a kept piece may hold another (a link's label)
         s = _PLACE.sub(lambda m: kept[int(m[1])], s)
-    return s
+    return s.replace(OPEN + "f", OPEN + "r") if OPEN + "f" in s else s
 
 
 _DOT = re.compile(r"[ \t]+·[ \t]+")
-_PAREN = re.compile(r"\([^()]*\)")
+_PAREN = re.compile(r"[()]")
 MIN_POINTS = 3                     # "a · b" is a pair of facts on one line, not a list
 
 
@@ -178,6 +236,8 @@ def points(text: str) -> tuple[str, list[str]] | None:
 
 
 def _points(text: str, references: dict[str, str]) -> tuple[str, list[str]] | None:
+    if not (first := _DOT.search(text)) or not _DOT.search(text, first.end()):
+        return None
     shielded = list(text)
     for rx in (_CODE, _LINK, _AUTOLINK):
         for m in rx.finditer(text):
@@ -186,9 +246,18 @@ def _points(text: str, references: dict[str, str]) -> tuple[str, list[str]] | No
         for m in _REFERENCE.finditer(text):
             if _reference_url(m, references) is not None:
                 shielded[m.start():m.end()] = "x" * (m.end() - m.start())
+    opens, asides = [], []
+    for m in _PAREN.finditer("".join(shielded)):
+        if m[0] == "(":
+            opens.append(m.start())
+        elif opens:
+            start = opens.pop()
+            while asides and asides[-1][0] > start:
+                asides.pop()
+            asides.append((start, m.end()))
+    for start, end in asides:
+        shielded[start:end] = "x" * (end - start)
     s = "".join(shielded)
-    while m := _PAREN.search(s):                          # innermost first, so nested asides are shielded whole
-        s = s[:m.start()] + "x" * (m.end() - m.start()) + s[m.end():]
     cuts = [m.span() for m in _DOT.finditer(s)]
     if len(cuts) < MIN_POINTS - 1:
         return None
@@ -200,13 +269,16 @@ def _points(text: str, references: dict[str, str]) -> tuple[str, list[str]] | No
     return (lead, items) if lead[:-1].strip() and all(items) else None
 
 
-def plain(text: str, page: bool = False) -> str:
+def plain(text: str, page: bool = False, source: str = "") -> str:
     """One line of Markdown as the page shows its text: what an anchor quoting the rendered document must match. The
     line's block syntax goes as the page drops it (a quote's >, a heading's #, a list marker; a task box is its ☐ or
     ☑; a table row's cells are tab-separated, as comments.js walks a table), then its inline Markdown. `page`: a line
     of points (points()) as the page lays it out too, its lead and each point on a line of its own, as comments.js
-    walks a list; without it the line stays one line of text (a rail entry, the terminal panel)."""
-    line = clean(str(text)).replace(OPEN, "").replace(CLOSE, "").strip()
+    walks a list; without it the line stays one line of text (a rail entry, the terminal panel). `source`: the text
+    the line is from. Only a footnote with a note there is dropped; any other [^x] is text."""
+    line = clean(str(text)).replace(OPEN, "").replace(CLOSE, "")
+    indented = line.startswith(("    ", "\t"))
+    line = line.strip()
     while _QUOTE.match(line):
         line = _QUOTE.sub("", line, count=1).strip()
     if (m := _HEAD.match(line)) and m[2] is not None:
@@ -216,7 +288,13 @@ def plain(text: str, page: bool = False) -> str:
         if t := _TASK.match(line):
             line = ("☑ " if t[1] != " " else "☐ ") + line[t.end():]
     elif line.startswith("|") or line.endswith("|"):
-        return "\t".join(plain(cell) for cell in _cells(line))
+        return "\t".join(plain(cell, source=source) for cell in _cells(line))
+    if "[^" in line and not indented and (noted := _noted(source)):
+        marker = _FN_DEF.match(line)
+        if marker and marker[1].casefold() in noted:
+            line = line[marker.end():].lstrip(" \t")
+        line = _replace_spans(line, ((start, end, "") for start, end, label in _inline_footnotes(line)
+                                     if label.casefold() in noted))
     if page and (dotted := points(line)):
         return "\n".join(plain(part) for part in [dotted[0], *dotted[1]])
     return html.unescape(re.sub(r"<[^>]*>", "", inline(line)))
@@ -225,8 +303,19 @@ def plain(text: str, page: bool = False) -> str:
 def first_line(text: str, quotes: bool = True) -> str:
     """The first line of a text as the page shows it (plain): a line of a list, a rail entry, a push. A fence's
     marker, a rule and a table's separator row are not text; `quotes=False` skips quoted lines too (the operator's
-    quote of what they answer is not their message)."""
-    for line in _text_lines(str(text).splitlines()):
+    quote of what they answer is not their message). A footnote's number is not text either; where there is nothing
+    else, its note is."""
+    text = str(text)
+    if "[^" in text:
+        body, notes = footnotes(_source(text))
+        for part in (body, *notes) if notes else ():
+            if shown := _first_line(_FN_MARK.sub("", part), quotes):
+                return shown
+    return _first_line(text, quotes)
+
+
+def _first_line(text: str, quotes: bool) -> str:
+    for line in _text_lines(text.splitlines()):
         if not line.strip() or _FENCE.match(line) or _HR.match(line) or _TABLE_SEP.match(line) and "-" in line:
             continue
         if not quotes and _QUOTE.match(line):
@@ -238,7 +327,13 @@ def first_line(text: str, quotes: bool = True) -> str:
 
 def plain_lines(text: str) -> list[str]:
     """Source lines as read by the document anchor walker."""
-    return [plain(line, page=True) for line in _text_lines(_source(str(text)).split("\n"))]
+    source = _source(str(text))
+    if "[^" in source:
+        walker = _AnchorText()
+        walker.feed(str(render(source)))
+        walker.close()
+        return "".join(walker.text).split("\n")
+    return [plain(line, page=True) for line in _text_lines(source.split("\n"))]
 
 
 def _text_lines(lines: list[str]) -> Iterator[str]:
@@ -254,6 +349,39 @@ def _text_lines(lines: list[str]) -> Iterator[str]:
         _blocks(parsed, references, hide=lambda index: hidden.add(origins[index] + start))
     return (line for i, line in enumerate(lines) if i not in hidden)
 
+
+
+class _AnchorText(HTMLParser):
+    """Read the rendered text with the same separators as comments.js."""
+    def __init__(self):
+        super().__init__()
+        self.text: list[str] = []
+        self.skip = ""
+        self.cell = False
+
+    def handle_starttag(self, tag, attrs):
+        if self.skip:
+            return
+        if tag in ("sup", "a"):
+            cls = dict(attrs).get("class")
+            if (tag, cls) in (("sup", "fnref"), ("a", "fnback")):
+                self.skip = tag
+        if tag in {"p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "pre", "tr", "blockquote", "br"}:
+            self.text.append("\n")
+        if tag == "tr":
+            self.cell = False
+        if tag in ("th", "td"):
+            if self.cell:
+                self.text.append("\t")
+            self.cell = True
+
+    def handle_endtag(self, tag):
+        if tag == self.skip:
+            self.skip = ""
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.text.append(data)
 
 def _code_text(s: str) -> str:
     s = s.replace("\n", " ")
@@ -286,6 +414,301 @@ def _starts_block(line: str) -> bool:
 
 def _fence_close(fence: str) -> re.Pattern:
     return re.compile(r"^ {0,3}" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}\s*$")
+
+
+
+# Offsets refer to the original source, including when a note's lines are dedented.
+@dataclass
+class _Footnote:
+    label: str
+    start: int
+    end: int
+    label_start: int
+    lines: list[tuple[int, str, int]]
+
+    @property
+    def text(self) -> str:
+        return "\n".join(line for _, line, _ in self.lines)
+
+
+def _footnote_lines(text: str) -> list[tuple[int, str, int]]:
+    return [(m.start(), m[1], m.end()) for m in re.finditer(r"([^\r\n]*)(?:\r\n|[\r\n]|$)", text) if m[0]]
+
+
+def _replace_spans(text: str, spans: Iterator[tuple[int, int, str]]) -> str:
+    pieces = []
+    pos = 0
+    for start, end, value in spans:
+        pieces.extend((text[pos:start], value))
+        pos = end
+    return "".join(pieces) + text[pos:] if pieces else text
+
+
+_FN_INLINE = re.compile(r"\\[^\n]|" + "`+|" + _FN_REF.pattern)
+_BACKTICKS = re.compile("`+")
+
+
+def _inline_footnotes(text: str) -> Iterator[tuple[int, int, str]]:
+    """Find references in an inline block. An unmatched backtick run is text."""
+    runs: dict[int, list[int]] = {}
+    if "`" in text:
+        for tick in _BACKTICKS.finditer(text):
+            runs.setdefault(len(tick[0]), []).append(tick.start())
+    pos = 0
+    while match := _FN_INLINE.search(text, pos):
+        pos = match.end()
+        if match[1] is not None:
+            yield match.start(), pos, match[1]
+        elif match[0][0] == "`":
+            size = len(match[0])
+            candidates = runs.get(size, ())
+            following = bisect_right(candidates, match.start())
+            if following < len(candidates):
+                pos = candidates[following] + size
+
+
+def _note(lines: list[tuple[int, str, int]], i: int, marker: re.Match) -> tuple[int, _Footnote]:
+    start, line, end = lines[i]
+    content = line[marker.end():].lstrip(" \t")
+    body = [(start + len(line) - len(content), content, end)]
+    i += 1
+    pending = []
+    close = None
+
+    def paragraph(text: str) -> bool:
+        nonlocal close
+        if close is not None:
+            if close.match(text):
+                close = None
+            return False
+        if fence := _FENCE.match(text):
+            close = _fence_close(fence[2])
+            return False
+        return bool(text.strip() and not _starts_block(text) and not _ITEM.match(text)
+                    and not _HEAD.match(text) and not _DEFINITION.match(text) and not _FN_DEF.match(text)
+                    and not text.startswith(("    ", "\t")))
+
+    lazy = paragraph(content)
+    while i < len(lines):
+        at, line, stop = lines[i]
+        if not line.strip():
+            pending.append((at, "", stop))
+            i += 1
+            continue
+        indent = re.match(r"^(?: {4}| {0,3}\t)", line)
+        if indent:
+            pad = indent.end()
+        elif not pending and lazy and paragraph(line) and not _is_note_table(lines, i):
+            pad = 0
+        else:
+            break
+        content = line[pad:]
+        body.extend(pending)
+        pending.clear()
+        body.append((at + pad, content, stop))
+        end = stop
+        lazy = paragraph(content) if indent else True
+        i += 1
+    return i - len(pending), _Footnote(marker[1], start, end, start + marker.start(1), body)
+
+
+def _is_note_table(lines: list[tuple[int, str, int]], i: int) -> bool:
+    return i + 1 < len(lines) and "|" in lines[i][1] and "-" in lines[i + 1][1] and bool(
+        _TABLE_SEP.match(lines[i + 1][1]))
+
+
+def _scan_footnotes(lines: list[tuple[int, str, int]], definitions: bool = True
+                    ) -> tuple[list[_Footnote], list[tuple[int, int, str]]]:
+    notes, refs, inline = [], [], []
+    containers: list[int] = []             # 0 is a quote, positive values are list content columns
+    close = None
+
+    def flush() -> None:
+        if not inline:
+            return
+        if any("[^" in line for _, line in inline):
+            text = "\n".join(line for _, line in inline)
+            row = offset = 0
+            for start, end, label in _inline_footnotes(text):
+                while start >= offset + len(inline[row][1]) + 1:
+                    offset += len(inline[row][1]) + 1
+                    row += 1
+                at = inline[row][0] - offset
+                refs.append((at + start, at + end, label))
+        inline.clear()
+
+    i = 0
+    while i < len(lines):
+        at, line, _ = lines[i]
+        rest = line
+        depth = 0
+        for pad in containers:
+            if pad == 0:
+                quote = _QUOTE.match(rest)
+                if not quote:
+                    break
+                rest = rest[quote.end():]
+            elif rest.strip():
+                if not rest.startswith(" " * pad):
+                    break
+                rest = rest[pad:]
+            depth += 1
+        if depth != len(containers):
+            del containers[depth:]
+            close = None
+            flush()
+        if close is not None:
+            if close.match(rest):
+                close = None
+            i += 1
+            continue
+        while len(containers) < MAX_DEPTH:
+            if quote := _QUOTE.match(rest):
+                containers.append(0)
+                rest = rest[quote.end():]
+            elif (item := _ITEM.match(rest)) and len(item[1]) <= 3 and item[4].strip() and (
+                    not inline or not item[2][0].isdigit() or item[2][:-1] == "1"
+                    or depth != len(containers) or len(rest) == len(line)):
+                flush()
+                containers.append(item.start(4))
+                rest = item[4]
+            else:
+                break
+        marker = _FN_DEF.match(rest)
+        if marker and definitions and not containers:
+            flush()
+            i, note = _note(lines, i, marker)
+            notes.append(note)
+            continue
+        at += len(line) - len(rest)
+        if fence := _FENCE.match(rest):
+            close = _fence_close(fence[2])
+            flush()
+        elif not rest.strip() or rest.startswith(("    ", "\t")) or _HR.match(rest):
+            flush()
+        elif (head := _HEAD.match(rest)) and head[2] is not None:
+            flush()
+            inline.append((at + head.start(2), head[2]))
+            flush()
+        elif marker or _DEFINITION.match(rest):
+            flush()
+            if marker:
+                inline.append((at + marker.end(), rest[marker.end():]))
+                flush()
+        else:
+            inline.append((at, rest))
+        i += 1
+    flush()
+    return notes, refs
+
+
+def _noted(text: str) -> set[str]:
+    """The labels that have a note in this text."""
+    if "[^" not in text:
+        return set()
+    return {note.label.casefold() for note in _scan_footnotes(_footnote_lines(_source(text)))[0]}
+
+
+def footnotes(text: str) -> tuple[str, list[str]]:
+    """Return Markdown body and ordered notes, with numbered internal reference markers."""
+    if "[^" not in text:
+        return text, []
+    definitions, refs = _scan_footnotes(_footnote_lines(text))
+    first: dict[str, _Footnote] = {}
+    for note in definitions:
+        first.setdefault(note.label.casefold(), note)
+    numbers: dict[str, int] = {}
+    order: list[_Footnote] = []
+
+    def marks(refs: list[tuple[int, int, str]]) -> Iterator[tuple[int, int, str]]:
+        for start, end, label in refs:
+            key = label.casefold()
+            if key not in first:
+                continue
+            if key not in numbers:
+                numbers[key] = len(order) + 1
+                order.append(first[key])
+            yield start, end, f"{OPEN}f{numbers[key]}{CLOSE}"
+
+    body_marks = list(marks(refs))
+    notes = []
+    for note in order:
+        source = note.text
+        _, refs = _scan_footnotes(_footnote_lines(source), definitions=False)
+        notes.append(_replace_spans(source, marks(refs)))
+    removed = [(note.start, note.end, "") for note in definitions
+               if note.label.casefold() in numbers and first[note.label.casefold()] is note]
+    return _replace_spans(text, merge(body_marks, removed)), notes
+
+
+def _merge_footnotes(base: str, theirs: str, mine: str) -> tuple[str, str, list[str]]:
+    """Lift concurrent additions out of the line merge and rename collisions."""
+    sources = [_scan_footnotes(_footnote_lines(text)) if "[^" in text else ([], [])
+               for text in (base, theirs, mine)]
+    existing = {note.label.casefold() for note in sources[0][0]}
+
+    def additions(notes: list[_Footnote]) -> list[_Footnote]:
+        return [note for note in notes if note.label.casefold() not in existing]
+
+    def first(notes: list[_Footnote]) -> dict[str, _Footnote]:
+        result = {}
+        for note in notes:
+            result.setdefault(note.label.casefold(), note)
+        return result
+
+    their_notes, my_notes = additions(sources[1][0]), additions(sources[2][0])
+    other, ours = first(their_notes), first(my_notes)
+    if not other or not ours:
+        return theirs, mine, []
+    collisions = [label for label, note in ours.items() if label in other and note.text != other[label].text]
+    if collisions:
+        mine_refs = list(sources[2][1])
+        used = {note.label.casefold() for notes, _ in sources for note in notes}
+        for side, (notes, refs) in enumerate(sources):
+            used.update(label.casefold() for _, _, label in refs)
+            for note in notes:
+                _, note_refs = _scan_footnotes(note.lines, definitions=False)
+                used.update(label.casefold() for _, _, label in note_refs)
+                if side == 2:
+                    mine_refs.extend(note_refs)
+
+        renames = {}
+        number = 1
+        for label in collisions:
+            while str(number) in used:
+                number += 1
+            renames[label] = str(number)
+            number += 1
+
+        edits = [(start + 2, end - 1, renames[label.casefold()]) for start, end, label in mine_refs
+                 if label.casefold() in renames]
+        edits.extend((note.label_start, note.label_start + len(note.label), renames[note.label.casefold()])
+                     for note in my_notes if note.label.casefold() in renames)
+        mine = _replace_spans(mine, sorted(edits))
+        my_notes = additions(_scan_footnotes(_footnote_lines(mine))[0])
+        ours = first(my_notes)
+
+    def lift(text: str, notes: list[_Footnote]) -> str:
+        lifted = _replace_spans(text, ((note.start, note.end, "") for note in notes))
+        if lifted.strip() and not text[notes[-1].end:].strip():
+            return lifted.rstrip("\r\n") + ("\r\n" if lifted.endswith("\r\n") else "\n")
+        return lifted
+
+    added = [theirs[note.start:note.end] for note in their_notes]
+    added.extend(mine[note.start:note.end] for note in my_notes
+                 if (key := note.label.casefold()) not in other or note is not ours[key])
+    return lift(theirs, their_notes), lift(mine, my_notes), added
+
+
+def _append_footnotes(text: str, notes: list[str]) -> str:
+    definitions, _ = _scan_footnotes(_footnote_lines(text))
+    end = definitions[-1].end if definitions else len(text)
+    suffix = text[end:]
+    prefix = text[:end].rstrip("\r\n")
+    newline = "\r\n" if "\r\n" in text or "\r\n" in notes[0] else "\n"
+    block = (newline * 2).join(note.rstrip("\r\n") for note in notes)
+    return (prefix + newline * 2 if prefix else "") + block + (
+        newline * 2 + suffix.lstrip("\r\n") if suffix.strip() else newline)
 
 
 def _numbered_sections(lines: list[str], references: dict[str, str] | None = None,
@@ -510,7 +933,7 @@ def _table(rows: list[str], seps: str, references: dict[str, str], widths: list[
     head = [_inline(cell, references=references) for cell in _cells(rows[0])]
     cls = lambda k: f' class="al-{align[k]}"' if k < len(align) and align[k] else ""
     ths = "".join(f"<th{cls(k)}>{x}</th>" for k, x in enumerate(head))
-    labels = [html.unescape(re.sub(r"<[^>]*>", "", x)) for x in head]
+    labels = [html.unescape(re.sub(r"<[^>]*>", "", _FN_RENDERED.sub("", x) if OPEN + "r" in x else x)) for x in head]
     trs = []
     for r in rows[1:]:
         cells = _cells(r)

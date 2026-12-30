@@ -962,10 +962,29 @@ def _tool_settings(name: str) -> dict:
     folder — never in the instance's config.env, which the instance can change (set_config): it must not widen
     its own access."""
     try:
-        data = json.loads((SUP_DIR / "tools" / f"{name}.json").read_text())
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
+        return _read_tool_settings(name)
+    except ToolSettingsError:
         return {}
+
+
+class ToolSettingsError(ValueError):
+    """The operator's tool settings cannot be read."""
+
+
+def _read_tool_settings(name: str) -> dict:
+    path = SUP_DIR / "tools" / f"{name}.json"
+    try:
+        data = json.loads(path.read_text())
+    except FileNotFoundError:
+        if not path.is_symlink():
+            return {}
+        raise ToolSettingsError(f"the operator's tool settings cannot be read ({path}: missing link target)") from None
+    except (OSError, ValueError, RecursionError) as e:
+        reason = f"{path}: {type(e).__name__}: {e}"
+        raise ToolSettingsError(f"the operator's tool settings cannot be read ({reason})") from None
+    if not isinstance(data, dict):
+        raise ToolSettingsError(f"the operator's tool settings cannot be read ({path}: expected a JSON object)")
+    return data
 
 
 class StaleSetting(ValueError):
@@ -995,14 +1014,41 @@ def _update_tool_settings(name: str, *, expect: dict | None = None, **changes) -
     _modify_tool_settings(name, change)
 
 
+GRANT_ROWS = ("mail", "mail_watch", "gdrive", "gdocs", "apple_reminders", "gchat", "meetings", "shortcuts",
+              "messenger", "calendar", "ssh")
+
+
+def _check_replaced(path: Path, was: dict, now: dict) -> None:
+    """A grant is changed from what was understood of it: one that was not understood would be lost."""
+    for key, old in was.items():
+        if old is None or now.get(key) == old or key == "printing" and old is True:     # True: before printers had names
+            continue
+        wrong = ""
+        if key in GRANT_ROWS:
+            wrong = "" if isinstance(old, list) and all(isinstance(r, dict) for r in old) else "a list of objects"
+        elif key == "printing":
+            wrong = "" if isinstance(old, list) and all(isinstance(r, str) for r in old) else "a list of names"
+        elif key == "shared":
+            wrong = "" if isinstance(old, str) or isinstance(old, list) and all(isinstance(r, (str, dict)) for r in old) \
+                else "a list of folders"
+        elif key in ("browser_tabs", "screen"):
+            never = old.get("never", []) if isinstance(old, dict) else None
+            wrong = "" if isinstance(never, list) and all(isinstance(v, str) for v in never) else "an object"
+        if wrong:
+            raise ToolSettingsError(f"the operator's tool settings cannot be read ({path}: {key} must be {wrong})")
+
+
 def _modify_tool_settings(name: str, change) -> None:
     """Read, change in place (`change(data)`) and write this instance's tool settings under one lock: a change computed
     from what another writer is replacing meanwhile can never land (the read and the write are one step)."""
     import tempfile
     path = SUP_DIR / "tools" / f"{name}.json"
     with config_lock(path):
-        data = _tool_settings(name)
+        data = _read_tool_settings(name)
+        _tools_off(name, data)
+        was = dict(data)
         change(data)
+        _check_replaced(path, was, data)
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{name}-")
         try:
@@ -1013,26 +1059,66 @@ def _modify_tool_settings(name: str, change) -> None:
             Path(tmp).unlink(missing_ok=True)
 
 
+def _set_grant_rows(name, setting, rows, was, named, read, *fields, before_write=None):
+    """Store `rows`. With `was` (`read(name)` as the caller had it), only what the caller changed is applied to what is
+    stored by now: a row it took away goes, one it put or changed goes in, any other stays as stored. A row it put or
+    changed, or grants again as it was (`named`), must still be as the caller read it: otherwise nothing is stored, or
+    a send right or write access taken away in those seconds would come back, or a grant that is off be reported on."""
+    def key(row):
+        if not fields:
+            return row if isinstance(row, str) else None
+        if isinstance(row, dict) and all(f in row and (row[f] is None or isinstance(row[f], str)) for f in fields):
+            return tuple(row[f] for f in fields)
+        return None
+
+    def by_key(some):
+        found = {}
+        for row in some:
+            found.setdefault(key(row), row)
+        return found
+
+    def change(data):
+        nonlocal rows
+        if was is not None:
+            old, new, now = by_key(was), by_key(rows), by_key(read(name))     # read under the lock: what `data` holds
+            put = {k: row for k, row in new.items() if row != old.get(k) or named is not None and k == key(named)}
+            if any(now.get(k) not in (old.get(k), row) for k, row in put.items()):
+                raise StaleSetting(f"{name}'s access changed meanwhile. Nothing was changed: try again.")
+            put = {k: row for k, row in put.items() if now.get(k) != row}
+            drop = (old.keys() - new.keys()) | put.keys()
+            current = data.get(setting)
+            rows = ([row for row in (current if isinstance(current, list) else []) if key(row) not in drop]
+                    + list(put.values()))
+        if before_write is not None:
+            before_write(rows)
+        data[setting] = rows or None
+
+    _modify_tool_settings(name, change)
+    return rows
+
+
 def tool_access(name: str) -> tuple[set[str], dict[str, Path]]:
     """(tools switched off, shared folders), read once and together for a process that keeps them while it runs. A file
     that is there and cannot be read raises: `_tool_settings` reads it as empty, which is every tool switched on."""
-    path = SUP_DIR / "tools" / f"{name}.json"
-    try:
-        data = json.loads(path.read_text())
-    except FileNotFoundError:
-        data = {}
-    except (OSError, ValueError) as e:
-        raise ValueError(f"the operator's tool settings cannot be read ({path}: {type(e).__name__}: {e})") from None
-    off = (data.get("off") or []) if isinstance(data, dict) else None
+    data = _read_tool_settings(name)
+    return _tools_off(name, data), {e["label"]: Path(e["path"]) for e in _shared_entries(data.get("shared"))}
+
+
+def _tools_off(name: str, data: dict) -> set[str]:
+    off = data.get("off")
+    if off is None:
+        return set()
     if not isinstance(off, list) or not all(isinstance(tool, str) for tool in off):
-        raise ValueError(f"the operator's tool settings are not as SHAFT writes them ({path})")
-    return set(off), {e["label"]: Path(e["path"]) for e in _shared_entries(data.get("shared"))}
+        raise ToolSettingsError(f"the operator's tool settings cannot be read ({SUP_DIR / 'tools' / f'{name}.json'}: "
+                                "off must be a list of strings)")
+    return set(off)
 
 
 def disabled_tools(name: str) -> set[str]:
     """Supervisor tools the operator switched off for this instance (`shaft tools <name> off <tool>`): an
     instance must not switch a tool that costs the operator money (delegate_coding) back on for itself."""
-    return set(_tool_settings(name).get("off", []))
+    off = _tool_settings(name).get("off")
+    return {tool for tool in off if isinstance(tool, str)} if isinstance(off, list) else set()
 
 
 # -- the operator's folders an instance may read ---------------------------------------------------------------
@@ -1145,15 +1231,15 @@ def mail_grants(name: str) -> list[dict]:
             and isinstance(g.get("account"), str) and isinstance(g.get("label"), str)] if isinstance(raw, list) else []
 
 
-def set_mail_grants(name: str, grants: list[dict]) -> list[dict]:
+def set_mail_grants(name: str, grants: list[dict], *, was: list[dict] | None = None,
+                    named: dict | None = None) -> list[dict]:
     """One row per account/label: a later row for the same label replaces the earlier one (its draft flag with it)."""
     keep: dict[tuple[str, str], dict] = {}
     for g in grants:
         keep[(g["account"], g["label"])] = {"account": g["account"], "label": g["label"],
                                             **({"draft": True} if g.get("draft") is True else {})}
     result = list(keep.values())
-    _update_tool_settings(name, mail=result or None)
-    return result
+    return _set_grant_rows(name, "mail", result, was, named, mail_grants, "account", "label")
 
 
 def mail_watch(name: str) -> list[dict]:
@@ -1199,7 +1285,8 @@ def gdrive_grants(name: str) -> list[dict]:
             and g.get("reach") in ("own", "all")] if isinstance(raw, list) else []
 
 
-def set_gdrive_grants(name: str, grants: list[dict]) -> list[dict]:
+def set_gdrive_grants(name: str, grants: list[dict], *, was: list[dict] | None = None,
+                      named: dict | None = None) -> list[dict]:
     from . import google
     keep: dict[str, dict] = {}
     for g in grants:
@@ -1207,8 +1294,7 @@ def set_gdrive_grants(name: str, grants: list[dict]) -> list[dict]:
             raise ValueError("a Drive grant needs a Google account alias and reach own or all")
         keep[g["account"]] = {"account": g["account"], "reach": g["reach"]}
     result = list(keep.values())
-    _update_tool_settings(name, gdrive=result or None)
-    return result
+    return _set_grant_rows(name, "gdrive", result, was, named, gdrive_grants, "account")
 
 
 # -- the Google Docs an instance may propose changes to (gdoc_edit.py) ------------------------------------------------
@@ -1294,9 +1380,10 @@ def apple_reminders_grants(name: str) -> list[dict]:
                  and isinstance(g.get("name"), str)}.values())
 
 
-def set_apple_reminders_grants(name: str, grants: list[dict]) -> None:
+def set_apple_reminders_grants(name: str, grants: list[dict], *, was: list[dict] | None = None,
+                               named: dict | None = None) -> None:
     result = list({g["list"]: {"list": g["list"], "name": g["name"]} for g in grants}.values())
-    _update_tool_settings(name, apple_reminders=result or None)
+    _set_grant_rows(name, "apple_reminders", result, was, named, apple_reminders_grants, "list")
 
 
 def printing_lock(name: str):
@@ -1328,7 +1415,8 @@ def gchat_grants(name: str) -> list[dict]:
             and google.ALIAS_RE.fullmatch(g["account"])] if isinstance(raw, list) else []
 
 
-def set_gchat_grants(name: str, grants: list[dict]) -> list[dict]:
+def set_gchat_grants(name: str, grants: list[dict], *, was: list[dict] | None = None,
+                     named: dict | None = None) -> list[dict]:
     from . import google
     keep: dict[str, dict] = {}
     for g in grants:
@@ -1336,8 +1424,7 @@ def set_gchat_grants(name: str, grants: list[dict]) -> list[dict]:
             raise ValueError("a Chat grant needs a Google account alias")
         keep[g["account"]] = {"account": g["account"], **{k: True for k in ("send", "signed") if g.get(k) is True}}
     result = list(keep.values())
-    _update_tool_settings(name, gchat=result or None)
-    return result
+    return _set_grant_rows(name, "gchat", result, was, named, gchat_grants, "account")
 
 
 def meetings_grants(name: str) -> list[dict]:
@@ -1348,7 +1435,8 @@ def meetings_grants(name: str) -> list[dict]:
                  and google.ALIAS_RE.fullmatch(g["account"]))] if isinstance(raw, list) else []
 
 
-def set_meetings_grants(name: str, grants: list[dict]) -> list[dict]:
+def set_meetings_grants(name: str, grants: list[dict], *, was: list[dict] | None = None,
+                        named: dict | None = None) -> list[dict]:
     from . import google
     if any(not isinstance(g, dict) or "account" not in g or (g["account"] is None and len(g) != 1) for g in grants):
         raise ValueError("a meetings grant needs an account or explicit null")
@@ -1358,8 +1446,7 @@ def set_meetings_grants(name: str, grants: list[dict]) -> list[dict]:
     if any(not isinstance(alias, str) or not google.ALIAS_RE.fullmatch(alias) for alias in aliases if alias is not None):
         raise ValueError("a meetings grant needs a Google account alias")
     result = [{"account": alias} for alias in dict.fromkeys(aliases)]
-    _update_tool_settings(name, meetings=result or None)
-    return result
+    return _set_grant_rows(name, "meetings", result, was, named, meetings_grants, "account")
 
 
 # -- the operator's Shortcuts an instance may run (supervisor/shortcuts.py) ------------------------------------------
@@ -1373,7 +1460,8 @@ def shortcut_grants(name: str) -> list[dict]:
             and ID_RE.fullmatch(g["id"])] if isinstance(raw, list) else []
 
 
-def set_shortcut_grants(name: str, grants: list[dict]) -> list[dict]:
+def set_shortcut_grants(name: str, grants: list[dict], *, was: list[dict] | None = None,
+                        named: dict | None = None) -> list[dict]:
     from .shortcuts import ID_RE
     keep: dict[str, dict] = {}
     for g in grants:
@@ -1382,9 +1470,15 @@ def set_shortcut_grants(name: str, grants: list[dict]) -> list[dict]:
         keep[g["id"]] = {"id": g["id"], "name": str(g.get("name") or g["id"])}
     result = list(keep.values())
     from . import allowances
-    allowances.keep_access(name, "confirm", {g["id"] for g in result})   # first: a grant given back starts with none
-    _update_tool_settings(name, shortcuts=result or None)
-    return result
+    if was is not None:
+        was = [{**g, "name": g.get("name") or g["id"]} for g in was]
+
+    def keep_access(rows):
+        # A grant given back starts with no allowances.
+        allowances.keep_access(name, "confirm", {g["id"] for g in rows if isinstance(g, dict)
+                                                and isinstance(g.get("id"), str) and ID_RE.fullmatch(g["id"])})
+
+    return _set_grant_rows(name, "shortcuts", result, was, named, shortcut_grants, "id", before_write=keep_access)
 
 
 def claude_notes(name: str) -> bool:
@@ -1471,7 +1565,8 @@ def printer_grants(name: str) -> list[str]:
     return list(dict.fromkeys(p for p in raw if _valid_printer_name(p)))
 
 
-def set_printer_grants(name: str, names: list[str]) -> list[str]:
+def set_printer_grants(name: str, names: list[str], *, was: list[str] | None = None,
+                       named: str | None = None) -> list[str]:
     if isinstance(names, (str, bytes)):
         raise ValueError("printer grants must be a list of printer names")
     result: list[str] = []
@@ -1482,8 +1577,7 @@ def set_printer_grants(name: str, names: list[str]) -> list[str]:
         if p not in seen:
             seen.add(p)
             result.append(p)
-    _update_tool_settings(name, printing=result or None)
-    return result
+    return _set_grant_rows(name, "printing", result, was, named, printer_grants)
 
 
 def printing_enabled(name: str) -> bool:
@@ -1585,7 +1679,8 @@ def messenger_grants(name: str) -> list[dict]:
             and isinstance(g.get("chat"), str) and g["chat"]] if isinstance(raw, list) else []
 
 
-def set_messenger_grants(name: str, grants: list[dict]) -> list[dict]:
+def set_messenger_grants(name: str, grants: list[dict], *, was: list[dict] | None = None,
+                         named: dict | None = None) -> list[dict]:
     from .messengers import ALL, APPS
     keep: dict[tuple[str, str], dict] = {}
     for g in grants:
@@ -1594,8 +1689,7 @@ def set_messenger_grants(name: str, grants: list[dict]) -> list[dict]:
         keep[(g["app"], g["chat"])] = {"app": g["app"], "chat": g["chat"], "id": str(g.get("id") or ALL),
                                        "name": str(g.get("name") or g["chat"])}
     result = list(keep.values())
-    _update_tool_settings(name, messenger=result or None)
-    return result
+    return _set_grant_rows(name, "messenger", result, was, named, messenger_grants, "app", "chat")
 
 
 def messenger_lock(name: str):
@@ -1635,15 +1729,15 @@ def calendar_grants(name: str) -> list[dict]:
             and isinstance(g.get("calendar"), str) and g["calendar"]] if isinstance(raw, list) else []
 
 
-def set_calendar_grants(name: str, grants: list[dict]) -> list[dict]:
+def set_calendar_grants(name: str, grants: list[dict], *, was: list[dict] | None = None,
+                        named: dict | None = None) -> list[dict]:
     keep: list[dict] = []
     for g in grants:
         g = {"account": g["account"], "calendar": g["calendar"], "name": g.get("name") or g["calendar"],
              **({"write": True} if g.get("write") is True else {})}
         if not any((k["account"], k["calendar"]) == (g["account"], g["calendar"]) for k in keep):
             keep.append(g)
-    _update_tool_settings(name, calendar=keep or None)
-    return keep
+    return _set_grant_rows(name, "calendar", keep, was, named, calendar_grants, "account", "calendar")
 
 
 # -- an instance's own keys ---------------------------------------------------------------------------
@@ -1869,8 +1963,17 @@ def _write_secrets(root: Path, store: dict) -> None:
 
 
 def set_tool(name: str, tool: str, on: bool) -> set[str]:
-    off = disabled_tools(name) - {tool} if on else disabled_tools(name) | {tool}
-    _update_tool_settings(name, off=sorted(off))
+    off: set[str] = set()
+
+    def change(data: dict) -> None:
+        off.update(_tools_off(name, data))
+        if on:
+            off.discard(tool)
+        else:
+            off.add(tool)
+        data["off"] = sorted(off)
+
+    _modify_tool_settings(name, change)
     return off
 
 

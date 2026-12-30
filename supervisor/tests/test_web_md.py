@@ -1,6 +1,7 @@
 """The web UI's Markdown (web_md.py): what instances write reads as they meant it, and never runs as markup."""
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 import unittest
@@ -12,6 +13,57 @@ def md(text: str) -> str:
     out = str(web_md.render(text))
     assert out.startswith('<div class="md">') and out.endswith("</div>")
     return out[len('<div class="md">'):-len("</div>")]
+
+
+class FootnotesTest(unittest.TestCase):
+    def test_shared_vectors(self):
+        cases = json.loads(Path(__file__).with_name("footnotes.json").read_text())["cases"]
+        for case in cases:
+            with self.subTest(case["name"]):
+                body, notes = web_md.footnotes(case["markdown"])
+                def shown(text):
+                    return web_md._FN_MARK.sub(r"⟦\1⟧", text)
+                self.assertEqual(shown(body), case["body"])
+                self.assertEqual([shown(note) for note in notes], case["notes"])
+                self.assertEqual(md(case["markdown"]).count('class="fnback"'), len(notes))
+
+    def test_link_ids_and_escaping(self):
+        hostile = '"><img/src=x/onerror=alert(1)>'
+        source = f'First[^{hostile}] and again[^{hostile}].\n\n[^{hostile}]: <script>bad</script>'
+        out = md(source)
+        first = re.search(r'<sup class="fnref"><a id="fnref-([0-9a-f]{16})-1" href="#fn-\1-1">1</a></sup>', out)
+        self.assertIsNotNone(first)
+        key = first[1]
+        self.assertIn(f'<sup class="fnref"><a href="#fn-{key}-1">1</a></sup>', out)
+        self.assertIn(f'<section class="footnotes"><hr><ol><li id="fn-{key}-1"><p>&lt;script&gt;bad&lt;/script&gt;', out)
+        self.assertIn(f'<a class="fnback" href="#fnref-{key}-1" aria-label="Back to the text">↩</a></p>', out)
+        for raw in ("<img", "<script", "target=", "style="):
+            self.assertNotIn(raw, out)
+        self.assertNotIn(f"fn-{key}-1", md(source.replace("First", "Second")))
+
+    def test_reference_links_with_numeric_labels_unchanged(self):
+        self.assertEqual(md("See [3] and [12].\n\n[3]: https://example.com"),
+                         '<p>See <a href="https://example.com" rel="noopener noreferrer" target="_blank">3</a>'
+                         ' and [12].</p>')
+
+    def test_container_definitions_and_code_are_literal(self):
+        source = (
+            "A[^x].\n\n> [^x]: Quote.\n\n- item\n  [^x]: List.\n\n- ~~~\n  [^x]\n  ~~~\n\n"
+            "    [^x]: Code.\n\n[^x]: ~~~\n    within [^x]\n\nOutside[^x]."
+        )
+        out = md(source)
+        self.assertEqual(out.count('class="fnref"'), 2)
+        for literal in ("[^x]: Quote.", "[^x]: List.", "[^x]: Code.", "within [^x]"):
+            self.assertIn(literal, out)
+        self.assertIn("within [^x]</code></pre>", out)
+
+    def test_table_responsive_label_and_dotted_prose(self):
+        source = ("| Header[^label:thing] | Other |\n| --- | --- |\n| Cell | Other |\n\n"
+                  "Lead: one[^label:thing] · two · three\n\n[^label:thing]: Note.")
+        out = md(source)
+        self.assertIn('<td data-label="Header">Cell</td>', out)
+        self.assertIn("<p>Lead:</p><ul><li>one<sup", out)
+        self.assertEqual(out.count('class="fnref"'), 2)
 
 
 class QuoteAnswerTest(unittest.TestCase):
@@ -282,7 +334,10 @@ class InlineTest(unittest.TestCase):
                 "- ```md\n  [hidden]: https://example.org\n  [r]\n  ```\n\n"
                 "[^1]: footnote")
         source = body + "\n\n[r]: https://example.org\n[x]: https://example.org"
-        self.assertEqual(md(source), md(body.replace("[visible][r]", "[visible](https://example.org)")))
+        def without_key(text):
+            return re.sub(r"(fn(?:ref)?-)[0-9a-f]{16}-", r"\g<1>KEY-", md(text))
+
+        self.assertEqual(without_key(source), without_key(body.replace("[visible][r]", "[visible](https://example.org)")))
 
     def test_reference_links_render_in_headings_tables_and_dotted_prose(self):
         source = ("# [Heading][r]\n\n| [Header][r] |\n| --- |\n| [Cell][r] |\n\n"

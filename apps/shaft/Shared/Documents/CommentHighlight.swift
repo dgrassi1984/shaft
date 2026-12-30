@@ -1,5 +1,10 @@
 import Foundation
 import SHAFTKit
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 
 /// The commented passages of a document, marked in its Markdown so the page shows them (spec §5): an anchor names a
 /// passage in the rendered text (§10.2), and each piece of it becomes `[~~piece~~](shaft-comment:c1)` in the source
@@ -50,6 +55,61 @@ enum CommentHighlight {
 /// differ: the selection is found again by its words and its place among their occurrences (the third "X" selected is
 /// the third "X" of the rendered text), never by its offset, which drifted onto a later "X" past a list's markers.
 enum DocumentSelection {
+    /// Removes footnote references and the footnote rule, mapping the selection into the stripped text.
+    static func withoutFootnotes(_ shown: NSAttributedString, selecting range: NSRange) -> (text: String, range: NSRange) {
+        let total = shown.length
+        let start = max(0, min(range.location, total))
+        let end = max(start, min(NSMaxRange(range), total))
+        let raw = shown.string as NSString
+        var out = ""
+        out.reserveCapacity(total)
+        var mappedStart = 0
+        var mappedEnd = 0
+        var sawStart = false
+        var sawEnd = false
+        var outLength = 0
+        shown.enumerateAttributes(in: NSRange(location: 0, length: total)) { attrs, runRange, _ in
+            let runStart = runRange.location
+            let runEnd = NSMaxRange(runRange)
+            let url = (attrs[.link] as? URL) ?? (attrs[.link] as? String).flatMap { URL(string: $0) }
+            let text = raw.substring(with: runRange)
+            #if os(macOS)
+            let isFootnoteRule = attrs[.footnoteRule] as? Bool == true
+            #else
+            let isFootnoteRule = false
+            #endif
+            if isFootnoteRule || Footnotes.referenceNumber(in: url, text: text) != nil {
+                if !sawStart, start <= runEnd {
+                    mappedStart = outLength
+                    sawStart = true
+                }
+                if !sawEnd, end <= runEnd {
+                    mappedEnd = outLength
+                    sawEnd = true
+                }
+                return
+            }
+            if !sawStart, start <= runEnd {
+                mappedStart = outLength + max(0, start - runStart)
+                sawStart = true
+            }
+            if !sawEnd, end <= runEnd {
+                mappedEnd = outLength + max(0, end - runStart)
+                sawEnd = true
+            }
+            out += text
+            outLength += runRange.length
+        }
+        if !sawStart { mappedStart = outLength }
+        if !sawEnd { mappedEnd = outLength }
+        return (out, NSRange(location: mappedStart, length: max(0, mappedEnd - mappedStart)))
+    }
+
+    static func anchor(selecting range: NSRange, in shown: NSAttributedString, rendered: String) -> CommentAnchor? {
+        let (stripped, mapped) = withoutFootnotes(shown, selecting: range)
+        return anchor(selecting: mapped, in: stripped, rendered: rendered)
+    }
+
     static func anchor(selecting range: NSRange, in shown: String, rendered: String) -> CommentAnchor? {
         let text = shown as NSString
         guard range.length > 0, NSMaxRange(range) <= text.length else { return nil }
@@ -142,6 +202,16 @@ private struct SourceMap {
             for range in Self.matches(pattern, in: text) where !inFence[min(range.location, units.count - 1)] {
                 for k in range.location..<NSMaxRange(range) where !inFence[k] { hidden[k] = true }
             }
+        }
+        if let (body, _) = Footnotes.splitDrawn(source) {
+            let start = body.utf16.count + 2
+            for k in start..<(start + Footnotes.rule.utf16.count) { hidden[k] = true }
+        }
+        for range in Self.matches(Footnotes.referencePattern, in: text)
+        where !inFence[range.location] && !inSpan[range.location] {
+            let parts = text.substring(with: range).dropFirst().dropLast().components(separatedBy: "](")
+            guard Footnotes.referenceNumber(in: URL(string: parts[1]), text: parts[0]) != nil else { continue }
+            for k in range.location..<NSMaxRange(range) { hidden[k] = true }
         }
         var entities: [Int: Int] = [:]
         for range in Self.matches(#"&(?:[A-Za-z][A-Za-z0-9]{1,31}|#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6});"#, in: text)
