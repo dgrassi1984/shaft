@@ -83,6 +83,10 @@ struct SpokenTimeline: Sendable {
         /// The one word outside is its own, misheard (`isMisheard`).
         var misheard = false
 
+        /// The words outside sound like the ones due there, also first or last, or more than one: its own voice, or you
+        /// saying nearly the same with it. Words alone do not tell which.
+        var isAlike = false
+
         /// Its own voice: every word matched, but for one misheard.
         var isEcho: Bool { matched > 0 && !endsInCommand && (matched == words || misheard) }
     }
@@ -247,9 +251,19 @@ struct SpokenTimeline: Sendable {
         if match.otherIndices.count == 1, let word = match.otherIndices.first, !isYours[word], word > 0, word < heard.count - 1,
            !played.indices.dropLast().contains(where: { canBe(word - 1, played[$0]) && canBe(word + 1, played[$0 + 1]) }) {
             match.misheard = Self.isMisheard(heard[word], as: played, after: pairs[word - 1], before: pairs[word + 1]) {
-                played[$0].isHeard(in: moment(word))
+                $0.isHeard(in: moment(word))
             }
         }
+        match.isAlike = match.matched > 0 && !match.others.isEmpty && !match.isEcho
+            && !match.otherIndices.contains { isYours[$0] }
+            && Self.runs(match.otherIndices).allSatisfy { run in
+                let after = pairs[run.lowerBound - 1], before = pairs[run.upperBound + 1]
+                return Self.due(after: after, before: before, of: played.count).contains { due in
+                    Self.areMisheard(heard[run].joined(), as: played[due]) {
+                        $0.isHeard(in: min(moment(run.lowerBound).lowerBound, moment(run.upperBound).lowerBound)...moment(run.upperBound).upperBound)
+                    }
+                }
+            }
         var run = 0, last = -2
         for index in match.otherIndices {
             run = index == last + 1 ? run + 1 : 1
@@ -283,13 +297,36 @@ struct SpokenTimeline: Sendable {
     /// With nothing of its own after it, it is yours: a correction comes last. So it is where nothing was due, and where a
     /// word that changes what is said is heard or due (`isYoursAlways`: "martedì" over "mercoledì").
     private static func isMisheard(_ word: String, as played: [Played], after: Int?, before: Int?,
-                                   inTime: (_ played: Int) -> Bool) -> Bool {
+                                   inTime: (Played) -> Bool) -> Bool {
         guard let after, let before, before - after > 1 else { return false }
-        let due = after + 1..<before, own = played[due].map(\.text).joined()
+        return areMisheard(word, as: played[after + 1..<before], inTime: inTime)
+    }
+
+    /// `word` (or a few, joined) sounds like `due`, played then, and nothing there changes what is said.
+    private static func areMisheard(_ word: String, as due: ArraySlice<Played>, inTime: (Played) -> Bool) -> Bool {
+        let own = due.map(\.text).joined()
         // Only its beginning differs: "impossibile" over "possibile".
         guard !word.hasSuffix(own), !own.hasSuffix(word) else { return false }
-        return !played[due].contains(where: \.isValue) && due.allSatisfy(inTime)
+        return !due.contains(where: \.isValue) && due.allSatisfy(inTime)
             && areAlike(letters([word]), letters([own]))
+    }
+
+    /// The words due between two matched ones; one to three of them next to the only one there is.
+    private static func due(after: Int?, before: Int?, of count: Int) -> [Range<Int>] {
+        switch (after, before) {
+        case (let after?, let before?): before - after > 1 ? [after + 1..<before] : []
+        case (let after?, nil): (1...3).map { after + 1..<after + 1 + $0 }.filter { $0.upperBound <= count }
+        case (nil, let before?): (1...3).map { before - $0..<before }.filter { $0.lowerBound >= 0 }
+        case (nil, nil): []
+        }
+    }
+
+    /// `indices`, in order, as runs of consecutive ones.
+    private static func runs(_ indices: [Int]) -> [ClosedRange<Int>] {
+        indices.reduce(into: []) { runs, index in
+            if let last = runs.last, last.upperBound + 1 == index { runs[runs.count - 1] = last.lowerBound...index }
+            else { runs.append(index...index) }
+        }
     }
 
     private static func isYoursAlways(_ word: String) -> Bool {

@@ -1,0 +1,107 @@
+import Foundation
+import Testing
+@testable import SHAFTKit
+
+// Words over the speech that are nearly the ones being played: its own voice misheard, or the operator. They stop nothing
+// and are not lost: the speech waits, they go to the reply under way, and it goes on. Invented text.
+
+private let reply = "3f0c9e21a4b7d658"
+
+private func heard(_ text: String, _ audio: ClosedRange<TimeInterval>, final: Bool = false) -> VoiceInput {
+    .transcript(TranscriptEvent(text: text, isFinal: final, at: audio.upperBound + 0.4, audio: audio))
+}
+
+struct VoiceAlikeTests {
+    /// Speaking since 3; the reply is still under way.
+    private func speaking(_ text: String = "Domani hai la riunione con il gruppo alle nove, poi il pranzo con i colleghi.",
+                          autoSend: Bool = true) -> VoiceTurn {
+        var tuning = testTuning
+        tuning.autoSend = autoSend
+        var turn = VoiceTurn(tuning: tuning, language: .it, instanceName: "Tundra", chunker: { SpeechChunker(language: .it) })
+        _ = turn.run(.start(at: 0), heard("Cosa ho domani", 0.1...0.8, final: true), .submit(at: 1),
+                     .stream(ChatStreamEvent(seq: 0, type: .draft, reply: reply, text: text), at: 2),
+                     .stream(ChatStreamEvent(seq: 0, type: .stepEnd, reply: reply, answer: true), at: 2.1),
+                     .speechStarted(id: 1, at: 3))
+        _ = turn.takeSoundRows()
+        precondition(turn.state == .speaking)
+        return turn
+    }
+    private func ticks(_ turn: inout VoiceTurn, _ from: Double, _ to: Double) -> [VoiceAction] {
+        stride(from: from, through: to, by: 0.1).flatMap { turn.handle(.tick(at: $0)) }
+    }
+
+    /// Bug: its own voice, misheard at the last word, stopped the reply and the work under way.
+    @Test(arguments: [("Domani hai la riunione con il gruppo alle nove, poi il pranzo.", "hai la visione", 3.4...4.8, "visione"),
+                      ("Allora apro la porta grande del garage qui sotto.", "apro la posta", 3.4...4.4, "posta"),
+                      ("We can work together now and see how it goes.", "work to get paid now", 3.5...5, "work to get paid now")]
+          as [(String, String, ClosedRange<TimeInterval>, String)])
+    func theSpeechWaitsAndGoesOnAndTheWordsReachTheReply(_ row: (String, String, ClosedRange<TimeInterval>, String)) {
+        var turn = speaking(row.0)
+        var actions = turn.handle(heard(row.1, row.2, final: true))
+        #expect(actions.first == .holdSpeaking(true))
+        actions += ticks(&turn, row.2.upperBound + 0.5, row.2.upperBound + 5)
+        #expect(actions.filter { $0 == .sendAddition(text: row.3) }.count == 1)
+        #expect(actions.filter { $0 == .holdSpeaking(false) }.count == 1)
+        #expect(!actions.contains(.stopSpeaking) && !actions.contains(.stopReply))
+        #expect(turn.state == .speaking)
+        #expect(turn.takeSoundRows().map(\.kind) == [.add])
+    }
+
+    @Test func aLaterResultThatIsItsOwnVoiceSendsNothing() {
+        var turn = speaking()
+        #expect(turn.handle(heard("la visione con il grippo", 3.6...5.6)).first == .holdSpeaking(true))
+        var actions = turn.handle(heard("la riunione con il gruppo", 3.6...5.6, final: true))
+        #expect(actions.contains(.holdSpeaking(false)))
+        actions += ticks(&turn, 6.1, 11)
+        #expect(!actions.contains(.stopSpeaking) && !actions.contains(.stopReply))
+        #expect(!actions.contains { if case .sendAddition = $0 { true } else if case .send = $0 { true } else { false } })
+        #expect(turn.state == .speaking)
+    }
+
+    @Test func wordsOfYoursAfterThemStopIt() {
+        var turn = speaking()
+        _ = turn.handle(heard("la visione con il grippo", 3.6...5.6))
+        var actions = turn.handle(heard("la visione con il grippo spostala a venerdì", 3.6...7))
+        #expect(actions.contains(.stopSpeaking) && actions.contains(.stopReply) && actions.contains(.holdSpeaking(false)))
+        actions += ticks(&turn, 7.5, 12)
+        #expect(actions.contains(.send(text: "la visione con il grippo spostala a venerdì")))
+    }
+
+    /// The speech is silent and the microphone still hears a voice: it is you.
+    @Test func aVoiceOnceTheSpeechIsSilentStopsIt() {
+        var turn = speaking()
+        _ = turn.handle(heard("hai la visione", 3.4...4.8, final: true))             // held at 5.2
+        #expect(!turn.handle(.voiced(until: 5.4)).contains(.stopSpeaking))             // the last of the speech, on its way
+        #expect(turn.handle(.voiced(until: 6.1)).contains(.stopSpeaking))
+        #expect(ticks(&turn, 6.2, 9).contains(.send(text: "visione")))
+    }
+
+    @Test func sendMakesThemYourTurn() {
+        var turn = speaking()
+        _ = turn.handle(heard("hai la visione", 3.4...4.8, final: true))
+        let actions = turn.handle(.submit(at: 5.3))
+        #expect(actions.contains(.stopSpeaking) && actions.contains(.send(text: "visione")))
+    }
+
+    /// Nothing more will be heard: what was heard is not lost, and the speech does not stay held.
+    @Test func aLostMicrophoneSendsThem() {
+        var turn = speaking()
+        _ = turn.handle(heard("hai la visione", 3.4...4.8, final: true))
+        let actions = turn.handle(.captureUnavailable)
+        #expect(actions.contains(.sendAddition(text: "visione")) && actions.contains(.holdSpeaking(false)))
+        #expect(turn.state == .speaking)
+    }
+
+    /// A day, a number, a word people interrupt with, or a word that sounds like none of its own: yours, as before.
+    @Test(arguments: ["gruppo alle otto", "hai la riunione martedì", "hai la riunione aspetta", "hai la spostala"])
+    func whatSaysSomethingElseStopsIt(text: String) {
+        var turn = speaking()
+        #expect(turn.handle(heard(text, 3.6...6, final: true)).contains(.stopSpeaking))
+    }
+
+    /// Without auto-send nothing would end the wait.
+    @Test func withoutAutoSendTheyStopItAsBefore() {
+        var turn = speaking(autoSend: false)
+        #expect(turn.handle(heard("hai la visione", 3.4...4.8, final: true)).contains(.stopSpeaking))
+    }
+}

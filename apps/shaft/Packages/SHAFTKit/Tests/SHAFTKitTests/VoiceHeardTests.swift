@@ -366,7 +366,7 @@ struct VoiceEchoTests {
 
     /// Yours stay yours beside its own: other words, words people interrupt with, words it left no place for.
     @Test(arguments: ["la sospendi con", "la no con", "la aspetta con", "la riunione spostala", "riunione lunga con",
-                      "hai la riunione lunga con il", "hai la sospendi con il gruppo", "la visione con il grippo alle"])
+                      "hai la riunione lunga con il", "hai la sospendi con il gruppo"])
     func yourWordsAmongItsOwnStopIt(text: String) {
         var turn = speaking()
         #expect(turn.run(heard(text, 3.6...5.2, final: true)).contains(.stopSpeaking))
@@ -377,7 +377,6 @@ struct VoiceEchoTests {
         // Last, after words of its own.
         ("Il pranzo è mercoledì con tutti i colleghi del gruppo.", "il pranzo è martedì", "martedì"),
         ("La riunione con Marta comincia tra poco in sala grande.", "la riunione con Marco", "Marco"),
-        ("Allora apro la porta grande del garage qui sotto.", "apro la posta", "posta"),
         // Between two of them: numbers, days, months, names, "not".
         ("Allora è mercoledì mattina che viene il tecnico.", "è martedì mattina", "è martedì mattina"),
         ("Ci vogliono quindici minuti per arrivare in centro.", "vogliono quattordici minuti", "vogliono quattordici minuti"),
@@ -390,7 +389,6 @@ struct VoiceEchoTests {
         ("Dinner is on Sunday evening with the whole family.", "on Monday evening", "on Monday evening"),
         ("You can come tomorrow with the whole family.", "you can't come tomorrow with the", "can't come tomorrow with the"),
         ("Then please stop here for a moment, all of you.", "please shop here", "please shop here"),
-        ("We can work together now and see how it goes.", "work to get paid now", "work to get paid now"),
         ("Go up to the eleventh floor and ring the bell.", "the twelfth floor", "the twelfth floor"),
         ("You can call Anna now if you still want to.", "call Ann now", "call Ann now"),
         ("Vengo oggi alle 19:30 con tutti i colleghi del gruppo.", "oggi alle 19:45", "19:45"),
@@ -403,7 +401,6 @@ struct VoiceEchoTests {
         ("Three fifths remain after the first round of cuts.", "three sixths remain", "three sixths remain"),
         ("Domani è possibile venire con tutti gli altri.", "è impossibile venire", "è impossibile venire"),
         ("Sono i quarti giorni di fila con la pioggia.", "i quinti giorni", "i quinti giorni"),
-        ("We go to work to help all of the others.", "go toward to", "go toward to"),
         // One wrong word in four or more.
         ("Vengo oggi alle 19:30 con tutti i colleghi del gruppo.", "oggi alle 18:30", "18:30"),
         ("Vengo oggi alle nove e mezza con tutti i colleghi.", "oggi alle otto e mezza con", "otto e mezza con"),
