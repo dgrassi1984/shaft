@@ -858,7 +858,7 @@ def set_paused(name: str | None, enabled: bool, *, reason: str = "the operator",
 
 def update_queued(name: str) -> str | None:
     """When a `shaft update` that found the instance busy was queued, else None. The scheduler runs it once the
-    instance is idle, before any wake (autonomy.serve)."""
+    instance is idle and quiet, before any wake (autonomy.update_jobs)."""
     try:
         return (SUP_DIR / f"update-queued-{name}").read_text().strip() or "?"
     except OSError:

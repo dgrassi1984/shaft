@@ -3,8 +3,10 @@ that comes while the agent is already awake is skipped) and the nightly sleep â€
 silently skipped on 2026-10-13."""
 from __future__ import annotations
 
+import os
 import shutil
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -68,6 +70,31 @@ class WakeTest(unittest.TestCase):
             self.assertTrue(autonomy.updating("y", {}))
             self.assertTrue(autonomy.updating("z", {"update z": None}))
             self.assertFalse(autonomy.updating("z", {}))
+
+    def test_a_queued_update_waits_until_the_operator_has_finished_talking(self):
+        """Bug guarded: one started 18 s after a reply, and the operator's next message waited 2 min 14 s for it."""
+        from supervisor import runner
+        sup = Path(tempfile.mkdtemp(prefix="shaft-update-quiet-"))
+        self.addCleanup(shutil.rmtree, sup, True)
+        with mock.patch.object(core, "SUP_DIR", sup), mock.patch.object(autonomy, "SUP_DIR", sup), \
+                mock.patch.object(runner, "SUP_DIR", sup):
+            starts = lambda: autonomy.update_jobs({}, ["x"], lambda n: "")     # noqa: E731
+            folder, asked = sup / "replying/x", sup / "update-queued-x"
+            core.set_update_queued("x", True)
+            self.assertEqual(starts(), ["x"])                                  # never talked with
+            with runner.Reply("x", "api"):
+                os.utime(folder, (0, 0))                                       # it began long ago; its end counts
+            self.assertEqual(starts(), [])
+            self.assertFalse(autonomy.updating("x", {}))                       # nothing is held back meanwhile
+            ago = time.time() - autonomy.UPDATE_QUIET_S - 1
+            os.utime(folder, (ago, ago))
+            self.assertEqual(starts(), ["x"])
+            self.assertTrue(autonomy.updating("x", {}))
+            os.utime(folder, None)
+            asked.write_text((datetime.now() - timedelta(seconds=autonomy.UPDATE_QUIET_MAX_S + 1)).isoformat())
+            self.assertEqual(starts(), ["x"])                                  # never for ever
+            asked.write_text("?")
+            self.assertEqual(starts(), ["x"])
 
     def test_an_update_that_died_before_taking_the_lock_is_dropped_not_retried(self):
         # Regression (Codex on 784982a): an update child that failed before the lock (e.g. instance_root refusing a
