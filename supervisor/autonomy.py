@@ -431,6 +431,8 @@ def decide_wakes(now: datetime, st: dict, names: list[str], interval_of, awake_o
         if interval is None or (last and now - datetime.fromisoformat(last) < interval):
             continue
         why = awake_of(name)
+        if why and why.startswith("api-warm:typed:"):
+            continue   # still due next tick: a speculative preparation must not spend a wake
         if why:
             skip[name] = why
             continue
@@ -1474,7 +1476,10 @@ def wake(name: str) -> int:
         from . import alongside    # while he talks aloud, it waits for the turn being answered, then starts beside it
         return run_agent(name, "live", ["live"], interactive=False, wait_lock=alongside.talking(name))
     except Busy:
-        log(f"{name}: wake skipped — it is already awake ({_awake(name) or 'another run'})")
+        why = _awake(name)
+        if why.startswith("api-warm:typed:"):   # preparation slipped in after admission: this wake was already recorded
+            return run_agent(name, "live", ["live"], interactive=False, wait_lock=True)
+        log(f"{name}: wake skipped — it is already awake ({why or 'another run'})")
         return 0
 
 

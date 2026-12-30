@@ -26,6 +26,7 @@ away cannot be undone by a held poll without `at`.
 The stream (§6.1): GET /app/v1/chat/<n>/stream?after= is Server-Sent Events of the running reply, from the relay's own
 memory (web_chat.Relay.events), on its own thread of the same server for as long as the reply runs (web.Handler._pour).
 Held, it counts as watching the chat.
+POST /app/v1/chat/<n>/prepare prepares the typed process without receiving a draft (§6.1a).
 POST /app/v1/chat/<n>/voice/warm prepares the conversation's voice process in the background (§6.2).
 POST /app/v1/chat/<n>/voice/heard keeps how long a spoken turn took to be answered aloud (§6.4).
 POST /app/v1/chat/<n>/voice/position keeps where a spoken answer was interrupted (§6.5).
@@ -1616,6 +1617,26 @@ def _stream(req: Request, n: str) -> Response:
                 _held[n] -= 1
     return Response(200, b"", {"Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store"},
                     stream=pour())
+
+
+def _prepare(req: Request, n: str) -> Response:
+    from . import api, surface, web_chat
+    body = _body(req)
+    if set(body) - {"cid"}:
+        raise Refusal(400, "bad_request", "Only cid is accepted.")
+    cid = _str(body, "cid", "")
+    if not api.PREPARE_TYPED or api.TYPED_SESSION_IDLE_S <= 0:
+        return _json(200, {"warming": False, "why": "typed preparation is off"})
+    try:
+        chat = web_chat.target(n, cid, writing=False)
+    except web_chat.Refused:
+        chat = None
+    if not chat or chat.get("state") == "ended":
+        return _json(200, {"warming": False, "why": "there is no open chat"})
+    if chat.get("reply"):
+        return _json(200, {"warming": False, "why": "the conversation has a reply"})
+    threading.Thread(target=web_chat.prepare_typed, args=(chat, surface.of_platform(_platform(req))), daemon=True).start()
+    return _json(202, {"warming": True})
 
 
 VOICE_WARM_CHARS = 4000
@@ -4840,6 +4861,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/chat/{N}/mail-draft", {"POST": _mail_draft}),
     (rf"/chat/{N}/send", {"POST": _send}),
     (rf"/chat/{N}/stream", {"GET": _stream}),
+    (rf"/chat/{N}/prepare", {"POST": _prepare}),
     (rf"/chat/{N}/voice/warm", {"POST": _voice_warm}),
     (rf"/chat/{N}/voice/heard", {"POST": _voice_heard}),
     (rf"/chat/{N}/voice/position", {"POST": _voice_position}),

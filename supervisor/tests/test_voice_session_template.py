@@ -147,6 +147,22 @@ class WarmPreparationTest(unittest.TestCase):
 
         self.respond.side_effect = respond
 
+    def test_typed_prepare_never_opens_a_model_or_hides_a_change_before_send(self):
+        from supervisor import runner
+        self.assertIn(runner.TYPED_PREPARE, Path(talk.__file__).read_bytes())
+        typed = {**request([]), "voice": False}
+        with mock.patch.object(talk, "_open") as opened, \
+                mock.patch.object(talk.memory, "search") as search, \
+                mock.patch.object(talk.recovery, "unwritten_context") as read:
+            held = talk.prepare(self.cfg, self.state, typed, {}, self.client)
+            opened.assert_not_called()
+            search.assert_called_once()
+            read.assert_called_once()
+        (self.root / "memory/facts.md").write_text("The orchard is in Rome.")
+        self.replies(Reply("Sunny."))
+        talk.answer(self.cfg, self.state, self.client, {**request(ASKED), "voice": False}, held)
+        self.assertIn("The orchard is in Rome.", str(self.respond.call_args.args[3]))
+
     def test_typed_replies_keep_their_prompt_across_minutes_and_see_a_change_at_once(self):
         """Bug guarded: the clock written in a typed reply's kept prompt, so that a reply a minute later opened a new
         model session; or a change missed because the prompt had been checked a moment before."""

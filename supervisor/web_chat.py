@@ -1675,6 +1675,27 @@ def _model_body(sel: dict | None) -> dict:
     return {"shaft_model": {"model": sel["model"], "effort": sel.get("effort")}} if sel else {}
 
 
+def _reply_body(chat: dict, surface: dict, *, preparing: bool = False) -> dict:
+    """A preparation has the typed reply's instructions and model, without a turn to answer."""
+    messages = _api_messages(chat, voiced=False) if preparing else _api_messages(chat)
+    if preparing:
+        messages = [m for m in messages if m["role"] == "system"]
+        pick = chat.get("model_once") or chat.get("model")
+    else:
+        pick = chat["reply"].get("model")
+    return {"model": chat["instance"], "messages": messages, "surface": surface, **_model_body(pick),
+            **({"typed": True} if preparing else {"stream": True})}
+
+
+def prepare_typed(chat: dict, surface: dict) -> None:
+    try:
+        status, _ = _post(chat, "warm", _reply_body(chat, surface, preparing=True), timeout=120)
+        if status != 200:
+            log(f"{chat['instance']}: typed session not warmed (API {status})")
+    except (Refused, OSError, http.client.HTTPException) as e:
+        log(f"{chat['instance']}: typed session not warmed ({e})")
+
+
 def warm_voice(chat: dict, text: str = "", over: bool = False, *, changed: bool = False,
                stale: Callable[[], bool] = lambda: False, surface: dict | None = None) -> None:
     """Prepare the voice process with the next reply's request, all but the message to come. `text`: what the operator
@@ -2107,9 +2128,7 @@ def _run(relay: Relay) -> None:
 
     try:
         relay.conn = conn = _api_conn(3600)
-        body = {"model": chat["instance"], "messages": _api_messages(chat), "stream": True,
-                "surface": surface,
-                **_model_body(chat["reply"].get("model"))}
+        body = _reply_body(chat, surface)
         if spoken(chat):                            # the API tells the instance it is heard aloud
             body["voice"] = True
             if relay.in_cowork:                     # ... in Co-work: it answers with a delivery tag

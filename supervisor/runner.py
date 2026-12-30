@@ -2861,6 +2861,8 @@ def _conversation(name: str, root: Path, kind: str, agent_args: list[str], talk_
 
 # -- a warm conversation: one agent process kept between the replies of an API conversation ----------
 WARM_DONE = "request_done"   # the agent's end of one reply in `answer --loop` (template talk.answer_loop)
+# Require the voice-only guard on _open in approved talk.prepare. Older agents open a model on every empty warm.
+TYPED_PREPARE = b'    if request.get("voice") is True and not text and client is not None:\n        try:\n            _open('
 WARM_TAKEN = "request_taken"  # the agent has read the request: from here on a Stop reaches the reply
 WARM_STOP_GRACE_S = 15       # a stopped reply must say it is done within this, or its process is ended
 WARM_POLL_S = 0.2            # how often a preparation looks whether the instance is free
@@ -2890,6 +2892,7 @@ class Warm:
 
     CLOSED = "closed"   # reply(): the session was ended before it took the reply; ask a new one
     BUSY = "busy"       # a warm-up gives way to a session or instance already in use
+    UNSUPPORTED = "unsupported"
     ALREADY = "already"  # a live process has already taken a request
 
     def __init__(self, name: str, kind: str, agent_args: list[str], talk_id: str, model: dict | None = None):
@@ -2914,6 +2917,7 @@ class Warm:
         self.last = time.monotonic()          # when its last reply ended (or it was made)
         self.closed = False
         self.started = 0                      # processes started so far
+        self.prepared_at: float | None = None  # a finished typed preparation, consumed by the first reply
         self.typed = False
         self.idle_s: int | None = None        # typed or Co-work, else the voice default
 
@@ -2970,9 +2974,12 @@ class Warm:
             try:
                 if warming:
                     if self.alive() and not (request.get("text") or request.get("again") or request.get("changed")):
+                        if self.typed:
+                            self.last = time.monotonic()
                         return Warm.ALREADY
-                    self.turn.try_begin_warm(self.talk_id, lambda: not self.wanted and not self.closed
-                                             and not cancelled() and on_wait is not None and on_wait())
+                    key = "typed:" + self.talk_id if self.typed else self.talk_id
+                    self.turn.try_begin_warm(key, lambda: not self.wanted and not self.closed
+                                             and not cancelled() and not self.typed and on_wait is not None and on_wait())
                 else:
                     self.turn.begin(on_wait)
             except Busy:
@@ -2983,12 +2990,18 @@ class Warm:
                 return REFUSED
             token = object()
             try:
+                if warming and self.typed:
+                    talk = (self.turn.before.get("code") or {}).get("shaft/talk.py")
+                    if not isinstance(talk, bytes) or TYPED_PREPARE not in talk:
+                        self.turn.release()
+                        return Warm.UNSUPPORTED
                 if self.typed and self.started and not self.alive():
                     return Warm.CLOSED
                 if self.proc is not None and not self._current():
                     self._end_process("it is stale" if self.alive() else "it had ended")
                 if self.proc is None:
                     self._start()
+                    self.prepared_at = None
                 self.broker.new_reply(retry_plan=self.typed)      # a reply's limits are a run's
                 if self.typed and self.model:
                     self.model.pop("fallback", None)              # an earlier reply's: this one asks the plan again
@@ -3034,6 +3047,8 @@ class Warm:
                 finally:                            # whatever the clean-up met, the instance is let go
                     self.turn.end()
                     self.last = time.monotonic()
+                    if warming and self.typed and self.alive() and self.stopped_at is None:
+                        self.prepared_at = self.last
         finally:
             self.lock.release()
 

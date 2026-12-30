@@ -1229,6 +1229,17 @@ The send starts the reply before it answers, so the stream has it. When the send
 the reply already running: continue it with the `reply` and `after` you hold.
 Keep the source of the drafts played aloud, by step, to report where playback was interrupted (§6.5).
 
+### 6.1a `POST /app/v1/chat/<n>/prepare` — prepare a typed reply
+
+Use the paired device's bearer (§1.2). Send `{}` for Main or `{"cid":"web-example"}` for a thread.
+Only the optional string `cid` is accepted. Any other field, including `text`, returns 400. Never send the draft.
+
+The app asks on composer focus on iPhone and iPad and on the first character on Mac. Further edits can refresh
+the idle timer once a minute per conversation. A 404 disables requests to that server until relaunch.
+
+- 202 `{"warming":true}` accepts the request for background preparation. A busy instance can still skip it.
+- 200 `{"warming":false,"why":"there is no open chat"}` explains a skip. The request creates no conversation.
+
 ### 6.2 `POST /app/v1/chat/<n>/voice/warm` — prepare the voice session
 
 Call when the operator opens voice mode. The server prepares the conversation's process and prompt in the background.
@@ -2732,6 +2743,7 @@ language, an unavailable voice, or a voice another instance holds.
 | POST | `/voices/<n>` | `{"language", "identifier"}`: pick that voice (`by: "operator"`); `{"language", "clear": true}`: no voice for that language; `{"speed": number}`: playback speed (`0.5`–`2.0`, default `1.0`); `{"emotion": bool}`: whether its sentences can have a tone; or `{"hears_manner": bool}`: whether the instance receives spoken-manner notes | 200, the voices object |
 | POST | `/voices/<n>/proposals/<id>` | `{"accept": bool, "reason": str}` (`reason` optional): the instance is told either way, with the reason on a rejection | 200, the voices object |
 | POST | `/voices/report` | `{"platform": "ios" or "macos", "voices": [{identifier, name, language, quality}]}`: the device's installed voices (`AVSpeechSynthesisVoice.speechVoices()`), replacing that platform's list | 200, `{"available": …}` |
+| POST | `/chat/<n>/prepare` | Optional `cid` only (§6.1a) | 200 or 202, preparation status |
 | POST | `/chat/<n>/voice/warm` | Optional `cid`, `text`, `over` (§6.2) | 200 or 202, preparation status |
 | POST | `/chat/<n>/voice/heard` | `cid`, `mid`, `turn_end_s`, `total_s` (§6.4) | 200 |
 | POST | `/chat/<n>/voice/position` | `cid`, `reply`, `before`, `heard`, `cut`, `cut_heard`, `why` (§6.5) | 200 |
