@@ -2351,16 +2351,20 @@ class DocsTest(AppTest):
         """Its answer was lost. Sent again it is in already, also once the instance has written on; the same words typed
         again, after the instance took them out, are a save of their own."""
         url = "/app/v1/docs/wisp/save"
-        self.doc("plan.md", "x b c\n")
-        form = {"path": "plan.md", "base": "a b c\n", "text": "b c a\n", "save_id": "one"}
+        base, instance, mine = "mint dill\n", "mint\n", "dill dill\n"
+        self.assertNotEqual(docs.merge3(base, docs.merge3(base, instance, mine)[0], mine)[0],
+                            docs.merge3(base, instance, mine)[0])
+        self.doc("plan.md", instance)
+        form = {"path": "plan.md", "base": base, "text": mine, "save_id": "one"}
         first = self.get(url, method="POST", data=form)
+        self.assertEqual(first["text"], "dill\n")
         again = self.get(url, method="POST", data=form)
         self.assertEqual({**again, "said": ""}, {**first, "said": ""})
         self.assertEqual(len(self.ran), 1)
         self.doc("plan.md", first["text"] + "instance\n")
         self.assertEqual(self.get(url, method="POST", data=form)["text"], first["text"] + "instance\n")
-        self.doc("plan.md", "a b c\n")
-        self.assertEqual(self.get(url, method="POST", data={**form, "save_id": "two"})["text"], "b c a\n")
+        self.doc("plan.md", base)
+        self.assertEqual(self.get(url, method="POST", data={**form, "save_id": "two"})["text"], mine)
 
     def test_autosave_reports_conflicts_and_refuses_to_create(self):
         url = "/app/v1/docs/wisp/save"
