@@ -484,7 +484,7 @@ public struct VoiceTurn: Sendable {
                 forgetPromoted()
                 if sameAudio == nil, words.hasPrefix(promoted + " ") {
                     moreAdded = added
-                    text = Self.dropping(promoted.split(separator: " ").count, wordsOf: text)
+                    text = more ?? Self.dropping(promoted.split(separator: " ").count, wordsOf: text)
                 }
             }
         }
@@ -615,7 +615,7 @@ public struct VoiceTurn: Sendable {
         if unsureSince != nil, !match.isAlike, !Self.isOnlyNoise(text) {
             if Self.addsToReply(heard.live) == true {
                 unsureSince = nil
-            } else if !Self.isStopWord(heard.live) {            // "stop" waits for its final result, or the pause
+            } else {                                            // also "stop": its final result may never say it
                 log(.barge, heard.live, match, at: event.at)
                 itWasYouAfterAll(at: event.at)
             }
@@ -1467,15 +1467,19 @@ public struct VoiceTurn: Sendable {
             && zip(words, before).allSatisfy { SpokenTimeline.isSame($0, $1) }
         let known = before + sent.split(separator: " ").map(String.init)
         let whole = hasLead && !before.isEmpty && !sent.hasPrefix(lead + " ") ? lead + " " + sent : sent
-        // Each word sent stands for one heard, in order: a second one like it ("nove", then "piove") is new.
+        // Each word sent stands for one heard, in order. One written otherwise is new too: the right one, or one of yours.
+        // Its own ones are known again by what was playing.
         var next = 0
         let new = words.firstIndex { word in
-            let left = known[next...]
-            guard let at = left.firstIndex(of: word) ?? left.firstIndex(where: { SpokenTimeline.isSame(word, $0) }) else { return true }
+            guard let at = known[next...].firstIndex(of: word) else { return true }
             next = at + 1
             return false
         }
-        return (whole, new.map { dropping($0, wordsOf: text) })
+        return (whole, new.map { first in
+            let rest = dropping(first, wordsOf: text, wholeOnly: true)
+            // "visione,stop": written together with one already sent, it is said alone.
+            return wordCount(rest) == words.count - first ? rest : words[first...].joined(separator: " ")
+        })
     }
 
     /// The same after what was taken for a noise: only noises are left out, and before the final result also the very words

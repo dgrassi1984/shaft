@@ -135,13 +135,44 @@ struct VoiceAlikeTests {
         if VoiceTurn.isStopWord(word), before.hasSuffix("kon ") { #expect(actions.contains(.stopReply) && !sent) }
     }
 
+    /// Bugs found in review: a word like the one sent in its place, and one written together with a word already sent.
+    @Test(arguments: [("domani hai la missione", "missione"), ("domani hai la visione,stop", "stop")])
+    func aWordInPlaceOfOneSentIsNotLost(text: String, word: String) {
+        var turn = speaking()
+        _ = turn.handle(heard("domani hai la visione kon", 3...5))
+        _ = ticks(&turn, 5.5, 8)
+        var actions = turn.handle(.transcript(TranscriptEvent(text: text, isFinal: true, at: 8.1, audio: 3...7.6)))
+        actions += ticks(&turn, 8.2, 13)
+        if word == "stop" { #expect(actions.contains(.stopReply)) }
+        #expect(actions.contains(.stopReply) || actions.contains {
+            if case .send(let text) = $0 { text.hasSuffix(word) } else if case .sendAddition(let text) = $0 { text.hasSuffix(word) } else { false }
+        }, "\(actions)")
+    }
+
+    /// The same from a source that does not say when it was said.
+    @Test func aStopWrittenTogetherWithAWordSentStopsItWithoutTimes() {
+        var turn = speaking()
+        _ = turn.handle(.transcript(TranscriptEvent(text: "domani hai la visione kon", isFinal: false, at: 5.4)))
+        #expect(ticks(&turn, 5.5, 8).contains(.sendAddition(text: "visione kon")))
+        #expect(turn.handle(.transcript(TranscriptEvent(text: "domani hai la visione kon,stop", isFinal: true, at: 8.1))).contains(.stopReply))
+    }
+
+    /// Bug found in review: a "stop" not final yet, then a final result without it: nothing stopped.
+    @Test func aStopTakenBackStillStopsIt() {
+        var turn = speaking()
+        _ = turn.handle(heard("domani hai la visione kon", 3...5))
+        #expect(turn.handle(heard("stop", 3...5.4)).contains(.stopReply))
+        _ = turn.handle(heard("domani hai la riunione", 3...5.5, final: true))
+        #expect(!ticks(&turn, 6, 11).contains(.sendAddition(text: "stop")))
+    }
+
     /// Bug found comparing with the rule before: "piove" sounds like the "nove" already sent, and was taken for it.
     @Test func aNewWordLikeOneSentIsNotLost() {
         var turn = speaking()
         _ = turn.handle(heard("kon il gruppo alle nove", 4.7...6.5))
-        #expect(ticks(&turn, 7, 11).contains(.sendAddition(text: "kon il gruppo alle nove")))
-        var actions = turn.handle(.transcript(TranscriptEvent(text: "nove piove", isFinal: true, at: 11.1, audio: 4.7...9)))
-        actions += ticks(&turn, 11.2, 16)
+        #expect(ticks(&turn, 7, 12).contains(.sendAddition(text: "kon il gruppo alle nove")))
+        var actions = turn.handle(.transcript(TranscriptEvent(text: "nove piove", isFinal: true, at: 12.1, audio: 4.7...9)))
+        actions += ticks(&turn, 12.2, 17)
         #expect(actions.contains { if case .send(let text) = $0 { text == "piove" } else if case .sendAddition(let text) = $0 { text == "piove" } else { false } })
     }
 
@@ -191,8 +222,8 @@ struct VoiceAlikeTests {
     @Test(arguments: [false, true]) func aStopBeforeACaptureResetStopsIt(voiced: Bool) {
         var turn = speaking()
         _ = turn.handle(heard("hai la visione kon", 3.4...5))
-        _ = turn.handle(heard("stop", 3.4...5.4))
-        var actions = voiced ? turn.handle(.voiced(until: 6.3)) : []
+        var actions = turn.handle(heard("stop", 3.4...5.4))
+        if voiced { actions += turn.handle(.voiced(until: 6.3)) }
         actions += turn.handle(.captureReset)
         #expect(actions.contains(.stopSpeaking) && actions.contains(.stopReply))
         actions += ticks(&turn, 6.4, 11)
