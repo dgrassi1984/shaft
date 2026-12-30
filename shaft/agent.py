@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import broker, cards, images, loopguard, pausing, surprises
+from . import broker, cards, images, loopguard, notices, pausing, surprises
 from .llm import Client, LLMError, Reply, Truncated
 from .notices import OVERTAKEN, REPEATED, REPEATED_SKIPPED, REPEATED_STOP, TURNS_LEFT
 from .tools import CHECKED_WRITES, Toolbox, coerce_args, for_log
@@ -396,7 +396,11 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
         overtaken = False
         if toolbox.begin_step(len(reply.tool_calls), goes_on=reply.same_turn) and refused:
             last_call, repeats = None, 0      # a write refused until I had seen the file: the same one may be right now
+        ending = False            # the work ends with this answer: of its calls only the first that closes it still runs
         for c in reply.tool_calls:
+            if ending and (stop or c["name"] not in controls or not controls[c["name"]].stops):
+                messages.append({"role": "tool", "tool_call_id": c["id"], "content": REPEATED_SKIPPED})
+                continue
             if pausing.requested():   # 2026-12-18: seven calls of one step ran on for six minutes, the operator waiting
                 pausing.activity(keep=True, phase="paused")
                 pausing.wait_while_paused()
@@ -427,7 +431,8 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
                 if repeats >= REPEAT_LIMIT:
                     messages.append({"role": "tool", "tool_call_id": c["id"], "content": REPEATED_STOP})
                     if not answer_on_repeat and (last or not (wrap_up and close_on_repeat)):   # nothing to close, or it repeated in the turn given to close
-                        return ended("control" if stop else "repeating")
+                        ending = True
+                        continue
                     stuck = True
                     continue
                 messages.append({"role": "tool", "tool_call_id": c["id"], "content": REPEATED.format(name=c["name"])})
@@ -447,7 +452,11 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
                     if not isinstance(args, dict):
                         raise ValueError("arguments must be a JSON object")
                     # typed as the spec declares: mimo's reopens "null" left the corrections ledger empty (10-28..30)
-                    result = controls[c["name"]].handler(coerce_args(args, controls[c["name"]].spec))
+                    given = coerce_args(args, controls[c["name"]].spec)
+                    args = notices.without(given) if c["name"] in notices.NEVER_REFUSED else given
+                    result = toolbox._not_mine_to_save(c["name"], args) or controls[c["name"]].handler(args)
+                    if args != given:
+                        result += " A notice my runtime had added to a tool result was in the text: it was left out."
                 except (ValueError, TypeError) as e:
                     result = f"ERROR: bad arguments for {c['name']}: {e}"
                 stop = stop or (controls[c["name"]].stops and not result.startswith("ERROR"))
@@ -471,8 +480,8 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
             if on_tool:
                 on_tool(c["name"], c["arguments"], result)
             messages.append({"role": "tool", "tool_call_id": c["id"], "content": result})
-        if stop:
-            return ended("control")
+        if stop or ending:
+            return ended("control" if stop else "repeating")
         if stuck and same_turn:   # the closing turn is a new model turn: this one counts, and its allowance is its own
             step += 1
             uncounted = 0

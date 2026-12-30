@@ -6,7 +6,7 @@ import re
 import sys
 from datetime import datetime
 
-from . import (agent, broker, clock, commitments, corrections, drive_proposals, improvements, loopguard, memory,
+from . import (agent, broker, clock, commitments, corrections, drive_proposals, improvements, loopguard, memory, notices,
                projects, prompts, recovery, staleness, surprises)
 from .facts import FACT_LINE, FACTS_MAX_CHARS, SOURCE, active_size, expired, fact_until
 from .llm import Client, LLMError
@@ -239,6 +239,9 @@ def run(cfg, state: State, client: Client) -> str:
             return real_run(name, raw_args)
         handlers = {"open_project": projects.open_project, "close_project": projects.close_project,
                     "propose_drive_amendment": drive_proposals.propose}
+        if name in notices.KEPT and (refused := toolbox._not_mine_to_save(name, args)):
+            toolbox.log.append({"tool": name, "args": for_log(raw_args), "result": refused})
+            return refused
         if name in handlers:
             try:
                 result = handlers[name](state.root, args, clock.now())

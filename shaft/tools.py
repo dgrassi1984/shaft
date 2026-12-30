@@ -147,7 +147,7 @@ BUILTINS = [
     _spec("write_digest", "Add today's digest (in my sleep): a short summary, at most 1,500 characters, of "
           "what happened since my last sleep and what it means — what my future self needs once these "
           "journal entries are no longer in view. Kept in memory/digests.md; recent digests are shown to me.",
-          {"text": S}),
+          {"text": S, "quote": QUOTE}, ["text"]),
     _spec("search_memory", "Search everything I remember (journal, facts, notes, conversations, corrections) "
           "and return the most relevant passages with their dates.",
           {"query": S, "k": {"type": "integer", "description": "max results, default 5"}}, ["query"]),
@@ -358,10 +358,13 @@ class Toolbox:
 
     def _not_mine_to_save(self, name: str, args: dict) -> str:
         """Why this write is refused: it would save my runtime's words as a file's own (notices.py), or ""."""
-        quote = name in ("write_file", "append_file") and str(args.get("quote")).lower() == "true"
-        if name in self.plugins:
+        declared = self.plugins[name]["function"]["parameters"].get("properties", {}) if name in self.plugins else {}
+        can_quote = name in notices.QUOTES or (declared.get("quote") or {}).get("type") == "boolean"    # a plugin's own
+        if can_quote and str(args.get("quote")).lower() == "true":
+            return ""
+        if name in self.plugins or name in notices.KEPT:
             texts = notices.strings(args)
-        elif name not in notices.WRITTEN or quote:
+        elif name not in notices.WRITTEN or (name == "run" and notices.only_searches(str(args.get("command") or ""))):
             return ""
         else:
             texts = [str(args[k]) for k in notices.WRITTEN[name] if args.get(k)]
@@ -371,6 +374,8 @@ class Toolbox:
         if (replaced := args.get("path") if name == "write_file" else notices.REPLACED.get(name)) and texts:
             path = self._path(str(replaced), for_write=name == "write_file")
             before = path.read_text(errors="replace") if path.is_file() else ""
+        if name == "run" and any(notices.added(text) for text in texts):
+            before = self._named_in(texts[0], str(args.get("cwd") or "."))         # a command may give a file back whole, with the notice it held
         for text in texts:
             if said := notices.added(text, before):
                 what = f"it holds a notice my runtime added to a tool result, not the file's own words: {said[:60]!r}…"
@@ -378,11 +383,29 @@ class Toolbox:
                 what = "it is the error a call returned, not a file's words."
             else:
                 continue
-            how = ("If I mean to quote it, call again with quote=true." if name in ("write_file", "append_file") else
+            how = ("If I mean to quote it, call again with quote=true." if can_quote else
                    "If I mean to quote it, quote a part of it, or put it in a file with write_file and quote=true.")
             return (f"ERROR: not written: {what} Nothing was changed. Take it out; for a result that was cut, read the "
                     f"rest first. {how}")
         return ""
+
+    def _named_in(self, command: str, cwd: str = ".", most: int = 20, looks: int = 500) -> str:
+        """What the files of mine that a command, run in the folder `cwd`, names hold now."""
+        held = []
+        quoted = [a or b for a, b in re.findall(r"""'([^'\n]{1,300})'|"([^"\n]{1,300})\"""", command)]       # a name with a space
+        written = [a or b or c for a, b, c in re.findall(r""">[ \t]{0,9}(?:'([^'\n]{1,300})'|"([^"\n]{1,300})\"|([\w./~-]+))""", command)]
+        bare = sorted((w.rstrip(".") for w in re.findall(r"[\w./~-]+", command)), key=lambda w: 0 if "/" in w else 1 if "." in w else 2)
+        words = list(dict.fromkeys(w for w in (*list(dict.fromkeys(written))[:looks // 4], *list(dict.fromkeys(quoted))[:looks // 4], *bare) if w))      # likeliest first
+        for word in words[:looks]:
+            try:
+                path = self._path(str(Path(cwd) / word))
+                if path.is_file() and path.stat().st_size <= 1_000_000:
+                    held.append(path.read_text(errors="replace"))
+            except (OSError, ValueError):       # not a file I may read: nothing of it counts
+                continue
+            if len(held) == most:
+                break
+        return "\n".join(held)
 
     def _dispatch(self, name: str, args: dict) -> str:
         builtin = getattr(self, f"_t_{name}", None)
@@ -886,7 +909,7 @@ class Toolbox:
         path.write_text("# Facts I have learned\n\n" + text + "\n")
         return f"facts consolidated: {len(old)} -> {len(lines)} ({len(dropped)} archived in memory/facts-archive.md)"
 
-    def _t_write_digest(self, text: str) -> str:
+    def _t_write_digest(self, text: str, quote: bool = False) -> str:
         text = text.strip()
         if not text:
             return "ERROR: empty digest"

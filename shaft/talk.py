@@ -24,6 +24,7 @@ import time
 import re
 import sys
 import uuid
+from dataclasses import replace
 
 from . import agent, background, clock, corrections, images, loopguard, memory, prompts, recovery, surprises, writes
 from .llm import OPENING as SESSION_OPENING, Client, LLMError
@@ -1043,6 +1044,14 @@ def _offered(toolbox: Toolbox) -> list[dict]:
     return toolbox.specs() + [QUEUE_SPEC, PLAN_SPEC, background.SPEC]
 
 
+def no_answer(ended_by: str) -> str:
+    """What the operator is told when a reply stops before it has answered: supervisor/api.py's no_answer, word for word."""
+    if ended_by == "repeating":
+        return ("I stopped before I could answer: I kept making the same request and got nowhere. "
+                "Ask me again, or tell me what to do differently.")
+    return "I stopped before I could answer: I ran out of steps. Ask me to go on."
+
+
 def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, interjections=None, effort: str = "",
              stopped: str = "", fresh: bool = False):
     """Stream one reply, reporting each phase to the view:
@@ -1191,6 +1200,11 @@ def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, 
                             answer_on_repeat=answer_now,
                             keep_turns=getattr(cfg, "RESULTS_KEEP_TURNS", 0))
         view.turn_end(outcome.steps, outcome.ended_by)
+        if outcome.ended_by != "answer" and outcome.reply is not None:
+            # The words beside its last calls were shown as said on the way. The record, and a cycle of mine beside this
+            # conversation, held them as my answer; they hold what the operator was told.
+            plan["unanswered"] = {"ended_by": outcome.ended_by, "words": outcome.reply.content or ""}
+            return replace(outcome.reply, content=no_answer(outcome.ended_by))
         return outcome.reply
     except KeyboardInterrupt:
         plan["stopped_asking"] = asking[-1:] == [True]      # the model was answering: no tool was running (_stopped)
