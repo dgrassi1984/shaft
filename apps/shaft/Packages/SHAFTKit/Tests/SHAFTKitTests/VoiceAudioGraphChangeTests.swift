@@ -219,17 +219,19 @@ final class VoiceAudioGraphChangeTests: XCTestCase {
         XCTAssertFalse(graph.engine === engine)
         XCTAssertFalse(graph.workingPlayer === player)
         XCTAssertTrue(graph.isRunning)
-        XCTAssertEqual(graph.speechRate, 1.2, accuracy: 0.001)
+        XCTAssertEqual(graph.speechSpeed.rate, 1.2, accuracy: 0.001)
+        XCTAssertFalse(graph.speechSpeed.bypass)
         XCTAssertEqual(told.values, ["reset", "lost"], "the microphone's owner must listen afresh, once")
         let loops = await eventually { graph.workingPlayer.isPlaying }
         XCTAssertTrue(loops, "the working sound stayed silent")
 
         let restarts = graph.restarts
         NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: engine)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(graph.restarts, restarts, "the old engine's changes are no more ours")
         systemChangesConfiguration(of: graph)
         let ran = await eventually { graph.restarts > restarts && graph.isRunning }
         XCTAssertTrue(ran, "the new engine's changes must be followed")
-        XCTAssertEqual(graph.restarts, restarts + 1, "and the old one's no more")
     }
 
     /// The completions of a dead player may never come: a sentence waiting for them held every later one back.
@@ -241,14 +243,15 @@ final class VoiceAudioGraphChangeTests: XCTestCase {
                      onStart: { _ in told.add("start 1") }, onFinish: { _ in told.add("finish 1") })
         let began = await eventually { told.values == ["start 1"] }
         XCTAssertTrue(began)
+        // Rendered ahead or not, the next one was not begun: it is said whole on the new engine.
+        speech.speak(id: 2, text: "And this one follows.", onStart: { _ in told.add("start 2") },
+                     onFinish: { _ in told.add("finish 2") })
+        try await Task.sleep(for: .milliseconds(500))
         let old = graph.speechPlayer
         old.pause()                                // its completions never come
         graph.mediaServicesReset()
-        let ended = await eventually(within: .seconds(10)) { told.values == ["start 1", "finish 1"] }
+        let ended = await eventually(within: .seconds(2)) { told.values.contains("finish 1") }
         XCTAssertTrue(ended, "it was waited for: \(told.values)")
-        XCTAssertEqual(speech.position?.lost, [1])
-        speech.speak(id: 2, text: "And this one follows.", onStart: { _ in told.add("start 2") },
-                     onFinish: { _ in told.add("finish 2") })
         let next = await eventually { told.values.last == "finish 2" }
         XCTAssertTrue(next)
         XCTAssertEqual(told.values, ["start 1", "finish 1", "start 2", "finish 2"], "one end each")
@@ -266,7 +269,8 @@ final class VoiceAudioGraphChangeTests: XCTestCase {
         XCTAssertTrue(graph.isInterrupted)
         let piece = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: VoiceAudioGraph.playerFormat, frameCapacity: 480))
         piece.frameLength = 480
-        XCTAssertNotNil(graph.queueSpeech(piece, count: 1, held: false) { _ in told.add("played") }, "said after the call")
+        XCTAssertNotNil(graph.queueSpeech(piece, count: 1, held: false, resets: 1) { told.add("played") }, "said after the call")
+        XCTAssertNil(graph.queueSpeech(piece, count: 1, held: false, resets: 0) {}, "a piece from before is not queued")
         XCTAssertFalse(graph.queueSound(piece, on: \.earconPlayer, options: []))
         XCTAssertEqual(told.values, [], "told during the call, the owner would use up its tries")
         graph.interruptionEnded(shouldResume: true)
@@ -274,10 +278,11 @@ final class VoiceAudioGraphChangeTests: XCTestCase {
         let lost = await eventually { told.values.count == 2 }
         XCTAssertTrue(lost, "the owner is told and the piece plays: \(told.values)")
         XCTAssertEqual(Set(told.values), ["lost", "played"])
+        XCTAssertEqual(told.values.filter { $0 == "lost" }.count, 1)
         graph.stop()
         graph.mediaServicesReset()
         XCTAssertFalse(graph.isRunning)
-        XCTAssertNil(graph.queueSpeech(piece, count: 1, held: false) { _ in }, "a player not connected takes no buffer")
+        XCTAssertNil(graph.queueSpeech(piece, count: 1, held: false, resets: 2) {}, "a player not connected takes no buffer")
     }
 
     /// Found in review: a waiting repair could run between the look at the engine and the piece of speech being queued, which

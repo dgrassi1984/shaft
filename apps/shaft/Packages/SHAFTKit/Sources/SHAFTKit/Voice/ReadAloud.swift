@@ -56,7 +56,7 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
         }
     }
 
-    private let synthesizer = AVSpeechSynthesizer()
+    private var synthesizer = AVSpeechSynthesizer()
     private var pending: [AVSpeechUtterance] = []
     public var speed: Double = VoiceSpeed.normal
     /// A reading in a voice of the server's: what plays it, and how many utterances it has left.
@@ -114,6 +114,8 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
         #if os(iOS)
         NotificationCenter.default.addObserver(self, selector: #selector(interrupted(_:)),
                                                name: AVAudioSession.interruptionNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(servicesRestarted),
+                                               name: AVAudioSession.mediaServicesWereResetNotification, object: nil)
         #endif
     }
 
@@ -130,13 +132,24 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
     @objc private nonisolated func interrupted(_ notification: Notification) {
         guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
               AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
+        Task { @MainActor [weak self] in self?.cutShort() }
+    }
+
+    private func cutShort() {
+        if clip != nil {                             // by a call or an alarm: a failure only if never heard
+            finish(clipSucceeded: starting == nil)
+        } else if !pending.isEmpty || output != nil {
+            stop()
+        }
+    }
+
+    /// The system restarted its audio services: what was read is cut short as by a call, and the synthesizer is dead.
+    @objc private nonisolated func servicesRestarted() {
         Task { @MainActor [weak self] in
             guard let self else { return }
-            if self.clip != nil {                    // cut short by a call or an alarm: a failure only if never heard
-                self.finish(clipSucceeded: self.starting == nil)
-            } else if !self.pending.isEmpty || self.output != nil {
-                self.stop()
-            }
+            cutShort()
+            synthesizer = AVSpeechSynthesizer()
+            synthesizer.delegate = self
         }
     }
     #endif
@@ -199,15 +212,6 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
             Task { @MainActor in if let self, self.output === output { self.serverFailed = true } }
         }
         serverFailed = false
-        graph.addResetHandler { [weak self, weak output] _ in
-            // The audio session went with the services, and with it the rest of the reading: ended, and not as said.
-            Task { @MainActor in
-                guard let self, let output, self.output === output else { return }
-                self.serverFailed = true
-                output.stopAll()
-                self.finish()
-            }
-        }
         self.graph = graph
         self.output = output
         left = utterances.count
