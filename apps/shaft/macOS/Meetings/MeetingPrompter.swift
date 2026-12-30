@@ -32,6 +32,7 @@ final class MeetingPrompter {
     @ObservationIgnored private let client: @MainActor () -> APIClient?
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var watch = CallWatch()
+    @ObservationIgnored private let callApps = BackgroundReading { MeetingCallDetector.appsHoldingMicrophone() }
     /// A call that became one while a calendar meeting was suggested: suggested in its turn if that one leaves unanswered.
     @ObservationIgnored private var callAside: CallApp?
     @ObservationIgnored private var events: [UpcomingMeeting] = []
@@ -73,7 +74,7 @@ final class MeetingPrompter {
         if suggestsCalls {
             // Sampled while a suggestion is shown too: the call a calendar suggestion leads to is not suggested again,
             // unless that suggestion leaves unanswered while the call goes on.
-            if let app = watch.sample(MeetingCallDetector.appsHoldingMicrophone(), at: now) {
+            if let app = watch.sample(callApps.value(at: VoiceClock.now()), at: now) {
                 if shown == nil { show(.call(app)) } else { callAside = app }
             }
             if !watch.inCall { callAside = nil }

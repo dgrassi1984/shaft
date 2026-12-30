@@ -1448,6 +1448,9 @@ begin with `[done]` for a short confirmation, `[voice]` for speech, or `[note]` 
 starts a section for reading. A later `[voice]` or `[done]` resumes speech. An answer that is
 only a note is read in full in Talk and on the Watch, so that they are never silent.
 
+On Mac, Co-work plays a soft tick during quiet while waiting for the first reply sound, starting eight seconds
+after the last word. Turn it off with **Waiting sound** in Co-work settings.
+
 The running and saved answers show every section with the tags removed. The first tag sets `delivery` on a
 completed spoken reply; a note before something to say does not count. With no leading tag, short plain speech
 is `voice` and other answers are `note`. A bare tag is `done`. A `[voice]` reply with only written details is `note`. Typed replies and partial replies also have their

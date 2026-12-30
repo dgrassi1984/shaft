@@ -17,6 +17,13 @@ final class CoworkMacSystem: NSObject, CoworkSystem, NSSoundDelegate {
     nonisolated static let notificationPrefix = "cowork-"
     private let requests = UNUserNotificationCenter.current()
     private let isRecording: () -> Bool
+    private let microphoneUsers = BackgroundReading { MeetingCallDetector.otherMicrophoneUser() }
+    /// Another app took the microphone or let it go.
+    var onMicrophoneUser: (@MainActor () -> Void)? {
+        get { microphoneUsers.onChange }
+        set { microphoneUsers.onChange = newValue }
+    }
+    private var waitingTick: NSSound?
     private var cue: NSSound?
     private var cueFinished: (@MainActor () -> Void)?
 
@@ -29,7 +36,7 @@ final class CoworkMacSystem: NSObject, CoworkSystem, NSSoundDelegate {
         // in Co-work, his dictation) does not concern it.
         if ProcessInfo.processInfo.environment["SHAFT_DEV_VOICE_FILES"]?.isEmpty == false { return nil }
         #endif
-        return MeetingCallDetector.otherMicrophoneUser()
+        return microphoneUsers.value(at: VoiceClock.now())
     }
 
     var screenLocked: Bool {
@@ -45,6 +52,7 @@ final class CoworkMacSystem: NSObject, CoworkSystem, NSSoundDelegate {
     }
 
     func refuse(_ message: String) {
+        stopWaitingTick()
         NSLog("SHAFT Co-work: Talk key refused: %@", message)
         refusals.append(message)
         guard !silent else { return }
@@ -67,6 +75,7 @@ final class CoworkMacSystem: NSObject, CoworkSystem, NSSoundDelegate {
     private var ackSound: NSSound?
 
     func acknowledge(_ cue: CoworkCue, instance: String, text: String) {
+        stopWaitingTick()
         if !silent, let sound = NSSound(named: cue == .heard ? "Pop" : "Bottle")?.copy() as? NSSound {
             sound.volume = 0.6
             ackSound = sound                    // kept until it has played
@@ -87,6 +96,24 @@ final class CoworkMacSystem: NSObject, CoworkSystem, NSSoundDelegate {
     private(set) var spoken: [String] = []
     /// The sentences a silent dev run would have said as they were written.
     private(set) var sentences: [String] = []
+
+    func playWaitingTick(at now: TimeInterval) -> Bool {
+        guard !silent else {
+            cues.append(.waiting)
+            return true
+        }
+        guard ackSound?.isPlaying != true, cue?.isPlaying != true else { return false }
+        if waitingTick == nil { waitingTick = GeneratedVoiceSounds.waitingTickWAV().flatMap { NSSound(data: $0) } }
+        guard let waitingTick else { return false }
+        waitingTick.volume = 0.12
+        guard waitingTick.play() else { return false }
+        cues.append(.waiting)
+        return true
+    }
+
+    func stopWaitingTick() {
+        if waitingTick?.isPlaying == true { waitingTick?.stop() }
+    }
 
     func playDone(onFinish: @escaping @MainActor () -> Void) {
         guard !silent, let sound = NSSound(named: "Tink")?.copy() as? NSSound else { onFinish(); return }
