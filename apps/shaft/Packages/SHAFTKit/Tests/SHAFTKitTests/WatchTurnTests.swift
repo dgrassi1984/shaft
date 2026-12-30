@@ -176,7 +176,7 @@ struct WatchTurnTests {
             items[1]["content"] = text
             items[1]["failure"] = ["kind": "model", "why": "Failed", "detail": "The model stopped.", "links": []]
             if let aloud { items[1]["aloud"] = aloud }
-            feed["items"] = items
+            feed["items"] = Array(items.prefix(2))             // the last one the instance wrote
         }
         let body = String(decoding: try JSONSerialization.data(withJSONObject: feed), as: UTF8.self)
         let server = StubServer { request in
