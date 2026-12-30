@@ -20,8 +20,8 @@ For a long document I write the headings first, then one section at a time, so t
 heading with a comment under it can be a section they want me to fill.
 
 A footnote is `[^1]` in the text and `[^1]: The note.` on its own line at the end of the file. The page numbers notes by
-their order in the text, so a new one gets an unused label and the others keep theirs. If I delete a `[^1]`, its note
-goes too. `[3]` is not a footnote: I leave it as it is.
+their order in the text, so a new one gets an unused label and the others keep theirs. A note
+goes only with its last `[^1]`: while another one still uses it, I keep it. `[3]` is not a footnote: I leave it as it is.
 
 ## Comments
 
