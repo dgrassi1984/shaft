@@ -2814,7 +2814,7 @@ def _screen_link(req: Request) -> Response:
     data = _body(req)
     try:
         screen.link(_str(data, "host"), _str(data, "device"), _str(data, "version"), data.get("permission"),
-                    data.get("sharing"))
+                    data.get("sharing"), paired_device=req.device)
     except screen.Refused as e:
         raise Refusal(400, "bad_request", str(e)) from None
     return _json(200, {"ok": True, "sharing": True})   # sharing: this server knows about shared windows
@@ -2828,7 +2828,7 @@ def _screen_work(req: Request) -> Response:
         idle = req.query.get("idle")
         if idle is not None and not re.fullmatch(r"[0-9]{1,9}", idle):
             raise Refusal(400, "bad_request", "idle is whole seconds since the operator last used this Mac.")
-        request = screen.work(_str(req.query, "host"), int(wait), None if idle is None else int(idle))
+        request = screen.work(_str(req.query, "host"), int(wait), None if idle is None else int(idle), device=req.device)
     except screen.Conflict as e:
         raise Refusal(409, "conflict", str(e)) from None
     except screen.Refused as e:

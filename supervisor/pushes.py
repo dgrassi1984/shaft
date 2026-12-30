@@ -37,6 +37,9 @@ def _digest_at(value: str) -> int:
 PUSH_HOLD, _ = core.knob(
     "SHAFT_PUSH_HOLD", "1", core.whole, "hold non-urgent notifications for quiet hours and the daily budget (0: off)",
     group="Runs and conversations", services=("runs", "api", "web", "telegram"))
+MAC_WAIT_H, _ = core.knob(
+    "SHAFT_MAC_WAIT_H", "24", core.positive_int, "hours a notification can wait for the operator to use a Mac",
+    group="Runs and conversations", services=("runs", "api", "web", "telegram"))
 PUSH_TOPIC_HOURS, _ = core.knob(
     "SHAFT_PUSH_TOPIC_HOURS", "4", core.whole, "hours to fold repeat topic notifications into the digest (0: off)",
     group="Runs and conversations", services=("runs", "api", "web", "telegram"))
@@ -48,7 +51,28 @@ DIGEST_AT, _ = core.knob(
     group="Runs and conversations", services=("runs", "api", "web", "telegram"))
 
 
-def hold_until(row: dict, sup_dir: Path, now: datetime, sent: int = 0, live: bool = True) -> tuple[str, str] | None:
+AT_MAC = "at a Mac"
+
+
+def held(row: dict) -> bool:
+    return bool(row.get("push_due") or row.get("mac_wait"))
+
+
+def mac_wait(row: dict, now: datetime, state: dict) -> str | None:
+    if not row.get("urgent") and state["at_mac"] != "yes":
+        return (now + timedelta(hours=MAC_WAIT_H)).isoformat(timespec="seconds")
+    return None
+
+
+def _quiet(now: datetime) -> bool:
+    if not QUIET_HOURS:
+        return False
+    start, end = QUIET_HOURS
+    return start <= now.hour < end if start < end else now.hour >= start or now.hour < end
+
+
+def hold_until(row: dict, sup_dir: Path, now: datetime, sent: int = 0, live: bool = True, *,
+               ignore_quiet: bool = False) -> tuple[str, str] | None:
     """(when its device notification is due, why it waits), or None to notify now. Called under the message log's
     write lock: concurrent senders share one budget decision.
 
@@ -65,7 +89,7 @@ def hold_until(row: dict, sup_dir: Path, now: datetime, sent: int = 0, live: boo
     rows = records(sup_dir) if topic else None
     # As with the daily budget, the log records immediate dispatch decisions, not device receipts.
     previous = max((at for r in rows or () if r.get("topic") == topic
-                    and _is_push(r, row["from"]) and not r.get("push_due")
+                    and _is_push(r, row["from"]) and not held(r)
                     and 0 <= (now - (at := _time(r["ts"]))).total_seconds() < PUSH_TOPIC_HOURS * 3600), default=None)
     if previous is not None:
         why = f"you notified on topic {topic} at {previous:%H:%M}"
@@ -79,11 +103,8 @@ def hold_until(row: dict, sup_dir: Path, now: datetime, sent: int = 0, live: boo
             rows = records(sup_dir)
         replying = any(r.get("from") == "operator" and r.get("to") == row["from"]
                        and now - timedelta(hours=2) <= _time(r["ts"]) <= now for r in rows)
-        quiet = False
-        if QUIET_HOURS and not replying:
-            start, end = QUIET_HOURS
-            quiet = start <= now.hour < end if start < end else now.hour >= start or now.hour < end
-        used = sent + sum(_is_push(r, row["from"]) and not r.get("push_due") and _time(r["ts"]).date() == now.date()
+        quiet = not ignore_quiet and not replying and _quiet(now)
+        used = sent + sum(_is_push(r, row["from"]) and not held(r) and _time(r["ts"]).date() == now.date()
                           and _time(r["ts"]) <= now for r in rows)
         over = bool(PUSH_BUDGET) and used >= PUSH_BUDGET
         if not quiet and not over:
@@ -98,8 +119,8 @@ def hold_until(row: dict, sup_dir: Path, now: datetime, sent: int = 0, live: boo
     return due.isoformat(timespec="seconds"), why
 
 
-def _save_digest(path: Path, claimed: set[str]) -> None:
-    fd, tmp = tempfile.mkstemp(prefix=".push-digest-", dir=path.parent)
+def _save_claims(path: Path, claimed: set[str]) -> None:
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.stem}-", dir=path.parent)
     try:
         with os.fdopen(fd, "w") as f:
             json.dump(sorted(claimed), f)
@@ -124,10 +145,8 @@ def digest(send, now: datetime | None = None) -> int:
     The original messages always remain in the log and inbox.
     """
     now = now or datetime.now()
-    if QUIET_HOURS:
-        start, end = QUIET_HOURS
-        if (start <= now.hour < end if start < end else now.hour >= start or now.hour < end):
-            return 0  # overdue work must not wake the operator in a later quiet window
+    if _quiet(now):
+        return 0  # overdue work must not wake the operator in a later quiet window
     sup = core.SUP_DIR
     sup.mkdir(parents=True, exist_ok=True)
     with (sup / "push-digest.lock").open("a") as lock:
@@ -142,28 +161,96 @@ def digest(send, now: datetime | None = None) -> int:
             rows = messages.log_rows(sup / "messages.jsonl")
         except FileNotFoundError:
             rows = []
-        due = [r for r in rows if r.get("push_due") and not r.get("cancelled") and _time(r.get("ts")) and _time(r["push_due"]) <= now
-               and r["file"] not in sent]
+        due = [r for r in rows if r.get("push_due") and not r.get("mac_wait") and not r.get("cancelled")
+               and _time(r.get("ts")) and _time(r["push_due"]) <= now and r["file"] not in sent]
         if not due:
             return 0
         claimed = sent | {r["file"] for r in due}
-        _save_digest(path, claimed)
-        from .web_md import first_line
-        groups: dict[tuple[str, str, str], list[str]] = {}
-        for row in due:
-            name, topic = row["from"], row.get("topic") or ""
-            line = first_line(row["text"]) or "(a file)"
-            if topic:
-                groups.setdefault((name, topic, ""), [f"{name} [{topic}]:"]).append(f"- {line}")
-            else:
-                groups[(name, "", row["file"])] = [f"{name}: {line}"]
-        body = "\n".join(line for group in groups.values() for line in group)
-        delivered = send({"title": f"SHAFT digest ({len(due)})", "body": body,
+        _save_claims(path, claimed)
+        delivered = send({"title": f"SHAFT digest ({len(due)})", "body": _grouped_lines(due),
                           "url": "/overview", "tag": "shaft-digest-" + due[-1]["file"]})
         if not delivered:  # no paired destinations: keep these eligible for the next service/loop
-            _save_digest(path, sent)
+            _save_claims(path, sent)
             return 0
         return 1
+
+
+def _grouped_lines(rows: list[dict]) -> str:
+    from .web_md import first_line
+    groups: dict[tuple[str, str, str], list[str]] = {}
+    for row in rows:
+        name, topic = row["from"], row.get("topic") or ""
+        line = first_line(row["text"]) or "(a file)"
+        if topic:
+            groups.setdefault((name, topic, ""), [f"{name} [{topic}]:"]).append(f"- {line}")
+        else:
+            groups[(name, "", row["file"])] = [f"{name}: {line}"]
+    return "\n".join(line for group in groups.values() for line in group)
+
+
+def release_at_mac(channel, one, many, now=None, *, eligible=None) -> int:
+    """Claim the ready messages before notifying once, retaining claims for messages already seen."""
+    from . import messages, presence, receipts
+
+    now = now or datetime.now()
+    sup = core.SUP_DIR
+    try:
+        rows = messages.log_rows(sup / messages.LOG_NAME)
+    except FileNotFoundError:
+        return 0
+    waiting = [(row, limit) for row in rows if row.get("alert") == channel and not row.get("cancelled")
+               and not row.get("push_due") and (limit := _time(row.get("mac_wait"))) is not None]
+    if not waiting:
+        return 0
+    with (sup / "push-mac.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path = sup / "push-mac.json"
+        try:
+            claimed = set(json.loads(path.read_text()))
+        except FileNotFoundError:
+            claimed = set()
+        waiting = [(row, limit) for row, limit in waiting if row["file"] not in claimed
+                   and not row.get("cancelled") and (eligible is None or eligible(row))]
+        if not waiting:
+            return 0
+        active = presence.state(now.timestamp())["at_mac"] == "yes"
+        quiet = _quiet(now)
+        due = [row for row, limit in waiting if active or (not quiet and limit <= now)]
+        if not due:
+            return 0
+        unseen = [row for row in due if not receipts.person_saw(row["from"], row["file"])]
+        due_files = {row["file"] for row in due}
+        _save_claims(path, claimed | due_files)
+        if not unseen:
+            return 0
+        delivered = False
+        try:
+            delivered = one(unseen[0]) if len(unseen) == 1 else many(_mac_event(channel, unseen))
+        finally:
+            if not delivered:
+                _save_claims(path, claimed | (due_files - {row["file"] for row in unseen}))
+        return int(bool(delivered))
+
+
+def _mac_event(channel: str, rows: list[dict]) -> dict:
+    from .web_alerts import _cid_of_message
+
+    first = rows[0]["from"]
+    name, url, cid = "SHAFT", "/overview", ""
+    if all(row["from"] == first for row in rows):
+        name, url = first, f"/i/{first}/chat"
+        threads = {_cid_of_message(row) for row in rows}
+        if len(threads) == 1:
+            cid = threads.pop()
+            if cid != "from":
+                url += f"?id={cid}"
+        else:
+            cid = "from"
+    event = {"title": f"{name}: {len(rows)} messages waited for you", "body": _grouped_lines(rows),
+             "url": url, "cid": cid, "tag": "shaft-mac-" + rows[-1]["file"]}
+    if channel == "telegram":
+        event["_first_sender"] = first
+    return event
 
 
 def _time(text: str) -> datetime | None:
@@ -193,8 +280,8 @@ def usage(name: str, sup_dir: Path, now: datetime | None = None) -> dict | None:
         return None
     now = now or datetime.now()
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    return {"today": sum(_is_push(r, name) and start <= _time(r["ts"]) <= now for r in records(sup_dir)),
-            "budget": PUSH_BUDGET}
+    return {"today": sum(_is_push(r, name) and not r.get("mac_wait") and start <= _time(r["ts"]) <= now
+                         for r in records(sup_dir)), "budget": PUSH_BUDGET}
 
 
 def reactions(name: str, rows: list[dict], sup_dir: Path, now: datetime) -> list[dict]:

@@ -375,6 +375,15 @@ def meeting_of(event: dict) -> str | None:
     return found if re.fullmatch(MEETING_ID, found) else None
 
 
+def skips_destination(skip: set[str]) -> bool:
+    """Whether a device looking at the chat would otherwise receive its push."""
+    from . import apns
+    paired = _paired()
+    looking = skip if paired is None else skip & paired
+    return bool(looking & subscriptions().keys()
+                or (looking & apns.devices().keys() and apns.configured() is None))
+
+
 def notify(event: dict, skip=frozenset()) -> list[str]:
     """Queue `event` ({title, body, url, tag, cid}: what the notification shows) for every Web Push or configured APNs device
     still paired and not in `skip` (the devices that have the chat on screen: web_chat.watchers), and wake each (in a thread:
