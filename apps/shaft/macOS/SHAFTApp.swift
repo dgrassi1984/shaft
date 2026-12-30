@@ -261,7 +261,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         leavingNow = true
         let end = ContinuousClock.now + .seconds(5)
         while quitting, !quitAsks, .now < end { RunLoop.main.run(mode: .default, before: .now + 0.05) }
-        if quitting { finishQuit() }
+        if quitting {
+            if VoiceScreenModel.hasWorkForQuit { VoiceScreenModel.keepForQuit() }
+            finishQuit()
+        }
         model.session?.store?.flushDrafts()
         UXApp.presence(false)
         UXLog.shared.flush()

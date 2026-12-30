@@ -756,7 +756,7 @@ struct DocumentSurface: View {
         func stillLeaving() -> Bool { finishing === saver && departures == departure }
         repeat {
             await Task.yield()
-            if !saver.knows(latest.sha) { await saver.remote(text: latest.text, sha: latest.sha) }
+            if isNew(to: saver) { await saver.remote(text: latest.text, sha: latest.sha) }
             await saver.flush()
             await saver.catchUp()
             guard stillLeaving() else { return }
@@ -766,7 +766,7 @@ struct DocumentSurface: View {
                 return stayInEdit()
             }
             // The server refuses to say what it holds: what was last read of it.
-            if case .failed = saver.status, !saver.busy, !saver.knows(latest.sha) {
+            if case .failed = saver.status, !saver.busy, isNew(to: saver) {
                 finishing = nil
                 saver.drop()
                 bridge.setMode(mode)
@@ -780,7 +780,7 @@ struct DocumentSurface: View {
             }
             guard stillLeaving() else { return }
             // Another version may have come at each wait: the page opens only on the last one.
-        } while saver.busy || !saver.knows(latest.sha) || !bridge.startsFrom(saver.saved)
+        } while saver.busy || isNew(to: saver) || !bridge.startsFrom(saver.saved)
         finishing = nil
         sha = saver.sha
         seen = latest.sha
@@ -789,6 +789,10 @@ struct DocumentSurface: View {
         saver.drop()                                            // nothing is left in it, and the page is not its any more
         bridge.setMode(mode)
     }
+
+    /// Whether the last version read is one neither this saver nor the page has had: a read that failed after a save leaves
+    /// an older one there, which is not to be shown over it.
+    private func isNew(to saver: DocumentAutosaver) -> Bool { latest.sha != seen && !saver.knows(latest.sha) }
 
     private func stayInEdit() {
         leaving = mode

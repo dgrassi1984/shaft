@@ -91,13 +91,26 @@ final class TabWorkspace {
     /// Asks each page that holds something, one after the other, showing it; `done` once all let go.
     func leaveAll(asked: Set<String> = [], _ done: @escaping () -> Void) {
         guard let next = model.tabs.first(where: { !asked.contains($0.id) && guards[$0.id]?.holds() == true }) else {
-            letGo = true
-            done()
-            letGo = false
+            let held = holding
+            guard !held.isEmpty else { return go(done) }
+            // A page asked first may have been written in while another was: each is saved once more, asking nothing.
+            Task {
+                _ = await QuitReview.run({ held.map { page in
+                    QuitReview.Page(name: page.name, settle: { await page.settle?() }, reopen: {})
+                } }, limit: .seconds(3), late: "", attended: { false }, ask: { _ in true })
+                go(done)
+                held.forEach { $0.reopen?() }               // still here: the close did not go on
+            }
             return
         }
         model.select(next.id)
         pageGuard(next.id).ask { [self] in leaveAll(asked: asked.union([next.id]), done) }
+    }
+
+    private func go(_ done: () -> Void) {
+        letGo = true
+        done()
+        letGo = false
     }
 
     /// Every page that holds something has said it may go: set while `leaveAll` finishes.
