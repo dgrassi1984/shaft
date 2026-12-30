@@ -1,5 +1,6 @@
 """A rewrite chosen before the newest read came back never overwrites what another run of mine wrote in between."""
 import importlib
+import itertools
 import json
 import sys
 import tempfile
@@ -228,8 +229,14 @@ class RereadAndRewriteTest(unittest.TestCase):
                 self.work(path, [read], [other], "edit", [read, write(STALE), ("clip", {})], [("clip", {})])
             self.assertEqual(ran, ["plugin"])
 
-    LONG = "".join(f"- line {i} of the shed's long list\n" for i in range(500))       # read in three parts
-    LONGER = LONG + "- oil the lock\n"
+    @classmethod
+    def setUpClass(cls):
+        size = importlib.import_module("shaft.tools").MAX_RESULT_CHARS           # an instance may read more at once
+        lines = (f"- line {i} of the shed's long list\n" for i in itertools.count())
+        cls.LONG = ""
+        while len(cls.LONG) < 2.9 * size:                                        # read in more than two parts
+            cls.LONG += next(lines)
+        cls.LONGER = cls.LONG + "- oil the lock\n"
 
     def parts(self, path):
         """The calls that read all of it, as each part's marker says."""
