@@ -859,6 +859,20 @@ class TypedPreparationTest(WarmFixture, unittest.TestCase):
         api.Handler.voice.sweep()
         self.assertFalse(s.alive())
 
+    def test_a_process_with_access_taken_away_is_not_ready(self):
+        """Bug guarded: a preparation called a process ready that the reply then had to replace, and started cold."""
+        self.code["shaft/talk.py"] += runner.TYPED_PREPARE
+        s = self.warm()
+        s.typed = True
+        request = {"type": "warm", "talk_id": s.talk_id}
+        s.reply(request, lambda ev: None)
+        old = s.proc.pid
+        self.assertEqual(s.reply(request, lambda ev: None), runner.Warm.ALREADY)
+        core._update_tool_settings(self.name, off=["trial"])
+        self.assertNotEqual(s.reply(request, lambda ev: None), runner.Warm.ALREADY)
+        self.assertNotEqual(s.proc.pid, old)
+        self.assertFalse(s.access_changed())
+
     def test_only_the_first_reply_after_preparation_is_marked_and_only_in_the_log(self):
         self.code["shaft/talk.py"] += runner.TYPED_PREPARE
         self.assertTrue(self.typed_prepare()["warming"])

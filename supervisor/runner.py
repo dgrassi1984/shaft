@@ -2887,8 +2887,9 @@ def _conversation(name: str, root: Path, kind: str, agent_args: list[str], talk_
 
 # -- a warm conversation: one agent process kept between the replies of an API conversation ----------
 WARM_DONE = "request_done"   # the agent's end of one reply in `answer --loop` (template talk.answer_loop)
-# Require the voice-only guard on _open in approved talk.prepare. Older agents open a model on every empty warm.
-TYPED_PREPARE = b'    if request.get("voice") is True and not text and client is not None:\n        try:\n            _open('
+# The word an agent's code has when it prepares a typed reply without a model call (template talk.PREPARES_TYPED). An
+# older one opens a model session at every preparation: it gets none for typing.
+TYPED_PREPARE = b"prepares_typed"
 WARM_TAKEN = "request_taken"  # the agent has read the request: from here on a Stop reaches the reply
 WARM_STOP_GRACE_S = 15       # a stopped reply must say it is done within this, or its process is ended
 WARM_POLL_S = 0.2            # how often a preparation looks whether the instance is free
@@ -3000,7 +3001,7 @@ class Warm:
                 return None
             try:
                 if warming:
-                    if self.alive() and not (request.get("text") or request.get("again") or request.get("changed")):
+                    if self.alive() and not self.access_changed() and not (request.get("text") or request.get("again") or request.get("changed")):
                         if self.typed:
                             self.last = time.monotonic()
                         return Warm.ALREADY
