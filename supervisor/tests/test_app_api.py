@@ -2395,6 +2395,13 @@ class DocsTest(AppTest):
         got = self.get(url, method="POST", data={**asks, "save_id": "two"})
         self.assertEqual((got["known"], got["text"]), (True, "blue\n"))
 
+    def test_a_save_that_cannot_be_kept_out_is_not_said_to_be(self):
+        from supervisor import order, web
+        self.doc("plan.md", "green\n")
+        form = {"path": "plan.md", "base": "red\n", "text": "red\n", "save_id": "one"}
+        with mock.patch.object(order, "_write", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            web.autosave_doc("wisp", "", form)
+
     def test_autosave_reports_conflicts_and_refuses_to_create(self):
         url = "/app/v1/docs/wisp/save"
         form = {"path": "plan.md", "base": "red\n", "text": "green\n"}

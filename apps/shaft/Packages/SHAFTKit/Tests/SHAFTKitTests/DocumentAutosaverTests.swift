@@ -18,7 +18,8 @@ struct DocumentAutosaverTests {
         var losesAnswer = false
         /// The next save does not reach it.
         var losesRequest = false
-        var written: Set<String> = []
+        /// Each save's id, and whether it is in: one asked about before it came never goes in.
+        var written: [String: Bool] = [:]
         var fail: APIError?
 
         init(_ text: String) { self.text = text }
@@ -34,8 +35,13 @@ struct DocumentAutosaverTests {
             ids.append(id)
             if let fail { throw fail }
             if losesRequest { losesRequest = false; throw URLError(.networkConnectionLost) }
-            if mine == base { return DocAutosaveResponse(path: "a.md", sha: "s\(sha)", text: text, known: written.contains(id)) }
-            if !id.isEmpty { written.insert(id) }
+            if mine == base {
+                if !id.isEmpty, written[id] == nil { written[id] = false }
+                if losesAnswer { losesAnswer = false; throw URLError(.networkConnectionLost) }
+                return DocAutosaveResponse(path: "a.md", sha: "s\(sha)", text: text, known: written[id])
+            }
+            if written[id] != nil { return DocAutosaveResponse(path: "a.md", sha: "s\(sha)", text: text) }
+            written[id] = true
             let merged = text == base ? mine : (mine.hasSuffix(instanceTail) ? mine : mine + instanceTail)
             if merged != text { text = merged; sha += 1 }
             if losesAnswer { losesAnswer = false; throw URLError(.networkConnectionLost) }
@@ -363,6 +369,44 @@ struct DocumentAutosaverTests {
         #expect(server.text == "green\n" && editor.text == "green\n")
         #expect(server.sent.map(\.text) == ["blue\n", "red\n", "red\n"])
         #expect(!autosaver.hasUnsaved && autosaver.base == "green\n")
+    }
+
+    /// The bug: asked about, its answer lost, and typed again: sent with the id that no longer goes in, it was lost.
+    @Test func aChangeTypedAgainAfterItWasAskedAboutIsSaved() async {
+        let server = Server("red\n")
+        let editor = Editor("red\n")
+        let autosaver = saver(server, editor: editor)
+        server.losesRequest = true
+        editor.text = "blue\n"
+        autosaver.edited(editor.text)
+        while server.sent.isEmpty { await Task.yield() }
+        editor.text = "red\n"
+        autosaver.edited(editor.text)
+        server.losesAnswer = true
+        while server.sent.count < 2 { await Task.yield() }
+        editor.text = "blue\n"
+        autosaver.edited(editor.text)
+        await autosaver.flush()
+        #expect(server.text == "blue\n" && editor.text == "blue\n" && !autosaver.hasUnsaved)
+    }
+
+    /// The bug: the question refused, the save it was about was forgotten, and its words went in twice.
+    @Test func aSaveWhoseQuestionIsRefusedIsAskedAboutAgain() async {
+        let server = Server("one\n")
+        let editor = Editor("one\n")
+        let autosaver = saver(server, editor: editor)
+        server.losesAnswer = true
+        editor.text = "one a\n"
+        autosaver.edited(editor.text)
+        while server.sent.isEmpty { await Task.yield() }
+        editor.text = "one\n"                                       // undone: nothing looks unsaved
+        autosaver.edited(editor.text)
+        server.fail = .server(status: 429, error: ServerError(code: "busy", message: "later"))
+        await autosaver.flush()
+        #expect(server.text == "one a\n")
+        server.fail = nil
+        await autosaver.flush()
+        #expect(server.text == "one\n" && server.sent.last?.base == "one a\n")
     }
 
     /// The bug: a text refused by the server kept the shorter one typed since from being sent.

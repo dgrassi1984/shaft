@@ -1612,7 +1612,10 @@ def _note_autosaved(name: str, path: str, save_id: str, dropped: list[str] | Non
     kept[path] = [*kept.get(path, []), [save_id, dropped]][-_AUTOSAVED_KEPT:]
     try:
         order._write(_autosaved_path(name), kept)
-    except OSError as e:                       # the document is saved: only one sent again could be merged twice
+    except OSError as e:
+        if dropped is None:                    # said not to go in: only if that is kept
+            raise
+        # The document is saved: only one sent again could be merged twice.
         print(f"web: autosave of {name} not noted: {e}", file=sys.stderr)
 
 
@@ -1637,12 +1640,14 @@ def _autosave_doc(name: str, login: str, form: dict, path: str, written) -> tupl
             raise _doc_save_refused(name, path, mine, old_sha, f"notes/docs/{path} is not there (any more)")
         if save_id:
             was = [dropped for i, dropped in _autosaved(name).get(path, []) if i == save_id]
-            if mine == base:
+            if mine == base:                   # only asks
                 form["known"] = bool(was) and was[0] is not None
                 if not was:
                     _note_autosaved(name, path, save_id, None)
-            if was or mine == base:
-                return "saved", path, old_sha, old, (was and was[0]) or []
+            if was:
+                return "saved", path, old_sha, old, was[0] or []
+        if mine == base:
+            return "saved", path, old_sha, old, []
         merged, dropped = docs.merge3(base, old.replace("\r\n", "\n"), mine)
         merged = merged.replace("\r", "\n")     # The CLI reads its input with universal newlines.
         if merged == old:
