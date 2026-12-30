@@ -375,7 +375,7 @@ class Toolbox:
             path = self._path(str(replaced), for_write=name == "write_file")
             before = path.read_text(errors="replace") if path.is_file() else ""
         if name == "run" and any(notices.added(text) for text in texts):
-            before = self._named_in(texts[0])         # a command may give a file back whole, with the notice it held
+            before = self._named_in(texts[0], str(args.get("cwd") or "."))         # a command may give a file back whole, with the notice it held
         for text in texts:
             if said := notices.added(text, before):
                 what = f"it holds a notice my runtime added to a tool result, not the file's own words: {said[:60]!r}…"
@@ -389,12 +389,14 @@ class Toolbox:
                     f"rest first. {how}")
         return ""
 
-    def _named_in(self, command: str, most: int = 20) -> str:
-        """What the files of mine that a command names hold now."""
+    def _named_in(self, command: str, cwd: str = ".", most: int = 20, looks: int = 500) -> str:
+        """What the files of mine that a command, run in the folder `cwd`, names hold now."""
         held = []
-        for word in dict.fromkeys(re.findall(r"[\w./~-]*\w\.\w+", command)):
+        quoted = [a or b for a, b in re.findall(r"""'([^'\n]{1,300})'|"([^"\n]{1,300})\"""", command)]       # a name with a space
+        words = dict.fromkeys(w for w in (*quoted, *(w.rstrip(".") for w in re.findall(r"[\w./~-]+", command))) if w)
+        for word in sorted(words, key=lambda w: 0 if "/" in w else 1 if "." in w else 2)[:looks]:      # likeliest first
             try:
-                path = self._path(word)
+                path = self._path(str(Path(cwd) / word))
                 if path.is_file() and path.stat().st_size <= 1_000_000:
                     held.append(path.read_text(errors="replace"))
             except (OSError, ValueError):       # not a file I may read: nothing of it counts

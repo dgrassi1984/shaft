@@ -259,6 +259,74 @@ class SavedNoticesTest(unittest.TestCase):
         self.assertIn("left out", result)
         self.assertEqual(self.control("finish_cycle", {"what_happened": "Painted.\\n"})[1:], ([{"what_happened": "Painted.\\n"}], "kept"))
 
+    def test_a_notice_is_left_out_whole_and_nothing_else_changes(self):
+        """Bugs guarded: the end of a held call stayed, and a path's \\\\n elsewhere in the text became a line break."""
+        corrections = importlib.import_module("shaft.corrections")
+        card = (f"{cards.HELD} Before this runs — my record of write_file in the last 14 days: 2 failed, 1 succeeded.\n"
+                f"- 2026-01-02 10:00 · goal \"paint\" · ok · not judged\n{cards.AGAIN}")
+        held = [card, f"{cards.HELD} The same kind of action (write_file) was held earlier in this reply with my record of it; "
+                      "read that first, then call it again in my next reply to run it.",
+                f"{cards.HELD} A message to the operator was held earlier in this reply with my corrections; read them first, "
+                "then send in my next reply.",
+                f"{cards.HELD} {corrections.HOLD_LINE} (searched on its text):\n- a correction\nIf one already answers or rules out "
+                "what this message asks, suggests or claims, change it. Otherwise send it again in my next reply, saying in it "
+                "what I found or that none applies."]
+        for notice in (*held, notices.REPEATED_STOP):
+            for before, after in (("Painted. ", " Then oiled."), (r"See C:\notes\new.txt, \u2014. ", r' Say \"done\".')):
+                with self.subTest(notice[:60], before=before):
+                    self.assertEqual(notices.without(before + notice + after), before + notices.LEFT_OUT + after)
+                    escaped = notice.replace("\n", "\\n").replace('"', '\\"').replace("—", "\\u2014")
+                    self.assertEqual(notices.without(before + escaped + after), before + notices.LEFT_OUT + after)
+        ledger = agent.call_ledger([], 1, 0, "live")
+        for text in (json.dumps({"a": ledger, "b": ["kept", 3]}), json.dumps({"a": ledger, "b": 1}) + "\n" + json.dumps(["kept"])):
+            left = notices.without(text)
+            self.assertEqual([json.loads(line) for line in left.splitlines()],
+                             [notices.without(json.loads(line)) for line in text.splitlines()])
+            self.assertEqual(notices.held_in(left), [])
+            self.assertIn("kept", left)
+
+    def test_a_cycle_that_repeats_itself_in_its_last_turn_can_still_finish(self):
+        """Bug guarded: the third identical call ended the work before the finish_cycle after it in the same answer."""
+        spec = {"type": "function", "function": {"name": "finish_cycle", "parameters": {"type": "object", "properties": {}}}}
+        for bad in (False, True):
+            kept, ran = [], []
+
+            def finish(args):
+                kept.append(args)
+                return "ERROR: no" if bad else "kept"
+            write = {"name": "write_file", "arguments": json.dumps({"path": "notes/shed.md", "content": notices.REPEATED_STOP})}
+            other = {"name": "append_file", "arguments": json.dumps({"path": "notes/shed.md", "content": "more"})}
+            calls = [*[dict(write, id=str(i)) for i in range(3)], dict(other, id="4"), {"id": "5", "name": "finish_cycle", "arguments": "{}"}]
+            messages = [{"role": "user", "content": "go"}]
+            out = agent.run(None, messages, self.box, max_tokens=9, purpose="live", max_steps=1,
+                            controls={"finish_cycle": agent.Control(spec, finish, stops=True)}, call=lambda *_: Reply("", tool_calls=calls),
+                            on_tool=lambda name, *_: ran.append(name))
+            self.assertEqual((out.ended_by, kept), ("repeating" if bad else "control", [{}]))
+            self.assertNotIn("append_file", ran)
+            self.assertEqual(len([m for m in messages if m["role"] == "tool"]), 5)        # every call has its answer
+
+    def test_a_search_that_runs_another_program_is_no_search(self):
+        for option in ("--pre", '"--pre"', '--"pre"', r"--\pre", "--p're'", "--pre=sh", "'--hostname-bin'"):
+            self.assertFalse(notices.only_searches(f"rg {option} 'echo x' notes"), option)
+        self.assertTrue(notices.only_searches("rg 'not run again' notes | head -3"))
+
+    def test_files_a_command_names(self):
+        held = f"{NOTE}{notices.REPEATED_STOP}\n"
+        (self.root / "work").mkdir()
+        for name, cwd in (("README", "."), ("notes/my shed.md", "."), ("README", "work"), ("list.md", "work")):
+            (self.root / cwd / name).write_text(held)
+            command = f"cat > '{name}' <<'END'\n{held}END"
+            with self.subTest(name, cwd=cwd):
+                self.assertEqual(self.box._not_mine_to_save("run", {"command": command, "cwd": cwd}), "")
+                (self.root / cwd / name).unlink()
+                self.refused(self.box._not_mine_to_save("run", {"command": command, "cwd": cwd}))
+        for text in ("a" * 1_000_000, "a." * 500_000, " ".join(f"a/{i}" for i in range(100_000)), "'" * 300_000, '"a' * 300_000):
+            began = time.monotonic()
+            with mock.patch.object(Toolbox, "_path", side_effect=ValueError) as looked:
+                self.box._named_in(text)
+            self.assertLessEqual(looked.call_count, 500)
+            self.assertLess(time.monotonic() - began, 3)
+
     def test_what_a_cycle_keeps_besides_files_is_looked_at(self):
         for name in sorted(notices.KEPT):
             with self.subTest(name):

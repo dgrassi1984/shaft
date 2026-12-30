@@ -11,6 +11,7 @@ writes the line break as \\n. Every part of a pattern has a limit: a write is lo
 """
 from __future__ import annotations
 
+import bisect
 import json
 import re
 from collections import Counter
@@ -74,6 +75,11 @@ SENTENCES = re.compile("|".join(f"(?:{p})" for p in (
     rf"|A\s+message\s+to\s+the\s+operator\s+was\s+held\s+earlier\s+in\s+this\s+reply\s+with\s+my"
     rf"|Before\s+this\s+goes\s+to\s+the\s+operator,\s+my\s+corrections\s+closest\s+to\s+it\s+\(searched)",
 )))
+# The same, each to its end, to be taken out (`without`): the runtime's own line whole, a held call with all it shows.
+ENDINGS = "|".join(map(_finished, ("Call it again to run it anyway, or change course.", "call it again in my next reply to run it.",
+                                   "then send in my next reply.", "saying in it what I found or that none applies.")))
+WHOLE = re.compile(rf"(?=\[runtime\])(?:{SENTENCES.pattern})[^\n]*"
+                   rf"|(?=\(held)(?:{SENTENCES.pattern})(?:[\s\S]{{0,12000}}?(?:{ENDINGS})|[^\n]*)|{SENTENCES.pattern}")
 # What stands for the rest of a cut result: my own (tools.run, read_file) and the supervisor's.
 CUTS = re.compile(
     r"^[ \t]*(?:\[… \d+ more characters; read_file\([^\n]+, offset=\d+\)\]"
@@ -142,10 +148,30 @@ def without(value):
         return [without(v) for v in value]
     if not isinstance(value, str) or not held_in(value):
         return value
-    text = ESCAPED.sub(lambda m: ESCAPES[m[0]], value)
-    # The runtime's own line is taken whole; after any other sentence my words may go on.
-    text = re.sub(rf"(?=\[runtime\])(?:{SENTENCES.pattern})[^\n]*", LEFT_OUT, text)
-    return CUTS.sub(LEFT_OUT, SENTENCES.sub(LEFT_OUT, text))
+    for sep, parts in (("", [value]), ("\n", value.splitlines())):       # JSON, or one value to a line: each string by itself
+        try:
+            return sep.join(json.dumps(without(json.loads(p)), ensure_ascii=False) if p.strip() else p for p in parts)
+        except (ValueError, RecursionError):
+            pass
+    # Found in the text as it reads, taken out of the text as it is: a path's \\n elsewhere in it stays what it was.
+    plain, at, starts = [], 0, [(0, 0)]             # where a part of the plain text starts, and where in mine
+    size = 0
+    for m in ESCAPED.finditer(value):
+        plain += value[at:m.start()], ESCAPES[m[0]]
+        size += m.start() - at
+        starts += (size, m.start()), (size + 1, m.end())
+        size, at = size + 1, m.end()
+    text = "".join(plain) + value[at:]
+
+    def mine(place: int) -> int:
+        there, here = starts[bisect.bisect_right(starts, (place, len(value))) - 1]
+        return here + place - there
+
+    out, at = [], 0
+    for m in WHOLE.finditer(text):
+        out += value[at:mine(m.start())], LEFT_OUT
+        at = mine(m.end())
+    return CUTS.sub(LEFT_OUT, "".join(out) + value[at:])
 
 
 # A shell's words, as shlex.split gives them, which took 8 s for one argument of 0.9 MB.
@@ -176,7 +202,8 @@ def only_searches(command: str) -> bool:
     if re.search(r"""[<>;&`$\n'"(){}\\]""", bare):
         return False
     first, *rest = [(part.split() or [""])[0] for part in bare.split("|")]
-    return first in SEARCHERS and all(p in PASSED_TO for p in rest) and not re.search(r"\s--?pre", bare)
+    return (first in SEARCHERS and all(p in PASSED_TO for p in rest)       # rg runs another program for these two
+            and not any(w.startswith(("--pre", "--hostname-bin")) for w in _words(command)))
 
 
 def in_command(command: str) -> list[str]:

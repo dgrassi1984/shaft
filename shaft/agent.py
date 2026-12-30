@@ -396,7 +396,11 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
         overtaken = False
         if toolbox.begin_step(len(reply.tool_calls), goes_on=reply.same_turn) and refused:
             last_call, repeats = None, 0      # a write refused until I had seen the file: the same one may be right now
-        for c in reply.tool_calls:
+        ending = False            # the work ends with this answer: of its calls only one that closes it still runs
+        for n, c in enumerate(reply.tool_calls):
+            if ending and not (c["name"] in controls and controls[c["name"]].stops):
+                messages.append({"role": "tool", "tool_call_id": c["id"], "content": REPEATED_SKIPPED})
+                continue
             if pausing.requested():   # 2026-12-18: seven calls of one step ran on for six minutes, the operator waiting
                 pausing.activity(keep=True, phase="paused")
                 pausing.wait_while_paused()
@@ -427,6 +431,9 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
                 if repeats >= REPEAT_LIMIT:
                     messages.append({"role": "tool", "tool_call_id": c["id"], "content": REPEATED_STOP})
                     if not answer_on_repeat and (last or not (wrap_up and close_on_repeat)):   # nothing to close, or it repeated in the turn given to close
+                        if any(x["name"] in controls and controls[x["name"]].stops for x in reply.tool_calls[n + 1:]):
+                            ending = True
+                            continue
                         return ended("control" if stop else "repeating")
                     stuck = True
                     continue
@@ -475,8 +482,8 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
             if on_tool:
                 on_tool(c["name"], c["arguments"], result)
             messages.append({"role": "tool", "tool_call_id": c["id"], "content": result})
-        if stop:
-            return ended("control")
+        if stop or ending:
+            return ended("control" if stop else "repeating")
         if stuck and same_turn:   # the closing turn is a new model turn: this one counts, and its allowance is its own
             step += 1
             uncounted = 0
