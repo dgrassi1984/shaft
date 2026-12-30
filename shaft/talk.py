@@ -523,6 +523,7 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
         mode += prompts.TONE_NOTE
     if held is not None:            # counted before it is read: what is written meanwhile is told twice, never missed
         held["seen"] = len(state.journal_entries()), _inbox_names(state)
+        kept = made_of(at)
     toolbox.saw_mind(mind[1], mind[0])
     system = prompts.system_prompt(state, cfg, mode, toolbox.describe(), at)
     if app_rules.strip():
@@ -535,7 +536,6 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
         if work := background.at_work(state.root, toolbox.cycles_inbox):
             system += "\n\n" + work
     else:
-        kept = made_of(at)
         if "journal" in held:   # a rebuilt prompt already shows the journal up to now
             held["journal"] = held["seen"][0]
         held.update(at=at, kept=kept, system=system, mind=mind)
