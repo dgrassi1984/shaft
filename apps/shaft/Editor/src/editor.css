@@ -53,9 +53,10 @@
   padding: .25em .45em;
   cursor: pointer;
 }
-.shaft-editor-toolbar button:hover, .shaft-editor-toolbar button:focus-visible {
-  border-color: var(--shaft-editor-line);
-  color: var(--shaft-editor-accent);
+.shaft-editor-toolbar button:focus-visible { border-color: var(--shaft-editor-line); color: var(--shaft-editor-accent); }
+/* After a tap a touch screen keeps the hover on the button, as if it were on. */
+@media (hover: hover) {
+  .shaft-editor-toolbar button:hover { border-color: var(--shaft-editor-line); color: var(--shaft-editor-accent); }
 }
 .shaft-editor-toolbar button:disabled { opacity: .5; cursor: default; }
 .shaft-editor .ProseMirror {

@@ -1524,3 +1524,29 @@ test('bug: a note referred to only in a deleted note was left behind', () => edi
   editor.exec('undo');
   assert.equal(output(editor), 'A[^x]\n\n[^x]: first[^y]\n\n[^y]: second\n');
 }));
+
+test('bug: the line being typed went out of sight when the page got shorter ("Saved" on a phone)', () => edit(noted, (editor, view) => {
+  const height = window.innerHeight, seen = [];
+  const dispatch = view.dispatch;
+  view.dispatch = tr => { if (tr.scrolledIntoView) seen.push(tr); };
+  view.hasFocus = () => true;
+  let bottom = 600;
+  view.coordsAtPos = () => ({ bottom });
+  const resize = to => { window.innerHeight = to; window.dispatchEvent(new Event('resize')); };
+  try {
+    resize(700);
+    seen.length = 0;
+    resize(650);                                             // still in sight
+    assert.equal(seen.length, 0);
+    resize(550);
+    assert.equal(seen.length, 1);
+    bottom = 900;                                            // scrolled away from it before: the page is left alone
+    resize(500);
+    assert.equal(seen.length, 1);
+  } finally {
+    delete view.coordsAtPos;
+    delete view.hasFocus;
+    view.dispatch = dispatch;
+    window.innerHeight = height;
+  }
+}));

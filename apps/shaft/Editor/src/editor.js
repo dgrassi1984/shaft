@@ -387,6 +387,20 @@ export async function create(container, {
         }, 50);
       };
       const viewport = window.visualViewport;
+      // The page gets shorter under the text being typed (a phone's keyboard, the "Saved" line): the caret stays in sight.
+      const visible = () => viewport?.height ?? window.innerHeight;
+      let height = visible();
+      const resized = () => {
+        const before = height;
+        height = visible();
+        if (height >= before || !view.hasFocus()) return;
+        try {
+          const { bottom } = view.coordsAtPos(view.state.selection.head);
+          if (bottom <= before && bottom > height) view.dispatch(view.state.tr.scrollIntoView());
+        } catch { /* a caret with no place on screen */ }
+      };
+      window.addEventListener('resize', resized);
+      viewport?.addEventListener('resize', resized);
       window.addEventListener('scroll', moved, { capture: true, passive: true });
       window.addEventListener('resize', moved);
       window.addEventListener('shaft-zoom', moved);
@@ -399,6 +413,8 @@ export async function create(container, {
         },
         destroy() {
           clearTimeout(moving);
+          window.removeEventListener('resize', resized);
+          viewport?.removeEventListener('resize', resized);
           window.removeEventListener('scroll', moved, { capture: true });
           window.removeEventListener('resize', moved);
           window.removeEventListener('shaft-zoom', moved);
