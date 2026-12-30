@@ -304,6 +304,12 @@ class PositionTest(AppTest):
         self.assertEqual(said.count("remind (no result seen)"), 2)
         self.assertNotIn("returned", said)
 
+    def test_an_end_whose_start_was_not_kept_is_not_given_to_a_later_call(self):
+        lines = ["⚙", "⚙ remind {}", "✓", "✓ remind"]
+        kept = ["thinking"] * (web_chat.ACTIVITY_KEPT - len(lines)) + lines
+        self.assertIn("Started by then: remind (no result seen).", web_chat._work_stopped({"activity": kept}))
+        self.assertIn("Started by then: remind (returned).", web_chat._work_stopped({"activity": lines}))
+
     def test_the_note_on_false_interruptions_comes_only_with_one(self):
         chat = self.interrupted(why="stop")
         chat["turns"].append(turn("user", TS, "Go on", via="voice"))

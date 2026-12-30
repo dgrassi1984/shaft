@@ -43,6 +43,7 @@ from .core import SUP_DIR, UnsafePath, file_stamp, log
 from .web_md import first_line
 
 SAID_KEEP = 20                     # a running reply's working lines kept for the apps (reply_of `said`), newest
+ACTIVITY_KEPT = 200                # the last lines of a reply's activity that are saved
 SAVE_EVERY_S = 1.0                 # how often a streaming reply's activity is written for the page to read
 STREAM_KEEP_S = 30.0               # a reply's stream events are kept this long after it ends: a reconnect gets its end
 MAX_TEXT = 20000                   # a message, at most
@@ -1825,8 +1826,8 @@ def _spoken_text(turn: dict, omit_remainder: bool) -> str:
     return result
 
 
-# The microphone may hear the instance's own voice, and that stops it like the operator's (apps, VoiceTurn). Nothing goes
-# on by itself after that: a call under way when the reply was stopped may have been carried out with no trace of it here,
+# The microphone may hear the instance's own voice, and that stops it like the operator's (apps, VoiceTurn). The stopped
+# work never goes on by itself: a call under way when the reply was stopped may have been carried out with no trace of it here,
 # so doing the work again could do it twice.
 NOT_SPOKEN_NOTE = (
     "If the operator says they had not spoken when an answer of yours was interrupted aloud, what you were given as their "
@@ -1841,13 +1842,18 @@ def _work_stopped(turn: dict) -> str:
     as the stream told before it closed. Names only: the arguments may hold a secret. A call that returned may still have
     failed or been held."""
     calls: list[list] = []
-    for line in turn.get("activity") or []:
+    activity = turn.get("activity") or []
+    whole = len(activity) < ACTIVITY_KEPT      # else an earlier call's end may look like that of a later one
+    for line in activity:
         mark, _, call = line.partition(" ")
+        call = call.strip().split(" ")[0]
+        if not call:
+            continue
         if mark == "⚙":
-            calls.append([call.split(" ")[0], "no result seen"])
+            calls.append([call, "no result seen"])
         elif mark in ("✓", "✗"):
-            waiting = [c for c in calls if c[1] == "no result seen" and c[0] == call.strip()]
-            if len(waiting) == 1:              # of two at once it is not known which one returned
+            waiting = [c for c in calls if c[1] == "no result seen" and c[0] == call]
+            if whole and len(waiting) == 1:    # of two at once it is not known which one returned
                 waiting[0][1] = "returned" if mark == "✓" else "failed"
     more = f"{len(calls) - 8} earlier ones, then " if len(calls) > 8 else ""
     began = more + "; ".join(f"{call} ({how})" for call, how in calls[-8:]) if calls else "nothing I know of"
@@ -2273,7 +2279,7 @@ def _run(relay: Relay) -> None:
                     last_save = time.monotonic()
                     with _lock(cid):
                         chat = load(cid)
-                        chat["reply"].update(activity=activity[-200:], answer=unmarked(answer), writing=writing,
+                        chat["reply"].update(activity=activity[-ACTIVITY_KEPT:], answer=unmarked(answer), writing=writing,
                                              said=said[-SAID_KEEP:])
                         sent = chat["reply"].get("interjections", 0)
                         save(chat)
@@ -2774,7 +2780,7 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
                               **({"written": written} if written else {}),
                               **({"tag": tag} if tag else {}), **({"marked": marked.strip()} if marked else {}),
                               **({"reaction_only": True} if quiet else {}),
-                              "activity": activity[-200:], "note": note, **cause,
+                              "activity": activity[-ACTIVITY_KEPT:], "note": note, **cause,
                               **({"model": {**reply["model"], **({"fallback": relay.fallback} if relay.fallback and answer.strip() else {})}}
                                  if reply.get("model") else {}),
                               **({"timing": spent} if spent else {}),
