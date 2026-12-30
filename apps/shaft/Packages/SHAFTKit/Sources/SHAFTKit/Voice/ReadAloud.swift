@@ -114,7 +114,7 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
         #if os(iOS)
         NotificationCenter.default.addObserver(self, selector: #selector(interrupted(_:)),
                                                name: AVAudioSession.interruptionNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(servicesRestarted),
+        NotificationCenter.default.addObserver(self, selector: #selector(servicesRestarted(_:)),
                                                name: AVAudioSession.mediaServicesWereResetNotification, object: nil)
         #endif
     }
@@ -132,24 +132,33 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
     @objc private nonisolated func interrupted(_ notification: Notification) {
         guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
               AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
-        Task { @MainActor [weak self] in self?.cutShort() }
-    }
-
-    private func cutShort() {
-        if clip != nil {                             // by a call or an alarm: a failure only if never heard
-            finish(clipSucceeded: starting == nil)
-        } else if !pending.isEmpty || output != nil {
-            stop()
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if self.clip != nil {                    // cut short by a call or an alarm: a failure only if never heard
+                self.finish(clipSucceeded: self.starting == nil)
+            } else if !self.pending.isEmpty || self.output != nil {
+                self.stop()
+            }
         }
     }
 
-    /// The system restarted its audio services: what was read is cut short as by a call, and the synthesizer is dead.
-    @objc private nonisolated func servicesRestarted() {
+    /// The system restarted its audio services: what was read is cut short as by a call.
+    @objc private nonisolated func servicesRestarted(_ notification: Notification) {
         Task { @MainActor [weak self] in
             guard let self else { return }
-            cutShort()
+            // Let go of first: a call on what died with the services may never return, and this is the main thread.
+            let wasReading = !pending.isEmpty || output != nil, hadClip = clip != nil
+            let output = output, graph = graph
+            self.output = nil
+            self.graph = nil
+            clip = nil
+            Self.sessionQueue.async {
+                output?.stopAll()
+                graph?.stop()
+            }
             synthesizer = AVSpeechSynthesizer()
             synthesizer.delegate = self
+            if hadClip { finish(clipSucceeded: starting == nil) } else if wasReading { stop() }
         }
     }
     #endif

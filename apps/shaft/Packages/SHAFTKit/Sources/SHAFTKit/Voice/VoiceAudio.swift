@@ -467,7 +467,7 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     /// call it waits for the next `start()`, as after any interruption. The old ones are not even stopped: they are dead, and
     /// a call to one may fail or never return.
     func mediaServicesReset() {
-        let old = nodesLock.withLock { nodes }     // let go only at the end, outside the locks: its last callbacks may be running
+        let old = nodesLock.withLock { nodes }     // let go at the end, outside the locks: its last callbacks may be running
         defer { withExtendedLifetime(old) {} }
         let (count, handlers, resumes): (Int, [@Sendable () -> Void], Bool) = lock.withLock {
             let fresh = Nodes()
@@ -490,8 +490,8 @@ public final class VoiceAudioGraph: @unchecked Sendable {
         }
         NSLog("SHAFT voice: the system restarted its audio services; the engine was made anew (%d)", count)
         if resumes {
-            for attempt in 0..<3 {
-                if attempt > 0 { Thread.sleep(forTimeInterval: 0.3) }
+            for attempt in 0..<5 {                 // the services may need some seconds: up to 4.5 s in all
+                if attempt > 0 { Thread.sleep(forTimeInterval: 0.3 * pow(2, Double(attempt - 1))) }
                 do {
                     try start(telling: .reset)
                     break
@@ -539,7 +539,7 @@ public final class VoiceAudioGraph: @unchecked Sendable {
                 // Stopped by its owner meanwhile, or paused by an interruption that is still on: nothing to do.
                 guard running, resuming || !interrupted else { return .success(nil) }
                 do {
-                    if resuming { try activateSession() }
+                    if resuming || !built { try activateSession() }      // not built: a reset nothing could start after
                     // Paused by the graph (an interruption) or still running: the players' audio is kept.
                     if !resuming && !engine.isRunning && stopDroppedPlayers() { playersDropped = true }
                     if engine.isRunning { engine.pause() }
@@ -689,8 +689,8 @@ public final class VoiceAudioGraph: @unchecked Sendable {
 
     /// Queue a piece of speech, the `count`th on the player: seen running, counted and queued in one step, or a repair that
     /// waits for the speech to end could stop the engine in between. During a call it plays afterwards; `held`: when let go.
-    /// The drops so far, or nil with nothing to play it on, or with `resets` out of date. `completion` comes on a thread of the system's, never
-    /// in here.
+    /// The drops so far, or nil with nothing to play it on, or with `resets` out of date. `completion` comes on a thread of
+    /// the system's, never in here.
     func queueSpeech(_ buffer: AVAudioPCMBuffer, count: Int, held: Bool, resets: Int,
                      completion: @escaping @Sendable () -> Void) -> Int? {
         lock.withLock {

@@ -107,7 +107,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     /// The system restarted its audio services: what was on the player went with it, and the synthesizer is as dead as the
     /// engine. Waiting for either would hold every later sentence back. The sentence under way ends there, lost; those not
     /// begun yet are rendered again. A new generation: whatever the old engine, synthesizer or server request still sends is late.
-    private func beginAnew() {
+    private func beginAnew() {                              // told once the new engine runs, or cannot
         guard graph.resets > resets else { return }
         resets = graph.resets
         generation += 1
@@ -129,6 +129,10 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
         settle()
         renderNext()
     }
+
+    /// The engine was made anew and `beginAnew` is on its way: until then nothing begins, ends or is counted, or a sentence
+    /// not begun would pass for lost.
+    private var isStale: Bool { graph.resets != resets }
 
     /// The voice speaking now (nil: the system default).
     public var voiceIdentifier: String? { queue.sync { voice?.identifier } }
@@ -205,7 +209,8 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
             converter = nil
             serverTask?.cancel()
             serverTask = nil
-            synthesizer.stopSpeaking(at: .immediate)
+            // One from before a reset is dead: a call on it may never return.
+            if isStale { synthesizer = AVSpeechSynthesizer() } else { synthesizer.stopSpeaking(at: .immediate) }
             graph.dropSpeech()
             for item in dropped { callbacks.async { item.onFinish(item.id) } }
         }
@@ -241,7 +246,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
 
     /// Render the next utterance, if none is rendering.
     private func renderNext() {
-        if items.contains(where: { $0.rendering }) { return }
+        if isStale || items.contains(where: { $0.rendering }) { return }
         guard let index = items.firstIndex(where: { !$0.rendered }), index < Self.ahead else { return }
         items[index].rendering = true
         converter = nil
@@ -302,7 +307,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
 
     /// The server's last word on an utterance. With nothing heard of it, this device says it; one cut short ends there.
     private func serverEnded(_ item: Item, failed: Bool, generation: Int) {
-        guard generation == self.generation, rendersOnServer(item.id) else { return }
+        guard generation == self.generation, !isStale, rendersOnServer(item.id) else { return }
         serverTask = nil
         serverFailures = failed ? serverFailures + 1 : 0
         if serverFailures >= 2 { serverRestsUntil = VoiceClock.now() + Self.serverRest }
@@ -333,7 +338,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
 
     /// One buffer from the synthesizer: an empty one ends the utterance.
     private func received(_ buffer: AVAudioBuffer, generation: Int) {
-        guard generation == self.generation, let index = items.firstIndex(where: { $0.rendering }) else { return }
+        guard generation == self.generation, !isStale, let index = items.firstIndex(where: { $0.rendering }) else { return }
         if let pcm = buffer as? AVAudioPCMBuffer, pcm.frameLength > 0 {
             if converter == nil || converter?.from != pcm.format {
                 converter = PCMStreamConverter(from: pcm.format, to: VoiceAudioGraph.playerFormat)
@@ -348,7 +353,6 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     private func endRendering(generation: Int) {
         guard let index = items.firstIndex(where: { $0.rendering }) else { return }
         if let tail = converter?.flush() { enqueue(tail, index: index, generation: generation) }
-        guard generation == self.generation else { return }          // begun anew in there
         items[index].rendering = false
         items[index].rendered = true
         settle()
@@ -365,7 +369,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
             self.queue.async { self.played(generation: generation) }
         }
         guard let drops else {
-            if graph.resets > resets { return beginAnew() }          // quicker than the news of it
+            if isStale { return }
             items[index].played += 1
             items[index].lost = true
             return
@@ -392,7 +396,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     }
 
     private func played(generation: Int) {
-        guard generation == self.generation, !onPlayer.isEmpty else { return }
+        guard generation == self.generation, !isStale, !onPlayer.isEmpty else { return }
         playedBuffer = true
         let buffer = onPlayer.removeFirst()
         if let index = items.firstIndex(where: { $0.id == buffer.id }) {
@@ -413,7 +417,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     /// Fire what is now true, in queue order: the head starts when its first buffer is first on the player (or it
     /// rendered to nothing), and finishes when it is rendered and all its buffers have played.
     private func settle() {
-        while let head = items.first {
+        while !isStale, let head = items.first {
             if !head.started {
                 let firstOnPlayer = onPlayer.first?.id == head.id
                 // Rendered to nothing, or while the engine was down: there is nothing of it left to play.
