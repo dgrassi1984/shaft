@@ -23,7 +23,7 @@ struct SpokenTimeline: Sendable {
         func times(from: TimeInterval, to: TimeInterval) -> [ClosedRange<TimeInterval>] {
             var from = start + from, to = start + to, ranges: [ClosedRange<TimeInterval>] = []
             for pause in pauses {
-                guard to > pause.lowerBound else { break }
+                guard to >= pause.lowerBound else { break }     // right at the hold: before it or after it
                 let long = pause.upperBound - pause.lowerBound
                 if from <= pause.lowerBound {
                     ranges.append(from...pause.lowerBound)
@@ -64,14 +64,15 @@ struct SpokenTimeline: Sendable {
         var leading = 0
         /// The first word alone is known closely enough to be its own (`loneSpread`).
         var leadsForSure = false
-        /// The last word heard is not one that was playing, and is a command ("stop", "add").
+        /// The last word heard is not one that was playing, and is a command ("stop", "add") or, once the result is final,
+        /// a word people interrupt with: a volatile "no" may be the start of "nove".
         var endsInCommand = false
         /// From a word being played to being heard, in the middle of the matched ones.
         var lag: TimeInterval?
-        /// Words outside the matched subsequence, and the longest consecutive run of them.
+        /// Words outside the matched subsequence, and the longest consecutive run of them, its own misheard left out.
         var others: [String] = []
         /// Those of them that are not the beginning or the end of a longer word playing then either: how a leak is often
-        /// misheard ("mor" for "morbido"). A word people interrupt with always counts.
+        /// misheard ("mor" for "morbido"). A word people interrupt with, or a number, always counts.
         var strangers: [String] = []
         /// Those that may be the same word being played, though it is not known closely enough when it was.
         var doubtful: Set<String> = []
@@ -218,20 +219,17 @@ struct SpokenTimeline: Sendable {
         let found = best[heard.count][played.count]
         match.matched = found.count
         // Follow the same choices as the table to find which heard words were left out.
-        var i = heard.count, j = played.count, run = 0
+        var i = heard.count, j = played.count
         var pairs: [Int: Int] = [:]
         while i > 0 {
             if j > 0, canBe(i - 1, played[j - 1]) {
                 i -= 1
                 j -= 1
                 pairs[i] = j
-                run = 0
             } else if j == 0 || best[i - 1][j].count >= best[i][j - 1].count {
                 i -= 1
                 match.others.append(heard[i])
                 match.otherIndices.append(i)
-                run += 1
-                match.longestOther = max(match.longestOther, run)
             } else {
                 j -= 1
             }
@@ -241,11 +239,15 @@ struct SpokenTimeline: Sendable {
         match.garbled = Self.misheard(heard, as: played, pairs: pairs, isFinal: event.isFinal) {
             played[$1].isHeard(in: moment($0))
         }
+        var run = 0, last = -2
         for index in match.otherIndices where !match.garbled.contains(index) {
+            run = index == last + 1 ? run + 1 : 1
+            last = index
+            match.longestOther = max(match.longestOther, run)
             let word = heard[index], said = moment(index)
             let then = played.filter { $0.isHeard(in: said) }
             if then.contains(where: { $0.text == word }) { match.doubtful.insert(word) }
-            if VoiceTurn.interrupting.contains(word) || !then.contains(where: {
+            if VoiceTurn.interrupting.contains(word) || word.contains(where: \.isNumber) || !then.contains(where: {
                 $0.text.count > word.count && ($0.text.hasPrefix(word) || $0.text.hasSuffix(word))
             }) { match.strangers.append(word) }
         }
@@ -257,7 +259,9 @@ struct SpokenTimeline: Sendable {
             canBe(0, played[$0]) && played[$0].spread <= Self.loneSpread
         }
         if heard.count > 1, best[heard.count - 1][played.count].count == found.count {
-            match.endsInCommand = VoiceTurn.isStopWord(heard[heard.count - 1]) || VoiceTurn.addsToReply(heard[heard.count - 1]) == true
+            let last = heard[heard.count - 1]
+            match.endsInCommand = VoiceTurn.isStopWord(last) || VoiceTurn.addsToReply(last) == true
+                || event.isFinal && VoiceTurn.interrupting.contains(last)
         }
         if !found.lags.isEmpty { match.lag = found.lags.sorted()[found.lags.count / 2] }
         return match
@@ -284,7 +288,8 @@ struct SpokenTimeline: Sendable {
             guard beside >= (isFinal ? 2 : 1), !due.isEmpty, !run.contains(where: isYoursAlways) else { continue }
             let letters = Self.letters(run)
             func isAlike(_ words: Range<Int>) -> Bool {
-                guard inTime(first, words.lowerBound), inTime(end - 1, words.upperBound - 1) else { return false }
+                guard inTime(first, words.lowerBound), inTime(end - 1, words.upperBound - 1),
+                      (first..<end).allSatisfy({ word in words.contains { inTime(word, $0) } }) else { return false }
                 let own = Self.letters(played[words].map(\.text))
                 // The last word of a volatile result may be only begun.
                 let begun = !isFinal && end == heard.count && own.count > letters.count

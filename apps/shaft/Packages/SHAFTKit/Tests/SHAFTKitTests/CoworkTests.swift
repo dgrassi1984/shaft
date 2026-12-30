@@ -288,6 +288,9 @@ extension CoworkTests {
         var speech = CoworkSpeechInterruption(playbackStartedAt: 10)
         let misheard = TranscriptEvent(text: "I moved the to more oh lunch to a big zoo.", isFinal: true, at: 13, audio: 10...13)
         do { let stops = speech.shouldStop(for: misheard, name: "example", ownVoice: voice); #expect(!stops) }
+        // Begun before the sentence, with no time for each word.
+        let early = TranscriptEvent(text: misheard.text, isFinal: false, at: 13, audio: 9.9...13)
+        do { let stops = speech.shouldStop(for: early, name: "example", ownVoice: voice); #expect(!stops) }
         let ending = TranscriptEvent(text: "to the big rooms", isFinal: true, at: 14, audio: 11.8...13.1)
         #expect(voice.isOwn(ending))
         let answer = TranscriptEvent(text: "to the big yes", isFinal: true, at: 14, audio: 11.8...13.1)

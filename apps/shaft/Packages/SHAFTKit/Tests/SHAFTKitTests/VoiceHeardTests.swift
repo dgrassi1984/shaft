@@ -376,6 +376,45 @@ struct VoiceEchoTests {
         #expect(turn.run(heard("alle 1830 con", 3.8...5.2, final: true)).contains(.stopSpeaking))
     }
 
+    /// Bug: part of the number being said ("19" over "1930") was a piece of it, not another number.
+    @Test func partOfANumberIsAnotherNumber() {
+        var turn = asked()
+        _ = turn.run(draft("Ti aspetto alle 1930 con tutti i colleghi del gruppo.", 2), stepEnd(2.1), .speechStarted(id: 1, at: 3))
+        #expect(turn.run(heard("alle 19 con", 3.8...5.2, final: true)).contains(.stopSpeaking))
+    }
+
+    /// Bug: after three words of its own, "no" was the one word in four that a leak may get wrong.
+    @Test(arguments: ["no", "sì", "aspetta", "ok"])
+    func aWordPeopleInterruptWithAfterManyOfItsOwnStopsIt(word: String) {
+        var turn = speaking()
+        #expect(turn.run(heard("hai la riunione \(word)", 3.4...5, final: true)).contains(.stopSpeaking))
+    }
+
+    /// A word of yours said while the speech was held is not lost between two misheard ones.
+    @Test func aWordSaidDuringAHoldIsNotAMisheardOne() {
+        var timeline = SpokenTimeline()
+        timeline.started(1, text: "we have tomorrow morning plans", at: 10)
+        timeline.hold(true, at: 10.875)
+        timeline.hold(false, at: 13.875)
+        timeline.finished(1, at: 14.9375)
+        let said = [("we", 10.0), ("have", 10.1875), ("tomorro", 10.5), ("go", 12.0), ("morningz", 14.0625), ("plans", 14.5625)]
+        let text = said.map(\.0).joined(separator: " ")
+        let event = TranscriptEvent(text: text, isFinal: true, at: 15, audio: 10...14.7,
+                                    words: said.map { .init(text: $0.0 + " ", said: $0.1...($0.1 + 0.1)) })
+        #expect(!timeline.match(event, text: text).isEcho)
+    }
+
+    /// The word due right where the speech was held is played before the hold or after it.
+    @Test func theWordRightAtAHoldIsItsOwnOnEitherSide() {
+        var timeline = SpokenTimeline()
+        timeline.started(1, text: "one two three four five", at: 10)
+        timeline.hold(true, at: 10.5)
+        timeline.hold(false, at: 12.5)
+        timeline.finished(1, at: 13.5)
+        let event = TranscriptEvent(text: "three four", isFinal: true, at: 14, audio: 12.5...13.1)
+        #expect(timeline.match(event, text: event.text).isEcho)
+    }
+
     /// Bug: after a hold, the words near it were taken as played after it when they were played before: at the usual
     /// pace they were still to come, and this voice is faster.
     @Test func wordsPlayedJustBeforeAHoldAreItsOwn() {
