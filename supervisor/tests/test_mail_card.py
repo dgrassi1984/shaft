@@ -2,6 +2,7 @@
 import base64
 import json
 import re
+from datetime import datetime
 from email.message import EmailMessage
 from pathlib import Path
 from unittest import mock
@@ -546,7 +547,254 @@ class MailCardTest(MailCardCase):
         self.gmail.fail_send = None
         self.assertEqual(self.press(mid="a2", mail=self.fields(text="mio"))[0], 200)
         self.assertEqual(len(self.gmail.sent()), 1)
+        self.assertEqual((self.draft()["state"], self.draft()["how"]), ("sent", "card"))
         self.assertIn("> mio", self.delivered())
+
+    def assert_unconfirmed(self, message):
+        self.assertIn("could not confirm whether the email went out", message)
+        self.assertIn("Check Gmail's Sent folder", message)
+        self.assertNotIn("Not sent", message)
+        self.assertNotIn("already sent", message)
+
+    def test_a_lost_send_checks_recipients_links_and_files_in_the_sent_copy(self):
+        def rewrite(raw):
+            m = mail._parse(raw)
+            part = m.get_payload()[1]
+            if change == "different Cc":
+                m.replace_header("Cc", "other@example.com")
+            elif change == "different Bcc":
+                m.replace_header("Bcc", "other@example.com")
+            elif change == "missing Bcc":
+                del m["Bcc"]
+            elif change == "extra Bcc":
+                m.replace_header("Bcc", "blind@example.com, extra@example.com")
+            elif change == "same size, different file contents":
+                part.set_payload("JVBERw==")   # %PDG instead of %PDF
+            elif change == "renamed file":
+                part.set_param("filename", "other.pdf", header="Content-Disposition")
+            elif change == "removed file":
+                m.get_payload().pop(1)
+            elif change == "duplicate file":
+                m.attach(part)
+            elif change in ("different href", "different src"):
+                rich = m.get_body(("html",))
+                address = "offer" if change == "different href" else "image"
+                rich.set_content(rich.get_content().replace(f"/{address}", "/other"), subtype="html")
+            else:
+                related = m.get_payload()[0].get_payload()[1]
+                related.get_payload()[1].set_payload("bmV3")   # new instead of old
+            return m.as_bytes()
+
+        for change in ("different Cc", "different Bcc", "missing Bcc", "extra Bcc",
+                       "same size, different file contents", "renamed file", "removed file", "duplicate file",
+                       "inline image", "different href", "different src"):
+            for picked in (0, 1):
+                with self.subTest(change=change, picked=picked):
+                    d = self.write(subject=f"Offer {change} {picked}")
+                    m = mail._parse(html_draft('<a href="https://example.com/offer">Offer</a>'
+                                               '<img src="https://example.com/image">', Subject=d["mail"]["subject"],
+                                               Cc="copy@example.com", Bcc="blind@example.com"))
+                    if change == "inline image":
+                        m.get_body(("html",)).add_related(b"old", maintype="image", subtype="png", cid="<pic@example.com>")
+                    self.gmail.put(m.as_bytes(), d["mail"]["gmail_id"])
+                    self.assertEqual(self.refresh()[0], 200)
+                    fields = self.fields()
+                    self.gmail.rewrite_sent = rewrite
+                    self.gmail.fail_send = TimeoutError("timed out")
+                    self.assertEqual(self.press(mid=f"send-{len(self.cards)}", mail=fields)[0], 502)
+                    writes, count = list(self.gmail.writes), len(self.gmail.sent())
+                    status, body = self.press(picked, mid=f"check-{len(self.cards)}", mail=fields)
+                    if picked == 0:
+                        self.assertEqual((status, body["error"]["code"]), (409, "not_sent"))
+                        self.assert_unconfirmed(body["error"]["message"])
+                    else:
+                        self.assertEqual(status, 200)
+                        self.assert_unconfirmed(self.delivered())
+                    status, body = self.press(mid=f"late-{len(self.cards)}", mail=fields)
+                    self.assertEqual((status, body["error"]["code"]), (409, "not_sent"))
+                    self.assert_unconfirmed(body["error"]["message"])
+                    self.assertEqual((self.item()["open"], self.draft()["state"]), (False, "gone"))
+                    self.assertEqual((self.gmail.writes, len(self.gmail.sent())), (writes, count))
+
+    def test_a_lost_send_matches_reencoded_mail_and_skips_a_newer_mismatch(self):
+        def rewrite(raw):
+            m = mail._parse(raw)
+            for header, addresses in (
+                ("To", "Bob <BOB@example.com>, Another Anna <ANNA@EXAMPLE.COM>"),
+                ("Cc", "B <COPY2@example.com>, A <COPY1@example.com>"),
+                ("Bcc", "D <BLIND2@example.com>, C <BLIND1@example.com>"),
+            ):
+                m.replace_header(header, addresses)
+            m.replace_header("Subject", "=?utf-8?b?Q2FmZcyB?=")   # decomposed Café
+            m.get_body(("plain",)).set_content("Cafe\u0301\n   a tutti", cte="base64")
+            file = m.get_payload()[1]
+            file.set_content("note", cte="base64")
+            file.add_header("Content-Disposition", "attachment", filename="cafe\u0301.txt")
+            m.set_boundary("sent-copy")
+            return m.as_bytes()
+
+        self.write()
+        m = mail._parse(self.gmail.raw("r1"))
+        m.replace_header("Subject", "Café")
+        m.replace_header("To", "Anna <anna@example.com>, bob@example.com, anna@example.com")
+        m["Cc"] = "copy1@example.com, copy2@example.com"
+        m["Bcc"] = "blind1@example.com, blind2@example.com"
+        m.set_content("Café a tutti", cte="quoted-printable")
+        m.add_attachment("note", filename="café.txt", cte="quoted-printable")
+        original = m.as_bytes().replace(b"note\r\n", b"note\n")
+        self.gmail.put(original, "r1")
+        self.assertEqual(self.refresh()[0], 200)
+        fields = self.fields()
+        self.gmail.rewrite_sent = rewrite
+        self.gmail.fail_send = TimeoutError("timed out")
+        self.assertEqual(self.press(mail=fields)[0], 502)
+        self.gmail.rewrite_sent = None
+        other = mail._parse(original)
+        other.replace_header("Bcc", "different@example.com")
+        self.gmail.send(self.gmail.put(other.as_bytes())["id"])
+        box = self.gmail.box()
+        box["sent"][1]["at"] = box["sent"][0]["at"] + 10
+        self.gmail.save(box)
+        self.assertEqual(self.press(mid="a2", mail=fields)[0], 200)
+        self.assertEqual((self.draft()["state"], self.draft()["how"]), ("sent", "card"))
+        self.assertEqual(self.draft()["sent"], datetime.fromtimestamp(box["sent"][0]["at"]).isoformat(timespec="seconds"))
+        self.assertEqual(self.gmail.writes.count("POST drafts/send"), 1)
+
+    def test_a_lost_send_matches_reencoded_html_with_links(self):
+        def rewrite(raw):
+            m = mail._parse(raw)
+            rich = m.get_body(("html",))
+            markup = rich.get_content().replace("  https://", "https://").replace("b=2  ", "b=2")
+            rich.set_content(markup.replace("&amp;", "&#38;"), subtype="html", cte="base64")
+            m.get_body(("plain",)).set_content("Regenerated plain text")
+            m.set_boundary("sent-copy")
+            return m.as_bytes()
+
+        d = self.write()
+        self.gmail.put(html_draft('<a href="  https://example.com/offer?a=1&amp;b=2  ">Offer</a>'
+                                  '<img src="https://example.com/image">'), d["mail"]["gmail_id"])
+        self.assertEqual(self.refresh()[0], 200)
+        fields = self.fields()
+        self.gmail.rewrite_sent = rewrite
+        self.gmail.fail_send = TimeoutError("timed out")
+        self.assertEqual(self.press(mail=fields)[0], 502)
+        self.assertEqual(self.press(mid="a2", mail=fields)[0], 200)
+        self.assertEqual((self.draft()["state"], self.draft()["how"]), ("sent", "card"))
+        self.assertEqual(self.gmail.writes.count("POST drafts/send"), 1)
+
+    def test_the_plain_text_counts_when_the_html_part_is_empty(self):
+        def draft(text):
+            m = EmailMessage()
+            m["To"], m["Subject"] = "anna@example.com", "Offer"
+            m.set_content(text)
+            m.add_alternative("\n", subtype="html")
+            return m.as_bytes()
+        self.assertNotEqual(mail.fingerprint(draft("yes")), mail.fingerprint(draft("no")))
+        self.assertEqual(mail.fingerprint(draft("yes")), mail.fingerprint(draft("yes")))
+
+    def test_a_lost_send_without_stored_proof_stays_unconfirmed(self):
+        d = self.write()
+        fields = self.fields()
+        self.gmail.fail_send = TimeoutError("timed out")
+        self.assertEqual(self.press(mail=fields)[0], 502)
+        outbox.update("wisp", d["id"], proof=None)
+        with mock.patch.object(mail, "find_sent", side_effect=AssertionError("no proof to check")):
+            self.assertEqual(self.press(1, mid="a2", mail=fields)[0], 200)
+        self.assertEqual(self.draft()["state"], "gone")
+        self.assert_unconfirmed(self.delivered())
+        status, body = self.press(mid="a3", mail=fields)
+        self.assertEqual((status, body["error"]["code"]), (409, "not_sent"))
+        self.assert_unconfirmed(body["error"]["message"])
+        self.assertEqual(self.gmail.writes.count("POST drafts/send"), 1)
+
+    def test_a_refused_retry_restores_the_earlier_attempt(self):
+        self.write()
+        first = self.fields(text="First try")
+        with mock.patch.object(mail, "send_draft", side_effect=TimeoutError("timed out")), \
+                mock.patch.object(mail_card, "_now", return_value="2026-12-22T09:00:00"):
+            self.assertEqual(self.press(mail=first)[0], 502)
+        previous = {k: self.draft()[k] for k in ("attempt", "trying", "proof")}
+        self.gmail.fail_send = 400
+        status, body = self.press(mid="a2", mail=self.fields(text="Second try"))
+        self.assertEqual((status, body["error"]["code"]), (502, "not_sent"))
+        self.assertTrue(body["error"]["message"].startswith("Nothing more was sent"))
+        self.assertEqual({k: self.draft()[k] for k in previous}, previous)
+        self.assertEqual(self.gmail.sent(), [])
+        with mock.patch.object(mail, "send_draft", side_effect=TimeoutError("timed out")), \
+                mock.patch.object(mail_card, "_now", return_value="2026-12-22T09:10:00"):
+            self.assertEqual(self.press(mid="a3", mail=self.fields(text="Third try"))[0], 502)
+        self.assertEqual(self.draft()["attempt"], previous["attempt"])
+
+    def test_a_second_send_that_gets_404_reports_the_first_may_have_gone_out(self):
+        self.write()
+        fields = self.fields(text="First try")
+        first = {}
+        real = mail.send_draft
+
+        def delayed(acct, did, raw, thread):
+            first.update(did=did, raw=raw, thread=thread)
+            raise TimeoutError("timed out")
+
+        def retry(*args):
+            self.gmail.send(**first)
+            return real(*args)
+
+        with mock.patch.object(mail, "send_draft", side_effect=delayed):
+            self.assertEqual(self.press(mail=fields)[0], 502)
+        with mock.patch.object(mail, "send_draft", side_effect=retry):
+            status, body = self.press(mid="a2", mail=self.fields(text="Second try"))
+        self.assertEqual((status, body["error"]["code"]), (502, "not_sent"))
+        self.assertIn("no longer in Gmail's Drafts", body["error"]["message"])
+        self.assertIn("may have gone out", body["error"]["message"])
+        self.assertNotIn("Not sent", body["error"]["message"])
+        self.assertEqual(self.press(mid="a3", mail=fields)[0], 200)
+        self.assertEqual((self.draft()["state"], len(self.gmail.sent())), ("sent", 1))
+
+    def test_a_check_error_and_revoked_grant_leave_a_lost_send_unresolved(self):
+        advice = "The earlier Send may have gone out. Check Gmail's Sent folder."
+        self.write()
+        fields = self.fields()
+        self.gmail.fail_send = TimeoutError("timed out")
+        self.assertEqual(self.press(mail=fields)[0], 502)
+        with mock.patch.object(mail, "find_sent", side_effect=google.ApiError(503, "Unavailable")):
+            for picked in (0, 1):
+                with self.subTest(picked=picked):
+                    status, body = self.press(picked, mid=f"check-{picked}", mail=fields)
+                    self.assertEqual((status, body["error"]["code"]), (502, "not_sent"))
+                    self.assertNotIn("Not sent", body["error"]["message"])
+                    self.assertNotIn("Not saved", body["error"]["message"])
+                    self.assertIn("Unavailable", body["error"]["message"])
+                    self.assertIn(advice, body["error"]["message"])
+        core.set_mail_grants("wisp", [])
+        status, body = self.press(mid="revoked", mail=fields)
+        self.assertEqual((status, body["error"]["code"]), (409, "not_sent"))
+        self.assertTrue(body["error"]["message"].startswith("Nothing more was sent"))
+        self.assertNotIn("still in Gmail", body["error"]["message"])
+        self.assertIn(advice, body["error"]["message"])
+        self.assertEqual((self.draft()["state"], self.gmail.writes.count("POST drafts/send")), ("pending", 1))
+
+    def test_dont_send_reports_unconfirmed_if_delivery_fails(self):
+        self.write(bcc=["blind@example.com"])
+        self.gmail.rewrite_sent = lambda raw: mail.edit_draft(raw, {"bcc": []})
+        self.gmail.fail_send = TimeoutError("timed out")
+        self.assertEqual(self.press(mail=self.fields())[0], 502)
+        with mock.patch.object(web_chat, "background", side_effect=web_chat.Refused("inbox full")):
+            status, body = self.press(1, mid="a2")
+        self.assertEqual((status, self.draft()["state"], len(self.gmail.sent())), (200, "gone", 1))
+        self.assert_unconfirmed(body["said"])
+        self.assertNotIn("Nothing was sent from the card.", body["said"])
+        self.assertIn("was not told", body["said"])
+
+    def test_dont_send_can_keep_a_draft_without_a_claim_about_the_earlier_send(self):
+        self.write()
+        fields = self.fields()
+        with mock.patch.object(mail, "send_draft", side_effect=TimeoutError("timed out")):
+            self.assertEqual(self.press(mail=fields)[0], 502)
+        self.assertEqual(self.press(1, mid="a2", mail=fields)[0], 200)
+        self.assertEqual(self.draft()["state"], "discarded")
+        self.assertIn("The draft stays in the operator's Gmail", self.delivered())
+        self.assertNotIn("Not sent", self.delivered())
+        self.assertEqual(self.gmail.writes, ["POST drafts"])
 
     def test_a_second_device_is_told_its_changes_did_not_go_out(self):
         self.write()
@@ -605,6 +853,7 @@ class MailCardTest(MailCardCase):
         self.assertEqual(status, 502)
         self.assertIn("Invalid To header", body["error"]["message"])
         self.assertTrue(self.item()["open"])
+        self.assertEqual([self.draft()[k] for k in ("attempt", "trying", "proof")], [None, None, None])
         self.gmail.fail_send = None
         self.assertEqual(self.press(mid="a2", mail=self.fields(text="mio"))[0], 200)
         self.assertEqual(self.gmail.sent()[0].get_content().strip(), "mio")

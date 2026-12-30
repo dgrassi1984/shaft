@@ -698,18 +698,48 @@ def commitment_wakes(now: datetime, st: dict, names: list[str], children: dict, 
             event_wake(name, f"commitment {item['id']} overdue")
 
 
+UPDATE_QUIET_S = 5 * 60         # a queued update starts this long after the operator's last exchange with the instance
+UPDATE_QUIET_MAX_S = 30 * 60    # but waits no longer than this for it, counted from when it was asked for
+
+
+def talked(name: str) -> None:
+    """The operator has just written to the instance with no reply under way (its next cycle reads it): an exchange like
+    the others for in_conversation. Never raises: the message is already delivered."""
+    try:
+        folder = SUP_DIR / "replying" / name
+        folder.mkdir(parents=True, exist_ok=True)
+        os.utime(folder)
+    except OSError as e:
+        log(f"{name}: message from the operator not noted for a queued update: {e}")
+
+
+def in_conversation(name: str, now: float | None = None) -> bool:
+    """Whether the instance's queued update still waits for the operator to have finished with it: an update holds the
+    instance for minutes, and one that started 18 s after a reply made his next message wait 2 min 14 s (2026-12-30).
+    It holds nothing meanwhile. The folder of the replies going on changes as each starts and ends, typed or aloud."""
+    now = time.time() if now is None else now
+    try:
+        asked = datetime.fromisoformat(update_queued(name) or "").timestamp()
+        spoke = (SUP_DIR / "replying" / name).stat().st_mtime
+    except (OSError, ValueError):                 # no reply yet, or a request that does not say when: it is not kept
+        return False
+    return 0 <= now - spoke < UPDATE_QUIET_S and 0 <= now - asked < UPDATE_QUIET_MAX_S
+
+
 def update_jobs(children: dict, names: list[str], awake_of) -> list[str]:
-    """Instances whose queued `shaft update` to start now: queued, not updating or waking already, and idle."""
+    """Instances whose queued `shaft update` to start now: queued, not updating or waking already, idle, and quiet
+    (in_conversation)."""
     from . import gate_held
     return [n for n in names if update_queued(n) and f"update {n}" not in children
             and f"gate regate {n}" not in children and f"wake {n}" not in children and not awake_of(n)
+            and not in_conversation(n)
             and not (update_retry.waiting_held(n) and gate_held.only_held_dirty(n, INSTANCES / n))]
 
 
 def updating(name: str, children: dict) -> bool:
     """A running re-gate or update, or an update ready to run, holds the instance's wakes back."""
     return (f"update {name}" in children or f"gate regate {name}" in children
-            or (update_queued(name) is not None and not update_retry.waiting_held(name)))
+            or (update_queued(name) is not None and not update_retry.waiting_held(name) and not in_conversation(name)))
 
 
 def update_ended(name: str, returncode: int, request: str | None = None) -> None:
