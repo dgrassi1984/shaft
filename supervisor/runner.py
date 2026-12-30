@@ -1474,6 +1474,7 @@ def _tee(stream, echo, keep: list[str]):
 
 def _popen(cmd, root: Path, env: dict) -> subprocess.Popen:
     # Own process group: the terminal's Ctrl-C reaches the client, which decides what it means.
+    _wait_if_stopping()
     return _track(subprocess.Popen(cmd, cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, text=True, bufsize=1, start_new_session=True), root)
 
@@ -1481,12 +1482,17 @@ def _popen(cmd, root: Path, env: dict) -> subprocess.Popen:
 # Every run's agent this process leads, by pid (its process group's id), with its instance's folder: what a service
 # that starts runs ends before it goes (stop_runs_on_signal).
 _LIVE: dict[int, tuple[subprocess.Popen, Path]] = {}
-_LIVE_LOCK = threading.Lock()
+_LIVE_LOCK = threading.RLock()
 
 
 def _track(proc: subprocess.Popen, root: Path) -> subprocess.Popen:
     with _LIVE_LOCK:
         _LIVE[proc.pid] = (proc, Path(root))
+    from . import broker as brokers
+    if brokers.closing:                              # end_all_runs may have looked just before: it starts nothing
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        _wait_if_stopping()
     return proc
 
 
@@ -1503,10 +1509,39 @@ def _end_run(proc: subprocess.Popen, root: Path) -> None:
 
 
 def end_all_runs() -> None:
+    """Every run's agent, and the commands they had asked their brokers for, which are this process's children: they went
+    on after a restart of the API, with nobody to stop them. All at once, as launchd kills a service 5 seconds after its
+    SIGTERM. Then what slipped out of their groups (_end_run)."""
+    from . import broker as brokers
     with _LIVE_LOCK:
         live = list(_LIVE.values())
+    stopped = brokers.close_all()
+    left = gate.stop_groups([p for p, _ in live]
+                            + [p for _, going in stopped for p in going if isinstance(p, subprocess.Popen)], kill_s=1)
+    if left:
+        log(f"{len(left)} process(es) killed with the service, but not gone yet")
+
+    def tell(b, going):                              # beside the rest: a journal's lock may be held for a while
+        try:
+            _tell_stopped(b.root, list(going.values()), "when the service I was answering through was restarted")
+        except Exception as e:
+            log(f"{b.name}: not told what was stopped with the service ({type(e).__name__}: {e})")
+    telling = [threading.Thread(target=tell, args=one, daemon=True) for one in stopped]
+    for t in telling:
+        t.start()
+    until = time.monotonic() + 1
+    for t in telling:
+        t.join(max(0.0, until - time.monotonic()))
     for proc, root in live:
         _end_run(proc, root)
+
+
+def _wait_if_stopping() -> None:
+    """In a process that is being stopped, a reply's thread goes no further: it starts no agent, and settles nothing while
+    what it had running may still write. What it changed is settled at the instance's next run (_reconcile)."""
+    from . import broker as brokers
+    while brokers.closing and threading.current_thread() is not threading.main_thread():
+        time.sleep(0.05)
 
 
 def _finish(proc: subprocess.Popen, root: Path) -> None:
@@ -1597,11 +1632,14 @@ def _trap_runs(saved: dict) -> None:
     def on_signal(signum, frame):
         for s in STOP_SIGNALS:
             signal.signal(s, signal.SIG_IGN)
+        from . import broker as brokers
+        brokers.closing = True                            # before it looks at what there is: nothing starts after that
         log(f"stopping (signal {signum}): ending the processes of {len(_LIVE)} run(s) first")
         end_all_runs()
         for s in STOP_SIGNALS:
             signal.signal(s, saved.get(s, signal.SIG_DFL))
         os.kill(os.getpid(), signum)
+        brokers.closing = False                           # still here: the handler it had before let it live
     for s in STOP_SIGNALS:
         if signal.getsignal(s) is not signal.SIG_IGN:
             saved[s] = signal.getsignal(s)
@@ -2825,18 +2863,21 @@ def _end_calls(name: str, root: Path, broker) -> None:
     """Before a settle: nothing the reply or run asked its broker for goes on writing under it (Broker.end_calls). The
     settle follows whatever happens here. What a command put in a session of its own is not looked for: that search can
     take half a minute (kill.end_left_in), and the operator's next message is waiting."""
+    _wait_if_stopping()
     try:
-        left = broker.end_calls()
-        if not left:
-            return
-        log(f"{name}: {len(left)} call(s) still running when the reply or run that asked for them ended, so stopped")
-        # Which, only where the secrets it was given are taken out again (the mind's scrub, at the settle).
-        journal_note(root, "Supervisor: stopped with my reply or run", "This was still going when what I was doing "
-                     f"ended, so it was stopped: {', '.join(left)}. It may have done part of its work, or all of it. Before "
-                     "I run it again I check what it had already done: something it sent, posted or changed elsewhere "
-                     "would be done twice. Files a command had already written are kept and checked with the rest.")
+        if left := broker.end_calls():
+            log(f"{name}: {len(left)} call(s) still running when the reply or run that asked for them ended, so stopped")
+            _tell_stopped(root, left, "when what I was doing ended")
     except Exception as e:
         log(f"{name}: ending what the reply or run left running failed ({type(e).__name__}: {e})")
+    _wait_if_stopping()
+
+
+def _tell_stopped(root: Path, left: list[str], when: str) -> None:
+    journal_note(root, "Supervisor: stopped with my reply or run", f"This was still going {when}, so it was stopped: "
+                 f"{', '.join(left)}. It may have done part of its work, or all of it. Before I run it again I check what "
+                 "it had already done: something it sent, posted or changed elsewhere would be done twice. Files a "
+                 "command had already written are kept and checked with the rest.")
 
 
 class Turn:

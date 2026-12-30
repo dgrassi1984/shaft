@@ -451,7 +451,9 @@ processes that escape it are subject to the [cleanup discovery limits](#process-
 command with SIGXFSZ, and `run` says so), output capped,
 40 commands per run. So an instance can build and test its own tools and plugins.
 A command still running when the reply or run that asked for it ends, or pauses, is stopped before the settle, and the
-instance's journal says so (`runner._end_calls`). A coding handoff, a download or a config line that finishes after that
+instance's journal says so (`runner._end_calls`). All of them share one limit of 5 s. A restart of the API ends
+them too, together with its replies' agents, before launchd's own 5 s
+are over (`runner.end_all_runs`); from then on it starts nothing, and leaves what a reply changed to the next run's settle. A coding handoff, a download or a config line that finishes after that
 writes nothing. A process that a command put in a session of its own is not found this way.
 
 ### History and supervisor records

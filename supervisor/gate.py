@@ -510,6 +510,32 @@ def stop_group(p: subprocess.Popen, grace_s: float = STOP_GRACE_S) -> None:
     _end_group(p)
 
 
+KILL_WAIT_S = 3   # how long stop_groups waits for what it killed to be gone: one that hangs in the kernel never is
+
+
+def stop_groups(procs, grace_s: float = STOP_GRACE_S, kill_s: float = KILL_WAIT_S) -> list[subprocess.Popen]:
+    """As stop_group, for several at once within one limit: SIGTERM to all, `grace_s` for all of them together, SIGKILL
+    to what is left for `kill_s` at most. Returns those still there then. They run nothing more of their own: a killed
+    process only finishes the system call it hangs in."""
+    import signal
+    import time
+
+    def there(p, *signals) -> bool:
+        p.poll()                                      # the leader, reaped once it exits
+        try:
+            for s in signals or (0,):
+                os.killpg(p.pid, s)
+        except (ProcessLookupError, PermissionError):
+            return False
+        return True
+    left = [p for p in procs if there(p, signal.SIGTERM, signal.SIGCONT)]
+    for limit, signals in ((grace_s, ()), (kill_s, (signal.SIGKILL,))):
+        until = time.monotonic() + limit
+        while (left := [p for p in left if there(p, *signals)]) and time.monotonic() < until:
+            time.sleep(0.02)
+    return left
+
+
 _STAGES: set[subprocess.Popen] = set()   # the stages running in this process (end_stages)
 
 
