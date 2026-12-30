@@ -662,8 +662,14 @@ def follow(name: str, doc: str, rows: list[dict] | None = None) -> None:
         if key not in diffs:
             diffs[key] = comment_place.blocks(old, new)
         return diffs[key]
-    found = {tid: _followed(t, rows, page, diff) for tid, t in items.items()
-             if (t.get("place") or {}).get("sha") != rows[-1]["sha"]}
+    found = {}
+    for tid, thread in items.items():
+        if (thread.get("place") or {}).get("sha") == rows[-1]["sha"]:
+            continue
+        try:
+            found[tid] = _followed(thread, rows, page, diff)
+        except Exception as e:                        # noqa: BLE001: one thread stored wrong never costs the others
+            core.log(f"{name}: could not follow {tid} on {doc}: {type(e).__name__}: {e}")
     if not found:
         return
     said = False
@@ -679,20 +685,22 @@ def follow(name: str, doc: str, rows: list[dict] | None = None) -> None:
         sync_copy(name, doc)
 
 
-def settle(name: str, doc: str) -> None:
-    """Before places are shown or told: record the document as it is and follow it there. Never fails its caller: a
-    thread whose place is not at the current version is shown without one."""
+def settle(name: str, doc: str) -> str:
+    """Before places are shown or told: record the document as it is and follow it there. Its version, "" when it could
+    not be read. Never fails its caller: a thread whose place is not at that version is shown without one."""
     from . import doc_history
+    sha = ""
     try:
         doc = _rel(doc)
         if is_artifact(doc):
-            return
+            return sha
         _, sha = docs.read(name, doc)
         if sha != "none":
             doc_history.observe(name, {doc: sha})
             follow(name, doc)
-    except (Refused, docs.Refused, OSError, ValueError, KeyError, SystemExit) as e:
+    except (Exception, SystemExit) as e:              # noqa: BLE001
         core.log(f"{name}: could not follow the comments on {doc}: {type(e).__name__}: {e}")
+    return sha
 
 
 def shown_place(thread: dict, sha: str) -> dict:
@@ -874,13 +882,15 @@ def word_target(name: str, doc: str) -> str:
 def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
     """One comment's message, including the answer convention on every send. `cycle`: sent for the instance's next
     cycle (web_chat.send_comment_background), where it answers with send_message, not a chat reply."""
-    settle(name, get_post(name, pid)["doc"])
+    sha = settle(name, get_post(name, pid)["doc"])
     with _store(name) as store:
         thread = _thread(store, thread_id)
         tid, _, post = _find(store, pid)
         if tid != thread_id:
             raise Refused("post belongs to another thread")
         prior = thread["posts"][:thread["posts"].index(post)]
+    # Not what was true of a version before this one, or of a document since deleted
+    moved = _place_said(thread) if sha and (thread.get("place") or {}).get("sha") == sha else ""
     who = "The operator" if post["by"] == "operator" else post["by"]
     word = word_target(name, thread["doc"])
     on = f"{word or where(thread['doc'])} ({tid})"
@@ -890,7 +900,7 @@ def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
         last = next((p for p in reversed(prior) if p.get("turn")), None)
         if last:
             intro += f"\n[Last answer:]\n{_quote(last['text'])}"
-        if moved := _place_said(thread):
+        if moved:
             intro += f"\n[The thread is on the text {prompt_text.one_line(thread['anchor']['exact'])}. {moved}]"
     elif thread["anchor"] is None:
         whole = ("the whole Word file" if word else
@@ -911,7 +921,6 @@ def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
                       f"and {prompt_text.one_line(anchor['suffix'])}: it may come from its data, not "
                       "from its page file as written.]")
         else:
-            moved = _place_said(thread)
             intro += f"\n[{moved}]" if moved else _where_in_doc(name, thread["doc"], anchor)
     if word and not prior:
         intro += "\n[The operator can download the Word file with the comments in it.]"

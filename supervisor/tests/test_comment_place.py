@@ -97,6 +97,46 @@ class FollowTest(Base):
         got = follow("beans", text, text.replace("beans", "peas"))
         self.assertEqual((got["how"], got["exact"]), ("rewritten", "peas"))
 
+    def test_the_other_copy_of_a_long_passage_is_never_taken_for_it(self):
+        """Bug found in review: once the commented copy was gone the other one, now the only one, was called the same."""
+        line = "The north wall keeps the young pears warm through May."
+        text = f"Intro paragraph stays put.\n\n{line}\n\nMiddle paragraph stays here always.\n\n{line}\n\nThe end stays put.\n"
+        head, tail = text[:text.rindex(line)], text[text.rindex(line) + len(line):]
+        got = follow(line, text, head + tail.lstrip(), nth=1)
+        self.assertEqual((got["how"], got["before"]), ("removed", "Middle paragraph stays here always."))
+        got = follow(line, text, head + tail.lstrip(), "New first line.\n\n" + head + tail.lstrip(), nth=1)
+        self.assertEqual(got["how"], "removed")
+        got = follow(line, text, head + "Another sentence about irrigation." + tail, nth=1)
+        self.assertEqual((got["how"], got["exact"]), ("rewritten", "Another sentence about irrigation."))
+        titled = "---\ntitle: The soil is dry today\n---\n\nThe soil is dry today in the north bed.\n\nThe end stays put.\n"
+        got = follow("The soil is dry today", titled, titled.replace("The soil is dry today in", "The ground is soaked in"), nth=1)
+        self.assertEqual((got["how"], got["exact"]), ("rewritten", "The ground is soaked"))
+
+    def test_an_approximate_place_stays_so_after_an_unrelated_edit(self):
+        """Its words found again by chance are only near, and the next edit must not make them the same."""
+        anew = "Entirely other words about a different subject."
+        again = "Entirely new page.\n\n" + WATER + "\n"
+        a, pages = anchor(DOC, WATER), [place.page(v) for v in (DOC, anew, again, again + "\nMore.\n")]
+        for first, how in ((place.Span("near", *place.find(pages[2], a)[1:]), "near"), (place.find(pages[2], a), "same")):
+            self.assertEqual(place.follow(first, pages[2:], a).how, how)
+
+    def test_marks_changed_for_other_marks_are_not_removed(self):
+        text = "Water 🌳 the trees twice weekly now."
+        got = follow("🌳", text, text.replace("🌳", "🌲"))
+        self.assertEqual((got["how"], got["exact"]), ("rewritten", "🌲"))
+
+    def test_a_short_item_or_row_put_elsewhere_is_followed(self):
+        """Bug found in review: too short to be known by its words, it was called removed while it was still there."""
+        got = follow("green pear", "- red apple\n- green pear\n- blue plum\n", "- green pear\n- red apple\n- blue plum\n")
+        self.assertEqual((got["how"], got["exact"], got["start"]), ("same", "green pear", 0))
+        table = "| Bed | Crop |\n|---|---|\n| 1 | leeks |\n| 2 | beans |\n| 3 | peas |\n"
+        got = follow("beans", table, "| Bed | Crop |\n|---|---|\n| 2 | beans |\n| 1 | leeks |\n| 3 | peas |\n")
+        self.assertEqual((got["how"], got["exact"]), ("same", "beans"))
+        got = follow("pear", "- apple\n- pear\n- plum\n", "- pear\n- apple\n- plum\n")
+        self.assertNotEqual(got["how"], "removed")
+        self.assertEqual(follow("green pear", "- red apple\n- green pear\n- blue plum\n", "- red apple\n- blue plum\n")["how"],
+                         "removed")
+
 
 class StoredTest(Base):
     EXACT = "Check the soil before each round."
@@ -190,3 +230,28 @@ class StoredTest(Base):
             self.assertNotIn("place", self.shown())
         self.assertEqual(len(history.versions("wisp", "plan.md")), 2)
         self.assertEqual(self.shown()["place"]["how"], "same")
+
+    def test_one_thread_stored_wrong_never_costs_the_others(self):
+        tid = self.comment()
+        self.comment(exact="Never water at noon.", n=2)
+        with comments._store("wisp", True) as store:
+            del store["threads"][tid]["created"]
+        self.save(DOC.replace("Never water at noon.", "Mornings only."))
+        places = {t["id"]: t.get("place") for t in comments.threads("wisp", "plan.md")}
+        self.assertIsNone(places.pop(tid))
+        self.assertEqual([p["exact"] for p in places.values()], ["Mornings only."])
+
+    def test_a_deleted_document_is_not_told_as_its_last_version(self):
+        tid = self.comment()
+        self.save(DOC.replace(self.EXACT, self.NEW))
+        (self.root / "notes/docs/plan.md").unlink()
+        self.assertNotIn("there is now", comments.block("wisp", tid, "p-" + "1".zfill(16)))
+
+    def test_the_copy_after_an_accepted_suggestion_tells_the_new_place(self):
+        from supervisor import broker
+        self.comment()
+        sha = docs.read("wisp", "plan.md")[1]
+        [tid] = comments.add_suggestions("wisp", "plan.md", sha, [{"old": self.EXACT, "new": self.NEW}])
+        b = broker.Broker("wisp", self.base, {}, self.base / "broker.log", root=self.root)
+        self.assertTrue(b.call("doc_suggestion", {"doc": "plan.md", "thread": tid, "n": 0, "decision": "accept"})["ok"])
+        self.assertIn(f'In its place there is now "{self.NEW}"', (self.root / "notes/comments/plan.md").read_text())

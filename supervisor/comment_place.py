@@ -196,13 +196,19 @@ def step(old: Page, new: Page, how: list[Block], at: Span) -> Span | None:
     # Tight: the text beside the passage survived, so what is between belongs to its place and to nothing else
     tight = ((first.kept or _marks_only(old.words[first.a:at.a]))
              and (last.kept or _marks_only(old.words[at.b:last.b])))
-    if b <= a or _marks_only(new.words[a:b]):
+    words = old.words[at.a:at.b]
+    if words == new.words[a:b]:
+        return Span(at.how, a, b)
+    if line := _line_moved(old, new, at):
+        return line
+    if b <= a or (_marks_only(new.words[a:b]) and not _marks_only(words)):
         if not any(x.kept for x in how):
             return None
-        found = _elsewhere(old, new, how, at)
-        return found or Span("removed" if at.how != "near" else "near", a, a)
-    if old.words[at.a:at.b] == new.words[a:b]:
-        return Span(at.how, a, b)
+        if found := _elsewhere(old, new, how, at):
+            return found
+        # As many of them as before: it may have moved, and few words do not say which one it is
+        gone = at.how != "near" and len(_hits(new.words, words)) < len(_hits(old.words, words))
+        return Span("removed" if gone else "near", a, a)
     if not any(x.kept for x in how):
         return None
     if not tight and (found := _elsewhere(old, new, how, at)):
@@ -226,6 +232,18 @@ def _point(new: Page, how: list[Block], at: Span) -> Span | None:
     return Span(at.how, to, to)
 
 
+def _line_moved(old: Page, new: Page, at: Span) -> Span | None:
+    """The passage in its own line, when that line moved whole and there is one like it before and after: a list item or
+    a table row put elsewhere, too short to be known by the passage's words."""
+    line = next(((a, b) for a, b in old.lines if a <= at.a and at.b <= b), None)
+    if line is None or _wordy(words := old.words[line[0]:line[1]]) < 2:
+        return None
+    was, now = ([a for a, b in p.lines if p.words[a:b] == words] for p in (old, new))
+    if len(was) != 1 or len(now) != 1:
+        return None
+    return Span(at.how, now[0] + at.a - line[0], now[0] + at.b - line[0])
+
+
 def _elsewhere(old: Page, new: Page, how: list[Block], at: Span) -> Span | None:
     """The paragraph of a passage that left its place, found edited in what was added: a guess, so only `near`."""
     if _wordy(old.words[at.a:at.b]) < LONG:
@@ -239,10 +257,14 @@ def _elsewhere(old: Page, new: Page, how: list[Block], at: Span) -> Span | None:
     return Span("near", *best) if share >= ALIKE else None
 
 
-def moved(p: Page, anchor: dict) -> Span | None:
-    """The comment's own words, long enough to be no coincidence and there only once: it is them, wherever they are."""
+def moved(old: Page, new: Page, anchor: dict, at: Span | None) -> Span | None:
+    """The comment's own words, long enough to be no coincidence and there only once: it is them, wherever they are.
+    Unless the old page had them somewhere else too: then what is left can be the other copy."""
     wanted = _TOKEN.findall(anchor["exact"])
-    if _wordy(wanted) < LONG or len(hits := _hits(p.words, wanted)) != 1:
+    if _wordy(wanted) < LONG or len(hits := _hits(new.words, wanted)) != 1:
+        return None
+    own = at.a if at and at.how == "same" else None
+    if any(i != own for i in _hits(old.words, wanted)):
         return None
     return Span("same", hits[0], hits[0] + len(wanted))
 
@@ -256,7 +278,7 @@ def follow(at: Span | None, pages: list[Page], anchor: dict, diff=blocks) -> Spa
             continue
         here = step(old, new, diff(old, new), at) if at else None
         if here is None or here.how != "same":
-            here = moved(new, anchor) or here
+            here = moved(old, new, anchor, at) or here
         at = here
     if start and len(pages) > 2 and (at is None or at.how in ("near", "removed")):
         straight = step(pages[0], pages[-1], diff(pages[0], pages[-1]), start)
