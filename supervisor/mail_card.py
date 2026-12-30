@@ -31,6 +31,7 @@ LINE_MAX = 10_000                        # a field of addresses, or the subject
 FIELDS = ("to", "cc", "bcc", "subject", "text")
 CARD_CHARS = 6_000                       # of the text, in the card's message and in what the instance is told
 KEPT_CHARS = 4_000                       # of the text, once nothing is left to edit
+CHECK_SENT_NOTE = "The earlier Send may have gone out. Check Gmail's Sent folder."
 
 
 class Changed(outbox.Refused):
@@ -130,7 +131,8 @@ def has_draft_grant(name: str, alias: str) -> bool:
 def _account(name: str, draft: dict) -> google.Account:
     alias = draft["account"]
     if not has_draft_grant(name, alias):
-        raise outbox.Refused(f"{name} no longer has email drafts on {alias}. The draft is still in Gmail.")
+        note = CHECK_SENT_NOTE if draft.get("attempt") else "The draft is still in Gmail."
+        raise outbox.Refused(f"{name} no longer has email drafts on {alias}. {note}")
     return google.Account(alias, core.secrets_env()).require(google.GMAIL_COMPOSE)
 
 
@@ -139,14 +141,14 @@ def _adopt(name: str, draft: dict, acct: google.Account) -> dict:
     m = draft["mail"]
     found = mail.read_draft(acct, m["gmail_id"])
     if found is None:
-        # A Send of ours whose answer was lost is looked for first, as it went out; then one from Gmail.
-        for how, since, was in (("card", draft.get("attempt"), {**m, **(draft.get("trying") or {})}),
-                                ("gmail", draft["created"], m)):
+        attempt, proof = draft.get("attempt"), draft.get("proof")
+        if not attempt or proof:
+            was = {**m, **(draft.get("trying") or {})} if attempt else m
             # A minute's grace: this Mac's clock and Google's differ.
-            if since and (when := mail.find_sent(acct, was["to"], was["subject"],
-                                                 datetime.fromisoformat(since) - timedelta(minutes=1),
-                                                 was["text"] if how == "card" else None)):
-                return _settle(name, {**draft, "mail": was}, "sent", sent=when.isoformat(timespec="seconds"), how=how,
+            since = datetime.fromisoformat(attempt or draft["created"]) - timedelta(minutes=1)
+            if when := mail.find_sent(acct, was["to"], was["subject"], since, proof if attempt else None):
+                return _settle(name, {**draft, "mail": was}, "sent", sent=when.isoformat(timespec="seconds"),
+                               how="card" if attempt else "gmail",
                                **({"original": draft.get("original") or _as_written(m)} if was != m else {}))
         return _settle(name, draft, "gone")
     version, _, raw = found
@@ -213,7 +215,7 @@ def _prepare(name: str, draft: dict, wanted: dict, *, sending: bool):
             _close(draft)
             if sending and draft.get("how") == "card" and not differs(draft, wanted):   # our own Send, its answer lost
                 return None, draft, {}, b"", {}, "", []
-            raise outbox.Refused(f"this draft was {STATES[draft['state']]}")
+            raise outbox.Refused(f"this draft was {ended(draft)}.")
     if msg is None or msg["id"] != wanted["version"]:
         raise Changed(f"This draft was changed in Gmail meanwhile. Check it and {'send' if sending else 'try'} again.")
     m = draft["mail"]
@@ -234,18 +236,22 @@ def send(name: str, draft_id: str, wanted: dict) -> tuple[dict, str]:
     with _lock(name):
         draft = outbox.get(name, draft_id)
         if draft["state"] != "pending":
-            raise outbox.Refused(f"this draft was {STATES.get(draft['state'], draft['state'])}")
+            raise outbox.Refused(f"this draft was {ended(draft)}.")
         acct, draft, changes, raw, out, thread, _ = _prepare(name, draft, wanted, sending=True)
         if acct is None:   # our own Send, its answer lost
             return draft, wanted["text"]
         m = draft["mail"]
-        # The send may reach Google and its answer never us: what was tried is kept, to be found again (_adopt).
-        draft = outbox.update(name, draft_id, attempt=_now(), trying={k: out[k] for k in FIELDS})
+        # Keep what was sent in case Gmail's answer is lost and _adopt needs to check Sent.
+        previous = {k: draft.get(k) for k in ("attempt", "trying", "proof")}
+        draft = outbox.update(name, draft_id, attempt=previous["attempt"] or _now(),
+                              trying=_as_written(out), proof=mail.fingerprint(raw))
         try:
             sent = mail.send_draft(acct, m["gmail_id"], raw, thread)
         except google.ApiError as e:
-            if 400 <= e.status < 500:   # refused: nothing went out
-                outbox.update(name, draft_id, attempt=None, trying=None)
+            if 400 <= e.status < 500:
+                outbox.update(name, draft_id, **previous)
+                if e.status == 404 and previous["attempt"]:
+                    raise Unknown("The draft is no longer in Gmail's Drafts.") from None
                 raise
             raise Unknown(f"Gmail's answer was lost ({e}).") from None
         except (OSError, ValueError) as e:   # a dropped connection, or an answer cut short
@@ -313,6 +319,13 @@ STATES = {"sent": "already sent", "gone": "no longer in Gmail's Drafts: sent or 
           "discarded": "left in Gmail's Drafts already", "failed": "never shown"}
 
 
+def ended(draft: dict) -> str:
+    state = draft["state"]
+    if state == "gone" and draft.get("attempt"):
+        return "no longer in Gmail's Drafts, and SHAFT could not confirm whether the email went out. Check Gmail's Sent folder"
+    return STATES.get(state, state)
+
+
 def sent_note(draft: dict, text: str) -> str:
     """What the instance is told: that it went out, and the whole email when it is not the one it wrote."""
     m, at = draft["mail"], str(draft.get("sent") or "")[11:16]
@@ -323,14 +336,16 @@ def sent_note(draft: dict, text: str) -> str:
 
 
 KEPT_NOTE = "(Not sent. The draft stays in the operator's Gmail.)"
+STAYS_NOTE = "(The draft stays in the operator's Gmail.)"
 
 
 def kept_note(draft: dict, text: str) -> str:
-    """What the instance is told on Don't send: not sent, and what Gmail's Drafts holds now when edited."""
+    """What the instance is told on Don't send when the draft stays in Gmail."""
     m = draft["mail"]
+    prefix = "Not sent. " if not draft.get("attempt") else ""
     if not draft.get("original") or draft["original"] == {**_as_written(m), "text": text}:
-        return KEPT_NOTE
-    return (f"Not sent. The operator edited the email draft and left it in {draft['account']}'s Drafts in Gmail. "
+        return KEPT_NOTE if prefix else STAYS_NOTE
+    return (f"{prefix}The operator edited the email draft and left it in {draft['account']}'s Drafts in Gmail. "
             f"What it now has:\n\n" + _quoted(m, _cut(text)))
 
 
