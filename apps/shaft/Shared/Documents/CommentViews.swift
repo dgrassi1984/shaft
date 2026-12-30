@@ -367,6 +367,7 @@ private struct SuggestionCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s8) {
             Text(diff)
+                .foregroundStyle(Color.textPrimary)             // the words that stay: a change has its own colour
                 .accessibilityLabel(suggestion.new.isEmpty
                                     ? Text("Replace \(suggestion.old) with nothing")
                                     : Text("Replace \(suggestion.old) with \(suggestion.new)"))
