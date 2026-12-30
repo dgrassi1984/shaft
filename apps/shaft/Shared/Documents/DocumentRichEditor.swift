@@ -720,13 +720,13 @@ struct DocumentSurface: View {
         departures += 1
         let departure = departures
         // Not once back in Edit, where the same saving goes on, nor for one that left again since.
-        func leaving() -> Bool { finishing === saver && departures == departure }
+        func stillLeaving() -> Bool { finishing === saver && departures == departure }
         repeat {
             await Task.yield()
             if !saver.knows(latest.sha) { await saver.remote(text: latest.text, sha: latest.sha) }
             await saver.flush()
             await saver.catchUp()
-            guard leaving() else { return }
+            guard stillLeaving() else { return }
             guard !saver.hasUnsaved else {
                 finishing = nil
                 autosaver = saver
@@ -735,10 +735,10 @@ struct DocumentSurface: View {
             // Suggestions are told from the document as it is saved, not as Edit found it.
             if !bridge.startsFrom(saver.saved),
                await !bridge.replace(markdown: saver.saved, read: saver.saved) {
-                guard leaving() else { return }
+                guard stillLeaving() else { return }
                 bridge.reload(markdown: saver.saved)
             }
-            guard leaving() else { return }
+            guard stillLeaving() else { return }
             // Another version may have come at each wait: the page opens only on the last one.
         } while saver.busy || !saver.knows(latest.sha) || !bridge.startsFrom(saver.saved)
         finishing = nil
