@@ -119,7 +119,7 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     private var repairCount = 0
     /// A repair waits for the speech on the player to end, and how many buffers of it there are.
     private var repairWaits = false
-    private var speechQueued = 0
+    var speechQueued = 0
     private var audioChanged: (@Sendable (VoiceAudioRow.Why) -> Void)?
     /// Told after the engine started, ran again or took another route: the voice log keeps the audio's state then.
     var onAudioChange: (@Sendable (VoiceAudioRow.Why) -> Void)? {
@@ -131,8 +131,8 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     var refusesToResume = false
     /// Tests: stands in for the input node of a silent graph, whose echo cancellation is on or off.
     var cancellationForTests: (isOn: @Sendable () -> Bool, turnOn: @Sendable () -> Void)?
-    /// Tests: runs right before a piece of speech is queued.
-    var beforeQueueingForTests: (@Sendable () -> Void)?
+    /// Tests: runs between seeing the engine run and queueing a piece of speech on it, under the lock.
+    var whileQueueingForTests: (@Sendable () -> Void)?
     /// The system stopped the engine and the players were stopped for it, and the restart handlers have not run since:
     /// kept across a start that failed, so the start that succeeds still runs them.
     private var drops = 0
@@ -561,9 +561,9 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     /// The drops so far, or nil with nothing to play it on. `completion` comes on a thread of the system's, never in here.
     func queueSpeech(_ buffer: AVAudioPCMBuffer, count: Int, held: Bool,
                      completion: @escaping @Sendable () -> Void) -> Int? {
-        beforeQueueingForTests?()
-        return lock.withLock {
+        lock.withLock {
             guard running, interrupted || engine.isRunning else { return nil }
+            whileQueueingForTests?()
             speechQueued = count
             speechPlayer.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in completion() }
             if !engine.isRunning {
@@ -580,6 +580,16 @@ public final class VoiceAudioGraph: @unchecked Sendable {
         let due = lock.withLock {
             speechQueued = count
             return count == 0 && repairWaits
+        }
+        if due { changes.addOperation { [weak self] in self?.repairWhatWaited() } }
+    }
+
+    /// Drop all the speech there is on the player. In one step: a repair must not stop the same player meanwhile.
+    func dropSpeech() {
+        let due = lock.withLock {
+            speechPlayer.stop()
+            speechQueued = 0
+            return repairWaits
         }
         if due { changes.addOperation { [weak self] in self?.repairWhatWaited() } }
     }

@@ -162,14 +162,13 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
             let dropped = items
             items.removeAll()
             onPlayer.removeAll()
-            graph.speechQueued(0)
             last = nil
             lost = []
             converter = nil
             serverTask?.cancel()
             serverTask = nil
             synthesizer.stopSpeaking(at: .immediate)
-            graph.speechPlayer.stop()
+            graph.dropSpeech()
             for item in dropped { callbacks.async { item.onFinish(item.id) } }
         }
     }
