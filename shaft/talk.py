@@ -148,7 +148,7 @@ class TerminalView:
     def turn_end(self, steps: int, ended_by: str) -> None:
         self.ui.clear()
         if ended_by == "repeating":
-            self._out(f"\n{DIM}[stopped: the same tool call kept coming back unchanged]{RESET}")
+            self._out(f"\n{DIM}[stopped: the same tool call kept coming back]{RESET}")
         elif ended_by != "answer":
             self._out(f"\n{DIM}[stopped after {steps} tool rounds without a final answer]{RESET}")
         self._out("\n\n")
@@ -1085,6 +1085,10 @@ def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, 
         return (f"Queued in inbox/{path.name} for my next cycle"
                 + ("; its answer will come back in this conversation." if conv else "."))
 
+    # Told once the same call kept coming back: the reply ended there, and the operator got no answer (2026-12-30).
+    answer_now = ("You kept making the same call, so no more tools run in this reply. Answer now in words: what you "
+                  "found, what you did, and what is not done. Do not promise work that nothing has queued.")
+
     controls = {"queue_for_next_cycle": agent.Control(QUEUE_SPEC, queue),
                 "plan_reply": agent.Control(PLAN_SPEC, plan_reply, repeatable=True),
                 "background_work": agent.Control(background.SPEC, lambda args: background.control(
@@ -1103,7 +1107,9 @@ def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, 
 
     def call(msgs, t=tools):
         calls, seconds = plan["calls"], plan["seconds"]
-        if (calls > 0 and used_calls() >= calls
+        if not t:                      # agent.run's last turn of a reply that kept repeating a call: words only
+            plan.update(cut=True, repeating=True)     # with fewer tools: this model session is not gone on from
+        elif (calls > 0 and used_calls() >= calls
                 or seconds > 0 and time.monotonic() - began >= seconds):
             t = [controls["queue_for_next_cycle"].spec]   # the rest waits for a cycle
             plan["cut"] = True
@@ -1161,6 +1167,7 @@ def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, 
         outcome = agent.run(client, messages, toolbox, max_tokens=cfg.MAX_TOKENS_TALK, purpose="talk",
                             max_steps=cfg.MAX_STEPS_TALK, controls=controls, call=call, on_tool=on_tool,
                             on_tool_start=on_tool_start, interjections=interjections,
+                            answer_on_repeat=answer_now,
                             keep_turns=getattr(cfg, "RESULTS_KEEP_TURNS", 0))
         view.turn_end(outcome.steps, outcome.ended_by)
         return outcome.reply

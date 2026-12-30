@@ -1,4 +1,4 @@
-"""Effect-loop shadow guard and read-only episode replay report (#103)."""
+"""Effect-loop shadow guard and read-only episode replay report (#103); which repeated calls run again."""
 from __future__ import annotations
 
 import argparse
@@ -26,6 +26,42 @@ VOLATILE = re.compile(
 VOLATILE_KEYS = {"id", "request_id", "trace_id", "timestamp", "ts", "created_at", "updated_at"}
 NOTE = ("[loop guard] These calls added no new evidence. Try a different hypothesis, a different source, "
         "or an honest stop: finish with what is known.")
+
+# Tools that only read. The same call straight after itself runs again and returns the real result: a plan's model
+# writes scripts that call my tools, and one that read a note to edit it was handed "(not run again)…" instead. It
+# gave up and the reply ended without an answer, or it saved that sentence over the note. A status asked for again
+# may also have changed. Any tool not named here may act or cost money (a search is paid, remarkable_read files what
+# it read), and a repeat of it is never run.
+READS = frozenset({
+    "read_file", "list_files", "search_memory", "search_corrections", "history", "fetch_page",
+    "http_request", "record", "read_thread", "mail_search", "mail_read", "mail_drafts", "drive_search", "drive_read",
+    "gdoc_list", "gdoc_read", "gchat_search", "gchat_read", "messenger_search", "messenger_read", "calendar_events",
+    "calendar_event", "meeting_search", "meeting_read", "browser_tabs", "browser_read", "browser_look", "contacts",
+    "contact_read", "cloud_read", "apple_reminders_read", "reminder_list", "remarkable_list",
+    "card_list", "secret_list", "ssh_hosts", "shortcut_list", "printer_list", "list_instances",
+})
+SPILLED = re.compile(r"\.tmp/outputs/output-\w+\.txt")   # a long result is saved under a new name each time
+
+
+def only_reads(tool: str, arguments: str) -> bool:
+    if tool not in READS:
+        return False
+    try:
+        args = json.loads(arguments or "{}")
+    except ValueError:
+        return False
+    if not isinstance(args, dict):
+        return False
+    if tool == "http_request":
+        return str(args.get("method") or "GET").upper() in ("GET", "HEAD") and not args.get("save_to")
+    return not (tool == "history" and args.get("save_as"))
+
+
+def same_result(before: str | None, now: str) -> bool:
+    """Whether a call that ran again returned what it had returned, apart from times and ids."""
+    def plain(text: str) -> str:
+        return " ".join(VOLATILE.sub("<volatile>", SPILLED.sub("", text)).split())
+    return before is not None and plain(before) == plain(now)
 
 
 def target(tool: str, args: dict) -> str:

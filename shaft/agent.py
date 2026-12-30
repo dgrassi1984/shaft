@@ -33,12 +33,14 @@ class Outcome:
     wrapped_up: str = ""
 
 
-REPEAT_LIMIT = 2   # identical calls in a row that are refused before the reply is ended
+REPEAT_LIMIT = 2   # identical calls in a row that are refused before the work is ended
+SAME_READ_LIMIT = 4    # a repeated read runs again: this many times in a row with the same result, then it is a loop
+READ_AGAIN_LIMIT = 12  # and this many times in a row whatever it returns
 SAME_TURN_LIMIT = 10   # measured ~4.5 calls per model turn; bound a channel that never reports a turn's end
 REPEATED = ("(not run again) You just called {name} with exactly these arguments, and its result is the one above "
             "— running it again cannot change it. Use that result, or do something different.")
-REPEATED_STOP = "(stopped) The same call a third time in a row: this reply is ended so the loop does not go on."
-REPEATED_SKIPPED = "(not run) It came with a call made a third time in a row, which ended the work of this reply."
+REPEATED_STOP = "(stopped) The same call kept coming back: the work ends here so the loop does not go on."
+REPEATED_SKIPPED = "(not run) The same call kept coming back, which ended the work: nothing else is run."
 
 
 # The ledger: after each step, the calls I actually made so far, from my tool log, under the step's last result.
@@ -221,7 +223,8 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
         expected: Callable[[], list[str] | None] | None = None,
         focus: Callable[[], str] | None = None, keep_turns: int = 0,
         on_resume: Callable[[], None] | None = None,
-        stopping: Callable[[], bool] | None = None, close_on_repeat: bool = False) -> Outcome:
+        stopping: Callable[[], bool] | None = None, close_on_repeat: bool = False,
+        answer_on_repeat: str = "") -> Outcome:
     """Run until the model answers without calling tools, a stopping control is called,
     or max_steps model turns have been used (max_steps <= 0: no limit — conversations, where
     the operator stops a reply with Ctrl-C). `max_steps` may be a callable, read at the top of each turn: a live
@@ -247,8 +250,13 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
 
     `stopping` (live cycles): whether the operator asked for this work to stop: this turn is then the last.
 
-    `close_on_repeat` (live cycles): the same call a third time in a row ends the work, not the record: one more turn
+    The same call straight after itself: one that only reads (loopguard.only_reads) runs again, until it has returned
+    the same SAME_READ_LIMIT times; any other is never run twice, and the third in a row ends the work.
+
+    `close_on_repeat` (live cycles): that ends the work, not the record: one more turn
     is given to finish. A sleep does not take it: a repeating one is run again and goes on from its next step.
+    `answer_on_repeat` (conversations): what I am told then, in one more turn without any tool, so that the operator
+    gets an answer. Unlike `wrap_up` it applies to nothing else.
 
     `interjections` (conversations, and a cycle at work beside one): messages the operator sent while I am still replying. Each step starts by adding
     the new ones after my last tool result, so the next model call already has them (PLAN-interject.md).
@@ -277,7 +285,8 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
     turn_step = 0
     uncounted = 0
     wrapped_up = ""
-    last_call, repeats = None, 0   # the previous tool call, and how many times in a row it came back unchanged
+    last_call, repeats = None, 0   # the previous tool call, and how many times in a row it was refused
+    read_again, unchanged, last_read = 0, 0, None   # a repeated read: times run again, and with the same result as before
     # The same call a third time with close_on_repeat: the next turn is the last one. Ending there threw away the
     # finish of cycles that had worked for 50 steps and were only re-reading a file they had just written.
     stuck = False
@@ -289,7 +298,7 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
 
     while True:
         limit = max_steps() if callable(max_steps) else max_steps
-        if 0 < limit <= step:
+        if 0 < limit <= step and not (stuck and answer_on_repeat):
             break
         if pausing.requested():   # the operator opened a conversation: wait, then go on where I was
             pausing.activity(keep=True, phase="paused")
@@ -309,11 +318,15 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
         images.keep_newest(messages)   # only the newest images are resent (PLAN-vision.md)
         pausing.activity(keep=True, phase="thinking", step=step, purpose=purpose, tool=None, args=None)
         try:
-            if last and wrap_up:
+            if stuck and answer_on_repeat:
+                messages.append({"role": "user", "content": f"[runtime] {answer_on_repeat}"})
+                wrapped_up = "repeating"
+                reply = call(messages, [])
+            elif last and wrap_up:
                 why = ("one turn: the operator asked for this work to stop" if halted else
                        "one turn: the operator needs the model for a conversation" if yielding else
                        f"about {left / 60:.0f} minutes" if left is not None and left < WRAP_UP_RESERVE_S else
-                       "one turn: you made the same call three times in a row" if stuck else "one turn")
+                       "one turn: you kept making the same call" if stuck else "one turn")
                 if not wrapped_up:
                     messages.append({"role": "user", "content": f"[supervisor] You have {why} left. {wrap_up}"})
                 reply = call(messages, final_tools)
@@ -375,6 +388,10 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
                                    "function": {"name": c["name"], "arguments": c["arguments"]}}
                                   for c in reply.tool_calls]
         messages.append(turn)
+        if stuck and answer_on_repeat:   # that turn was for words: whatever it calls is not run
+            for c in reply.tool_calls:
+                messages.append({"role": "tool", "tool_call_id": c["id"], "content": REPEATED_SKIPPED})
+            return ended("answer" if (reply.content or "").strip() and not reply.tool_calls else "repeating")
         if not reply.tool_calls:
             return ended("answer")
         stop = False
@@ -385,23 +402,30 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
                 pausing.wait_while_paused()
                 last_call, repeats = None, 0   # what the same call returns may have changed
                 overtaken = not last  # the last turn's calls (finish_cycle) have no later step to be asked again in
-            if stuck and not last:    # every call needs an answer before the closing turn
+            if stuck and (not last or answer_on_repeat):    # every call needs an answer before the closing turn
                 messages.append({"role": "tool", "tool_call_id": c["id"], "content": REPEATED_SKIPPED})
                 continue
             if overtaken:             # chosen before the conversation, which may have changed what they act on
                 messages.append({"role": "tool", "tool_call_id": c["id"], "content": OVERTAKEN})
                 continue
             call_key = (c["name"], _canonical(c["arguments"]))
+            reads = (c["name"] not in controls and c["name"] not in toolbox.plugins
+                     and loopguard.only_reads(c["name"], c["arguments"]))
             if c["name"] in controls and controls[c["name"]].repeatable:
                 call_key = None   # and the guard never compares across it: the next call starts a fresh count
+            elif call_key == last_call and reads and unchanged < SAME_READ_LIMIT and read_again < READ_AGAIN_LIMIT:
+                read_again += 1
             elif call_key == last_call:
-                # The same call again, straight after itself: its result cannot have changed. Once I copied my
-                # previous step whole, eleven times in a row (2026-10-13) — so it is not run again, and a third
-                # identical attempt ends the reply.
+                # The same call again, straight after itself. Once I copied my previous step whole, eleven times in a
+                # row (2026-10-13) — so one that may act is not run again, and a third identical attempt ends the work.
                 repeats += 1
+                if reads:   # it ran again and again already
+                    repeats = REPEAT_LIMIT
+                    toolbox.log.append({"tool": c["name"], "args": for_log(c["arguments"]), "result": NOT_RUN})
+                    _tag(toolbox.log[-1])
                 if repeats >= REPEAT_LIMIT:
                     messages.append({"role": "tool", "tool_call_id": c["id"], "content": REPEATED_STOP})
-                    if last or not (wrap_up and close_on_repeat):   # nothing to close, or it repeated in the turn given to close
+                    if not answer_on_repeat and (last or not (wrap_up and close_on_repeat)):   # nothing to close, or it repeated in the turn given to close
                         return ended("control" if stop else "repeating")
                     stuck = True
                     continue
@@ -409,6 +433,8 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
                 toolbox.log.append({"tool": c["name"], "args": for_log(c["arguments"]), "result": NOT_RUN})
                 _tag(toolbox.log[-1])
                 continue
+            if call_key != last_call:
+                read_again, unchanged, last_read = 0, 0, None
             last_call, repeats = call_key, 0
             pausing.activity(keep=True, phase="tool", tool=c["name"], args=" ".join(c["arguments"].split())[:160])
             if on_tool_start:
@@ -428,11 +454,15 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
                 _tag(toolbox.log[-1])
             else:
                 result = toolbox.run(c["name"], c["arguments"])
-                if result.startswith(cards.HELD):
+                if result.startswith(cards.HELD) and not reads:   # a file may start with those words
                     last_call = None   # held, not run: calling it again must run it, not be refused as a repeat
                 hit = _tag(toolbox.log[-1])
+                if reads:
+                    unchanged = unchanged + 1 if loopguard.same_result(last_read, result) else 0
+                    last_read = result
                 if not result.startswith(cards.HELD):
-                    result += guard.observe(c["name"], c["arguments"], result, turn_step, toolbox.log[-1])
+                    note = guard.observe(c["name"], c["arguments"], result, turn_step, toolbox.log[-1])
+                    result += "" if read_again else note   # a script may save what it read again: nothing is added to it
                 predictions = expected() if expected and hit else None
                 if predictions is not None:
                     result += surprises.note(hit, predictions)
@@ -446,10 +476,10 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
             uncounted = 0
         _unsummarise(messages, summary)
         before = messages[-1]["content"]
-        if ledger:
+        if ledger and not read_again:   # what was read again is left as it is: a script may save it
             messages[-1]["content"] += "\n\n" + call_ledger(toolbox.log[first_logged:], turn_step, limit, purpose,
                                                          envelope=broker.envelope(), left_s=time_left())
-        if focus and (now_in_focus := focus()):
+        if focus and not read_again and (now_in_focus := focus()):
             messages[-1]["content"] += "\n" + now_in_focus
         if messages[-1]["content"] != before:
             summary.append((len(messages) - 1, before))
