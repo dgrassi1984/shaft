@@ -187,6 +187,15 @@ class LateWritersTest(unittest.TestCase):
         log.assert_called_once()
         self.assertNotIn("example-token", str(log.call_args_list))
 
+    def test_a_handoff_that_fails_late_is_not_one_of_the_next_replys(self):
+        for late in ({"side_effect": coder.CoderError("no budget")},
+                     {"return_value": {"model": "m", "usd": 0, "files": [], "summary": "", "applied": False, "error": "x"}}):
+            with self.subTest(**late), mock.patch.object(coder, "delegate", **late):
+                t = self.asked(lambda: threading.Event().wait(0.3) or self.b._delegate_coding("Fix the plugin that counts"))
+                self.b.end_calls()
+                t.join(10)
+                self.assertEqual(self.b.handoffs, [])
+
     def test_what_the_broker_ended_as_it_stopped_is_still_said_at_the_settle(self):
         with self.b._goes_on(object(), "the command `sleep`"):
             self.b.stop()

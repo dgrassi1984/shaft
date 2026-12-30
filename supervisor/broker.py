@@ -2208,12 +2208,16 @@ class Broker:
 
     era = 0                     # one more at each end of a reply or run (end_calls)
 
+    def _over(self) -> bool:
+        """Whether the reply or run this call is for has ended."""
+        return (era := _asked_in.get()) is not None and era != self.era
+
     @contextlib.contextmanager
     def _still_asked(self, done=None):
         """To start a command, or write what the gate checks: never once the reply that asked for it has ended. `done`:
         the call (_goes_on) that is over once this is written."""
         with _late:
-            if (era := _asked_in.get()) is not None and era != self.era:
+            if self._over():
                 raise Late("the reply or run that asked for this has ended; nothing was done")
             yield
             self.__dict__.get("_going", {}).pop(done, None)
@@ -3949,7 +3953,7 @@ class Broker:
             stop_group(proc)   # and on every other way out: nothing it put in the background outlives it (B9)
             going.close()
             os.unlink(prof)
-        if (era := _asked_in.get()) is not None and era != self.era:
+        if self._over():
             status = f"stopped, as the reply or run that asked for it ended or paused ({status})"
         _shutil.rmtree(home / ".cache", ignore_errors=True)
         return self._run_result(root, f"{status} · {time.monotonic() - started:.1f} s",
@@ -4022,13 +4026,14 @@ class Broker:
         try:
             with self._goes_on(key := object(), "a coding handoff (nothing of it is applied)"):
                 r = coder.delegate(self.root, self.name, task, lambda: self._still_asked(key))
-        except Late:                                 # of a reply that is over: not one of the next reply's two
-            raise
-        except coder.CoderError as e:
+        except (coder.CoderError, Late) as e:
+            if self._over():                         # not one of the next reply's two
+                raise
             self.handoffs.append({"task": task, "applied": False, "error": str(e)})
             raise
         r["task"] = task
-        self.handoffs.append(r)
+        if not self._over():
+            self.handoffs.append(r)
         lines = [f"{'APPLIED' if r['applied'] else 'NOT applied'} — {r['model']}, ${r['usd']:.2f}",
                  f"files: {', '.join(r['files']) or '(none)'}", f"summary: {r['summary']}"]
         if r.get("error"):

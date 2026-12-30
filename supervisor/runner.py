@@ -2737,14 +2737,13 @@ def _access(name: str) -> tuple | None:
 
 
 def _end_calls(name: str, root: Path, broker) -> None:
-    """Before a settle: nothing the reply or run asked its broker for goes on writing under it (Broker.end_calls), nor
-    what a command started in a session of its own. The settle follows whatever happens here."""
-    from . import kill
+    """Before a settle: nothing the reply or run asked its broker for goes on writing under it (Broker.end_calls). The
+    settle follows whatever happens here. What a command put in a session of its own is not looked for: that search can
+    take half a minute (kill.end_left_in), and the operator's next message is waiting."""
     try:
         left = broker.end_calls()
         if not left:
             return
-        kill.end_left_in(root)
         log(f"{name}: {len(left)} call(s) still running when the reply or run that asked for them ended, so stopped")
         # Which, only where the secrets it was given are taken out again (the mind's scrub, at the settle).
         journal_note(root, "Supervisor: stopped with my reply or run", "This was still going when what I was doing "
