@@ -128,6 +128,9 @@ struct CoworkSettingsPane: View {
                      : "The microphone opens when you press \(session.shortcuts.holdDisplay). Wait for the sound, then speak. Hold it and let go to send, or tap it once to start and again to send. No name needed.")
                     .font(.footnote).foregroundStyle(Color.textSecondary)
                 Toggle("Voice Replies", isOn: $session.voiceReplies)
+                Toggle("Waiting sound", isOn: $session.waitingSound)
+                Text("Play a soft tick while waiting for the first sound of a reply.")
+                    .font(.footnote).foregroundStyle(Color.textSecondary)
                 NotificationPermissionRow(model: model)
             } header: {
                 Text("Co-work")

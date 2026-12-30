@@ -104,8 +104,9 @@ final class FieldDictation {
         guard UXLog.shared.isOn else { return }
         let ms = main.firstTypedAt.map { Int((ProcessInfo.processInfo.systemUptime - $0) * 1000) }
         let draft = chat.draft
+        let chars = draft.quotes.reduce(draft.text.count) { $0 + $1.answer.count }
         UXLog.shared.record(.compose, "send", ms: ms, [
-            "chars": .int(draft.text.count), "attachments": .int(draft.attachments.count),
+            "chars": .int(chars), "attachments": .int(draft.attachments.count),
             "dictated": .flag(main.wroteDictation), "quotes": .int(draft.quotes.count),
         ])
     }

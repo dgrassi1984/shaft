@@ -84,6 +84,7 @@ class FakeZonosHTTP:
         self.bodies = []
         self.rates = []
         self.audio = struct.pack("<fff", -0.5, 1.5, float("nan"))
+        self.audios = []             # of the next requests, instead of `audio`
         self.release = threading.Event()
         fake = self
 
@@ -109,12 +110,13 @@ class FakeZonosHTTP:
                 fake.bodies.append(fake.body)
                 self.send_response(200)
                 self.send_header("X-Sample-Rate", str(fake.rates.pop(0) if fake.rates else 44100))
-                self.send_header("Content-Length", str(len(fake.audio)))
+                audio = fake.audios.pop(0) if fake.audios else fake.audio
+                self.send_header("Content-Length", str(len(audio)))
                 self.end_headers()
                 try:
-                    self.wfile.write(fake.audio[:5])
+                    self.wfile.write(audio[:5])
                     if fake.release.wait(WAIT):
-                        self.wfile.write(fake.audio[5:])
+                        self.wfile.write(audio[5:])
                 except BrokenPipeError:
                     pass  # the client cancelled generation or rejected the sample rate
 
@@ -662,6 +664,17 @@ class ClauseTest(unittest.TestCase):
 
 
 class SegmentPauseTest(unittest.TestCase):
+    def test_marked_pause_keeps_only_the_last_30_ms_of_soft_onset(self):
+        """Bug guarded: trimming a pause drops a quiet consonant when it spans several chunks."""
+        soft = b"".join(struct.pack("<h", sample) for sample in range(1, 101))
+        voiced = struct.pack("<h", 330)
+        following = speech.SegmentPause(1000, False, True)
+        following.marked(1000, before=True, after=False)
+        for start in range(0, len(soft), 17):
+            self.assertEqual(list(following.feed(soft[start:start + 17])), [])
+        self.assertEqual(b"".join(following.feed(voiced + soft)), soft[-60:] + voiced + soft)
+        self.assertEqual(list(following.finish()), [])
+
     def test_switch_pause_pcm_issue_374(self):
         rate = 24000
         lead = struct.pack("<h", -329) * 7200

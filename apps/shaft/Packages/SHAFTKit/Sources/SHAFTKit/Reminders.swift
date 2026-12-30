@@ -145,14 +145,35 @@ public struct NewReminder: Codable, Sendable, Equatable {
 /// One operator action on a reminder (`POST /app/v1/reminders/<id>/<act>`).
 public struct ReminderAction: Codable, Sendable, Equatable {
     public enum Act: String, Sendable { case complete, cancel, reopen, snooze, update }
-    /// Snooze presets the server knows.
+    /// Snooze presets in display order.
     public enum Snooze: String, Sendable, CaseIterable {
-        case fifteen = "15m", hour = "1h", threeHours = "3h", tomorrow, threeDays = "3d", week = "1w"
+        case threeDays = "3d", tomorrow, evening, hour = "1h", threeHours = "3h", fifteen = "15m",
+             saturday, monday, week = "1w"
+
+        var title: String {
+            switch self {
+            case .threeDays: "3 days"
+            case .tomorrow: "Tomorrow 9:00"
+            case .evening: "Evening 19:00"
+            case .hour: "1 hour"
+            case .threeHours: "3 hours"
+            case .fifteen: "15 minutes"
+            case .saturday: "Saturday 9:00"
+            case .monday: "Monday 9:00"
+            case .week: "1 week"
+            }
+        }
+
+        public func label(now: Date, calendar: Calendar) -> String {
+            guard self == .evening else { return title }
+            return (calendar.component(.hour, from: now) < 19 ? "This evening" : "Tomorrow evening") + " 19:00"
+        }
     }
 
     public var expectRev: Int?
     public var preset: String?
     public var until: String?
+    public var timezone: String?
     /// A notification's button: the firing it showed. The server refuses it for a reminder moved since.
     public var firedFor: String?
 
@@ -160,6 +181,7 @@ public struct ReminderAction: Codable, Sendable, Equatable {
         self.expectRev = expectRev
         self.preset = preset?.rawValue
         self.until = until.map(SHAFTJSON.formatLocalStamp)
+        self.timezone = preset.map { _ in TimeZone.current.identifier }
         self.firedFor = firedFor
     }
 }
@@ -254,12 +276,20 @@ public final class RemindersStore {
     /// Done, Cancel, Reopen or a Snooze, for the revision shown.
     @discardableResult
     public func act(_ reminder: Reminder, _ act: ReminderAction.Act, snooze: ReminderAction.Snooze? = nil) async -> Bool {
+        await send(reminder, act, ReminderAction(expectRev: reminder.rev, preset: snooze))
+    }
+
+    @discardableResult
+    public func snooze(_ reminder: Reminder, until: Date, firedFor: String? = nil) async -> Bool {
+        await send(reminder, .snooze, ReminderAction(expectRev: reminder.rev, until: until, firedFor: firedFor))
+    }
+
+    private func send(_ reminder: Reminder, _ act: ReminderAction.Act, _ action: ReminderAction) async -> Bool {
         guard !working.contains(reminder.id) else { return false }
         working.insert(reminder.id)
         defer { working.remove(reminder.id) }
         do {
-            let changed = try await client.reminder(reminder.id, act,
-                                                    ReminderAction(expectRev: reminder.rev, preset: snooze))
+            let changed = try await client.reminder(reminder.id, act, action)
             apply(changed)
             error = nil
             return true
@@ -322,26 +352,27 @@ public final class RemindersStore {
     }
 }
 
-/// A due reminder's notification offers Done and snoozes for 15 minutes, 1 hour, tomorrow at 9:00, 3 days, or 1 week.
+/// A due reminder's notification offers Done, snooze presets, and a shortcut to the date picker.
 public enum ReminderNotification {
     public static let category = "shaft.reminder"
-    static let actions: [(id: String, title: String)] = [
-        ("reminder.done", "Done"), ("reminder.snooze.15m", "Snooze 15 min"), ("reminder.snooze.1h", "Snooze 1 hour"),
-        ("reminder.snooze.tomorrow", "Tomorrow 9:00"),
-        ("reminder.snooze.3d", "Snooze 3 days"), ("reminder.snooze.1w", "Snooze 1 week"),
-    ]
+    public static let chooseIdentifier = "reminder.snooze.choose"
+    private static let snoozePrefix = "reminder.snooze."
+    static let actions: [(id: String, title: String)] =
+        [("reminder.done", "Done")] + ReminderAction.Snooze.allCases.filter { $0 != .threeHours }
+            .map { (snoozePrefix + $0.rawValue, $0.title) } + [(chooseIdentifier, "Choose…")]
 
     static var notificationCategory: UNNotificationCategory {
-        UNNotificationCategory(identifier: category,
-                               actions: actions.map { UNNotificationAction(identifier: $0.id, title: $0.title, options: []) },
-                               intentIdentifiers: [], options: [])
+        UNNotificationCategory(identifier: category, actions: actions.map {
+            UNNotificationAction(identifier: $0.id, title: $0.title,
+                                 options: $0.id == chooseIdentifier ? .foreground : [])
+        }, intentIdentifiers: [], options: [])
     }
 
-    /// What a notification button asks for; nil for anything that is not one of the reminder's buttons.
+    /// What a background Done or Snooze button sends to the server.
     public static func action(_ identifier: String) -> (ReminderAction.Act, ReminderAction.Snooze?)? {
         if identifier == "reminder.done" { return (.complete, nil) }
-        guard identifier.hasPrefix("reminder.snooze."),
-              let snooze = ReminderAction.Snooze(rawValue: String(identifier.dropFirst("reminder.snooze.".count)))
+        guard identifier.hasPrefix(snoozePrefix),
+              let snooze = ReminderAction.Snooze(rawValue: String(identifier.dropFirst(snoozePrefix.count)))
         else { return nil }
         return (.snooze, snooze)
     }

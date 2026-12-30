@@ -49,7 +49,10 @@ struct IOSRoot: View {
         .modifier(RecordingInset(recorder: recorder, place: $place, active: !showsChats))
         .onChange(of: place) { _, shown in
             if shown == .meetings { recorder.markProblemSeen() }
-            if shown != .reminders { model.openReminder = nil }
+            if shown != .reminders {
+                model.openReminder = nil
+                model.openReminderSnooze = nil
+            }
         }
         // A notification about a meeting or a reminder shows it.
         .onChange(of: model.openMeeting, initial: true) { _, meeting in if meeting != nil { place = .meetings } }
@@ -569,7 +572,9 @@ struct ChatsLayout: View {
     }
 
     private var remindersScreen: some View {
-        RemindersScreen(client: store.client, focus: model.openReminder, openThread: { open($0) })
+        @Bindable var model = model
+        return RemindersScreen(client: store.client, focus: model.openReminder, snoozeFocus: $model.openReminderSnooze,
+                               openThread: { open($0) })
             .environment(store)
             .modifier(RecordingInset(recorder: recorder, place: $place))
     }

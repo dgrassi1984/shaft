@@ -535,18 +535,39 @@ public final class GeneratedVoiceSounds: VoiceSounds, @unchecked Sendable {
     /// then quiet to the loop's end, so the loop runs into itself without a click and the silence reads as waiting.
     static func waitingLoop(sampleRate: Double) -> AVAudioPCMBuffer {
         let frames = Int((waitingLoopSeconds * sampleRate).rounded())
-        let tickFrames = Int((0.12 * sampleRate).rounded())
         let buffer = AVAudioPCMBuffer(pcmFormat: VoiceAudioGraph.playerFormat, frameCapacity: AVAudioFrameCount(frames))!
         buffer.frameLength = AVAudioFrameCount(frames)
         let channel = buffer.floatChannelData![0]
+        let tick = waitingTick(sampleRate: sampleRate)
         for frame in 0..<frames {
-            guard frame < tickFrames else { channel[frame] = 0; continue }
-            let t = Double(frame) / sampleRate
-            let envelope = min(1, t / 0.005) * exp(-t / 0.03) * (1 - Double(frame) / Double(tickFrames))
-            let tone = sin(2 * Double.pi * 587.33 * t) + 0.2 * sin(2 * Double.pi * 1174.66 * t)
-            channel[frame] = Float(0.4 * envelope * tone / 1.2)
+            channel[frame] = frame < tick.count ? tick[frame] : 0
         }
         return buffer
+    }
+
+    static let waitingTickFrequencies = [587.33, 1174.66]
+    static let waitingTickDuration: TimeInterval = 0.12
+
+    private static func waitingTick(sampleRate: Double) -> [Float] {
+        let frames = Int((waitingTickDuration * sampleRate).rounded())
+        return (0..<frames).map { frame in
+            let t = Double(frame) / sampleRate
+            let envelope = min(1, t / 0.005) * exp(-t / 0.03) * (1 - Double(frame) / Double(frames))
+            let tone = sin(2 * Double.pi * waitingTickFrequencies[0] * t)
+                + 0.2 * sin(2 * Double.pi * waitingTickFrequencies[1] * t)
+            return Float(0.4 * envelope * tone / 1.2)
+        }
+    }
+
+    /// Capture timestamps can straddle the playback onset and include output buffering and room decay.
+    public static func waitingTickPickup(at start: TimeInterval) -> ClosedRange<TimeInterval> {
+        (start - 0.05)...(start + waitingTickDuration + 0.3)
+    }
+
+    public static func waitingTickWAV() -> Data? {
+        var clip = DictationClip()
+        clip.append(waitingTick(sampleRate: Double(DictationClip.sampleRate)))
+        return clip.wavData(minDuration: waitingTickDuration)
     }
 
     /// A short earcon per state (nil for idle): rising for listening, a soft tick for you talking, a low pair for
