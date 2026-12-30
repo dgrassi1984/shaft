@@ -193,6 +193,7 @@ final class MeetingCapture: @unchecked Sendable {
     private var recordedEnd = 0.0                // host seconds, by the input's own time stamps, where its audio ends
     private let pendingRate = Atomic<UInt64>(0)  // bits of the rate the pending input runs at now (control writes)
     private var tapRestarts = 0                  // restarts beside itself refused since the output changed (control)
+    private var choiceWaits = false              // a choice made while no input could start (control)
     private var joinAt = 0.0                     // after a takeover: where the old input's audio ended, until joined
     private var trimLeft = 0                     // frames of the new input still to leave out
 
@@ -670,7 +671,7 @@ final class MeetingCapture: @unchecked Sendable {
         let now = mach_absolute_time()
         // What counts is audio, not an input that started: one can start again and again and send nothing.
         let sinceAudio = hostSeconds(now) - hostSeconds(lastAudio.load(ordering: .relaxed))
-        if warnedPaused, sinceAudio < 1 {
+        if warnedPaused, running, sinceAudio < 1 {     // not the last audio of an input since closed
             warnedPaused = false
             onWarning?("device", nil)
         } else if sinceAudio > 10 {
@@ -780,7 +781,9 @@ final class MeetingCapture: @unchecked Sendable {
         log("rebuilding capture: \(reason)")
         // The gap runs from the last audio written, also across rebuilds that brought none (bug 2026-11-25: each
         // rebuild restarted the gap at its own start, so only 1 of 17 gaps was filled and the file came out short).
-        let cause = cause ?? pending?.cause                 // a change under way keeps its reason
+        let asked = cause == .chosen
+        // A change under way keeps its reason, and so does a choice made while nothing could start.
+        let cause = cause ?? pending?.cause ?? (choiceWaits ? .chosen : nil)
         cancelPending()
         if pending != nil { return settleSwitch() }         // the next input has just taken over: nothing to rebuild
         let previous = live
@@ -825,6 +828,7 @@ final class MeetingCapture: @unchecked Sendable {
             tapSilentFrames.store(0, ordering: .relaxed)
             micLoudWhileSilent.store(0, ordering: .relaxed)
             rebuilds.append(["at": iso(Date()), "reason": reason])
+            choiceWaits = false
             onWarning?("switch", nil)
             if cause == .chosen, let chosenUID, chosenUID != started.microphone.uid,
                let wanted = candidates.first(where: { $0.uid == chosenUID }) {
@@ -839,9 +843,12 @@ final class MeetingCapture: @unchecked Sendable {
             rebuilds.append(["at": iso(Date()), "reason": reason + " (failed: \(error.localizedDescription))"])
             // Said once while it lasts (review 2026-11-27: only logged, the menu still said Recording).
             warnPaused("no microphone could be started (\(error.localizedDescription))")
-            // Already paused, that says nothing new: the choice just made is answered too. It stays the one tried first.
-            if cause == .chosen, let chosenUID, let wanted = candidates.first(where: { $0.uid == chosenUID }) {
-                onWarning?("switch", "Could not record from \"\(wanted.name)\" (\(error.localizedDescription)).")
+            // Already paused, that says nothing new: the choice just made is answered too, once. It stays the one tried
+            // first, and is refused as any other when only another microphone starts.
+            if cause == .chosen { choiceWaits = true }
+            if asked {
+                let name = candidates.first { $0.uid == chosenUID }.map { "\"\($0.name)\"" } ?? "the microphone you chose"
+                onWarning?("switch", "Could not record from \(name) (\(error.localizedDescription)).")
             }
         }
     }

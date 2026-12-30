@@ -420,6 +420,29 @@ final class MeetingInputSwitchTests: XCTestCase {
         XCTAssertNil(warnings["switch"])
     }
 
+    func testAChoiceStillRefusedWhenAnotherStartsIsSaidAndNotGoneBackTo() throws {
+        try record()
+        audio.broken = ["airpods", "usb", builtIn.uid]
+        onControl { capture.rebuild(reason: "no-callbacks 2 s") }
+        capture.choose("usb")
+        onControl { capture.tick() }
+        XCTAssertNotNil(warnings["device"], "the closed input's last audio passed for a recording")
+        audio.broken = ["usb"]
+        onControl { capture.rebuild(reason: "no-callbacks 2 s") }
+        XCTAssertEqual(live.microphone, airPods)
+        XCTAssertTrue(warnings["switch"]?.contains("USB Microphone") == true)
+        XCTAssertEqual(changes.last?.chosenUID, .some(nil))
+    }
+
+    func testChoosingSystemDefaultWhilePausedIsAnswered() throws {
+        try record(chosen: "usb")
+        audio.broken = ["airpods", "usb", builtIn.uid]
+        onControl { capture.rebuild(reason: "no-callbacks 2 s") }
+        capture.choose(nil)
+        onControl {}
+        XCTAssertTrue(warnings["switch"]?.contains("the microphone you chose") == true)
+    }
+
     func testFramesLeftToTrimDoNotOutliveTheirInput() throws {
         try record()
         hear(live, mic: 0.1, system: 0.1)
