@@ -2283,6 +2283,9 @@ class Broker:
         with _late:
             _open.add(self)
             going[key] = what
+        if closing and isinstance(key, subprocess.Popen):      # started as close_all looked, without the lock
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(key.pid, signal.SIGKILL)
         try:
             yield
         finally:

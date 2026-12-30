@@ -284,6 +284,15 @@ class LateWritersTest(unittest.TestCase):
             t.join(10)
             popen.assert_called_once()
 
+    def test_a_command_that_was_starting_as_the_service_stopped_is_ended(self):
+        """Bug guarded (review): slow to start, it was not there yet when the stop looked, and outlived the service."""
+        going = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
+        self.addCleanup(going.wait)
+        self.addCleanup(going.kill)
+        self.stopping()
+        with self.b._goes_on(going, "the command `sleep 60`"):
+            self.assertEqual(going.wait(10), -signal.SIGKILL)
+
     def test_commands_that_cannot_be_killed_share_one_limit(self):
         """Bug guarded: each one stuck in the kernel added 10 s to the end of the reply."""
         stuck = [mock.Mock(spec=subprocess.Popen, pid=10**6 + i, **{"poll.return_value": None}) for i in range(3)]
