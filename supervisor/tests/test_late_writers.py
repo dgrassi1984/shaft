@@ -80,6 +80,8 @@ class LateWritersTest(unittest.TestCase):
         journal = (self.root / "memory/journal.md").read_text()
         self.assertIn("while true; do echo x", journal)
         self.assertIn("stopped with my reply or run", journal)
+        # Bug guarded: told only to run it again, it would send or post a second time what the command already had.
+        self.assertIn("Before I run it again I check what it had already done", journal)
         runner._end_calls("kiln", self.root, self.b)                 # said once
         self.assertEqual((self.root / "memory/journal.md").read_text(), journal)
 
