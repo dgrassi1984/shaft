@@ -114,15 +114,20 @@
   background: var(--shaft-editor-accent);
 }
 .shaft-editor:not([data-mode="edit"]) .shaft-table-handles { display: none; }
+/* A line without height at the table's top edge, its button above it; it stops below the toolbar while the table scrolls. */
 .shaft-editor .shaft-table-tools {
+  --size: 1.75em;
   display: none;
-  position: absolute;
-  inset-block-start: 0;
-  inset-inline-end: 0;
-  transform: translateY(-100%);
+  position: sticky;
+  top: calc(var(--shaft-editor-bar, 0px) + var(--size));
+  height: 0;
+  justify-content: flex-end;
+  align-items: flex-end;
   z-index: 2;
 }
-.shaft-editor[data-mode="edit"] .shaft-table-active > .shaft-table-tools { display: block; }
+.shaft-editor[data-mode="edit"] .shaft-table-active > .shaft-table-tools { display: flex; }
+/* Room for that button over a table that starts the document. */
+.shaft-editor[data-mode="edit"] .ProseMirror > .shaft-table-block:first-child { margin-block-start: 1.2em; }
 .shaft-editor .shaft-table-tools button {
   font: inherit;
   font-size: .85em;
@@ -133,6 +138,7 @@
   padding: .15em .5em;
   cursor: pointer;
 }
+.shaft-editor .shaft-table-tools > button { box-sizing: border-box; height: calc(var(--size) / .85); padding-block: 0; }
 .shaft-editor .shaft-table-menu {
   position: absolute;
   inset-block-start: 100%;
@@ -154,6 +160,7 @@
 @media (pointer: coarse) {
   .shaft-editor .shaft-table-handle { width: 24px; margin-inline-start: -12px; }
   .shaft-editor .shaft-table-handle::after { inset: 0 10px; }
+  .shaft-editor .shaft-table-tools { --size: 32px; }
   .shaft-editor .shaft-table-tools button { min-width: 32px; min-height: 32px; }
 }
 .shaft-editor .ProseMirror th { text-align: start; }
