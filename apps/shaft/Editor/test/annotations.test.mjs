@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
 const deps = ['@milkdown/kit', 'jsdom'].map(name => new URL('../node_modules/' + name + '/package.json', import.meta.url));
@@ -22,7 +22,25 @@ if (deps.some(url => !existsSync(url))) {
   window.Range.prototype.getClientRects = () => [];
 
   const { create } = await import('../src/editor.js');
+  const { decorations } = await import('../src/annotations.js');
+  const { Schema } = await import('@milkdown/kit/prose/model');
   const container = document.querySelector('main');
+
+  const cases = JSON.parse(readFileSync(new URL('../cases/comment-place.json', import.meta.url), 'utf8'));
+  const schema = new Schema({ nodes: {
+    doc: { content: 'paragraph' },
+    paragraph: { content: 'text*' },
+    text: {},
+  } });
+  for (const { name, text, place, want } of cases) {
+    test('shared comment place: ' + name, () => {
+      // One text node keeps the fixture's whitespace and starts at ProseMirror position 1.
+      const doc = schema.node('doc', null, [schema.node('paragraph', null, text ? schema.text(text) : null)]);
+      const threads = [{ id: 'example', ...place }];
+      const marks = decorations(doc, doc, null, { threads }, 'view').find();
+      assert.deepEqual(marks.map(({ from, to }) => [from - 1, to - 1]), want ? [want] : []);
+    });
+  }
 
   test('a rewritten place matches whitespace across blocks and a loose place can be clicked and revealed', async () => {
     const markdown = 'First (draft)\n\nbudget stop.\n\nSecond (draft)\n\nbudget end.\n\nThe nearby paragraph.';

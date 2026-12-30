@@ -1608,7 +1608,7 @@ def _suggestion_form(name: str, doc: str, items: list[dict], action: str, label:
 _PLACE_NOTES = {
     "rewritten": "This text changed. In its place there is now:",
     "removed": "This text was removed. It was next to:",
-    "near": "This text is gone. Approximate place:",
+    "near": "This text changed or moved. Approximate place:",
 }
 
 

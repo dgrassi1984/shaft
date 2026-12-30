@@ -1,0 +1,21 @@
+[
+  {"name":"unique literal","text":"new quote after","place":{"how":"same","exact":"quote","prefix":"old ","suffix":" before","start":100},"want":[4,9]},
+  {"name":"both context edges beat proximity","text":"A copy! B copy. A copy.","place":{"how":"same","exact":"copy","prefix":"A ","suffix":".","start":2},"want":[18,22]},
+  {"name":"equal contexts use second start","text":"A copy. A copy.","place":{"how":"same","exact":"copy","prefix":"A ","suffix":".","start":10},"want":[10,14]},
+  {"name":"no fitting context uses nearest start","text":"A copy. B copy.","place":{"how":"same","exact":"copy","prefix":"old ","suffix":"!","start":10},"want":[10,14]},
+  {"name":"equal distance uses earlier literal","text":"copy    copy","place":{"how":"same","exact":"copy","prefix":"","suffix":"","start":4},"want":[0,4]},
+  {"name":"literal beats closer tolerant match","text":"a  b / a b","place":{"how":"same","exact":"a b","prefix":"","suffix":"","start":0},"want":[7,10]},
+  {"name":"overlapping literal matches","text":"banana","place":{"how":"same","exact":"ana","prefix":"","suffix":"","start":3},"want":[3,6]},
+  {"name":"overlapping tolerant matches with emoji","text":"😀  😀  😀","place":{"how":"same","exact":"😀 😀","prefix":"","suffix":"","start":4},"want":[4,10]},
+  {"name":"equal distance uses earlier tolerant match","text":"a\tb a\tb","place":{"how":"same","exact":"a b","prefix":"","suffix":"","start":2},"want":[0,3]},
+  {"name":"tolerant context across long whitespace","text":"First a\tb. Second                                                                                     key a\u0085b end.","place":{"how":"same","exact":"\t a b \n","prefix":"  Second key ","suffix":" end.  ","start":0},"want":[106,109]},
+  {"name":"all-whitespace outer context trims away","text":"A a\tb. B:a\tb.","place":{"how":"same","exact":"a b","prefix":" ","suffix":".","start":9},"want":[9,12]},
+  {"name":"emoji before a repeated passage","text":"😀 word word","place":{"how":"same","exact":"word","prefix":"","suffix":"","start":5},"want":[3,7]},
+  {"name":"first fallback line keeps only prefix","text":"B long line! A long line?","place":{"how":"rewritten","exact":"long line\nold","prefix":"A ","suffix":"!","start":2},"want":[15,24]},
+  {"name":"middle fallback line uses UTF-16 line offset","text":"P long word!   long word","place":{"how":"near","exact":"😀\r\n  long word\nold","prefix":"P ","suffix":"!","start":3},"want":[15,24]},
+  {"name":"last fallback line keeps only suffix","text":"A long\tline! B long\tline?","place":{"how":"removed","exact":"old\nlong line","prefix":"A ","suffix":"?","start":0},"want":[15,24]},
+  {"name":"first of two equal longest lines wins","text":"fghij abcde","place":{"how":"same","exact":"abcde\nfghij","prefix":"","suffix":"","start":0},"want":[6,11]},
+  {"name":"whitespace-only exact","text":"A \tB","place":{"how":"same","exact":" \t","prefix":"","suffix":"","start":1},"want":null},
+  {"name":"empty exact","text":"text","place":{"how":"same","exact":"","prefix":"","suffix":"","start":0},"want":null},
+  {"name":"longest line not found","text":"short","place":{"how":"same","exact":"short\nmissing line","prefix":"","suffix":"","start":0},"want":null}
+]

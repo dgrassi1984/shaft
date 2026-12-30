@@ -57,7 +57,7 @@ struct CommentThreadView: View {
         case "same": return nil
         case "rewritten": return ("This text changed. In its place there is now:", place.exact)
         case "removed": return ("This text was removed. It was next to:", place.exact)
-        default: return ("This text is gone. Approximate place:", place.exact)
+        default: return ("This text changed or moved. Approximate place:", place.exact)
         }
     }
 

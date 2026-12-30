@@ -287,8 +287,8 @@ class CommentViewsTest(unittest.TestCase):
         cases = [
             ("rewritten", "This text changed. In its place there is now:", "new words here"),
             ("removed", "This text was removed. It was next to:", "paragraph after the cut"),
-            ("near", "This text is gone. Approximate place:", "neighbouring paragraph"),
-            ("future-kind", "This text is gone. Approximate place:", "unknown how falls back to near"),
+            ("near", "This text changed or moved. Approximate place:", "neighbouring paragraph"),
+            ("future-kind", "This text changed or moved. Approximate place:", "unknown how falls back to near"),
         ]
         for how, note, now in cases:
             with self.subTest(how=how):

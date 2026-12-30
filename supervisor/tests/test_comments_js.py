@@ -8,6 +8,7 @@ from supervisor.tests.node_helpers import NODE, NODE_TIMEOUT_S, requires_node
 
 
 COMMENTS_JS = Path(__file__).resolve().parents[1] / "web_static" / "comments.js"
+PLACE_CASES = COMMENTS_JS.parents[2] / "apps" / "shaft" / "Editor" / "cases" / "comment-place.json"
 
 
 @requires_node
@@ -404,6 +405,8 @@ process.stdout.write(JSON.stringify(shown));
              "alpha beta gamma",
              {"anchor": {"exact": "beta", "prefix": "alpha ", "suffix": " gamma", "start": 6}},
              {"start": 6, "end": 10, "loose": False}),
+            ("absent place retains an ambiguous distance tie",
+             "copy    copy", {"anchor": {"exact": "copy", "start": 4}}, {"ambiguous": True}),
             ("undecodable place locates anchor",
              "alpha beta gamma",
              {"anchor": {"exact": "beta", "prefix": "alpha ", "suffix": " gamma", "start": 6}, "place": "bad"},
@@ -477,6 +480,24 @@ process.stdout.write(JSON.stringify(cases.map(([text, thread]) =>
         for (name, _, _, expected), match in zip(cases, actual):
             with self.subTest(name=name):
                 self.assertEqual(match, expected)
+
+    def test_shared_comment_places(self):
+        cases = json.loads(PLACE_CASES.read_text(encoding="utf-8"))
+        script = r"""
+const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
+const context = { window: {} };
+vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), context);
+for (const { name, text, place, want } of JSON.parse(fs.readFileSync(0, "utf8"))) {
+  const anchor = { exact: "old quote", prefix: "", suffix: "", start: 0 };
+  const match = context.window.shaftComments.locateThread(text, { anchor, place });
+  assert.deepEqual(match.detached ? null : [match.start, match.end], want, name);
+}
+"""
+        result = subprocess.run(
+            [NODE, "-e", script, str(COMMENTS_JS)], input=json.dumps(cases),
+            text=True, capture_output=True, timeout=NODE_TIMEOUT_S,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_highlights_loose_page_click_and_quote_buttons(self):
         """Removed/near go only in comment-loose (never comment-open or comment-active), page click activates them,

@@ -595,30 +595,33 @@ public enum Anchoring {
         case .missing:
             return nil
         case .found(let place):
-            guard let range = locate(place.anchor, in: rendered)
-                    ?? locateWithWhitespace(place.anchor, in: rendered)
+            guard !place.exact.unicodeScalars.allSatisfy({ $0.properties.isWhitespace }),
+                  let range = locatePlace(place.anchor, in: rendered)
                     ?? locateLongestLine(place, in: rendered) else { return nil }
             return (range, place.loose)
         }
     }
 
-    private static func locateWithWhitespace(_ anchor: CommentAnchor, in rendered: String) -> NSRange? {
+    private static func locatePlace(_ anchor: CommentAnchor, in rendered: String) -> NSRange? {
+        locatePlace(anchor, in: rendered, tolerant: false) ?? locatePlace(anchor, in: rendered, tolerant: true)
+    }
+
+    private static func locatePlace(_ anchor: CommentAnchor, in rendered: String, tolerant: Bool) -> NSRange? {
         func pattern(_ text: String) -> String {
-            let words = text.split(whereSeparator: \.isWhitespace)
-            guard !words.isEmpty else { return text.isEmpty ? "" : #"\s+"# }
-            return (text.first?.isWhitespace == true ? #"\s+"# : "")
-                + words.map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: #"\s+"#)
-                + (text.last?.isWhitespace == true ? #"\s+"# : "")
+            guard tolerant, !text.isEmpty else { return NSRegularExpression.escapedPattern(for: text) }
+            let scalars = text.unicodeScalars
+            let space = #"\p{White_Space}+"#
+            let words = scalars.split { $0.properties.isWhitespace }
+            guard !words.isEmpty else { return space }
+            return (scalars.first?.properties.isWhitespace == true ? space : "")
+                + words.map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: space)
+                + (scalars.last?.properties.isWhitespace == true ? space : "")
         }
 
-        let trimmed = anchor.exact.trimmingCharacters(in: .whitespacesAndNewlines)
-        let leadingTrimmed = anchor.prefix.drop(while: \.isWhitespace)
-        let trailingTrimmed = anchor.suffix.reversed().drop(while: \.isWhitespace).reversed()
-        let pre = leadingTrimmed.isEmpty ? anchor.prefix : String(leadingTrimmed)
-        let post = trailingTrimmed.isEmpty ? anchor.suffix : String(trailingTrimmed)
-        guard !trimmed.isEmpty, let exact = try? NSRegularExpression(pattern: pattern(trimmed)),
-              let prefix = try? NSRegularExpression(pattern: pattern(pre) + #"\z"#),
-              let suffix = try? NSRegularExpression(pattern: #"\A"# + pattern(post)) else { return nil }
+        let quote = tolerant ? trimPlaceWhitespace(anchor.exact) : anchor.exact
+        let pre = tolerant ? trimPlaceWhitespace(anchor.prefix, edges: #"\A\p{White_Space}+"#) : anchor.prefix
+        let post = tolerant ? trimPlaceWhitespace(anchor.suffix, edges: #"\p{White_Space}+\z"#) : anchor.suffix
+        guard let exact = try? NSRegularExpression(pattern: pattern(quote)) else { return nil }
 
         let text = rendered as NSString
         var matches: [NSRange] = []
@@ -626,32 +629,40 @@ public enum Anchoring {
         while from < text.length,
               let match = exact.firstMatch(in: rendered, range: NSRange(location: from, length: text.length - from)) {
             matches.append(match.range)
-            from = match.range.location + 1
+            let first = text.character(at: match.range.location)
+            from = match.range.location + ((0xD800...0xDBFF).contains(first) ? 2 : 1)
         }
+        let prefix = pre.isEmpty ? nil : try? NSRegularExpression(pattern: pattern(pre) + #"\z"#)
+        let suffix = post.isEmpty ? nil : try? NSRegularExpression(pattern: #"\A"# + pattern(post))
+        // A long document can hold many matches: only the text beside each is searched for the context
         let preWindow = pre.utf16.count * 4 + 64, postWindow = post.utf16.count * 4 + 64
         return nearest(matches, to: anchor.start) { range in
             let end = NSMaxRange(range)
-            let beforeLength = min(range.location, preWindow), afterLength = min(text.length - end, postWindow)
-            let before = text.substring(with: NSRange(location: range.location - beforeLength, length: beforeLength))
-            let after = text.substring(with: NSRange(location: end, length: afterLength))
-            return prefix.firstMatch(in: before, range: NSRange(location: 0, length: before.utf16.count)) != nil
-                && suffix.firstMatch(in: after, range: NSRange(location: 0, length: after.utf16.count)) != nil
+            let before = min(range.location, preWindow), after = min(text.length - end, postWindow)
+            return (prefix == nil || prefix?.firstMatch(in: rendered,
+                range: NSRange(location: range.location - before, length: before)) != nil)
+                && (suffix == nil || suffix?.firstMatch(in: rendered,
+                    range: NSRange(location: end, length: after)) != nil)
         }
+    }
+
+    private static func trimPlaceWhitespace(_ text: String, edges: String = #"\A\p{White_Space}+|\p{White_Space}+\z"#)
+        -> String {
+        text.replacingOccurrences(of: edges, with: "", options: .regularExpression)
     }
 
     private static func locateLongestLine(_ place: CommentPlace, in rendered: String) -> NSRange? {
         let lines = place.exact.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         guard lines.count > 1 else { return nil }
-        let trimmed = lines.map { line in
-            line.drop(while: \.isWhitespace).dropLast(line.reversed().prefix(while: \.isWhitespace).count)
-        }
+        let trimmed = lines.map { trimPlaceWhitespace(String($0)) }
         guard let index = trimmed.indices.max(by: { trimmed[$0].utf16.count < trimmed[$1].utf16.count }),
               !trimmed[index].isEmpty else { return nil }
-        let longest = trimmed[index]
-        let offset = place.exact[..<longest.startIndex].utf16.count
-        let start = min(max(0, place.start), Int.max - offset) + offset
-        let anchor = CommentAnchor(exact: String(longest), prefix: index == 0 ? place.prefix : "",
+        let line = lines[index]
+        let offset = place.exact[..<line.startIndex].utf16.count
+            + line.unicodeScalars.prefix { $0.properties.isWhitespace }.count
+        let start = min(place.start, Int.max - offset) + offset
+        let anchor = CommentAnchor(exact: trimmed[index], prefix: index == 0 ? place.prefix : "",
                                    suffix: index == lines.count - 1 ? place.suffix : "", start: start)
-        return locate(anchor, in: rendered) ?? locateWithWhitespace(anchor, in: rendered)
+        return locatePlace(anchor, in: rendered)
     }
 }
