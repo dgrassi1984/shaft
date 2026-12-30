@@ -1477,8 +1477,10 @@ def wake(name: str) -> int:
         return run_agent(name, "live", ["live"], interactive=False, wait_lock=alongside.talking(name))
     except Busy:
         why = _awake(name)
-        if why.startswith("api-warm:typed:"):   # preparation slipped in after admission: this wake was already recorded
-            return run_agent(name, "live", ["live"], interactive=False, wait_lock=True)
+        # A typed preparation slipped in after this wake was recorded: it waits, or goes on when it has ended already.
+        if not why or why.startswith("api-warm:typed:"):
+            with contextlib.suppress(Busy):
+                return run_agent(name, "live", ["live"], interactive=False, wait_lock=bool(why))
         log(f"{name}: wake skipped — it is already awake ({why or 'another run'})")
         return 0
 

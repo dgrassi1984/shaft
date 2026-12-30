@@ -25,11 +25,11 @@ struct TypedPreparationTests {
         #expect(!ask(.focus))
     }
 
-    @Test func silentSkipsAndMissingRouteAreScopedToTheServer() {
+    @Test func silentSkipsAndAMissingRouteAreScopedToTheInstance() {
         let policy = TypedPreparation()
-        func ask(_ url: URL, ref: ChatRef = .from, writable: Bool = true,
+        func ask(_ url: URL, _ instance: String = "example", ref: ChatRef = .from, writable: Bool = true,
                  replying: Bool = false, speaking: Bool = false) -> Bool {
-            policy.shouldAsk(.focus, server: url, instance: "example", ref: ref,
+            policy.shouldAsk(.focus, server: url, instance: instance, ref: ref,
                              writable: writable, replying: replying, speaking: speaking)
         }
         #expect(!ask(DemoServer.baseURL))
@@ -37,10 +37,11 @@ struct TypedPreparationTests {
         #expect(!ask(server, writable: false))
         #expect(!ask(server, replying: true))
         #expect(!ask(server, speaking: true))
-        policy.failed(.http(status: 500, body: ""), server: server)
+        policy.failed(.http(status: 500, body: ""), server: server, instance: "example")
         #expect(ask(server))
-        policy.failed(.http(status: 404, body: ""), server: server)
+        policy.failed(.http(status: 404, body: ""), server: server, instance: "example")
         #expect(!ask(server, ref: .thread("b")))
         #expect(ask(other))
+        #expect(ask(server, "wisp"))           // one instance deleted does not end it for the others
     }
 }

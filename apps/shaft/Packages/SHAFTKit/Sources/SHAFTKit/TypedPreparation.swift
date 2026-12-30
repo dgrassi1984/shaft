@@ -14,7 +14,12 @@ public final class TypedPreparation {
         let ref: ChatRef
     }
     private var last: [Conversation: TimeInterval] = [:]
-    private var unsupported: Set<URL> = []
+    private struct Instance: Hashable {
+        let server: URL
+        let name: String
+    }
+    /// A server before preparation, or an instance deleted meanwhile: both answer 404, so each instance is asked once.
+    private var unsupported: Set<Instance> = []
     private let now: () -> TimeInterval
 
     init(now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
@@ -24,7 +29,7 @@ public final class TypedPreparation {
     func shouldAsk(_ event: Event, server: URL, instance: String, ref: ChatRef,
                    writable: Bool, replying: Bool, speaking: Bool) -> Bool {
         guard writable, !ref.isEarlier, !replying, !speaking,
-              server != DemoServer.baseURL, !unsupported.contains(server) else { return false }
+              server != DemoServer.baseURL, !unsupported.contains(Instance(server: server, name: instance)) else { return false }
         let key = Conversation(server: server, instance: instance, ref: ref)
         let time = now()
         if let previous = last[key] {
@@ -36,8 +41,8 @@ public final class TypedPreparation {
         return true
     }
 
-    func failed(_ error: APIError, server: URL) {
-        if error.status == 404 { unsupported.insert(server) }
+    func failed(_ error: APIError, server: URL, instance: String) {
+        if error.status == 404 { unsupported.insert(Instance(server: server, name: instance)) }
     }
 }
 
@@ -49,7 +54,7 @@ extension APIClient {
         do {
             let _: Answer = try await post("/app/v1/chat/\(instance)/prepare", json: Body(cid: cid))
         } catch let error as APIError {
-            TypedPreparation.shared.failed(error, server: credential.baseURL)
+            TypedPreparation.shared.failed(error, server: credential.baseURL, instance: instance)
         } catch {}
     }
 }
