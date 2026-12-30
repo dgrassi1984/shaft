@@ -839,6 +839,10 @@ final class MeetingCapture: @unchecked Sendable {
             rebuilds.append(["at": iso(Date()), "reason": reason + " (failed: \(error.localizedDescription))"])
             // Said once while it lasts (review 2026-11-27: only logged, the menu still said Recording).
             warnPaused("no microphone could be started (\(error.localizedDescription))")
+            // Already paused, that says nothing new: the choice just made is answered too. It stays the one tried first.
+            if cause == .chosen, let chosenUID, let wanted = candidates.first(where: { $0.uid == chosenUID }) {
+                onWarning?("switch", "Could not record from \"\(wanted.name)\" (\(error.localizedDescription)).")
+            }
         }
     }
 
