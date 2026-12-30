@@ -449,6 +449,7 @@ def run(cfg, state: State, client: Client) -> str:
     ws = workspace.Workspace("off")   # built below, once the prompt's sources are read
     attention_on = cfg.ATTENTION_SCHEMA == "on"
     inbox = read_inbox(state)
+    pausing.activity(keep=True, inbox=[name for name, _ in inbox])      # a reply beside me leaves them to me
     pending = {name: text for name, text in inbox if is_queued(name, text)}
     conversations = {name: conversation_id(dict(headers(text)[0])) for name, text in pending.items()}
     sent, written = {}, {}

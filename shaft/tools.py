@@ -430,14 +430,16 @@ class Toolbox:
         return target.is_relative_to(self.root) and target.relative_to(self.root).parts[:2] == DOCS_DIR
 
     def mind_now(self) -> dict[str, str]:
-        """The digests of the files my prompt shows whole and a tool of mine rewrites whole."""
+        """The digests of the files my prompt shows and a tool of mine rewrites whole ("": no such file)."""
         paths = [self.root / rel for rel in WHOLE_IN_PROMPT]
-        return {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths if p.is_file()}
+        return {str(p): hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else "" for p in paths}
 
-    def saw_mind(self, digests: dict[str, str] | None = None) -> None:
-        """My prompt shows them as they are now (or were at `digests`, taken before it was written): as good as a read."""
+    def saw_mind(self, digests: dict[str, str] | None = None, at: int | None = None) -> None:
+        """My prompt is of the version they have now, or had `at` (time.time_ns) with `digests`, taken before it was
+        written. A kept prompt keeps its own: each reply has a new toolbox."""
+        at = time.time_ns() if at is None else at
         for path, digest in (self.mind_now() if digests is None else digests).items():
-            self.docs_seen[path], self.read_at[path] = digest, time.time_ns()
+            self.docs_seen[path], self.read_at[path] = digest, at
 
     def _moved_beside(self, target: Path, path: str) -> str | None:
         """Why this file, not a document, may not be rewritten now: I read it, and another run of mine changed it since."""

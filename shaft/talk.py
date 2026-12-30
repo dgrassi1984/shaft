@@ -477,7 +477,9 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
         return asked, {k: json.dumps(v, default=str) for k, v in prompts.sources(state, cfg, at).items()}
 
     asked = json.dumps([voice, cowork, tones, app, app_rules, specs], default=str)
-    mind = toolbox.mind_now()       # before it is read: what is written meanwhile counts as not seen
+    mind = time.time_ns(), toolbox.mind_now()       # before it is read: what is written meanwhile counts as not seen
+    if held is not None and "mind" in held:
+        toolbox.saw_mind(held["mind"][1], held["mind"][0])           # of the kept prompt, until it is written again
     if held is not None:
         prepared, held["asked"] = held.pop("prepared", None), asked
         if voice and prepared and prepared[0] == asked and time.monotonic() - prepared[1] < FRESH_S:
@@ -498,7 +500,8 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
             # is lost anyway. Without one, kept only in speech, while my cycle beside this conversation writes.
             held["changed"] = changed
             if _session_open(cfg, held):      # the message shows them as they are now
-                toolbox.saw_mind(mind)
+                held["mind"] = mind
+                toolbox.saw_mind(mind[1], mind[0])
             return held["system"]
         held.pop("changed", None)
         _prompt_lost(held, was, now)
@@ -516,7 +519,7 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
         mode += prompts.TONE_NOTE
     if held is not None:            # counted before it is read: what is written meanwhile is told twice, never missed
         held["seen"] = len(state.journal_entries()), _inbox_names(state)
-    toolbox.saw_mind(mind)
+    toolbox.saw_mind(mind[1], mind[0])
     system = prompts.system_prompt(state, cfg, mode, toolbox.describe(), at)
     if app_rules.strip():
         system += (f"\n\n## Instructions from the app {cfg.OPERATOR_NAME} is using (often generic; follow them "
@@ -525,11 +528,13 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
         unwritten = recovery.unwritten_context(state, cfg.OPERATOR_NAME, exclude=toolbox.commit_talk_id)
         if unwritten:
             system += "\n\n## Recent conversations I have not written up yet (transcripts)\n\n" + unwritten
+        if work := background.at_work(state.root):
+            system += "\n\n" + work
     else:
         kept = made_of(at)
         if "journal" in held:   # a rebuilt prompt already shows the journal up to now
             held["journal"] = held["seen"][0]
-        held.update(at=at, kept=kept, system=system)
+        held.update(at=at, kept=kept, system=system, mind=mind)
         held.pop("changed_said", None)
     return system
 
