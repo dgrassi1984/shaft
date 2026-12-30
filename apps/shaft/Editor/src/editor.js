@@ -297,6 +297,23 @@ function findContextOffset(text, context) {
   return Math.max(0, Math.min(text.length, expected));
 }
 
+// Where the selected words stand now: of several, those with most of the same text on both sides, then the nearest.
+function findSelected(text, words, anchor, head) {
+  const [start, end] = anchor.offset <= head.offset ? [anchor, head] : [head, anchor];
+  let best = -1, bestScore = -1, bestDist = Infinity;
+  for (let at = words ? text.indexOf(words) : -1; at >= 0; at = text.indexOf(words, at + 1)) {
+    const { before } = start, { after } = end;
+    let left = 0, right = 0;
+    while (left < before.length && left < at && text[at - 1 - left] === before[before.length - 1 - left]) left++;
+    while (right < after.length && text[at + words.length + right] === after[right]) right++;
+    const dist = Math.abs(at - start.offset);
+    if (left + right > bestScore || (left + right === bestScore && dist < bestDist)) {
+      [best, bestScore, bestDist] = [at, left + right, dist];
+    }
+  }
+  return best;
+}
+
 function offsetToPos(doc, target) {
   let offset = 0, first = true, found = null;
   doc.descendants((node, pos) => {
@@ -601,8 +618,15 @@ export async function create(container, {
     placeCaret(head);
     if (!anchor) return;
     const doc = view.state.doc;
-    const selection = TextSelection.between(doc.resolve(positionOf(anchor).head), doc.resolve(positionOf(head).head));
-    if (doc.textBetween(selection.from, selection.to, '\n', caretLeaf) !== text) return;
+    const between = (from, to) => {
+      const found = TextSelection.between(doc.resolve(from), doc.resolve(to));
+      return doc.textBetween(found.from, found.to, '\n', caretLeaf) === text ? found : null;
+    };
+    const at = findSelected(doc.textBetween(0, doc.content.size, '\n', caretLeaf), text, anchor, head);
+    const ends = [at, at + text.length].map(offset => offsetToPos(doc, offset));
+    if (anchor.offset > head.offset) ends.reverse();
+    const selection = (at >= 0 ? between(...ends) : null) ?? between(positionOf(anchor).head, positionOf(head).head);
+    if (!selection) return;
     view.dispatch(view.state.tr.setSelection(selection));
     if (view.editable) return;                  // drawn when it takes the focus; text only read never does
     const [from, to] = [view.domAtPos(selection.anchor), view.domAtPos(selection.head)];
@@ -717,7 +741,7 @@ function nativeBridge(container) {
     });
   }
   window.ShaftEditorHost = {
-    async load(base64Utf8Markdown, zoom, mode, keep) {
+    async load(base64Utf8Markdown, zoom, mode, keep, load) {
       const loading = ++generation;
       cancelSnapshot();
       pendingMode = mode;
@@ -762,7 +786,7 @@ function nativeBridge(container) {
           // The app may have been told of a selection made meanwhile in the version that is gone.
           if (!editor.selected().anchor) post({ type: 'selection', anchor: null, rect: null });
         }
-        post({ type: 'loaded', lossless: editor.lossless });
+        post({ type: 'loaded', lossless: editor.lossless, load });
       } catch (error) {
         if (loading !== generation) return;
         report(error);

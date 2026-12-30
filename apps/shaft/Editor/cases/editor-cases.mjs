@@ -842,7 +842,7 @@ test('bug: accepting a suggestion sent the reader to the top of the document', a
 
 test('the apps ask for the place to be kept at every load', async () => {
   const swift = await readFile(new URL('../../Shared/Documents/DocumentRichEditor.swift', import.meta.url), 'utf8');
-  assert.deepEqual(swift.match(/ShaftEditorHost\.load\(.*?\)"\)/g)?.map(call => call.slice(-9)), [', true)")']);
+  assert.deepEqual(swift.match(/ShaftEditorHost\.load\(.*?\)"\)/g)?.map(call => call.slice(-19)), [', true, \\(loads))")']);
 });
 
 test('what is read stays in place whatever changed: above, below, removed, all suggestions at once', async () => {
@@ -944,6 +944,44 @@ test('text selected to read or comment stays selected while its words are there'
     await load(text(having(10, 'The bakery.')));
     assert.equal(window.getSelection().toString(), '');
     assert.equal(messages.findLast(m => m.type === 'selection').anchor, null);
+  });
+});
+
+test('a twin far below is not taken for the passage in sight that was rewritten', async () => {
+  await reading(async ({ load, page, top }) => {
+    const beds = [...garden];
+    beds[10] = beds[60] = 'Status';
+    beds[9] = beds[59] = 'Gate';
+    await load(text(beds));
+    page.scrollTop = 205;
+    const next = [...beds];
+    next[10] = 'Now in leaf';
+    next[9] = 'Door';
+    next[59] = 'Wall';
+    next[61] = 'Rye';
+    next[1] = longer;
+    const before = top('Bed 12 ');
+    await load(text(next));
+    assert.equal(top('Bed 12 '), before);
+  });
+});
+
+test('a selection stays when words are added right before it', async () => {
+  await reading(async ({ window, load, document, messages }) => {
+    await load('Alpha Beta Gamma\n');
+    const node = document.querySelector('.ProseMirror p').firstChild;
+    window.getSelection().setBaseAndExtent(node, 10, node, 6);
+    document.dispatchEvent(new window.Event('selectionchange'));
+    await new Promise(resolve => setTimeout(resolve, 60));
+    await load('Alpha New Beta Gamma\n');
+    assert.equal(window.getSelection().toString(), 'Beta');
+  });
+});
+
+test('the app is told which version is in', async () => {
+  await reading(async ({ window, messages }) => {
+    await window.ShaftEditorHost.load(window.btoa('Sage'), 1, 'view', true, 7);
+    assert.equal(messages.findLast(m => m.type === 'loaded').load, 7);
   });
 });
 

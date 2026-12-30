@@ -5,34 +5,44 @@ import Foundation
 public struct ReadingPlace: Sendable {
     private let lines: [String]
     private let first: Int
-    /// Far enough down to pass a rewritten paragraph; a change longer than this is a page of its own.
-    private static let reach = 40
+    private let last: Int
     private static let around = 3
 
-    /// `offset`: the UTF-16 offset of the first character in sight.
-    public init(text: String, at offset: Int) {
-        lines = Self.split(text)
-        var end = 0
-        first = lines.firstIndex { line in
-            end += line.utf16.count + 1
-            return end > offset
-        } ?? max(0, lines.count - 1)
+    /// `offset` and `end`: the UTF-16 offsets of the first and the last character in sight. A line below them is not
+    /// held: what is added above it, out of sight, would move the ones being read.
+    public init(text: String, at offset: Int, through end: Int) {
+        let lines = Self.split(text)
+        func line(_ offset: Int) -> Int {
+            var past = 0
+            return lines.firstIndex { line in
+                past += line.utf16.count + 1
+                return past > offset
+            } ?? max(0, lines.count - 1)
+        }
+        self.lines = lines
+        first = line(offset)
+        last = max(first, line(end))
     }
 
     /// Where the same line starts in each version, in UTF-16. Nil when none of what was in sight is left.
     public func found(in text: String) -> (old: Int, new: Int)? {
+        var unsure: (old: Int, new: Int)?
         let now = Self.split(text)
         var places: [String: [Int]] = [:]
         for (index, line) in now.enumerated() { places[line, default: []].append(index) }
-        for index in first..<min(lines.count, first + Self.reach) {
+        for index in first...last {
             guard lines[index].contains(where: { $0.isLetter || $0.isNumber }), let same = places[lines[index]] else { continue }
             let best = same.max { one, other in
                 let (a, b) = (likeness(index, now, one), likeness(index, now, other))
                 return a == b ? abs(one - index) > abs(other - index) : a < b
             }
-            if let best { return (Self.start(of: index, in: lines), Self.start(of: best, in: now)) }
+            guard let best else { continue }
+            let place = (Self.start(of: index, in: lines), Self.start(of: best, in: now))
+            // The only one left of several may be another one: a line further down can tell.
+            if likeness(index, now, best) > 0 || same.count == 1 && lines.count(where: { $0 == lines[index] }) == 1 { return place }
+            if unsure == nil { unsure = place }
         }
-        return nil
+        return unsure
     }
 
     private func likeness(_ index: Int, _ now: [String], _ other: Int) -> Int {
@@ -44,7 +54,7 @@ public struct ReadingPlace: Sendable {
     }
 
     private static func split(_ text: String) -> [String] {
-        text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        text.components(separatedBy: "\n")
     }
 
     private static func start(of index: Int, in lines: [String]) -> Int {

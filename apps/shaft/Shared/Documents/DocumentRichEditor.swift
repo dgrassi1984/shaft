@@ -81,6 +81,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     let find = PageFind()
 
     fileprivate weak var webView: WKWebView?
+    /// The last version asked for: the page may still say that the one before it is in.
+    private var loads = 0
     /// The page's script runs, and takes a document.
     private var ready = false
     private var markdown: String
@@ -198,8 +200,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
 
     fileprivate func pageReady() {
         let encoded = Data(markdown.utf8).base64EncodedString()
+        loads += 1
         // `true`: what is on the page already is this same document, so its place is kept.
-        webView?.evaluateJavaScript("ShaftEditorHost.load('\(encoded)', \(zoom), '\(mode.rawValue)', true)")
+        webView?.evaluateJavaScript("ShaftEditorHost.load('\(encoded)', \(zoom), '\(mode.rawValue)', true, \(loads))")
     }
 
     nonisolated func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -209,6 +212,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         let error = (body["error"] as? String) ?? (body["message"] as? String)
         let flag = (body["lossless"] as? Bool) ?? (body["dirty"] as? Bool) ?? false
         let requested = body["requested"] as? String
+        let load = body["load"] as? Int
         let ids = body["ids"] as? [String] ?? []
         let id = body["id"] as? String
         let action = body["action"] as? String
@@ -251,6 +255,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
                     #endif
                     onLink?(href)
                 }
+            case "loaded" where load != loads: break
             case "loaded":
                 loaded = true
                 shown = true

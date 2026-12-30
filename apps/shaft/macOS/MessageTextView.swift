@@ -42,6 +42,8 @@ struct MessageDocument {
     var instance: String? = nil
     /// ⌘F in the document (`PageFind`): this text is what its bar searches.
     var find: PageFind? = nil
+    /// The document as shown: when it changes, what is being read stays in place.
+    var version: DocumentDetail? = nil
 }
 
 struct MessageTextView: NSViewRepresentable {
@@ -80,6 +82,11 @@ struct MessageTextView: NSViewRepresentable {
             view.finder = find
             if find.engine !== view { find.engine = view }
         }
+        // A suggestion declined changes no text, and takes the bar above it away.
+        if let version = document?.version {
+            if let before = context.coordinator.version, before != version { view.hold() }
+            context.coordinator.version = version
+        }
         context.coordinator.show(source, markdown: markdown, scale: style.size.scale * zoom,
                                  design: style.font.design.systemDesign)
         if let reveal = document?.reveal, reveal != context.coordinator.revealed {
@@ -110,6 +117,7 @@ struct MessageTextView: NSViewRepresentable {
         var document: MessageDocument?
         weak var view: MessageNSView?
         var revealed: DocumentReveal?
+        var version: DocumentDetail?
         private var shown: (source: String, markdown: Bool, scale: CGFloat, design: NSFontDescriptor.SystemDesign)?
 
         init(screen: ChatScreenModel?, openWindow: OpenWindowAction) {
@@ -455,7 +463,7 @@ final class MessageNSView: NSView {
 
     /// A document's new version keeps what is being read where it is: the scroll view would keep its offset, and move
     /// the text by all that changed above it. Below the text, at its comments, their place is held instead.
-    private func hold() {
+    func hold() {
         guard held == nil, storage.length > 0, let clip = enclosingScrollView?.contentView,
               clip.bounds.minY + clip.contentInsets.top > 1 else { return }
         let top = clip.bounds.minY + clip.contentInsets.top
@@ -464,9 +472,10 @@ final class MessageNSView: NSView {
         var heights: [Int: CGFloat] = [:]
         if bottom > 0, let first = character(at: convert(NSPoint(x: 0, y: top), from: clip).y) {
             let text = storage.string as NSString
-            place = ReadingPlace(text: storage.string, at: first)
+            let last = max(first, character(at: convert(NSPoint(x: 0, y: clip.bounds.maxY), from: clip).y) ?? text.length)
+            place = ReadingPlace(text: storage.string, at: first, through: last)
             var start = text.lineRange(for: NSRange(location: first, length: 0)).location
-            for _ in 0..<40 where start < text.length {
+            while start < text.length, start <= last {
                 heights[start] = lineTop(at: start).map { convert(NSPoint(x: 0, y: $0), to: clip).y - top }
                 start = NSMaxRange(text.lineRange(for: NSRange(location: start, length: 0)))
             }
@@ -503,7 +512,7 @@ final class MessageNSView: NSView {
     private func character(at y: CGFloat) -> Int? {
         guard let part = parts.first(where: { $0.view.frame.maxY > y }) else { return nil }
         let point = part.text.convert(NSPoint(x: 0, y: max(y, part.view.frame.minY)), from: self)
-        let glyph = manager.glyphIndex(for: NSPoint(x: 0, y: max(0, point.y)), in: part.container)
+        let glyph = manager.glyphIndex(for: NSPoint(x: 0, y: max(0, point.y - part.text.textContainerOrigin.y)), in: part.container)
         return glyph < manager.numberOfGlyphs ? manager.characterIndexForGlyph(at: glyph) : nil
     }
 
@@ -514,7 +523,9 @@ final class MessageNSView: NSView {
         guard let container = manager.textContainer(forGlyphAt: glyph, effectiveRange: nil), let view = container.textView else {
             return nil
         }
-        return convert(manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).origin, from: view).y
+        var origin = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).origin
+        origin.y += view.textContainerOrigin.y
+        return convert(origin, from: view).y
     }
 
     /// The views for these segments. A streaming reply only grows at its end: the views it has stay, so a selection

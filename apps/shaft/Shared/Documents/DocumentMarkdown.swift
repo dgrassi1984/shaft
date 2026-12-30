@@ -65,7 +65,7 @@ struct DocumentMarkdown: View {
                         }
                     }
                 },
-                opens: opens, reveal: reveal, path: doc.path, instance: instance, find: find))
+                opens: opens, reveal: reveal, path: doc.path, instance: instance, find: find, version: doc))
             if let problem {
                 Text(problem).font(.footnote).foregroundStyle(Color.warning)
             }
@@ -116,11 +116,12 @@ private struct HeldComments: UIViewRepresentable {
         guard changed, !context.coordinator.holding, let scroll = view.enclosingScroll,
               scroll.contentOffset.y + scroll.adjustedContentInset.top > 1 else { return }
         let bottom = view.convert(view.bounds, to: scroll).maxY - scroll.contentOffset.y
-        guard bottom < scroll.bounds.height - scroll.adjustedContentInset.bottom else { return }
+        guard bottom < scroll.bounds.height / 2 else { return }     // most of what is in sight is comments
         context.coordinator.holding = true
         // After this update's layout, with whatever came or went above the text.
         DispatchQueue.main.async { [coordinator = context.coordinator] in
             coordinator.holding = false
+            guard view.window != nil else { return }
             scroll.layoutIfNeeded()
             let moved = view.convert(view.bounds, to: scroll).maxY - scroll.contentOffset.y - bottom
             guard abs(moved) >= 1 else { return }
