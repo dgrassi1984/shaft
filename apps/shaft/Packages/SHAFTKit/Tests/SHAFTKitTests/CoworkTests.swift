@@ -280,6 +280,20 @@ extension CoworkTests {
         do { let stops = speech.shouldStop(for: together, name: "example", ownVoice: voice); #expect(stops) }
     }
 
+    /// Bug: its own word misheard as three was three words of the operator's.
+    @Test func ownVoiceMisheardDoesNotInterrupt() {
+        var voice = CoworkOwnVoice()
+        voice.started(1, text: "I moved the tomorrow lunch to the big room.", at: 10)
+        voice.finished(1, at: 13)
+        var speech = CoworkSpeechInterruption(playbackStartedAt: 10)
+        let misheard = TranscriptEvent(text: "I moved the to more oh lunch to a big zoo.", isFinal: true, at: 13, audio: 10...13)
+        do { let stops = speech.shouldStop(for: misheard, name: "example", ownVoice: voice); #expect(!stops) }
+        let ending = TranscriptEvent(text: "to the big rooms", isFinal: true, at: 14, audio: 11.8...13.1)
+        #expect(voice.isOwn(ending))
+        let answer = TranscriptEvent(text: "to the big yes", isFinal: true, at: 14, audio: 11.8...13.1)
+        #expect(!voice.isOwn(answer))
+    }
+
     @Test func ownVoiceMatchKeepsUnmatchedWordsInHeardOrder() {
         var timeline = SpokenTimeline()
         timeline.started(1, text: "The next steps are ready now.", at: 10)

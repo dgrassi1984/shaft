@@ -306,6 +306,15 @@ struct VoiceDoubtTests {
         #expect(actions.contains(.stopSpeaking))
     }
 
+    /// Bug: the transcriber is as sure as of its surest word, here one of the speech's own; a piece of the next one, misheard,
+    /// then counted as a word of yours.
+    @Test func aPieceBesideItsOwnWordIsNoWordHoweverSureTheResult() {
+        var turn = speaking()
+        let actions = turn.handle(heard("la riun", 4.6, final: true, sure: 0.95, said: 3.7...4.3)) + run(&turn, ticks(4.7...7))
+        #expect(actions == [.holdSpeaking(true), .holdSpeaking(false)])
+        #expect(turn.state == .speaking)
+    }
+
     @Test func theSameWordAgainDoesNotLengthenTheWait() {
         var turn = speaking()
         _ = turn.handle(heard("stop", 4))

@@ -9,15 +9,52 @@ struct SpokenTimeline: Sendable {
     private struct Utterance: Sendable {
         var id: Int
         var text: String
-        /// `at`: characters said before it; `held`: how long the speech was held before it was played.
-        var words: [(text: String, at: Double, held: TimeInterval)]
+        /// `at`: characters said before it.
+        var words: [(text: String, at: Double)]
         var length: Double
         var start: TimeInterval
         var end: TimeInterval?
-        /// How long it was held in all.
-        var held: TimeInterval = 0
-        /// When it was, each time.
+        /// When it was held, each time.
         var pauses: [ClosedRange<TimeInterval>] = []
+        /// How long it was held in all.
+        var held: TimeInterval { pauses.reduce(0) { $0 + $1.upperBound - $1.lowerBound } }
+
+        /// When it had played for `from` to `to` seconds. A hold in between splits it: nothing was played then.
+        func times(from: TimeInterval, to: TimeInterval) -> [ClosedRange<TimeInterval>] {
+            var from = start + from, to = start + to, ranges: [ClosedRange<TimeInterval>] = []
+            for pause in pauses {
+                guard to > pause.lowerBound else { break }
+                let long = pause.upperBound - pause.lowerBound
+                if from <= pause.lowerBound {
+                    ranges.append(from...pause.lowerBound)
+                    from = pause.upperBound
+                } else {
+                    from += long
+                }
+                to += long
+            }
+            return ranges + [from...max(from, to)]
+        }
+    }
+
+    /// A word of its own and when it may have been played.
+    private struct Played {
+        var text: String
+        var times: [ClosedRange<TimeInterval>]
+        /// How closely that is known, holds left out.
+        var spread: TimeInterval
+
+        /// Said when this was playing, with the time a leak takes to be heard.
+        func isHeard(in said: ClosedRange<TimeInterval>) -> Bool {
+            times.contains {
+                said.upperBound >= $0.lowerBound - SpokenTimeline.earliest
+                    && said.lowerBound <= $0.upperBound + SpokenTimeline.latest
+            }
+        }
+        /// From this being played to `at`, by the nearest of its times.
+        func lag(at: TimeInterval) -> TimeInterval {
+            times.map { at - ($0.lowerBound + $0.upperBound) / 2 }.min { abs($0) < abs($1) } ?? 0
+        }
     }
 
     struct Match: Equatable {
@@ -40,9 +77,13 @@ struct SpokenTimeline: Sendable {
         var doubtful: Set<String> = []
         var longestOther = 0
         var otherIndices: [Int] = []
+        /// Those of them that are its own words misheard (`misheard`).
+        var garbled: Set<Int> = []
 
-        /// Its own voice: every word matched, one wrong allowed in four or more (a leak is faint, and misheard).
-        var isEcho: Bool { matched > 0 && !endsInCommand && words - matched <= (words >= 4 ? 1 : 0) }
+        /// Its own voice: every word matched or misheard, or one wrong in four or more (a leak is faint).
+        var isEcho: Bool {
+            matched > 0 && !endsInCommand && (words - matched <= (words >= 4 ? 1 : 0) || matched + garbled.count == words)
+        }
     }
 
     private var utterances: [Utterance] = []
@@ -71,9 +112,9 @@ struct SpokenTimeline: Sendable {
     mutating func started(_ id: Int, text: String, at: TimeInterval) {
         utterances.removeAll { ($0.end ?? at) < at - Self.kept }
         var said = 0.0
-        var words: [(String, Double, TimeInterval)] = []
+        var words: [(String, Double)] = []
         for token in text.split(whereSeparator: \.isWhitespace) {
-            for word in VoiceTurn.normalized(String(token)).split(separator: " ") { words.append((String(word), said, 0)) }
+            for word in VoiceTurn.normalized(String(token)).split(separator: " ") { words.append((String(word), said)) }
             said += Double(token.count + 1)
         }
         utterances.append(Utterance(id: id, text: text, words: words, length: max(said, 1), start: at))
@@ -94,11 +135,6 @@ struct SpokenTimeline: Sendable {
         heldAt = nil
         for index in utterances.indices where utterances[index].end == nil {
             utterances[index].pauses.append(since...max(since, at))
-            let said = (since - utterances[index].start - utterances[index].held) / (pace ?? Self.usualPace)
-            for word in utterances[index].words.indices where utterances[index].words[word].at > said {
-                utterances[index].words[word].held += at - since
-            }
-            utterances[index].held += at - since
         }
     }
 
@@ -159,14 +195,12 @@ struct SpokenTimeline: Sendable {
             }
             return each.count == heard.count ? each : nil
         }()
-        func canBe(_ word: Int, _ spoken: (text: String, from: TimeInterval, to: TimeInterval)) -> Bool {
-            let said = times?[word] ?? min(from, until)...until
+        func moment(_ word: Int) -> ClosedRange<TimeInterval> { times?[word] ?? min(from, until)...until }
+        func canBe(_ word: Int, _ spoken: Played) -> Bool {
             let text = heard[word]
             let matches = text == spoken.text || (!event.isFinal && word == heard.count - 1 && spoken.text.hasPrefix(text)
                 && text != "no" && !VoiceTurn.isStopWord(text) && VoiceTurn.addsToReply(text) != true)
-            return matches && (heard.count > 1 || spoken.to - spoken.from <= Self.loneSpread)
-                && said.upperBound >= spoken.from - Self.earliest
-                && said.lowerBound <= spoken.to + Self.latest
+            return matches && (heard.count > 1 || spoken.spread <= Self.loneSpread) && spoken.isHeard(in: moment(word))
         }
         // The longest run of heard words found in the played ones in the same order.
         var best = [[(count: Int, lags: [TimeInterval])]](
@@ -174,7 +208,7 @@ struct SpokenTimeline: Sendable {
         for i in heard.indices {
             for j in played.indices {
                 if canBe(i, played[j]) {
-                    let lag = times.map { [$0[i].lowerBound - (played[j].from + played[j].to) / 2] } ?? []
+                    let lag = times.map { [played[j].lag(at: $0[i].lowerBound)] } ?? []
                     best[i + 1][j + 1] = (best[i][j].count + 1, best[i][j].lags + lag)
                 } else {
                     best[i + 1][j + 1] = best[i][j + 1].count >= best[i + 1][j].count ? best[i][j + 1] : best[i + 1][j]
@@ -185,10 +219,12 @@ struct SpokenTimeline: Sendable {
         match.matched = found.count
         // Follow the same choices as the table to find which heard words were left out.
         var i = heard.count, j = played.count, run = 0
+        var pairs: [Int: Int] = [:]
         while i > 0 {
             if j > 0, canBe(i - 1, played[j - 1]) {
                 i -= 1
                 j -= 1
+                pairs[i] = j
                 run = 0
             } else if j == 0 || best[i - 1][j].count >= best[i][j - 1].count {
                 i -= 1
@@ -201,21 +237,24 @@ struct SpokenTimeline: Sendable {
             }
         }
         match.others.reverse()
-        for index in match.otherIndices {
-            let word = heard[index], said = times?[index] ?? min(from, until)...until
-            let then = played.filter { said.upperBound >= $0.from - Self.earliest && said.lowerBound <= $0.to + Self.latest }
+        match.otherIndices.reverse()
+        match.garbled = Self.misheard(heard, as: played, pairs: pairs, isFinal: event.isFinal) {
+            played[$1].isHeard(in: moment($0))
+        }
+        for index in match.otherIndices where !match.garbled.contains(index) {
+            let word = heard[index], said = moment(index)
+            let then = played.filter { $0.isHeard(in: said) }
             if then.contains(where: { $0.text == word }) { match.doubtful.insert(word) }
             if VoiceTurn.interrupting.contains(word) || !then.contains(where: {
                 $0.text.count > word.count && ($0.text.hasPrefix(word) || $0.text.hasSuffix(word))
             }) { match.strangers.append(word) }
         }
-        match.otherIndices.reverse()
         // Every one of the first words found, up to the first that is not.
         while match.leading < heard.count, best[match.leading + 1][played.count].count == match.leading + 1 {
             match.leading += 1
         }
         match.leadsForSure = match.leading > 0 && played.indices.contains {
-            canBe(0, played[$0]) && played[$0].to - played[$0].from <= Self.loneSpread
+            canBe(0, played[$0]) && played[$0].spread <= Self.loneSpread
         }
         if heard.count > 1, best[heard.count - 1][played.count].count == found.count {
             match.endsInCommand = VoiceTurn.isStopWord(heard[heard.count - 1]) || VoiceTurn.addsToReply(heard[heard.count - 1]) == true
@@ -224,19 +263,96 @@ struct SpokenTimeline: Sendable {
         return match
     }
 
+    /// The words heard that are its own, misheard: they stand where words of its own were due, beside others heard right,
+    /// and more than half of their letters are the same ("la visione con" while it says "la riunione con", "al leone"
+    /// for "alle nove"). Beside two of its own in a final result; beside one before it, since the next result says more.
+    /// Never a word people interrupt with, a command or a number, nor one with nothing of its own left out there: it is yours.
+    private static func misheard(_ heard: [String], as played: [Played], pairs: [Int: Int], isFinal: Bool,
+                                 inTime: (_ word: Int, _ played: Int) -> Bool) -> Set<Int> {
+        var garbled: Set<Int> = [], first = 0
+        while first < heard.count {
+            guard pairs[first] == nil else { first += 1; continue }
+            var end = first + 1                                    // heard[first..<end]: none of them matched
+            while end < heard.count, pairs[end] == nil { end += 1 }
+            defer { first = end }
+            let before = pairs[first - 1], after = pairs[end]
+            var beside = 0, index = first - 1
+            while pairs[index] != nil { beside += 1; index -= 1 }
+            index = end
+            while pairs[index] != nil { beside += 1; index += 1 }
+            let run = heard[first..<end], due = (before.map { $0 + 1 } ?? 0)..<(after ?? played.count)
+            guard beside >= (isFinal ? 2 : 1), !due.isEmpty, !run.contains(where: isYoursAlways) else { continue }
+            let letters = Self.letters(run)
+            func isAlike(_ words: Range<Int>) -> Bool {
+                guard inTime(first, words.lowerBound), inTime(end - 1, words.upperBound - 1) else { return false }
+                let own = Self.letters(played[words].map(\.text))
+                // The last word of a volatile result may be only begun.
+                let begun = !isFinal && end == heard.count && own.count > letters.count
+                return areAlike(letters, own) || begun && areAlike(letters, Array(own.prefix(letters.count)))
+            }
+            // Next to the word heard right before them, or to the one after: some between may not have been heard at all.
+            let longest = 2 * letters.count                        // more letters than this are never alike
+            var found = false
+            if before != nil {
+                var to = due.lowerBound, count = 0
+                while !found, to < due.upperBound, count < longest {
+                    count += played[to].text.count
+                    to += 1
+                    found = isAlike(due.lowerBound..<to)
+                }
+            }
+            if after != nil {
+                var from = due.upperBound, count = 0
+                while !found, from > due.lowerBound, count < longest {
+                    from -= 1
+                    count += played[from].text.count
+                    found = isAlike(from..<due.upperBound)
+                }
+            }
+            if found { garbled.formUnion(first..<end) }
+        }
+        return garbled
+    }
+
+    private static func isYoursAlways(_ word: String) -> Bool {
+        VoiceTurn.interrupting.contains(word) || VoiceTurn.isStopWord(word) || VoiceTurn.addWords.contains(word)
+            || word.contains(where: \.isNumber)
+    }
+
+    private static func letters(_ words: some Sequence<String>) -> [Character] {
+        Array(words.joined().folding(options: .diacriticInsensitive, locale: nil))
+    }
+
+    /// More than half of the letters are the same, in order: fewer than half to change, add or leave out.
+    private static func areAlike(_ a: [Character], _ b: [Character]) -> Bool {
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        var row = Array(0...b.count)
+        for i in a.indices {
+            var diagonal = row[0]
+            row[0] = i + 1
+            for j in b.indices {
+                let changed = diagonal + (a[i] == b[j] ? 0 : 1)
+                diagonal = row[j + 1]
+                row[j + 1] = min(changed, row[j] + 1, diagonal + 1)
+            }
+        }
+        return 2 * row[b.count] < max(a.count, b.count)
+    }
+
     /// When each word of an utterance may have been played: exact in proportion for one heard whole, else at the pace.
-    private func played(_ utterance: Utterance) -> [(text: String, from: TimeInterval, to: TimeInterval)] {
+    private func played(_ utterance: Utterance) -> [Played] {
         utterance.words.compactMap { word in
             if let end = utterance.end {
-                let at = utterance.start + word.held
-                    + (end - utterance.start - utterance.held) * min(1, word.at / utterance.length)
-                return (word.text, at, at)
+                let at = (end - utterance.start - utterance.held) * min(1, word.at / utterance.length)
+                return Played(text: word.text, times: utterance.times(from: at, to: at), spread: 0)
             }
             let spread = pace == nil ? Self.unknownSpread : Self.knownSpread
             let after = word.at * (pace ?? Self.usualPace)
-            let from = utterance.start + word.held + after / spread, to = utterance.start + word.held + after * spread
-            guard let heldAt else { return (word.text, from, to) }
-            return from > heldAt ? nil : (word.text, from, min(to, heldAt))       // held: nothing after that was played
+            var times = utterance.times(from: after / spread, to: after * spread)
+            if let heldAt {                                        // held: nothing after that was played
+                times = times.filter { $0.lowerBound <= heldAt }.map { $0.lowerBound...min($0.upperBound, heldAt) }
+            }
+            return times.isEmpty ? nil : Played(text: word.text, times: times, spread: after * spread - after / spread)
         }
     }
 }

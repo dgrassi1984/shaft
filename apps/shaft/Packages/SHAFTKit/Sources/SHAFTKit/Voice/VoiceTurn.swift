@@ -25,9 +25,9 @@ import Foundation
 ///   (read at the instance's next step, or answered right after it), and the speech carries on. What the reply says
 ///   meanwhile is queued, not dropped. Add with nothing said after it is given up, and "stop" still stops.
 /// - **Its own voice is not you.** Words heard while the very same words are played are its own voice leaking into the
-///   microphone (`SpokenTimeline`): they stop nothing, add nothing and are never your turn, however many they are and
-///   also when they are transcribed only after it finished speaking. Yours are heard as before, a repeated word of its
-///   too, since you say it after it was played.
+///   microphone (`SpokenTimeline`): they stop nothing, add nothing and are never your turn, however many they are, also
+///   with one misheard among them and when they are transcribed only after it finished speaking. Yours are heard as
+///   before, a repeated word of its too, since you say it after it was played.
 /// - **Echo is not an interjection**, and neither is a sound that was no word: dropped, never sent.
 /// - **A pause sends your turn only with `autoSend`.** Without it, you take as long as you like, and Send
 ///   (`.submit`) sends what you said. Send works with `autoSend` too, without waiting for the pause.
@@ -519,7 +519,9 @@ public struct VoiceTurn: Sendable {
             if let sure = event.confidence { heard.confidence = max(heard.confidence ?? 0, sure) }
             if !text.isEmpty {
                 heard.finals.append(text)
-                heard.finalOthers += event.confidence ?? 0 >= Self.surelyHeard ? match.others : match.strangers
+                // Beside words of its own, the surest word may be one of those: it says nothing of the others.
+                let sureOfThem = match.matched == 0 && event.confidence ?? 0 >= Self.surelyHeard
+                heard.finalOthers += sureOfThem ? match.others : match.strangers
                 heard.pieces.append(SaidTurn.Piece(text: text, audio: event.audio))
                 // The last word's own time when known: a correction ("nove", now "9") is no sign of you talking.
                 let saidUntil = event.words.last.map { $0.said.upperBound + Self.volatileEveryS } ?? event.at

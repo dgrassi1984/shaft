@@ -329,4 +329,78 @@ struct VoiceEchoTests {
                      stepEnd(2.1), .speechStarted(id: 1, at: 3))
         #expect(turn.run(heard("Basta.", 6...6.4, final: true)).contains(.stopSpeaking))
     }
+
+    // MARK: Its own words, misheard
+
+    /// Bug: one of its own words misheard, among others heard right, was enough to stop the reply and become a turn.
+    @Test(arguments: [("La visione con", 3.8...5.2), ("riunione con il gruppo al leone", 3.9...6.6),
+                      ("hai la riunione col grippo alle", 3.4...6)] as [(String, ClosedRange<TimeInterval>)])
+    func itsOwnWordsMisheardStopNothing(text: String, audio: ClosedRange<TimeInterval>) {
+        var turn = speaking()
+        #expect(turn.run(heard(text, audio, final: true, late: 1.5), .tick(at: 9), .tick(at: 12)) == [])
+        #expect(turn.state == .speaking)
+        #expect(turn.takeSoundRows().map(\.kind) == [.echo])
+    }
+
+    @Test func aMisheardWordWithItsOwnTimeStopsNothing() {
+        var turn = speaking()
+        #expect(turn.run(heard("La visione con", 3.8...5.2, final: true, words: [
+            .init(text: "La ", said: 3.9...4.1), .init(text: "visione ", said: 4.1...4.7), .init(text: "con", said: 4.7...4.9)])) == [])
+    }
+
+    /// It is not even held for: the next result tells whether words of yours follow.
+    @Test func aMisheardWordStillVolatileDoesNotHoldIt() {
+        var turn = speaking()
+        #expect(turn.run(heard("la visione", 3.7...4.8)) == [])
+        #expect(turn.run(heard("la visione spostala a venerdì", 3.7...6)).contains(.stopSpeaking))
+    }
+
+    /// Held for a word of its own misheard alone, it goes on once the next result shows it among the others.
+    @Test func aHoldForAMisheardWordEndsWithTheOthers() {
+        var turn = speaking()
+        #expect(turn.run(heard("visione", 3.9...4.6)) == [.holdSpeaking(true)])
+        #expect(turn.run(heard("La visione con", 3.8...5, final: true, late: 0.6)) == [.holdSpeaking(false)])
+        #expect(turn.state == .speaking)
+    }
+
+    /// Yours stay yours beside its own: other words, words people interrupt with, numbers, words it left no place for.
+    @Test(arguments: ["la sospendi con", "la no con", "la aspetta con", "la riunione spostala", "riunione lunga con"])
+    func yourWordsAmongItsOwnStopIt(text: String) {
+        var turn = speaking()
+        #expect(turn.run(heard(text, 3.6...5.2, final: true)).contains(.stopSpeaking))
+    }
+
+    @Test func anotherNumberIsNotAMisheardOne() {
+        var turn = asked()
+        _ = turn.run(draft("Ti aspetto alle 1930 con tutti i colleghi del gruppo.", 2), stepEnd(2.1), .speechStarted(id: 1, at: 3))
+        #expect(turn.run(heard("alle 1830 con", 3.8...5.2, final: true)).contains(.stopSpeaking))
+    }
+
+    /// Bug: after a hold, the words near it were taken as played after it when they were played before: at the usual
+    /// pace they were still to come, and this voice is faster.
+    @Test func wordsPlayedJustBeforeAHoldAreItsOwn() {
+        var timeline = SpokenTimeline()
+        timeline.started(1, text: sentence, at: 3)
+        timeline.hold(true, at: 4.5)
+        timeline.hold(false, at: 5.5)
+        timeline.finished(1, at: 4 + 0.05 * Double(sentence.count + 1))
+        let isEcho = { (text: String, audio: ClosedRange<TimeInterval>) in
+            timeline.match(TranscriptEvent(text: text, isFinal: true, at: 9, audio: audio), text: text).isEcho }
+        #expect(isEcho("con il", 4.25...4.6))
+        #expect(isEcho("il pranzo", 6.7...7.3))
+        #expect(!isEcho("con il", 5.2...5.4))
+    }
+
+    /// While it is still speaking, a word near the hold was played before it or after it, not during it.
+    @Test func aWordNearAHoldWasNotPlayedDuringIt() {
+        var timeline = SpokenTimeline()
+        timeline.started(1, text: sentence, at: 3)
+        timeline.hold(true, at: 4.5)
+        timeline.hold(false, at: 9)
+        let isEcho = { (audio: ClosedRange<TimeInterval>) in
+            timeline.match(TranscriptEvent(text: "con il", isFinal: true, at: 12, audio: audio), text: "con il").isEcho }
+        #expect(isEcho(4.2...4.6))
+        #expect(isEcho(9.2...9.6))
+        #expect(!isEcho(6...6.4))
+    }
 }
