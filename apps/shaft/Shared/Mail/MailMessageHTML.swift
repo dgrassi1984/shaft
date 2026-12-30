@@ -16,14 +16,16 @@ struct MailMessageHTML: View {
     @ScaledMetric(relativeTo: .body) private var textSize = 17.0
     @State private var height: CGFloat = 44
     @State private var scrolls = false
+    @State private var wide = false
 
     /// A longer email scrolls inside its own view: a page can ask for any height.
     static let maxHeight: CGFloat = 12_000
 
     var body: some View {
-        MailWebView(document: document, scrolls: scrolls, onHeight: {
+        MailWebView(document: document, scrolls: scrolls, wide: wide, onSize: {
             height = min($0, Self.maxHeight)
             scrolls = $0 > Self.maxHeight
+            wide = $1
         }, onLink: onLink)
             .frame(height: height)
             .frame(maxWidth: .infinity)
@@ -31,23 +33,29 @@ struct MailMessageHTML: View {
             .accessibilityLabel(Text("Email body", tableName: "MailPreview"))
     }
 
+    // On the elements themselves and important: no style sheet of the email outranks them.
+    /// A page too wide even when shrunk can be scrolled sideways, whatever it says about overflow.
+    private static let scrollable = "overflow: visible !important"
+    /// The content is as tall as what is in it: a percentage of the view would grow at every measure.
+    private static let ownHeight = "height: auto !important; min-height: 0 !important; max-height: none !important"
+
     private var document: String {
         let color = styled ? "#202128" : Color.textPrimary.mailCSS(in: colorScheme)
         let background = styled ? "#fff" : Color.elevated.mailCSS(in: colorScheme)
         let accent = styled ? "#1656aa" : Color.brand.mailCSS(in: colorScheme)
         return """
         <!doctype html>
-        <html><head><meta charset="utf-8">
+        <html style="\(Self.scrollable)"><head><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:\(showImages ? " https:; upgrade-insecure-requests" : "")">
-        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
         <meta name="referrer" content="no-referrer">
         <style>
         html, body { margin: 0; padding: 0; background: \(background); -webkit-text-size-adjust: 100%; }
         body { color: \(color); font: \(textSize)px -apple-system, system-ui, sans-serif; overflow-wrap: anywhere; }
         a { color: \(accent); }
-        #shaft-mail { display: flow-root; box-sizing: border-box; padding: 8px; }
+        #shaft-mail { display: flow-root; position: relative; box-sizing: border-box; padding: 8px; }
         </style></head>
-        <body><div id="shaft-mail">\(html)</div></body></html>
+        <body style="\(Self.scrollable)"><div id="shaft-mail" style="\(Self.ownHeight)">\(html)</div></body></html>
         """
     }
 }
@@ -65,11 +73,12 @@ private extension Color {
 private struct MailWebView {
     let document: String
     let scrolls: Bool
-    let onHeight: (CGFloat) -> Void
+    let wide: Bool
+    let onSize: (CGFloat, Bool) -> Void
     let onLink: (URL) -> Void
 
     private static let world = WKContentWorld.world(name: "SHAFT.MailLayout")
-    private static let heightHandler = "mailHeight"
+    private static let sizeHandler = "mailSize"
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -83,7 +92,7 @@ private struct MailWebView {
         #endif
         config.userContentController.addUserScript(WKUserScript(
             source: Self.measure, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Self.world))
-        config.userContentController.add(coordinator, contentWorld: Self.world, name: Self.heightHandler)
+        config.userContentController.add(coordinator, contentWorld: Self.world, name: Self.sizeHandler)
         #if os(macOS)
         let view = MailWheelWebView(frame: .zero, configuration: config)
         #else
@@ -91,6 +100,9 @@ private struct MailWebView {
         view.isOpaque = false
         view.backgroundColor = .clear
         view.scrollView.isScrollEnabled = false
+        view.scrollView.isDirectionalLockEnabled = true
+        view.scrollView.alwaysBounceVertical = false
+        view.scrollView.contentInsetAdjustmentBehavior = .never
         #endif
         view.underPageBackgroundColor = .clear
         view.allowsLinkPreview = false
@@ -106,6 +118,7 @@ private struct MailWebView {
     const content = document.getElementById('shaft-mail');
     let lastHeight = 0;
     let lastWidth = 0;
+    let lastWide = false;
     function fit() {
         const width = document.documentElement.clientWidth;
         if (width <= 0) return;
@@ -113,10 +126,13 @@ private struct MailWebView {
         content.style.zoom = '1';
         const scale = Math.max(0.4, Math.min(1, width / Math.max(1, content.scrollWidth)));
         content.style.zoom = String(scale);
-        const height = Math.ceil(Math.max(content.getBoundingClientRect().height, content.scrollHeight * scale));
-        if (height > 0 && height !== lastHeight) {
+        const wide = document.documentElement.scrollWidth > width + 1;
+        const bar = wide ? Math.max(0, window.innerHeight - document.documentElement.clientHeight) : 0;
+        const height = Math.ceil(Math.max(content.getBoundingClientRect().height, content.scrollHeight * scale)) + bar;
+        if (height > 0 && (height !== lastHeight || wide !== lastWide)) {
             lastHeight = height;
-            window.webkit.messageHandlers.mailHeight.postMessage(height);
+            lastWide = wide;
+            window.webkit.messageHandlers.mailSize.postMessage({ height: height, wide: wide });
         }
     }
     window.addEventListener('resize', () => {
@@ -134,16 +150,17 @@ private struct MailWebView {
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         private var document: String?
         private var initialLoad = false
-        private var onHeight: ((CGFloat) -> Void)?
+        private var onSize: ((CGFloat, Bool) -> Void)?
         private var onLink: ((URL) -> Void)?
 
         func update(_ host: MailWebView, in view: WKWebView) {
-            onHeight = host.onHeight
+            onSize = host.onSize
             onLink = host.onLink
             #if os(iOS)
-            view.scrollView.isScrollEnabled = host.scrolls
+            view.scrollView.isScrollEnabled = host.scrolls || host.wide
             #else
             (view as? MailWheelWebView)?.scrolls = host.scrolls
+            (view as? MailWheelWebView)?.wide = host.wide
             #endif
             guard document != host.document else { return }
             document = host.document
@@ -152,9 +169,10 @@ private struct MailWebView {
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.frameInfo.isMainFrame, message.name == MailWebView.heightHandler,
-                  let height = message.body as? Double, height.isFinite, height > 0 else { return }
-            onHeight?(CGFloat(height))
+            guard message.frameInfo.isMainFrame, message.name == MailWebView.sizeHandler,
+                  let size = message.body as? [String: Any], let height = size["height"] as? Double,
+                  let wide = size["wide"] as? Bool, height.isFinite, height > 0 else { return }
+            onSize?(CGFloat(height), wide)
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
@@ -187,9 +205,16 @@ private struct MailWebView {
 private final class MailWheelWebView: WKWebView {
     /// Whether the email is longer than its view: then the wheel is its own.
     var scrolls = false
+    /// Whether it is wider than its view even when shrunk: then a sideways gesture is its own, and the rest the chat's.
+    var wide = false
+    private var takesGesture = false
 
     override func scrollWheel(with event: NSEvent) {
-        if scrolls { super.scrollWheel(with: event) } else { nextResponder?.scrollWheel(with: event) }
+        // Decided as a gesture starts, and kept to its end; a mouse wheel has no phases.
+        if event.phase == .began || (event.phase.isEmpty && event.momentumPhase.isEmpty) {
+            takesGesture = wide && abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY)
+        }
+        if scrolls || takesGesture { super.scrollWheel(with: event) } else { nextResponder?.scrollWheel(with: event) }
     }
 
     override func menu(for event: NSEvent) -> NSMenu? { nil }
