@@ -3,12 +3,13 @@
 A reply to the operator pauses the instance's cycle (runner._pause). While he talks aloud that stopped every long job for
 the whole conversation (2026-12-23: 28 and 13 minutes), so a cycle then goes on beside the conversation instead:
 
-- its supervisor locks a marker (locks/<name>.alongside) and gives the run lock up. The agent is not told: it is neither
-  signalled nor settled, so going alongside costs the conversation nothing;
+- its supervisor locks a marker (locks/<name>.alongside) and gives the run lock up. The agent goes on: it is neither
+  signalled nor settled, and only a file says that it is not alone (.tmp/beside), so going alongside costs the conversation nothing;
 - while the marker is locked only a process with a reply registered may take the run lock (runner._take_run_lock): an
   update, a sleep or a second cycle finds the instance busy;
 - a reply beside it leaves the code, the journal, the core personality and the config lines to it, as it does for
   another reply still running (runner._settle defer_code). The config lines are kept in a file, for the settle that gates;
+- a typed reply in the apps and web chat counts as talking while it is answered, if api.CYCLES_BESIDE_TYPED is on;
 - when nobody talks any more it takes the run lock back and goes on as any cycle;
 - one that ends while he still talks settles its mind at once if no code or config changed, else when he is done. The
   marker is let go only once nothing a reply left to it is unchecked (runner._hand_over, under deferring(name)).
@@ -86,7 +87,7 @@ def allowed(name: str) -> bool:
 
 
 def talking(name: str) -> bool:
-    """The operator is talking with the instance aloud, and its cycle may go on meanwhile."""
+    """The operator is talking with the instance aloud, or a typed reply counts as that, and its cycle may go on."""
     from . import runner
     return any(r.startswith(f"{TALKING}-") for r in runner.replying(name)) and allowed(name)
 
@@ -201,8 +202,10 @@ class Alongside:
     def on(self) -> bool:
         return self.marker is not None
 
-    def enter(self) -> bool:
-        """Go beside the conversation, if there is one: the marker first, then the run lock is let go."""
+    def enter(self, root: Path | None = None, pid: int = 0) -> bool:
+        """Go beside the conversation, if there is one: the marker first, then the run lock is let go. `pid`: its agent,
+        already running in `root`. The reply must find that said when it gets the lock: told a moment later, the cycle
+        could write a file whole from what it had read before a quick reply changed it. Not said: it pauses."""
         with self.mu:
             if self.on:
                 return True
@@ -228,6 +231,10 @@ class Alongside:
                 f.close()
                 log(f"{self.name}: its cycle cannot go on beside the conversation: {e}")
                 return False
+            if root is not None and not self.show(root, pid):
+                self.marker = None
+                f.close()
+                return False
             _here[self.name] = self
             self.held.release()
         log(f"{self.name}: its cycle goes on while the operator talks with it")
@@ -248,16 +255,22 @@ class Alongside:
             _reserved_here.discard(self.name)
             f.close()
 
-    def show(self, root: Path, pid: int) -> None:
-        """Tell the instance's own runs that its cycle `pid` works beside the conversation now (background.beside)."""
+    def show(self, root: Path, pid: int) -> bool:
+        """Tell the instance's own runs that its cycle `pid` works beside the conversation now (background.beside).
+        False: it could not be said, and nothing is left half said."""
         if self.on and self.shown is None:
-            from .core import UnsafePath, safe_write
+            from .core import UnsafePath, safe_write, unlink_beneath
             try:
                 safe_write(root, ".tmp/beside", str(pid))
                 safe_write(root, ".tmp/overlap", str(time.time_ns()))     # kept: background.overlapped
                 self.shown = root
             except (OSError, UnsafePath) as e:
-                log(f"{self.name}: .tmp/beside not written: {e}")
+                with contextlib.suppress(OSError, UnsafePath):
+                    unlink_beneath(root, ".tmp/beside")
+                with contextlib.suppress(OSError):       # the same full disk
+                    log(f"{self.name}: .tmp/beside not written: {e}")
+                return False
+        return True
 
     def started_from(self, before: dict) -> None:
         self.before = before

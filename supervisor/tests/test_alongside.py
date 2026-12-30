@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -193,6 +194,85 @@ class GoesOnTest(RunningCycleCase):
         held.along.unreserve()
         held.release()
         self.assertTrue(self.elsewhere(reply=False).startswith("took it"))
+
+    def test_a_reply_finds_said_that_a_cycle_works_beside_it_when_it_gets_the_instance(self):
+        """Bug guarded (review): said a quarter of a second later, the cycle could undo what a quick reply had written."""
+        held = runner._Held("kiln", "live")
+        held.along = alongside.Alongside("kiln", held, live=True)
+        held.acquire(True)
+        said, release = [], held.release
+        with runner.Reply("kiln", alongside.TALKING), mock.patch.object(held, "release", side_effect=lambda: (
+                said.append([(self.root / ".tmp" / n).exists() for n in ("beside", "overlap")]), release())):
+            self.assertTrue(held.along.enter(self.root, os.getpid()))
+        self.assertEqual(said, [[True, True]])
+        self.assertTrue(held.along.come_back())
+        self.assertFalse((self.root / ".tmp" / "beside").exists())
+        held.release()
+
+    def test_a_cycle_whose_first_note_fails_is_still_stopped(self):
+        """Bug guarded (review): an error right after its launch left its agent running with nobody to settle it."""
+        started, start = [], runner._start
+
+        def begin(*args, **kwargs):
+            started.append(start(*args, **kwargs))
+            return started[-1]
+        with runner.Reply("kiln", alongside.TALKING), mock.patch.object(runner, "_start", side_effect=begin), \
+                mock.patch.object(alongside.Alongside, "show", side_effect=RuntimeError("not said")), \
+                self.assertRaisesRegex(RuntimeError, "not said"):
+            runner.run_agent("kiln", "live", ["live"], False)
+        self.addCleanup(started[0].kill)
+        self.assertIsNotNone(started[0].poll())
+        self.assertFalse(alongside.active("kiln"))
+
+    def test_a_cycle_that_cannot_say_it_works_beside_a_reply_pauses(self):
+        """Bug guarded (review): with the disk full the reply ran beside it unwarned, or a half said note outlived it."""
+        for fails in (".tmp/beside", ".tmp/overlap"):
+            with self.subTest(fails=fails):
+                self.pauses_when_not_said(fails)
+
+    def pauses_when_not_said(self, fails: str):
+        write = core.safe_write
+        held = runner._Held("kiln", "live")
+        held.along = alongside.Alongside("kiln", held, live=True)
+        held.acquire(True)
+
+        def full(root, path, *args, **kwargs):
+            if path == fails:
+                raise OSError("No space left on device")
+            return write(root, path, *args, **kwargs)
+        try:
+            with runner.Reply("kiln", alongside.TALKING):
+                with mock.patch.object(core, "safe_write", full), \
+                        mock.patch.object(alongside, "log", side_effect=OSError("No space left on device")):
+                    self.assertFalse(held.along.enter(self.root, os.getpid()))
+                self.assertIsNotNone(held.stack)                                   # it still holds the instance
+                self.assertFalse(held.along.on)
+                self.assertFalse((self.root / ".tmp" / "beside").exists())
+                self.assertTrue(held.along.enter(self.root, os.getpid()))          # nothing left locked
+            self.assertTrue(held.along.come_back())
+        finally:
+            held.along.leave()
+            held.release()
+
+    def test_with_two_replies_at_once_the_cycle_comes_back_after_the_last(self):
+        for first in (0, 1):
+            with self.subTest(first=first):
+                held = runner._Held("kiln", "live")
+                held.along = alongside.Alongside("kiln", held, live=True)
+                held.acquire(True)
+                replies = [[runner.Reply("kiln", kind) for kind in (alongside.TALKING, "api")] for _ in range(2)]
+                for r in sum(replies, []):
+                    r.__enter__()
+                self.assertTrue(held.along.enter())
+                for r in replies[first]:
+                    r.__exit__(None, None, None)
+                self.assertTrue(alongside.talking("kiln"))
+                self.assertFalse(held.along.come_back())
+                for r in replies[1 - first]:
+                    r.__exit__(None, None, None)
+                self.assertFalse(alongside.talking("kiln"))
+                self.assertTrue(held.along.come_back())
+                held.release()
 
     def test_what_it_changed_in_its_code_is_checked_once_he_is_done_talking(self):
         with runner.Reply("kiln", alongside.TALKING):

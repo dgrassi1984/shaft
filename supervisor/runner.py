@@ -924,7 +924,7 @@ def _pause(name: str, root: Path, kind: str, proc, held: _Held, run: dict, broke
         while replying(name):
             if held.along is not None and alongside.between_turns(name):   # he began to talk aloud meanwhile (#419), and
                 held.along.floor = _floor(root)                            # no reply is left with changes to settle
-                if held.along.enter():
+                if held.along.enter(root, proc.pid):
                     beside = True
                     break
             time.sleep(1)
@@ -1742,6 +1742,8 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
             proc = _start(cmd, root, env, output is not None, interactive)
             take_back, readers = None, []
             try:
+                if along is not None and along.on:
+                    along.show(root, proc.pid)
                 take_back = _give_terminal(proc) if interactive else None
                 readers.append(_tee(proc.stderr, sys.stderr, err_tail))   # shown live; the tail explains a failure
                 if output is not None:
@@ -1762,7 +1764,7 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
                             along.hold_ledger()
                         continue
                     if pausable and replying(name):
-                        if along is not None and along.enter():
+                        if along is not None and along.enter(root, proc.pid):
                             along.hold_ledger()
                             continue
                         preparing = _unbegun(proc, via_broker, broker)

@@ -10,7 +10,8 @@
   never the web UI pages.
 - A conversation holds the instance only while it replies, and while the operator talks with it aloud its cycles
   never hold it (`api.TalkHolds`: until Talk closes, or `SHAFT_TALK_HOLD_S` of silence): one on a cloud model goes on beside
-  the talk (`supervisor/alongside.py`), any other waits; open conversations are registered
+  the talk (`supervisor/alongside.py`), any other waits. With `SHAFT_CYCLES_WHILE_TYPING` (off by default) it goes on
+  beside a typed reply in the apps and web chat too, while that is answered; open conversations are registered
   (`runner.open_conversations`) and are never written up while still going on.
 - Trial replays (supervisor/trial.py) never settle, commit, deliver or send: the ReplayBroker answers writes as
   a real cycle would and records them; a trial never takes an instance's time on the local model.
