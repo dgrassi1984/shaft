@@ -258,9 +258,11 @@ struct SpokenTimeline: Sendable {
             let word = heard[index], said = moment(index)
             let then = played.filter { $0.isHeard(in: said) }
             if then.contains(where: { $0.text == word }) { match.doubtful.insert(word) }
-            if isYours[index] || !then.contains(where: {
+            // The "m" of your "p.m." is no piece of its "am": only the same half of the day is.
+            let isPiece = Self.halfOfDay(heard, index).map { half in then.contains { $0.text == half } } ?? then.contains {
                 $0.text.count > word.count && ($0.text.hasPrefix(word) || $0.text.hasSuffix(word))
-            }) { match.strangers.append(Self.whole(heard, index)) }
+            }
+            if isYours[index] || !isPiece { match.strangers.append(Self.whole(heard, index)) }
         }
         // Every one of the first words found, up to the first that is not.
         while match.leading < heard.count, best[match.leading + 1][played.count].count == match.leading + 1 {
@@ -300,8 +302,15 @@ struct SpokenTimeline: Sendable {
     /// The "t" of "can't" and the "pm" or "p.m." of "9 pm" alone would pass for a noise, and are what changes the sentence.
     private static func whole(_ heard: [String], _ index: Int) -> String {
         let word = heard[index]
-        if word == "m", index > 1, ["a", "p"].contains(heard[index - 1]) { return heard[index - 2] + heard[index - 1] + word }
+        if let half = halfOfDay(heard, index) { return heard[index - (word == "m" ? 2 : 1)] + half }
         return ["t", "am", "pm"].contains(word) && index > 0 ? heard[index - 1] + word : word
+    }
+
+    /// "am" or "pm" where the word at `index` is one of the two that "9 p.m." makes of it.
+    private static func halfOfDay(_ heard: [String], _ index: Int) -> String? {
+        let first = heard[index] == "m" ? index - 1 : index
+        guard first > 0, first + 1 < heard.count, ["a", "p"].contains(heard[first]), heard[first + 1] == "m" else { return nil }
+        return heard[first] + "m"
     }
 
     private static func letters(_ words: some Sequence<String>) -> [Character] {
