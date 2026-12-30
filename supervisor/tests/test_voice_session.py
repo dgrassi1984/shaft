@@ -148,7 +148,7 @@ class WarmFixture:
         for target, attr, value in ((runner, "SUP_DIR", self.sup), (runner, "API_TALKS", self.sup / "api_talks.json"),
                                     (runner, "instance_root", lambda n: self.tmp / "instances" / n),
                                     (runner, "_launch", launch),
-                                    (runner, "_reconcile", lambda name, root, settle=True: dict(self.code)),
+                                    (runner, "_reconcile", lambda name, root, settle=True, found=None: dict(self.code)),
                                     (runner, "_snapshot", lambda root, code=None: {"code": code}),
                                     (runner, "_settle", self.settled),
                                     (runner, "log", self.logged.append),
