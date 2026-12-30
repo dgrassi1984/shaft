@@ -925,6 +925,7 @@ test('the page is never emptied while a newer version is made ready, nor the pla
     assert.equal(top('Bed 11 '), before);
     assert.equal(messages.filter(m => m.type === 'loaded').length, 2);
     assert.deepEqual(messages.filter(m => m.type === 'error'), []);
+    assert.equal(document.querySelectorAll('.ProseMirror p')[1].textContent, longer);
   });
 });
 
@@ -942,6 +943,38 @@ test('text selected to read or comment stays selected while its words are there'
     assert.equal(messages.findLast(m => m.type === 'selection').anchor.exact, 'Bed 11');
     await load(text(having(10, 'The bakery.')));
     assert.equal(window.getSelection().toString(), '');
+    assert.equal(messages.findLast(m => m.type === 'selection').anchor, null);
+  });
+});
+
+test('nothing is typed into a version that is going away', async () => {
+  await reading(async ({ load, document, messages }) => {
+    await load('- [ ] Sage\n', 'edit');
+    const loading = load('- [ ] Sage\n- [ ] Mint\n', 'edit');
+    const told = messages.length;
+    document.querySelector('.milkdown-task-checkbox').click();
+    assert.deepEqual(messages.slice(told).filter(m => m.type === 'changed'), []);
+    await loading;
+    document.querySelector('.milkdown-task-checkbox').click();
+    assert.equal(messages.at(-1).dirty, true);
+  });
+});
+
+test('a passage above that is laid out a frame later does not move what is read', async () => {
+  await reading(async ({ window, load, page, top }) => {
+    await load(text(garden));
+    page.scrollTop = 205;
+    const before = top('Bed 11 ');
+    const measure = window.Element.prototype.getBoundingClientRect;
+    let later = 0;
+    window.requestAnimationFrame(() => { later = 30; });
+    window.Element.prototype.getBoundingClientRect = function () {
+      const box = measure.call(this);
+      return box.height ? new window.DOMRect(box.x, box.y + later, box.width, box.height) : box;
+    };
+    await load(text(having(1, longer)));
+    await new Promise(resolve => setTimeout(resolve, 80));
+    assert.equal(top('Bed 11 '), before);
   });
 });
 

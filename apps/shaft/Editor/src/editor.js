@@ -356,13 +356,14 @@ export async function create(container, {
   root.className = 'shaft-editor';
   root.dataset.mode = mode;
   const content = document.createElement('div');
-  let notify, draw;
+  let notify, draw, frozen = false;
   const pickThreads = event => {
     const target = event.target.closest?.('[data-shaft-threads]');
     if (target) onThreads?.(JSON.parse(target.dataset.shaftThreads));
   };
   content.addEventListener('click', pickThreads);
   const changes = $prose(() => new Plugin({
+    filterTransaction: transaction => !(frozen && transaction.docChanged),
     props: {
       decorations: state => draw?.(state.doc),
       nodeViews: {
@@ -617,6 +618,7 @@ export async function create(container, {
     placeCaret,
     selected,
     select,
+    freeze: () => { frozen = true; },
     place: () => placeOf(view, bar.hidden ? 0 : bar.getBoundingClientRect().bottom),
     moved: place => movedFrom(view, place),
     removedNotes,
@@ -704,9 +706,15 @@ function nativeBridge(container) {
   // The passage being read stays where it is on screen when text above it comes or goes. At the very top there is
   // nothing above: what is added there is seen.
   const placed = () => (scroller()?.scrollTop > 0 ? shown?.place() : null);
-  function hold(place) {
+  function hold(place, frames = 2) {
+    if (!place) return;
     const by = editor.moved(place);
     if (Math.abs(by) >= 1) scroller().scrollTop += by;
+    // A table is fitted a frame later, and may get higher or lower: once more, unless the reader has scrolled since.
+    const held = editor, at = scroller().scrollTop;
+    if (frames) requestAnimationFrame(() => {
+      if (editor === held && scroller().scrollTop === at) hold(place, frames - 1);
+    });
   }
   window.ShaftEditorHost = {
     async load(base64Utf8Markdown, zoom, mode, keep) {
@@ -715,6 +723,8 @@ function nativeBridge(container) {
       pendingMode = mode;
       annotations = undefined;
       editor = undefined;
+      shown?.freeze();                          // what is typed into the version going away would go with it, unsaved
+      let previous;
       try {
         setZoom(zoom);
         const markdown = decode(base64Utf8Markdown);
@@ -731,7 +741,7 @@ function nativeBridge(container) {
         });
         if (loading !== generation) { await next.destroy(); return; }
         // Read only now: the reader may have scrolled meanwhile. An emptied page would have gone to its top.
-        const previous = shown;
+        previous = shown;
         const kept = keep && previous ? {
           docScroll: scroller()?.scrollTop ?? 0,
           containerScroll: container.scrollTop,
@@ -749,16 +759,19 @@ function nativeBridge(container) {
           if (scroller()) scroller().scrollTop = kept.docScroll;
           if (container !== scroller()) container.scrollTop = kept.containerScroll;
           hold(kept.place);
+          // The app may have been told of a selection made meanwhile in the version that is gone.
+          if (!editor.selected().anchor) post({ type: 'selection', anchor: null, rect: null });
         }
         post({ type: 'loaded', lossless: editor.lossless });
-        await previous?.destroy();
       } catch (error) {
         if (loading !== generation) return;
         report(error);
         if (!editor) {                          // the old version cannot be worked on any more
-          shown?.destroy();
+          previous = shown;
           shown = undefined;
         }
+      } finally {
+        await previous?.destroy();
       }
     },
     setZoom,

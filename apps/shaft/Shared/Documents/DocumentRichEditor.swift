@@ -100,13 +100,13 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
 
     func setZoom(_ zoom: Double) {
         self.zoom = zoom
-        guard loaded else { return }
+        guard ready else { return }
         webView?.evaluateJavaScript("ShaftEditorHost.setZoom(\(zoom))")
     }
 
     func setMode(_ mode: DocumentMode) {
         self.mode = mode
-        guard loaded else { return }
+        guard ready else { return }             // while a version is being put in, it takes the mode too
         webView?.evaluateJavaScript("ShaftEditorHost.setMode('\(mode.rawValue)')")
     }
 
@@ -236,7 +236,10 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
             let end = PageSelection.end(rect, zoom: message.webView?.pageZoom ?? 1)
             switch type {
             case "ready":
+                // Again after the page was restarted: it holds nothing yet.
                 ready = true
+                loaded = false
+                shown = false
                 pageReady()
             case "link":
                 if let href {

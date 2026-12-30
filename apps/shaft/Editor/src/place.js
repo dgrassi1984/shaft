@@ -11,9 +11,22 @@ function passages(doc) {
 }
 
 export function placeOf(view, top = 0) {
-  const texts = passages(view.state.doc);
+  const { doc } = view.state;
+  const texts = passages(doc);
   const seen = [];
+  // Blocks stand one under the other: halving finds the first in sight, where measuring each from the top would not do
+  // for a document of thousands.
+  const starts = [];
+  doc.forEach((_, pos) => starts.push(pos));
+  let low = 0, high = starts.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    const box = view.nodeDOM(starts[middle])?.getBoundingClientRect?.();
+    if (box && box.bottom <= top) low = middle + 1;
+    else high = middle;
+  }
   for (const [index, { pos, text }] of texts.entries()) {
+    if (pos < starts[low]) continue;
     const box = text && view.nodeDOM(pos)?.getBoundingClientRect?.();
     if (!box || box.bottom <= top) continue;
     if (seen.length && box.top >= window.innerHeight) break;
@@ -50,10 +63,7 @@ export function movedFrom(view, place) {
     if (!places.has(text)) places.set(text, []);
     places.get(text).push(i);
   });
-  const shift = (index, top) => {
-    const box = view.nodeDOM(now[index].pos)?.getBoundingClientRect?.();
-    return box ? box.top - top : 0;
-  };
+  const shift = (index, top) => (view.nodeDOM(now[index].pos)?.getBoundingClientRect?.().top ?? top) - top;
   for (const { index, top } of place.seen) {
     const at = match(place.texts, after, places, index);
     if (at >= 0) return shift(at, top);
