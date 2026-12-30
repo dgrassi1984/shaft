@@ -147,7 +147,9 @@ The instance writes its profile under `.browser/`, hidden from coder and trial c
 
 `shaft share <name> <folder>…` grants read-only folders in the sandbox and in `run`, as many as you like.
 The apps grant them too, in Settings → Access and from the composer's + (Folder…), through the same Access API.
-`shaft share <name> off <folder>` removes one (by its path or its label), `shaft share <name> off` all of them. File
+`shaft share <name> off <folder>` removes one (by its path or its label), `shaft share <name> off` all of them. A reply
+or cycle already running keeps the folders it started with; the next one does not have it, in an open conversation too. Nothing starts while these
+settings cannot be read. File
 tools show each folder as `shared/<label>/`, the label being the folder's name (`-2`, `-3`… when two share a name);
 `run` reads them at their real paths. The grants are kept in `.supervisor/tools/<name>.json`, not in its
 `config.env`; a folder overlapping SHAFT's own state is refused, a folder deleted or moved since it was granted is left
@@ -468,6 +470,9 @@ Message text, audio, typed keys, runtime titles, names of people, instances, cha
 location, credentials and account or device identifiers are outside the interaction log contract.
 The app supplies source literals for event names and words. The server checks the shape of the rows and
 stores no pairing or login data with them.
+The composer logs character counts for the draft and answers to quotes. Reply waits can carry a `late` flag
+when the app saw a reply after time away or when it first saw the text and end together in a finished reply.
+The app uses message and stream identifiers only in memory to match timings to sends.
 
 The server keeps daily JSON lines under `SUP_DIR/ux/` (`.supervisor/ux/` by default), with directory mode
 `0700` and file mode `0600`. Access is reserved for the operator and supervisor. Instances cannot read

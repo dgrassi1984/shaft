@@ -1013,6 +1013,22 @@ def _modify_tool_settings(name: str, change) -> None:
             Path(tmp).unlink(missing_ok=True)
 
 
+def tool_access(name: str) -> tuple[set[str], dict[str, Path]]:
+    """(tools switched off, shared folders), read once and together for a process that keeps them while it runs. A file
+    that is there and cannot be read raises: `_tool_settings` reads it as empty, which is every tool switched on."""
+    path = SUP_DIR / "tools" / f"{name}.json"
+    try:
+        data = json.loads(path.read_text())
+    except FileNotFoundError:
+        data = {}
+    except (OSError, ValueError) as e:
+        raise ValueError(f"the operator's tool settings cannot be read ({path}: {type(e).__name__}: {e})") from None
+    off = (data.get("off") or []) if isinstance(data, dict) else None
+    if not isinstance(off, list) or not all(isinstance(tool, str) for tool in off):
+        raise ValueError(f"the operator's tool settings are not as SHAFT writes them ({path})")
+    return set(off), {e["label"]: Path(e["path"]) for e in _shared_entries(data.get("shared"))}
+
+
 def disabled_tools(name: str) -> set[str]:
     """Supervisor tools the operator switched off for this instance (`shaft tools <name> off <tool>`): an
     instance must not switch a tool that costs the operator money (delegate_coding) back on for itself."""

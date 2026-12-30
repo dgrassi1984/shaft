@@ -320,6 +320,28 @@ class RemindersTest(test_app_api.AppTest):
                     got = reminders.snooze(row["id"], by="operator", preset=preset)
                     self.assertEqual(got["snoozed_until"], expected)
 
+    def test_wall_snoozes_choose_the_next_time_in_the_selected_zone(self):
+        self.addCleanup(time.tzset)
+        self.enterContext(mock.patch.dict(os.environ, {"TZ": "UTC"}))
+        time.tzset()
+        row = reminders.create(None, "x", iso(timedelta(hours=1)), by="operator")
+        for preset, current, expected in (
+            ("evening", "2026-03-28T17:59:59+00:00", "2026-03-28T19:00:00+01:00"),
+            ("evening", "2026-03-28T18:00:00+00:00", "2026-03-29T19:00:00+02:00"),
+            ("evening", "2026-03-28T20:00:00+00:00", "2026-03-29T19:00:00+02:00"),
+            ("saturday", "2026-03-28T07:59:59+00:00", "2026-03-28T09:00:00+01:00"),
+            ("saturday", "2026-03-28T08:00:00+00:00", "2026-04-04T09:00:00+02:00"),
+            ("saturday", "2026-03-28T08:30:00+00:00", "2026-04-04T09:00:00+02:00"),
+            ("monday", "2026-03-28T22:00:00+00:00", "2026-03-30T09:00:00+02:00"),
+            ("monday", "2026-03-30T06:59:59+00:00", "2026-03-30T09:00:00+02:00"),
+            ("monday", "2026-03-30T07:00:00+00:00", "2026-04-06T09:00:00+02:00"),
+            ("tomorrow", "2026-03-28T23:10:00+00:00", "2026-03-30T09:00:00+02:00"),
+        ):
+            with self.subTest(preset=preset, now=current), \
+                    mock.patch.object(reminders, "_now", return_value=datetime.fromisoformat(current)):
+                got = reminders.snooze(row["id"], by="operator", preset=preset, tz="Europe/Rome")
+                self.assertEqual(got["fire_at"], expected)
+
     def test_calendar_snooze_uses_the_requested_zone_and_dates_an_undated_reminder(self):
         self.addCleanup(time.tzset)
         self.enterContext(mock.patch.dict(os.environ, {"TZ": "UTC"}))
@@ -438,6 +460,27 @@ class RemindersTest(test_app_api.AppTest):
         self.assertEqual(self.get("/app/v1/instances")["reminders"]["undated_open"], 1)
         self.assertEqual(self.get(f"{path}?instance={INSTANCE}&status=open")["undated"], [])
         self.assertEqual(self.get(f"{path}?status=done")["undated"], [finished])
+
+    def test_app_accepts_timezone_with_every_snooze_preset(self):
+        path = "/app/v1/reminders"
+        row = self.get_post(path, {"title": "Dated", "due_at": iso(timedelta(hours=1))})["reminder"]
+        now = datetime.fromisoformat("2026-03-28T23:10:00+00:00")
+        with mock.patch.object(reminders, "_now", return_value=now):
+            for preset, expected in (
+                ("15m", "2026-03-28T23:25:00+00:00"),
+                ("1h", "2026-03-29T00:10:00+00:00"),
+                ("3h", "2026-03-29T02:10:00+00:00"),
+                ("3d", "2026-04-01T00:10:00+02:00"),
+                ("1w", "2026-04-05T00:10:00+02:00"),
+                ("tomorrow", "2026-03-30T09:00:00+02:00"),
+                ("evening", "2026-03-29T19:00:00+02:00"),
+                ("saturday", "2026-04-04T09:00:00+02:00"),
+                ("monday", "2026-03-30T09:00:00+02:00"),
+            ):
+                with self.subTest(preset=preset):
+                    got = self.get_post(f"{path}/{row['id']}/snooze",
+                                        {"preset": preset, "timezone": "Europe/Rome"})["reminder"]
+                    self.assertEqual(got["fire_at"], expected)
 
     def test_app_update_leaves_an_omitted_due_time_and_clears_null_or_empty(self):
         path = "/app/v1/reminders"

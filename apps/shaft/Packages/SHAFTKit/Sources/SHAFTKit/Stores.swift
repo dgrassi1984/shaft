@@ -1483,7 +1483,10 @@ public final class ChatStore {
 
     public func stop() {
         flushDraft()
-        if pollTask != nil { owner?.endFeed(instance, ref: ref) }
+        if pollTask != nil {
+            owner?.endFeed(instance, ref: ref)
+            if let client { UXLog.shared.stoppedFollowing(instance, server: client.credential.baseURL) }
+        }
         pollTask?.cancel()
         pollTask = nil
         if case .stopped = connection { return }

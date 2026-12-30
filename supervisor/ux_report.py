@@ -5,6 +5,8 @@ from collections import Counter, defaultdict
 from itertools import groupby, pairwise
 from statistics import median
 
+EXPECTED_CONFLICTS = {"GET /screen/work", "POST /chat/*/seen", "POST /chat/*/stop"}
+
 
 def _stats(times: list[int]) -> dict:
     times = sorted(times)
@@ -29,8 +31,9 @@ def _tap_counts(session: list[dict], missed: Counter, repeated: Counter) -> None
     taps = []
     next_effect = None
     for row in reversed(sorted(session, key=lambda row: (row["t"], row["q"]))):
-        if (row["k"] in ("control", "compose", "voice") or (row["k"], row["n"]) == ("notice", "window")
-                or (row["k"] == "screen" and row.get("f", {}).get("phase") == "in")):
+        if (row["k"] in ("control", "compose", "voice")
+                or (row["k"] == "notice" and row["n"] in ("window", "link"))
+                or (row["k"] == "screen" and row.get("f", {}).get("phase") in ("in", "out"))):
             next_effect = row["t"]
         if row["k"] == "pointer" and row["n"] == "tap" and row["q"] not in gesture_starts:
             taps.append(row)
@@ -58,8 +61,10 @@ def summarize(rows, surface: str | None = None, source_lines: dict | None = None
     control_counts = Counter()
     control_sources = defaultdict(set)
     waits = defaultdict(list)
+    late_waits = 0
     requests = []
     failures = Counter()
+    conflicts = Counter()
     stalls = []
     for row in rows:
         srf, kind, name = row["srf"], row["k"], row["n"]
@@ -83,10 +88,15 @@ def summarize(rows, surface: str | None = None, source_lines: dict | None = None
             if not title and place and (line := source_lines.get((row.get("b"), place))):
                 control_sources[label].add(line)
         elif kind == "wait" and ms is not None:
-            waits[name].append(ms)
+            if fields.get("late") is True:
+                late_waits += 1
+            else:
+                waits[name].append(ms)
         elif kind == "request":
             status = fields.get("status")
-            if fields.get("failed") is True or (type(status) is int and 400 <= status <= 599):
+            if status == 409 and name in EXPECTED_CONFLICTS:
+                conflicts[name] += 1
+            elif fields.get("failed") is True or (type(status) is int and 400 <= status <= 599):
                 failures[name] += 1
             if ms is not None:
                 requests.append({"name": name, "ms": ms})
@@ -110,8 +120,9 @@ def summarize(rows, surface: str | None = None, source_lines: dict | None = None
         "controls": [{"label": label, "count": count, "source": sorted(control_sources[label])}
                      for label, count in control_counts.most_common()],
         "waits": {name: _stats(times) for name, times in sorted(waits.items())},
+        "late_waits": late_waits,
         "requests": {"slowest": sorted(requests, key=lambda row: (-row["ms"], row["name"]))[:10],
-                     "failures": dict(failures.most_common())},
+                     "failures": dict(failures.most_common()), "expected_conflicts": dict(conflicts.most_common())},
         "stalls": _stats(stalls),
         "missed_taps": dict(missed.most_common()),
         "repeated_taps": dict(repeated.most_common()),
@@ -134,6 +145,7 @@ def _timings(stats: dict) -> str:
 
 def format_report(report: dict) -> str:
     sessions = report["sessions"]
+    conflicts = ", ".join(f"{name}: {count}" for name, count in report["requests"]["expected_conflicts"].items())
     sections = [
         ("Sessions", [f"{sessions['count']} sessions, {_time(sessions['foreground_ms'])} in front"]
          + [f"{srf}: {row['count']} sessions, {_time(row['foreground_ms'])} in front"
@@ -143,9 +155,11 @@ def format_report(report: dict) -> str:
         ("Most used controls", [f"{row['count']:>5}  {row['label']}"
                                 + (f"  ({' | '.join(row['source'])})" if row["source"] else "")
                                 for row in report["controls"]]),
-        ("Waits", [f"{name}: {_timings(row)}" for name, row in report["waits"].items()]),
+        ("Waits", [f"{name}: {_timings(row)}" for name, row in report["waits"].items()]
+         + [f"{report['late_waits']} late reply waits omitted"]),
         ("Slowest requests", [f"{row['name']}: {_time(row['ms'])}" for row in report["requests"]["slowest"]]),
         ("Failing requests", [f"{name}: {count}" for name, count in report["requests"]["failures"].items()]),
+        ("Expected 409 responses", [conflicts] if conflicts else []),
         ("Main thread stalls", [_timings(report["stalls"])]),
         ("Taps with no recorded effect (opening a menu is one)", [f"{name}: {count}" for name, count in report["missed_taps"].items()]),
         ("Repeated taps", [f"{name}: {count}" for name, count in report["repeated_taps"].items()]),

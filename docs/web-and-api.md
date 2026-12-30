@@ -316,7 +316,8 @@ tools and their descriptions (the standing orders are in `record_order`'s). It i
 so in its "Now" section. The current time, new journal entries, inbox messages, unwritten conversations and
 the digest of the other open threads come with each message instead; rewrites of `self/stats.md` do not count as a change. Before a turn, a process started from code or a
 `config.env` that is no longer the instance's (a cycle in the pause kept a code change, `shaft update`, a changed
-setting) is ended and a new one answers. The session ends after `SHAFT_VOICE_SESSION_IDLE_S` (300) without a turn,
+setting), or from other access than the instance has now (a tool switched off, a folder no longer shared), is ended and
+a new one answers; a quiet one ends about a second after the access changed. The session ends after `SHAFT_VOICE_SESSION_IDLE_S` (300) without a turn,
 when its conversation ends (`/v1/chat/end`, or the idle write-up), when the instance is paused (a kill pauses it first),
 updated or deleted, when its process is killed, and with the API. Stop (the client hanging up) interrupts the turn,
 not the process; a turn that does not stop within 15 s ends the process and the next turn starts a new one. On a Codex plan model, a reply
@@ -1100,7 +1101,10 @@ to set a date and time in the server Mac's local zone or leave the time empty fo
 should receive a note when the reminder falls due. When the reminder has an open thread, follow **Open thread**
 to read the instance's report.
 Use **Done**, **Cancel**, or **Snooze** on an active reminder, and **Reopen** on a finished one.
-The snooze choices are 15 minutes, 1 hour, tomorrow at 09:00, 3 days, and 1 week.
+The snooze choices are **3 days**, **Tomorrow 9:00**, **This evening 19:00**, **1 hour**, **3 hours**,
+**15 minutes**, **Saturday 9:00**, **Monday 9:00**, **1 week**, and **Choose date and time…**.
+From 19:00 the evening choice says **Tomorrow evening 19:00**. Saturday and Monday use the next occurrence
+of 09:00 on that day. Choose a custom date and time in the server Mac's local zone and press **Snooze**.
 SHAFT pushes the reminder at its fire time, and the notification opens the Reminders page at the reminder.
 The instance receives a note and writes in its thread when it has something to add or no device was notified.
 Its message's web or app notification opens the thread.

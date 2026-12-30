@@ -105,11 +105,20 @@ class WebRemindersTest(test_web.WebTest):
         self.assertEqual(row["due_at"], datetime.fromisoformat(when).astimezone().isoformat())
         rid = row["id"]
         page = self.get("/reminders")
-        labels = (">Snooze until tomorrow at 9:00</button>", ">Snooze 3 days</button>", ">Snooze 1 week</button>")
-        positions = [page.index(label) for label in labels]
+        evening = "This evening" if self.now.hour < 19 else "Tomorrow evening"
+        labels = ("3 days", "Tomorrow 9:00", f"{evening} 19:00", "1 hour", "3 hours", "15 minutes",
+                  "Saturday 9:00", "Monday 9:00", "1 week")
+        positions = [page.index(f">{label}</button>") for label in labels]
+        positions.append(page.index('Choose date and time… <input type="datetime-local" name="until">'))
         self.assertEqual(positions, sorted(positions))
+        self.clock.return_value = self.now.replace(hour=18, minute=59)
+        self.assertIn(">This evening 19:00</button>", self.get("/fragment/reminders"))
+        self.clock.return_value = self.now.replace(hour=19, minute=0)
+        self.assertIn(">Tomorrow evening 19:00</button>", self.get("/fragment/reminders"))
+        self.clock.return_value = self.now
         wall = self.now.replace(tzinfo=None)
         for preset, at in (("15m", self.now + timedelta(minutes=15)), ("1h", self.now + timedelta(hours=1)),
+                           ("3h", self.now + timedelta(hours=3)),
                            ("tomorrow", (wall + timedelta(days=1)).replace(hour=9, minute=0).astimezone()),
                            ("3d", (wall + timedelta(days=3)).astimezone()),
                            ("1w", (wall + timedelta(days=7)).astimezone())):
@@ -125,6 +134,30 @@ class WebRemindersTest(test_web.WebTest):
                 row = reminders.get(rid)
                 self.assertEqual(row["status"], status)
         self.assertIn("Follow up", self.get("/fragment/reminders"))
+
+    def test_custom_snooze_saves_a_local_time_and_refuses_empty_or_past_times(self):
+        row = self.make("Follow up")
+        fields = {"id": row["id"], "expect_rev": row["rev"]}
+        wall = self.now.replace(tzinfo=None)
+        for value, error in (("", b"give an ISO-8601 date-time"),
+                             ((wall - timedelta(hours=1)).isoformat(), b"is not in the future")):
+            with self.subTest(until=value):
+                refused = self.post("snooze", **fields, until=value)
+                self.assertEqual(refused.status, 409, refused.body)
+                self.assertIn(error, refused.body)
+        at = (wall + timedelta(days=2)).replace(hour=9, minute=0)
+        result = self.post("snooze", **fields, until=at.isoformat(timespec="minutes"))
+        self.assertEqual(result.status, 200, result.body)
+        self.assertEqual(reminders.get(row["id"])["fire_at"], at.astimezone().isoformat())
+
+    def test_every_reminder_button_has_its_own_focus_name(self):
+        """Regression: a refresh gave focus back to the first Snooze on the page, so Return snoozed another reminder."""
+        import re
+        self.make("First")
+        self.make("Second")
+        names = re.findall(r'<button type="submit"[^>]* data-focus="([^"]+)"', self.get("/reminders"))
+        self.assertGreaterEqual(len(names), 24)
+        self.assertEqual(len(names), len(set(names)))
 
     def test_an_undated_reminder_has_its_own_section_and_can_be_snoozed(self):
         self.assertEqual(self.post("create", title="Review the checklist", due_at="").status, 200)

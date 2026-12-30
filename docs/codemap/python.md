@@ -200,7 +200,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/shortcuts.py` | `ShortcutError` | `present`, `parse`, `available`, `resolve`, `run`, `as_text`, `extension` |
 | `supervisor/signal_store.py` | `StoreError` | `aes_cbc_decrypt`, `database_key`, `plain`, `attachment` |
 | `supervisor/speakers.py` | — | `known_names`, `complete_processing`, `name_label`, `merge_labels`, `clip`, `list_people`, `rename`, `forget`, `delete_meeting`, `command` |
-| `supervisor/speech.py` | `Unavailable`, `Refused`, `Disconnected`, `Manager`, `Pocket`, `SegmentPause`, `Zonos` | `state_path`, `state`, `emotional`, `available`, `segments`, `respell`, `prepare`, `pcm16`, `speaker_ids`, `lean_at`, `steering`, `stop_all`, `stream`, `warm` |
+| `supervisor/speech.py` | `Unavailable`, `Refused`, `Disconnected`, `Manager`, `Pocket`, `SegmentPause`, `Zonos` | `state_path`, `state`, `emotional`, `available`, `segments`, `respell`, `prepare`, `pcm16`, `speaker_ids`, `lean_at`, `pauses_at`, `steering`, `stop_all`, `stream`, `warm` |
 | `supervisor/speech_setup.py` | — | `command` |
 | `supervisor/ssh.py` | `Refused`, `Result` | `check_label`, `check_host`, `check_port`, `check_user`, `check_host_key`, `fingerprint`, `hosts`, `get`, `resolve`, `keys_dir`, `scan`, `add`, `remove`, `set_mode`, `trust`, `execute`, `test`, `remote_path`, `get_command`, `put_command`, `log_path`, `logged`, `runs`, `shown` |
 | `supervisor/ssh_card.py` | — | `visible`, `card_text`, `propose`, `claim`, `told` |
@@ -246,6 +246,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_apple_reminders.py` | `Fake`, `PureTest`, `BrokerTest` | `item` |
 | `supervisor/tests/test_artifact_state.py` | `StateStoreTest`, `BridgeTest`, `StateRouteTest`, `WebStateRouteTest` | — |
 | `supervisor/tests/test_artifacts.py` | `ArtifactsTest`, `SecuredTest`, `RoutesTest` | — |
+| `supervisor/tests/test_attachment_preview.py` | `AttachmentPreviewTest`, `PreviewCacheTest` | `png` |
 | `supervisor/tests/test_attachments.py` | `BrokerAttachmentsTest`, `TelegramAttachmentsTest`, `SameSecondTest` | — |
 | `supervisor/tests/test_autonomy.py` | `ServicePriorityTest`, `SleepDueTest`, `WakeTest`, `GateWarmTest` | — |
 | `supervisor/tests/test_autonomy_gaps_supervisor.py` | `A2Test`, `A4Test`, `A5Test`, `ReplayLedgerTest`, `ConfidenceBackfillTest`, `OldTemplateCompatibilityTest`, `A8Test` | `judgment` |
@@ -639,7 +640,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/ux_log.py` | — | `valid_row`, `append`, `read`, `clear` |
 | `supervisor/ux_report.py` | — | `summarize`, `format_report` |
 | `supervisor/version.py` | — | `supervisor_commit`, `shown_commit`, `changelog`, `commit_describe`, `service_version`, `record_service`, `service`, `instance`, `describe` |
-| `supervisor/vision.py` | `VisionError` | `sees_images`, `sees_images_or_no`, `sniff`, `prepare_bytes`, `data_url`, `split_data_url`, `count`, `prepare`, `without_images` |
+| `supervisor/vision.py` | `VisionError` | `sees_images`, `sees_images_or_no`, `sniff`, `prepare_bytes`, `attachment_preview`, `data_url`, `split_data_url`, `count`, `prepare`, `without_images` |
 | `supervisor/voices.py` | `Refused` | `report`, `available`, `get`, `assign`, `clear`, `speed`, `set_speed`, `set_emotion`, `emotion`, `set_hears_manner`, `hears_manner`, `tones_wanted`, `said_as`, `self_settings`, `change_self_setting`, `propose`, `proposals`, `decide` |
 | `supervisor/waiting.py` | — | `ignore_items`, `ignore`, `items`, `count_items`, `counts` |
 | `supervisor/wakereasons.py` | — | `reasons`, `due`, `mark` |

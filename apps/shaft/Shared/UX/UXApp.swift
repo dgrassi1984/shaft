@@ -97,11 +97,15 @@ enum UXApp {
         return Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000
     }
 
-    static func presence(_ present: Bool) {
-        guard inFront != present else { return }
+    static func presence(_ present: Bool, surface: UXSurface? = nil) {
+        guard inFront != present else {
+            if present, let surface { UXLog.shared.foreground(on: surface) }
+            return
+        }
         inFront = present
         if present {
-            UXLog.shared.foreground()
+            if let surface { UXLog.shared.foreground(on: surface) }
+            else { UXLog.shared.foreground() }
             recordLaunch()
         } else {
             UXLog.shared.background()
@@ -161,7 +165,9 @@ enum UXApp {
     }
 
     private static func updatePresence() {
-        presence(phoneInFront || !cars.isDisjoint(with: visibleCars))
+        if phoneInFront { presence(true, surface: UXLog.shared.surface) }
+        else if !cars.isDisjoint(with: visibleCars) { presence(true, surface: .carplay) }
+        else { presence(false) }
     }
     #endif
 
@@ -183,7 +189,8 @@ enum UXApp {
             kind = NotificationContent.instance(from: info) == nil ? "other" : "reply"
         }
         let action: UXWord
-        if identifier == UNNotificationDefaultActionIdentifier {
+        if identifier == UNNotificationDefaultActionIdentifier ||
+            (kind == "reminder" && identifier == ReminderNotification.chooseIdentifier) {
             action = "open"
         } else if kind == "approval" {
             action = switch ApprovalNotification.action(identifier) {

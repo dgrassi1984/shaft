@@ -1459,6 +1459,9 @@ begin with `[done]` for a short confirmation, `[voice]` for speech, or `[note]` 
 starts a section for reading. A later `[voice]` or `[done]` resumes speech. An answer that is
 only a note is read in full in Talk and on the Watch, so that they are never silent.
 
+On Mac, Co-work plays a soft tick during quiet while waiting for the first reply sound, starting eight seconds
+after the last word. Turn it off with **Waiting sound** in Co-work settings.
+
 The running and saved answers show every section with the tags removed. The first tag sets `delivery` on a
 completed spoken reply; a note before something to say does not count. With no leading tag, short plain speech
 is `voice` and other answers are `note`. A bare tag is `done`. A `[voice]` reply with only written details is `note`. Typed replies and partial replies also have their
@@ -1550,9 +1553,13 @@ instance's folder or the operator's inbox attachments, read without following a 
 - **Response 200:** the bytes. An image (by its magic bytes: JPEG, PNG, GIF, WebP) as `image/*`,
   `Content-Disposition: inline`; anything else as `application/octet-stream`, `attachment`, with the file's name
   (`filename*=UTF-8''…`).
-- **Errors:** `404 not_found` (no such turn, index or message, or a file that is not there any more or not a plain
-  file).
-- There are no server-side thumbnails: the app downsizes the image itself (`bytes` says what it will fetch).
+- **Optional query parameter** `preview=<pixels>` requests a smaller image for display. The server clamps the
+  longest edge to 64–1600 pixels. JPEG previews stay JPEG. PNG, WebP, HEIC and still GIF previews use PNG.
+  The server returns the original for files at most 150 kB, images already within the requested dimensions,
+  animated GIFs, other files, and when it cannot produce a smaller preview. The feed's `bytes` field describes
+  the original. Omit `preview` when opening or saving the original.
+- **Errors** include `400 bad_request` for a `preview` value that is not a positive integer and `404 not_found`
+  for a missing turn, index, message or file, or a file that is not a plain file.
 
 ### `GET /app/v1/file/instance/<n>?path=<path>`
 
@@ -3582,11 +3589,13 @@ A stale revision or a store refusal returns `409 refused`. Including `notify_ope
 | Action | Additional fields |
 |---|---|
 | `complete`, `cancel`, `reopen` | None. Reopening clears the snooze and restores the original time, if any. |
-| `snooze` | `preset` of `15m`, `1h`, `3h`, `tomorrow`, `3d`, or `1w`, or a date-time `until`. Accepts `timezone`. |
+| `snooze` | A `preset` or a date-time `until`. Accepts `timezone`. |
 | `update` | One or more of `title`, `body`, and `due_at`. Omit `due_at` to leave the time as is, or pass null or an empty string to clear the time and end any snooze. A new time may include `timezone`. |
 
-`tomorrow` fires at 09:00 the next day. `3d` and `1w` fire at the current wall-clock time 3 or 7 calendar days
-later, using the supplied `timezone` or the server's local zone.
+The presets are `3d`, `tomorrow`, `evening`, `1h`, `3h`, `15m`, `saturday`, `monday`, and `1w`.
+`tomorrow` fires at 09:00 the next day. `evening` fires at the next 19:00, and `saturday` and `monday` fire at
+the next 09:00 on those days. These choices must land after the current time. `3d` and `1w` fire at the current
+wall-clock time 3 or 7 calendar days later. These presets use the supplied `timezone` or the server's local zone.
 
 ## 22. Location
 
@@ -4193,7 +4202,10 @@ variable path parts. Catalog keys use format placeholders for arguments.
 
 The app records requests that change something or fail, and reads of 250 ms or more. A periodic read is recorded when
 it fails or takes over a second; one the server holds open is recorded only when it fails. An outage is one failed read,
-then a `wait` named `offline` with its length. Main-thread stalls are recorded while the app is in front.
+then a `wait` named `offline` with its length. A main-thread stall is recorded when the pass began with
+the app already in front. With only CarPlay in front, rows say `carplay`; the phone wins when both are.
+The `first_text` and `reply` waits of a sent message carry `late: true` when the app saw the reply only afterwards (it had
+been in the background on iOS, or found the reply already finished): reports leave those out of the times.
 The iPhone also records a `notice` named `watch_sound` each time the Apple Watch's conversation loses its sound: why
 (`loss`), the system's error (`code`), how long it had been open (`ms`) and whether it now waits for Resume (`paused`).
 
