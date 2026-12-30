@@ -148,7 +148,7 @@ class WarmFixture:
         for target, attr, value in ((runner, "SUP_DIR", self.sup), (runner, "API_TALKS", self.sup / "api_talks.json"),
                                     (runner, "instance_root", lambda n: self.tmp / "instances" / n),
                                     (runner, "_launch", launch),
-                                    (runner, "_reconcile", lambda name, root, settle=True, found=None: dict(self.code)),
+                                    (runner, "_reconcile", lambda name, root, settle=True: dict(self.code)),
                                     (runner, "_snapshot", lambda root, code=None: {"code": code}),
                                     (runner, "_settle", self.settled),
                                     (runner, "log", self.logged.append),
@@ -1196,8 +1196,13 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
 
     def test_a_cycle_goes_on_beside_a_typed_reply_in_the_apps_only(self):
         """Bug guarded: a typed reply waited for the running cycle to pause and settle, up to 273 s (2026-12-30)."""
-        for channel, on, beside in (("web", True, True), ("web", False, False), ("telegram", True, False)):
-            with self.subTest(channel=channel, on=on):
+        code = self.root / "shaft/background.py"
+        for channel, on, knows, beside in (("web", True, True, True), ("web", False, True, False),
+                                           ("telegram", True, True, False), ("web", True, False, False)):
+            # its code from before it knew (review of #623): none of what keeps two runs apart, until it is updated
+            code.parent.mkdir(exist_ok=True)
+            code.write_text('BESIDE_TYPED = "beside_typed"\n' if knows else "# older\n")
+            with self.subTest(channel=channel, on=on, knows=knows):
                 seen, enter = [], runner.Presence.__enter__
 
                 def entered(reply):

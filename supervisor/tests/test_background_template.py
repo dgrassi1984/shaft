@@ -67,9 +67,9 @@ class ConversationSideTest(BackgroundCase):
         """Bug guarded (review of #617): a reply could act on, and archive, a message the cycle was already acting on."""
         for name in ("20261230-1-from-operator.md", "20261230-2-from-operator.md"):
             (self.root / "inbox" / name).write_text("From: operator\nTo: ada\nKind: note\n\nOrder the filters.\n")
-        self.assertEqual(background.at_work(self.root), "")
+        self.assertEqual(background.at_work(self.root, set()), "")
         self.cycle(goal="Order the filters", inbox=["20261230-1-from-operator.md"])
-        said = background.at_work(self.root)
+        said = background.at_work(self.root, set())
         for part in ("Order the filters", "20261230-1-from-operator.md", "a second time", "background_work"):
             self.assertIn(part, said)
         box = tools.Toolbox(self.root)
@@ -77,6 +77,32 @@ class ConversationSideTest(BackgroundCase):
             box.run("read_file", json.dumps({"path": f"inbox/{name}"}))
         talk.archive_read_inbox(State(self.root), box.log)
         self.assertEqual([p.name for p in (self.root / "inbox").glob("*.md")], ["20261230-1-from-operator.md"])
+
+    def test_a_message_the_cycle_lets_go_of_is_not_archived_by_the_reply(self):
+        """Bug guarded (review of #622): told it was the cycle's, the reply left it; the cycle then dropped it for want of
+        room, or died, and the reply archived it as it ended. Nobody had handled it."""
+        name, there = "20261230-1-from-ember.md", []
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+
+        def working(cfg, state):
+            (state.root / ".tmp").mkdir(exist_ok=True)
+            (state.root / "inbox" / name).write_text("From: ember\nTo: ada\nKind: note\n\nOrder the filters.\n")
+            (state.root / ".tmp/cycle.json").write_text(json.dumps({"pid": proc.pid, "inbox": [name]}))
+
+        def read(state, entries):
+            (state.root / ".tmp/cycle.json").unlink(missing_ok=True)
+            there.append((state.root / "inbox" / name).exists())
+            return [name]
+        for held in (None, {}):
+            for told in (True, False):
+                there.clear()
+                with self.subTest(held=held, told=told), mock.patch.object(talk, "read_whole", side_effect=read):
+                    voice.two_turns(held if held is None else {}, before=working if told else lambda cfg, state: (
+                        working(cfg, state), (state.root / ".tmp/cycle.json").unlink()), spoken=False,
+                                    pause=lambda root, state: there.append((root / "inbox" / name).exists()))
+                    self.assertEqual(there[1], told)        # after the first reply: left, or its own to archive
 
     def test_with_no_cycle_at_work_it_says_so_and_leaves_nothing(self):
         for action in ("status", "tell", "stop"):
@@ -329,6 +355,12 @@ class KeptPromptTest(unittest.TestCase):
             with self.subTest(held=held):
                 bodies, _ = voice.two_turns(held, before=working, spoken=False)
                 self.assertIn("Goal: Order the filters", json.dumps(bodies[0]["messages"]))
+
+    def test_the_supervisor_finds_the_word_in_this_code(self):
+        from supervisor import runner
+        for root, knows in ((Path(talk.__file__).parents[1], True), (Path("/nowhere"), False)):
+            with mock.patch.object(runner, "instance_root", return_value=root):
+                self.assertIs(runner.knows_beside("ada"), knows)
 
     def test_what_the_operator_wants_of_me_is_in_the_prompt_at_once(self):
         with mock.patch("shaft.prompts.drive", side_effect=lambda root: (root / "self/drive.md").read_text()

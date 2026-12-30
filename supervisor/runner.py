@@ -119,7 +119,7 @@ def _settle_shared(name: str, held, settle, writes: list[dict]) -> bool:
     """Settle one of the API's replies that may run beside others; under settling(name). `settle`: _settle with what
     the reply did. While another still runs, the code and config lines are left for the last one to check."""
     if _unsettled.get(name, 0) <= 1 and alongside.active(name):      # the last reply, but a cycle goes on beside it
-        if _left_to_cycle(name, _deferred_config.get(name, []) + writes, _reply_group.get(name, {}).get("before")):
+        if _left_to_cycle(name, _deferred_config.get(name, []) + writes):
             _deferred_config.pop(name, None)
             _settled_reply(name, held)
             return settle([], defer_code=True)
@@ -140,19 +140,13 @@ def _settle_shared(name: str, held, settle, writes: list[dict]) -> bool:
         raise
 
 
-def _left_to_cycle(name: str, writes: list[dict], before: dict | None = None) -> bool:
+def _left_to_cycle(name: str, writes: list[dict]) -> bool:
     """Leave a reply's code, journal, core and config lines to the settle of the cycle beside the conversation
-    (alongside.py). False when that cycle has just ended: the reply then checks them itself. `before`: what the reply
-    started from (the first one, of several at once)."""
+    (alongside.py). False when that cycle has just ended: the reply then checks them itself."""
     with alongside.deferring(name):
         if not alongside.active(name):
             return False
         alongside.leave_config(name, writes)
-        if before and before.get("found") and before.get("code") is not None:
-            try:
-                alongside.leave_code(name, before["code"], before["found"], gate.snapshot(instance_root(name)))
-            except (TreeTooBig, OSError, ValueError) as e:      # it is then tested with the cycle's only
-                log(f"{name}: no copy of the code changed beside the cycle: {err_text(e) or type(e).__name__}")
         return True
 
 
@@ -1205,7 +1199,7 @@ def _code_clean(name: str, root: Path) -> bool:
         return False
 
 
-def _reconcile(name: str, root: Path, settle: bool = True, found: dict | None = None) -> dict:
+def _reconcile(name: str, root: Path, settle: bool = True) -> dict:
     """Settle code an earlier run left unsettled, before a new run takes its baseline: a run that died before
     _settle (the supervisor killed, the Mac shut down, an exception) left its edits on disk, and the next run's
     snapshot took them as its starting point, so they were never gated (B8, review of 2026-10-24). Whatever code
@@ -1215,8 +1209,7 @@ def _reconcile(name: str, root: Path, settle: bool = True, found: dict | None = 
     .supervisor/rejected/ first. Before an instance's first record, git's view is the approved code. config.env and
     drive.md are not code (the operator's: _commit_outside_config, _commit_outside_drive). Nothing is guessed:
     a merge or rebase in progress (the operator's work), or code that cannot be compared, refuses the run
-    (RunRefused) — it failed open until Codex's review. `found`, when given, is filled with the code as it is on disk now,
-    another run's unchecked edits included (alongside.leave_code). Returns the code it verified as approved: the caller's run
+    (RunRefused) — it failed open until Codex's review. Returns the code it verified as approved: the caller's run
     starts from exactly that (_snapshot), so a write landing after this check is the run's change, and gated."""
     from . import baseline
 
@@ -1248,12 +1241,8 @@ def _reconcile(name: str, root: Path, settle: bool = True, found: dict | None = 
         return now, base
 
     now, base = unapproved()
-    if found is not None:
-        found.update(now)
     touched = gate.changed(base, now)
     if not touched:
-        if settle and _left_code(name):      # alone, and all is approved or held: a copy left by a settle that crashed
-            _keep_held_code(name)
         return now
     if not settle:
         # Another reply of the instance is running (run_lock shared): what differs may be its edit in progress. It is
@@ -1692,10 +1681,8 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
         others = shared and (_unsettled.get(name, 0) > 0 or alongside.active(name)) or along is not None and along.on
         if not others:
             _clean_tmp(root)
-        found: dict = {}
-        run = {"before": _snapshot(root, _reconcile(name, root, **({"settle": False, "found": found} if others else {}))),
+        run = {"before": _snapshot(root, _reconcile(name, root, **({"settle": False} if others else {}))),
                "seen": 0, "cseen": 0}
-        run["before"]["found"] = found
         if along is not None and along.on:
             run["before"].update(along.floor)
         if shared:
@@ -1968,83 +1955,70 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
             return True
         if defer_code:
             return _settle_now(name, root, kind, before, handoffs, config_writes, rejected_to, regating, outcome, True)
-        left, copy, mine = alongside.left_config(name), _left_code(name), regating["id"] if regating else ""
-        part = {p: (old, new) for p, (old, new, held) in copy.items() if held == mine}    # another held change's: not now
+        left = alongside.left_config(name)
         outcome = {} if outcome is None else outcome
-        joint = None
-        if (left or part) and before["code"] is not None:
-            with contextlib.suppress(TreeTooBig):
-                joint = gate.snapshot(root)
         settled = _settle_now(name, root, kind, before, handoffs, left + list(config_writes), rejected_to, regating,
                               outcome)
-        result = outcome.get("result")
-        if joint is not None and result == "candidate-failed":
-            settled = _replies_alone(name, root, kind, part, left, joint, bool(config_writes), rejected_to,
-                                     regating is not None) and settled
-        if left:                         # only now: a crash before it leaves them to the next settle, never to the operator
+        if left:
             alongside.config_settled(name)
-        if copy:                         # what is still held is tested by itself if its re-gate fails
-            done = regating and settled and result != "held"      # not committed: it is still held (regate_held)
-            _keep_held_code(name, regating["id"] if done else "", just_held=result == "held")
+        if kind == "live" and not regating and outcome.get("result") == "candidate-failed":
+            _tell_undone(name, root, before.get("started"), left, outcome)
         return settled
 
 
-def _keep_held_code(name: str, settled_id: str = "", just_held: bool = False) -> None:
-    """Forget the copy of what replies changed, but for the files of the changes still held (`settled_id`: just settled)."""
-    from . import gate_held
-    alongside.keep_code(name, {m["id"]: list(m["files"]) for m in gate_held.pending(name) if m["id"] != settled_id},
-                        just_held)
+def _replies_wrote(root: Path, since: datetime | None) -> tuple[set[str], bool]:
+    """The files my replies since `since` say they wrote with a file tool, and whether one also ran something that can
+    write any file (their episodes' tool logs)."""
+    files, any_file = set(), False
+    for rel in list_beneath(root, "memory/episodes"):
+        if since is None or not rel.endswith(".jsonl") or rel[:10] < since.strftime("%Y-%m-%d"):
+            continue
+        for line in safe_read(root, f"memory/episodes/{rel}", "", errors="replace").splitlines():
+            try:
+                row = json.loads(line)
+                if row.get("kind") != "talk" or datetime.fromisoformat(row["ts"]).astimezone() < since.replace(microsecond=0).astimezone():
+                    continue
+                for call in row.get("tools") or []:
+                    if call["tool"] in ("run", "delegate_coding"):
+                        any_file = True
+                    elif call["tool"] in ("write_file", "append_file"):       # its arguments may be cut in the log
+                        path = re.search(r'"path":\s*("(?:[^"\\]|\\.)*")', str(call.get("args") or ""))
+                        files |= {str(Path(json.loads(path[1])))} if path else set()
+                        any_file = any_file or path is None
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+    return files, any_file
 
 
-def _left_code(name: str) -> dict:
+def _tell_undone(name: str, root: Path, since: datetime | None, left: list[dict], outcome: dict) -> None:
+    """A cycle's changes and those of the replies beside it failed the tests together and all are off. A reply may have
+    told the operator that its change was done: both are told that it is not. `left`: the replies' config lines."""
+    undone = set(outcome.get("files") or [])
     try:
-        return alongside.left_code(name)
-    except (OSError, ValueError, TypeError) as e:
-        log(f"{name}: the copy of the code changed beside the cycle cannot be read: {type(e).__name__}: {e}")
-        alongside.forget_code(name)
-        return {}
-
-
-def _replies_alone(name: str, root: Path, kind: str, part: dict, left: list[dict], joint: dict, others_lines: bool,
-                   rejected_to: Path | None, regating: bool) -> bool:
-    """The code of a cycle and of the replies beside it has failed together and is off: the replies' part is put on again
-    and tested by itself, so that what I told the operator is done is not undone for the cycle's fault. `part`:
-    alongside.left_code; `left`: their config lines; `joint`: the code that failed; `others_lines`: config lines of the
-    cycle failed with it. Returns False if a commit failed."""
-    from .core import config_line, config_lock, config_with, contained, safe_write
-    now = gate.snapshot(root)
-    failed = set(gate.changed(now, joint))           # a file that was not in this failure is of another change
-    part = {p: new for p, (old, new) in part.items() if new != old and p in failed and now.get(p) == old}   # never over newer code
-    if not part and not left:
-        return True
-    if not others_lines and {p: joint.get(p) for p in failed} == part:
-        return True                                  # nothing else was in it: it is what has just failed
-    before = _snapshot(root, now)
-    gate.restore(root, {p: b for p, b in part.items() if b is not None}, list(part))
-    lines = []
-    if left:
-        with config_lock(contained(root, "config.env")):
-            text = safe_read(root, "config.env", "")
-            for w in sorted(left, key=lambda w: w.get("sequence", 0)):
-                if config_line(text, w["key"]) == w["old"]:      # not over a line changed since
-                    text = config_with(text, w["key"], w["new"])
-                    lines.append(w)
-            if lines:                # said first: after a crash, exactly what is on it can be undone
-                alongside.only_config(name, lines)
-                safe_write(root, "config.env", text)
-    what = ", ".join(sorted(part) + sorted({w["key"] for w in lines}))
-    if not what:
-        return True
-    log(f"{name}: what replies changed beside the cycle is tested by itself: {what}")
-    out: dict = {}
-    settled = _settle_now(name, root, kind, before, [], lines, rejected_to, None, out)
-    if settled and out.get("result") == "kept":
-        text = (f"The tests failed on what my cycle and my replies to the operator changed together. What changed while I "
-                f"replied ({what}) passed them by itself: it is on my code and committed. The rest was put back.")
-        journal_note(root, "Supervisor: what I changed while replying is kept", text)
-        if regating:
-            _tell(name, root, "what I changed while replying is kept", text)
-    return settled
+        files, any_file = _replies_wrote(root, since)
+    except (OSError, UnsafePath) as e:
+        log(f"{name}: what its replies wrote could not be read ({type(e).__name__}: {e})")
+        files, any_file = set(), True
+    mine = sorted(files & undone) + sorted({w["key"] for w in left} & set(outcome.get("lines") or []))
+    unsure = sorted(undone - files) if any_file else []
+    if not mine and not unsure:
+        return
+    what = ", ".join(mine) or "perhaps " + ", ".join(unsure)
+    log(f"{name}: undone with its cycle's changes, though a reply may have said it was done: {what}")
+    _tell(name, root, "what I changed while answering the operator was put back",
+          "The tests failed on what my cycle and my replies to the operator changed together, so all of it was put back. "
+          + (f"My replies had changed {', '.join(mine)}. " if mine else "")
+          + (f"A command I ran in a reply may also have changed {', '.join(unsure)}. " if unsure else "")
+          + "If I told the operator it was done, it no longer is. I look at what was asked in that conversation, do it "
+            "again without what failed, and tell the operator how it went."
+          + (f" A copy of what was put back is in {outcome['mine']}." if outcome.get("mine") else ""))
+    from . import webpush
+    try:
+        webpush.notify({"title": f"{name}: a change was put back", "url": "/overview", "tag": f"undone-{name}",
+                        "body": (f"The tests failed, so what it changed while answering you ({what}) was put back with its "
+                                 "own work. It was asked to do it again.")[:300]})
+    except Exception as e:
+        log(f"{name}: push to the operator failed ({type(e).__name__}: {e})")
 
 
 def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[dict],
@@ -2229,7 +2203,7 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
             gate_held.log_run(name, "re-gated" if regating else result, files, why, failing, test_log, held,
                               result if regating else "")
             if outcome is not None:
-                outcome.update(result=result, why=why, failing=failing, mine=mine)
+                outcome.update(result=result, why=why, failing=failing, mine=mine, files=list(touched), lines=list(back))
             if held and not regating:
                 text = (f"held: the gate's baseline is red — {why}. My change to {', '.join(touched)} did not fail "
                         "it; it was taken off my code and held, not lost, and it will be re-gated automatically "
@@ -2871,9 +2845,8 @@ class Turn:
                 self.broker.new_reply()
             with settling(self.name) if self.shared else nullcontext():   # as _run: never beside another's settle
                 others = self.shared and _unsettled.get(self.name, 0) > 0 or alongside.active(self.name)
-                found: dict = {}
-                approved = _reconcile(self.name, self.root, **({"settle": False, "found": found} if others else {}))
-                self.before = {**_snapshot(self.root, approved), "found": found}
+                approved = _reconcile(self.name, self.root, **({"settle": False} if others else {}))
+                self.before = _snapshot(self.root, approved)
                 if self.shared:
                     _unsettled_reply(self.name, self, self.before)
         except RunRefused as e:
@@ -2902,7 +2875,7 @@ class Turn:
                 with settling(self.name):
                     _settle_shared(self.name, self, partial(_settle, self.name, self.root, self.kind, self.before,
                                                             handoffs), configured)
-            elif alongside.active(self.name) and _left_to_cycle(self.name, configured, self.before):
+            elif alongside.active(self.name) and _left_to_cycle(self.name, configured):
                 _settle(self.name, self.root, self.kind, self.before, handoffs, [], defer_code=True)
             else:
                 _settle(self.name, self.root, self.kind, self.before, handoffs, configured)
@@ -2992,6 +2965,9 @@ WARM_DONE = "request_done"   # the agent's end of one reply in `answer --loop` (
 # The word an agent's code has when it prepares a typed reply without a model call (template talk.PREPARES_TYPED). An
 # older one opens a model session at every preparation: it gets none for typing.
 TYPED_PREPARE = b"prepares_typed"
+# The word of an agent's code that knows a cycle may be at work beside a typed reply (template background.BESIDE_TYPED):
+# it leaves the cycle its messages and never writes over what the other run wrote. An older one's cycle pauses.
+BESIDE_TYPED = b"beside_typed"
 WARM_TAKEN = "request_taken"  # the agent has read the request: from here on a Stop reaches the reply
 WARM_STOP_GRACE_S = 15       # a stopped reply must say it is done within this, or its process is ended
 WARM_POLL_S = 0.2            # how often a preparation looks whether the instance is free
@@ -2999,6 +2975,15 @@ WARM_TAKEN_S = 3             # an agent whose code has no such word: a Stop goes
 WARM_PREPARE_GRACE_S = 3     # how long a reply waits for the preparation made for it, before it is stopped
 WARM_PREPARE_MAX_S = 60      # a typed preparation holds the instance: past this it is stopped, whoever waits
 WARM_END_S = 5               # how long a quiet process has to leave on its own (EOF on stdin) before its group is ended
+
+
+def knows_beside(name: str) -> bool:
+    """Whether the instance's code is made for a typed reply and a cycle at once. Its template is merged while it is
+    idle, so a cycle running now has the code that is there now."""
+    try:
+        return BESIDE_TYPED.decode() in safe_read(instance_root(name), "shaft/background.py", "", errors="replace")
+    except (OSError, UnsafePath):
+        return False
 
 
 class Warm:

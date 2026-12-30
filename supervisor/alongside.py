@@ -8,9 +8,11 @@ the whole conversation (2026-12-23: 28 and 13 minutes), so a cycle then goes on 
 - while the marker is locked only a process with a reply registered may take the run lock (runner._take_run_lock): an
   update, a sleep or a second cycle finds the instance busy;
 - a reply beside it leaves the code, the journal, the core personality and the config lines to it, as it does for
-  another reply still running (runner._settle defer_code). The config lines, and a copy of the code it changed, are kept in
-  a file for the settle that gates: if all of it fails together, the reply's part is tested by itself;
-- a typed reply in the apps and web chat counts as talking while it is answered (api.CYCLES_BESIDE_TYPED);
+  another reply still running (runner._settle defer_code). The config lines are kept in a file, for the settle that gates.
+  Both write the same files and nothing tells their work apart, so all of it is tested, and undone, together: the
+  instance and the operator are told when a reply's change went with it (runner._tell_undone);
+- a typed reply in the apps and web chat counts as talking while it is answered (api.CYCLES_BESIDE_TYPED), if the
+  instance's code knows of it (runner.knows_beside);
 - when nobody talks any more it takes the run lock back and goes on as any cycle;
 - one that ends while he still talks settles its mind at once if no code or config changed, else when he is done. The
   marker is let go only once nothing a reply left to it is unchecked (runner._hand_over, under deferring(name)).
@@ -18,7 +20,6 @@ the whole conversation (2026-12-23: 28 and 13 minutes), so a cycle then goes on 
 Only live cycles, and only on a cloud model: one that shares a model server with the conversation would slow it."""
 from __future__ import annotations
 
-import base64
 import contextlib
 import fcntl
 import json
@@ -172,15 +173,10 @@ def leave_config(name: str, writes: list[dict]) -> None:
     """Config lines a reply set beside the cycle, kept for the settle that gates them. Replies settle one at a time
     (runner.settling), and that settle holds the instance alone."""
     if writes:
-        only_config(name, left_config(name) + list(writes))
-
-
-def only_config(name: str, writes: list[dict]) -> None:
-    """Exactly these are left."""
-    path = _config_path(name)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(writes))
-    os.replace(tmp, path)
+        path = _config_path(name)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(left_config(name) + list(writes)))
+        os.replace(tmp, path)
 
 
 def left_config(name: str) -> list[dict]:
@@ -192,66 +188,6 @@ def left_config(name: str) -> list[dict]:
 
 def config_settled(name: str) -> None:
     _config_path(name).unlink(missing_ok=True)
-
-
-def _code_path(name: str) -> Path:
-    return _locks() / f"{name}.replies-code.json"
-
-
-def leave_code(name: str, base: dict, found: dict, after: dict) -> None:
-    """What changed in the code while a reply ran beside the cycle (`found` -> `after`), kept for the settle that gates it:
-    tested by itself if it fails with the rest (runner._replies_alone). `base`: the approved code. The cycle writes the same
-    files, so what it wrote in that time is in it too: nothing tells them apart."""
-    paths = [p for p in found.keys() | after.keys() if found.get(p) != after.get(p)]
-    if not paths or any(not isinstance(b, bytes) for code in (base, found, after) for b in code.values()):
-        return            # a link where a folder was reads as all its files deleted: no copy of that
-    left = left_code(name)
-    for p in paths:
-        left[p] = (left[p][0] if p in left and not left[p][2] else base.get(p), after.get(p), "")
-    _write_code(name, left)
-
-
-def _write_code(name: str, left: dict) -> None:
-    path = _code_path(name)
-    tmp = path.with_suffix(".tmp")
-    tmp.unlink(missing_ok=True)
-    text = json.dumps({p: [*(None if b is None else base64.b64encode(b).decode() for b in (old, new)), held]
-                       for p, (old, new, held) in left.items()})
-    try:
-        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
-            f.write(text)
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
-
-
-def left_code(name: str) -> dict[str, tuple[bytes | None, bytes | None, str]]:
-    """By file: its approved bytes and the ones a reply left (None: no such file), and the held change it waits with
-    ("": it is of the settle to come)."""
-    try:
-        left = json.loads(_code_path(name).read_text())
-    except FileNotFoundError:
-        return {}
-    return {p: (*(None if b is None else base64.b64decode(b) for b in (old, new)), held)
-            for p, (old, new, held) in left.items()}
-
-
-def forget_code(name: str) -> None:
-    _code_path(name).unlink(missing_ok=True)
-
-
-def keep_code(name: str, held: dict[str, list[str]], just_held: bool) -> None:
-    """Of the copy, only what waits with a change still held is kept (`held`: its id -> its files, oldest first).
-    `just_held`: the settle just done held its change, the newest: its part of the copy waits with it."""
-    left, kept = left_code(name), {}
-    for p, (old, new, waits) in left.items():
-        now_with = [waits] if waits else list(held)[-1:] if just_held else []
-        if with_id := next((i for i in now_with if p in held.get(i, ())), None):
-            kept[p] = (old, new, with_id)
-    if not kept:
-        forget_code(name)
-    elif kept != left:
-        _write_code(name, kept)
 
 
 class Alongside:
