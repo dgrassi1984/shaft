@@ -411,7 +411,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_m5_pushes.py` | `PushTest` | — |
 | `supervisor/tests/test_m7_m9_regressions.py` | `Clock`, `Fixture`, `OutcomesTest`, `JudgingTest`, `PlanTest` | — |
 | `supervisor/tests/test_mail.py` | `FakeGmail`, `MailCase`, `EnforcementTest`, `OfferedTest`, `ReplayTest`, `AttachmentTest`, `ConfigTest`, `CliTest`, `TemplatePromptTest` | `ms`, `b64`, `applefile`, `msg`, `git` |
-| `supervisor/tests/test_mail_card.py` | `MailCardCase`, `MailCardTest`, `OrdersBypassTest`, `DraftFieldsTest` | `html_draft` |
+| `supervisor/tests/test_mail_card.py` | `MailCardCase`, `MailCardTest`, `HeaderOrderTest`, `OrdersBypassTest`, `DraftFieldsTest` | `html_draft` |
 | `supervisor/tests/test_mail_draft.py` | `DraftGmail`, `DraftTest` | — |
 | `supervisor/tests/test_mail_draft_grant.py` | `Forms`, `MailDraftGrantTest` | — |
 | `supervisor/tests/test_mail_paging.py` | `PagingTest`, `SearchPagingTest` | — |
