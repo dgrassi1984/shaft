@@ -1278,6 +1278,22 @@ test('footnotes are numbered by their place in the text, and the notes follow th
   assert.ok(output(editor).endsWith('\n[^2]: First.\n\n[^3]: Second.\n\n[^1]: Third.\n'));
 }));
 
+test('⌥⌘F and the button insert a footnote only where the document can be edited', () => edit(essay, (editor, view) => {
+  const shortcut = () => view.dom.dispatchEvent(new KeyboardEvent('keydown',
+    { key: 'ƒ', code: 'KeyF', metaKey: true, altKey: true, bubbles: true, cancelable: true }));
+  const button = () => container.querySelector('.shaft-editor-toolbar [aria-label="Footnote"]').click();
+  caretAfter(view, 'in 476');
+  editor.setMode('view');                                     // the caret and the focus stay where they were
+  shortcut();
+  button();
+  press(view, 'ƒ', { code: 'KeyF', metaKey: true, altKey: true });
+  assert.equal(editor.exec('footnote'), false);
+  assert.equal(output(editor), essay);
+  editor.setMode('edit');
+  shortcut();
+  assert.deepEqual(shownReferences(view), ['1']);
+}));
+
 const noted = 'One[^a] two[^b] three[^c].\n\nLast.\n\n[^a]: Alpha.\n\n[^b]: Beta.\n\n[^c]: Gamma.\n';
 function removeReference(view, index) {
   const { pos } = footnotes(view.state.doc).references[index];
@@ -1562,3 +1578,14 @@ test('bug: the line being typed went out of sight when the page got shorter ("Sa
     window.innerHeight = height;
   }
 }));
+
+test("bug: the toolbar covered a table's own button when the table was at the top of the window", async () => {
+  const css = await readFile(new URL('doc-editor.css', files), 'utf8');
+  const rule = css.match(/\.shaft-editor \.shaft-table-tools\s*\{([^}]*)\}/)[1];
+  assert.match(rule, /position:\s*sticky/);
+  assert.match(rule, /top:\s*calc\(var\(--shaft-editor-bar/);
+  await edit(plainTable, (_, view) => {
+    const block = view.dom.querySelector('.shaft-table-block');
+    assert.equal(block.firstElementChild.className, 'shaft-table-tools');      // sticky holds only from its place on down
+  });
+});

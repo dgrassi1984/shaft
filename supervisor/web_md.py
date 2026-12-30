@@ -53,7 +53,8 @@ def render(text: str) -> Html:
     """The whole text, as the page shows it."""
     source = _source(str(text))
     src = _FRONT_MATTER.sub("", source, count=1)
-    body, notes = footnotes(src)
+    literals: dict[str, str] = {}
+    body, notes = _footnotes(src, literals)
     references: dict[str, str] = {}
     content = _blocks(_numbered_sections(body.split("\n"), references), references)
     if notes:
@@ -76,6 +77,9 @@ def render(text: str) -> Html:
             rendered.append(f'<li id="fn-{key}-{n}">{blocks}</li>')
         rendered.append("</ol></section>")
         content = _FN_RENDERED.sub(ref, "".join(rendered))
+        # A marker that bypassed inline rendering belongs to literal text.
+        content = _FN_MARK.sub(lambda m: esc(literals[m[1]]), content)
+        content = content.replace(OPEN, "").replace(CLOSE, "")
     return Html(f'<div class="md">{content}</div>')
 
 
@@ -199,7 +203,7 @@ def _inline(text: str, links: bool = True, kept: list[str] | None = None,
             if OPEN + "r" in shown:
                 return keep(_footnote_link(url, shown))
             return keep(_anchor(url, shown))
-        s = _LINK.sub(lambda m: m[0] if m[2].startswith("^") and _FN_REF.fullmatch(f"[{m[2]}]") else link(*m.groups()), s)
+        s = _LINK.sub(lambda m: link(*m.groups()), s)
         if references:
             def reference(m: re.Match) -> str:
                 url = _reference_url(m, references, raw)
@@ -571,7 +575,7 @@ def _scan_footnotes(lines: list[tuple[int, str, int]], definitions: bool = True
                     or depth != len(containers) or len(rest) == len(line)):
                 flush()
                 containers.append(item.start(4))
-                rest = item[4]
+                rest = _TASK.sub("", item[4], count=1)
             else:
                 break
         marker = _FN_DEF.match(rest)
@@ -611,6 +615,10 @@ def _noted(text: str) -> set[str]:
 
 def footnotes(text: str) -> tuple[str, list[str]]:
     """Return Markdown body and ordered notes, with numbered internal reference markers."""
+    return _footnotes(text)
+
+
+def _footnotes(text: str, literals: dict[str, str] | None = None) -> tuple[str, list[str]]:
     if "[^" not in text:
         return text, []
     definitions, refs = _scan_footnotes(_footnote_lines(text))
@@ -628,6 +636,8 @@ def footnotes(text: str) -> tuple[str, list[str]]:
             if key not in numbers:
                 numbers[key] = len(order) + 1
                 order.append(first[key])
+                if literals is not None:
+                    literals[str(numbers[key])] = f"[^{label}]"
             yield start, end, f"{OPEN}f{numbers[key]}{CLOSE}"
 
     body_marks = list(marks(refs))
@@ -641,8 +651,12 @@ def footnotes(text: str) -> tuple[str, list[str]]:
     return _replace_spans(text, merge(body_marks, removed)), notes
 
 
-def _merge_footnotes(base: str, theirs: str, mine: str) -> tuple[str, str, list[str]]:
-    """Lift concurrent additions out of the line merge and rename collisions."""
+def _merge_footnotes(base: str, theirs: str, mine: str) -> tuple[str, str, str, list[str], dict[str, str]]:
+    """Lift new notes out of the line merge and keep mine's labels on collisions. Returns the three texts with their
+    references as docs.REF tokens, the notes lifted, and theirs of those by label."""
+    from .docs import REF, REF_END
+    if any(mark in text for text in (base, theirs, mine) for mark in (REF, REF_END)):
+        return base, theirs, mine, [], {}
     sources = [_scan_footnotes(_footnote_lines(text)) if "[^" in text else ([], [])
                for text in (base, theirs, mine)]
     existing = {note.label.casefold() for note in sources[0][0]}
@@ -658,19 +672,20 @@ def _merge_footnotes(base: str, theirs: str, mine: str) -> tuple[str, str, list[
 
     their_notes, my_notes = additions(sources[1][0]), additions(sources[2][0])
     other, ours = first(their_notes), first(my_notes)
-    if not other or not ours:
-        return theirs, mine, []
-    collisions = [label for label, note in ours.items() if label in other and note.text != other[label].text]
+    noted = {note.label.casefold() for notes, _ in sources for note in notes}
+    if not other:
+        return base, theirs, mine, [], {}
+    collisions = [label for label, note in other.items() if label in ours and note.text != ours[label].text]
     if collisions:
-        mine_refs = list(sources[2][1])
-        used = {note.label.casefold() for notes, _ in sources for note in notes}
+        their_refs = list(sources[1][1])
+        used = noted.copy()
         for side, (notes, refs) in enumerate(sources):
             used.update(label.casefold() for _, _, label in refs)
             for note in notes:
                 _, note_refs = _scan_footnotes(note.lines, definitions=False)
                 used.update(label.casefold() for _, _, label in note_refs)
-                if side == 2:
-                    mine_refs.extend(note_refs)
+                if side == 1:
+                    their_refs.extend(note_refs)
 
         renames = {}
         number = 1
@@ -680,24 +695,36 @@ def _merge_footnotes(base: str, theirs: str, mine: str) -> tuple[str, str, list[
             renames[label] = str(number)
             number += 1
 
-        edits = [(start + 2, end - 1, renames[label.casefold()]) for start, end, label in mine_refs
+        edits = [(start + 2, end - 1, renames[label.casefold()]) for start, end, label in their_refs
                  if label.casefold() in renames]
         edits.extend((note.label_start, note.label_start + len(note.label), renames[note.label.casefold()])
-                     for note in my_notes if note.label.casefold() in renames)
-        mine = _replace_spans(mine, sorted(edits))
-        my_notes = additions(_scan_footnotes(_footnote_lines(mine))[0])
-        ours = first(my_notes)
+                     for note in their_notes if note.label.casefold() in renames)
+        theirs = _replace_spans(theirs, sorted(edits))
+        their_notes = additions(_scan_footnotes(_footnote_lines(theirs))[0])
+        other = first(their_notes)
+        noted.update(renames.values())
 
     def lift(text: str, notes: list[_Footnote]) -> str:
+        if not notes:
+            return text
         lifted = _replace_spans(text, ((note.start, note.end, "") for note in notes))
         if lifted.strip() and not text[notes[-1].end:].strip():
-            return lifted.rstrip("\r\n") + ("\r\n" if lifted.endswith("\r\n") else "\n")
+            # The separator before the notes can introduce a newline on a document that had none.
+            newline = ("\r\n" if lifted.endswith("\r\n") else "\n") if base.endswith(("\r", "\n")) else ""
+            return lifted.rstrip("\r\n") + newline
         return lifted
 
     added = [theirs[note.start:note.end] for note in their_notes]
     added.extend(mine[note.start:note.end] for note in my_notes
                  if (key := note.label.casefold()) not in other or note is not ours[key])
-    return lift(theirs, their_notes), lift(mine, my_notes), added
+
+    def tokens(text: str) -> str:
+        return _replace_spans(text, ((start, end, f"{REF}{label}{REF_END}")
+                                     for start, end, label in _scan_footnotes(_footnote_lines(text))[1]
+                                     if label.casefold() in noted))
+
+    return (tokens(base), tokens(lift(theirs, their_notes)), tokens(lift(mine, my_notes)), added,
+            {label: theirs[note.start:note.end] for label, note in other.items()})
 
 
 def _append_footnotes(text: str, notes: list[str]) -> str:
@@ -790,7 +817,7 @@ def _numbered_sections(lines: list[str], references: dict[str, str] | None = Non
             last = number
         if is_item:
             list_indent = item.start(4)
-            if m := _FENCE.match(item[4]):
+            if m := _FENCE.match(_TASK.sub("", item[4], count=1)):
                 close = _fence_close(m[2])
                 fence_depth, fence_base = quote.count(">"), list_indent
         elif list_indent is not None and indent < list_indent and separated:

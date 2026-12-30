@@ -247,6 +247,7 @@ function noteView(node, view, _, decorations) {
 }
 
 const handleKeyDown = removed => (view, event) => {
+  if (!view.editable) return false;
   if ((event.metaKey || event.ctrlKey) && event.altKey && event.code === 'KeyF') {
     event.preventDefault();
     insertFootnote(view, removed);

@@ -224,7 +224,7 @@ class TableView {
     this.handles.setAttribute('contenteditable', 'false');
     this.render();
     this.scroll.append(this.table, this.handles);
-    this.dom.append(this.scroll, this.makeTools());
+    this.dom.append(this.makeTools(), this.scroll);
     this.observer = typeof ResizeObserver === 'function' ? new ResizeObserver(() => this.place()) : null;
     this.observer?.observe(this.table);
     this.observer?.observe(this.scroll);

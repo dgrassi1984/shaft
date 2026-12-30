@@ -1461,7 +1461,7 @@ enum MacDevDriver {
         "return": (36, "\r"), "down": (125, "\u{F701}"), "up": (126, "\u{F700}"), ".": (47, "."), "slash": (44, "/"),
         "escape": (53, "\u{1B}"), "a": (0, "a"), "n": (45, "n"), "N": (45, "N"), "d": (2, "d"), "r": (15, "r"),
         "e": (14, "e"), "E": (14, "E"), "y": (16, "y"), "Y": (16, "Y"), "delete": (51, "\u{7F}"),
-        "tab": (48, "\t"), "w": (13, "w"), "t": (17, "t"),
+        "tab": (48, "\t"), "w": (13, "w"), "t": (17, "t"), "f": (3, "f"),
     ]
 
     /// The floating panel with this title, drawn by `screencapture -l` from the terminal running this, as `capture` does.
