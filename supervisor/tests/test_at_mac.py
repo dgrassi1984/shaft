@@ -165,10 +165,12 @@ class AtMacTest(unittest.TestCase):
             thread.start()
             thread.join(5)
             self.assertEqual(web_sent, [1])
-            return [456]
+            raise telegram.TelegramError("send failed")   # its rollback must leave the web's claim alone
         self.tg_send.side_effect = slow
         with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}):
-            self.assertEqual(telegram.forward_new({"example": "fake"}), 1)
+            with self.assertRaises(telegram.TelegramError):
+                telegram.forward_new({"example": "fake"})
+            self.assertEqual(web_alerts.forward_new(), 0)
 
     def test_telegram_waiting_question_retries_and_keeps_reply_mapping(self):
         from supervisor import presence
