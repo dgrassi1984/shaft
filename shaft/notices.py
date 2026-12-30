@@ -159,7 +159,14 @@ def _left_out(value) -> str:
 def without(value):
     """An argument with each notice in its strings replaced by LEFT_OUT; what holds none is given back as it is."""
     if isinstance(value, dict):
-        return {without(k): without(v) for k, v in value.items()}
+        out = {}
+        for key, v in value.items():
+            name, n = without(key), 1
+            while name != key and (name in out or name in value):       # two keys that were notices stay two
+                n += 1
+                name = f"{without(key)} {n}"
+            out[name] = without(v)
+        return out
     if isinstance(value, list):
         return [without(v) for v in value]
     if not isinstance(value, str) or not held_in(value):
@@ -225,4 +232,5 @@ def only_searches(command: str) -> bool:
 def in_command(command: str) -> list[str]:
     """A shell command, and what its quoted arguments say once the shell has read them."""
     words = _words(command) if MAY_HOLD.search(command) else []
-    return [command, *(w for w in words if "\n" in w or '"' in w or "\\" in w or CUTS.search(w))]
+    quoted = [p[1:-1] for p in PIECES.findall(command) if p[0] in "'\""] if words else []        # '…'>file is one word
+    return [command, *(w for w in words if "\n" in w or '"' in w or "\\" in w), *(p for p in quoted if CUTS.search(p))]

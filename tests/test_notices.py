@@ -285,7 +285,8 @@ class SavedNoticesTest(unittest.TestCase):
                 self.assertEqual(notices.without(f'So: {{"a": "{ledger}", "b": 1}}'), f'So: {{"a": "{notices.LEFT_OUT}", "b": 1}}')
         self.assertEqual(notices.without(f"{agent.call_ledger(wrote, 1, 0, 'live')}\nThen oiled."), f"{notices.LEFT_OUT}\nThen oiled.")
         self.assertEqual(notices.without(json.dumps({notices.REPEATED_STOP: 1})), json.dumps({notices.LEFT_OUT: 1}))
-        self.assertEqual(notices.without({notices.REPEATED_STOP: 1}), {notices.LEFT_OUT: 1})
+        both = notices.without({notices.REPEATED_STOP: 1, notices.REPEATED_SKIPPED: 2, notices.LEFT_OUT: 3})
+        self.assertEqual((sorted(both.values()), both[notices.LEFT_OUT], notices.held_in(json.dumps(both))), ([1, 2, 3], 3, []))
         self.assertEqual(notices.without(f'{{"a": 1, "a": 2, "note": ["{notices.REPEATED_STOP}"]}}'),
                          f'{{"a": 1, "a": 2, "note": ["{notices.LEFT_OUT}"]}}')
         ledger = agent.call_ledger([], 1, 0, "live")
@@ -338,7 +339,8 @@ class SavedNoticesTest(unittest.TestCase):
         self.assertTrue(notices.only_searches("rg 'not run again' notes | head -3"))
         self.assertTrue(notices.only_searches("grep '#' notes/shed.md"))
         self.assertFalse(notices.only_searches(f"grep x # '\necho \"{notices.REPEATED_STOP}\" > b\n# '"))
-        for command, saved in (("printf %s '[... 500 more chars]' > notes/a.md", True), ("grep -F '[... 500 more chars]' notes/a.md", False)):
+        for command, saved in (("printf %s '[... 500 more chars]' > notes/a.md", True), ("printf %s '[... 500 more chars]'>notes/a.md", True),
+                               ("grep -F '[... 500 more chars]' notes/a.md", False)):
             self.assertEqual(bool(self.box._not_mine_to_save("run", {"command": command})), saved, command)
 
     def test_files_a_command_names(self):
@@ -353,6 +355,8 @@ class SavedNoticesTest(unittest.TestCase):
                 self.refused(self.box._not_mine_to_save("run", {"command": command, "cwd": cwd}))
         (self.root / "my shed.md").write_text(held)           # named, and written by a program
         command = f"python3 - 'my shed.md' <<'END'\nprint({held!r})\nEND"
+        self.assertEqual(self.box._not_mine_to_save("run", {"command": command}), "")
+        command = "printf '%s' " + "'a' " * 200 + f"'{notices.REPEATED_STOP}' | tee 'my shed.md'"
         self.assertEqual(self.box._not_mine_to_save("run", {"command": command}), "")
         for name, target in (("my file.md", "'my file.md'"), ("list", "list")):          # the target before what is written
             (self.root / name).write_text(held)

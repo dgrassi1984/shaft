@@ -395,7 +395,7 @@ class Toolbox:
         quoted = [a or b for a, b in re.findall(r"""'([^'\n]{1,300})'|"([^"\n]{1,300})\"""", command)]       # a name with a space
         written = [a or b or c for a, b, c in re.findall(r""">[ \t]{0,9}(?:'([^'\n]{1,300})'|"([^"\n]{1,300})\"|([\w./~-]+))""", command)]
         bare = sorted((w.rstrip(".") for w in re.findall(r"[\w./~-]+", command)), key=lambda w: 0 if "/" in w else 1 if "." in w else 2)
-        words = list(dict.fromkeys(w for w in (*written[:looks // 4], *quoted[:looks // 4], *bare) if w))      # likeliest first
+        words = list(dict.fromkeys(w for w in (*list(dict.fromkeys(written))[:looks // 4], *list(dict.fromkeys(quoted))[:looks // 4], *bare) if w))      # likeliest first
         for word in words[:looks]:
             try:
                 path = self._path(str(Path(cwd) / word))
