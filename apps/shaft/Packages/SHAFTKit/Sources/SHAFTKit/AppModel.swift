@@ -25,6 +25,11 @@ public final class AppModel {
     public var openMeetings = false
     /// The reminder a notification tap asked for: the Reminders screen opens on it, then sets this to nil.
     public var openReminder: String?
+    public struct ReminderSnoozeFocus: Equatable, Sendable {
+        public let id: String
+        public let firedFor: String?
+    }
+    public var openReminderSnooze: ReminderSnoozeFocus?
     /// The approval a notification tap asked for. The screen consumes it after saving the card to highlight.
     public var openApproval: String?
     /// A question the Waiting for you list opened: its chat scrolls to it once its feed has it, then sets this to nil.
@@ -210,6 +215,11 @@ public final class AppModel {
         else if let reminder { openReminder = reminder }
         else if let meeting { openMeeting = meeting }
         else if let instance { openChat = ChatTarget(instance: instance, cid: cid) }
+    }
+
+    public func chooseReminderSnooze(_ reminder: String, firedFor: String?) {
+        openReminderSnooze = ReminderSnoozeFocus(id: reminder, firedFor: firedFor)
+        notificationTapped(instance: nil, reminder: reminder)
     }
 
     /// Notification actions run without opening a chat. Every refusal, including an answer made elsewhere, is shown.

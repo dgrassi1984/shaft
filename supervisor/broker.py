@@ -1700,8 +1700,11 @@ class Broker:
         # its cloud spending is counted under (battery and trial runs are not charged to the instance's daily cap).
         self.root = Path(root).resolve() if root else (project / "instances" / name).resolve()
         self.usage_name = usage_name or name
-        from .core import disabled_tools
-        self.disabled = disabled_tools(name)   # switched off by the operator: not offered, and refused
+        from .core import tool_access
+        self.disabled, granted = tool_access(name)   # switched off by the operator: not offered, and refused
+        # What this broker, and the sandbox profile made from it, keep for as long as they live (runner._access). The
+        # grants are not here: each is read again on every call.
+        self.access = dict(secrets_env), set(self.disabled), dict(granted)
         self.unavailable: dict[str, str] = {}   # tool -> why it is refused in this kind of run (a scheduled job's)
         self.run_kind = None
         self.run_started = None
@@ -1717,7 +1720,7 @@ class Broker:
         # The operator's folders this run may read (shaft share), label -> folder: the instance's own runs and its
         # trial replays, never a battery exam (its control arm has no such folder). Checked again here: a folder
         # deleted or moved since it was granted is logged and left out, not handed to the sandbox.
-        self.shared: dict[str, Path] = self._shared_folders(name) if (root is None if share is None else share) else {}
+        self.shared: dict[str, Path] = self._shared_folders(name, granted) if (root is None if share is None else share) else {}
         # The operator's mail, calendars, Drive and Google Chat, by the same rule: its own runs and trial
         # replays, never a battery exam. A grant is read again on every call, so a revoke holds from the next call.
         self.grants_allowed = root is None if share is None else bool(share)
@@ -1754,6 +1757,7 @@ class Broker:
         self._channel_lock = threading.Lock()
         self.remembered: dict[str, list] = {}    # original cloud-model turns, resent verbatim
         self.handoffs: list[dict] = []           # coding tasks delegated during this run
+        self.handoffs_before = 0                 # of them, those of a kept process's earlier replies (new_reply)
         self.as_of: datetime | None = None       # record() shows only what was known before this (trial replays)
         self.config_writes: list[dict] = []      # config.env lines the instance set (set_config) during this run
         self.server: LocalServer | None = None
@@ -1765,14 +1769,18 @@ class Broker:
         self.egress = self._make_egress()
 
     def new_reply(self, retry_plan: bool = False) -> None:
-        """Another reply of a process kept between replies (runner.Warm): it has a run's limits, as one in a process of
-        its own has. Without this a long conversation had one reply's 30 mail calls for all of it. `retry_plan`: a plan
-        that failed in an earlier reply is asked again, not left for the local model until the process ends."""
+        """Another reply of a process kept between replies (runner.Warm): it has a run's limits and starts with nothing
+        read, as one in a process of its own. Without this a long spoken conversation had one reply's 30 mail calls and
+        two coding handoffs for all of it, and could write into a thread that only an earlier reply had read.
+        `retry_plan`: a plan that failed in an earlier reply is asked again, not left for the local model until the
+        process ends."""
         self.calls = self.threads_opened = self._action_cards = 0
         self.mail_bytes = self.drive_bytes = self.gchat_bytes = self.messenger_bytes = 0
-        self.counts.clear()
-        for opened in (self.mail_opened, self.drive_opened, self.gchat_opened, self.messenger_opened):
-            opened.clear()
+        self.handoffs_before = len(self.handoffs)      # the list itself is what each reply's settle reads from
+        for kept in (self.counts, self.thread_reads, self.mail_opened, self.drive_opened, self.gchat_opened,
+                     self.messenger_opened, self.google_accounts, self.google_tokens, self.drive_members,
+                     self.drive_domains, self.browser_reads):
+            kept.clear()
         self.turn = secrets.token_hex(8)         # a new operator turn: a draft of an earlier one may be sent
         if retry_plan and self.channel_down is not None:
             with self._channel_lock:
@@ -1787,11 +1795,11 @@ class Broker:
         return Egress(self.name, log_path(self.name))
 
     @staticmethod
-    def _shared_folders(name: str) -> dict[str, Path]:
+    def _shared_folders(name: str, shared: dict[str, Path]) -> dict[str, Path]:
         """label -> folder, each checked again. A folder left out keeps its label: the others' do not shift."""
-        from .core import check_shared_folder, log, shared_folders
+        from .core import check_shared_folder, log
         out = {}
-        for label, granted in shared_folders(name).items():
+        for label, granted in shared.items():
             try:
                 out[label] = check_shared_folder(granted)
             except ValueError as e:
@@ -3910,7 +3918,7 @@ class Broker:
 
     def _delegate_coding(self, task: str) -> str:
         from . import coder
-        if len(self.handoffs) >= MAX_HANDOFFS_PER_RUN:
+        if len(self.handoffs) - self.handoffs_before >= MAX_HANDOFFS_PER_RUN:
             raise RuntimeError(f"at most {MAX_HANDOFFS_PER_RUN} coding handoffs per cycle")
         if len(task.strip()) < 20:
             raise ValueError("describe the task: what to change and why")

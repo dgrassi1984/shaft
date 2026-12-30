@@ -10,6 +10,7 @@ struct RemindersScreen: View {
     let client: APIClient
     /// The reminder a notification tap named: shown highlighted.
     var focus: String? = nil
+    @Binding var snoozeFocus: AppModel.ReminderSnoozeFocus?
     let openThread: (ChatSelection) -> Void
     @Environment(InstancesStore.self) private var instances
     @Environment(\.pageChrome) private var pageChrome
@@ -22,7 +23,9 @@ struct RemindersScreen: View {
     var body: some View {
         Group {
             if let store {
-                RemindersList(store: store, focus: focus, openThread: showThread) { composing = true }
+                RemindersList(store: store, focus: focus, snoozeFocus: $snoozeFocus, openThread: showThread) {
+                    composing = true
+                }
             } else {
                 LoadPending("Loading reminders…")
             }
@@ -96,14 +99,39 @@ struct RemindersScreen: View {
 private struct RemindersList: View {
     let store: RemindersStore
     let focus: String?
+    @Binding var snoozeFocus: AppModel.ReminderSnoozeFocus?
     let openThread: (ChatSelection) -> Void
     let newReminder: () -> Void
+    @State private var customSnooze: CustomSnooze?
     #if os(iOS)
     @Environment(LocationSharing.self) private var locationSharing: LocationSharing?
     @Environment(\.openURL) private var openURL
     #endif
 
     var body: some View {
+        list
+            .sheet(item: $customSnooze) { choice in
+                SnoozeReminderForm(store: store, choice: choice) {
+                    // A save that ends after its sheet was closed leaves the next one open.
+                    if customSnooze == choice { customSnooze = nil }
+                }
+            }
+            .onChange(of: notificationSnooze, initial: true) { _, choice in
+                guard let choice else { return }
+                customSnooze = choice
+                snoozeFocus = nil
+            }
+    }
+
+    private var notificationSnooze: CustomSnooze? {
+        guard let snoozeFocus, let reminder = store.reminders.first(where: { $0.id == snoozeFocus.id }) else {
+            return nil
+        }
+        return CustomSnooze(reminder: reminder, firedFor: snoozeFocus.firedFor)
+    }
+
+    @ViewBuilder
+    private var list: some View {
         #if os(macOS)
         // macOS List rows inserted after loading can stay stuck at 24 pt until the window resizes.
         ScrollViewReader { proxy in
@@ -253,7 +281,9 @@ private struct RemindersList: View {
     #endif
 
     private func row(_ reminder: Reminder) -> some View {
-        ReminderRow(reminder: reminder, store: store, focused: reminder.id == focus, openThread: openThread)
+        ReminderRow(reminder: reminder, store: store, focused: reminder.id == focus, openThread: openThread) {
+            customSnooze = CustomSnooze(reminder: reminder)
+        }
     }
 }
 
@@ -262,6 +292,7 @@ private struct ReminderRow: View {
     let store: RemindersStore
     let focused: Bool
     let openThread: (ChatSelection) -> Void
+    let chooseSnoozeDate: () -> Void
     @Environment(\.openURL) private var openURL
     #if os(macOS)
     @State private var hovering = false
@@ -345,6 +376,7 @@ private struct ReminderRow: View {
         }
         #endif
         .contextMenu { rowActions(links) }
+        .menuOrder(.fixed)
         .accessibilityElement(children: .contain)
         .accessibilityActions {
             linkActions(links)
@@ -541,12 +573,12 @@ private struct ReminderRow: View {
 
     @ViewBuilder
     private func snoozePresets(prefix: String = "") -> some View {
-        Button(prefix + "15 minutes") { act(.snooze, .fifteen) }
-        Button(prefix + "1 hour") { act(.snooze, .hour) }
-        Button(prefix + "3 hours") { act(.snooze, .threeHours) }
-        Button(prefix + "Tomorrow 9:00") { act(.snooze, .tomorrow) }
-        Button(prefix + "3 days") { act(.snooze, .threeDays) }
-        Button(prefix + "1 week") { act(.snooze, .week) }
+        let now = Date.now
+        let calendar = Calendar.current
+        ForEach(ReminderAction.Snooze.allCases, id: \.self) { preset in
+            Button(prefix + preset.label(now: now, calendar: calendar)) { act(.snooze, preset) }
+        }
+        Button(prefix + "Choose date and time…", action: chooseSnoozeDate)
     }
 
     private var cancelButton: some View {
@@ -560,6 +592,61 @@ private struct ReminderRow: View {
 
     private func act(_ act: ReminderAction.Act, _ snooze: ReminderAction.Snooze? = nil) {
         Task { await store.act(reminder, act, snooze: snooze) }
+    }
+}
+
+private struct CustomSnooze: Identifiable, Equatable {
+    let reminder: Reminder
+    var firedFor: String? = nil
+    var id: String { reminder.id }
+}
+
+private struct SnoozeReminderForm: View {
+    let store: RemindersStore
+    let choice: CustomSnooze
+    var done: () -> Void
+    @State private var until = SnoozeReminderForm.tomorrowMorning()
+    @State private var saving = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                DatePicker("Remind me at", selection: $until, in: Date.now...)
+                if let error = store.error {
+                    Text(error.message).font(.footnote).foregroundStyle(Color.warning)
+                }
+            }
+            .navigationTitle(choice.reminder.title)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: done) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Snooze") {
+                        saving = true
+                        Task {
+                            // After a refusal the list is read again: the next try is for the reminder as it is now.
+                            let current = store.reminders.first { $0.id == choice.reminder.id } ?? choice.reminder
+                            let snoozed = await store.snooze(current, until: until, firedFor: choice.firedFor)
+                            saving = false
+                            if snoozed { done() }
+                        }
+                    }
+                    .disabled(saving)
+                }
+            }
+        }
+        #if os(macOS)
+        .formStyle(.grouped)
+        .frame(minWidth: 420, minHeight: 160)
+        #else
+        .presentationDetents([.medium])
+        #endif
+    }
+
+    private static func tomorrowMorning() -> Date {
+        let calendar = Calendar.current
+        let now = Date.now
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: now) ?? now
+        return calendar.date(bySettingHour: 9, minute: 0, second: 0, of: tomorrow) ?? tomorrow
     }
 }
 

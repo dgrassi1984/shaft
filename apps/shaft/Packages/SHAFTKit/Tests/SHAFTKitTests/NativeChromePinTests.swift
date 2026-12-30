@@ -590,6 +590,22 @@ struct NativeChromePinTests {
         #expect(try shared("Shared/Chat/ChatScreenModel.swift").contains("var showInstanceSettings = false"))
     }
 
+    @Test("Taps on the iPhone's chat title opened Work: its second line was a button 22 pt under it (2026-12-30)")
+    func theWholePhoneTitleOpensTheSwitcherAndWorkIsBesideIt() throws {
+        let source = try shared("Shared/Chat/ChatScreen.swift")
+        let start = try #require(source.range(of: "private func phoneTitle("))
+        let end = try #require(source.range(of: "private func status(_ row: InstanceRow)"))
+        let title = source[start.upperBound..<end.lowerBound]
+        #expect(source.contains("phoneTitle(row, open: switchConversations)"))
+        let switcher = try #require(title.range(of: "Button(action: open) {"))
+        let hint = try #require(title.range(of: #".accessibilityHint("Choose a conversation")"#))
+        let label = title[switcher.upperBound..<hint.lowerBound]
+        #expect(label.contains("ConversationLabels.header("), "the state is part of the title's target")
+        #expect(label.contains("minHeight: Design.Header.height"))
+        #expect(!label.contains("openWork("))
+        #expect(title[hint.upperBound...].contains("Button { openWork(instance) } label: {"))
+    }
+
     @Test("The voice picker sheet closed the whole Settings sheet on iPhone (2026-12-02)")
     func settingsSectionsDoNotOwnPresentationOrLoadModifiers() throws {
         // A line scan (a backtracking regex over these files never finished): each `Section` opened on its own line,

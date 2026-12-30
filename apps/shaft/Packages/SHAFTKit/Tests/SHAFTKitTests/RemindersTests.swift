@@ -102,17 +102,54 @@ struct RemindersTests {
         #expect(ReminderCounts(due: 0, open: 0, kept: 1, enabled: false).shown)   // the last one finished
     }
 
-    @Test func eachNotificationButtonSendsItsAction() {
+    @Test func snoozePresetsHaveTheSameOrderAndLabelChangesAtSeven() throws {
+        let presets = ReminderAction.Snooze.allCases
+        #expect(presets.map(\.rawValue) == ["3d", "tomorrow", "evening", "1h", "3h", "15m", "saturday", "monday", "1w"])
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "Europe/Rome"))
+        let before = try #require(SHAFTJSON.parseStamp("2026-03-29T16:59:59Z"))
+        #expect(presets.map { $0.label(now: before, calendar: calendar) } == [
+            "3 days", "Tomorrow 9:00", "This evening 19:00", "1 hour", "3 hours", "15 minutes",
+            "Saturday 9:00", "Monday 9:00", "1 week",
+        ])
+        let atSeven = before.addingTimeInterval(1)
+        #expect(ReminderAction.Snooze.evening.label(now: atSeven, calendar: calendar) == "Tomorrow evening 19:00")
+    }
+
+    @Test func eachNotificationButtonSendsItsAction() throws {
+        let actions = ReminderNotification.notificationCategory.actions
+        #expect(actions.count <= 10)
+        #expect(actions.map(\.identifier) == [
+            "reminder.done", "reminder.snooze.3d", "reminder.snooze.tomorrow", "reminder.snooze.evening",
+            "reminder.snooze.1h", "reminder.snooze.15m", "reminder.snooze.saturday", "reminder.snooze.monday",
+            "reminder.snooze.1w", "reminder.snooze.choose",
+        ])
+        #expect(actions.map(\.title) == [
+            "Done", "3 days", "Tomorrow 9:00", "Evening 19:00", "1 hour", "15 minutes", "Saturday 9:00",
+            "Monday 9:00", "1 week", "Choose…",
+        ])
         #expect(ReminderNotification.action("reminder.done")! == (.complete, nil))
-        #expect(ReminderNotification.action("reminder.snooze.15m")! == (.snooze, .fifteen))
-        #expect(ReminderNotification.action("reminder.snooze.tomorrow")! == (.snooze, .tomorrow))
-        #expect(ReminderNotification.action("reminder.snooze.3d")! == (.snooze, .threeDays))
-        #expect(ReminderNotification.action("reminder.snooze.1w")! == (.snooze, .week))
-        for button in ReminderNotification.actions {
-            #expect(ReminderNotification.action(button.id) != nil)
+        for preset in ReminderAction.Snooze.allCases {
+            let action = try #require(ReminderNotification.action("reminder.snooze." + preset.rawValue))
+            #expect(action == (.snooze, preset))
         }
+        let choose = try #require(actions.last)
+        #expect(choose.identifier == ReminderNotification.chooseIdentifier)
+        #expect(choose.options.contains(.foreground))
+        #expect(actions.dropLast().allSatisfy { !$0.options.contains(.foreground) })
+        #expect(ReminderNotification.action(choose.identifier) == nil)
         #expect(ReminderNotification.action("reminder.snooze.2d") == nil)
         #expect(ReminderNotification.action("choice.0") == nil)
+    }
+
+    @MainActor
+    @Test func choosingADateOpensTheReminderAndKeepsTheNotificationFiring() {
+        let model = AppModel(start: { throw StubServer.NetworkDown() })
+        let id = "r-20261130-0123abcd"
+        let firing = "2026-11-30T11:29:00+01:00"
+        model.chooseReminderSnooze(id, firedFor: firing)
+        #expect(model.openReminder == id)
+        #expect(model.openReminderSnooze?.id == id && model.openReminderSnooze?.firedFor == firing)
     }
 
     /// A reminder's push shows its own event (not the instance's newest chat message) and carries the Done/Snooze
@@ -137,10 +174,19 @@ struct RemindersTests {
     }
 
     @Test func aPickedTimeKeepsTheDevicesOffset() throws {
-        let stamp = SHAFTJSON.formatLocalStamp(Date(timeIntervalSince1970: 1_800_000_000))
-        #expect(SHAFTJSON.parseStamp(stamp) == Date(timeIntervalSince1970: 1_800_000_000))
-        let body = try JSONSerialization.jsonObject(with: SHAFTJSON.encoder().encode(
-            ReminderAction(expectRev: 3, preset: .hour))) as? [String: Any]
-        #expect(body?["expect_rev"] as? Int == 3 && body?["preset"] as? String == "1h")
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        let action = ReminderAction(expectRev: 3, until: date)
+        let stamp = try #require(action.until)
+        #expect(SHAFTJSON.parseStamp(stamp) == date)
+        #expect(action.timezone == nil)
+    }
+
+    @Test func everyPresetSendsTheDevicesTimeZone() throws {
+        for preset in ReminderAction.Snooze.allCases {
+            let data = try SHAFTJSON.encoder().encode(ReminderAction(expectRev: 3, preset: preset))
+            let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(body["expect_rev"] as? Int == 3 && body["preset"] as? String == preset.rawValue)
+            #expect(body["timezone"] as? String == TimeZone.current.identifier)
+        }
     }
 }

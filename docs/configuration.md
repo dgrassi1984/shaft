@@ -237,6 +237,9 @@ Defaults below are source defaults, not values read from this checkout's private
 | `SHAFT_WEB_HOSTS` | empty | the host names the web UI answers to, comma-separated (empty: the tailnet name `shaft web on` recorded) | [web.py](../supervisor/web.py) |
 | `SHAFT_WEB_LOCAL` | `off` | on: the Mac app on this Mac reaches /app/v1 at 127.0.0.1 with a paired device's bearer, no Tailscale needed; the pages stay tailnet-only | [web.py](../supervisor/web.py) |
 
+Paired apps can override `SHAFT_UX_LOG` in Settings. See the [interaction log report](cli.md#native-app-interaction-log)
+for how foreground time and reply waits are counted.
+
 Special runtime variables are not settings: `SHAFT_PYTHON` selects the launcher
 interpreter ([bin/shaft](../bin/shaft)); `SHAFT_SUPERVISOR_DIR` redirects state
 for tests ([core.py](../supervisor/core.py)). Run-injected values such as broker

@@ -1,38 +1,48 @@
-"""How a spoken sentence is said. An instance that is heard aloud may begin a sentence with a mark, "[tone: happy]" or
-"[tone: happy strong]", and put one word between asterisks to lean on it (template prompts.TONE_NOTE). web_chat takes both
-out of everything it shows, streams and saves, and remembers here which sentence had which. The apps ask for a sentence's
-audio by its text (app_api._speech), as they always did: how it is said is found again from that text, so no app carries it
-and none can read a mark aloud. A sentence not found is plain, and so is one it last wrote without a mark."""
+"""How a spoken sentence is said. An instance may begin it with "[tone: happy]" or "[tone: happy strong]", put a word
+between asterisks to lean on it, and write "[pause: short]" or "[pause: long]" where a pause belongs. web_chat takes
+all of these out of what it shows, streams and saves, and remembers here which sentence had which. The apps ask for a
+sentence's audio by its text (app_api._speech), as they always did: how it is said is found again from that text, so no app
+carries it and none can read a mark aloud. A sentence not found is plain, and so is one it last wrote without a mark."""
 from __future__ import annotations
 
 import re
 import threading
 import time
-from bisect import bisect_right
 from collections import deque
 from typing import NamedTuple
 
 from . import delivery_tags
 
-TONES = ("happy", "warm", "curious", "puzzled", "firm", "urgent", "calm", "sorry")
+TONES = ("happy", "warm", "curious", "puzzled", "firm", "urgent", "calm", "sorry", "ironic")
 # An instance answering in Italian may translate the word.
 _ALIASES = {"contento": "happy", "felice": "happy", "sad": "sorry", "dispiaciuto": "sorry", "triste": "sorry",
             "urgente": "urgent", "calmo": "calm", "confused": "puzzled", "perplesso": "puzzled",
-            "caldo": "warm", "affettuoso": "warm", "curioso": "curious", "fermo": "firm", "deciso": "firm"}
+            "caldo": "warm", "affettuoso": "warm", "curioso": "curious", "fermo": "firm", "deciso": "firm",
+            "ironico": "ironic", "ironica": "ironic", "sarcastic": "ironic"}
 _STRONG = {"strong", "forte"}
-_MARK = re.compile(r"\[[ \t]*ton[eo][ \t]*:([^\]\n]{0,30})\]", re.IGNORECASE)
-_OPEN = re.compile(r"\[[ \t]*(?:t(?:o(?:n(?:[eo][ \t]*(?::[^\]\n]{0,30})?)?)?)?)?\Z", re.IGNORECASE)   # a mark still arriving
+_PAUSES = {"short": "short", "corta": "short", "breve": "short", "long": "long", "lunga": "long"}
+_PAUSE_WORD = "|".join(_PAUSES)
+_MARK = re.compile(r"\[[ \t]*(?:ton[eo][ \t]*:(?P<tone>[^\]\n]{0,30})|paus[ea](?:[ \t]*:(?P<pause>[^\]\n]{0,30})|"
+                   rf"[ \t]+(?P<bare>{_PAUSE_WORD}))?[ \t]*)\]", re.IGNORECASE)
+# A mark still arriving: its first letters, or its name and what may follow it.
+_OPEN = re.compile(r"\[[ \t]*(?:t(?:on?)?|p(?:a(?:us?)?)?|(?:ton[eo]|paus[ea])[ \t]*(?::[^\]\n]{0,31})?|"
+                   r"paus[ea][ \t]+[a-z]{1,5}[ \t]*)?\Z", re.IGNORECASE)
+_CUT = re.compile(r"\[[ \t]*(?:ton[eo]|paus[ea])(?![a-z])", re.IGNORECASE)
 # One to four words between single asterisks: never bold, a list's bullet, a product or code.
 _LEAN = re.compile(r"(?<![^\s(\[\"“«'’])\*([^\W\d_](?:[^*\n`]{0,38}[^\W_])?)\*(?![\w*])")
 _LEAN_OPEN = re.compile(r"(?<![^\s(\[\"“«'’])\*(?:[^\W\d_][^*\n`]{0,39}\*?)?\Z|[`~]+\Z")      # one still arriving, or a code's fence
 _CODE = re.compile(r"`+|~{3,}|\n")
-_CUT = re.compile(r"\[[ \t]*ton[eo]", re.IGNORECASE)
-_SENTENCE_END = re.compile(r"([.!?…]+)[\"'”’)\]»*_~]*(?=\s|\Z)|\n")      # as the apps end one (SpeechText.swift: closers)
+_CODE_OR_LEAN = re.compile(rf"(?P<code>{_CODE.pattern})|(?:{_LEAN.pattern})")
+_PAUSE_CHARS = {"short": "\x01", "long": "\x02"}
+_PAUSE_KINDS = {char: kind for kind, char in _PAUSE_CHARS.items()}
+_PAUSE_AT = re.compile("[\x01\x02]")
+_SENTENCE_END = re.compile(r"([.!?…]+)[\"'”’)\]»*_~\x01\x02]*(?=\s|\Z)|\n")  # SpeechText.swift closers
 # After these a full stop ends nothing (SpeechText.swift: abbreviations).
 _ABBREVIATION = re.compile(r"(?<![^\s(\"'“‘*_\[{])(?:e\.g|i\.e|etc|vs|dr|mrs?|ms|prof|[js]r|approx|c[af]|st|no|ecc|(?:p\.)?es|sigg?|"
                            r"sig\.[rn]a|dott(?:\.ssa)?|proff|ing|avv|cfr|pagg?|fig|tel)\Z", re.IGNORECASE)
 _WORD = re.compile(r"[^\W_]+")
-_LINK = re.compile(r"\[([^\]\n]*)\]\([^)\n]*\)")               # the app reads a link's words, not its address
+_KEPT_WORD = re.compile(r"[^\W_]+|[\x00\x01\x02]")
+_LINK = re.compile(r"\[([^\]\n]*)\]([\x01\x02]*)\([^)\n]*\)")   # read a link's words, with any pause after them
 LEANT = "\x00"        # in a kept text, on both sides of the words leant on
 KEPT_CHARS = 20_000   # of one text
 KEPT_S = 3600         # a sentence is asked for within seconds; the watch, or a replay, a little later
@@ -46,6 +56,8 @@ class Said(NamedTuple):
     lean: tuple[str, int] | None = None      # the word leant on, lower case, and how many times the sentence had it before
     turn: bool = False                       # the sentence before it was said in another tone
     later: bool = False                      # there was a sentence before it
+    before: str | None = None               # the pause before this sentence
+    pauses: tuple[tuple[str, int, str], ...] = ()  # word, how many times it came before, and the pause after it
 
 
 PLAIN = Said()
@@ -61,19 +73,27 @@ class Reader:
 
     def _afresh(self) -> None:
         self.held, self.after_mark, self.parts = "", False, None
+        self.kept = 0             # characters remembered
         self.last = ""            # the last character read: an asterisk after a letter leans on nothing
         self.fence = ""           # the backticks that opened the code being read: its asterisks are its own
 
     def feed(self, text: str) -> str:
-        text, out = self.held + text, ""
-        while m := _MARK.search(text):
-            out += self._plain(text[:m.start()])
-            self._keep(_tone(m[1]), "")
+        text, out, at = self.held + text, [], 0
+        for m in _MARK.finditer(text):
+            out.append(self._plain(text[at:m.start()]))
+            at = m.end()
+            if m["tone"] is not None:
+                self._keep(_tone(m["tone"]), "")
+            else:
+                kind = (m["pause"] or m["bare"] or "").strip().lower()
+                self._keep(..., _PAUSE_CHARS[_PAUSES.get(kind, "short")])
             self.after_mark = True
-            text = text[m.end():]
-        openings = [m[0] for m in (_OPEN.search(text), self.lean and _LEAN_OPEN.search(self.last + text, len(self.last))) if m]
+        text = text[at:]
+        openings = [m[0] for m in (_OPEN.search(text),
+                    self.lean and _LEAN_OPEN.search(self.last + text, len(self.last))) if m]
         self.held = max(openings, key=len, default="")      # each reaches the end: the longest began first
-        return out + self._plain(text[:len(text) - len(self.held)])
+        out.append(self._plain(text[:len(text) - len(self.held)]))
+        return "".join(out)
 
     def finish(self) -> str:
         """The text ended: what was held back is no mark, unless it was cut in the middle of one (a reply stopped).
@@ -83,35 +103,40 @@ class Reader:
         return out
 
     def _plain(self, text: str) -> str:
-        if text and self.after_mark:              # the space after a mark goes with it
-            text, self.after_mark = text[1:] if text[0] == " " else text, False
+        if text and self.after_mark:              # the space after a mark goes with it, never the one between two words
+            if not self.last or self.last.isspace():
+                text = text.lstrip(" \t")
+            elif self.last.isalnum() and text[0].isalnum():
+                text = " " + text
+            self.after_mark = not text
         out = self._unleant(text) if self.lean else text
         if text:
             self._keep(..., out)
-            self.last = text[-1]
-        return out.replace(LEANT, "")
+            out = out.replace(LEANT, "")
+            self.last = out[-1:] or self.last
+        return out
 
     def _unleant(self, text: str) -> str:
         """`text` with LEANT in place of the asterisks around a word leant on."""
-        text, at, out = self.last + text, len(self.last), ""
+        text, at, out = self.last + text, len(self.last), []
         while at < len(text):
-            code = _CODE.search(text, at)
-            lean = None if self.fence else _LEAN.search(text, at)
-            if lean and not (code and code.start() < lean.start()):
-                out += text[at:lean.start()] + LEANT + lean[1] + LEANT
-                at = lean.end()
-            elif code:
-                if code[0] == "\n":
+            pattern = _CODE if self.fence else _CODE_OR_LEAN
+            match = pattern.search(text, at)
+            if not match:
+                out.append(text[at:])
+                break
+            if pattern is _CODE_OR_LEAN and match.lastgroup != "code":
+                out += [text[at:match.start()], LEANT, match[2], LEANT]
+            else:
+                if match[0] == "\n":
                     self.fence = self.fence if len(self.fence) > 2 else ""      # inline code ends with its line
                 elif not self.fence:
-                    self.fence = code[0]
-                elif self.fence == code[0]:
+                    self.fence = match[0]
+                elif self.fence == match[0]:
                     self.fence = ""
-                out += text[at:code.end()]
-                at = code.end()
-            else:
-                return out + text[at:]
-        return out
+                out.append(text[at:match.end()])
+            at = match.end()
+        return "".join(out)
 
     def _keep(self, tone, text: str) -> None:
         """Remember `text`, in the part a mark began (`tone`: the mark itself, None for one that names no tone)."""
@@ -123,11 +148,12 @@ class Reader:
                 _texts.setdefault(self.name, deque(maxlen=32)).append((time.monotonic(), self.parts))
             if tone is not ...:
                 self.parts.append([tone, ""])
-            room = KEPT_CHARS - sum(len(p[1]) for p in self.parts)
-            self.parts[-1][1] += text[:max(0, room)]
+            kept = text[:KEPT_CHARS - self.kept]
+            self.parts[-1][1] += kept
+            self.kept += len(kept)
 
 
-# By instance, what it last said aloud: (when, [[(tone, strong), the text after its mark, LEANT kept], ...])
+# By instance: (when, [[(tone, strong), text with emphasis and pauses], ...])
 _texts: dict[str, deque] = {}
 _lock = threading.Lock()
 
@@ -153,19 +179,36 @@ def _starts(words: list[str], first: list[str], whole: list[str]) -> bool:
 
 
 def _spoken(text: str) -> str:
-    return _LINK.sub(r"\1", text[len(delivery_tags.leading_prefix(text)):]).lstrip()
+    end = len(delivery_tags.leading_prefix(_PAUSE_AT.sub("", text)))
+    for m in _PAUSE_AT.finditer(text):
+        if m.start() >= end:
+            break
+        end += 1
+    return "".join(_PAUSE_AT.findall(text[:end])) + _LINK.sub(r"\1\2", text[end:]).lstrip()
 
 
-def _index(text: str) -> tuple[list[str], list[int], list[int]]:
-    """The words of a _spoken text; the places among them of those leant on (the last between each pair of LEANT); and
-    how many words there are at each sentence's end."""
-    words = list(_WORD.finditer(text))
-    ends = [m.end() for m in words]
-    marks = [m.start() for m in re.finditer(LEANT, text)]
-    leans = [bisect_right(ends, at) - 1 for at in marks[1::2]]
+def _index(text: str) -> tuple[list[str], list[int], list[int], list[tuple[int, str]]]:
+    """The words of a _spoken text, and where among them are emphasis, pauses and sentence ends."""
+    words, ends, marks, pauses = [], [], [], []
+    for m in _KEPT_WORD.finditer(text):
+        word = m[0]
+        if word == LEANT:
+            marks.append(len(words) - 1)
+        elif word in _PAUSE_KINDS:
+            pauses.append((len(words), _PAUSE_KINDS[word]))
+        else:
+            words.append(word.lower())
+            ends.append(m.end())
     stops = [m.end() for m in _SENTENCE_END.finditer(text)
              if not (m[1] == "." and _ABBREVIATION.search(text[max(0, m.start() - 12):m.start()]))]
-    return [m[0].lower() for m in words], leans, sorted({bisect_right(ends, at) for at in (*stops, len(text))} - {0})
+    sentence_ends, n = [], 0
+    for stop in (*stops, len(text)):
+        before = n
+        while n < len(ends) and ends[n] <= stop:
+            n += 1
+        if n > before:
+            sentence_ends.append(n)
+    return words, marks[1::2], sentence_ends, pauses
 
 
 def of(name: str, sentence: str) -> Said:
@@ -178,8 +221,12 @@ def of(name: str, sentence: str) -> Said:
     for parts in reversed(texts):
         said, leans, marked = [], [], []
         starts = {}                                   # where each sentence starts, and its tone
+        pauses = {}
         for tone, text in parts:
-            (whole, leant, ends), at = _index(_spoken(text)), len(said)
+            (whole, leant, ends, stops), at = _index(_spoken(text)), len(said)
+            for n, kind in stops:
+                if pauses.get(at + n) != "long":
+                    pauses[at + n] = kind
             if not whole:
                 continue
             leans += [at + k for k in leant]
@@ -191,8 +238,18 @@ def of(name: str, sentence: str) -> Said:
         def found(at: int, tone: tuple[str, bool] | None, size: int) -> Said:
             leant = next((k for k in leans if at <= k < at + size), None)
             before = [t for start, t in starts.items() if start < at]
-            return Said(*(tone or (None, False)), later=at > 0, turn=bool(before) and at in starts and before[-1] != tone,
-                        lean=None if leant is None else (said[leant], said[at:leant].count(said[leant])))
+            inner, seen = [], {}
+            if pauses:
+                for k in range(at, at + min(size, len(asked)) - 1):
+                    word = said[k]
+                    count = seen.get(word, 0)
+                    if kind := pauses.get(k + 1):
+                        inner.append((word, count, kind))
+                    seen[word] = count + 1
+            turn = bool(before) and at in starts and before[-1] != tone
+            return Said(*(tone or (None, False)), later=at > 0, turn=turn,
+                        lean=None if leant is None else (said[leant], said[at:leant].count(said[leant])),
+                        before=pauses.get(at) if at else None, pauses=tuple(inner))
 
         size = len(asked)
         for tone, at, first, _ in marked:

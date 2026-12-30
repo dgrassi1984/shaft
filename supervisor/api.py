@@ -706,7 +706,8 @@ class TalkHolds:
 
 class VoiceSessions:
     """Warm processes by conversation and mode. Speech and typed web chat use different prompts and budgets.
-    The sweep ends quiet sessions after their idle limit, write-up, pause, deletion or process exit.
+    The sweep ends quiet sessions after their idle limit, write-up, pause, deletion or process exit,
+    or when what the instance may use changed (tools switched off, shared folders).
     The client can end both at once. Update and delete also reach them through runner.end_warm."""
 
     SWEEP_S = 1.0
@@ -789,6 +790,8 @@ class VoiceSessions:
             return "its conversation ended"
         if s.started and not s.alive():         # killed, crashed or stopped: the next turn makes a new session
             return "its process ended"
+        if s.access_changed():                  # quiet, it would keep a folder no longer shared until the next turn
+            return "what its instance may use changed"
         idle = s.idle_s or VOICE_SESSION_IDLE_S
         if time.monotonic() - s.last > idle:
             return f"no turn for {idle}s"
