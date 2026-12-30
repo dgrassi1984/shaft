@@ -122,6 +122,10 @@ class ReplyFirstTest(InstanceFixture, unittest.TestCase):
         for made in ('f"\\n[... {len(text) - max_chars} more chars]"', 'f"\\n[... {len(text)} chars in all]"'):
             self.assertIn(made, inspect.getsource(broker))
         self.assertTrue(notices.added("page\n[... 12 more chars]") and notices.added("log\n[... 12 chars in all]"))
+        for made in ('\\n[... {label} was {len(body):,} "', '"characters: {cut_to - cut_from:,} cut here; {where} ...]\\n'):
+            self.assertIn(made, inspect.getsource(broker))
+        self.assertTrue(notices.added("a\n[... stdout was 9,000 characters: 4,000 cut here; read_file('.tmp/outputs/r.txt', "
+                                      "offset=2500) reads it ...]\nz"))
         self.assertIn(f'"{notices.LATE}"', inspect.getsource(codexcli))
 
     def test_a_running_answer_is_never_cut_at_the_time_budget(self):
