@@ -1200,6 +1200,8 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
                                            ("telegram", True, True, False), ("web", True, False, False)):
             # its code from before it knew (review of #623): none of what keeps two runs apart, until it is updated
             code = b'BESIDE_TYPED = "beside_typed"\n' if knows else b"# older\n"
+            (self.root / "shaft").mkdir(exist_ok=True)
+            (self.root / "shaft/background.py").write_bytes(code)
             with self.subTest(channel=channel, on=on, knows=knows):
                 seen, enter = [], runner.Presence.__enter__
 

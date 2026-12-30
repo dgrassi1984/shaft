@@ -1988,6 +1988,7 @@ def _replies_wrote(root: Path, since: datetime | None) -> tuple[set[str], bool]:
                 if row.get("kind") != "talk" or at < since.replace(microsecond=0).astimezone():
                     continue
                 if row.get("role") == "user":
+                    any_file = any_file or row.get("talk_id") in open_replies      # the turn before was stopped
                     open_replies.add(row.get("talk_id"))
                     continue
                 open_replies.discard(row.get("talk_id"))
@@ -1999,8 +2000,12 @@ def _replies_wrote(root: Path, since: datetime | None) -> tuple[set[str], bool]:
                         any_file = True
                     elif call["tool"] in ("write_file", "append_file") and not result.startswith("ERROR"):    # its arguments may be cut in the log
                         path = re.search(r'"path":\s*("(?:[^"\\]|\\.)*")', str(call.get("args") or ""))
-                        files |= {str(Path(json.loads(path[1])))} if path else set()
-                        any_file = any_file or path is None
+                        # as the gate names it: from the folder's top, whichever way it was written
+                        rel_path = os.path.relpath(os.path.join(root.resolve(), json.loads(path[1])), root.resolve()) if path else ".."
+                        if rel_path.startswith(".."):
+                            any_file = True
+                        else:
+                            files.add(rel_path)
             except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
                 continue
     return files, any_file or bool(open_replies)
@@ -3000,11 +3005,14 @@ WARM_END_S = 5               # how long a quiet process has to leave on its own 
 
 
 def knows_beside(name: str) -> bool:
-    """Whether the instance's approved code, what its runs start from, is made for a typed reply and a cycle at once. Its
-    template is merged while it is idle, so a running cycle has it too; an edit of its own not tested yet does not count."""
+    """Whether the instance's code is made for a typed reply and a cycle at once. Its template is merged while it is idle,
+    so a running cycle has it too. Both the approved code and what is on disk must say so: a run may start from either (a
+    held change waits on the code), and an edit not tested yet is not enough."""
     from . import baseline
     try:
-        return BESIDE_TYPED in (baseline.approved_file(name, instance_root(name), "shaft/background.py") or b"")
+        root, path = instance_root(name), "shaft/background.py"
+        return (BESIDE_TYPED.decode() in safe_read(root, path, "", errors="replace")
+                and BESIDE_TYPED in (baseline.approved_file(name, root, path) or b""))
     except Exception as e:                                     # its cycle pauses, as for one that does not know
         log(f"{name}: its approved code could not be read, so its cycle pauses for this reply: {type(e).__name__}: {e}")
         return False

@@ -448,6 +448,20 @@ class SettleBesideTest(unittest.TestCase):
         self.assertIn("may have changed", self.both_change_code(None)[0]["body"])
         self.assertIn("a reply that was stopped", self.told())
 
+    def test_a_stopped_turn_is_not_forgotten_for_the_one_after_it(self):
+        folder, now = self.wrote({"tool": "read_file"}) / "memory/episodes", datetime.now()
+        at = now.isoformat(timespec="seconds")
+        rows = [{"ts": at, "kind": "talk", "talk_id": "t1", "role": role} for role in ("user", "user", "assistant")]
+        (folder / f"{now:%Y-%m-%d}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        self.assertEqual(runner._replies_wrote(self.root, now - timedelta(minutes=1)), (set(), True))
+
+    def test_a_file_is_known_whichever_way_its_path_was_written(self):
+        since = datetime.now() - timedelta(minutes=1)
+        for path in (str(self.root / self.REPLYS), f"plugins/../{self.REPLYS}", f"./{self.REPLYS}"):
+            call = {"tool": "append_file", "args": json.dumps({"path": path}), "result": "appended"}
+            with self.subTest(path=path):
+                self.assertEqual(runner._replies_wrote(self.wrote(call), since), ({self.REPLYS}, False))
+
     def test_a_secret_that_failed_the_tests_is_not_in_what_is_said(self):
         """Bug guarded (review): a file's name can hold the secret itself."""
         with mock.patch.object(runner, "_tell") as tell, mock.patch("supervisor.webpush.notify") as sent, \
@@ -471,6 +485,8 @@ class SettleBesideTest(unittest.TestCase):
             self.assertFalse(runner.knows_beside("kiln"))
             snapshots.git(self.root, "commit", "-qam", "newer")
             self.assertTrue(runner.knows_beside("kiln"))
+            path.write_text("# without it again, held on the code\n")
+            self.assertFalse(runner.knows_beside("kiln"))
 
     def test_nobody_is_told_when_all_of_it_is_kept(self):
         self.assertEqual(self.both_change_code([{"tool": "run", "args": "{}"}], broken=False), [])
