@@ -162,6 +162,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
             let dropped = items
             items.removeAll()
             onPlayer.removeAll()
+            graph.speechQueued(0)
             last = nil
             lost = []
             converter = nil
@@ -328,6 +329,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
             return
         }
         onPlayer.append((items[index].id, pcm.frameLength, graph.dropCount))
+        graph.speechQueued(onPlayer.count)
         let player = graph.speechPlayer
         player.scheduleBuffer(pcm, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             guard let self else { return }
@@ -371,6 +373,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
                 items[index].lost = true
             }
         }
+        graph.speechQueued(onPlayer.count)             // told last: a repair that waited may stop the player now
         if let onPlayed { callbacks.async { onPlayed() } }
         if let onPlayedFrames { callbacks.async { onPlayedFrames(buffer.id, buffer.frames) } }
         settle()

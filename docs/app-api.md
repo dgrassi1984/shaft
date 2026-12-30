@@ -1345,11 +1345,24 @@ except for `why: "end"`, cleared or retried turns, or if Talk has since closed.
 
 - **Auth:** §1.2.
 - **Body:** `{"cid": str, "rows": [object]}`, at most 50 rows. Each row requires `kind` (`"barge"`, `"echo"`,
-  `"stop"`, `"add"` or `"resume"`: a sound that was no word held the speech, which then went on). Other retained fields
+  `"stop"`, `"add"`, `"resume"`: a sound that was no word held the speech, which then went on; or `"audio"`: a row about
+  the audio itself, below). Other retained fields
   are `state`, `heard`, `playing`, `route`, `words`, `matched`, `lag_s`, `held_s` (how long it was held), `confidence`
   (the transcriber's, 0 to 1), `sound` and `sound_sure` (a cough, laugh or the like that the app's sound classifier
   heard there, and how surely, 0 to 1), `decided` (`"words"` or `"sound"`: what settled it, on a row with `held_s`),
   `level_db`, `volume` and `at_s`. Strings are cut to 300 characters and numbers must be finite. Unknown keys are dropped.
+- **The audio's state**, on every row, numbers and settings only: `app` (version and build), `cancelling` (echo
+  cancellation on and not bypassed, read back from the engine), `agc` (the system's automatic gain), `mode` (the audio
+  session's), `mic_mode` (Control Center's), `restarts` of the engine, `repairs` (echo cancellation found off and turned
+  on again), `playing_s` and `resumed_s` (since the speech began, and since it last went on after being held). `echo_share`
+  is how much of the microphone's movement the playback explains, 0 to 1: near 0 for another voice, high for the app's
+  own. `echo_db` is that echo's loudness against the playback, given from a share of 0.25; `echo_lag_s` its delay;
+  `play_db` the playback's level. The last three are of the last two seconds.
+- **`"audio"` rows** add `why`: `start`, `restart`, `route`, `repair` (the engine started or ran again), `interruption` (began, or ended),
+  `spoken` (the app stopped speaking: `echo_share` is then the mean of `looks` readings and `echo_max` the highest) or
+  `trial` (the Echo check in an iPhone's voice settings: also `step`, the `words` heard, how many of them it had said
+  itself (`matched`) `of` how many, and whether "wait" was heard, `waited`). They hold no words. The app sends them in a
+  request of their own, which a server from before them refuses.
 - **Response 200:** `{"kept": n}` with the number of rows saved. The server periodically trims to the latest 5000 rows in
   `voice_audio.jsonl` under the supervisor's state directory, with `ts`, `instance` and `chat` on each row.
 - **Errors:** `400 bad_request` for an invalid body or row, including strings that cannot be encoded as UTF-8.

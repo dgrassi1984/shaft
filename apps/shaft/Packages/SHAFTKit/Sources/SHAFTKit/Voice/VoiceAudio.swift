@@ -64,6 +64,10 @@ public enum VoiceAudioError: Error, LocalizedError, Equatable, Sendable {
 /// handlers added with `addRestartHandler` run so their owners queue again what should still sound (the working
 /// loop). An engine the graph only paused (an interruption, a route change it was still running through) keeps it,
 /// and plays on from where it was.
+///
+/// After every start the graph reads back whether echo cancellation is still on, and turns it on again when it is not:
+/// once for each start, never under speech still to be said, and `repairLimit` times in all, since turning it on can
+/// itself stop an engine (the watch once started its engine again without end).
 public final class VoiceAudioGraph: @unchecked Sendable {
     /// Every player plays this format: mono, 48 kHz, float. Speech and sounds are converted or generated in it.
     static let playerFormat = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
@@ -107,6 +111,26 @@ public final class VoiceAudioGraph: @unchecked Sendable {
         set { lock.withLock { microphoneLost = newValue } }
     }
     private var restartHandlers: [@Sendable () -> Void] = []
+    /// How much of what plays is left in the microphone; nil without echo cancellation or without a microphone.
+    private let echo: EchoMeter?
+    static let repairLimit = 3
+    /// Tries, and those that turned it on.
+    private var repairAttempts = 0
+    private var repairCount = 0
+    /// A repair waits for the speech on the player to end, and how many buffers of it there are.
+    private var repairWaits = false
+    private var speechQueued = 0
+    private var audioChanged: (@Sendable (VoiceAudioRow.Why) -> Void)?
+    /// Told after the engine started, ran again or took another route: the voice log keeps the audio's state then.
+    var onAudioChange: (@Sendable (VoiceAudioRow.Why) -> Void)? {
+        get { lock.withLock { audioChanged } }
+        set { lock.withLock { audioChanged = newValue } }
+    }
+    private var resumedAt: TimeInterval?
+    /// The one-minute try: a start during a call fails instead of resuming, as voice mode's does.
+    var refusesToResume = false
+    /// Tests: stands in for the input node of a silent graph, whose echo cancellation is on or off.
+    var cancellationForTests: (isOn: @Sendable () -> Bool, turnOn: @Sendable () -> Void)?
     /// The system stopped the engine and the players were stopped for it, and the restart handlers have not run since:
     /// kept across a start that failed, so the start that succeeds still runs them.
     private var drops = 0
@@ -132,6 +156,7 @@ public final class VoiceAudioGraph: @unchecked Sendable {
         self.silent = silent
         self.echoCancellation = echoCancellation
         playbackOnly = false
+        echo = echoCancellation && !silent ? EchoMeter() : nil
         observe()
     }
 
@@ -139,6 +164,7 @@ public final class VoiceAudioGraph: @unchecked Sendable {
         silent = false
         echoCancellation = false
         self.playbackOnly = playbackOnly
+        echo = nil
         observe()
     }
 
@@ -177,11 +203,13 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     /// After an interruption the system did not end with "resume", this is what resumes; after the system stopped
     /// the engine, this runs it again even before its configuration change is handled.
     public func start() throws {
-        let dropped: Bool = try lock.withLock {
+        let repaired = repairs
+        let dropped: Bool? = try lock.withLock {
             #if os(macOS)
             guard !microphoneRetired else { throw CancellationError() }
             #endif
-            if running && !interrupted && engine.isRunning { return false }
+            if running && !interrupted && engine.isRunning { return nil }
+            if refusesToResume && interrupted { throw VoiceAudioError.engineFailed("the audio was interrupted") }
             try activateSession()
             #if os(iOS)
             defer {
@@ -205,18 +233,41 @@ public final class VoiceAudioGraph: @unchecked Sendable {
                 for player in [workingPlayer, earconPlayer] {
                     engine.connect(player, to: engine.mainMixerNode, format: Self.playerFormat)
                 }
+                if let echo {
+                    // Speech as it leaves for the speaker, speed and all: its format never changes, whatever the route.
+                    speechSpeed.installTap(onBus: 0, bufferSize: 4096, format: Self.playerFormat) { buffer, when in
+                        echo.playing(buffer, at: Self.start(of: buffer, when))
+                    }
+                }
                 built = true
             }
             engine.mainMixerNode.outputVolume = silent ? 0 : 1
             // Running and not paused by us, yet stopped: the system stopped it, and the players' audio is gone.
             if running && !interrupted && stopDroppedPlayers() { playersDropped = true }
             refreshMicrophoneTap()
-            try startEngine()
+            try startCancelling()
             running = true
             interrupted = false
             return takeDropped()
         }
+        guard let dropped else { return }
         if dropped { runRestartHandlers() }
+        tellChange(.start, repaired: repaired)
+    }
+
+    /// `why`, or that echo cancellation had been lost and was turned on again since `repaired`.
+    private func tellChange(_ why: VoiceAudioRow.Why, repaired: Int) {
+        let (handler, count) = lock.withLock { (audioChanged, repairCount) }
+        handler?(count > repaired ? .repair : why)
+    }
+
+    /// How many times echo cancellation was found off and turned on again (tries that failed are not counted).
+    var repairs: Int { lock.withLock { repairCount } }
+
+    /// When a tapped buffer began, on VoiceClock.
+    private static func start(of buffer: AVAudioPCMBuffer, _ when: AVAudioTime) -> TimeInterval {
+        when.isHostTimeValid ? AVAudioTime.seconds(forHostTime: when.hostTime)
+            : VoiceClock.now() - Double(buffer.frameLength) / buffer.format.sampleRate
     }
 
     /// Stop the engine and every player (idempotent). On iOS the audio session is released for other apps.
@@ -229,6 +280,7 @@ public final class VoiceAudioGraph: @unchecked Sendable {
             interrupted = false
             speechHeld = false
             speechToResume = false
+            resumedAt = nil
             #if os(iOS)
             if !playbackOnly {
                 try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -268,6 +320,7 @@ public final class VoiceAudioGraph: @unchecked Sendable {
             guard on != speechHeld else { return }
             speechHeld = on
             speechToResume = !on && !(running && engine.isRunning)
+            resumedAt = on ? nil : VoiceClock.now()
             if on { speechPlayer.pause() } else if !speechToResume { speechPlayer.play() }
         }
     }
@@ -327,17 +380,22 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     /// set at start, an override) needs nothing unless it left the engine stopped.
     func routeChanged(deviceChanged: Bool) {
         let stalled = lock.withLock { running && !interrupted && !engine.isRunning }
-        guard deviceChanged || stalled else { return }
-        restart(reason: deviceChanged ? "route change" : "route change left the engine stopped")
+        guard deviceChanged || stalled else {
+            if lock.withLock({ running && !interrupted }) { tellChange(.route, repaired: repairs) }
+            return
+        }
+        restart(reason: deviceChanged ? "route change" : "route change left the engine stopped", telling: .route)
     }
 
     /// The system interrupted the audio (a call, Siri): the engine is paused, the players keep their place.
     func interruptionBegan() {
-        lock.withLock {
-            guard running else { return }
+        let paused = lock.withLock {
+            guard running else { return false }
             interrupted = true
             engine.pause()
+            return true
         }
+        if paused { tellChange(.interruption, repaired: repairs) }
     }
 
     /// The interruption ended. `shouldResume`: the system says the app may play again, so the graph runs again.
@@ -346,7 +404,7 @@ public final class VoiceAudioGraph: @unchecked Sendable {
         let paused = lock.withLock { running && interrupted }
         guard paused else { return }
         guard shouldResume else { reportMicrophoneLost(); return }
-        restart(reason: "interruption ended", resuming: true)
+        restart(reason: "interruption ended", resuming: true, telling: .interruption)
     }
 
     /// Run the engine again after a change. An engine still running (a route change it followed) is paused and
@@ -354,19 +412,20 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     /// stopped is started with its players stopped and the restart handlers run (`addRestartHandler`). A start that
     /// fails is tried twice more, 0.3 s apart (a device can still be settling); then the graph stays stopped and the
     /// next `start()` tries again.
-    private func restart(reason: String, resuming: Bool = false) {
+    private func restart(reason: String, resuming: Bool = false, telling why: VoiceAudioRow.Why = .restart) {
+        let repaired = repairs
         for attempt in 0..<3 {
             if attempt > 0 { Thread.sleep(forTimeInterval: 0.3) }
-            let outcome: Result<Bool, any Error> = lock.withLock {
+            let outcome: Result<Bool?, any Error> = lock.withLock {
                 // Stopped by its owner meanwhile, or paused by an interruption that is still on: nothing to do.
-                guard running, built, resuming || !interrupted else { return .success(false) }
+                guard running, built, resuming || !interrupted else { return .success(nil) }
                 do {
                     if resuming { try activateSession() }
                     // Paused by the graph (an interruption) or still running: the players' audio is kept.
                     if !resuming && !engine.isRunning && stopDroppedPlayers() { playersDropped = true }
                     if engine.isRunning { engine.pause() }
                     refreshMicrophoneTap()
-                    try startEngine()
+                    try startCancelling()
                     interrupted = false
                     restartCount += 1
                     return .success(takeDropped())
@@ -376,7 +435,9 @@ public final class VoiceAudioGraph: @unchecked Sendable {
             }
             switch outcome {
             case .success(let dropped):
+                guard let dropped else { return }
                 if dropped { runRestartHandlers() }
+                tellChange(why, repaired: repaired)
                 return
             case .failure(let error):
                 NSLog("SHAFT voice: running again after a %@ failed (attempt %d): %@", reason, attempt + 1,
@@ -427,7 +488,10 @@ public final class VoiceAudioGraph: @unchecked Sendable {
         let format = node.outputFormat(forBus: 0)
         if let tapFormat, tapFormat == format { return }
         node.removeTap(onBus: 0)
-        node.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in tap(buffer) }
+        node.installTap(onBus: 0, bufferSize: 4096, format: format) { [echo] buffer, when in
+            tap(buffer)                            // first: what listens never waits for the measure
+            echo?.hearing(buffer, at: Self.start(of: buffer, when))
+        }
         tapFormat = format
     }
 
@@ -448,6 +512,83 @@ public final class VoiceAudioGraph: @unchecked Sendable {
             throw VoiceAudioError.engineFailed("audio session: \(error.localizedDescription)")
         }
         #endif
+    }
+
+    /// Under `lock`: start the engine, and turn echo cancellation on again if it is found off.
+    private func startCancelling() throws {
+        try startEngine()
+        try repairCancellation()
+    }
+
+    /// Under `lock`, the engine running: turn echo cancellation on again if it is off. It can be switched only while the
+    /// engine is stopped, which drops what the players had: with speech still to be said it waits for its end. The engine
+    /// runs afterwards as it did before, with echo cancellation or without.
+    private func repairCancellation() throws {
+        repairWaits = false
+        guard isCancelling == false, repairAttempts < Self.repairLimit else { return }
+        if cancellationForTests == nil, engine.inputNode.isVoiceProcessingEnabled {
+            repairAttempts += 1
+            engine.inputNode.isVoiceProcessingBypassed = false     // on but bypassed: no stop needed
+        } else if speechQueued > 0 {
+            repairWaits = true
+            return
+        } else {
+            repairAttempts += 1
+            if stopDroppedPlayers() { playersDropped = true }
+            engine.stop()
+            do {
+                if let cancellationForTests {
+                    cancellationForTests.turnOn()
+                } else {
+                    try engine.inputNode.setVoiceProcessingEnabled(true)
+                    engine.inputNode.isVoiceProcessingBypassed = false
+                }
+                refreshMicrophoneTap()             // switching it may have moved the microphone's format
+                try startEngine()
+            } catch {
+                NSLog("SHAFT voice: echo cancellation could not be turned on again: %@", error.localizedDescription)
+                engine.stop()
+                if cancellationForTests == nil { try? engine.inputNode.setVoiceProcessingEnabled(false) }
+                refreshMicrophoneTap()
+                try startEngine()
+            }
+        }
+        let on = isCancelling == true
+        if on { repairCount += 1 }
+        NSLog("SHAFT voice: echo cancellation was off; %@ (try %d of %d)", on ? "on again" : "still off", repairAttempts,
+              Self.repairLimit)
+    }
+
+    /// The speech output has this many buffers on the player. At none, a repair that waited for them runs.
+    func speechQueued(_ count: Int) {
+        let due = lock.withLock {
+            speechQueued = count
+            return count == 0 && repairWaits
+        }
+        if due { changes.addOperation { [weak self] in self?.repairWhatWaited() } }
+    }
+
+    private func repairWhatWaited() {
+        let repaired = repairs
+        do {
+            let dropped = try lock.withLock {
+                guard repairWaits, speechQueued == 0, running, !interrupted, engine.isRunning else { return false }
+                try repairCancellation()
+                return takeDropped()
+            }
+            if dropped { runRestartHandlers() }
+            if repairs > repaired { tellChange(.repair, repaired: repaired) }
+        } catch {
+            NSLog("SHAFT voice: the engine did not run again after a repair: %@", error.localizedDescription)
+            restart(reason: "failed repair")
+        }
+    }
+
+    /// Under `lock`: whether echo cancellation is on, as the system says; nil on a graph that never has it.
+    private var isCancelling: Bool? {
+        if let cancellationForTests { return cancellationForTests.isOn() }
+        guard echoCancellation, !silent, built else { return nil }
+        return engine.inputNode.isVoiceProcessingEnabled && !engine.inputNode.isVoiceProcessingBypassed
     }
 
     /// Under `lock`.
@@ -492,56 +633,103 @@ public final class VoiceAudioGraph: @unchecked Sendable {
 
     /// Listen for what the system does to the audio: the engine's configuration changes (both platforms), and on iOS
     /// the session's interruptions and route changes.
+    ///
+    /// Each is only queued where it is posted: posting waits for its observers, so work done for them there (or on a queue
+    /// the notification center waits for) could wait for the lock of a start that posted the change itself.
     private func observe() {
         let center = NotificationCenter.default
-        observers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine,
-                                            queue: changes) { [weak self] _ in
-            self?.configurationChanged()
-        })
+        func on(_ name: Notification.Name, of object: Any? = nil,
+                _ work: @escaping @Sendable (Notification) -> (@Sendable (VoiceAudioGraph) -> Void)?) {
+            observers.append(center.addObserver(forName: name, object: object, queue: nil) { [weak self] note in
+                guard let self, let change = work(note) else { return }
+                changes.addOperation { [weak self] in if let self { change(self) } }
+            })
+        }
+        on(.AVAudioEngineConfigurationChange, of: engine) { _ in { $0.configurationChanged() } }
         #if os(iOS)
-        observers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil,
-                                            queue: changes) { [weak self] _ in
-            self?.reportMicrophoneLost()
-        })
-        observers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil,
-                                            queue: changes) { [weak self] note in
+        on(AVAudioSession.mediaServicesWereResetNotification) { _ in { $0.reportMicrophoneLost() } }
+        on(AVAudioSession.routeChangeNotification) { note in
             let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
             let reason = raw.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
-            self?.routeChanged(deviceChanged: reason == .newDeviceAvailable || reason == .oldDeviceUnavailable)
-        })
+            let deviceChanged = reason == .newDeviceAvailable || reason == .oldDeviceUnavailable
+            return { $0.routeChanged(deviceChanged: deviceChanged) }
+        }
         if #available(iOS 27, *) {
-            observers.append(center.addObserver(forName: AVAudioSession.didBecomeInactiveNotification, object: nil,
-                                                queue: changes) { [weak self] note in
+            on(AVAudioSession.didBecomeInactiveNotification) { note in
                 let context = note.userInfo?[AVAudioSession.deactivationContextKey] as? AVAudioSession.DeactivationContext
-                guard context?.source == .system else { return }
-                self?.interruptionBegan()
-            })
-            observers.append(center.addObserver(forName: AVAudioSession.resumptionRecommendationNotification,
-                                                object: nil, queue: changes) { [weak self] note in
+                guard context?.source == .system else { return nil }
+                return { $0.interruptionBegan() }
+            }
+            on(AVAudioSession.resumptionRecommendationNotification) { note in
                 let context = note.userInfo?[AVAudioSession.resumptionContextKey] as? AVAudioSession.ResumptionContext
-                self?.interruptionEnded(shouldResume: context?.recommendation == .shouldResume)
-            })
+                let shouldResume = context?.recommendation == .shouldResume
+                return { $0.interruptionEnded(shouldResume: shouldResume) }
+            }
         } else {
-            observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil,
-                                                queue: changes) { [weak self] note in
+            on(AVAudioSession.interruptionNotification) { note in
                 let rawType = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
                 switch rawType.flatMap(AVAudioSession.InterruptionType.init(rawValue:)) {
                 case .began:
-                    self?.interruptionBegan()
+                    return { $0.interruptionBegan() }
                 case .ended:
                     let rawOptions = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-                    let options = AVAudioSession.InterruptionOptions(rawValue: rawOptions)
-                    self?.interruptionEnded(shouldResume: options.contains(.shouldResume))
+                    let shouldResume = AVAudioSession.InterruptionOptions(rawValue: rawOptions).contains(.shouldResume)
+                    return { $0.interruptionEnded(shouldResume: shouldResume) }
                 default:
-                    break
+                    return nil
                 }
-            })
+            }
         }
         #endif
     }
 }
 
 extension VoiceAudioGraph {
+    /// The audio as it is now, for the voice log.
+    func audioState() -> VoiceAudioState {
+        var state = VoiceAudioState()
+        let now = VoiceClock.now()
+        lock.withLock {
+            state.cancelling = isCancelling
+            if state.cancelling != nil, cancellationForTests == nil { state.agc = engine.inputNode.isVoiceProcessingAGCEnabled }
+            state.restarts = restartCount
+            state.repairs = repairCount
+            state.resumed_s = resumedAt.map { now - $0 }
+        }
+        if let echo {
+            state.playing_s = echo.playingFor(at: now)
+            if let reading = echo.latest(at: now) {
+                state.echo_share = reading.share
+                state.echo_db = reading.gain
+                state.echo_lag_s = reading.lag
+                state.play_db = reading.played
+            }
+            state.mic_mode = switch AVCaptureDevice.activeMicrophoneMode {
+            case .standard: "standard"
+            case .wideSpectrum: "wide_spectrum"
+            case .voiceIsolation: "voice_isolation"
+            @unknown default: "other"
+            }
+            #if os(iOS)
+            state.mode = AVAudioSession.sharedInstance().mode.rawValue
+            #endif
+        }
+        return state
+    }
+
+    /// The echo over all that was said since the last call; nil when nothing was measured.
+    func takeEchoSpan() -> EchoMeter.Span? { echo?.takeSpan() }
+
+    /// The one-minute try (`EchoTrial`) only: the system's automatic gain (nil: leave it), and how loud this graph plays.
+    /// Both are this graph's own, and go with it.
+    func setTrial(automaticGain: Bool?, level: Float) {
+        lock.withLock {
+            guard !silent, echoCancellation, built else { return }
+            if let automaticGain { engine.inputNode.isVoiceProcessingAGCEnabled = automaticGain }
+            engine.mainMixerNode.outputVolume = level
+        }
+    }
+
     /// After the system stopped the engine (a device change), the working or waiting sound loops on if it was on: its
     /// player lost the loop with the engine, and VoiceTurn asks for each sound only when it starts.
     public func keepWorkingSound(_ sounds: GeneratedVoiceSounds) {

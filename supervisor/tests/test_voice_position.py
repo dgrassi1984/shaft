@@ -470,6 +470,28 @@ class PositionTest(AppTest):
         kept = json.loads((self.sup / web_chat.VOICE_AUDIO).read_text())
         self.assertEqual({k: kept[k] for k in row}, row)
 
+    def test_the_audio_s_state_is_kept_with_a_row_and_on_its_own(self):
+        self.chat([], kind="from")
+        state = {"app": "9.9.9 (9)", "cancelling": True, "agc": False, "mode": "voice", "mic_mode": "standard", "restarts": 1,
+                 "repairs": 0, "playing_s": 2.5, "resumed_s": None, "echo_share": 0.4, "echo_db": -30.5, "echo_lag_s": 0.1,
+                 "play_db": -20.0}
+        rows = [{"kind": "echo", "words": 1, "matched": 1, **state},
+                {"kind": "audio", "why": "trial", "looks": 20, "echo_max": 0.6, "step": "normal", "words": 3, "matched": 2,
+                 "of": 30, "waited": False, **state}]
+        self.assertEqual(self.get(AUDIO_LOG, method="POST", data={"cid": "from", "rows": rows}), {"kept": 2})
+        kept = [json.loads(line) for line in (self.sup / web_chat.VOICE_AUDIO).read_text().splitlines()]
+        self.assertEqual([{k: v for k, v in row.items() if k not in ("ts", "instance", "chat")} for row in kept], rows)
+        # The log is not the conversation: nothing in it reaches the instance.
+        self.assertEqual(web_chat.load(CID)["turns"], [])
+        self.assertNotIn("9.9.9", json.dumps(web_chat._api_messages(web_chat.load(CID))))
+
+    def test_the_echo_check_of_an_instance_never_written_to_is_kept_and_makes_no_chat(self):
+        rows = [{"kind": "audio", "why": "trial", "words": 3}]
+        self.assertEqual(self.get(AUDIO_LOG, method="POST", data={"cid": "from", "rows": rows}), {"kept": 1})
+        kept = json.loads((self.sup / web_chat.VOICE_AUDIO).read_text())
+        self.assertEqual((kept["chat"], kept["why"]), ("from", "trial"))
+        self.assertIsNone(web_chat.from_chat(kept["instance"], create=False))
+
 
 class VoicePositionStreamTest(VoiceTest):
     def test_running_stream_report_precedes_stop(self):
