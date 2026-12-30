@@ -333,7 +333,7 @@ struct VoiceEchoTests {
     // MARK: Its own words, misheard
 
     /// Bug: one of its own words misheard, among others heard right, was enough to stop the reply and become a turn.
-    @Test(arguments: [("La visione con", 3.8...5.2), ("riunione con il gruppo al leone", 3.9...6.6),
+    @Test(arguments: [("La visione con", 3.8...5.2), ("riunione con il grippo alle", 3.9...6),
                       ("hai la riunione col grippo alle", 3.4...6)] as [(String, ClosedRange<TimeInterval>)])
     func itsOwnWordsMisheardStopNothing(text: String, audio: ClosedRange<TimeInterval>) {
         var turn = speaking()
@@ -348,11 +348,12 @@ struct VoiceEchoTests {
             .init(text: "La ", said: 3.9...4.1), .init(text: "visione ", said: 4.1...4.7), .init(text: "con", said: 4.7...4.9)])) == [])
     }
 
-    /// It is not even held for: the next result tells whether words of yours follow.
-    @Test func aMisheardWordStillVolatileDoesNotHoldIt() {
+    /// Last of what was heard it may be yours: held for, until the next result tells what follows.
+    @Test func aMisheardWordStillLastHoldsIt() {
         var turn = speaking()
-        #expect(turn.run(heard("la visione", 3.7...4.8)) == [])
-        #expect(turn.run(heard("la visione spostala a venerdì", 3.7...6)).contains(.stopSpeaking))
+        #expect(turn.run(heard("la visione", 3.7...4.8)) == [.holdSpeaking(true)])
+        #expect(turn.run(heard("la visione con", 3.7...5.1)) == [.holdSpeaking(false)])
+        #expect(turn.run(heard("la visione con spostala a venerdì", 3.7...7)).contains(.stopSpeaking))
     }
 
     /// Held for a word of its own misheard alone, it goes on once the next result shows it among the others.
@@ -363,11 +364,63 @@ struct VoiceEchoTests {
         #expect(turn.state == .speaking)
     }
 
-    /// Yours stay yours beside its own: other words, words people interrupt with, numbers, words it left no place for.
+    /// Yours stay yours beside its own: other words, words people interrupt with, words it left no place for.
     @Test(arguments: ["la sospendi con", "la no con", "la aspetta con", "la riunione spostala", "riunione lunga con"])
     func yourWordsAmongItsOwnStopIt(text: String) {
         var turn = speaking()
         #expect(turn.run(heard(text, 3.6...5.2, final: true)).contains(.stopSpeaking))
+    }
+
+    /// Bug: a correction that sounds like what it corrects was taken for a leak misheard, and never sent.
+    @Test(arguments: [
+        // Last, after words of its own.
+        ("Il pranzo è mercoledì con tutti i colleghi del gruppo.", "il pranzo è martedì"),
+        ("La riunione con Marta comincia tra poco in sala grande.", "la riunione con Marco"),
+        ("Allora apro la porta grande del garage qui sotto.", "apro la posta"),
+        // Between two of them: numbers, days, months, names, "not".
+        ("Allora è mercoledì mattina che viene il tecnico.", "è martedì mattina"),
+        ("Ci vogliono quindici minuti per arrivare in centro.", "vogliono quattordici minuti"),
+        ("Ci vogliono sessanta minuti per arrivare in centro.", "vogliono settanta minuti"),
+        ("Ci vogliono ventitré minuti per arrivare in centro.", "vogliono ventisei minuti"),
+        ("Parti il tre settembre con il treno delle nove.", "tre dicembre con"),
+        ("Il treno per Milano parte tra dieci minuti.", "per Merano parte"),
+        ("La porta era sempre aperta quando sono passato.", "porta era mai aperta quando sono"),
+        ("It takes fifteen minutes to get to the station.", "takes fifty minutes"),
+        ("Dinner is on Sunday evening with the whole family.", "on Monday evening"),
+        ("You can come tomorrow with the whole family.", "you can't come tomorrow with the"),
+        // One wrong word in four or more.
+        ("Vengo oggi alle 19:30 con tutti i colleghi del gruppo.", "oggi alle 18:30"),
+        ("Vengo oggi alle nove e mezza con tutti i colleghi.", "oggi alle otto e mezza con"),
+        ("Allora oggi preparo la cena per tutti i colleghi.", "oggi preparo la cena domani")])
+    func aCorrectionIsSent(playing: String, said: String) {
+        for words in [false, true] {
+            var turn = asked()
+            _ = turn.run(draft(playing, 2), stepEnd(2.1), .speechStarted(id: 1, at: 3))
+            // Said with it, word by word, where the final result tells when.
+            let tokens = said.split(separator: " ").map(String.init)
+            let from = 3 + 0.07 * Double(playing.range(of: tokens[0], options: .caseInsensitive)
+                .map { playing.distance(from: playing.startIndex, to: $0.lowerBound) } ?? 0)
+            let each = tokens.indices.map { index -> TranscriptEvent.Word in
+                let at = from + 0.07 * Double(tokens[..<index].reduce(0) { $0 + $1.count + 1 })
+                return .init(text: tokens[index] + " ", said: at...at + 0.07 * Double(tokens[index].count))
+            }
+            let audio = from...each.last!.said.upperBound
+            var actions = turn.run(heard(said, audio, final: true, late: 0.5, words: words ? each : []))
+            for at in stride(from: audio.upperBound + 0.6, through: audio.upperBound + 6, by: 0.1) { actions += turn.run(.tick(at: at)) }
+            #expect(actions.contains(.stopSpeaking), "\(said), words \(words)")
+            #expect(actions.contains(.send(text: said)), "\(said), words \(words)")
+        }
+    }
+
+    @Test func wordsThatChangeWhatWasSaid() {
+        for word in ["18", "nove", "ventitré", "trentuno", "duecentotrenta", "tremila", "fifty", "sei", "martedì", "May", "mai", "not"] {
+            #expect(SpokenValues.isValue(word), "\(word)")
+        }
+        for word in ["una", "un", "visione", "riunione", "ottone", "treno", "settore", "often", "tent", "once"] {
+            #expect(!SpokenValues.isValue(word), "\(word)")
+        }
+        #expect(SpokenValues.names(in: "Il treno per Milano. Parte ora, dice Anna: I go") ==
+            [false, false, false, true, false, false, false, true, false, false])
     }
 
     @Test func anotherNumberIsNotAMisheardOne() {

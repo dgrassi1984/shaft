@@ -144,7 +144,7 @@ public struct CoworkOwnVoice {
     /// Heard after its speech. A last word that is not its own may be the operator's, answering at once.
     public func isOwn(_ event: TranscriptEvent) -> Bool {
         let match = self.match(event)
-        return match.isEcho && match.otherIndices.last { !match.garbled.contains($0) } != match.words - 1
+        return match.isEcho && match.otherIndices.last != match.words - 1
     }
 
     fileprivate func match(_ event: TranscriptEvent) -> SpokenTimeline.Match {

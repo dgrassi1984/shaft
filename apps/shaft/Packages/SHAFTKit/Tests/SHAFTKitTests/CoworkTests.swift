@@ -283,18 +283,24 @@ extension CoworkTests {
     /// Bug: its own word misheard as three was three words of the operator's.
     @Test func ownVoiceMisheardDoesNotInterrupt() {
         var voice = CoworkOwnVoice()
-        voice.started(1, text: "I moved the tomorrow lunch to the big room.", at: 10)
+        voice.started(1, text: "We had dinner together in the big room.", at: 10)
         voice.finished(1, at: 13)
         var speech = CoworkSpeechInterruption(playbackStartedAt: 10)
-        let misheard = TranscriptEvent(text: "I moved the to more oh lunch to a big zoo.", isFinal: true, at: 13, audio: 10...13)
+        let misheard = TranscriptEvent(text: "We had dinner to get her in a big zoo.", isFinal: true, at: 13, audio: 10...13)
         do { let stops = speech.shouldStop(for: misheard, name: "example", ownVoice: voice); #expect(!stops) }
         // Begun before the sentence, with no time for each word.
         let early = TranscriptEvent(text: misheard.text, isFinal: false, at: 13, audio: 9.9...13)
         do { let stops = speech.shouldStop(for: early, name: "example", ownVoice: voice); #expect(!stops) }
-        let ending = TranscriptEvent(text: "to the big rooms", isFinal: true, at: 14, audio: 11.8...13.1)
-        #expect(voice.isOwn(ending))
-        let answer = TranscriptEvent(text: "to the big yes", isFinal: true, at: 14, audio: 11.8...13.1)
-        #expect(!voice.isOwn(answer))
+    }
+
+    /// Bug: an answer given at once, that sounds like the last word it said, was taken for that word misheard.
+    @Test(arguments: ["in the big zoo", "in the big rooms", "in the big yes"])
+    func anAnswerThatSoundsLikeItsLastWordIsHeard(text: String) {
+        var voice = CoworkOwnVoice()
+        voice.started(1, text: "We had dinner together in the big room.", at: 10)
+        voice.finished(1, at: 13)
+        #expect(!voice.isOwn(TranscriptEvent(text: text, isFinal: true, at: 14, audio: 11.6...13.1)))
+        #expect(voice.isOwn(TranscriptEvent(text: "in the big room", isFinal: true, at: 14, audio: 11.6...13.1)))
     }
 
     @Test func ownVoiceMatchKeepsUnmatchedWordsInHeardOrder() {
