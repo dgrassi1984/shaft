@@ -329,8 +329,8 @@ def _held(name: str, grant: dict) -> bool:
 
 
 def execute(name: str, grant: dict, command: str, stdin: bytes = b"", timeout: float | None = None,
-            output_max: int = OUTPUT_MAX) -> Result:
-    """Run `command` once on the host. Raises Refused when nothing ran there (no grant, no connection, no login)."""
+            output_max: int = OUTPUT_MAX, going=contextlib.nullcontext) -> Result:
+    """Run `command` once on the host. `going(ssh's process)`: held while it runs (Broker._goes_on). Raises Refused when nothing ran there (no grant, no connection, no login)."""
     timeout = RUN_TIMEOUT_S if timeout is None else timeout
     if not _held(name, grant):
         raise Refused(f"{grant['label']} is no longer granted, or its host key changed")
@@ -361,21 +361,22 @@ def execute(name: str, grant: dict, command: str, stdin: bytes = b"", timeout: f
         t.start()
     stopped, looked = "", started
     try:
-        while True:
-            try:
-                proc.wait(timeout=0.2)
-                break
-            except subprocess.TimeoutExpired:
-                now = time.monotonic()
-                if over.is_set():
-                    stopped = "output"
-                elif now - started > timeout:
-                    stopped = "timeout"
-                elif now - looked > 1:
-                    looked = now
-                    stopped = "" if _held(name, grant) else "revoked"
-                if stopped:
+        with going(proc):
+            while True:
+                try:
+                    proc.wait(timeout=0.2)
                     break
+                except subprocess.TimeoutExpired:
+                    now = time.monotonic()
+                    if over.is_set():
+                        stopped = "output"
+                    elif now - started > timeout:
+                        stopped = "timeout"
+                    elif now - looked > 1:
+                        looked = now
+                        stopped = "" if _held(name, grant) else "revoked"
+                    if stopped:
+                        break
     finally:
         if proc.poll() is None:
             with contextlib.suppress(ProcessLookupError):
@@ -387,6 +388,8 @@ def execute(name: str, grant: dict, command: str, stdin: bytes = b"", timeout: f
             stream.close()
     if over.is_set():
         stopped = stopped or "output"
+    if proc.returncode < 0:                      # ssh itself was ended, not by the above: the service stops
+        stopped = stopped or "ended"
     result = Result(None if stopped else proc.returncode, bytes(out), bytes(err), time.monotonic() - started, stopped)
     if result.code == _SSH_FAILED and (why := _not_connected(name, grant, result.err.decode("utf-8", "replace"))):
         raise Refused(why)

@@ -634,8 +634,10 @@ def _stage(stage: str, argv: list[str], timeout_s: int, input: str | None = None
     then closed (otherwise stdin is inherited). `shared`: it is the shared part, which gives way to a waiting reply
     whatever the change (giving_way)."""
     import signal
+    from .runner import wait_if_stopping
     if _wanted(shared):
         raise _gave_way(stage)
+    wait_if_stopping()
     p = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                          stdin=subprocess.PIPE if input is not None else None, start_new_session=True, **kw)
     _STAGES.add(p)
@@ -666,6 +668,7 @@ def _stage(stage: str, argv: list[str], timeout_s: int, input: str | None = None
         for f in (p.stdout, p.stderr):         # still open when it gave way
             f.close()
         _STAGES.discard(p)
+    wait_if_stopping()                         # ended with the service (runner.end_all_runs): it is no verdict
     if timed_out:
         raise StageTimedOut(stage, timeout_s, _test_output(out + err, tail_size=2000))
     return subprocess.CompletedProcess(argv, p.returncode, out, err)

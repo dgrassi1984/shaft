@@ -1474,7 +1474,7 @@ def _tee(stream, echo, keep: list[str]):
 
 def _popen(cmd, root: Path, env: dict) -> subprocess.Popen:
     # Own process group: the terminal's Ctrl-C reaches the client, which decides what it means.
-    _wait_if_stopping()
+    wait_if_stopping()
     return _track(subprocess.Popen(cmd, cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, text=True, bufsize=1, start_new_session=True), root)
 
@@ -1492,7 +1492,7 @@ def _track(proc: subprocess.Popen, root: Path) -> subprocess.Popen:
     if brokers.closing:                              # end_all_runs may have looked just before: it starts nothing
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, signal.SIGKILL)
-        _wait_if_stopping()
+        wait_if_stopping()
     return proc
 
 
@@ -1508,16 +1508,21 @@ def _end_run(proc: subprocess.Popen, root: Path) -> None:
             _LIVE.pop(proc.pid, None)
 
 
+_TELLING = threading.RLock()     # held from when a reply's thread takes what it stopped until its journal says so
+
+
 def end_all_runs() -> None:
-    """Every run's agent, and the commands they had asked their brokers for, which are this process's children: they went
-    on after a restart of the API, with nobody to stop them. All at once, as launchd kills a service 5 seconds after its
+    """Every run's agent, and this process's other children: the commands they had asked their brokers for, on this Mac or
+    on a host, and the stages of a gate (a settle's, a coding handoff's). They went on after a restart of the API, with
+    nobody to stop them. All at once, as launchd kills a service 5 seconds after its
     SIGTERM. Then what slipped out of their groups (_end_run)."""
     from . import broker as brokers
     with _LIVE_LOCK:
         live = list(_LIVE.values())
     stopped = brokers.close_all()
     left = gate.stop_groups([p for p, _ in live]
-                            + [p for _, going in stopped for p in going if isinstance(p, subprocess.Popen)], kill_s=1)
+                            + [p for _, going in stopped for p in going if isinstance(p, subprocess.Popen)]
+                            + list(gate._STAGES), kill_s=1)
     if left:
         log(f"{len(left)} process(es) killed with the service, but not gone yet")
 
@@ -1532,11 +1537,13 @@ def end_all_runs() -> None:
     until = time.monotonic() + 1
     for t in telling:
         t.join(max(0.0, until - time.monotonic()))
+    if _TELLING.acquire(timeout=max(0.0, until - time.monotonic())):     # a reply that was just ending says its own
+        _TELLING.release()
     for proc, root in live:
         _end_run(proc, root)
 
 
-def _wait_if_stopping() -> None:
+def wait_if_stopping() -> None:
     """In a process that is being stopped, a reply's thread goes no further: it starts no agent, and settles nothing while
     what it had running may still write. What it changed is settled at the instance's next run (_reconcile)."""
     from . import broker as brokers
@@ -2937,14 +2944,16 @@ def _end_calls(name: str, root: Path, broker) -> None:
     """Before a settle: nothing the reply or run asked its broker for goes on writing under it (Broker.end_calls). The
     settle follows whatever happens here. What a command put in a session of its own is not looked for: that search can
     take half a minute (kill.end_left_in), and the operator's next message is waiting."""
-    _wait_if_stopping()
+    wait_if_stopping()
     try:
-        if left := broker.end_calls():
-            log(f"{name}: {len(left)} call(s) still running when the reply or run that asked for them ended, so stopped")
-            _tell_stopped(root, left, "when what I was doing ended")
+        broker.stop_calls()                          # what may take seconds, before the lock
+        with _TELLING:
+            if left := broker.end_calls():
+                log(f"{name}: {len(left)} call(s) still running when the reply or run that asked for them ended, so stopped")
+                _tell_stopped(root, left, "when what I was doing ended")
     except Exception as e:
         log(f"{name}: ending what the reply or run left running failed ({type(e).__name__}: {e})")
-    _wait_if_stopping()
+    wait_if_stopping()
 
 
 def _tell_stopped(root: Path, left: list[str], when: str) -> None:

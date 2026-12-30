@@ -280,6 +280,8 @@ class LateWritersTest(unittest.TestCase):
             t.start()
             t.join(0.3)
             popen.assert_not_called()
+            popen.return_value.pid = 10**6
+            self.addCleanup(runner._LIVE.pop, 10**6, None)       # no process: a later test's stop would signal that number
             broker.closing = False
             t.join(10)
             popen.assert_called_once()
@@ -292,6 +294,49 @@ class LateWritersTest(unittest.TestCase):
         self.stopping()
         with self.b._goes_on(going, "the command `sleep 60`"):
             self.assertEqual(going.wait(10), -signal.SIGKILL)
+
+    def test_a_command_on_a_host_ends_with_the_service_only(self):
+        """Bug guarded: ssh went on after a restart, and the instance was told nothing."""
+        going = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True)
+        self.addCleanup(going.wait)
+        self.addCleanup(going.kill)
+        with self.b._goes_on(going, "`make` on box (it may still be running there)", outlives=True):
+            self.assertEqual(self.b.end_calls(), [])                # the operator may have approved it for this once
+            self.assertIsNone(going.poll())
+            self.stopping()
+            runner.end_all_runs()
+        self.assertEqual(going.wait(10), -signal.SIGTERM)
+        self.assertIn("`make` on box (it may still be running there)", (self.root / "memory/journal.md").read_text())
+
+    def test_a_gate_ended_with_the_service_is_no_verdict(self):
+        """Bug guarded: a gate's stage outlived the service; ended with it, it must not count as a failed test."""
+        done: list = []
+        t = threading.Thread(target=lambda: done.append(gate._stage("x", ["/bin/sleep", "60"], 60)), daemon=True)
+        t.start()
+        self.assertTrue(wait_for(lambda: gate._STAGES))
+        stage = next(iter(gate._STAGES))
+        self.stopping()
+        runner.end_all_runs()
+        self.assertEqual(stage.wait(10), -signal.SIGTERM)
+        t.join(0.5)
+        self.assertEqual(done, [])                   # its thread waits for the end of the process
+        broker.closing = False
+        t.join(10)
+
+    def test_a_note_being_written_as_the_service_stops_is_waited_for(self):
+        """Bug guarded: a reply had taken what it stopped, and the service ended before its journal said so."""
+        at, said = threading.Event(), []
+
+        def slow(*a):
+            at.set()
+            time.sleep(0.4)
+            said.append(a[1])
+        with mock.patch.object(runner, "_tell_stopped", side_effect=slow), self.b._goes_on(object(), "x"):
+            self.settles()
+            self.assertTrue(at.wait(10))
+            self.stopping()
+            runner.end_all_runs()
+            self.assertEqual(said, [["x"]])
 
     def test_commands_that_cannot_be_killed_share_one_limit(self):
         """Bug guarded: each one stuck in the kernel added 10 s to the end of the reply."""
