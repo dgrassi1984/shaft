@@ -250,6 +250,18 @@ class VoiceApiTest(unittest.TestCase):
         self.assertEqual(got[-2][2]["reply_error"], {"message": "wisp stopped without answering (exit 0)",
                                                      "tools_ran": True, "kind": "interrupted"})
 
+    def test_a_spoken_reply_that_stops_before_answering_says_so_aloud(self):
+        """Bug guarded: the app says drafts, and not the answer after them: the operator heard "I will look again" and
+        never that the reply had stopped."""
+        for said in ([], [{"type": "content", "text": "I will look again."}]):
+            for ended_by in ("repeating", "steps"):
+                with self.subTest(said=bool(said), ended_by=ended_by):
+                    words = base.api.no_answer({"ended_by": ended_by})
+                    got = self.chat([*WEATHER[:6], *said, {"type": "turn_end", "steps": 4, "ended_by": ended_by}], voice=True)
+                    at = got.index(event(type="draft", text=words))
+                    self.assertEqual(got[at + 1:at + 3], [event(type="step_end", answer=True), [{"content": words}, None, {}]])
+                    self.assertEqual(got.count(event(type="step_end", answer=True)), 1)
+
     def test_drafts_of_a_call_cut_off_and_asked_again_are_closed_as_not_the_answer(self):
         """Bug guarded: the drafts of a model call cut off at max_tokens (discarded by llm._answer) left open, so the
         app took them for the start of the answer the second call then wrote again."""

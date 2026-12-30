@@ -9,6 +9,7 @@ import contextlib
 import io
 import json
 import os
+import queue
 import shutil
 import signal
 import subprocess
@@ -1568,6 +1569,20 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
         self.assertTrue(alive(pid))
         (self.root / ".tmp" / "working").unlink()
         self.assertEqual(self.content(self.turn([{"role": "user", "content": "next"}])), f"pid {pid} turn 3: next")
+
+
+class StoppedWarmTurnTest(unittest.TestCase):
+    def test_a_stopped_reply_is_kept_in_the_session_as_the_operator_heard_it(self):
+        """Bug guarded: the kept session was told that "I will look again" was the answer."""
+        for ended_by, words in (("answer", "It is sunny."), ("repeating", None), ("steps", None)):
+            def reply(request, on_event, on_start, cancelled):
+                for ev in ({"type": "content", "text": "It is sunny."}, {"type": "turn_end", "steps": 2, "ended_by": ended_by}):
+                    on_event(ev)
+            session, request = mock.Mock(reply=reply, model=None), {"voice": True, "messages": []}
+            with self.subTest(ended_by), mock.patch.object(api.Handler, "voice", mock.Mock(get=lambda *_a, **_k: session)):
+                api.Handler._warm_turn(mock.Mock(), "wisp", "t-1", request, {}, queue.Queue(), threading.Event(), threading.Event(),
+                                       [], threading.Event())
+                self.assertEqual(request["answer"], words or api.no_answer({"ended_by": ended_by}))
 
 
 class DeleteAndUpdateTest(WarmFixture, unittest.TestCase):

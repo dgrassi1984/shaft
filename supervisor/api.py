@@ -1231,6 +1231,8 @@ class Handler(BaseHTTPRequestHandler):
             if voice and ev.get("type") == "content":
                 said.append(ev["text"])
             if ev.get("type") == "turn_end":
+                if voice and ev.get("ended_by") not in (None, "answer"):       # the answer is what the operator is told
+                    said[:] = [no_answer(ev)]
                 answered.set()
             if ev.get("type") == "error":
                 errored.set()
@@ -1611,7 +1613,7 @@ class Handler(BaseHTTPRequestHandler):
                     narrated()
                 if t == "turn_end":
                     ended = ev
-                    if step and ev.get("ended_by") == "repeating":   # said before a call that was not run: no answer
+                    if step and ev.get("ended_by") not in (None, "answer"):   # said before a call that was not run: no answer
                         narrated()
                         if working:
                             event(type="said", text=working)
@@ -1653,6 +1655,9 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(_chunk(cid, model, {"content": "".join(step)}))
             if not content and not error and ended and ended.get("ended_by") not in (None, "answer"):
                 content = [no_answer(ended)]
+                if spoken:            # the apps say aloud what is written as a draft, and not the answer after it
+                    event(type="draft", text=content[0])
+                    event(type="step_end", answer=True)
                 if stream:
                     self.wfile.write(_chunk(cid, model, {"content": content[0]}))
             spent = self._timed(model, title, talk_id, channel, timing, answered=bool(content) and not error,
