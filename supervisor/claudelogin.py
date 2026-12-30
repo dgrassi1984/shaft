@@ -23,6 +23,7 @@ from . import claudecli, core, planchannel
 
 LIMIT_S = 600
 URL_WAIT_S = 20
+REAP_S = 10          # how long a killed child is waited for
 QUIET_S = 1
 CODE_DELAY_S = .5
 POLL_S = .1
@@ -125,7 +126,10 @@ def _child(argv, **kwargs):
         except PermissionError:
             if proc.poll() is None:
                 proc.kill()
-        proc.wait()
+        try:
+            proc.wait(REAP_S)
+        except subprocess.TimeoutExpired:   # stuck exiting in the kernel (seen 2026-12-30): not even SIGKILL ends that
+            core.log(f"Claude sign-in: its process {proc.pid} was killed but has not ended; going on without it.")
         for pipe in (proc.stdin, proc.stdout, proc.stderr):
             if pipe is not None:
                 pipe.close()
@@ -285,13 +289,21 @@ class Login:
             os.set_blocking(master, False)
             with _child([sys.executable, "-I", "-c", ATTACH_TTY, *argv], cwd=folder, env=env,
                         stdin=slave, stdout=slave, stderr=slave):
-                os.close(slave)
-                slave = None
-                return self._read_setup(row, master)
+                try:
+                    slave_fd, slave = slave, None
+                    os.close(slave_fd)
+                    return self._read_setup(row, master)
+                finally:
+                    # First, before _child waits: unread terminal output may keep the child from exiting while it is open.
+                    master_fd, master = master, None
+                    os.close(master_fd)
         finally:
-            if slave is not None:
-                os.close(slave)
-            os.close(master)
+            try:
+                if slave is not None:
+                    os.close(slave)
+            finally:
+                if master is not None:
+                    os.close(master)
 
     def _read_setup(self, row, master):
         output = bytearray()
