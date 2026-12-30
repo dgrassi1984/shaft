@@ -32,6 +32,21 @@ struct ReturnSendsPinTests {
         #expect(ios.prefix(400).contains("ComposerTextView("))
     }
 
+    @Test func onIOSQuestionAnswerBlocksTypingWhileSendWaitsForDictation() throws {
+        let field = try source("Platform/TextViews.swift")
+        let reply = field[try #require(field.range(of: "struct ReplyField: View {")).upperBound...]
+        #expect(reply.prefix(400).contains("@Environment(\\.isEnabled) private var isEnabled"))
+        let ios = reply[try #require(reply.range(of: "private var field: some View {\n        #if os(iOS)")).upperBound...]
+        #expect(ios.prefix(400).contains("isEditable: isEnabled"))
+
+        let update = field[try #require(field.range(of: "func updateUIView(_ view: ComposerUITextView, context: Context) {")).upperBound...]
+        #expect(update.prefix(250).contains("if view.isEditable != isEditable { view.isEditable = isEditable }"))
+        #expect(field.contains("@objc private func newLine() {\n        guard isEditable else { return }"))
+
+        let question = try source("Feed/QuestionCard.swift")
+        #expect(question.contains(".disabled(finishing)"))
+    }
+
     @Test func composerLetsTheEditorInsertTheNewline() throws {
         let composer = try source("Composer/ComposerView.swift")
         #expect(composer.contains(".returnSends("))

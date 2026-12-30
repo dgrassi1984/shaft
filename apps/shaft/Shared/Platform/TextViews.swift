@@ -26,6 +26,7 @@ struct ReplyField: View {
     var index = 0
     var send: () -> Void
     #if os(iOS)
+    @Environment(\.isEnabled) private var isEnabled
     @State private var height: CGFloat = 40
     #endif
 
@@ -37,7 +38,7 @@ struct ReplyField: View {
         #if os(iOS)
         // Not a TextField: a hardware Return ends its editing even when it is handled, and what is typed next is lost.
         ComposerTextView(text: $text, height: $height, placeholder: String(localized: placeholder), maxHeight: 180,
-                         focusRequest: 0, onKey: { _ in send() })
+                         focusRequest: 0, isEditable: isEnabled, onKey: { _ in send() })
             .frame(height: height)
             .padding(.horizontal, -Design.Composer.horizontalInset)       // its text starts where a TextField's does
             .padding(.vertical, -Design.Composer.textInset)
@@ -99,12 +100,15 @@ struct ComposerTextView: UIViewRepresentable {
     var placeholder: String
     var maxHeight: CGFloat
     var focusRequest: Int
+    /// Whether the user can edit the text.
+    var isEditable = true
     var onKey: (ComposerKey) -> Void
     /// nil: the field takes no attachments, and every paste is plain text.
     var onPaste: (([NSItemProvider]) -> Void)?
 
     func makeUIView(context: Context) -> ComposerUITextView {
         let view = ComposerUITextView()
+        if !isEditable { view.isEditable = false }
         view.delegate = context.coordinator
         view.font = .preferredFont(forTextStyle: .body)
         view.adjustsFontForContentSizeCategory = true
@@ -123,6 +127,7 @@ struct ComposerTextView: UIViewRepresentable {
 
     func updateUIView(_ view: ComposerUITextView, context: Context) {
         context.coordinator.parent = self
+        if view.isEditable != isEditable { view.isEditable = isEditable }
         if view.text != text {
             view.text = text
         }
@@ -275,6 +280,7 @@ final class ComposerUITextView: UITextView {
     }
 
     @objc private func newLine() {
+        guard isEditable else { return }
         insertText("\n")
     }
 
