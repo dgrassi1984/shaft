@@ -204,7 +204,9 @@ struct SpokenTimeline: Sendable {
             let text = heard[word]
             let matches = text == spoken.text || (!event.isFinal && word == heard.count - 1 && spoken.text.hasPrefix(text)
                 && text != "no" && !VoiceTurn.isStopWord(text) && VoiceTurn.addsToReply(text) != true)
-            return matches && (heard.count > 1 || spoken.spread <= Self.loneSpread) && spoken.isHeard(in: moment(word))
+            // Alone, one people interrupt with is its own only where it is known on which side of a hold it was played.
+            let known = spoken.spread <= Self.loneSpread && (spoken.times.count == 1 || !Self.isYoursAlways(text))
+            return matches && (heard.count > 1 || known) && spoken.isHeard(in: moment(word))
         }
         // The longest run of heard words found in the played ones in the same order.
         var best = [[(count: Int, lags: [TimeInterval])]](
@@ -241,7 +243,9 @@ struct SpokenTimeline: Sendable {
         match.otherIndices.reverse()
         let names = SpokenValues.names(in: text)
         let isYours = heard.indices.map { names[$0] || Self.isYoursAlways(heard[$0]) }
-        if match.otherIndices.count == 1, let word = match.otherIndices.first, !isYours[word] {
+        // Not where the words around it are also played one right after the other: it may have been added between them.
+        if match.otherIndices.count == 1, let word = match.otherIndices.first, !isYours[word], word > 0, word < heard.count - 1,
+           !played.indices.dropLast().contains(where: { canBe(word - 1, played[$0]) && canBe(word + 1, played[$0 + 1]) }) {
             match.misheard = Self.isMisheard(heard[word], as: played, after: pairs[word - 1], before: pairs[word + 1]) {
                 played[$0].isHeard(in: moment(word))
             }
@@ -281,9 +285,11 @@ struct SpokenTimeline: Sendable {
     private static func isMisheard(_ word: String, as played: [Played], after: Int?, before: Int?,
                                    inTime: (_ played: Int) -> Bool) -> Bool {
         guard let after, let before, before - after > 1 else { return false }
-        let due = after + 1..<before
+        let due = after + 1..<before, own = played[due].map(\.text).joined()
+        // Only its beginning differs: "impossibile" over "possibile".
+        guard !word.hasSuffix(own), !own.hasSuffix(word) else { return false }
         return !played[due].contains(where: \.isValue) && due.allSatisfy(inTime)
-            && areAlike(letters([word]), letters(played[due].map(\.text)))
+            && areAlike(letters([word]), letters([own]))
     }
 
     private static func isYoursAlways(_ word: String) -> Bool {
@@ -291,9 +297,11 @@ struct SpokenTimeline: Sendable {
             || SpokenValues.isValue(word)
     }
 
-    /// The "t" of "can't" and the "pm" of "9 pm" alone would pass for a noise, and are what changes the sentence.
+    /// The "t" of "can't" and the "pm" or "p.m." of "9 pm" alone would pass for a noise, and are what changes the sentence.
     private static func whole(_ heard: [String], _ index: Int) -> String {
-        ["t", "am", "pm"].contains(heard[index]) && index > 0 ? heard[index - 1] + heard[index] : heard[index]
+        let word = heard[index]
+        if word == "m", index > 1, ["a", "p"].contains(heard[index - 1]) { return heard[index - 2] + heard[index - 1] + word }
+        return ["t", "am", "pm"].contains(word) && index > 0 ? heard[index - 1] + word : word
     }
 
     private static func letters(_ words: some Sequence<String>) -> [Character] {

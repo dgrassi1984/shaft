@@ -5,8 +5,10 @@ import Foundation
 enum SpokenValues {
     static func isValue(_ word: String) -> Bool {
         let plain = word.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+        if plain.count > 3, plain.hasSuffix("s"), isValue(String(plain.dropLast())) { return true }      // "two fifths"
+        if plain.count > 4, plain.last == "i" || plain.last == "e", others.contains(plain.dropLast() + "o") { return true }   // "tre quarti"
         return plain.contains(where: \.isNumber) || others.contains(plain) || isNumber(plain)
-            || ["esimo", "esima", "teenth", "tieth"].contains { plain.hasSuffix($0) }
+            || ["esimo", "esima", "esimi", "esime", "teenth", "tieth"].contains { plain.hasSuffix($0) }
     }
 
     /// Written with a capital, and not the first word: a name. One flag for each word of `text` as `VoiceTurn.normalized` has
@@ -41,13 +43,14 @@ enum SpokenValues {
 
     private static let others: Set<String> = Set("""
         primo prima secondo seconda terzo terza quarto quarta quinto quinta sesto sesta settimo settima ottavo ottava nono nona
-        decimo decima ultimo ultima first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth hundredth last quarter double doppio twice triple triplo dozen dozzina
+        decimo decima ultimo ultima first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth hundredth thousandth millionth billionth last quarter double doppio twice triple triplo dozen dozzina meta
         lunedi martedi mercoledi giovedi venerdi sabato domenica
         monday tuesday wednesday thursday friday saturday sunday
         gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre
         january february march april may june july august september october november december
-        ieri oggi domani dopodomani stamattina stamani stasera stanotte mattina mattino pomeriggio sera notte mezzogiorno mezzanotte
+        ieri oggi domani dopodomani stamattina stamani stamane domattina stasera stanotte mattina mattino pomeriggio sera notte mezzogiorno mezzanotte
         yesterday today tomorrow tonight morning afternoon evening night noon midday midnight am pm
+        alba tramonto dawn dusk sunrise sunset
         non mai senza niente nessun nessuno nessuna nulla mica neanche nemmeno neppure
         not never without none nothing nobody nowhere neither nor cannot t
         """.split(whereSeparator: \.isWhitespace).map(String.init))

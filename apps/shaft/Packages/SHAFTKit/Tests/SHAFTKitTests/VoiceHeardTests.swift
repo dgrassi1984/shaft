@@ -398,11 +398,18 @@ struct VoiceEchoTests {
         ("Go anywhere immediately after the end of the call.", "go nowhere immediately", "go nowhere immediately"),
         ("Please call: Mario now or later this week.", "call: Marco now", "call: Marco now"),
         ("It will be there at 9 am with all the others.", "there at 9 pm", "pm"),
+        ("We meet there at 9 am with all the others.", "there at 9 p.m.", "p.m."),
+        ("At sunrise tomorrow we leave with all the others.", "at sunset tomorrow", "at sunset tomorrow"),
+        ("Three fifths remain after the first round of cuts.", "three sixths remain", "three sixths remain"),
+        ("Domani è possibile venire con tutti gli altri.", "è impossibile venire", "è impossibile venire"),
+        ("Sono i quarti giorni di fila con la pioggia.", "i quinti giorni", "i quinti giorni"),
+        ("We go to work to help all of the others.", "go toward to", "go toward to"),
         // One wrong word in four or more.
         ("Vengo oggi alle 19:30 con tutti i colleghi del gruppo.", "oggi alle 18:30", "18:30"),
         ("Vengo oggi alle nove e mezza con tutti i colleghi.", "oggi alle otto e mezza con", "otto e mezza con"),
-        ("Allora oggi preparo la cena per tutti i colleghi.", "oggi preparo la cena domani", "domani")])
-    func aCorrectionIsSent(playing: String, said: String, sent: String) {
+        ("Allora oggi preparo la cena per tutti i colleghi.", "oggi preparo la cena domani", "domani")] as [(playing: String, said: String, sent: String)])
+    func aCorrectionIsSent(_ row: (playing: String, said: String, sent: String)) {
+        let (playing, said, sent) = row
         for words in [false, true] {
             var turn = asked()
             _ = turn.run(draft(playing, 2), stepEnd(2.1), .speechStarted(id: 1, at: 3))
@@ -476,6 +483,15 @@ struct VoiceEchoTests {
         timeline.finished(1, at: 13.5)
         let event = TranscriptEvent(text: "three four", isFinal: true, at: 14, audio: 12.5...13.1)
         #expect(timeline.match(event, text: event.text).isEcho)
+    }
+
+    /// "No" said just after the speech went on is yours, though the speech said its own near the hold.
+    @Test func aNoRightAfterAHoldIsYours() {
+        var timeline = SpokenTimeline()
+        timeline.started(1, text: "Tomorrow, no trains are running.", at: 3)
+        timeline.hold(true, at: 3.8)
+        timeline.hold(false, at: 6.8)
+        #expect(!timeline.match(TranscriptEvent(text: "no", isFinal: true, at: 7.4, audio: 6.9...7.1), text: "no").isEcho)
     }
 
     /// Bug: after a hold, the words near it were taken as played after it when they were played before: at the usual
