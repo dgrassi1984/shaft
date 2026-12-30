@@ -16,7 +16,7 @@ enum MeetingMicrophoneAlert: Equatable {
         case .switched(let to, _): "Now recording from \(to)"
         case .paused: "Recording is paused"
         case .silent(let name): "\(name) is silent"
-        case .refused: "The microphone was not changed"
+        case .refused: "The microphone you chose is not in use"
         }
     }
 

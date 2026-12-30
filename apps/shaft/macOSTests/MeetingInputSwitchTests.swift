@@ -432,6 +432,40 @@ final class MeetingInputSwitchTests: XCTestCase {
         XCTAssertEqual(live.microphone, airPods)
         XCTAssertTrue(warnings["switch"]?.contains("USB Microphone") == true)
         XCTAssertEqual(changes.last?.chosenUID, .some(nil))
+        hear(live, mic: 0.1)
+        onControl { capture.tick() }
+        XCTAssertNil(warnings["device"])
+        XCTAssertTrue(warnings["switch"]?.contains("goes on from \"AirPods\"") == true, "who records now is not said")
+    }
+
+    /// Review 2026-12-30: retries while paused counted against the closed input, and it stayed excluded once it worked again.
+    func testAMicrophoneThatWorksAgainIsUsedHoweverLongThePause() throws {
+        try record(chosen: "usb")
+        audio.broken = ["airpods", "usb", builtIn.uid]
+        for _ in 0..<4 { onControl { capture.rebuild(reason: "no-callbacks 2 s") } }
+        audio.broken = ["airpods", builtIn.uid]
+        onControl { capture.rebuild(reason: "no-callbacks 2 s") }
+        hear(live, mic: 0.1)
+        XCTAssertEqual(live.microphone, usb)
+        XCTAssertTrue(onControl { capture.running })
+    }
+
+    func testAMissingChoiceThatComesBackAndLeavesAgainIsAnswered() throws {
+        try record(chosen: "gone")
+        hear(live, mic: 0.1, system: 0.1)
+        let desk = MeetingMicrophone(uid: "gone", name: "Desk Microphone")
+        audio.set {
+            $0.microphones.append(desk)
+            $0.devices["gone"] = 40
+        }
+        capture.choose("gone", name: desk.name)
+        XCTAssertEqual(pending?.microphone, desk)
+        leave("gone")
+        capture.lastCallback.store(mach_absolute_time(), ordering: .relaxed)
+        onControl { capture.reconsider(cause: nil) }
+        XCTAssertEqual(live.microphone, airPods)
+        XCTAssertTrue(warnings["switch"]?.contains("Desk Microphone") == true)
+        XCTAssertEqual(changes.last?.chosenUID, "gone")
     }
 
     func testChoosingSystemDefaultWhilePausedIsAnswered() throws {
