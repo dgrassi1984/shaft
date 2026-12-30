@@ -214,6 +214,13 @@ class NamedPushTest(PushTest):
             self.assertEqual(self.shown(instance="wisp", event=event), [text])
         self.assertEqual(self.shown(instance="wisp", event="0" * 16), [])     # never another message's text
 
+    def test_a_lost_push_does_not_change_what_the_next_one_shows(self):
+        lost, second = (p["event"] for p in self.two())       # the first never reached the phone: nothing fetched it
+        self.assertEqual(self.shown(instance="wisp", event=second), ["Second"])
+        self.assertEqual([e["event"] for e in webpush._queue()["phone"]["pending"]], [lost])
+        self.assertEqual(self.shown(instance="wisp", event=second), ["Second"])
+        self.assertEqual(self.shown(instance="wisp", event=lost), ["First, about the secret plan"])   # it came late
+
     def test_an_older_app_that_took_them_all_leaves_a_newer_request_its_own(self):
         first, _ = (p["event"] for p in self.two())
         self.assertEqual(len(self.shown(instance="wisp")), 2)

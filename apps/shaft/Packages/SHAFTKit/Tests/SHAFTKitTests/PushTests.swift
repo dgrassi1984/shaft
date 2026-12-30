@@ -193,6 +193,29 @@ struct NotificationContentTests {
         }
     }
 
+    /// The first push never reached the device, so its event is still queued when the second one asks.
+    @Test func aPushAfterALostOneShowsItsOwnReply() async throws {
+        let server = StubServer { request in
+            // The server's answer to a named event, with the lost one still queued beside it.
+            let id = request.query("event") ?? "none"
+            let body = id == "0000000000000002" ? "Second reply" : "First reply"
+            return .json(200, """
+                {"events":[{"title":"Reply","body":"\(body)","url":"/i/example/chat?id=web-a","tag":"example",
+                "instance":"example","cid":"web-a","event":"\(id)"}],"badge":2}
+                """)
+        }
+        let store = MemoryCredentialStore(server.credential)
+        for (id, body) in [("0000000000000002", "Second reply"), ("0000000000000001", "First reply")] {   // it came late
+            let filled = await NotificationContent.fetch(instance: "example", cid: "web-a", event: id, store: store,
+                                                         session: server.session)
+            #expect(filled?.body == body)
+        }
+        // An answer that still holds both: the second shows its own, not the one that was lost.
+        let latest = try JSONDecoder().decode(PushLatest.self, from: Data(Self.namedReplies.utf8))
+        #expect(NotificationContent.choose(latest, instance: "example", cid: "web-a",
+                                           event: "0000000000000002")?.body == "Second reply")
+    }
+
     @Test func aMissingNamedEventLeavesTheTitleAlone() throws {
         let latest = try JSONDecoder().decode(PushLatest.self, from: Data(Self.namedReplies.utf8))
         #expect(NotificationContent.choose(latest, instance: "example", cid: "web-a",
