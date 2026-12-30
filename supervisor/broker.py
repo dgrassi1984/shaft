@@ -733,6 +733,14 @@ class ChatMarked(Exception):
 GCHAT_ERROR_ROOM = 100
 
 
+class Late(RuntimeError):
+    """A call went on after the reply, or run, that made it had ended: what it would still write is not written."""
+
+
+_late = threading.RLock()       # held to start a command or write what is gated, and to end them all (Broker.end_calls)
+_asked_in: contextvars.ContextVar[int | None] = contextvars.ContextVar("asked_in", default=None)   # Broker.era of a call
+
+
 def _gchat_capped(result: dict) -> dict:
     """Ruling R23, the one choke point for the Chat tools' output: a result is cut at gchat.PAGE_CHARS, an error at
     PAGE_CHARS less GCHAT_ERROR_ROOM, at its end, ending `[cut at 6,000 characters]`. Past 6,000 characters the
@@ -1934,9 +1942,11 @@ class Broker:
                 from . import cloudllm, ledger
                 token = ledger.charges.set(broker._project_charges)
                 source = cloudllm.usage_source.set(broker.usage_source())
+                era = _asked_in.set(broker.era)
                 try:
                     return self._post()
                 finally:
+                    _asked_in.reset(era)
                     cloudllm.usage_source.reset(source)
                     ledger.charges.reset(token)
 
@@ -2195,7 +2205,47 @@ class Broker:
     def port(self) -> int:
         return self.server.server_address[1] if self.server else 0
 
+    era = 0                     # one more at each end of a reply or run (end_calls)
+
+    @contextlib.contextmanager
+    def _still_asked(self):
+        """To start a command, or write what the gate checks: never once the reply that asked for it has ended."""
+        with _late:
+            if (era := _asked_in.get()) is not None and era != self.era:
+                raise Late("the reply or run that asked for this has ended; nothing was done")
+            yield
+
+    def end_calls(self) -> list[str]:
+        """Before what a reply or run changed is settled, end what it left running here, and say what that was. Its
+        agent waits 120 s for a tool and a Stop does not wait at all, but a `run` goes on for up to 300 s, and it is
+        this process's child, not the agent's: it wrote the instance's code while the next run's gate tested it, and
+        that newer version was put back (_check_kept, _put_back). A command is stopped, never waited for: the operator's
+        next message is waiting. A coding handoff goes on, and applies nothing."""
+        from .gate import stop_group
+        with _late:
+            self.era += 1
+            going = getattr(self, "_going", {})
+            commands = [(p, what) for p, what in going.items() if isinstance(p, subprocess.Popen)]
+            left = list(going.values())
+            going.clear()
+        for proc, _ in commands:
+            stop_group(proc)
+        self.left_running = getattr(self, "left_running", []) + left       # until the settle says it (runner._end_calls)
+        return left
+
+    @contextlib.contextmanager
+    def _goes_on(self, key, what: str):
+        going = self.__dict__.setdefault("_going", {})
+        with _late:
+            going[key] = what
+        try:
+            yield
+        finally:
+            with _late:
+                going.pop(key, None)
+
     def stop(self) -> None:
+        self.end_calls()
         if (stop := getattr(self, "_ledger_stop", None)) is not None:
             stop.set()
             self._ledger_stop = None
@@ -3863,9 +3913,16 @@ class Broker:
             resource.setrlimit(resource.RLIMIT_FSIZE, (RUN_MAX_FILE_BYTES, RUN_MAX_FILE_BYTES))
 
         started = time.monotonic()
-        proc = subprocess.Popen(sandbox.wrap(Path(prof), ["/bin/zsh", "-f", "-c", command]), cwd=workdir, env=env,
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                start_new_session=True, preexec_fn=limits)
+        going = contextlib.ExitStack()
+        try:
+            with self._still_asked():
+                proc = subprocess.Popen(sandbox.wrap(Path(prof), ["/bin/zsh", "-f", "-c", command]), cwd=workdir, env=env,
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        text=True, start_new_session=True, preexec_fn=limits)
+                going.enter_context(self._goes_on(proc, "the command `" + " ".join(command.split())[:120] + "`"))
+        except BaseException:
+            os.unlink(prof)
+            raise
         try:
             out, err = proc.communicate(timeout=timeout_s)
             status = f"exit {proc.returncode}"
@@ -3878,6 +3935,7 @@ class Broker:
         finally:
             from .gate import stop_group
             stop_group(proc)   # and on every other way out: nothing it put in the background outlives it (B9)
+            going.close()
             os.unlink(prof)
         _shutil.rmtree(home / ".cache", ignore_errors=True)
         return self._run_result(root, f"{status} · {time.monotonic() - started:.1f} s",
@@ -3948,8 +4006,9 @@ class Broker:
         if len(task.strip()) < 20:
             raise ValueError("describe the task: what to change and why")
         try:
-            r = coder.delegate(self.root, self.name, task)
-        except coder.CoderError as e:
+            with self._goes_on(object(), "a coding handoff (nothing of it is applied)"):
+                r = coder.delegate(self.root, self.name, task, self._still_asked)
+        except (coder.CoderError, Late) as e:
             self.handoffs.append({"task": task, "applied": False, "error": str(e)})
             raise
         r["task"] = task
@@ -4565,7 +4624,7 @@ class Broker:
         key, value = str(key).strip(), str(value)
         new = config_set_line(key, value)
         path = contained(self._root(), "config.env")
-        with config_lock(path):                      # the operator may be writing it too (shaft config, the web UI)
+        with config_lock(path), self._still_asked():     # the operator may be writing it too (shaft config, the web UI)
             text = safe_read(self._root(), "config.env", "")
             old = config_line(text, key)
             safe_write(self._root(), "config.env", config_with(text, key, new))
