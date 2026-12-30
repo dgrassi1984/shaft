@@ -9,18 +9,10 @@ enum SpokenValues {
             || ["esimo", "esima", "teenth", "tieth"].contains { plain.hasSuffix($0) }
     }
 
-    /// Written with a capital where no sentence begins: a name. One flag for each word of `text` as `VoiceTurn.normalized`
-    /// has them. A letter alone ("I") is none.
+    /// Written with a capital, and not the first word: a name. One flag for each word of `text` as `VoiceTurn.normalized` has
+    /// them ("d'Anna" is two). A letter alone ("I") is none.
     static func names(in text: String) -> [Bool] {
-        var begins = true, flags: [Bool] = []
-        for token in text.split(whereSeparator: \.isWhitespace) {
-            let word = token.drop { !$0.isLetter && !$0.isNumber }
-            for part in token.split(whereSeparator: { !$0.isLetter && !$0.isNumber }) {      // "d'Anna" is two
-                flags.append(part.count > 1 && part.first?.isUppercase == true && (!begins || part.startIndex > word.startIndex))
-            }
-            if !word.isEmpty { begins = token.last.map { ".!?…:".contains($0) } ?? false }
-        }
-        return flags
+        text.split { !$0.isLetter && !$0.isNumber }.enumerated().map { $0 > 0 && $1.count > 1 && $1.first?.isUppercase == true }
     }
 
     /// Made of number words alone, as Italian writes them together ("ventitre", "duecentotrenta"). "Un" and "una" are articles.
@@ -49,14 +41,14 @@ enum SpokenValues {
 
     private static let others: Set<String> = Set("""
         primo prima secondo seconda terzo terza quarto quarta quinto quinta sesto sesta settimo settima ottavo ottava nono nona
-        decimo decima ultimo ultima first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth hundredth last quarter double doppio
+        decimo decima ultimo ultima first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth hundredth last quarter double doppio twice triple triplo dozen dozzina
         lunedi martedi mercoledi giovedi venerdi sabato domenica
         monday tuesday wednesday thursday friday saturday sunday
         gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre
         january february march april may june july august september october november december
         ieri oggi domani dopodomani stamattina stamani stasera stanotte mattina mattino pomeriggio sera notte mezzogiorno mezzanotte
         yesterday today tomorrow tonight morning afternoon evening night noon midday midnight am pm
-        non mai senza niente nessuno nessuna nulla mica neanche nemmeno neppure
-        not never without none nothing nobody neither nor cannot t
+        non mai senza niente nessun nessuno nessuna nulla mica neanche nemmeno neppure
+        not never without none nothing nobody nowhere neither nor cannot t
         """.split(whereSeparator: \.isWhitespace).map(String.init))
 }

@@ -71,27 +71,20 @@ struct SpokenTimeline: Sendable {
         var endsInCommand = false
         /// From a word being played to being heard, in the middle of the matched ones.
         var lag: TimeInterval?
-        /// Words outside the matched subsequence, and the longest consecutive run of them, its own misheard left out.
+        /// Words outside the matched subsequence, and the longest consecutive run of them.
         var others: [String] = []
         /// Those of them that are not the beginning or the end of a longer word playing then either: how a leak is often
-        /// misheard ("mor" for "morbido"). A word people interrupt with, or a number, always counts.
+        /// misheard ("mor" for "morbido"). One that is surely yours (`isYoursAlways`) always counts.
         var strangers: [String] = []
         /// Those that may be the same word being played, though it is not known closely enough when it was.
         var doubtful: Set<String> = []
         var longestOther = 0
         var otherIndices: [Int] = []
-        /// Those of them that are its own words misheard (`misheard`).
-        var garbled: Set<Int> = []
+        /// The one word outside is its own, misheard (`isMisheard`).
+        var misheard = false
 
-        /// One of the others is surely not its own: heard before or after all of its own (a correction comes last), or one
-        /// that changes what was said (`isYoursAlways`, `SpokenValues`), in either's words.
-        var hasYours = false
-
-        /// Its own voice: every word matched or misheard, or one wrong in four or more, between its own (a leak is faint).
-        var isEcho: Bool {
-            matched > 0 && !endsInCommand
-                && (matched + garbled.count == words || words >= 4 && words - matched == 1 && !hasYours)
-        }
+        /// Its own voice: every word matched, but for one misheard.
+        var isEcho: Bool { matched > 0 && !endsInCommand && (matched == words || misheard) }
     }
 
     private var utterances: [Utterance] = []
@@ -248,11 +241,13 @@ struct SpokenTimeline: Sendable {
         match.otherIndices.reverse()
         let names = SpokenValues.names(in: text)
         let isYours = heard.indices.map { names[$0] || Self.isYoursAlways(heard[$0]) }
-        (match.garbled, match.hasYours) = Self.misheard(heard, isYours: isYours, as: played, pairs: pairs) {
-            played[$1].isHeard(in: moment($0))
+        if match.otherIndices.count == 1, let word = match.otherIndices.first, !isYours[word] {
+            match.misheard = Self.isMisheard(heard[word], as: played, after: pairs[word - 1], before: pairs[word + 1]) {
+                played[$0].isHeard(in: moment(word))
+            }
         }
         var run = 0, last = -2
-        for index in match.otherIndices where !match.garbled.contains(index) {
+        for index in match.otherIndices {
             run = index == last + 1 ? run + 1 : 1
             last = index
             match.longestOther = max(match.longestOther, run)
@@ -279,34 +274,16 @@ struct SpokenTimeline: Sendable {
         return match
     }
 
-    /// The words heard that are its own, misheard: words of its own were due there, its own were heard right on both sides,
-    /// and more than half of the letters are the same ("la visione con" while it says "la riunione con"). With nothing of
-    /// its own after them they are yours: a correction comes last. So is a word that changes what was said, in either's words
-    /// ("martedì" over "mercoledì"), a command, and one with nothing of its own left out there.
-    /// Three or more together are not one leak misheard. `yours`: one of those not misheard is surely no leak (`Match.hasYours`).
-    private static func misheard(_ heard: [String], isYours: [Bool], as played: [Played], pairs: [Int: Int],
-                                 inTime: (_ word: Int, _ played: Int) -> Bool) -> (garbled: Set<Int>, yours: Bool) {
-        var garbled: Set<Int> = [], yours = false, first = 0
-        while first < heard.count {
-            guard pairs[first] == nil else { first += 1; continue }
-            var end = first + 1                                    // heard[first..<end]: none of them matched
-            while end < heard.count, pairs[end] == nil { end += 1 }
-            defer { first = end }
-            guard let before = pairs[first - 1], let after = pairs[end], end - first <= 2, !isYours[first..<end].contains(true),
-                  !played[before + 1..<after].contains(where: \.isValue) else { yours = true; continue }
-            let due = before + 1..<after, letters = Self.letters(heard[first..<end])
-            func isAlike(_ words: Range<Int>) -> Bool {
-                inTime(first, words.lowerBound) && inTime(end - 1, words.upperBound - 1)
-                    && (first..<end).allSatisfy { word in words.contains { inTime(word, $0) } }
-                    && areAlike(letters, Self.letters(played[words].map(\.text)))
-            }
-            // Next to the word heard right before them, or to the one after: some between may not have been heard at all.
-            let near = due.prefix(2 * letters.count), far = due.suffix(2 * letters.count)      // more words are never alike
-            if near.contains(where: { isAlike(due.lowerBound..<$0 + 1) }) || far.contains(where: { isAlike($0..<due.upperBound) }) {
-                garbled.formUnion(first..<end)
-            }
-        }
-        return (garbled, yours)
+    /// The one word heard that is not among its own is one of them misheard: it was heard between two of its own, and what was
+    /// due there was played then and has more than half of its letters ("la visione con" while it says "la riunione con").
+    /// With nothing of its own after it, it is yours: a correction comes last. So it is where nothing was due, and where a
+    /// word that changes what is said is heard or due (`isYoursAlways`: "martedì" over "mercoledì").
+    private static func isMisheard(_ word: String, as played: [Played], after: Int?, before: Int?,
+                                   inTime: (_ played: Int) -> Bool) -> Bool {
+        guard let after, let before, before - after > 1 else { return false }
+        let due = after + 1..<before
+        return !played[due].contains(where: \.isValue) && due.allSatisfy(inTime)
+            && areAlike(letters([word]), letters(played[due].map(\.text)))
     }
 
     private static func isYoursAlways(_ word: String) -> Bool {
@@ -314,9 +291,9 @@ struct SpokenTimeline: Sendable {
             || SpokenValues.isValue(word)
     }
 
-    /// The "t" of "can't" alone would pass for a noise, and is what changes the sentence.
+    /// The "t" of "can't" and the "pm" of "9 pm" alone would pass for a noise, and are what changes the sentence.
     private static func whole(_ heard: [String], _ index: Int) -> String {
-        heard[index] == "t" && index > 0 ? heard[index - 1] + "t" : heard[index]
+        ["t", "am", "pm"].contains(heard[index]) && index > 0 ? heard[index - 1] + heard[index] : heard[index]
     }
 
     private static func letters(_ words: some Sequence<String>) -> [Character] {

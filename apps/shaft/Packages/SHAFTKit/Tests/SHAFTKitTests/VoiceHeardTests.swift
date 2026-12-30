@@ -334,7 +334,7 @@ struct VoiceEchoTests {
 
     /// Bug: one of its own words misheard, among others heard right, was enough to stop the reply and become a turn.
     @Test(arguments: [("La visione con", 3.8...5.2), ("riunione con il grippo alle", 3.9...6),
-                      ("hai la riunione col grippo alle", 3.4...6)] as [(String, ClosedRange<TimeInterval>)])
+                      ("hai la riunione col gruppo alle", 3.4...6)] as [(String, ClosedRange<TimeInterval>)])
     func itsOwnWordsMisheardStopNothing(text: String, audio: ClosedRange<TimeInterval>) {
         var turn = speaking()
         #expect(turn.run(heard(text, audio, final: true, late: 1.5), .tick(at: 9), .tick(at: 12)) == [])
@@ -365,7 +365,8 @@ struct VoiceEchoTests {
     }
 
     /// Yours stay yours beside its own: other words, words people interrupt with, words it left no place for.
-    @Test(arguments: ["la sospendi con", "la no con", "la aspetta con", "la riunione spostala", "riunione lunga con"])
+    @Test(arguments: ["la sospendi con", "la no con", "la aspetta con", "la riunione spostala", "riunione lunga con",
+                      "hai la riunione lunga con il", "hai la sospendi con il gruppo", "la visione con il grippo alle"])
     func yourWordsAmongItsOwnStopIt(text: String) {
         var turn = speaking()
         #expect(turn.run(heard(text, 3.6...5.2, final: true)).contains(.stopSpeaking))
@@ -393,6 +394,10 @@ struct VoiceEchoTests {
         ("Go up to the eleventh floor and ring the bell.", "the twelfth floor", "the twelfth floor"),
         ("You can call Anna now if you still want to.", "call Ann now", "call Ann now"),
         ("Vengo oggi alle 19:30 con tutti i colleghi del gruppo.", "oggi alle 19:45", "19:45"),
+        ("Book cheaper rooms for tomorrow and tell the others.", "book much cheaper rooms", "book much cheaper rooms"),
+        ("Go anywhere immediately after the end of the call.", "go nowhere immediately", "go nowhere immediately"),
+        ("Please call: Mario now or later this week.", "call: Marco now", "call: Marco now"),
+        ("It will be there at 9 am with all the others.", "there at 9 pm", "pm"),
         // One wrong word in four or more.
         ("Vengo oggi alle 19:30 con tutti i colleghi del gruppo.", "oggi alle 18:30", "18:30"),
         ("Vengo oggi alle nove e mezza con tutti i colleghi.", "oggi alle otto e mezza con", "otto e mezza con"),
@@ -424,9 +429,8 @@ struct VoiceEchoTests {
         for word in ["una", "un", "visione", "riunione", "ottone", "treno", "settore", "often", "tent", "once", "vista"] {
             #expect(!SpokenValues.isValue(word), "\(word)")
         }
-        #expect(SpokenValues.names(in: "Il treno per Milano. Parte ora, dice Anna: I go") ==
-            [false, false, false, true, false, false, false, true, false, false])
-        #expect(SpokenValues.names(in: "L'Aquila è la città d'Anna") == [false, true, false, false, false, false, true])
+        #expect(SpokenValues.names(in: "Il treno per Milano. Parte alle 19:30, dice d'Anna: I go") ==
+            [false, false, false, true, true, false, false, false, false, false, true, false, false])
     }
 
     @Test func anotherNumberIsNotAMisheardOne() {
