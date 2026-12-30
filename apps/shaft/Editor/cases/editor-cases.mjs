@@ -1196,6 +1196,30 @@ test('a line just opened is not taken away by a version put in', async () => {
   });
 });
 
+// The bug: with the caret on a line just opened the page refused the text as saved, and Discard went back to before Edit.
+test('after Edit is left on a new line, Discard goes back to what was saved', async () => {
+  for (const mode of ['suggest', 'view']) await hosted(async ({ window, bridge, encode, held }) => {
+    await bridge.load(encode('Sage.\n'), 1, 'edit');
+    const view = window.document.querySelector('.ProseMirror');
+    const enter = async at => {
+      view.focus();
+      window.getSelection().collapse([...view.querySelectorAll('p')].at(-1).firstChild, at);
+      window.document.dispatchEvent(new window.Event('selectionchange'));
+      await new Promise(resolve => setTimeout(resolve, 60));
+      view.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+    };
+    await enter(2);
+    await enter(3);
+    const saved = held();
+    assert.equal(saved, 'Sa\n\nge.\n');
+    assert.equal(await bridge.load(encode(saved), 1, 'edit', true, 0, encode(saved)), false);  // in Edit the line stays
+    bridge.setMode(mode);
+    assert.equal(await bridge.load(encode(saved), 1, mode, true, 0, encode(saved)), true);
+    bridge.discard();
+    assert.equal(held(), saved);
+  });
+});
+
 test('a version that is in is said to be, whatever fails after', async () => {
   await hosted(async ({ window, bridge, encode, held, count }) => {
     await bridge.load(encode('Sage.\n'), 1, 'edit');
