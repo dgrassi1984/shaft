@@ -48,6 +48,32 @@ class GateTest(unittest.TestCase):
         self.assertEqual(gate.snapshot(self.root), before)
         self.assertFalse((self.root / "shaft" / "new.py").exists())
 
+    def test_a_file_that_became_a_folder_and_a_folder_that_became_a_file_are_put_back(self):
+        """Bug guarded: the file was put back before the folder's own files were gone, which stopped the whole restore."""
+        before = gate.snapshot(self.root)
+        code = self.root / "shaft" / "a.py"
+        code.unlink()
+        (code / "deep" / "__pycache__").mkdir(parents=True)
+        (code / "deep" / "x.py").write_text("X = 1\n")
+        (code / "deep" / "__pycache__" / "x.pyc").write_bytes(b"x")
+        gate.restore(self.root, before, gate.changed(before, gate.snapshot(self.root)))
+        self.assertEqual(gate.snapshot(self.root), before)
+        self.assertTrue(code.is_file())
+        shutil.rmtree(self.root / "shaft")
+        (self.root / "shaft").write_text("a file")
+        gate.restore(self.root, before, gate.changed(before, gate.snapshot(self.root)))
+        self.assertEqual(gate.snapshot(self.root), before)
+
+    def test_a_folder_with_something_else_in_it_is_never_removed_for_a_file(self):
+        before = gate.snapshot(self.root)
+        code = self.root / "shaft" / "a.py"
+        code.unlink()
+        code.mkdir()
+        (code / "other.py").write_text("X = 1\n")
+        with self.assertRaises(gate.RestoreFailed):
+            gate.restore(self.root, before, ["shaft/a.py"])
+        self.assertTrue((code / "other.py").exists())
+
     def test_shared_part_keeps_each_traceback_ahead_of_noisy_output(self):
         class Broken(unittest.TestCase):
             def test_assertion(self):

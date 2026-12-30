@@ -349,7 +349,7 @@ typed reply in the apps and the web chat while it is answered (`SHAFT_CYCLES_WHI
 once no reply is left, and as it settles checks what the reply changed in the code, the config, the core personality or by rewriting
 the journal. The code of both is tested together, and a failure undoes both: they write the same files, and nothing tells their work
 apart. The instance is then told in its inbox, and the operator by a notification, which changes made in replies went
-with it (`runner._tell_undone`). An instance whose code is from before it knew of this (`runner.knows_beside`) still pauses. The rest of what the reply wrote is committed as the reply ends, or with the next commit when the cycle is
+with it (`runner._tell_undone`), also when a reply's change was held first and fails its next gate. An instance whose code is from before it knew of this (`runner.knows_beside`) still pauses. The rest of what the reply wrote is committed as the reply ends, or with the next commit when the cycle is
 committing at that moment. A Telegram reply never starts this, but one that overlaps such a reply runs beside the cycle too. A Stop is delivered once the agent has said it read the
 request (`request_taken`), so one sent right after the request is not lost; a request not written yet is not sent. Source: `supervisor/api.py` `VoiceSessions`,
 `supervisor/runner.py` `Warm`, `template/shaft/talk.py` `answer_loop`.

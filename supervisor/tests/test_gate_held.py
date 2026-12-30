@@ -163,6 +163,40 @@ class HeldCase(trx.RunTransactionCase):
         return held
 
 
+class HeldReplyTest(HeldCase):
+    PLUGIN = "plugins/text_stats/main.py"
+
+    def hold(self, kind: str) -> None:
+        self.verdict = "baseline"
+        with self.patched():
+            before = runner._snapshot(self.root)
+            (self.root / self.PLUGIN).write_text(NEW)
+            self.assertTrue(runner._settle("kiln", self.root, kind, before, []))
+        self.assertEqual(len(self.held()), 1)
+
+    def test_a_replys_held_change_that_fails_later_is_told_to_the_operator_too(self):
+        """Bug guarded: held, then undone at its next gate, a change he had been told of was reported to the instance only."""
+        for verdict, sent in (("candidate", 1), ("pass", 0)):
+            with self.subTest(verdict=verdict), mock.patch("supervisor.webpush.notify") as push:
+                self.hold("api")
+                push.assert_not_called()             # nothing is decided yet
+                self.verdict = verdict
+                self.regate()
+                self.assertEqual((self.held(), push.call_count), ([], sent))
+                self.assertEqual("while answering the operator" in self.told()[-1], bool(sent))
+                if sent:
+                    self.assertIn(self.PLUGIN, push.call_args.args[0]["body"])
+
+    def test_a_cycles_own_held_change_is_not(self):
+        with mock.patch("supervisor.webpush.notify") as push:
+            self.hold("live")
+            self.assertNotIn("replies", self.held()[0])
+            self.verdict = "candidate"
+            self.regate()
+        push.assert_not_called()
+        self.assertNotIn("while answering the operator", self.told()[-1])
+
+
 class WithdrawTest(HeldCase):
     def hold_one(self) -> dict:
         path = "plugins/text_stats/main.py"

@@ -206,6 +206,13 @@ def retried(name: str, meta: dict, why: str, failing: list[str]) -> bool:
     return True
 
 
+def note(name: str, hid: str, **what) -> None:
+    """Keep `what` with a held change (runner: which of its files replies had changed)."""
+    for meta in pending(name):
+        if meta["id"] == hid:
+            _write_meta(name, {**meta, **what})
+
+
 def tried(name: str, meta: dict) -> None:
     """Its re-gate had its turn and could not end it: the next one comes at the usual pace (gave_way)."""
     if meta.get("gave_way"):

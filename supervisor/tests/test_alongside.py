@@ -462,6 +462,21 @@ class SettleBesideTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(runner._replies_wrote(self.wrote(call), since), ({self.REPLYS}, False))
 
+    def test_a_file_brought_back_or_downloaded_in_a_reply_is_the_replys(self):
+        """Bug guarded: an old code file a reply restored with `history` was undone and nobody was told."""
+        since = datetime.now() - timedelta(minutes=1)
+        for tool, args, wrote in (("history", {"commit": "abc", "path": "x", "save_as": self.REPLYS}, {self.REPLYS}),
+                                  ("http_request", {"url": "https://example.com", "save_to": self.REPLYS}, {self.REPLYS}),
+                                  ("history", {"commit": "abc", "path": self.REPLYS}, set())):
+            call = {"tool": tool, "args": json.dumps(args), "result": "saved"}
+            with self.subTest(tool=tool, wrote=wrote):
+                self.assertEqual(runner._replies_wrote(self.wrote(call), since), (wrote, False))
+
+    def test_an_instance_that_is_not_there_does_not_end_the_request(self):
+        """Bug guarded: instance_root ends the process for a name it does not know (SystemExit, no Exception)."""
+        with mock.patch.object(runner, "instance_root", side_effect=SystemExit("no instance named 'nobody'")):
+            self.assertFalse(runner.knows_beside("nobody"))
+
     def test_a_secret_that_failed_the_tests_is_not_in_what_is_said(self):
         """Bug guarded (review): a file's name can hold the secret itself."""
         with mock.patch.object(runner, "_tell") as tell, mock.patch("supervisor.webpush.notify") as sent, \
