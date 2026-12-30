@@ -9,8 +9,8 @@ struct AttachmentZipTests {
         baseURL: URL(string: "https://example.com")!, device: "test", secret: "test", name: "test", login: "test"
     ))
     private let attachments = [
-        Attachment(name: "tundra.txt", bytes: 1, image: false, text: true, url: "/file/0"),
-        Attachment(name: "tundra.csv", bytes: 1, image: false, text: true, url: "/file/1"),
+        SHAFTKit.Attachment(name: "tundra.txt", bytes: 1, image: false, text: true, url: "/file/0"),
+        SHAFTKit.Attachment(name: "tundra.csv", bytes: 1, image: false, text: true, url: "/file/1"),
     ]
 
     @Test func aFinishedJobOffersTheZipForSaving() async throws {

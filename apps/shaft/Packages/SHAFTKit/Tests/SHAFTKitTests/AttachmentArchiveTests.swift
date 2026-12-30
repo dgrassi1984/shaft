@@ -134,8 +134,8 @@ struct AttachmentArchiveTests {
         #expect(server.requests.map(\.path) == ["/file/0"])
     }
 
-    private func file(_ index: Int, name: String = "tundra.txt") -> Attachment {
-        Attachment(name: name, bytes: 7, image: false, text: true, url: "/file/\(index)")
+    private func file(_ index: Int, name: String = "tundra.txt") -> SHAFTKit.Attachment {
+        SHAFTKit.Attachment(name: name, bytes: 7, image: false, text: true, url: "/file/\(index)")
     }
 
     private static func refused(_ status: Int, _ message: String) -> StubServer.Response {
