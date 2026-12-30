@@ -41,6 +41,30 @@ struct BackgroundReadingTests {
         #expect(reading.value(at: 1.1) == "b")
     }
 
+    @Test func aReadingMadeNowIsNotUndoneByALateOne() async {
+        let source = Source()
+        let reading = BackgroundReading { source.read() }
+        #expect(reading.value(at: 0) == "a")
+        #expect(reading.reading(at: 1).at == 0)
+        #expect(await eventually { source.readsOnMain.count == 2 })
+        #expect(reading.now(at: 2) == "a")
+        source.value = "b"                      // what the late reading answers with
+        source.gate.signal()
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(reading.reading(at: 2.1).value == "a")
+        #expect(reading.now(at: 3) == "b")
+    }
+
+    /// One sample seen twice made a call of a microphone held for four seconds.
+    @Test func aRepeatedReadingDoesNotLengthenACall() {
+        var watch = CallWatch()
+        let zoom = CallApp(name: "Zoom", browser: false)
+        let start = Date(timeIntervalSinceReferenceDate: 0)
+        #expect(watch.sample([zoom], at: start) == nil)
+        for _ in 0..<5 { #expect(watch.sample([zoom], at: start.addingTimeInterval(4)) == nil) }
+        #expect(watch.sample([], at: start.addingTimeInterval(6)) == nil)
+    }
+
     @Test func theRepeatedMicrophoneChecksReadInTheBackground() throws {
         let mac = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appending(path: "macOS")

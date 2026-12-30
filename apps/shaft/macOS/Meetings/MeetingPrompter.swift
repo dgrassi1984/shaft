@@ -74,7 +74,9 @@ final class MeetingPrompter {
         if suggestsCalls {
             // Sampled while a suggestion is shown too: the call a calendar suggestion leads to is not suggested again,
             // unless that suggestion leaves unanswered while the call goes on.
-            if let app = watch.sample(callApps.value(at: VoiceClock.now()), at: now) {
+            // Dated when it was read: the same reading seen twice is not a microphone held for longer.
+            let held = callApps.reading(at: now.timeIntervalSinceReferenceDate)
+            if let app = watch.sample(held.value, at: Date(timeIntervalSinceReferenceDate: held.at)) {
                 if shown == nil { show(.call(app)) } else { callAside = app }
             }
             if !watch.inCall { callAside = nil }

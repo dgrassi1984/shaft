@@ -754,6 +754,37 @@ struct CoworkSessionTests {
         }
     }
 
+    @Test func waitingTickGoesOnUntilTheVoiceIsHeard() async throws {
+        try await withLiveSession { session, system, feed in
+            _ = try await request(session, system: system, feed: feed)
+            let sent = try #require(session.queue.active.first?.created)
+            system.voiceIsLate = true
+            system.emit(.draft, text: "[voice] First.")
+            system.emit(.stepEnd, answer: true)
+            try await waitUntil { !system.sentences.isEmpty }
+            session.updateWaitingSound(at: sent + 8)
+            #expect(system.waitingTicks == [sent + 8])
+            system.voiceIsLate = false
+            try await waitUntil { system.sentenceWasHeard }
+            #expect(!system.waitingTickPlaying)
+        }
+    }
+
+    /// A call that began after the last background reading: the answer is not said over it.
+    @Test func aCallThatHasJustBegunHoldsTheAnswer() async throws {
+        try await withLiveSession { session, system, feed in
+            _ = try await request(session, system: system, feed: feed)
+            system.voiceIsLate = true
+            system.emit(.draft, text: "[voice] First.")
+            system.emit(.stepEnd, answer: true)
+            try await waitUntil { !system.sentences.isEmpty }
+            system.justTaken = "Phone"
+            system.voiceIsLate = false
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(!system.sentenceWasHeard)
+        }
+    }
+
     @Test func waitingTickSkipsTalkAndKeepsTheNextDraft() async throws {
         try await withLiveSession { session, system, feed in
             _ = try await request(session, system: system, feed: feed)
@@ -1099,6 +1130,11 @@ private final class TestCoworkSystem: CoworkSystem {
     private var finish: (@MainActor (Bool, Bool) -> Void)?
     var onUtterance: (@MainActor (CoworkPlaybackEvent) -> Void)?
     var onMicrophoneUser: (@MainActor () -> Void)?
+    /// What a look at this moment finds when the background reading is behind.
+    var justTaken: String?
+    func microphoneUserNow() -> String? { justTaken ?? microphoneUser }
+    /// The sentence's voice is still on its way from the server.
+    var voiceIsLate = false
     private var utteranceID = 0
     private(set) var playbackStartedAt: TimeInterval?
 
@@ -1151,6 +1187,7 @@ private final class TestCoworkSystem: CoworkSystem {
         sentenceWasHeard = false
         finish = onFinish
         playback = Task {
+            while voiceIsLate, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
             let admitted = await waitToPlay()
             guard !Task.isCancelled else { return }
             sentenceWasHeard = admitted

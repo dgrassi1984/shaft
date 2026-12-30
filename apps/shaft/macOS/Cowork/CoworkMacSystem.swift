@@ -39,6 +39,13 @@ final class CoworkMacSystem: NSObject, CoworkSystem, NSSoundDelegate {
         return microphoneUsers.value(at: VoiceClock.now())
     }
 
+    func microphoneUserNow() -> String? {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["SHAFT_DEV_VOICE_FILES"]?.isEmpty == false { return nil }   // as above
+        #endif
+        return microphoneUsers.now(at: VoiceClock.now())
+    }
+
     var screenLocked: Bool {
         #if DEBUG
         if ProcessInfo.processInfo.environment["SHAFT_DEV_VOICE_FILES"]?.isEmpty == false { return false }   // as above
