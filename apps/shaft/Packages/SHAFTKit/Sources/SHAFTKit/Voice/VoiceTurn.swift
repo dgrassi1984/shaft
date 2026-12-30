@@ -112,6 +112,9 @@ public struct VoiceTurn: Sendable {
     private var promotedUntil: TimeInterval?
     /// Those words were added to the reply: more of them in a late result is added too.
     private var promotedAdded = false
+    /// They may have been its own voice, and it went on speaking (`unsureSince`): with the words left out before them, which a
+    /// late result may have too. Nil when they were surely yours.
+    private var promotedLead: String?
     /// They were no words of yours (`goOn`): only what follows them is.
     private var promotedDismissed = false
     /// What was dismissed was written as a word, but sounded like a cough: its final result may still say it was one.
@@ -444,7 +447,11 @@ public struct VoiceTurn: Sendable {
         var moreAdded = false                  // the rest of words already added to the reply
         var dismissed = false                  // the same sound was taken for a noise before
         let before = (word: promoted, said: dismissedSaid)
-        if let promoted {
+        if var promoted {
+            var more: String?
+            if let lead = promotedLead {
+                (promoted, more) = Self.sinceUnsure(promoted, lead: lead, in: text)
+            }
             // Later results for the audio of a turn already sent (or of its first part): only words said since are
             // new. Heard whole, the turn would go twice (M2 end-to-end: "…by the" then "…by the door?").
             let words = Self.normalized(text)
@@ -464,7 +471,9 @@ public struct VoiceTurn: Sendable {
                     : event.words.isEmpty ? Self.after(promoted, in: text)
                     : event.words.filter { $0.said.lowerBound >= promotedUntil ?? 0 }.map(\.text).joined()
                     .trimmingCharacters(in: .whitespacesAndNewlines)
-                if promotedDismissed { event.keepLast(Self.wordCount(text)) }
+                // The speech went on over them: a word of yours in place of one of them, or before them, still counts.
+                if let more, Self.wordCount(more) > Self.wordCount(text) { text = more }
+                if promotedDismissed || more != nil { event.keepLast(Self.wordCount(text)) }
                 if event.isFinal { forgetPromoted() }
                 if text.isEmpty && heard.isEmpty { return }
             } else if sameAudio == nil, words.isEmpty || words == promoted {
@@ -943,8 +952,8 @@ public struct VoiceTurn: Sendable {
             dismissedSaid = nil
             sentBefore = nil
         }
-        // With the words left out of it: the late final has them too, and is compared from its beginning.
-        promoted = Self.normalized([promoted ?? "", heard.volatileLeftOut, heard.volatile].joined(separator: " "))
+        promotedLead = unsureSince == nil ? nil : Self.normalized([promoted ?? "", heard.volatileLeftOut].joined(separator: " "))
+        promoted = [promoted, Self.normalized(heard.volatile)].compactMap { $0 }.joined(separator: " ")
         promotedUntil = heard.volatileUntil
         heard.finals.append(heard.volatile)
         heard.finalOthers += heard.volatileOthers
@@ -956,6 +965,7 @@ public struct VoiceTurn: Sendable {
     private mutating func forgetPromoted() {
         promoted = nil
         promotedUntil = nil
+        promotedLead = nil
         promotedAdded = false
         promotedDismissed = false
         dismissedBySound = false
@@ -1447,6 +1457,25 @@ public struct VoiceTurn: Sendable {
         let near = new.indices.filter { new[$0] == last && abs($0 + 1 - old.count) <= 2 }
         let end = near.min { abs($0 + 1 - old.count) < abs($1 + 1 - old.count) }
         return dropping(end.map { $0 + 1 } ?? old.count, wordsOf: text)
+    }
+
+    /// For words sent though they may be its own voice: `sent` as a late result `text` has it, with the words left out before
+    /// it (`lead`) or without; and what `text` says from its first word that is new, whatever it takes the place of.
+    private static func sinceUnsure(_ sent: String, lead: String, in text: String) -> (sent: String, more: String?) {
+        let words = normalized(text).split(separator: " ").map(String.init), before = lead.split(separator: " ").map(String.init)
+        let hasLead = words.count >= before.count
+            && zip(words, before).allSatisfy { SpokenTimeline.isSame($0, $1) }
+        let known = before + sent.split(separator: " ").map(String.init)
+        let whole = hasLead && !before.isEmpty && !sent.hasPrefix(lead + " ") ? lead + " " + sent : sent
+        // Each word sent stands for one heard, in order: a second one like it ("nove", then "piove") is new.
+        var next = 0
+        let new = words.firstIndex { word in
+            let left = known[next...]
+            guard let at = left.firstIndex(of: word) ?? left.firstIndex(where: { SpokenTimeline.isSame(word, $0) }) else { return true }
+            next = at + 1
+            return false
+        }
+        return (whole, new.map { dropping($0, wordsOf: text) })
     }
 
     /// The same after what was taken for a noise: only noises are left out, and before the final result also the very words

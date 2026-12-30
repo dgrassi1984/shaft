@@ -119,6 +119,32 @@ struct VoiceAlikeTests {
         #expect(actions.contains { if case .sendAddition(let text) = $0 { text == "oggi" } else if case .send(let text) = $0 { text == "oggi" } else { false } })
     }
 
+    /// Bug found in review: the words left out were counted though the late final did not have them, so a new word of yours
+    /// was taken for one already sent, and the speech went on over it. Each stops it or is sent, as over any speech.
+    @Test(arguments: ["stop", "basta", "aspetta", "no", "martedì", "chiama Anna"], ["visione kon ", "domani hai la visione kon ", "domani hai la ", "visione "])
+    func aNewWordInALateFinalStopsItOrIsSent(word: String, before: String) {
+        var turn = speaking()
+        _ = turn.handle(heard("domani hai la visione kon", 3...5))
+        #expect(ticks(&turn, 5.5, 8).contains(.sendAddition(text: "visione kon")))
+        var actions = turn.handle(.transcript(TranscriptEvent(text: before + word, isFinal: true, at: 8.1, audio: 3...7.6)))
+        actions += ticks(&turn, 8.2, 13)
+        let sent = actions.contains {
+            if case .send(let text) = $0 { text.hasSuffix(word) } else if case .sendAddition(let text) = $0 { text.hasSuffix(word) } else { false }
+        }
+        #expect(sent || actions.contains(.stopReply), "\(actions)")
+        if VoiceTurn.isStopWord(word), before.hasSuffix("kon ") { #expect(actions.contains(.stopReply) && !sent) }
+    }
+
+    /// Bug found comparing with the rule before: "piove" sounds like the "nove" already sent, and was taken for it.
+    @Test func aNewWordLikeOneSentIsNotLost() {
+        var turn = speaking()
+        _ = turn.handle(heard("kon il gruppo alle nove", 4.7...6.5))
+        #expect(ticks(&turn, 7, 11).contains(.sendAddition(text: "kon il gruppo alle nove")))
+        var actions = turn.handle(.transcript(TranscriptEvent(text: "nove piove", isFinal: true, at: 11.1, audio: 4.7...9)))
+        actions += ticks(&turn, 11.2, 16)
+        #expect(actions.contains { if case .send(let text) = $0 { text == "piove" } else if case .sendAddition(let text) = $0 { text == "piove" } else { false } })
+    }
+
     /// Bug found in review: a word of yours it was not sure of was added with them, and the speech went on over you.
     @Test func aWordOfYoursBeforeThemStopsIt() {
         var turn = speaking()

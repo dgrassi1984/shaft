@@ -259,8 +259,14 @@ struct SpokenTimeline: Sendable {
         match.isAlike = match.matched > 0 && !match.others.isEmpty && !match.isEcho
             && !match.otherIndices.contains { isYours[$0] }
             && Self.runs(match.otherIndices).allSatisfy { run in
-                let after = pairs[run.lowerBound - 1], before = pairs[run.upperBound + 1]
-                return Self.due(after: after, before: before, of: played.count).contains { due in
+                // A word played twice then ("il") may be either: what was due is looked for next to both.
+                func places(_ word: Int) -> [Int?] {
+                    pairs[word] == nil ? [nil] : played.indices.filter { canBe(word, played[$0]) }
+                }
+                let due = places(run.lowerBound - 1).flatMap { after in
+                    places(run.upperBound + 1).flatMap { Self.due(after: after, before: $0, of: played.count) }
+                }
+                return due.contains { due in
                     Self.areMisheard(heard[run].joined(), as: played[due]) {
                         $0.isHeard(in: min(moment(run.lowerBound).lowerBound, moment(run.upperBound).lowerBound)...moment(run.upperBound).upperBound)
                     }
@@ -313,6 +319,11 @@ struct SpokenTimeline: Sendable {
         guard !word.hasSuffix(own), !own.hasSuffix(word) else { return false }
         return !due.contains(where: \.isValue) && due.allSatisfy(inTime)
             && areAlike(letters([word]), letters([own]))
+    }
+
+    /// `word` is `other`, or `other` heard a little otherwise; never one that is surely yours.
+    static func isSame(_ word: String, _ other: String) -> Bool {
+        word == other || !isYoursAlways(word) && areAlike(letters([word]), letters([other]))
     }
 
     /// The words due between two matched ones; one to three of them next to the only one there is.
