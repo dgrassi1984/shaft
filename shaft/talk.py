@@ -488,11 +488,11 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
             return held["system"]
         changed = {k: v for k, v in now[1].items() if v != was[1].get(k) or k in said}
         if was[0] == now[0] and (_session_open(cfg, held)
-                                 or not changed.keys() & OPERATORS and background.beside(state.root)):
+                                 or voice and not changed.keys() & OPERATORS and background.beside(state.root)):
             # A model session is open on this prompt. Written again, the prompt would make the model read everything
             # again after the operator's last word (5.1 s to its first word against 2.1 s, 2026-12-26): the next
             # message carries what changed instead (_turn_context), and the prompt is written again when the session
-            # is lost anyway. Without one, as before: kept only while my cycle beside this conversation writes.
+            # is lost anyway. Without one, kept only in speech, while my cycle beside this conversation writes.
             held["changed"] = changed
             return held["system"]
         held.pop("changed", None)
