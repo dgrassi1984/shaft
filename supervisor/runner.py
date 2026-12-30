@@ -13,7 +13,7 @@ so it holds the lock (and is checked and committed) one reply at a time — an o
 pause only while a reply is being written and resume after, and every run sees the open
 conversations so no journal write-up closes one still going on.
 
-An API voice conversation keeps its agent the same way (Warm): one process for the whole
+Streamed voice and web chat keep separate agents the same way (Warm): one process per mode and
 conversation, held and checked one reply at a time, started again when the code it runs is no longer the
 approved code; `shaft update` and `shaft delete` end a quiet one from their own process (end_warm).
 """
@@ -1603,6 +1603,14 @@ DRIVEN_LINGER_S = 15   # how long a driven run's output may stay open after the 
 DRIVEN_POLL_S = 2      # how often the bound on a driven run looks
 
 
+def _timed_out(name: str, root: Path, kind: str, budget: int) -> int:
+    log(f"{name}: {kind} killed after {budget}s budget")
+    print(f"{name}: {kind} exceeded its {budget}s budget and was stopped.", file=sys.stderr)
+    journal_note(root, "Supervisor: run stopped", f"My {kind} run was stopped after its {budget // 60}-minute "
+                 "budget, before I finished it. Whatever I had already written to my files was kept.")
+    return 124
+
+
 def _bound_driven(name: str, kind: str, proc: subprocess.Popen, root: Path, budget: int | None,
                   overran: threading.Event) -> tuple[threading.Event, threading.Thread]:
     """Bound a driven run (#102), whose driver reads the agent's output until it closes: past `budget` the run is
@@ -1747,11 +1755,7 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
             if output is not None:
                 output.append("".join(out_all))
     except subprocess.TimeoutExpired:
-        log(f"{name}: {kind} killed after {budget}s budget")
-        print(f"{name}: {kind} exceeded its {budget}s budget and was stopped.", file=sys.stderr)
-        journal_note(root, "Supervisor: run stopped", f"My {kind} run was stopped after its {budget // 60}-minute "
-                     "budget, before I finished it. Whatever I had already written to my files was kept.")
-        code = 124
+        code = _timed_out(name, root, kind, budget)
     except KeyboardInterrupt:
         code = 130
     except _Stopped as e:
@@ -2866,8 +2870,8 @@ WARM_END_S = 5               # how long a quiet process has to leave on its own 
 
 
 class Warm:
-    """An API conversation whose agent process stays up between replies, as a terminal talk's does: a voice session.
-   The process, its broker — and the broker's model channel, so a Codex session is kept — and the
+    """An API conversation whose agent process stays up between replies, as a terminal talk's does.
+    The process, its broker — and the broker's model channel, so a Codex session is kept — and the
     agent's own caches (its memory index) live from one reply to the next, instead of a fresh sandboxed run for each.
 
     It holds the instance only while it replies: each reply is one Turn (the Reply presence, the run lock, _reconcile;
@@ -2879,7 +2883,7 @@ class Warm:
     template, the operator changed a setting — the process is ended and a new one started for that reply, under the
     same hold. One that ended (killed, crashed, stopped) is started again the same way.
 
-    While its process lives it is registered (SUP_DIR/warm/<name>/<talk id>.<agent pid>, held by this process), so
+    While its process lives it is registered (SUP_DIR/warm/<name>/<talk id>[-typed].<agent pid>, held by this process), so
     another process can end it while it is quiet (end_warm: `shaft update`, `shaft delete`). `shaft kill` stops it as
     any process of the instance (kill.targets: its parent is a supervisor process), and a stopped API ends it with
     every run of its own (end_all_runs: the agent is tracked in _LIVE)."""
@@ -2910,7 +2914,8 @@ class Warm:
         self.last = time.monotonic()          # when its last reply ended (or it was made)
         self.closed = False
         self.started = 0                      # processes started so far
-        self.idle_s: int | None = None        # its own idle limit (a Co-work conversation's), else the voice one
+        self.typed = False
+        self.idle_s: int | None = None        # typed or Co-work, else the voice default
 
     # -- what the API asks ----------------------------------------------------------------------------------------
     def busy(self) -> bool:
@@ -2978,6 +2983,8 @@ class Warm:
                 return REFUSED
             token = object()
             try:
+                if self.typed and self.started and not self.alive():
+                    return Warm.CLOSED
                 if self.proc is not None and not self._current():
                     self._end_process("it is stale" if self.alive() else "it had ended")
                 if self.proc is None:
@@ -3002,12 +3009,9 @@ class Warm:
                         return None
                     self.requests += 1
                 try:
-                    if not self._send(json.dumps({**request, "request": self.requests}) + "\n"):
-                        return self.proc_code
-                    try:
-                        return self._pump(on_event)
-                    finally:
-                        _note_fallback(self.model, self.broker)
+                    if self.typed:
+                        return self._typed_reply(request, on_event)
+                    return self._exchange(request, on_event)
                 except BaseException:               # its agent is still replying: the next reply would read this one's
                     try:                            # events, and end at its request_done
                         self._end_process("its reply failed")
@@ -3050,6 +3054,31 @@ class Warm:
         return True
 
     # -- inside -------------------------------------------------------------------------------------------------------
+    def _exchange(self, request, on_event):
+        if not self._send(json.dumps({**request, "request": self.requests}) + "\n"):
+            return self.proc_code
+        try:
+            return self._pump(on_event)
+        finally:
+            _note_fallback(self.model, self.broker)
+
+    def _typed_reply(self, request, on_event):
+        """Bound each reply as in _run. A sent request to an older agent has no reliable acknowledgement:
+        never replay it. A timeout or Stop has spent this turn even if the agent never read it."""
+        budget = CYCLE_TIMEOUT_S
+        overran = threading.Event()
+        done, watcher = _bound_driven(self.name, self.kind, self.proc, self.root, budget, overran)
+        try:
+            code = self._exchange({**request, "deadline": f"{time.time() + budget - 60:.0f}"}, on_event)
+        finally:
+            done.set()
+            watcher.join(timeout=30)
+        if overran.is_set():
+            return _timed_out(self.name, self.root, self.kind, budget)
+        if self.proc is None and self.stopped_at is None and not self.taken and (self.says_taken or self.sent_at is None):
+            return Warm.CLOSED
+        return code
+
     def _current(self) -> bool:
         """The process can take this reply: it runs, from the approved code and the config.env there are now."""
         return (self.alive() and self.code is not None and self.code == self.turn.before.get("code")
@@ -3065,7 +3094,8 @@ class Warm:
             broker, cmd, env = _launch(self.name, self.root, self.kind, self.agent_args, None, code, shared=True,
                                        **({"model": self.model} if self.model else {}))
         broker.talk_id = self.talk_id   # record_order: an order heard in this conversation names it as its source
-        broker.live_voice = True
+        if not self.typed:
+            broker.live_voice = True
         try:
             proc = _popen(cmd, self.root, env)
         except BaseException:
@@ -3080,7 +3110,8 @@ class Warm:
         self.says_taken = isinstance(talk, bytes) and WARM_TAKEN.encode() in talk
         self.turn.broker, self.turn.handoffs_seen, self.turn.config_seen = broker, 0, 0   # this reply's, from here
         self.events, self.err = queue.Queue(), []
-        self.presence = Presence(self.name, self.talk_id, str(proc.pid), folder="warm").__enter__()
+        stem = self.talk_id + ("-typed" if self.typed else "")
+        self.presence = Presence(self.name, stem, str(proc.pid), folder="warm").__enter__()
         self.started += 1
         threading.Thread(target=self._read, args=(proc, self.events), daemon=True).start()
         threading.Thread(target=self._drain, args=(proc, self.err), daemon=True).start()
@@ -3178,7 +3209,7 @@ class Warm:
             word = ev.get("type") == WARM_TAKEN
             with self._sig:                         # an older agent has no word for it: any event says it
                 self.taken = self.taken or (ev.get("request") == self.requests if word else
-                                            bool(ev) and not self.says_taken)
+                                            bool(ev) and (self.typed or not self.says_taken))
                 self._stop_taken()
             # Looked at beside an event too: a reply that goes on writing never leaves the queue empty.
             if self._overdue():
@@ -3232,7 +3263,7 @@ class Warm:
 
 
 def warm_pids(name: str) -> dict[str, int]:
-    """{talk id: agent pid} of the instance's warm conversations whose keeper (the API) still holds them."""
+    """{talk id (with -typed for typing): agent pid} of sessions the API still holds."""
     out = {}
     for talk_id, pid in _held(SUP_DIR / "warm" / name).items():
         try:
@@ -3243,7 +3274,7 @@ def warm_pids(name: str) -> dict[str, int]:
 
 
 def end_warm(name: str, wait_s: float = 20) -> list[int]:
-    """End the instance's warm conversation agents (voice sessions the API keeps between replies), from any process.
+    """End the instance's warm conversation agents (sessions the API keeps between replies), from any process.
     `shaft update` and `shaft delete` call it holding the run lock, so none of them is replying: a quiet process holds
     nothing and changes nothing, but it must not outlive an update (it would run the old code) or a delete (its folder
     goes). SIGTERM to each agent's group, then up to `wait_s` for it to be gone (its keeper reaps it and ends the rest

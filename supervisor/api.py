@@ -10,7 +10,7 @@
   POST /v1/inbox/<instance>    the doorbell: drop a message in its inbox (read at its next wake), and
                                optionally wake it now — for scripts, a phone shortcut, CI on the tailnet
 
-Each request is a normal sandboxed run (broker, run lock, gate, commit); a spoken one, a turn of a warm run (below). The client's conversation
+Each request is a normal sandboxed run (broker, run lock, gate, commit); a streamed one may use a warm run (below). The client's conversation
 is the dialogue; the instance's own identity and memory come first. A conversation (same instance,
 same first user message — or, if the client sends X-Shaft-Conversation, that name: the web UI does) keeps one id, and
 the channel the client names in X-Shaft-Channel (web, telegram; `api` when absent) — where a message the instance sends
@@ -27,9 +27,9 @@ them in `interjections_heard` (in the order sent): the client answers any others
 carries it, and a voice request's stream also carries `shaft_event` chunks: the step's text as it is written (`draft`),
 whether it was the answer (`step_end`), status and tool events (_chat; docs/web-and-api.md).
 Typed streams carry status events too.
-A spoken, streamed turn is answered by its conversation's warm process (VoiceSessions, runner.Warm): one agent kept up
+Streamed speech and typed web chat have separate warm processes (VoiceSessions, runner.Warm). Each stays up
 between turns, so its model session and memory stay warm; it holds the instance only while a turn runs, and ends after
-SHAFT_VOICE_SESSION_IDLE_S without one, with its conversation, or when its instance is paused, updated or deleted.
+SHAFT_VOICE_SESSION_IDLE_S or SHAFT_TYPED_SESSION_IDLE_S without one, with its conversation, or when its instance is paused, updated or deleted.
 
 Security: the server listens on 127.0.0.1 only; `tailscale serve` exposes it to the tailnet (never
 Funnel). Every request needs the bearer key SHAFT_API_KEY from .env AND a Tailscale-User-Login
@@ -83,6 +83,10 @@ INBOX_WAKES_PER_HOUR, _ = knob(
 VOICE_SESSION_IDLE_S, _ = knob(
     "SHAFT_VOICE_SESSION_IDLE_S", "300", whole, "seconds a voice conversation keeps its instance's process up between "
     "spoken turns (its model session and memory stay warm); 0: none, every spoken turn starts its own process",
+    group="Runs and conversations", services=("api",))
+TYPED_SESSION_IDLE_S, _ = knob(
+    "SHAFT_TYPED_SESSION_IDLE_S", "90", whole, "seconds to keep a process between streamed typed web replies "
+    "(one per instance, three in all); 0: every typed reply starts its own process",
     group="Runs and conversations", services=("api",))
 COWORK_SESSION_IDLE_S, _ = knob(
     "SHAFT_COWORK_SESSION_IDLE_S", "1800", whole, "seconds a Co-work conversation (the Mac's always-listening mode) "
@@ -270,6 +274,8 @@ class Timing:
     def __init__(self, waits: Waits):
         self.waits = waits
         self.launched = self.ready = self.asked = self.answered = None
+        self.process: str | None = None
+        self.writing: float | None = None
         self.worded: float | None = None                     # the reply's first text: what a listener hears first
         self.prepared: dict[str, float] = {}                 # the agent's own parts of `memory`
         self.lost: list[dict] = []                           # why the model session was given up (template talk._lost)
@@ -282,6 +288,10 @@ class Timing:
     def event(self, ev: dict, now: float | None = None) -> None:
         now = time.monotonic() if now is None else now
         t = ev.get("type")
+        if t in ("tool_start", "retry"):
+            self.writing = None
+        elif t == "content" and ev.get("text") and self.writing is None:
+            self.writing = now
         if t == "status" and ev.get("phase") == "started" and self.launched is None:
             self.launched = now
         elif t == "ready" and self.ready is None:
@@ -363,6 +373,10 @@ class Timing:
                "tools": sorted(({"name": n, "s": r(sum(v)), "n": len(v)} for n, v in self.tools.items()),
                                key=lambda t: -t["s"]),
                "finish_s": r(finish)}
+        if self.process:
+            out["process"] = self.process
+        if self.answered is not None and self.writing is not None:
+            out["written_s"] = r(self.answered - self.writing)
         if self.worded is not None:
             out["first_words_s"] = r(self.worded - self.waits.t0)
         if self.session is not None:
@@ -380,12 +394,14 @@ class Timing:
     @staticmethod
     def line(model: str, title: str, s: dict) -> str:
         where = f" «{title}»" if title else ""
+        kept = f" {s['process']}" if s.get("process") else ""
+        written = f", written {s['written_s']}s" if "written_s" in s else ""
         slow = ", ".join(f"{t['name']} {t['s']:.0f}s" for t in s["tools"][:3] if t["s"] >= 1)
-        return (f"{model}: reply{where} took {s['total_s']:.0f}s: waited {s['waited_s']:.0f}s, start-up "
+        return (f"{model}: reply{where}{kept} took {s['total_s']:.0f}s: waited {s['waited_s']:.0f}s, start-up "
                 f"{s['startup_s']:.0f}s, prompt {s['prompt_s']:.0f}s, memory {s['memory_s']:.0f}s, model "
                 f"{s['model_s']:.0f}s in {s['model_calls']} calls (first token {s['first_token_s']}s), tools "
                 f"{s['tools_s']:.0f}s{f' ({slow})' if slow else ''}, finish {s['finish_s']:.0f}s, other "
-                f"{s['other_s']:.0f}s")
+                f"{s['other_s']:.0f}s{written}")
 
 
 class Conversations:
@@ -420,7 +436,7 @@ class Conversations:
             return t["talk_id"] if t and not t.get("written") else None
 
     def is_open(self, talk_id: str) -> bool:
-        """A voice session still has an open conversation or an id reserved for its first turn."""
+        """A session still has an open conversation or an id reserved for its first turn."""
         with self.lock:
             return (any(t["talk_id"] == talk_id and not t.get("written") for t in self.talks.values())
                     or any(tid == talk_id for tid, _ in self.prepared.values()))
@@ -689,22 +705,15 @@ class TalkHolds:
 
 
 class VoiceSessions:
-    """The voice conversations' warm processes (runner.Warm), by talk id: a spoken, streamed request in
-    a conversation that has one is answered by its process, which stays up between turns; one that has none starts it.
-    Every M0 cost of a fresh run per reply is paid once per conversation instead: process start, the memory index read,
-    the Codex session opened. A session holds the instance only while a turn runs (runner.Warm), and it ends:
-    - after SHAFT_VOICE_SESSION_IDLE_S without a turn;
-    - when its conversation ends (/v1/chat/end, or written up after SHAFT_IDLE_MINUTES);
-    - when its instance is paused (a kill pauses it first) or no longer exists, or its process ended (killed);
-    - with the API (its agent is one of the runs end_all_runs ends).
-    `shaft update` and `shaft delete` end it from their own process (runner.end_warm). A typed request never comes
-    here: it runs as before, in a process of its own (its prompt, and so its model session, differ)."""
+    """Warm processes by conversation and mode. Speech and typed web chat use different prompts and budgets.
+    The sweep ends quiet sessions after their idle limit, write-up, pause, deletion or process exit.
+    The client can end both at once. Update and delete also reach them through runner.end_warm."""
 
     SWEEP_S = 1.0
 
     def __init__(self, is_open=lambda talk_id: True):
         self.lock = threading.Lock()
-        self.sessions: dict[str, Warm] = {}
+        self.sessions: dict[tuple[str, bool], Warm] = {}
         self.is_open = is_open
         self.sweeper: threading.Thread | None = None
 
@@ -712,33 +721,62 @@ class VoiceSessions:
         """The conversation's session, made (with no process yet: its first turn starts one) if it has none. `idle_s`:
         how long it stays up between turns when not the voice default (a Co-work conversation's). `pick`: the model the
         operator picked for this turn (chatmodel): a session on another is ended, waiting for a turn it still runs."""
+        return self._get(model, talk_id, False, idle_s, pick)
+
+    def typed(self, model: str, talk_id: str, pick: dict | None = None) -> Warm | None:
+        """None when making room would hold up the reply."""
+        return self._get(model, talk_id, True, TYPED_SESSION_IDLE_S, pick)
+
+    def _get(self, model, talk_id, typed, idle_s, pick):
         from . import chatmodel
+        key = talk_id, typed
         while True:
             with self.lock:
-                s = self.sessions.get(talk_id)
-                if s is None or s.closed or s.name != model:
-                    s = self.sessions[talk_id] = Warm(model, "api", ["answer", "--loop"], talk_id,
-                                                      **({"model": dict(pick)} if pick else {}))
-                if chatmodel.key(s.model) == chatmodel.key(pick):
+                changed = next((s for (tid, _), s in self.sessions.items() if tid == talk_id and not s.closed
+                                and (s.name != model or chatmodel.key(s.model) != chatmodel.key(pick))), None)
+                s = self.sessions.get(key)
+                evict = None
+                if typed and not changed and (s is None or s.closed):
+                    kept = [w for (_, writing), w in self.sessions.items() if writing and not w.closed]
+                    candidates = [w for w in kept if w.name == model] or (kept if len(kept) >= 3 else [])
+                    if candidates:
+                        evict = min((w for w in candidates if not w.busy()), key=lambda w: w.last, default=None)
+                        if evict is None:
+                            return None
+                if not changed and not evict:
+                    if s is None or s.closed:
+                        s = self.sessions[key] = Warm(model, "api", ["answer", "--loop"], talk_id,
+                                                     **({"model": dict(pick)} if pick else {}))
+                        s.typed = typed
                     if idle_s:
                         s.idle_s = idle_s
                     if self.sweeper is None:
                         self.sweeper = threading.Thread(target=self._sweep_forever, daemon=True)
                         self.sweeper.start()
                     return s
-            # Outside the lock: it may wait for a running turn. Then look again: another request may have made one.
-            s.close("the chat's model changed")
+            # Never keep the registry locked while a process exits. Check again after closing it.
+            if changed:
+                changed.close("the chat's model changed")
+            elif not self._end_quiet((evict.talk_id, True), evict, "making room for another typed reply"):
+                return None
 
-    def end(self, talk_id: str, why: str) -> bool:
-        """End the conversation's session now, unless a turn of it runs (the sweep ends it then, once it is over)."""
-        with self.lock:
-            s = self.sessions.get(talk_id)
-        if s is None or not s.close(why, wait=False):
+    def _end_quiet(self, key, session, why):
+        if not session.close(why, wait=False):
             return False
         with self.lock:
-            if self.sessions.get(talk_id) is s:
-                del self.sessions[talk_id]
+            if self.sessions.get(key) is session:
+                del self.sessions[key]
         return True
+
+    def end(self, talk_id: str, why: str) -> bool:
+        """End both sessions. The sweep ends any still replying once their turn is over."""
+        with self.lock:
+            sessions = [(key, s) for key, s in self.sessions.items() if key[0] == talk_id]
+        ended = False
+        for key, s in sessions:
+            if self._end_quiet(key, s, why):
+                ended = True
+        return ended
 
     def why_end(self, s: Warm, names: set[str]) -> str | None:
         if s.closed:
@@ -763,13 +801,10 @@ class VoiceSessions:
         if not sessions:
             return
         names = set(instance_names())
-        for talk_id, s in sessions:
+        for key, s in sessions:
             if s.busy() or not (why := self.why_end(s, names)):
                 continue
-            if s.close(f"voice session over: {why}", wait=False):
-                with self.lock:
-                    if self.sessions.get(talk_id) is s:
-                        del self.sessions[talk_id]
+            self._end_quiet(key, s, f"session over: {why}")
 
     def _sweep_forever(self) -> None:
         """Sweeps while there are sessions; the next get() starts it again. It waits on an Event, never time.sleep: a
@@ -779,7 +814,7 @@ class VoiceSessions:
             try:
                 self.sweep()
             except Exception as e:   # never the end of the sweeps
-                log(f"api: voice sessions sweep FAILED: {type(e).__name__}: {e}")
+                log(f"api: sessions sweep FAILED: {type(e).__name__}: {e}")
             with self.lock:
                 if not self.sessions:
                     self.sweeper = None
@@ -816,7 +851,7 @@ class Handler(BaseHTTPRequestHandler):
     live: Live
     answered: Answered | None = None
     holds = TalkHolds()                    # the conversations being had aloud now (serve gives it the live replies)
-    voice: VoiceSessions | None = None     # the warm voice sessions (serve makes them; None: every turn runs cold)
+    voice: VoiceSessions | None = None     # the warm sessions (serve makes them; None: every turn runs cold)
 
     def log_message(self, fmt, *args):
         log("api " + (fmt % args))
@@ -1100,12 +1135,17 @@ class Handler(BaseHTTPRequestHandler):
             return True
 
     def _warm_turn(self, model: str, talk_id: str, request: dict, live: dict, events: queue.Queue, answered, errored,
-                   stops: list, cancelled, started=None, pick: dict | None = None) -> tuple[int | None, str | None]:
-        """One spoken turn in the conversation's warm process (VoiceSessions): the same request and events as a turn
+                   stops: list, cancelled, started=None, pick: dict | None = None, timing=None) -> tuple[int | str | None, str | None]:
+        """One turn in the conversation's warm process (VoiceSessions): the same request and events as a turn
         in a process of its own. Messages sent while it waited reach the agent before the request does (Live.started
         first: the process is already running and may take its first step at once). Returns (the process's exit code,
-        or None when it is still up for the next turn — or REFUSED; its stderr's tail when it ended)."""
+        or None when it is still up for the next turn — or REFUSED; its stderr's tail when it ended).
+        Warm.CLOSED means an unaccepted typed request can still run cold."""
+        voice = request.get("voice") is True
+
         def on_start(stop) -> None:
+            if not voice:
+                timing.process = "warm" if session.started == launches else "started"
             if started is not None:
                 started()
             events.put({"type": "status", "phase": "started"})
@@ -1122,7 +1162,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if ev.get("type") in ("tool_start", "retry"):   # narration, or an attempt thrown away: not the answer
                 said.clear()
-            if ev.get("type") == "content":
+            if voice and ev.get("type") == "content":
                 said.append(ev["text"])
             if ev.get("type") == "turn_end":
                 answered.set()
@@ -1131,17 +1171,23 @@ class Handler(BaseHTTPRequestHandler):
             events.put(ev)
 
         for _ in range(3):                        # a session the sweep ended just now: the next one takes the turn
-            session = Handler.voice.get(model, talk_id, COWORK_SESSION_IDLE_S if request.get("cowork") else None,
-                                        **({"pick": pick} if pick else {}))
+            if voice:
+                session = Handler.voice.get(model, talk_id, COWORK_SESSION_IDLE_S if request.get("cowork") else None,
+                                            **({"pick": pick} if pick else {}))
+            else:
+                session = Handler.voice.typed(model, talk_id, pick)
+                if session is None:
+                    return Warm.CLOSED, None
+                launches = session.started
             code = session.reply(request, on_event, on_start, cancelled=cancelled.is_set)
             if pick and (session.model or {}).get("fallback"):
                 pick["fallback"] = session.model["fallback"]
-            if code != Warm.CLOSED:
+            if not voice or code != Warm.CLOSED:
                 break
         else:
             raise RuntimeError(f"{model}'s voice session kept ending before it could take the turn")
         stops.clear()                             # over: a late Stop must not reach the next turn
-        if code is None and said and answered.is_set() and not errored.is_set():
+        if voice and code is None and said and answered.is_set() and not errored.is_set():
             request["answer"] = "".join(said)     # _get_ready_again
         return code, (session.stderr_tail() if code is not None else None)
 
@@ -1173,7 +1219,8 @@ class Handler(BaseHTTPRequestHandler):
                    **({"spoken": spoken} if spoken else {}), **spent}
             with (SUP_DIR / REPLY_TIMINGS).open("a") as f:
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
-            return spent
+            # Keep the new measurements in the log only: the web stream carries its original breakdown.
+            return {k: v for k, v in spent.items() if k not in ("process", "written_s")}
         except Exception:
             return None
 
@@ -1199,14 +1246,15 @@ class Handler(BaseHTTPRequestHandler):
             self.conversations.talks[self.conversations._key(model, messages, cid)]["title"] = title
             self.conversations._save()
         live = self.live.begin(model, talk_id)
-        # A spoken, streamed turn goes to the conversation's warm process (VoiceSessions); a typed one, or any turn
-        # while the instance is paused or warm sessions are off, runs in a process of its own, as before.
-        warm = (voice and stream and Handler.voice is not None and VOICE_SESSION_IDLE_S > 0 and not paused(model))
+        idle = VOICE_SESSION_IDLE_S if voice else TYPED_SESSION_IDLE_S
+        warm = stream and (voice or channel == "web") and Handler.voice is not None and idle > 0 and not paused(model)
         stops: list = []                         # a warm turn's own stop (Warm.reply on_start)
         request = self._request(messages, talk_id, app, voice, channel, cowork, tones, manner, surface=surface)
 
         waits = Waits()
         timing = Timing(waits)
+        if not voice:
+            timing.process = "cold"
         logged_wait = []
 
         def log_wait(outcome: str = "") -> None:
@@ -1222,13 +1270,18 @@ class Handler(BaseHTTPRequestHandler):
             reply.served()
 
         def driver(proc):
-            has_it()
-            events.put({"type": "status", "phase": "started"})
+            retry = warm and not voice and live["started"]
+            if not voice:
+                timing.process = "cold"
+            if not retry:
+                has_it()
+                events.put({"type": "status", "phase": "started"})
             procs.append(proc)
             proc.stdin.write(json.dumps(request))
             proc.stdin.close()
             try:
-                self.live.started(live)         # messages sent while it waited: read at its first step
+                if not retry:                    # a cold retry inherits the interjections already delivered
+                    self.live.started(live)
             except (OSError, UnsafePath) as e:
                 log(f"api: could not pass held messages to {model}: {e}")
             for line in proc.stdout:
@@ -1291,7 +1344,7 @@ class Handler(BaseHTTPRequestHandler):
                 b = busy_with(model)
                 # This talk's warm-up never joins the reply queue. Warm.reply waits for it on the session lock.
                 # Replies to other threads holding it together (run_lock shared), spoken or typed, are joined.
-                if b and not (warm and b.startswith(f"api-warm:{talk_id} ")) and not (
+                if b and not (warm and voice and b.startswith(f"api-warm:{talk_id} ")) and not (
                         b.startswith("api ") and runner.sharing(model)):
                     if not b.startswith(("talk", "api", MEASURING, *PAUSABLE)):
                         request_yield([model])          # anything else: ask it to wrap up
@@ -1314,10 +1367,11 @@ class Handler(BaseHTTPRequestHandler):
                     log_wait("left")
                     return
                 waits.mark("start-up")
+                code, err = Warm.CLOSED, None
                 if warm:
                     code, err = self._warm_turn(model, talk_id, request, live, events, answered, errored, stops,
-                                                cancelled, started=has_it, **({"pick": pick} if pick else {}))
-                else:
+                                                cancelled, started=has_it, pick=pick, timing=timing)
+                if code == Warm.CLOSED and not cancelled.is_set():
                     code = run_agent(model, "api", ["answer"], interactive=True, driver=driver, talk_id=talk_id,
                                      shared=True, **({"model": pick} if pick else {}))
                     err = None
@@ -1355,7 +1409,7 @@ class Handler(BaseHTTPRequestHandler):
                         finally:
                             reply.__exit__(None, None, None)
                             aloud.__exit__(None, None, None)
-                            if warm and not cowork and request.get("answer"):
+                            if warm and voice and not cowork and request.get("answer"):
                                 self._get_ready_again(model, talk_id, request, pick)
 
         try:

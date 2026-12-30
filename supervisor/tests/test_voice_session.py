@@ -47,8 +47,12 @@ while True:
     with Path(".tmp/requests.jsonl").open("a") as f:
         f.write(json.dumps(req) + "\n")
     try:
+        if Path(".tmp/before").exists():
+            sys.exit(7)
         if "request" in req and not Path(".tmp/no-word").exists():
             emit(type="request_taken", request=req["request"])
+        if Path(".tmp/after").exists():
+            sys.exit(8)
         if req.get("type") == "warm":
             if Path(".tmp/hold-warm").exists():
                 end = time.monotonic() + 5
@@ -133,7 +137,7 @@ class WarmFixture:
         self.logged: list[str] = []
 
         def launch(name, root, kind, agent_args, budget, approved=None, shared=False):
-            broker = mock.Mock(handoffs=[], config_writes=[], counts={}, calls=0)
+            broker = mock.Mock(handoffs=[], config_writes=[], counts={}, calls=0, live_voice=False)
             self.launched.append({"broker": broker, "args": list(agent_args), "code": approved})
             return broker, [sys.executable, "-c", AGENT], {"PATH": "/usr/bin:/bin"}
 
@@ -177,6 +181,56 @@ class WarmFixture:
 
 
 class WarmRunTest(WarmFixture, unittest.TestCase):
+    def test_typed_limit_evicts_the_oldest_quiet_session_only(self):
+        sessions = api.VoiceSessions()
+        sessions.sweeper = threading.current_thread()
+        a, b, c = [sessions.typed(name, name) for name in ("ember", "wisp", "ada")]
+        with a.lock, b.lock, c.lock:
+            self.assertIsNone(sessions.typed("example", "next"))
+        with a.lock:
+            d = sessions.typed("example", "next")
+        self.assertEqual(len(sessions.sessions), 3)
+        self.assertTrue(b.closed)
+        self.assertFalse(a.closed or c.closed or d.closed)
+        sessions.typed("ada", "other")
+        self.assertTrue(c.closed)
+        self.assertFalse(a.closed)
+
+    def test_typed_acceptance_is_the_boundary_for_a_cold_retry(self):
+        for when, expected in (("before", runner.Warm.CLOSED), ("after", 8)):
+            s = self.warm()
+            s.typed = True
+            marker = self.root / ".tmp" / when
+            marker.touch()
+            code = s.reply({"messages": [{"role": "user", "content": "hi"}]}, lambda ev: None)
+            marker.unlink()
+            self.assertEqual(code, expected)
+
+    def test_typed_budget_starts_again_and_stops_a_kept_process(self):
+        s = self.warm()
+        s.typed = True
+
+        def ask(text):
+            return s.reply({"talk_id": s.talk_id, "messages": [{"role": "user", "content": text}]}, lambda ev: None)
+
+        self.assertIsNone(ask("first"))
+        pid = s.proc.pid
+        with mock.patch.object(runner, "CYCLE_TIMEOUT_S", 0.1), mock.patch.object(runner, "journal_note") as note:
+            self.assertEqual(ask("deaf"), 124)
+        note.assert_called_once()
+        self.assertFalse(alive(pid))
+        self.assertFalse(runner.is_busy(self.name))
+        requests = [json.loads(line) for line in (self.root / ".tmp/requests.jsonl").read_text().splitlines()]
+        self.assertGreater(float(requests[0]["deadline"]), float(requests[1]["deadline"]))
+
+    def test_model_change_closes_both_modes(self):
+        sessions = api.VoiceSessions()
+        sessions.sweeper = threading.current_thread()
+        voice = sessions.get(self.name, "talk")
+        typed = sessions.typed(self.name, "talk")
+        sessions.typed(self.name, "talk", {"model": "other", "effort": None})
+        self.assertTrue(voice.closed and typed.closed)
+
     def test_warm_session_marks_its_broker_as_live_voice(self):
         s = self.warm()
         code, _ = self.ask(s, "hello")
@@ -617,7 +671,7 @@ os._exit(0)
 
 
 class WarmTargetsTest(unittest.TestCase):
-    def test_kill_stops_a_quiet_voice_sessions_agent(self):
+    def test_kill_targets_both_quiet_agents(self):
         """Bug guarded: `shaft kill` missing the API's warm agent (its parent is the API, its command no `-m shaft`:
         the protected-code launch), so it stayed up through a kill."""
         root = Path("/p/instances/kdx")
@@ -625,7 +679,8 @@ class WarmTargetsTest(unittest.TestCase):
         procs = {30: Proc(30, 1, f"{py} -E -s -m supervisor api serve", "/p"),
                  31: Proc(31, 30, f"{py} -I -c import runpy, sys; runpy.run_module('shaft') /p/.supervisor/protected/"
                                   "30-x/kdx answer --loop", str(root))}
-        self.assertEqual(kill.targets("kdx", procs, root), ([31], []))
+        procs[32] = Proc(32, 30, procs[31].command, str(root))
+        self.assertEqual(kill.targets("kdx", procs, root), ([31, 32], []))
 
 
 class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
@@ -647,6 +702,7 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
             p = mock.patch.object(target, attr, value)
             p.start()
             self.addCleanup(p.stop)
+        self.enterContext(mock.patch.object(api, "SUP_DIR", self.sup))
         api.Handler.voice = api.VoiceSessions(api.Handler.conversations.is_open)
         self.addCleanup(setattr, api.Handler, "voice", None)
         self.enterContext(mock.patch.object(api.Handler, "holds", api.TalkHolds(lambda: api.Handler.live.running())))
@@ -946,29 +1002,85 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
         self.assertEqual(voice_api.untimed(got), voice_api.VOICE)
         self.assertEqual(len(self.launched), 1)
 
-    def test_a_typed_turn_in_a_voice_conversation_runs_as_before(self):
-        """Bug guarded: a typed request routed to the warm process (its prompt differs: the Codex session would be
-        rebuilt, and the typed path's own guarantees lost), or its stream changed."""
+    def test_typed_and_spoken_replies_keep_separate_processes_and_the_same_stream(self):
         self.turn([{"role": "user", "content": "hello"}])
-        pid = self.session().proc.pid
-        with mock.patch.object(base, "EVENTS", voice_api.WEATHER):
-            typed = self.turn([{"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi"},
-                               {"role": "user", "content": "weather in Rome?"}], voice=False)
-        # the stream captured before voice, with the status events only the web chat's typed stream gets (threads)
+        voice = self.session()
+        script = self.root / ".tmp/script.json"
+        script.write_text(json.dumps(voice_api.WEATHER))
+        typed = self.turn([{"role": "user", "content": "weather in Rome?"}], voice=False)
+        script.unlink()
         self.assertEqual(voice_api.untimed(typed), voice_api.TYPED_STATUS)
-        self.assertEqual(base.fake_run_agent.args, ["answer"])   # in a process of its own
-        self.assertNotIn("voice", base.fake_run_agent.request)
-        spoken = self.content(self.turn([{"role": "user", "content": "back to voice"}]))
-        self.assertEqual(spoken, f"pid {pid} turn 2: back to voice")   # the warm process never saw the typed turn
+        writing = api.Handler.voice.typed(self.name, voice.talk_id)
+        self.assertIs(writing.broker.live_voice, False)
+        self.assertEqual(set(runner.warm_pids(self.name).values()), {voice.proc.pid, writing.proc.pid})
+        self.assertIsNone(base.fake_run_agent.args)
+        self.assertTrue(wait_for(lambda: not runner.replying(self.name)))
+        with runner.run_lock(self.name, wait=False, kind="live"):
+            self.assertTrue(writing.alive())
+        writing.broker.calls = 42
+        self.assertEqual(self.content(self.turn([{"role": "user", "content": "again"}], voice=False)),
+                         f"pid {writing.proc.pid} turn 2: again")
+        self.assertEqual(writing.broker.calls, 0)
+        self.assertEqual(self.content(self.turn([{"role": "user", "content": "back to voice"}])),
+                         f"pid {voice.proc.pid} turn 2: back to voice")
+        rows = [json.loads(line) for line in (self.sup / api.REPLY_TIMINGS).read_text().splitlines()]
+        self.assertEqual([r.get("process") for r in rows], [None, "started", "warm", None])
+        self.assertIn("written_s", rows[2])
+        pids = {voice.proc.pid, writing.proc.pid}
+        self.assertEqual(set(runner.end_warm(self.name)), pids)
+
+    def test_typed_off_busy_and_idle(self):
+        messages = [{"role": "user", "content": "hi"}]
+        with mock.patch.object(api, "TYPED_SESSION_IDLE_S", 0):
+            self.turn(messages, voice=False)
+        self.assertEqual(base.fake_run_agent.args, ["answer"])
+        self.assertFalse(api.Handler.voice.sessions)
+        self.turn(messages, voice=False)
+        s = self.session()
+        with s.lock, mock.patch.object(api, "run_agent", wraps=base.fake_run_agent) as cold:
+            self.turn(messages, voice=False, cid="other")
+            cold.assert_called_once()
+        s.last -= api.TYPED_SESSION_IDLE_S + 1
+        api.Handler.voice.sweep()
+        self.assertFalse(s.alive())
+
+    def test_typed_reply_restarts_after_changes_and_pause(self):
+        messages = [{"role": "user", "content": "hi"}]
+        self.turn(messages, voice=False)
+        s = self.session()
+        self.code["shaft/talk.py"] += b" changed"
+        self.turn(messages, voice=False)
+        (self.root / "config.env").write_text("LLM_MODEL=other")
+        self.turn(messages, voice=False)
+        self.assertEqual(s.started, 3)
+        self.paused = True
+        api.Handler.voice.sweep()
+        self.assertFalse(s.alive())
+        self.turn(messages, voice=False)
+        self.assertEqual(base.fake_run_agent.args, ["answer"])
+
+    def test_only_death_before_acceptance_runs_once_cold(self):
+        for when in ("after", "before"):
+            marker = self.root / ".tmp" / when
+            marker.touch()
+            with mock.patch.object(api, "run_agent", wraps=base.fake_run_agent) as cold:
+                chunks = self.turn([{"role": "user", "content": "hi"}], voice=False, cid=when)
+            marker.unlink()
+            self.assertEqual(cold.call_count, int(when == "before"))
+            if when == "after":
+                self.assertIn("exit 8", self.content(chunks))
 
     def test_ending_the_conversation_ends_its_session(self):
         """Bug guarded: /v1/chat/end writing the conversation up while its warm process stayed up."""
         self.turn([{"role": "user", "content": "hello"}])
         pid = self.session().proc.pid
+        self.turn([{"role": "user", "content": "typed"}], voice=False)
+        typed = next(s.proc.pid for s in api.Handler.voice.sessions.values() if s.typed)
         with mock.patch.object(api, "spawn_recover"):
             with self.post("/chat/end", {"model": self.name, "messages": []}) as r:
                 self.assertEqual(r.status, 202)
         self.assertFalse(alive(pid))
+        self.assertFalse(alive(typed))
         self.assertEqual(api.Handler.voice.sessions, {})
 
     def test_a_quiet_session_ends_after_its_idle_time(self):
@@ -1088,7 +1200,7 @@ class DeleteAndUpdateTest(WarmFixture, unittest.TestCase):
 
 
 class UpdateEndsWarmTest(unittest.TestCase):
-    def test_update_ends_a_quiet_voice_session(self):
+    def test_update_ends_both_quiet_sessions(self):
         """Bug guarded: `shaft update` merging new code while a voice session's process kept running the old code
         between turns (it holds no lock, so the update did not wait for it)."""
         from supervisor.tests.test_commit import UpdateCase
@@ -1099,18 +1211,20 @@ class UpdateEndsWarmTest(unittest.TestCase):
         p = mock.patch.object(runner, "SUP_DIR", sup)
         p.start()
         self.addCleanup(p.stop)
-        agent = subprocess.Popen([sys.executable, "-c", WATCH_PARENT + "time.sleep(60)"], start_new_session=True)
-        self.addCleanup(agent.kill)
-        reaper = threading.Thread(target=agent.wait, daemon=True)   # its keeper reaps it, as Warm._read does
-        reaper.start()
-        with runner.Presence("x", "api-t1", str(agent.pid), folder="warm"):
-            case.update()                                       # already up to date: nothing to end
-            self.assertIsNone(agent.poll())
-            case.template_change("template: voice tweak")
-            code, out = case.update()
-            self.assertEqual(code, 0, out)
-            reaper.join(10)
-            self.assertIsNotNone(agent.poll())
+        agents = []
+        for stem in ("api-t1", "api-t1-typed"):
+            agent = subprocess.Popen([sys.executable, "-c", WATCH_PARENT + "time.sleep(60)"], start_new_session=True)
+            self.addCleanup(agent.kill)
+            agents.append(agent)
+            threading.Thread(target=agent.wait, daemon=True).start()   # its keeper reaps it, as Warm._read does
+            self.enterContext(runner.Presence("x", stem, str(agent.pid), folder="warm"))
+        case.update()                                       # already up to date: nothing to end
+        self.assertTrue(all(agent.poll() is None for agent in agents))
+        case.template_change("template: voice tweak")
+        code, out = case.update()
+        self.assertEqual(code, 0, out)
+        for agent in agents:
+            agent.wait(timeout=10)
 
 
 if __name__ == "__main__":
