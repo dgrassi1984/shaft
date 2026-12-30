@@ -195,7 +195,7 @@ class GuardDefaultTest(InstanceFixture, unittest.TestCase):
         self.assertEqual(self.cfg.LOOP_GUARD, "on")
         box = Toolbox(self.root)
         box.loop_guard = loopguard.Guard(self.cfg.LOOP_GUARD, 3)
-        call = {"id": "r", "name": "read_file", "arguments": '{"path":"missing"}'}
+        call = {"id": "r", "name": "append_file", "arguments": '{"path":"missing"}'}
         client = mock.Mock()
         client.complete.side_effect = [Reply("", tool_calls=[call])] * 3
         messages = []

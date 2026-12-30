@@ -1046,7 +1046,24 @@ The scheduler uses the battery's night window. It runs the exam every `SHAFT_MEM
 
 ### Repeated actions and effect measurement
 
-The shared template `shaft/agent.py` loop keeps its exact-call repeat guard and adds an effect guard,
+The shared template `shaft/agent.py` loop has an exact-call repeat guard. The same call straight after itself
+runs again when its tool only reads and costs nothing (`loopguard.READS`; an `http_request` only with GET or HEAD and
+without a body or a key, in `auth`, a header or the address: when in doubt it is one), and returns the
+real result: a plan's model writes scripts that use what a tool returns, so a refusal there breaks the script. It is a
+loop once the result has stayed the same `SAME_READ_LIMIT` times, or after `READ_AGAIN_LIMIT` times whatever it
+returns. Any other call is never run twice in a row, and the third ends the work. A cycle then gets one turn to call
+`finish_cycle`, a conversation one turn without tools to answer the operator. A sleep ends, and is run again once.
+
+What the runtime adds to a result, or returns in its place, is never saved as a file's words. A script cannot be made to
+stop by what a tool returns: a plan's code host hands it a failed call's text as an ordinary value. So
+`Toolbox._not_mine_to_save` looks at the write instead, before `write_file`, `append_file`, the tools for facts, digests,
+promises, self-model and personality, a `run` command and a plugin's arguments. It refuses a text that holds a finished
+sentence of `shaft/notices.py` (a refusal, a held call, the list of calls, the turns left, an unexpected result, the
+advice), the marker of a cut result alone on its line, or nothing but the error a call returned. One the file already held does
+not count, and `quote=true` lets a quotation through `write_file` and `append_file`. The sentences the loop uses and their patterns
+are in that one module; a new notice goes there too.
+
+The loop also has an effect guard,
 configured by `LOOP_GUARD` and `LOOP_EFFECT_ROUNDS`. Its target table lives in `shaft/loopguard.py`:
 lexical paths, URL host/path without query parameters, query words with case/punctuation/request filler removed,
 a shell command's program and subcommand, or a plugin/tool name. This groups cosmetic variants, not arbitrary

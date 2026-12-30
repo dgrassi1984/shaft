@@ -410,12 +410,31 @@ class ApiTest(unittest.TestCase):
                          ["be nice", api.LAST_STEP_NOTE])                    # once, every turn
 
     def test_a_reply_that_stops_before_answering_says_so(self):
-        steps = [e for e in self.NARRATED[:7]] + [{"type": "turn_end", "steps": 30, "ended_by": "steps"}]
-        with mock.patch(f"{__name__}.EVENTS", steps):
-            out = json.load(self.req("/chat/completions", {"model": "wisp", "messages": [{"role": "user", "content": "teal?"}]}))
-        content = out["choices"][0]["message"]["content"]
-        self.assertEqual(content, "(no answer: the reply stopped after 30 steps — steps)")
-        self.assertNotIn("Let me check", content)                           # the narration is not passed off as one
+        cases = {
+            "steps": "I stopped before I could answer: I ran out of steps. Ask me to go on.",
+            "repeating": ("I stopped before I could answer: I kept making the same request and got nowhere. "
+                          "Ask me again, or tell me what to do differently."),
+        }
+        for ended_by, expected in cases.items():
+            events = self.NARRATED[:7] + [{"type": "turn_end", "steps": 30, "ended_by": ended_by}]
+            with self.subTest(ended_by=ended_by), mock.patch(f"{__name__}.EVENTS", events):
+                out = json.load(self.req("/chat/completions", {"model": "wisp",
+                                                               "messages": [{"role": "user", "content": "teal?"}]}))
+                content = out["choices"][0]["message"]["content"]
+                self.assertEqual(content, expected)
+                self.assertNotIn("repeating", content)
+                self.assertNotIn("30", content)
+                self.assertNotIn("Let me check", content)                   # the narration is not passed off as one
+
+    def test_what_was_said_before_a_refused_call_is_not_the_answer(self):
+        """Bug guarded: a call that is not run starts no tool, so "I will look again" was kept as the answer."""
+        events = self.NARRATED[:7] + [{"type": "content", "text": "I will look again."},
+                                      {"type": "turn_end", "steps": 4, "ended_by": "repeating"}]
+        with mock.patch(f"{__name__}.EVENTS", events):
+            out = json.load(self.req("/chat/completions", {"model": "wisp",
+                                                           "messages": [{"role": "user", "content": "teal?"}]}))
+        self.assertEqual(out["choices"][0]["message"]["content"], api.no_answer({"ended_by": "repeating"}))
+        self.assertIn("I will look again.", out["choices"][0]["message"]["reasoning_content"])
 
     CUT_THEN_ASKED_AGAIN = [{"type": "ready", "name": "wisp"}, {"type": "content", "text": "Teal is a dark cy"},
                             {"type": "retry", "old": 16384, "new": 32768},
