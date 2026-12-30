@@ -3013,7 +3013,7 @@ def knows_beside(name: str) -> bool:
         root, path = instance_root(name), "shaft/background.py"
         return (BESIDE_TYPED.decode() in safe_read(root, path, "", errors="replace")
                 and BESIDE_TYPED in (baseline.approved_file(name, root, path) or b""))
-    except (Exception, SystemExit) as e:      # (instance_root ends for a name it does not know) its cycle pauses, as for one that does not know
+    except (Exception, SystemExit) as e:      # instance_root ends for a name it does not know; its cycle then pauses
         log(f"{name}: its approved code could not be read, so its cycle pauses for this reply: {type(e).__name__}: {e}")
         return False
 
