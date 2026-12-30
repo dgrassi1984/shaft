@@ -898,6 +898,8 @@ def _pause(name: str, root: Path, kind: str, proc, held: _Held, run: dict, broke
     log(f"{name}: {kind} still preparing, goes on reading — a reply to the operator has the instance; it waits for "
         "the reply before its first model call" if preparing else
         f"{name}: {kind} paused — a reply to the operator needs the instance")
+    if not preparing:
+        _end_calls(name, root, broker)               # one it no longer waited for would write under the reply
     from . import ledger_mirror
     with core.timed_phases(f"{name}: settling the paused {kind} before the reply"):
         try:      # from its own commit on, until it ends: its episode, its promises' source, is not written yet (#21)
@@ -924,7 +926,7 @@ def _pause(name: str, root: Path, kind: str, proc, held: _Held, run: dict, broke
         while replying(name):
             if held.along is not None and alongside.between_turns(name):   # he began to talk aloud meanwhile (#419), and
                 held.along.floor = _floor(root)                            # no reply is left with changes to settle
-                if held.along.enter(root, proc.pid):
+                if held.along.enter(root):
                     beside = True
                     break
             time.sleep(1)
@@ -1472,6 +1474,7 @@ def _tee(stream, echo, keep: list[str]):
 
 def _popen(cmd, root: Path, env: dict) -> subprocess.Popen:
     # Own process group: the terminal's Ctrl-C reaches the client, which decides what it means.
+    _wait_if_stopping()
     return _track(subprocess.Popen(cmd, cwd=root, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, text=True, bufsize=1, start_new_session=True), root)
 
@@ -1479,12 +1482,17 @@ def _popen(cmd, root: Path, env: dict) -> subprocess.Popen:
 # Every run's agent this process leads, by pid (its process group's id), with its instance's folder: what a service
 # that starts runs ends before it goes (stop_runs_on_signal).
 _LIVE: dict[int, tuple[subprocess.Popen, Path]] = {}
-_LIVE_LOCK = threading.Lock()
+_LIVE_LOCK = threading.RLock()
 
 
 def _track(proc: subprocess.Popen, root: Path) -> subprocess.Popen:
     with _LIVE_LOCK:
         _LIVE[proc.pid] = (proc, Path(root))
+    from . import broker as brokers
+    if brokers.closing:                              # end_all_runs may have looked just before: it starts nothing
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        _wait_if_stopping()
     return proc
 
 
@@ -1501,10 +1509,39 @@ def _end_run(proc: subprocess.Popen, root: Path) -> None:
 
 
 def end_all_runs() -> None:
+    """Every run's agent, and the commands they had asked their brokers for, which are this process's children: they went
+    on after a restart of the API, with nobody to stop them. All at once, as launchd kills a service 5 seconds after its
+    SIGTERM. Then what slipped out of their groups (_end_run)."""
+    from . import broker as brokers
     with _LIVE_LOCK:
         live = list(_LIVE.values())
+    stopped = brokers.close_all()
+    left = gate.stop_groups([p for p, _ in live]
+                            + [p for _, going in stopped for p in going if isinstance(p, subprocess.Popen)], kill_s=1)
+    if left:
+        log(f"{len(left)} process(es) killed with the service, but not gone yet")
+
+    def tell(b, going):                              # beside the rest: a journal's lock may be held for a while
+        try:
+            _tell_stopped(b.root, list(going.values()), "when the service I was answering through was restarted")
+        except Exception as e:
+            log(f"{b.name}: not told what was stopped with the service ({type(e).__name__}: {e})")
+    telling = [threading.Thread(target=tell, args=one, daemon=True) for one in stopped]
+    for t in telling:
+        t.start()
+    until = time.monotonic() + 1
+    for t in telling:
+        t.join(max(0.0, until - time.monotonic()))
     for proc, root in live:
         _end_run(proc, root)
+
+
+def _wait_if_stopping() -> None:
+    """In a process that is being stopped, a reply's thread goes no further: it starts no agent, and settles nothing while
+    what it had running may still write. What it changed is settled at the instance's next run (_reconcile)."""
+    from . import broker as brokers
+    while brokers.closing and threading.current_thread() is not threading.main_thread():
+        time.sleep(0.05)
 
 
 def _finish(proc: subprocess.Popen, root: Path) -> None:
@@ -1595,11 +1632,14 @@ def _trap_runs(saved: dict) -> None:
     def on_signal(signum, frame):
         for s in STOP_SIGNALS:
             signal.signal(s, signal.SIG_IGN)
+        from . import broker as brokers
+        brokers.closing = True                            # before it looks at what there is: nothing starts after that
         log(f"stopping (signal {signum}): ending the processes of {len(_LIVE)} run(s) first")
         end_all_runs()
         for s in STOP_SIGNALS:
             signal.signal(s, saved.get(s, signal.SIG_DFL))
         os.kill(os.getpid(), signum)
+        brokers.closing = False                           # still here: the handler it had before let it live
     for s in STOP_SIGNALS:
         if signal.getsignal(s) is not signal.SIG_IGN:
             saved[s] = signal.getsignal(s)
@@ -1711,6 +1751,8 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
     out_all: list[str] = []
     deck_before = None
     try:
+        if along is not None and along.on and not along.show(root):      # before anything counts it as a cycle
+            raise RunRefused("it cannot be said that it works beside a conversation (.tmp/beside): not started")
         if kind == "live":
             from . import autonomy
             message_since = autonomy.message_cutoff(autonomy._state(), name)
@@ -1742,8 +1784,6 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
             proc = _start(cmd, root, env, output is not None, interactive)
             take_back, readers = None, []
             try:
-                if along is not None and along.on:
-                    along.show(root, proc.pid)
                 take_back = _give_terminal(proc) if interactive else None
                 readers.append(_tee(proc.stderr, sys.stderr, err_tail))   # shown live; the tail explains a failure
                 if output is not None:
@@ -1759,12 +1799,12 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
                     if ends is not None and time.monotonic() > ends:
                         raise subprocess.TimeoutExpired(cmd, budget)
                     if along is not None and along.on:
-                        along.show(root, proc.pid)
+                        along.show(root)
                         if not along.come_back():     # a conversation still going on: it goes on beside it
                             along.hold_ledger()
                         continue
                     if pausable and replying(name):
-                        if along is not None and along.enter(root, proc.pid):
+                        if along is not None and along.enter(root):
                             along.hold_ledger()
                             continue
                         preparing = _unbegun(proc, via_broker, broker)
@@ -1818,6 +1858,11 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
                      f"{stopped}) before I finished it. What I changed is checked when I next run.")
         os.kill(os.getpid(), stopped)
         return code
+    if held is not None and held.stack is None and not (along is not None and along.on):
+        # Ctrl-C while it had lent the instance to a reply (_pause): what it did was settled before that, and the
+        # instance is the reply's now. A settle here tested, and could put back, what that reply was writing.
+        log(f"{name}: {kind} interrupted while a reply had the instance; what it did was settled before the reply")
+        return code
     log(f"{name}: end {kind} exit={code} broker_calls={broker.counts or {}}")
     unlink_beneath(root, ".tmp/yield")
     _clean_tmp(root)
@@ -1828,6 +1873,7 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
         why = "".join(err_tail).strip()[-1200:] or "(it printed nothing)"
         journal_note(root, f"Supervisor: {kind} failed", f"My {kind} run ended with an error (exit {code}), so it "
                      f"did not complete. What it printed last:\n\n```\n{why}\n```")
+    _end_calls(name, root, broker)
     writes = list(broker.config_writes[run["cseen"]:])
     if along is not None:
         along.enter()                               # Talk was opened as it ended: he does not wait for its settle
@@ -1956,11 +2002,154 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
         if defer_code:
             return _settle_now(name, root, kind, before, handoffs, config_writes, rejected_to, regating, outcome, True)
         left = alongside.left_config(name)
+        outcome = {} if outcome is None else outcome
         settled = _settle_now(name, root, kind, before, handoffs, left + list(config_writes), rejected_to, regating,
                               outcome)
         if left:
             alongside.config_settled(name)
+        if not regating and outcome.get("result") in ("candidate-failed", "baseline-failed"):
+            _tell_undone(name, root, kind, before.get("started"), left, outcome)
+        elif not regating and outcome.get("result") == "held" and left:      # config lines are never held: undone now
+            _tell_undone(name, root, kind, None, left, {**outcome, "files": [], "joined": []})
+        if not regating and outcome.get("result") == "held" and outcome.get("held"):
+            _note_replies_part(name, root, kind, before.get("started"), outcome)
         return settled
+
+
+WRITES_TO = {"write_file": "path", "append_file": "path", "history": "save_as", "http_request": "save_to"}   # its argument
+REPLIES_READ_MAX = 64 * 1024 ** 2       # a day's episodes past this are not read while the operator may be waiting
+
+
+def _replies_wrote(root: Path, since: datetime | None) -> tuple[set[str], bool]:
+    """The files my replies since `since` wrote with a file tool, and whether one may have written any other: it ran a
+    command, or was stopped and left no log of its tools (their episodes)."""
+    files, any_file, open_replies = set(), False, set()
+    for rel in list_beneath(root, "memory/episodes"):
+        if since is None or not rel.endswith(".jsonl") or rel[:10] < since.strftime("%Y-%m-%d"):
+            continue
+        if os.lstat(root / "memory/episodes" / rel).st_size > REPLIES_READ_MAX:
+            any_file = True
+            continue
+        for line in safe_read(root, f"memory/episodes/{rel}", "", errors="replace").splitlines():
+            if '"talk"' not in line:
+                continue
+            try:
+                row = json.loads(line)
+                at = datetime.fromisoformat(row["ts"]).astimezone()
+                if row.get("kind") != "talk" or at < since.replace(microsecond=0).astimezone():
+                    continue
+                if row.get("role") == "user":
+                    any_file = any_file or row.get("talk_id") in open_replies      # the turn before was stopped
+                    open_replies.add(row.get("talk_id"))
+                    continue
+                open_replies.discard(row.get("talk_id"))
+                for call in row.get("tools") or []:
+                    result = str(call.get("result") or "")
+                    if result.startswith(("(not run)", "(repeat: not run)")):
+                        continue
+                    if call["tool"] in ("run", "delegate_coding"):            # one that failed may have written too
+                        any_file = True
+                    elif (arg := WRITES_TO.get(call["tool"])) and not result.startswith("ERROR"):
+                        args = str(call.get("args") or "")                    # may be cut in the log: no longer JSON
+                        path = re.search(rf'"{arg}":\s*("(?:[^"\\]|\\.)*")', args)
+                        if path is None and arg != "path" and len(args) < 200:
+                            continue                                          # it only read
+                        # as the gate names it: from the folder's top, whichever way it was written
+                        rel_path = os.path.relpath(os.path.join(root.resolve(), json.loads(path[1])), root.resolve()) if path else ".."
+                        if rel_path.startswith(".."):
+                            any_file = True
+                        else:
+                            files.add(rel_path)
+            except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+                continue
+    return files, any_file or bool(open_replies)
+
+
+def _replies_part(name: str, root: Path, kind: str, since: datetime | None, left: list[dict],
+                  outcome: dict) -> tuple[list, list]:
+    """Of what a settle held or undid, what replies had changed, and what they may have changed: those beside a cycle since
+    `since`, and earlier ones whose change was held unchecked and is judged with this one (outcome "joined"). The run just
+    settled is itself a reply: its change counts only if held, as it tells the operator of its own failure's cause.
+    `left`: the config lines of the replies beside the cycle."""
+    files, wrote, maybe = set(outcome.get("files") or []), set(), set()
+    if kind == "live":
+        try:
+            wrote, any_file = _replies_wrote(root, since)
+        except Exception as e:                       # what they wrote is the instance's file: never the settle's end
+            log(f"{name}: what its replies wrote could not be read ({type(e).__name__}: {e})")
+            any_file = True
+        maybe = set(files) if any_file else maybe
+    elif kind.startswith(("talk", "api")) and outcome.get("result") == "held":
+        wrote = set(files)
+    for mine, unsure in outcome.get("joined") or []:
+        wrote, maybe = wrote | set(mine), maybe | set(unsure)
+    return (sorted(wrote & files) + sorted({w["key"] for w in left} & set(outcome.get("lines") or [])),
+            sorted(maybe & files - wrote))
+
+
+def _note_replies_part(name: str, root: Path, kind: str, since: datetime | None, outcome: dict) -> None:
+    """With a change just held: what of it was made in replies, to tell the operator if its next gate undoes it."""
+    from . import gate_held
+    mine, unsure = _replies_part(name, root, kind, since, [], outcome)
+    if mine or unsure:
+        try:
+            gate_held.note(name, outcome["held"], replies=[mine, unsure])
+        except (OSError, ValueError) as e:
+            log(f"{name}: what replies changed is not noted with its held change ({type(e).__name__}: {e})")
+
+
+ASK_AGAIN = ("If I told the operator it was done, it no longer is. I look at what was asked in that conversation, do it again "
+             "without what failed, and tell the operator how it went.")
+
+
+def _tell_undone(name: str, root: Path, kind: str, since: datetime | None, left: list[dict], outcome: dict) -> None:
+    """A cycle's changes and those of the replies beside it failed the tests together and all are off. A reply may have
+    told the operator that its change was done: both are told that it is not. `left`: the replies' config lines."""
+    mine, unsure = _replies_part(name, root, kind, since, left, outcome)
+    if not mine and not unsure:
+        return
+    if outcome.get("secret"):                        # it held a secret, which may be in a file's name
+        mine, unsure = (["part of my code"], []) if mine else ([], ["part of my code"])
+    _tell(name, root, "what I changed while answering the operator was put back",
+          ("The tests failed on what my cycle and my replies to the operator changed together, so all of it was put back. "
+           if outcome.get("result") == "candidate-failed" else
+           "The tests were failing for a reason of their own, and what I changed could not be kept until they pass. ")
+          + (f"My replies had changed {', '.join(mine)}. " if mine else "")
+          + (f"A command I ran in a reply, or a reply that was stopped, may also have changed {', '.join(unsure)}. "
+             if unsure else "")
+          + ASK_AGAIN
+          + (f" A copy of what was put back is in {outcome['mine']}." if outcome.get("mine") else ""))
+    _push_undone(name, root, mine, unsure, outcome.get("secret"))
+
+
+def _push_undone(name: str, root: Path, mine: list[str], unsure: list[str], secret=False,
+                 because: str = "The tests failed, so") -> None:
+    """Tell the operator that what replies changed (`mine`), or may have changed (`unsure`), is off the code."""
+    from . import redact, webpush
+    which = " and ".join(filter(None, (", ".join(mine), "perhaps " + ", ".join(unsure) if unsure else "")))
+    try:                                             # a file's name can hold a secret itself
+        secret = secret or redact.scrub(which, redact.secret_values(root))[1] > 0
+    except Exception as e:
+        secret = True
+        log(f"{name}: the secrets to keep out of a notification could not be read ({type(e).__name__}: {e})")
+    which = "" if secret else f" ({which})"
+    log(f"{name}: undone, though a reply may have said it was done{which}")
+    try:
+        webpush.notify({"title": f"{name}: a change was put back", "url": "/overview", "tag": f"undone-{name}",
+                        "body": f"{because} what it {'' if mine else 'may have '}changed while answering you was "
+                                f"put back. It was asked to do it again.{which}"[:300]})
+    except Exception as e:
+        log(f"{name}: push to the operator failed ({type(e).__name__}: {e})")
+
+
+def _held_undone(name: str, root: Path, subject: str, text: str, meta: dict, outcome: dict | None = None,
+                 **push) -> None:
+    """Tell the instance that a change it held is off its code for good, and the operator too when replies had made it."""
+    mine, unsure = meta.get("replies") or ([], [])
+    _tell(name, root, subject, text + (f"\n\nI made it, or part of it, while answering the operator. {ASK_AGAIN}"
+                                       if mine or unsure else ""))
+    if mine or unsure:
+        _push_undone(name, root, mine, unsure, (outcome or {}).get("secret"), **push)
 
 
 def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[dict],
@@ -1997,6 +2186,8 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
     unchecked: list[dict] = []
     if (touched or config_writes) and after is not None and not defer_code and regating is None:
         base, unchecked = _with_unchecked(name, before["code"])
+        if outcome is not None:
+            outcome["joined"] = [m["replies"] for m in unchecked if m.get("replies")]
         before = {**before, "code": base}
         touched = gate.changed(base, after)
     linked = gate.refused(after) if after is not None else []
@@ -2097,7 +2288,8 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
                                   held_result if regating else "", gave_way=gave_way)
             _drop_unchecked(name, unchecked)
             if outcome is not None:
-                outcome.update(result=held_result, why=why, failing=[], mine="", gave_way=gave_way)
+                outcome.update(result=held_result, why=why, failing=[], mine="", gave_way=gave_way, held=held_on, on_code=True,
+                               files=list(touched))
             if gave_way and not regating:         # no message: it would wake me before the checks can run again
                 journal_note(root, "Supervisor: code change not checked yet",
                              f"The operator's next message came while my change to {', '.join(touched)} was being "
@@ -2145,7 +2337,8 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
             gate_held.log_run(name, "re-gated" if regating else result, files, why, failing, test_log, held,
                               result if regating else "")
             if outcome is not None:
-                outcome.update(result=result, why=why, failing=failing, mine=mine)
+                outcome.update(result=result, why=why, failing=failing, mine=mine, files=list(touched), lines=list(back),
+                               held=held, secret=getattr(test_log, "secret_leak", False))
             if held and not regating:
                 text = (f"held: the gate's baseline is red — {why}. My change to {', '.join(touched)} did not fail "
                         "it; it was taken off my code and held, not lost, and it will be re-gated automatically "
@@ -2432,7 +2625,11 @@ def _regate_held(name: str) -> bool:
                     result, held_text = out.get("result", ""), _regate_text(meta, files, when, out)
                     if result in ("kept", "candidate-failed", "dropped") or not result:
                         gate_held.drop(name, meta["id"])
-                    _tell(name, root, f"held code change re-gated: {result or 'nothing to do'}", held_text)
+                    subject = f"held code change re-gated: {result or 'nothing to do'}"
+                    if result == "candidate-failed" or result == "dropped" and not out.get("on_code"):
+                        _held_undone(name, root, subject, held_text, meta, out)
+                    else:
+                        _tell(name, root, subject, held_text)
                     if result in ("held", "dropped"):
                         break
                     continue
@@ -2442,11 +2639,15 @@ def _regate_held(name: str) -> bool:
                     gate_held.log_run(name, "re-gated", files, f"no longer applies: {', '.join(moved)} changed since "
                                       "it was held", held=meta["id"], result="dropped")
                     log(f"{name}: held code change {meta['id']} dropped: no longer applies ({', '.join(moved)} changed)")
-                    _tell(name, root, "held code change dropped (no longer applies)",
+                    _held_undone(name, root, "held code change dropped (no longer applies)",
                           f"re-gate: dropped — my change to {', '.join(files)}, held at {when} because the gate's "
                           f"baseline was red, no longer applies: {', '.join(moved)} changed since. Nothing of it was "
                           f"put back. What it changed is in the patch below, if I still want it.\n\n```diff\n"
-                          + patch + "```")
+                          + patch + "```",
+                          # what the code came to hold by another way is not missing
+                          {**meta, "replies": [[p for p in part if p not in gate_held.there(meta, approved)]
+                                               for part in meta.get("replies") or ([], [])]},
+                          because="It no longer fits its code, so")
                     continue
                 before = _snapshot(root, approved)
                 gate_held.apply(name, root, meta)
@@ -2484,7 +2685,11 @@ def _regate_held(name: str) -> bool:
                             "in my code; it is no longer held.")
                 elif result in ("kept", "candidate-failed"):
                     gate_held.drop(name, meta["id"])
-                _tell(name, root, f"held code change re-gated: {result or 'nothing to do'}", text)
+                subject = f"held code change re-gated: {result or 'nothing to do'}"
+                if result in ("candidate-failed", "dropped"):
+                    _held_undone(name, root, subject, text, meta, out)
+                else:
+                    _tell(name, root, subject, text)
                 if result in ("held", "dropped"):   # the baseline is red again: the others wait, their tries unspent
                     break
     except Busy:
@@ -2518,13 +2723,13 @@ def _regate_text(meta: dict, files: list[str], when: str, out: dict) -> str:
                             "and is no longer held." + (f" What I wrote is in {out['mine']}." if out.get("mine") else "")
                             + (f"\n\nFailing:{failing}" if failing else ""),
         "held": f"re-gated: still held — {out.get('why')}; my change to {', '.join(files)} "
-                + ("stays on my code" if out.get("why", "").startswith("the shared supervisor tests ran out")
+                + ("stays on my code" if out.get("on_code")
                    else "was taken off my code and stays held") + " and is tried again after the next green warm-up."
                 + (f"\n\nFailing:{failing}" if failing else ""),
         "dropped": f"re-gated: no longer held — my change to {', '.join(files)}, held at {when}, found the gate's "
                    f"baseline red {gate_held.TRIES} times ({out.get('why')})"
                    + ("; it is still on my code, and my next run gates it like any change."
-                      if out.get("why", "").startswith("the shared supervisor tests ran out") else "; it is off my code.")
+                      if out.get("on_code") else "; it is off my code.")
                    + (f"\n\nFailing:{failing}" if failing else ""),
     }.get(out.get("result", ""), f"re-gated: nothing to do — my change to {', '.join(files)}, held at {when}, is "
                                  "already in my code; it is no longer held.")
@@ -2728,6 +2933,27 @@ def _access(name: str) -> tuple | None:
         return None
 
 
+def _end_calls(name: str, root: Path, broker) -> None:
+    """Before a settle: nothing the reply or run asked its broker for goes on writing under it (Broker.end_calls). The
+    settle follows whatever happens here. What a command put in a session of its own is not looked for: that search can
+    take half a minute (kill.end_left_in), and the operator's next message is waiting."""
+    _wait_if_stopping()
+    try:
+        if left := broker.end_calls():
+            log(f"{name}: {len(left)} call(s) still running when the reply or run that asked for them ended, so stopped")
+            _tell_stopped(root, left, "when what I was doing ended")
+    except Exception as e:
+        log(f"{name}: ending what the reply or run left running failed ({type(e).__name__}: {e})")
+    _wait_if_stopping()
+
+
+def _tell_stopped(root: Path, left: list[str], when: str) -> None:
+    journal_note(root, "Supervisor: stopped with my reply or run", f"This was still going {when}, so it was stopped: "
+                 f"{', '.join(left)}. It may have done part of its work, or all of it. Before I run it again I check what "
+                 "it had already done: something it sent, posted or changed elsewhere would be done twice. Files a "
+                 "command had already written are kept and checked with the rest.")
+
+
 class Turn:
     """The instance, held for one reply of an open conversation: `with turn():` takes the run lock
     (waiting for another run if needed), and on leaving checks and commits what the reply changed. `shared` (the API's
@@ -2811,6 +3037,8 @@ class Turn:
         main = threading.current_thread() is threading.main_thread()
         old = signal.signal(signal.SIGINT, signal.SIG_IGN) if main else None
         try:
+            if self.broker:
+                _end_calls(self.name, self.root, self.broker)
             handoffs = self.broker.handoffs[self.handoffs_seen:] if self.broker else []
             configured = self.broker.config_writes[self.config_seen:] if self.broker else []
             if self.shared:
@@ -2907,6 +3135,9 @@ WARM_DONE = "request_done"   # the agent's end of one reply in `answer --loop` (
 # The word an agent's code has when it prepares a typed reply without a model call (template talk.PREPARES_TYPED). An
 # older one opens a model session at every preparation: it gets none for typing.
 TYPED_PREPARE = b"prepares_typed"
+# The word of an agent's code that knows a cycle may be at work beside a typed reply (template background.BESIDE_TYPED):
+# it leaves the cycle its messages and never writes over what the other run wrote. An older one's cycle pauses.
+BESIDE_TYPED = b"beside_typed"
 WARM_TAKEN = "request_taken"  # the agent has read the request: from here on a Stop reaches the reply
 WARM_STOP_GRACE_S = 15       # a stopped reply must say it is done within this, or its process is ended
 WARM_POLL_S = 0.2            # how often a preparation looks whether the instance is free
@@ -2914,6 +3145,20 @@ WARM_TAKEN_S = 3             # an agent whose code has no such word: a Stop goes
 WARM_PREPARE_GRACE_S = 3     # how long a reply waits for the preparation made for it, before it is stopped
 WARM_PREPARE_MAX_S = 60      # a typed preparation holds the instance: past this it is stopped, whoever waits
 WARM_END_S = 5               # how long a quiet process has to leave on its own (EOF on stdin) before its group is ended
+
+
+def knows_beside(name: str) -> bool:
+    """Whether the instance's code is made for a typed reply and a cycle at once. Its template is merged while it is idle,
+    so a running cycle has it too. Both the approved code and what is on disk must say so: a run may start from either (a
+    held change waits on the code), and an edit not tested yet is not enough."""
+    from . import baseline
+    try:
+        root, path = instance_root(name), "shaft/background.py"
+        return (BESIDE_TYPED.decode() in safe_read(root, path, "", errors="replace")
+                and BESIDE_TYPED in (baseline.approved_file(name, root, path) or b""))
+    except (Exception, SystemExit) as e:      # instance_root ends for a name it does not know; its cycle then pauses
+        log(f"{name}: its approved code could not be read, so its cycle pauses for this reply: {type(e).__name__}: {e}")
+        return False
 
 
 class Warm:

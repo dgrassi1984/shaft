@@ -22,6 +22,26 @@ struct ReturnSendsTests {
         }
     }
 
+    /// Bug, 2026-12-30: Return in an email card's Cc selected the field, and the next letter replaced every recipient.
+    @Test func returnInAnAddressListAddsASeparatorAndNeverReplacesAnAddress() {
+        let cases: [(String, NSRange, String)] = [
+            ("a@example.com", NSRange(location: 13, length: 0), "a@example.com, "),
+            ("a@example.com, ", NSRange(location: 15, length: 0), "a@example.com, "),
+            ("a@example.com;", NSRange(location: 14, length: 0), "a@example.com;"),
+            ("a@example.com", NSRange(location: 0, length: 13), "a@example.com"),
+            ("a@example.com", NSRange(location: 2, length: 11), "a@example.com, "),
+            ("a@example.com", NSRange(location: 0, length: 0), "a@example.com"),
+            ("", NSRange(location: 0, length: 0), ""),
+        ]
+        for (text, selection, expected) in cases {
+            let view = NSTextView()
+            view.string = text
+            view.setSelectedRange(selection)
+            view.endAddress()
+            #expect(view.string == expected)
+        }
+    }
+
     @Test func returnSendsAndShiftReturnEditsAtTheCaret() async throws {
         let app = NSApplication.shared
         let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 240, height: 100),

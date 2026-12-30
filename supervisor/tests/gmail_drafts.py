@@ -42,37 +42,57 @@ class GmailDrafts:
     def __init__(self, path: Path):
         self.path = Path(path)
         self.fail_send = None          # an HTTP status, or an exception raised after the message went out
+        self.fail_put = None           # an exception raised after the draft was saved
+        self.fail_modify = None        # an HTTP status for messages.modify
         self.writes = []
 
     # -- the mailbox ---------------------------------------------------------------------------------------------
     def box(self) -> dict:
-        return json.loads(self.path.read_text()) if self.path.exists() else {"drafts": {}, "sent": [], "n": 0}
+        return json.loads(self.path.read_text()) if self.path.exists() else {"drafts": {}, "sent": [], "threads": {}, "n": 0}
 
     def save(self, box: dict) -> None:
         self.path.write_text(json.dumps(box))
 
-    def put(self, raw: bytes, did: str = "", thread: str = "") -> dict:
+    def put(self, raw: bytes, did: str = "", thread: str | None = None) -> dict:
         """A draft written or replaced: every version has its own message ID, as in Gmail."""
         box = self.box()
         box["n"] += 1
         did = did or f"r{box['n']}"
-        thread = thread or box["drafts"].get(did, {}).get("thread") or f"{box['n']:06x}"
+        thread = (box["drafts"].get(did, {}).get("thread") if thread is None else thread) or f"{box['n']:06x}"
         box["drafts"][did] = {"id": f"m{box['n']}", "thread": thread, "raw": base64.b64encode(raw).decode(),
                               "labelIds": ["DRAFT"], "at": time.time()}
         self.save(box)
         return {"id": did, "message": {"id": f"m{box['n']}", "threadId": thread}}
 
+    def label(self, did: str, *label_ids: str) -> None:
+        """Add label IDs onto an existing draft, as Gmail's UI or a rule would."""
+        box = self.box()
+        d = box["drafts"][did]
+        d["labelIds"] = sorted(set(d.get("labelIds", [])) | set(label_ids))
+        self.save(box)
+
+    def thread(self, tid: str, raw: bytes, label_ids: list[str] | None = None) -> None:
+        """Add a received message to thread `tid`, so mail_draft(reply_to=...) can reply to it."""
+        box = self.box()
+        box["n"] += 1
+        box.setdefault("threads", {}).setdefault(tid, []).append({
+            "id": f"m{box['n']}", "threadId": tid, "labelIds": list(label_ids or ["INBOX", "Label_1"]),
+            "internalDate": str(int(time.time() * 1000)), "raw": base64.b64encode(raw).decode()})
+        self.save(box)
+
     def raw(self, did: str) -> bytes:
         return base64.b64decode(self.box()["drafts"][did]["raw"])
 
-    def send(self, did: str, raw: bytes | None = None) -> dict:
+    def send(self, did: str, raw: bytes | None = None, thread: str | None = None) -> dict:
         """Sent in Gmail as it is, or by the API with the message it was given."""
         box = self.box()
         d = box["drafts"].pop(did)
         box["n"] += 1
-        box["sent"].append({"id": f"m{box['n']}", "thread": d["thread"], "raw": base64.b64encode(raw).decode() if raw else d["raw"], "at": time.time()})
+        tid = (d["thread"] if thread is None else thread) or f"{box['n']:06x}"
+        box["sent"].append({"id": f"m{box['n']}", "thread": tid,
+                            "raw": base64.b64encode(raw).decode() if raw else d["raw"], "at": time.time()})
         self.save(box)
-        return {"id": f"m{box['n']}", "threadId": d["thread"], "labelIds": ["SENT"]}
+        return {"id": f"m{box['n']}", "threadId": tid, "labelIds": ["SENT"]}
 
     def delete(self, did: str) -> None:
         box = self.box()
@@ -101,7 +121,7 @@ class GmailDrafts:
                 raise self.error(req, 404, "Requested entity was not found.")
             if isinstance(self.fail_send, int):
                 raise self.error(req, self.fail_send, "Invalid To header")
-            answer = self.send(body["id"], raw)
+            answer = self.send(body["id"], raw, (body.get("message") or {}).get("threadId", ""))
             if self.fail_send:
                 raise self.fail_send
             return self.answer(answer)
@@ -110,6 +130,20 @@ class GmailDrafts:
         if (method, path) == ("GET", "drafts"):
             return self.answer({"drafts": [{"id": did} for did in sorted(
                 box["drafts"], key=lambda d: box["drafts"][d].get("at", 0), reverse=True)]})
+        if method == "GET" and (m := re.fullmatch(r"threads/([\w-]+)", path)):
+            msgs = box.get("threads", {}).get(m[1])
+            if not msgs:
+                raise self.error(req, 404, "Requested entity was not found.")
+            form = urllib.parse.parse_qs(url.query).get("format", ["full"])[0]
+            out = []
+            for msg in msgs:
+                row = {"id": msg["id"], "threadId": msg["threadId"], "labelIds": msg.get("labelIds", []),
+                       "internalDate": msg.get("internalDate", "0")}
+                if form == "full":
+                    row["raw"] = base64.urlsafe_b64encode(base64.b64decode(msg["raw"])).decode()
+                    row = full_message(row)
+                out.append(row)
+            return self.answer({"id": m[1], "messages": out})
         if m := re.fullmatch(r"drafts/([\w-]+)", path):
             if m[1] not in box["drafts"]:
                 raise self.error(req, 404, "Requested entity was not found.")
@@ -123,8 +157,11 @@ class GmailDrafts:
                 return self.answer({"id": m[1], "message": full_message(message) if form == "full" else message})
         if path.startswith("drafts") and method in ("POST", "PUT"):
             head, raw = self.parts(req.data)
-            thread = re.search(rb'"threadId": "(\w+)"', head)
-            return self.answer(self.put(raw, m[1] if m else "", thread[1].decode() if thread else ""))
+            body = json.loads(head.split(b"\r\n\r\n", 1)[1].split(b"\r\n--", 1)[0])
+            answer = self.put(raw, m[1] if m else "", (body.get("message") or {}).get("threadId", ""))
+            if method == "PUT" and self.fail_put:
+                raise self.fail_put
+            return self.answer(answer)
         if (method, path) == ("GET", "messages"):
             return self.answer({"messages": [{"id": s["id"]} for s in reversed(box["sent"])]})
         if method == "GET" and (m := re.fullmatch(r"messages/(\w+)", path)):
@@ -136,6 +173,8 @@ class GmailDrafts:
             return self.answer({"id": s["id"], "labelIds": ["SENT"], "internalDate": str(int(s["at"] * 1000)), "payload": {
                 "headers": [{"name": k, "value": str(msg[k])} for k in ("To", "Subject") if msg[k]]}})
         if method == "POST" and path.endswith("/modify"):
+            if isinstance(self.fail_modify, int):
+                raise self.error(req, self.fail_modify, "Modify failed")
             for d in box["drafts"].values():
                 if d["id"] == path.split("/")[1]:
                     changes = json.loads(req.data)

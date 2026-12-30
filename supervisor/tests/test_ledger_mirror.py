@@ -267,7 +267,7 @@ class WithinARunTest(IsolatedCase):
                 mock.patch.object(runner, "replying", return_value=False), mock.patch.object(runner, "_reconcile"), \
                 mock.patch.object(runner, "_snapshot"), mock.patch("os.kill"), mock.patch.object(runner, "log"):
             runner._pause("ember", self.root, "live", proc, mock.Mock(), {"before": {}, "seen": 0, "cseen": 0},
-                          mock.Mock(handoffs=[], config_writes=[]))
+                          mock.Mock(handoffs=[], **{"end_calls.return_value": []}, config_writes=[]))
         recs = {r["row"]["id"]: r for r in ledger_mirror.records("ember", "commitments")}
         self.assertEqual(recs[talks["id"]]["checked"]["made_to"], "operator")
         self.assertNotIn("checked", recs[cycles["id"]])

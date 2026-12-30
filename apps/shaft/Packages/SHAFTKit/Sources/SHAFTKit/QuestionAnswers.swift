@@ -100,8 +100,66 @@ public final class QuestionAnswers {
     }
 
     nonisolated public static func validMail(_ edit: MailEdit, max: Int) -> Bool {
-        [edit.to, edit.cc, edit.bcc].contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ",;"))
+        return [edit.to, edit.cc, edit.bcc].contains { !$0.trimmingCharacters(in: separators).isEmpty }
             && edit.text.unicodeScalars.count <= max
+    }
+
+    // Keep these patterns in step with supervisor/mail.py's parse_addresses.
+    nonisolated private static let addressPieces = try! NSRegularExpression(
+        pattern: #"(?:"(?:[^"\\]|\\[^\n])*"|<[^>]*>|[^,;\n])+"#)
+    nonisolated private static let namedAddress = try! NSRegularExpression(
+        pattern: #"\A(?:"((?:[^"\\]|\\[^\n])*)"|([^<>"]*))[\s\x1c-\x1f]*<([^<>]*)>\z"#)
+    nonisolated private static let addressPattern = #"\A[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\z"#
+    nonisolated private static let mailWhitespace = CharacterSet(charactersIn:
+        "\t\n\u{b}\u{c}\r\u{1c}\u{1d}\u{1e}\u{1f} \u{85}\u{a0}\u{1680}"
+        + "\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}\u{2008}\u{2009}\u{200a}"
+        + "\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}")
+
+    nonisolated public static func invalidMailAddress(_ line: String) -> String? {
+        let source = line as NSString
+        let range = NSRange(location: 0, length: source.length)
+        for part in addressPieces.matches(in: line, range: range) {
+            let piece = source.substring(with: part.range).trimmingCharacters(in: mailWhitespace)
+            if piece.isEmpty { continue }
+            let raw = piece as NSString
+            var address = piece
+            if let match = namedAddress.firstMatch(in: piece, range: NSRange(location: 0, length: raw.length)) {
+                let name = raw.substring(with: match.range(at: match.range(at: 1).location == NSNotFound ? 2 : 1))
+                if name.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }) { return piece }
+                address = raw.substring(with: match.range(at: 3)).trimmingCharacters(in: mailWhitespace)
+            }
+            guard address.range(of: addressPattern, options: .regularExpression) != nil else { return piece }
+            // Python's Address also requires a dot-atom local part.
+            let local = address.prefix { $0 != "@" }
+            if local.first == "." || local.last == "." || local.contains("..") { return piece }
+        }
+        return nil
+    }
+
+    nonisolated public static func mailAddressErrors(_ edit: MailEdit, draft: MailDraft) -> [WritableKeyPath<MailEdit, String>: String] {
+        let original = MailEdit(from: draft)
+        let keys: [WritableKeyPath<MailEdit, String>] = [\.to, \.cc, \.bcc]
+        var errors: [WritableKeyPath<MailEdit, String>: String] = [:]
+        for key in keys where edit[keyPath: key] != original[keyPath: key] {
+            errors[key] = invalidMailAddress(edit[keyPath: key])
+        }
+        return errors
+    }
+
+    /// A list of addresses after Return: ready for the next one, with a single separator at its end.
+    nonisolated public static func endingAddress(_ list: String) -> String {
+        let trimmed = list.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let last = trimmed.last, !",;".contains(last) else { return list }
+        return trimmed + ", "
+    }
+
+    nonisolated public static func mailSubjectsMatch(_ subject: String, _ original: String) -> Bool {
+        func normalized(_ value: String) -> String {
+            value.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+                .replacingOccurrences(of: #"^(?:(?:re|fwd|fw) *: *)+"#, with: "", options: .regularExpression)
+        }
+        return normalized(subject) == normalized(original)
     }
 
     public enum MailConflict: Equatable, Sendable {

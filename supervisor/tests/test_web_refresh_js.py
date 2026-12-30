@@ -12,7 +12,7 @@ JS = Path(__file__).resolve().parents[1] / "web_static" / "web.js"
 
 HARNESS = r'''
 const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:assert/strict');
-const handlers = {}, ids = {}, queries = {};
+const handlers = {}, windowHandlers = {}, ids = {}, queries = {};
 let childReads = 0;
 const storage = new Map();
 class Node {
@@ -48,6 +48,7 @@ class Node {
   hasAttribute(k) { return this[k] !== undefined; }
   contains(n) { return this.parts.includes(n) || this.nodes.some(child => child === n || child.contains(n)); }
   matches(s) { return s === 'img' ? this.tag === 'img' : s === '[data-scroll]' ? !!this.scrollBox
+    : s === 'textarea.mail-header' ? this.tag === 'textarea' && this.className === 'mail-header'
     : s.startsWith('button, a[href], summary') ? this.kind === 'control' : false; }
   closest(s) {
     if (s === '[data-scroll]') return this.box || null;
@@ -81,6 +82,8 @@ class Node {
       const want = byName[1] || byName[2];
       return this.nodes.flatMap(n => [...(n.name === want ? [n] : []), ...n.querySelectorAll(s)]);
     }
+    if (s === 'textarea.mail-header') return this.nodes.flatMap(n => [
+      ...(n.matches(s) ? [n] : []), ...n.querySelectorAll(s)]);
     if (s.startsWith('.mail-')) {
       const cls = s.slice(1);
       return this.nodes.flatMap(n => [...(n.classList.contains(cls) ? [n] : []), ...n.querySelectorAll(s)]);
@@ -101,9 +104,12 @@ class Node {
 }
 const document = {readyState: 'loading', visibilityState: 'visible', body: new Node(),
   addEventListener(t, f) { (handlers[t] ||= []).push(f); },
-  querySelector: s => queries[s] || null, querySelectorAll: () => [], getElementById: id => ids[id] || null,
+  querySelector: s => queries[s] || null,
+  querySelectorAll: s => s === 'textarea.mail-header' ? document.body.querySelectorAll(s) : [],
+  getElementById: id => ids[id] || null,
   createElement: () => new Node(), importNode: n => n};
-const window = {addEventListener() {}, getSelection: () => null, innerHeight: 300, scrollY: 0, scrollTo() {}};
+const window = {addEventListener(t, f) { (windowHandlers[t] ||= []).push(f); },
+  getSelection: () => null, innerHeight: 300, scrollY: 0, scrollTo() {}};
 let response = {status: 200, body: 'new'}, error = null, parsed = [], uuidCount = 0, fetchCalls = 0;
 const context = {document, window, navigator: {onLine: true}, console, URL, AbortController,
   FormData: class { constructor(form) { this.form = form; } },
@@ -157,6 +163,7 @@ assert.equal(feed.children[0], closed);
 
     def test_mail_draft_sync_conflict_resolution_and_mid_renewal(self):
         self.run_js(r'''
+let charsPerLine = 20;
 function mailCard(ver, fields) {
   const card = turn('sq', `${ver}-${JSON.stringify(fields)}`);
   const form = part('answer', {post: '/chat/wisp/answer', answer: '1'});
@@ -165,7 +172,10 @@ function mailCard(ver, fields) {
   draft.dataset.mailDraft = '1';
   const v = new Node(); v.name = 'mail_version'; v.value = ver; v.defaultValue = ver; draft.appendChild(v);
   for (const [k, val] of Object.entries(fields)) {
-    const f = new Node(); f.name = 'mail_' + k; f.value = val; f.defaultValue = val; draft.appendChild(f);
+    const f = new Node(null, k === 'text' ? '' : 'mail-header');
+    f.tag = 'textarea'; f.name = 'mail_' + k; f.value = val; f.defaultValue = val; f.style = {};
+    Object.defineProperty(f, 'scrollHeight', {get: () => 20 * Math.max(1, Math.ceil(f.value.length / charsPerLine))});
+    draft.appendChild(f);
   }
   const link = new Node(null, 'mail-link', ver); link.textContent = ver; draft.appendChild(link);
   form.appendChild(draft);
@@ -174,9 +184,15 @@ function mailCard(ver, fields) {
   return {card, form, draft, mid, btn};
 }
 const feed = panel();
-const v1 = mailCard('v1', {to: 'a@example.com', cc: '', bcc: '', subject: 'One', text: 'Body 1'});
-v1.card._src = v1.card.outerHTML;
-feed.appendChild(v1.card);
+const longList = Array(30).fill('a@example.com').join(', ');
+const v1 = mailCard('v1', {to: longList, cc: '', bcc: '', subject: 'One', text: 'Body 1'});
+const to = v1.form.querySelector('[name="mail_to"]');
+parsed = [v1.card];
+morph(feed, 'v1');
+assert.equal(to.style.height, '462px', 'a newly inserted field grows past the viewport');
+charsPerLine = 40;
+for (const fn of windowHandlers.resize) fn();
+assert.equal(to.style.height, '242px');
 
 // Untouched form adopts incoming fields and version without conflict notice.
 parsed = [mailCard('v2', {to: 'b@example.com', cc: 'c@example.com', bcc: '', subject: 'Two', text: 'Body 2'}).card];
@@ -184,6 +200,7 @@ morph(feed, 'v2');
 assert.equal(v1.form.querySelector('[name="mail_version"]').value, 'v2');
 assert.equal(v1.form.querySelector('[name="mail_to"]').value, 'b@example.com');
 assert.equal(v1.form.querySelector('[name="mail_to"]').defaultValue, 'b@example.com');
+assert.equal(to.style.height, '22px', 'Gmail sync shrinks a field');
 assert.equal(v1.form.querySelector('[name="mail_subject"]').value, 'Two');
 assert.equal(v1.form.querySelector('[name="mail_text"]').value, 'Body 2');
 assert.equal(v1.form.querySelector('.mail-link').textContent, 'v2');
@@ -217,14 +234,15 @@ assert.equal(v1.form.querySelector('[data-mail-conflict]'), null);
 assert.equal(v1.btn.disabled, false);
 
 // Another Gmail edit while still edited conflicts again; "Use Gmail's version" adopts incoming fields.
-parsed = [mailCard('v4', {to: 'd@example.com', cc: 'e@example.com', bcc: '', subject: 'Gmail 4', text: 'Body 4'}).card];
+parsed = [mailCard('v4', {to: longList, cc: 'e@example.com', bcc: '', subject: 'Gmail 4', text: 'Body 4'}).card];
 morph(feed, 'v4');
 const notice2 = v1.form.querySelector('[data-mail-conflict]');
 assert.ok(notice2);
 assert.equal(v1.btn.disabled, true);
 for (const fn of handlers.click) await fn({target: notice2.nodes[1].nodes[0]});
 assert.equal(v1.form.querySelector('[name="mail_version"]').value, 'v4');
-assert.equal(v1.form.querySelector('[name="mail_to"]').value, 'd@example.com');
+assert.equal(to.value, longList);
+assert.equal(to.style.height, '242px', 'using Gmail’s version grows a field');
 assert.equal(v1.form.querySelector('[name="mail_subject"]').value, 'Gmail 4');
 assert.equal(v1.form.querySelector('[name="mail_subject"]').defaultValue, 'Gmail 4');
 assert.equal(v1.form.querySelector('[name="mail_text"]').value, 'Body 4');
@@ -237,9 +255,48 @@ for (const fn of handlers.submit) await fn({target: v1.form, preventDefault() {}
 assert.equal(v1.mid.value, 'uuid-1');
 for (const fn of handlers.submit) await fn({target: v1.form, preventDefault() {}});
 assert.equal(v1.mid.value, 'uuid-1');
-v1.form.querySelector('[name="mail_cc"]').value = 'new@example.com';
+const cc = v1.form.querySelector('[name="mail_cc"]');
+cc.value = longList;
+cc.dispatchEvent({type: 'input'});
+assert.equal(cc.style.height, '242px', 'editing or dictating grows a field');
 for (const fn of handlers.submit) await fn({target: v1.form, preventDefault() {}});
 assert.equal(v1.mid.value, 'uuid-2');
+''')
+
+    def test_mail_retry_renews_mid_for_a_different_choice_or_other_text(self):
+        self.run_js(r'''
+const form = new Node();
+form.dataset = {post: '/chat/wisp/answer', answer: '1'};
+const mid = new Node(), version = new Node(), other = new Node(), picked = new Node();
+mid.name = 'mid'; version.name = 'mail_version'; version.value = 'v1';
+other.name = 'other'; other.value = ''; picked.value = '1';
+for (const node of [mid, version, other]) form.appendChild(node);
+const query = form.querySelector.bind(form);
+form.querySelector = s => s === 'input[name=picked]:checked' ? picked : query(s);
+error = 'network';
+async function submit() {
+  for (const fn of handlers.submit) await fn({target: form, preventDefault() {}});
+  return mid.value;
+}
+assert.equal(await submit(), 'uuid-1');
+assert.equal(await submit(), 'uuid-1');
+picked.value = '0';
+assert.equal(await submit(), 'uuid-2');
+other.value = 'Please follow up.';
+assert.equal(await submit(), 'uuid-3');
+assert.equal(await submit(), 'uuid-3');
+''')
+
+    def test_mail_header_grow_clears_hidden_height_and_ignores_zero_viewport(self):
+        self.run_js(r'''
+const box = new Node(null, 'mail-header');
+box.tag = 'textarea'; box.style = {height: '22px'}; box.scrollHeight = 0;
+box.dispatchEvent({type: 'input'});
+assert.equal(box.style.height, '');
+window.innerHeight = 0; window.visualViewport = {height: 0};
+box.scrollHeight = 40;
+box.dispatchEvent({type: 'input'});
+assert.equal(box.style.height, '42px');
 ''')
 
     def test_issue_26_each_failed_panel_must_recover(self):

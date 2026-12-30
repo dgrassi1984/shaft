@@ -85,6 +85,18 @@ extension View {
         }
     }
 }
+
+extension NSTextView {
+    /// Return in a list of addresses: a separator after the one at the caret, ready for the next. Nothing before the
+    /// first or after a separator, nor over a whole selected field (Tab selects it): it never replaces an address.
+    func endAddress() {
+        let end = NSRange(location: NSMaxRange(selectedRange()), length: 0)
+        guard selectedRange().location > 0 else { return }
+        let before = (string as NSString).substring(to: end.location).trimmingCharacters(in: .whitespaces)
+        guard let last = before.last, !",;".contains(last) else { return }
+        insertText(", ", replacementRange: end)
+    }
+}
 #endif
 
 #if os(iOS)

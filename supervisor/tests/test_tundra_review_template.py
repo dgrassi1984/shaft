@@ -144,7 +144,7 @@ class WrapUpTest(InstanceFixture, unittest.TestCase):
 
     def test_forced_wrap_up_survives_every_outcome_exit(self):
         for ended_by, names in (("control", ["stop"]), ("steps", ["read_file"]),
-                                ("repeating", ["read_file"] * 3)):
+                                ("repeating", ["append_file"] * 3)):
             with self.subTest(ended_by=ended_by):
                 reply = Reply("", tool_calls=[{"id": str(i), "name": name, "arguments": "{}"}
                                               for i, name in enumerate(names)])

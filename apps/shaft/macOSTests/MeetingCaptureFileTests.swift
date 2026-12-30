@@ -102,7 +102,7 @@ final class MeetingCaptureFileTests: XCTestCase {
         var total = 0
         for _ in 0..<(24_000 / 512) {
             for i in 0..<512 { capture.scratch[i] = Float(i) / 512 }
-            total += capture.resample(512)
+            total += capture.resample(512, from: 24_000)
         }
         XCTAssertEqual(Double(total), 2 * Double(24_000 / 512 * 512), accuracy: 4)
     }

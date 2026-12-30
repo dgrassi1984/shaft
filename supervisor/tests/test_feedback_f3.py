@@ -179,7 +179,7 @@ class FeedbackF3Test(unittest.TestCase):
         self.write_episodes(self.talk("talk", "one", "complete answer", "two", "later"))
         before, _ = self.dataset()
         self.rate("complete", cid="web-partial")
-        self.rate("(no answer: the reply stopped after 3 steps — steps)", cid="web-synthetic")
+        self.rate("I stopped before I could answer: I ran out of steps. Ask me to go on.", cid="web-synthetic")
         self.assertEqual(self.dataset()[0], before)
 
     def test_dataset_and_finetune_print_cut_counts(self):

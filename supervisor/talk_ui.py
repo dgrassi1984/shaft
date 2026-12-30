@@ -270,8 +270,8 @@ class Client:
                             self.draft.unqueue()   # you stopped it: what you typed goes back to the prompt
                         live.update(view(final=True))
                         if t == "turn_end" and ev.get("ended_by") == "repeating":
-                            live.console.print(f"  [dim]stopped: {self.name} kept repeating the same tool call "
-                                               f"unchanged (it was not run again)[/dim]")
+                            live.console.print(f"  [dim]stopped: {self.name} kept making the same tool call "
+                                               "and did not answer[/dim]")
                         elif t == "turn_end" and ev.get("ended_by") != "answer":
                             live.console.print(f"  [dim]stopped after {ev['steps']} tool rounds without a "
                                                f"final answer[/dim]")
