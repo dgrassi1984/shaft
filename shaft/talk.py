@@ -488,11 +488,11 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
             return held["system"]
         changed = {k: v for k, v in now[1].items() if v != was[1].get(k) or k in said}
         if was[0] == now[0] and (_session_open(cfg, held)
-                                 or not changed.keys() & OPERATORS and background.beside(state.root)):
+                                 or voice and not changed.keys() & OPERATORS and background.beside(state.root)):
             # A model session is open on this prompt. Written again, the prompt would make the model read everything
             # again after the operator's last word (5.1 s to its first word against 2.1 s, 2026-12-26): the next
             # message carries what changed instead (_turn_context), and the prompt is written again when the session
-            # is lost anyway. Without one, as before: kept only while my cycle beside this conversation writes.
+            # is lost anyway. Without one, kept only in speech, while my cycle beside this conversation writes.
             held["changed"] = changed
             return held["system"]
         held.pop("changed", None)
@@ -509,6 +509,8 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
         mode += prompts.VOICE_NOTE
     if tones:
         mode += prompts.TONE_NOTE
+    if held is not None:            # counted before it is read: what is written meanwhile is told twice, never missed
+        held["seen"] = len(state.journal_entries()), _inbox_names(state)
     system = prompts.system_prompt(state, cfg, mode, toolbox.describe(), at)
     if app_rules.strip():
         system += (f"\n\n## Instructions from the app {cfg.OPERATOR_NAME} is using (often generic; follow them "
@@ -520,7 +522,7 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
     else:
         kept = made_of(at)
         if "journal" in held:   # a rebuilt prompt already shows the journal up to now
-            held["journal"] = len(state.journal_entries())
+            held["journal"] = held["seen"][0]
         held.update(at=at, kept=kept, system=system)
         held.pop("changed_said", None)
     return system
@@ -678,13 +680,16 @@ def _turn_context(cfg, state: State, talk_id: str, held: dict, threads: str = ""
     if "journal" not in held:
         if since := since_last_talk(state, cfg.OPERATOR_NAME).strip():
             parts.append(since)
+        held["journal"], held["inbox"] = held.get("seen") or (len(entries), inbox)     # prepared before it was asked
+        since_when = "this conversation was prepared"
     else:
-        if new := entries[held["journal"]:]:
-            parts.append("## Journal entries written since my last reply in this conversation\n\n" + prompts.cut(
-                "\n\n".join(e.strip() for e in new), cfg.CONTEXT_JOURNAL_CHARS, "memory/journal.md", "tail"))
-        if arrived := inbox - held["inbox"]:
-            parts.append(f"{len(arrived)} new message(s) arrived in inbox/ since my last reply: "
-                         + ", ".join(sorted(arrived)) + ".")
+        since_when = "my last reply in this conversation"
+    if new := entries[held["journal"]:]:
+        parts.append(f"## Journal entries written since {since_when}\n\n" + prompts.cut(
+            "\n\n".join(e.strip() for e in new), cfg.CONTEXT_JOURNAL_CHARS, "memory/journal.md", "tail"))
+    if arrived := inbox - held["inbox"]:
+        parts.append(f"{len(arrived)} new message(s) arrived in inbox/ since {since_when}: "
+                     + ", ".join(sorted(arrived)) + ".")
     held["journal"], held["inbox"] = len(entries), inbox
     unwritten = recovery.unwritten_context(state, cfg.OPERATOR_NAME, exclude=talk_id)   # this one: the dialogue
     if unwritten and unwritten != held.get("unwritten"):
@@ -909,10 +914,10 @@ def _opened(held: dict | None, system: str, toolbox: Toolbox, dialogue: list[dic
 
 
 def prepare(cfg, state: State, request: dict, held: dict, client: Client | None = None) -> dict:
-    """Do now what the next spoken reply would do before its first model call, and say nothing: at Talk's opening, and
+    """Do now what the next reply would do before its first model call, and say nothing: at Talk's opening, and
     again while the operator is still speaking (`text`: what was heard so far). The kept prompt is written again only
     when something in it changed, the conversations not written up are read, and memory is searched for the words
-    heard, so the reply finds them ranked (memory._rankings); when nothing is being said yet, the model session is
+    heard, so the reply finds them ranked (memory._rankings); only for voice, before speech starts, the model session is
     opened too (_open). It consumes nothing that is said once (_turn_context).
     Returns the new `held`: one that failed or was stopped half way leaves the old one as it was."""
     held.setdefault("lost", [])  # A failed warm-up leaves its diagnostics for the reply.
@@ -932,7 +937,7 @@ def prepare(cfg, state: State, request: dict, held: dict, client: Client | None 
         if text:
             corrections.closest(state.root, text)
     ready["prepared"] = (ready["asked"], time.monotonic())
-    if not text and client is not None:
+    if request.get("voice") is True and not text and client is not None:
         try:
             _open(cfg, client, toolbox, request, ready)
         except KeyboardInterrupt:     # the operator's message came first: the rest is ready for it
@@ -943,6 +948,7 @@ def prepare(cfg, state: State, request: dict, held: dict, client: Client | None 
     return ready
 
 
+PREPARES_TYPED = "prepares_typed"   # read in this file by the supervisor: `prepare` makes no model call for a typed reply
 REQUEST_TAKEN = "request_taken"   # answer_loop: the request is read, and a Stop from here on is its own
 REQUEST_DONE = "request_done"   # answer_loop: one request's reply is over (answered, interrupted or failed)
 
