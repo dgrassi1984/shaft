@@ -2053,8 +2053,8 @@ paths return `409 refused`. The legacy `pins` rows keep their four fields.
 ## 11. Push
 
 Native push goes through APNs (`supervisor/apns.py`). The notification carries only the title ("example
-replied", "example's reply failed", "example's reply was interrupted", "example asks"), the badge, instance, `cid`
-and the IDs in §11.4. Contact notices and watchdog alerts also carry their body.
+replied", "example's reply failed", "example's reply was interrupted", "example asks", "example says"), the badge,
+instance, `cid` and the IDs in §11.4. Contact notices and watchdog alerts also carry their body, when they have one.
 The app's notification extension fetches the body from `/app/v1/push/latest` with the device bearer, over the tailnet.
 
 ### 11.1 `POST /app/v1/push/register`
@@ -2099,14 +2099,17 @@ meeting's events. It must have the form `m-YYYYMMDD-HHMM-<4 lowercase hex digits
 send `?approval=<id>` to take only that approval's events. The approval filter falls back to the last event for
 the same approval when none is queued. An invalid reminder or approval ID returns `400 bad_request`.
 
-Each push names its own event: `event` in the APNs payload is a random id (16 lowercase hex digits) that
-reveals nothing about the message. What Apple does receive is the title, the badge, the instance and thread, and the
-meeting, reminder or approval ID when there is one. An operator-authorized urgent alert is marked time-sensitive. Contact notices and
-watchdog alerts also carry their body, and a contact notice its link to Contacts.
+Each push names its own event, except a watchdog alert, which has nothing to fetch: `event` in the APNs payload is a
+random id (16 lowercase hex digits) that reveals nothing about the message. What Apple does receive is the title as
+shown (a reminder's own title is in it), the badge, the instance and thread (`cid`; either may be empty), the meeting,
+reminder or approval ID when there is one, and the standard sound, grouping (`thread-id`, the instance) and
+`mutable-content` fields. An operator-authorized urgent alert is marked time-sensitive. Contact notices and watchdog
+alerts carry their body instead of `mutable-content`, when they have one, and a contact notice its link to Contacts.
 
-Send the ID back as `?event=<id>`, beside the parameter above, to take only that event and leave the others for their own pushes. Asked again, it returns the same event while it is kept (the last 20 taken,
-for the push's lifetime), then an empty `events`: leave the title alone and never show another message. A server from
-before this ignores the parameter and returns events without `event`. An invalid ID returns `400 bad_request`.
+Send the ID back as `?event=<id>`, beside the parameter above, to take only that event and leave the others for their
+own pushes. Asked again, it returns the same event while it is kept (the last 20 taken, for the push's lifetime), then
+an empty `events`: leave the title alone and never show another message. A server from before this ignores the
+parameter and returns events without `event`. An invalid ID returns `400 bad_request`.
 
 | Field | Type | |
 |---|---|---|

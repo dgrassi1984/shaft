@@ -1807,7 +1807,8 @@ def setup(base: Path, port: int):
                                 (200, {"warming": True}) if route == "warm" else (202, {})),
               mock.patch.object(web_chat, "_sync_copies", lambda *a, **k: None),
               mock.patch.dict(sys.modules, {"supervisor.apns": apns}),
-              mock.patch.object(supervisor, "apns", apns, create=True)):
+              mock.patch.object(supervisor, "apns", apns, create=True),
+              mock.patch.object(app_api, "apns", apns)):          # it holds the real one when imported before this
         p.start()
     _setup_contacts_mailbox()
     from supervisor import voices
@@ -1887,7 +1888,7 @@ def _stub_apns(base: Path) -> ModuleType:
         except (OSError, ValueError):
             return {}
 
-    def register(device, token, env, topic, platform, store=path):
+    def register(device, token, env, topic, platform, store=path, time_sensitive="unknown"):
         if not token or any(c not in "0123456789abcdefABCDEF" for c in token) or len(token) % 2:
             raise ValueError("APNs token must be nonempty hex bytes")
         if env not in ("sandbox", "production") or platform not in ("ios", "macos"):
@@ -1897,7 +1898,7 @@ def _stub_apns(base: Path) -> ModuleType:
         data = devices(store)
         data[device] = {"token": token.lower(), "env": env, "topic": topic}
         if store == path:
-            data[device]["platform"] = platform
+            data[device].update(platform=platform, time_sensitive=time_sensitive)
         else:
             data[device]["registered"] = time.strftime("%Y-%m-%dT%H:%M:%S")
         store.parent.mkdir(parents=True, exist_ok=True)
@@ -1918,7 +1919,8 @@ def _stub_apns(base: Path) -> ModuleType:
 
     def status(device):
         sub = devices().get(device)
-        return {"on": bool(sub), "env": sub and sub["env"], "reason": "" if sub else "device has no APNs token"}
+        return {"on": bool(sub), "env": sub and sub["env"], "reason": "" if sub else "device has no APNs token",
+                "time_sensitive": (sub or {}).get("time_sensitive", "unknown")}
 
     def wake(native: dict, event: dict):
         from supervisor import webpush
