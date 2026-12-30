@@ -1,7 +1,5 @@
 import Foundation
-#if os(iOS)
 import Synchronization
-#endif
 
 /// What a paired device holds: where the server is and its bearer (§1.2, §2). Kept in the Keychain (`PairingStore`).
 public struct ServerCredential: Codable, Sendable, Equatable {
@@ -722,6 +720,37 @@ public final class APIClient: Sendable {
 
     /// A file by its server-relative URL, as an attachment's `url` gives it (`/app/v1/file/…`).
     public func download(_ relativeURL: String) async throws -> DownloadedFile {
+        let request = try attachmentRequest(relativeURL)
+        let (data, response) = try await send(request, path: request.url!.path)
+        return DownloadedFile(data: data, filename: Self.filename(response), mimeType: response.mimeType)
+    }
+
+    /// Downloads an attachment to a new file without buffering it in memory.
+    public func download(_ relativeURL: String, to destination: URL) async throws {
+        let request = try attachmentRequest(relativeURL)
+        let delegate = OriginRedirectDelegate(origin: request.url!)
+        let (file, response) = try await Self.measuredRequest(request, bytes: { (file: URL) in
+            (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        }) {
+            try await session.download(for: request, delegate: delegate)
+        }
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Task.checkCancellation()
+        if delegate.refusedRedirect {
+            throw APIError.decoding(path: relativeURL, message: "Attachment URL is outside the paired server origin.")
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw APIError.decoding(path: request.url!.path, message: "not an HTTP response")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            let handle = try FileHandle(forReadingFrom: file)
+            defer { try? handle.close() }
+            throw Self.responseError(try handle.read(upToCount: 64 * 1024) ?? Data(), status: http.statusCode)
+        }
+        try FileManager.default.moveItem(at: file, to: destination)
+    }
+
+    private func attachmentRequest(_ relativeURL: String) throws -> URLRequest {
         guard let url = URL(string: relativeURL, relativeTo: credential.baseURL)?.absoluteURL else {
             throw APIError.decoding(path: relativeURL, message: "not a URL")
         }
@@ -731,8 +760,7 @@ public final class APIClient: Sendable {
         var request = URLRequest(url: url)
         request.setValue(credential.bearer, forHTTPHeaderField: "Authorization")
         request.timeoutInterval = 300
-        let (data, response) = try await send(request, path: url.path)
-        return DownloadedFile(data: data, filename: Self.filename(response), mimeType: response.mimeType)
+        return request
     }
 
     public func instanceFile(_ instance: String, path: String) async throws -> DownloadedFile {
@@ -1734,6 +1762,20 @@ public final class APIClient: Sendable {
     /// Run a request; an error status becomes `APIError` with the server's message (§1.5). `304` passes through.
     static func perform(_ request: URLRequest, session: URLSession, path: String,
                         upload: URL? = nil) async throws -> (Data, HTTPURLResponse) {
+        let delegate = OriginRedirectDelegate(origin: request.url!)
+        let (data, response) = try await measuredRequest(request, bytes: { $0.count }) {
+            if let upload {
+                try await session.upload(for: request, fromFile: upload, delegate: delegate)
+            } else {
+                try await session.data(for: request, delegate: delegate)
+            }
+        }
+        return try checked(data, response, path: path)
+    }
+
+    private static func measuredRequest<Payload: Sendable>(
+        _ request: URLRequest, bytes: (Payload) -> Int, load: () async throws -> (Payload, URLResponse)
+    ) async throws -> (Payload, URLResponse) {
         let ux = UXLog.shared
         let revision = ux.requestRevision(for: request.url)
         let started = revision.map { _ in ContinuousClock.now }
@@ -1745,22 +1787,17 @@ public final class APIClient: Sendable {
             ux.recordRequest(method: method, path: path, ms: UXWire.milliseconds(ContinuousClock.now - started),
                              status: status, bytes: bytes, revision: revision)
         }
-        let data: Data
+        let payload: Payload
         let response: URLResponse
-        let delegate = OriginRedirectDelegate(origin: request.url!)
         do {
-            if let upload {
-                (data, response) = try await session.upload(for: request, fromFile: upload, delegate: delegate)
-            } else {
-                (data, response) = try await session.data(for: request, delegate: delegate)
-            }
+            (payload, response) = try await load()
         } catch {
             guard let apiError = APIError.from(error), !Task.isCancelled else { throw CancellationError() }
             measure(status: nil, bytes: 0)
             throw apiError
         }
-        measure(status: (response as? HTTPURLResponse)?.statusCode, bytes: data.count)
-        return try checked(data, response, path: path)
+        measure(status: (response as? HTTPURLResponse)?.statusCode, bytes: bytes(payload))
+        return (payload, response)
     }
 
     /// An answer's data when it is one, else the `APIError` it stands for.
@@ -1769,11 +1806,15 @@ public final class APIClient: Sendable {
             throw APIError.decoding(path: path, message: "not an HTTP response")
         }
         if (200..<300).contains(http.statusCode) || http.statusCode == 304 { return (data, http) }
+        throw responseError(data, status: http.statusCode)
+    }
+
+    private static func responseError(_ data: Data, status: Int) -> APIError {
         if let body = try? SHAFTJSON.decoder().decode(ErrorBody.self, from: data) {
-            throw APIError.server(status: http.statusCode, error: body.error)
+            return .server(status: status, error: body.error)
         }
         let text = String(decoding: data.prefix(300), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        throw APIError.http(status: http.statusCode, body: text)
+        return .http(status: status, body: text)
     }
 
     static func decode<T: Decodable>(_ data: Data, path: String) throws -> T {
@@ -1821,12 +1862,15 @@ public enum Platform {
 /// Refuse redirects to another origin before URLSession can send credentials there.
 final class OriginRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
     let origin: URL
+    private let refused = Mutex(false)
+    var refusedRedirect: Bool { refused.withLock { $0 } }
 
     init(origin: URL) { self.origin = origin }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         guard let url = request.url, LocalFiles.serverOrigin(url) == LocalFiles.serverOrigin(origin) else {
+            refused.withLock { $0 = true }
             completionHandler(nil)
             return
         }
