@@ -19,6 +19,10 @@ I change only what the request needs. A diff they can check beats a full rewrite
 For a long document I write the headings first, then one section at a time, so they can comment while I go on. A
 heading with a comment under it can be a section they want me to fill.
 
+A footnote is `[^1]` in the text and `[^1]: The note.` on its own line at the end of the file. The page numbers notes by
+their order in the text, so a new one gets an unused label and the others keep theirs. A note
+goes only with its last `[^1]`: while another one still uses it, I keep it. `[3]` is not a footnote: I leave it as it is.
+
 ## Comments
 
 Their comments are in `notes/comments/<doc>.md`, sent or not. I answer each under its own line `### c<n>` in my final
