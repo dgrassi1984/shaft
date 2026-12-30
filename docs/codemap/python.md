@@ -177,7 +177,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/provenance.py` | — | `facts`, `check`, `checked`, `reliance`, `section`, `report` |
 | `supervisor/provider.py` | `Usage` | `use`, `configured_models`, `check`, `command` |
 | `supervisor/pushback.py` | — | `outcome`, `annoyance`, `lines` |
-| `supervisor/pushes.py` | — | `held`, `mac_wait`, `hold_until`, `digest`, `release_at_mac`, `records`, `usage`, `reactions`, `recent_judgments`, `waited_share`, `lines` |
+| `supervisor/pushes.py` | `MacAlertRefused` | `held`, `mac_wait`, `hold_until`, `digest`, `release_at_mac`, `records`, `usage`, `reactions`, `recent_judgments`, `waited_share`, `lines` |
 | `supervisor/pyenv.py` | — | `venv_python`, `python`, `uv_binary`, `uv_env`, `path_dirs`, `needs_rebuild`, `rebuild_command`, `describe` |
 | `supervisor/questions.py` | — | `validate_choices`, `validate_answer`, `reply_text`, `answers`, `save_answers` |
 | `supervisor/reactions.py` | — | `key`, `valid_emoji`, `put`, `by_target`, `listed`, `of`, `note` |
