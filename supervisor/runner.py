@@ -1278,7 +1278,11 @@ def _launch(name: str, root: Path, kind: str, agent_args: list[str], budget: int
             raise RunRefused(str(e)) from None
     if localmodel.is_service(picked.get("LLM_BASE_URL") or instance_config(name).get("LLM_BASE_URL", "")):
         localmodel.ensure(f"{name}'s {kind}")   # it runs only while used (localmodel.py)
-    broker = Broker(name, PROJECT, secrets_env(), SUP_DIR / "broker.log", max_calls=BROKER_MAX_CALLS)
+    try:
+        credentials = secrets_env()
+    except OSError as e:
+        raise RunRefused(f"the supervisor's credentials cannot be read: {err_text(e)}") from None
+    broker = Broker(name, PROJECT, credentials, SUP_DIR / "broker.log", max_calls=BROKER_MAX_CALLS)
     broker.talk_id = talk_id
     broker.run_kind = kind
     broker.run_started = datetime.now().isoformat(timespec="seconds")
@@ -1343,6 +1347,13 @@ def rebuild_env(name: str, root: Path, broker: Broker) -> None:
                      f"```\n{out[-2000:]}\n```\n\nRepair it with `run` (uv), or fix .python-version / requirements.txt.")
 
 
+def check_settings(broker: Broker) -> None:
+    """Asked before anything starts with this broker: settings that cannot be read are never taken for none, which is
+    every tool switched on."""
+    if broker.unreadable:
+        raise RunRefused(broker.unreadable)
+
+
 def agent_command(root: Path, broker: Broker, agent_args: list[str], profile: Path, llm_ports: list[int],
                   extra: dict[str, str]) -> tuple[list[str], dict[str, str]]:
     """The sandboxed command and environment for the agent in `root`, talking to `broker` (already started):
@@ -1353,6 +1364,7 @@ def agent_command(root: Path, broker: Broker, agent_args: list[str], profile: Pa
     WhatsApp conversations: SHAFT_MESSENGER, shaft messenger), whether its model sees images (SHAFT_VISION),
     and the instance's Python environment when `root` is a copy (trial replay). SHAFT_CODE_ROOT in `extra`
     redirects live launches to their protected code; replay callers already own a copy and leave it unset."""
+    check_settings(broker)
     ports = list(llm_ports) + [EMBED_PORT, broker.port, broker.egress.port]
     profile.write_text(sandbox.profile(root, HOME, ports, shared=broker.shared, env_root=broker.env_root))
     safe_mkdir(root, ".tmp")
@@ -2685,6 +2697,16 @@ def _commit_outside_drive(name: str, root: Path) -> None:
     log(f"{name}: committed drive.md changed by the operator")
 
 
+def _access(name: str) -> tuple | None:
+    """What a process started now would keep of what the operator lets the instance use: the supervisor's credentials,
+    the tools switched off, the shared folders (Broker.access). None when that cannot be read: never equal, so a kept
+    process ends, and the launch of the next one says why."""
+    try:
+        return secrets_env(), *core.tool_access(name)
+    except (OSError, ValueError):
+        return None
+
+
 class Turn:
     """The instance, held for one reply of an open conversation: `with turn():` takes the run lock
     (waiting for another run if needed), and on leaving checks and commits what the reply changed. `shared` (the API's
@@ -2738,6 +2760,10 @@ class Turn:
 
     def _begin_held(self, stack: ExitStack) -> None:
         try:
+            if self.broker and not self.shared:  # a terminal talk's next reply: its process is the whole talk, never replaced
+                if self.broker.access != _access(self.name):
+                    raise RunRefused("what it may use changed since this talk began: start the talk again")
+                self.broker.new_reply()
             with settling(self.name) if self.shared else nullcontext():   # as _run: never beside another's settle
                 others = self.shared and _unsettled.get(self.name, 0) > 0 or alongside.active(self.name)
                 approved = _reconcile(self.name, self.root, **({"settle": False} if others else {}))
@@ -2874,9 +2900,10 @@ class Warm:
     on leaving, the checks and the commit), so cycles run in the pauses exactly as with a terminal talk, and nothing is
     held between replies. The broker's call budget is a run's, so it starts again at each reply.
 
-    A reply never runs on stale code or config: when the approved code (_reconcile, at the reply's start) or config.env
-    differ from what the process started from — a cycle in the pause kept a code change, `shaft update` merged the
-    template, the operator changed a setting — the process is ended and a new one started for that reply, under the
+    A reply never runs on stale code, config or access: when the approved code (_reconcile, at the reply's start),
+    config.env or what the operator lets the instance use (access_changed) differ from what the process started from —
+    a cycle in the pause kept a code change, `shaft update` merged the template, the operator changed a setting, switched
+    a tool off or stopped sharing a folder — the process is ended and a new one started for that reply, under the
     same hold. One that ended (killed, crashed, stopped) is started again the same way.
 
     While its process lives it is registered (SUP_DIR/warm/<name>/<talk id>.<agent pid>, held by this process), so
@@ -2982,9 +3009,7 @@ class Warm:
                     self._end_process("it is stale" if self.alive() else "it had ended")
                 if self.proc is None:
                     self._start()
-                self.broker.calls = 0               # a reply's budget is a run's (BROKER_MAX_CALLS)
-                self.broker.threads_opened = 0
-                self.broker.turn = os.urandom(8).hex()   # a new operator turn: a draft of an earlier one may be sent
+                self.broker.new_reply()             # a reply's limits are a run's (BROKER_MAX_CALLS and the others)
                 with self._sig:
                     self.current, self.stopped_at, self.sent_at = token, None, None
                     self.taken = self.signalled = False
@@ -3028,6 +3053,7 @@ class Warm:
                     if self.proc is not None and self.proc.poll() is not None:
                         self._end_process("it ended")   # its processes gone before the reply is checked (B9)
                 finally:                            # whatever the clean-up met, the instance is let go
+                    self._forget_status()
                     self.turn.end()
                     self.last = time.monotonic()
         finally:
@@ -3051,9 +3077,26 @@ class Warm:
 
     # -- inside -------------------------------------------------------------------------------------------------------
     def _current(self) -> bool:
-        """The process can take this reply: it runs, from the approved code and the config.env there are now."""
+        """The process can take this reply: it runs, from the approved code, the config.env and the access there are
+        now."""
         return (self.alive() and self.code is not None and self.code == self.turn.before.get("code")
-                and self.config == safe_read_bytes(self.root, "config.env", b""))
+                and self.config == safe_read_bytes(self.root, "config.env", b"") and not self.access_changed())
+
+    def _forget_status(self) -> None:
+        """The status its process wrote while it replied. A run's status counts while its process lives, and this one
+        lives on: the panel said "thinking" all through the pause. Another run's status is left alone."""
+        if self.proc is None:                       # _clean_tmp removes a dead process's
+            return
+        with contextlib.suppress(OSError, ValueError, AttributeError, RecursionError):
+            status = json.loads(safe_read(self.root, ".tmp/activity.json", "{}", errors="replace"))
+            if status.get("pid") == self.proc.pid:
+                unlink_beneath(self.root, ".tmp/activity.json")
+
+    def access_changed(self) -> bool:
+        """The operator changed what the instance may use since this process started. A process kept with a folder no
+        longer shared, or a tool switched off, went on using it for as long as the conversation did."""
+        broker = self.broker                        # the sweep asks while another thread may end the process
+        return broker is not None and broker.access != _access(self.name)
 
     def _start(self) -> None:
         code = self.turn.before.get("code")

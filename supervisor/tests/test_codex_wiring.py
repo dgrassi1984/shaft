@@ -813,7 +813,7 @@ class ModelsTest(Case):
 
     def test_runner_environment_uses_replay_model_for_image_capability(self):
         (self.root / "config.env").write_text('LLM_MODEL="claude-haiku-5-5"\n')
-        b = mock.Mock(port=123, shared=None, env_root=self.root)
+        b = mock.Mock(port=123, shared=None, unreadable="", env_root=self.root)
         b.egress.port = 124
         b.mail_env.return_value = b.calendar_env.return_value = b.gdrive_env.return_value = ""
         b.sandbox_env.return_value = {}

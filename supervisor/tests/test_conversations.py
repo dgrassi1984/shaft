@@ -41,9 +41,15 @@ class OpenConversationTest(unittest.TestCase):
                 seen["reply"] = runner.busy_with("shaft")
                 seen["replying"] = runner.replying("shaft")
 
+        def second(proc, turn):
+            for _ in ("start-up", "a reply"):
+                with turn():
+                    pass
+
         fake_proc = mock.Mock(returncode=0)
         fake_proc.poll.return_value = 0
         broker = mock.Mock(handoffs=[], config_writes=[], counts={})
+        access = mock.Mock(return_value=broker.access)
         with mock.patch.object(runner, "instance_root", return_value=self.sup), \
              mock.patch.object(runner, "PROJECT", Path(__file__).resolve().parents[2]), \
              mock.patch.object(runner, "_launch", return_value=(broker, [], {})), \
@@ -51,19 +57,43 @@ class OpenConversationTest(unittest.TestCase):
              mock.patch.object(runner.gate, "stop_group"), \
              mock.patch.object(runner, "_snapshot", return_value={}), \
              mock.patch.object(runner, "_reconcile"), \
+             mock.patch.object(runner, "_access", access), \
              mock.patch.object(runner, "_settle", return_value=True) as settle, \
              mock.patch("supervisor.core.instance_names", return_value=["shaft"]):   # the fake has no process group
             runner.run_conversation("shaft", "talk", [], "t123", driver)
+            broker.new_reply.assert_called_once_with()       # the reply after the start-up has limits of its own
+            settled = settle.call_count
+            broker.stop.reset_mock()
+            access.return_value = "changed"                  # a folder no longer shared: the talk ends, all of it stopped
+            self.assertEqual(runner.run_conversation("shaft", "talk", [], "t124", second), runner.REFUSED)
+            broker.stop.assert_called_once_with()
         self.assertTrue(seen["startup"])
         self.assertFalse(seen["quiet"])
         self.assertEqual(seen["open"], {"t123": "talk"})
         self.assertEqual(seen["replying_quiet"], [])          # open but quiet: a cycle may run (pause only while replying)
         self.assertEqual(len(seen["replying"]), 1)
         self.assertTrue(seen["reply"].startswith("talk"))
-        self.assertEqual(settle.call_count, 2)               # each held stretch is checked and committed
+        self.assertEqual(settled, 2)               # each held stretch is checked and committed
         self.assertEqual(runner.open_conversations("shaft"), {})   # closed: no longer open
         self.assertFalse(runner.is_busy("shaft"))
         self.assertEqual(runner.replying("shaft"), [])
+
+    def test_a_terminal_talk_ends_when_what_the_instance_may_use_changed(self):
+        """Bug guarded: a terminal talk keeps one process, so a folder no longer shared stayed readable until it was
+        closed. Each of its replies also has limits of its own."""
+        broker = mock.Mock(handoffs=[], config_writes=[], counts={})
+        turn = runner.Turn("shaft", self.sup, "talk")
+        turn.broker, broker.access = broker, ({}, set(), {})
+        with mock.patch.object(runner, "_snapshot", return_value={}), mock.patch.object(runner, "_reconcile"), \
+                mock.patch.object(runner, "_settle", return_value=True), \
+                mock.patch.object(runner, "_access", side_effect=[({}, set(), {}), ({}, {"trial"}, {})]):
+            with turn():
+                pass
+            broker.new_reply.assert_called_once_with()
+            with self.assertRaisesRegex(runner.RunRefused, "start the talk again"):
+                turn.begin()
+        broker.new_reply.assert_called_once_with()
+        self.assertFalse(runner.is_busy("shaft"))
 
     def test_ctrl_c_cannot_abort_the_checks_after_a_reply(self):
         # Regression (2026-10-13): a Ctrl-C while the gate tested shaft's new plugin aborted the settle halfway —

@@ -129,11 +129,12 @@ class WarmFixture:
         (self.root / "config.env").write_text("LLM_MODEL=fake\n")
         self.code = {"shaft/talk.py": b"v1 request_taken"}
         self.launched: list = []
+        self.secrets: dict[str, str] = {}
         self.settled = mock.Mock(return_value=True)
         self.logged: list[str] = []
 
         def launch(name, root, kind, agent_args, budget, approved=None, shared=False):
-            broker = mock.Mock(handoffs=[], config_writes=[], counts={}, calls=0)
+            broker = mock.Mock(handoffs=[], config_writes=[], counts={}, calls=0, access=runner._access(name))
             self.launched.append({"broker": broker, "args": list(agent_args), "code": approved})
             return broker, [sys.executable, "-c", AGENT], {"PATH": "/usr/bin:/bin"}
 
@@ -144,6 +145,8 @@ class WarmFixture:
                                     (runner, "_snapshot", lambda root, code=None: {"code": code}),
                                     (runner, "_settle", self.settled),
                                     (runner, "log", self.logged.append),
+                                    (runner.core, "SUP_DIR", self.sup),
+                                    (runner, "secrets_env", lambda: dict(self.secrets)),
                                     (kill, "end_left_in", lambda *a, **k: [])):
             p = mock.patch.object(target, attr, value)
             p.start()
@@ -284,6 +287,99 @@ class WarmRunTest(WarmFixture, unittest.TestCase):
         kept = s.proc.pid
         self.ask(s, "nothing changed")
         self.assertEqual(s.proc.pid, kept)
+
+    def assert_next_reply_starts_a_new_process(self, s, change) -> None:
+        old = s.proc.pid
+        change()
+        self.assertTrue(s.access_changed())
+        self.ask(s, "after the change")
+        self.assertNotEqual(s.proc.pid, old)
+        self.assertTrue(wait_for(lambda: not alive(old)))
+        self.assertFalse(s.access_changed())
+        kept, broker = s.proc.pid, s.broker
+        broker.new_reply.reset_mock()
+        self.ask(s, "nothing changed")
+        self.assertEqual(s.proc.pid, kept)
+        broker.new_reply.assert_called_once_with()      # and that reply has limits of its own
+
+    def test_a_folder_no_longer_shared_is_closed_to_the_next_reply(self):
+        """Bug guarded: the sandbox and the broker of a kept process are made once, so a folder the operator stopped
+        sharing in a pause of the conversation stayed readable for as long as the process lived."""
+        folder = self.tmp / "work"
+        folder.mkdir()
+        runner.core._update_tool_settings(self.name, shared=[{"label": "work", "path": str(folder)}])
+        s = self.warm()
+        self.ask(s, "hello")
+        self.assert_next_reply_starts_a_new_process(
+            s, lambda: runner.core._update_tool_settings(self.name, shared=None))
+
+    def test_a_tool_switched_off_is_refused_to_the_next_reply(self):
+        """Bug guarded: the broker read the tools switched off once, so a kept process went on using one."""
+        s = self.warm()
+        self.ask(s, "hello")
+        self.assert_next_reply_starts_a_new_process(
+            s, lambda: runner.core._update_tool_settings(self.name, off=["delegate_coding"]))
+
+    def test_a_credential_taken_away_is_not_kept_by_the_process(self):
+        """Bug guarded: a kept broker went on with the credentials it had started with."""
+        self.secrets = {"EXAMPLE_KEY": "one"}
+        s = self.warm()
+        self.ask(s, "hello")
+        self.assert_next_reply_starts_a_new_process(s, self.secrets.clear)
+
+    def test_a_quiet_process_ends_when_the_access_changes(self):
+        """Bug guarded: until the next reply, which may never come, a quiet process kept what was taken away."""
+        keeper = api.VoiceSessions()
+        s = keeper.sessions[("api-t1")] = self.warm()
+        self.ask(s, "hello")
+        old = s.proc.pid
+        with mock.patch.object(api, "instance_names", return_value=[self.name]), \
+                mock.patch.object(api, "paused", return_value=False):
+            keeper.sweep()
+            self.assertTrue(alive(old))
+            runner.core._update_tool_settings(self.name, off=["delegate_coding"])
+            keeper.sweep()
+        self.assertTrue(wait_for(lambda: not alive(old)))
+        self.assertEqual(keeper.sessions, {})
+
+    def test_a_change_during_the_launch_undone_later_is_seen(self):
+        """Bug guarded (review): a launch can wait minutes for the local model. A folder shared in that wait and taken
+        back later was in the process, while what was compared had been read before the wait."""
+        folder = [{"label": "work", "path": str(self.tmp)}]
+        launch = runner._launch
+
+        def slow(*args, **kw):
+            runner.core._update_tool_settings(self.name, shared=folder)
+            return launch(*args, **kw)
+        s = self.warm()
+        with mock.patch.object(runner, "_launch", slow):
+            self.ask(s, "hello")
+        self.assertFalse(s.access_changed())
+        self.assert_next_reply_starts_a_new_process(
+            s, lambda: runner.core._update_tool_settings(self.name, shared=None))
+
+    def test_settings_that_cannot_be_read_are_not_taken_for_none(self):
+        """Bug guarded: an unreadable settings file read as empty, which is every tool switched on, for the process
+        started in place of the kept one."""
+        s = self.warm()
+        self.ask(s, "hello")
+        path = self.sup / "tools" / f"{self.name}.json"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("{")
+        self.assertTrue(s.access_changed())
+        self.assertIsNone(runner._access(self.name))
+
+    def test_a_status_left_by_the_reply_is_not_shown_in_the_pause(self):
+        """Bug guarded: a status counts while its process lives, so the panel said "thinking" all through a pause."""
+        s, status = self.warm(), self.root / ".tmp" / "activity.json"
+        self.ask(s, "hello")
+        self.ask(s, "again", on_event=lambda ev: status.write_text(
+            json.dumps({"pid": s.proc.pid, "phase": "thinking", "ts": time.time()})))
+        self.assertTrue(s.alive())
+        self.assertFalse(status.exists())
+        other = json.dumps({"pid": os.getpid(), "phase": "thinking", "ts": time.time()})
+        self.ask(s, "once more", on_event=lambda ev: status.write_text(other))
+        self.assertEqual(status.read_text(), other)             # another run's
 
     def test_close_ends_the_process_and_its_registration(self):
         """Bug guarded: an ended session leaving its agent, broker or registration behind."""
