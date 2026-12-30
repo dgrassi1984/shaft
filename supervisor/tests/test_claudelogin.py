@@ -6,6 +6,8 @@ import io
 import json
 import os
 from pathlib import Path
+import select
+import subprocess
 import sys
 import tempfile
 import threading
@@ -38,6 +40,11 @@ assert config.stat().st_mode & 0o777 == 0o700
 if sys.argv[1:] == ["setup-token"]:
     assert "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR" not in os.environ
     assert os.get_terminal_size(0).columns == 1000
+    if MODE == "unread_output":
+        tty.setraw(0)
+        os.write(1, b"x" * 4096)
+        time.sleep(20)
+        sys.exit(0)
     assert Path(os.environ["PATH"].split(":")[0]) / "open" == Path(os.environ["BROWSER"])
     profile = (config / "seatbelt.sb").read_text()
     assert "(deny process-exec)" in profile
@@ -173,6 +180,47 @@ class ClaudeLoginTest(ClaudeFixture, unittest.TestCase):
         self.wait("done")
         self.assertEqual(self.saved[claudecli.OAUTH_TOKEN], TOKEN)
         self.assert_clean()
+
+    def test_setup_reaps_child_with_unread_terminal_output(self):
+        """Bug guarded: the setup child was waited for with its terminal open and unread, and hung there (2026-12-30)."""
+        self.fake("unread_output")
+
+        def read_setup(row, master):
+            proc, = self.children
+            wait = proc.wait
+
+            def wait_checked(timeout=None):
+                with self.assertRaises(OSError):      # closed already: the order is what is checked, on any system
+                    os.fstat(master)
+                return wait(timeout=timeout)
+
+            self.enterContext(mock.patch.object(proc, "wait", side_effect=wait_checked))
+            self.assertTrue(select.select([master], [], [], 2)[0])
+            self.assertEqual(os.read(master, 1), b"x")
+            self.assertTrue(select.select([master], [], [], 0)[0])
+            return TOKEN
+
+        env = {"HOME": str(self.root), "CLAUDE_CONFIG_DIR": str(self.root)}
+        try:
+            with mock.patch.object(self.login, "_read_setup", side_effect=read_setup):
+                self.assertEqual(self.login._setup(claudelogin._Attempt(), self.root, str(self.binary), env), TOKEN)
+        finally:
+            for proc in self.children:
+                subprocess.Popen.wait(proc, timeout=1)
+
+    def test_a_child_that_never_ends_is_not_waited_for_forever(self):
+        """Bug guarded: a killed child stuck exiting in the kernel hung the sign-in, and the tests for 10 minutes."""
+        limits = []
+
+        def stuck(timeout=None):
+            limits.append(timeout)
+            raise subprocess.TimeoutExpired("claude", timeout)
+        with mock.patch.object(claudelogin.core, "log") as log:
+            with claudelogin._child([sys.executable, "-c", "import time; time.sleep(20)"]) as proc:
+                self.enterContext(mock.patch.object(proc, "wait", side_effect=stuck))
+        self.assertEqual(limits, [claudelogin.REAP_S])
+        self.assertIn("has not ended", log.call_args[0][0])
+        subprocess.Popen.wait(proc, timeout=5)
 
     def test_refused_code_and_failed_turn_keep_old_token(self):
         self.saved[claudecli.OAUTH_TOKEN] = OLD_TOKEN

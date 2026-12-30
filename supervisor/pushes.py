@@ -188,9 +188,31 @@ def _grouped_lines(rows: list[dict]) -> str:
     return "\n".join(line for group in groups.values() for line in group)
 
 
+class MacAlertRefused(Exception):
+    """The channel refused this notification permanently."""
+
+
+def _read_claims(path: Path) -> set[str]:
+    try:
+        return set(json.loads(path.read_text()))
+    except FileNotFoundError:
+        return set()
+
+
+def _mac_channel(row: dict, refused: set[str]) -> str | None:
+    from .channel import can_alert
+
+    own = row["alert"]
+    for target in (own, "telegram" if own == "web" else "web"):
+        if target == "telegram" and row["file"] in refused:
+            continue
+        if not can_alert(row["from"], target):
+            return target
+    return None
+
+
 def release_at_mac(channel, one, many, now=None, *, eligible=None) -> int:
-    """Claim the ready messages before notifying once, retaining claims for messages already seen. The lock and the
-    claims are the channel's own: a slow Telegram upload must not stop the web's alerts."""
+    """Claim each due group before sending, as in digest. A callback can raise MacAlertRefused."""
     from . import messages, presence, receipts
 
     now = now or datetime.now()
@@ -199,38 +221,68 @@ def release_at_mac(channel, one, many, now=None, *, eligible=None) -> int:
         rows = messages.log_rows(sup / messages.LOG_NAME)
     except FileNotFoundError:
         return 0
-    waiting = [(row, limit) for row in rows if row.get("alert") == channel and not row.get("cancelled")
+    waiting = [(row, limit) for row in rows if row.get("alert") in ("web", "telegram") and not row.get("cancelled")
                and not row.get("push_due") and (limit := _time(row.get("mac_wait"))) is not None]
     if not waiting:
         return 0
-    with (sup / f"push-mac-{channel}.lock").open("a") as lock:
+    lock_path = sup / "push-mac.lock"
+    path = sup / f"push-mac-{channel}.json"
+    other_path = sup / ("push-mac-telegram.json" if channel == "web" else "push-mac-web.json")
+    with lock_path.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        path = sup / f"push-mac-{channel}.json"
-        try:
-            claimed = set(json.loads(path.read_text()))
-        except FileNotFoundError:
-            claimed = set()
-        waiting = [(row, limit) for row, limit in waiting if row["file"] not in claimed
-                   and not row.get("cancelled") and (eligible is None or eligible(row))]
-        if not waiting:
-            return 0
-        active = presence.state(now.timestamp())["at_mac"] == "yes"
-        quiet = _quiet(now)
-        due = [row for row, limit in waiting if active or (not quiet and limit <= now)]
-        if not due:
-            return 0
-        unseen = [row for row in due if not receipts.person_saw(row["from"], row["file"])]
-        due_files = {row["file"] for row in due}
-        _save_claims(path, claimed | due_files)
+        claimed = _read_claims(path) | _read_claims(other_path)
+    waiting = [(row, limit) for row, limit in waiting if row["file"] not in claimed]
+    if not waiting:
+        return 0
+    active = presence.state(now.timestamp())["at_mac"] == "yes"
+    quiet = _quiet(now)
+    groups = {}
+    for row, limit in waiting:
+        if active or (not quiet and limit <= now):
+            key = ("question", row["file"]) if row.get("kind") == "question" else (
+                "summary", row["from"] if channel == "telegram" else "")
+            groups.setdefault(key, []).append(row)
+
+    refused_path = sup / "push-mac-refused.json"
+    archived = sup / "operator-inbox" / "read"
+    sent = 0
+    for group in groups.values():
+        with lock_path.open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            own = _read_claims(path)
+            claimed = own | _read_claims(other_path)
+            refused = _read_claims(refused_path)
+            closed, unseen = set(), []
+            for row in group:
+                file = row["file"]
+                if file in claimed:
+                    continue
+                if (archived / file).exists() or receipts.person_saw(row["from"], file):
+                    closed.add(file)
+                elif _mac_channel(row, refused) == channel and (eligible is None or eligible(row)):
+                    unseen.append(row)
+            files = {row["file"] for row in unseen}
+            if closed or files:
+                _save_claims(path, own | closed | files)
         if not unseen:
-            return 0
-        delivered = False
+            continue
+
+        error = None
         try:
             delivered = one(unseen[0]) if len(unseen) == 1 else many(_mac_event(channel, unseen))
-        finally:
-            if not delivered:
-                _save_claims(path, claimed | (due_files - {row["file"] for row in unseen}))
-        return int(bool(delivered))
+            if delivered:
+                sent += 1
+                continue
+        except Exception as exc:
+            error = exc
+        with lock_path.open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            _save_claims(path, _read_claims(path) - files)   # first: refused and still claimed, nobody would send it
+            if isinstance(error, MacAlertRefused):
+                _save_claims(refused_path, _read_claims(refused_path) | files)
+        reason = "no delivery reported" if error is None else f"{type(error).__name__}: {error}"
+        core.log(f"{channel}: Mac wait notification failed for {', '.join(sorted(files))}: {reason}")
+    return sent
 
 
 def _mac_event(channel: str, rows: list[dict]) -> dict:
@@ -250,7 +302,7 @@ def _mac_event(channel: str, rows: list[dict]) -> dict:
     event = {"title": f"{name}: {len(rows)} messages waited for you", "body": _grouped_lines(rows),
              "url": url, "cid": cid, "tag": "shaft-mac-" + rows[-1]["file"]}
     if channel == "telegram":
-        event["_first_sender"] = first
+        event["_sender"] = first
     return event
 
 

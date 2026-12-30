@@ -107,21 +107,26 @@ open the web inbox to read or answer individual messages and access attachments.
 
 Use `send_message(to="operator", ..., when_at_mac=True)` for a message the operator needs a computer to review.
 The message appears in SHAFT's chat and inbox at once. The notification can wait. The operator is at a Mac if
-any paired Mac is reporting and was used in the last five minutes. If one qualifies, the notification goes out at
-once, even during quiet hours. Topic folding and the daily push budget still apply to that send.
+any paired Mac is reporting and was used in the last five minutes. If one qualifies, the notification skips the
+Mac wait, even during quiet hours. Topic folding and the daily push budget still apply to that send.
 
-Otherwise, the notification goes out within about half a minute of the operator using a paired Mac again, even
+Otherwise, the wait ends within about half a minute of the operator using a paired Mac again, even
 during quiet hours. Web pushes go to all eligible devices, including phones and one that has the chat on screen (the
-SHAFT app itself shows no banner while it is in front with that chat open). If the operator stays away, the notification goes out after
+SHAFT app itself shows no banner while it is in front with that chat open). If the operator stays away, the wait ends after
 `SHAFT_MAC_WAIT_H` (default 24 hours), or at the end of quiet hours if the limit falls within them.
 Waiting for a Mac also works with `SHAFT_PUSH_HOLD=0`. Urgency takes precedence over waiting for a Mac.
 If SHAFT falls back to a local desktop notification, it skips the Mac wait and uses the usual holds.
 
-The web and Telegram each release the messages routed to them. Each sends one summary if several notifications
-are ready. A read receipt or a receipt that the message was shown on an iPhone or Watch drops the waiting
-notification. A chat left open on a Mac or in a browser is insufficient. Telegram has no silent copy of the
-message. For a single waiting message, the full message arrives there with its notification. A Telegram summary
-includes only the first line of each message. The full messages are already in SHAFT's inbox.
+When the wait ends, the original channel sends the notification if it can. The other channel takes over if
+it can reach the operator. If neither can, the notification keeps waiting. If Telegram permanently refuses a
+notification, only the web can take over. Reading, answering or clearing the message drops the waiting notification.
+A display receipt alone does not count as reading.
+
+Questions arrive individually so the operator can answer them from their notifications. Other messages are grouped
+into one web summary or one Telegram summary per sender, sent by that sender's bot. Telegram has no silent copy.
+A single waiting message arrives there in full. A Telegram summary includes the first line of each message.
+A long text that fails after Telegram confirmed its first part is not sent again.
+The full messages are already in SHAFT's inbox.
 
 The instance sees its daily count in its operational envelope and after `send_message`. Counts include requests
 held for the digest. Requests held for a Mac stay out of the count even after release. Stats report counts,

@@ -214,6 +214,7 @@ def tokens() -> dict[str, str]:
 # -- the Bot API ----------------------------------------------------------------------------------------------
 class TelegramError(Exception):
     code: int | None = None   # Telegram's HTTP status, when it answered one
+    sent: tuple = ()          # the parts of a long text already out when this one failed (send)
 
 
 # A message Telegram would not take now (a network error, 429, 5xx) is tried again after each of these waits, then left
@@ -270,6 +271,14 @@ def send(token: str, chat_id: int, text: str, reply_to: int | None = None) -> li
     """Send Markdown as Telegram's HTML formatting, split into messages first (so no tag is ever cut); a part
     Telegram refuses to parse is sent again as plain text rather than lost. Returns the message ids."""
     ids = []
+
+    def deliver(**params) -> None:
+        try:
+            ids.append(call(token, "sendMessage", **params)["message_id"])
+        except (TelegramError, *NETWORK_ERRORS) as e:
+            e.sent = tuple(ids)
+            raise
+
     for k, part in enumerate(split_markdown(text.strip() or "(empty)")):
         params = {"chat_id": chat_id}
         if reply_to and k == 0:
@@ -278,13 +287,12 @@ def send(token: str, chat_id: int, text: str, reply_to: int | None = None) -> li
         try:
             if len(formatted) > MAX_TEXT:
                 raise TelegramError("formatted text too long")
-            ids.append(call(token, "sendMessage", text=formatted, parse_mode="HTML",
-                            link_preview_options={"is_disabled": True}, **params)["message_id"])
+            deliver(text=formatted, parse_mode="HTML", link_preview_options={"is_disabled": True}, **params)
         except TelegramError as e:
             if "parse" not in str(e).lower() and "too long" not in str(e):
                 raise
             log(f"telegram: sent as plain text ({e})")
-            ids.append(call(token, "sendMessage", text=part[:MAX_TEXT], **params)["message_id"])
+            deliver(text=part[:MAX_TEXT], **params)
     return ids
 
 
@@ -1241,12 +1249,22 @@ def _forward_new(toks: dict[str, str], *, refresh_mac_tokens: bool = False) -> i
             current = tokens()
         return bool(current.get(row["from"]))
 
+    def send_mac(deliver, *args):
+        try:
+            return deliver(*args)
+        except (TelegramError, *NETWORK_ERRORS) as e:
+            if getattr(e, "sent", ()):   # he was notified: sending it all again, here or on the web, would repeat what arrived
+                log(f"telegram: a message that waited for a Mac went out in part: {e}")
+                return list(e.sent)
+            if getattr(e, "code", None) in (400, 401, 403, 404):
+                raise pushes.MacAlertRefused(str(e)) from e
+            raise
+
     def one(row):
-        return _forward_message(current[row["from"]], owner, row)
+        return send_mac(_forward_message, current[row["from"]], owner, row)
 
     def many(event):
-        token = current.get(event["_first_sender"]) or next(iter(current.values()))
-        return send(token, owner, event["title"] + "\n\n" + event["body"])
+        return send_mac(send, current[event["_sender"]], owner, event["title"] + "\n\n" + event["body"])
 
     return sent + pushes.release_at_mac("telegram", one, many, eligible=eligible)
 
@@ -1258,22 +1276,34 @@ def _forward_message(token: str, owner: int, row: dict) -> list[int]:
 
     text = messages.text_without_attachments(row) or "(a file)"
     body = f"❓ **Question**\n\n{text}" if row.get("kind") == "question" else text
-    ids = send(token, owner, body)
+    try:
+        ids = send(token, owner, body)
+    except (TelegramError, *NETWORK_ERRORS) as e:
+        _map_replies(row, getattr(e, "sent", ()))   # a reply to the part that arrived is a reply to the message
+        raise
     for attachment in row.get("attachments") or []:
         from .core import PROJECT
         try:
             send_file(token, owner, attachment["name"], (PROJECT / attachment["path"]).read_bytes(), ids[0])
-        except (OSError, TelegramError) as e:
+        except (TelegramError, *NETWORK_ERRORS) as e:   # an answer cut short is an HTTPException, no OSError
             log(f"telegram: could not send {attachment['path']}: {e}")
             try:
                 send(token, owner, f"(could not send the attachment {attachment['name']}: {e})", ids[0])
-            except TelegramError:
+            except (TelegramError, *NETWORK_ERRORS):
                 pass
-    for message_id in ids:
-        update(lambda s: s.setdefault("replies", {}).__setitem__(f"{row['from']}:{message_id}", row["file"]))
-    if row.get("kind") == "question":
-        update(lambda s: s.setdefault("questions", {}).__setitem__(f"{row['from']}:{ids[0]}", row["file"]))
+    _map_replies(row, ids)
     return ids
+
+
+def _map_replies(row: dict, ids) -> None:
+    """The message is out: a mapping that cannot be kept is said, never a reason to send it again."""
+    try:
+        for message_id in ids:
+            update(lambda s: s.setdefault("replies", {}).__setitem__(f"{row['from']}:{message_id}", row["file"]))
+        if ids and row.get("kind") == "question":
+            update(lambda s: s.setdefault("questions", {}).__setitem__(f"{row['from']}:{ids[0]}", row["file"]))
+    except OSError as e:
+        log(f"telegram: a reply to {row['file']} will not be linked to it: {type(e).__name__}: {e}")
 
 
 def _sent_offset(st: dict) -> int | None:
