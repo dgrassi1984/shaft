@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "template"))
-from shaft import agent, background, commitments, config, live, pausing, talk, tools   # noqa: E402
+from shaft import agent, background, commitments, config, live, pausing, prompts, talk, tools   # noqa: E402
 from shaft.state import State     # noqa: E402
 from shaft.llm import Client     # noqa: E402
 
