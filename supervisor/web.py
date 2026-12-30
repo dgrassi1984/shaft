@@ -222,8 +222,22 @@ def add_device(name: str, login: str, platform: str = "") -> tuple[str, str]:
     return dev, secret
 
 
+def _device_records() -> dict:
+    """Read fresh pairing records, distinguishing a missing file from an unreadable one."""
+    try:
+        data = json.loads(_store("devices.json").read_text())
+    except FileNotFoundError:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError("Invalid pairing records.")
+    return data
+
+
 def devices() -> dict:
-    return _read("devices.json")
+    try:
+        return _device_records()
+    except (OSError, ValueError):
+        return {}
 
 
 def unpair(device: str | None = None) -> int:

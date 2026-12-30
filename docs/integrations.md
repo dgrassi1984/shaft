@@ -86,7 +86,8 @@ of an operator message — and once the instance's notifications that went out t
 `SHAFT_PUSH_HOLD=0` disables the quiet-hours and daily-budget holds for new messages.
 
 On Mac, iPhone, and iPad, the operator can change these settings in **Settings → Notifications → When messages wait**.
-Quiet hours and the daily limit stay saved and have no effect when holding is off on the server.
+Quiet hours and the daily limit stay saved and hold no message when holding is off on the server; quiet hours then
+only move the end of a wait for a Mac (below).
 Turning quiet hours back on uses the server's default hours.
 
 Use the same `topic` key for updates about the same meeting, thread, or task. After an instance sends an immediate
@@ -96,17 +97,37 @@ digest. `SHAFT_PUSH_TOPIC_HOURS` sets the window (default 4, or 0 to disable). T
 `send_message`'s result says when a notification is held, until when and why, and gives the instance its
 `should_have_waited=yes` share of judged push cycles over the last 7 days.
 
-Held messages produce one combined digest with each sender and first line, grouped by sender and topic where a topic
-is present. It goes out at `SHAFT_DIGEST_AT` (default `07:15`)
+Messages held for the digest produce one combined notification with each sender and first line, grouped by sender
+and topic where a topic is present. It goes out at `SHAFT_DIGEST_AT` (default `07:15`)
 or the end of quiet hours if later. The next running web or Telegram forwarding loop sends it, including any
 overdue messages after downtime. The supervisor persists hold decisions in the message log and digest claims
 under its directory. A durable claim prevents duplicate digest dispatch across restarts; a crash between claiming
 and sending can lose the notification. Messages remain in the inbox. Telegram digests use one available bot;
 open the web inbox to read or answer individual messages and access attachments.
 
-The instance sees its daily count in its operational envelope and after `send_message`. Counts include held
-notification requests. Stats report counts, judged push timing and recorded operator reactions separately.
-The message log records `topic`, `urgent`, and `push_due` when applicable. Judges see urgency in the tool arguments and assess the content.
+Use `send_message(to="operator", ..., when_at_mac=True)` for a message the operator needs a computer to review.
+The message appears in SHAFT's chat and inbox at once. The notification can wait. The operator is at a Mac if
+any paired Mac is reporting and was used in the last five minutes. If one qualifies, the notification goes out at
+once, even during quiet hours. Topic folding and the daily push budget still apply to that send.
+
+Otherwise, the notification goes out within about half a minute of the operator using a paired Mac again, even
+during quiet hours. Web pushes go to all eligible devices, including phones and one that has the chat on screen (the
+SHAFT app itself shows no banner while it is in front with that chat open). If the operator stays away, the notification goes out after
+`SHAFT_MAC_WAIT_H` (default 24 hours), or at the end of quiet hours if the limit falls within them.
+Waiting for a Mac also works with `SHAFT_PUSH_HOLD=0`. Urgency takes precedence over waiting for a Mac.
+If SHAFT falls back to a local desktop notification, it skips the Mac wait and uses the usual holds.
+
+The web and Telegram each release the messages routed to them. Each sends one summary if several notifications
+are ready. A read receipt or a receipt that the message was shown on an iPhone or Watch drops the waiting
+notification. A chat left open on a Mac or in a browser is insufficient. Telegram has no silent copy of the
+message. For a single waiting message, the full message arrives there with its notification. A Telegram summary
+includes only the first line of each message. The full messages are already in SHAFT's inbox.
+
+The instance sees its daily count in its operational envelope and after `send_message`. Counts include requests
+held for the digest. Requests held for a Mac stay out of the count even after release. Stats report counts,
+judged push timing and recorded operator reactions separately.
+The message log records `topic`, `urgent`, `push_due` for digest holds, and `mac_wait` for Mac holds when applicable.
+Judges see urgency in the tool arguments and assess the content.
 
 ## Google accounts (`shaft google …`)
 
