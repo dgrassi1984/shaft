@@ -955,16 +955,16 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
         self.addCleanup(close_all)
         base.fake_run_agent.args = None
 
-    def post(self, path: str, body: dict, cid: str = "chat-1"):
+    def post(self, path: str, body: dict, cid: str = "chat-1", channel: str = "web"):
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {base.KEY}",
-                   "Tailscale-User-Login": base.ME, "X-Shaft-Conversation": cid, "X-Shaft-Channel": "web"}
+                   "Tailscale-User-Login": base.ME, "X-Shaft-Conversation": cid, "X-Shaft-Channel": channel}
         return urllib.request.urlopen(urllib.request.Request(self.base + path, data=json.dumps(body).encode(),
                                                              headers=headers), timeout=30)
 
-    def turn(self, messages: list[dict], voice=True, cid="chat-1", **more) -> list:
+    def turn(self, messages: list[dict], voice=True, cid="chat-1", channel="web", **more) -> list:
         body = {"model": self.name, "stream": True, "messages": messages, **more,
                 **({"voice": True} if voice else {})}
-        with self.post("/chat/completions", body, cid) as r:
+        with self.post("/chat/completions", body, cid, channel) as r:
             raw = r.read().decode()
         out = []
         for block in raw.split("\n\n"):
@@ -1106,6 +1106,25 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
                 self.assertIn("api", seen[-1])
                 self.assertTrue(all("talking" in now for now in seen), seen)   # never a reply alone
                 self.assertTrue(wait_for(lambda: not runner.replying(self.name), 10))
+                self.assertEqual(api.Handler.holds.ids(), set())
+
+    def test_a_cycle_goes_on_beside_a_typed_reply_in_the_apps_only(self):
+        """Bug guarded: a typed reply waited for the running cycle to pause and settle, up to 273 s (2026-12-30)."""
+        for channel, on, beside in (("web", True, True), ("web", False, False), ("telegram", True, False)):
+            with self.subTest(channel=channel, on=on):
+                seen, enter = [], runner.Presence.__enter__
+
+                def entered(reply):
+                    out = enter(reply)
+                    if reply.reply_of:
+                        seen.append({r.split("-")[0] for r in runner.replying(self.name)})
+                    return out
+                with mock.patch.object(runner.Presence, "__enter__", entered), \
+                        mock.patch.object(api, "CYCLES_BESIDE_TYPED", on):
+                    self.content(self.turn([{"role": "user", "content": "hello"}], voice=False, channel=channel))
+                self.assertIn("api", seen[-1])
+                self.assertTrue(all(("talking" in now) is beside for now in seen), seen)   # never a reply alone first
+                self.assertTrue(wait_for(lambda: not runner.replying(self.name), 10))   # the cycle takes over again
                 self.assertEqual(api.Handler.holds.ids(), set())
 
     def test_the_next_turn_is_prepared_while_the_answer_is_heard(self):

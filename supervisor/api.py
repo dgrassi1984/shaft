@@ -91,6 +91,10 @@ TYPED_SESSION_IDLE_S, _ = knob(
 PREPARE_TYPED, _ = knob(
     "SHAFT_PREPARE_TYPED", "on", core.on_off, "prepare a typed session while the operator writes in the apps",
     group="Runs and conversations", services=("api",))
+CYCLES_BESIDE_TYPED, _ = knob(
+    "SHAFT_CYCLES_WHILE_TYPING", "on", core.on_off, "an instance's cycle also goes on beside a typed reply in the apps and "
+    "web chat, where SHAFT_CYCLES_WHILE_TALKING lets it; off: it pauses for the reply", group="Runs and conversations",
+    services=("api",))
 LIVE_TEXT, _ = knob(
     "SHAFT_LIVE_TEXT", "on", core.on_off, "show a typed reply in the apps and web chat while the model writes it",
     group="Runs and conversations", services=("api",))
@@ -1347,7 +1351,9 @@ class Handler(BaseHTTPRequestHandler):
         # A turn said aloud is a conversation aloud until it is answered, whether or not Talk holds one: a cycle goes on
         # beside it. Co-work let go of it as the request was sent, and its replies waited up to 133 s for the cycle's
         # settle (2026-12-23, #419). A registration of its own: the holds are the conversation's, not one turn's.
-        aloud = Reply(model, alongside.TALKING) if voice else contextlib.nullcontext()
+        # A typed reply in the apps too: 34 of 237 waited 10 s or more for a cycle to pause, up to 273 s (2026-12-30).
+        beside = voice or stream and channel == "web" and CYCLES_BESIDE_TYPED
+        aloud = Reply(model, alongside.TALKING) if beside else contextlib.nullcontext()
         try:
             with core.admitting():
                 aloud.__enter__()                # before the reply: a cycle that sees one alone pauses
@@ -1449,8 +1455,10 @@ class Handler(BaseHTTPRequestHandler):
                             # run it again. A moment: the handler only has the end of the answer left to write.
                             served.wait(SERVED_WAIT_S)
                         finally:
-                            reply.__exit__(None, None, None)
-                            aloud.__exit__(None, None, None)
+                            try:
+                                reply.__exit__(None, None, None)
+                            finally:                    # left behind, cycles would go beside a reply long over
+                                aloud.__exit__(None, None, None)
                             if warm and voice and not cowork and request.get("answer"):
                                 self._get_ready_again(model, talk_id, request, pick)
 

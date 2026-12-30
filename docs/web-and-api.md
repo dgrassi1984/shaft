@@ -342,7 +342,10 @@ meanwhile at its next step, and `background_work` in the conversation shows, cha
 every cycle with `SHAFT_CYCLES_WHILE_TALKING=off`. The conversation ends with `over`, which the app
 also sends after a minute with nobody talking (it says so first, `VoiceTurn.silenceS`), or `SHAFT_TALK_HOLD_S` (120) after
 the last sign of life, for an app that went away. What each pause cost goes to `.supervisor/pause_timings.jsonl`. The run lock is still held only by the replies and their preparation. A Co-work request
-does the same only while it is being said and answered, and so does a spoken turn that comes with no Talk open. A Stop is delivered once the agent has said it read the
+does the same only while it is being said and answered, and so does a spoken turn that comes with no Talk open. So does a
+typed reply in the apps and the web chat while it is answered (`SHAFT_CYCLES_WHILE_TYPING`): the cycle takes the instance back
+when it ends, and checks then what the reply changed in the code, the config, the core personality or by rewriting the
+journal. The rest of what the reply wrote is committed when the reply ends. A Stop is delivered once the agent has said it read the
 request (`request_taken`), so one sent right after the request is not lost; a request not written yet is not sent. Source: `supervisor/api.py` `VoiceSessions`,
 `supervisor/runner.py` `Warm`, `template/shaft/talk.py` `answer_loop`.
 
