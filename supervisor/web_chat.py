@@ -2120,6 +2120,7 @@ def _run(relay: Relay) -> None:
     said: list[str] = []                         # its working lines (api.INTERIM_NOTE), shown while it runs
     writing = ""                                 # the step's text so far: shown as the answer until it proves a working line
     status, posted, exc, tools, error_kind = None, False, None, None, None
+    drafted = False                                 # some of it was sent to be said
     timing = None                                   # where the reply's time went, as the API measured it (Timing)
     complete = False
     with _lock(cid):
@@ -2138,10 +2139,10 @@ def _run(relay: Relay) -> None:
         relay.upto = len(chat["turns"])             # the turns its request carries (_finish)
         relay.watch_mids = _watch_mids(chat["turns"][k] for k in chat["reply"].get("asked", []))
 
-    def flush_draft(last=True, closing=""):
-        text = drafts.feed(closing) + drafts.finish()
+    def flush_draft(last=True, whole=""):
+        text = drafts.feed(whole) + drafts.finish()
         if tags is not None:
-            text = tags.feed(text) + tags.finish(last)
+            text = tags.feed(text) + tags.finish(last, whole=bool(whole))
         if text and not relay.stopped:           # a note held back is not said after Stop
             relay.emit("draft", text=text)
 
@@ -2222,6 +2223,7 @@ def _run(relay: Relay) -> None:
                 if isinstance(se, dict) and se.get("type") in STREAM_EVENTS and se.get("phase") != "started":
                     fields = {k: se.get(k) for k in STREAM_EVENTS[se["type"]]}
                     if voiced and se["type"] == "draft":
+                        drafted = True
                         fields["text"] = drafts.feed(str(fields["text"] or ""))
                         if tags is not None:
                             fields["text"] = tags.feed(fields["text"])
@@ -2255,14 +2257,11 @@ def _run(relay: Relay) -> None:
                 relay.conn.close()
         except OSError:
             pass
-    closing = ""
-    if tags is not None:
-        if error or exc is not None or not complete or _STREAM_ERROR.fullmatch(answer.strip()):
-            tags.forget()
-        elif tags.unanswered():                      # what ended the reply came as no draft
-            closing = answer
     if voiced:
-        flush_draft(closing=closing)
+        flush_draft()
+        ended_well = complete and not error and exc is None and not _STREAM_ERROR.fullmatch(answer.strip())
+        if tags is not None and drafted and not tags.answered and ended_well and answer.strip():
+            flush_draft(whole=answer)        # the answer is only a note, or came as no draft: Talk says no other text now
     if not answer and (relay.stopped or exc is not None):
         answer = _so_far(chat, {"writing": writing})     # cut off while it wrote: what was on screen stays
     # Older APIs put an error in the answer. Keep partial content, but remove the whole-answer error wrapper.

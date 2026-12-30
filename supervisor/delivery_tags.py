@@ -218,14 +218,12 @@ def shown_offset(text: str, aloud_chars: int) -> int:
 
 
 class Stream:
-    """Keep the first tag of each step for the Mac and omit notes when the reply has something to say. A note that
-    comes first waits: it is let through at the end of the reply's last step, and only if nothing of the whole reply was
-    said. Of any other only the tag goes out, so that the Mac knows the step was one. The words to be said never wait for
-    it. The tag goes out in the one spelling every app reads, "[voice] ", with a space so that no "(" after it makes a
-    link."""
+    """Keep the first tag of each step for the Mac and leave the notes out: of a step that is only a note the tag alone
+    goes out, so that the Mac knows it was one. Only the relay knows, once the reply has ended well, that a note is all
+    of its answer: it sends that one then (`whole`). The words to be said never wait. The tag goes out in the one
+    spelling every app reads, "[voice] ", with a space so that no "(" after it makes a link."""
     def __init__(self):
-        self._said = False            # an earlier step of this reply had something to say
-        self._unsaid = ""             # the last note let by without a word
+        self.answered = False         # the reply's last step had something to say
         self._reset()
 
     def _reset(self):
@@ -262,27 +260,12 @@ class Stream:
     def feed(self, piece: str) -> str:
         return self._read(piece)
 
-    def unanswered(self) -> bool:
-        """Only a note was written so far, before a tool call, and it was not said."""
-        return bool(self._unsaid) and not (self._said or self._speech or self._note)
-
-    def forget(self) -> None:
-        """The reply failed: a note is not said in place of what went wrong."""
-        self._note = self._unsaid = ""
-
-    def finish(self, last: bool = True) -> str:
-        """The step is over; `last`: and the reply with it."""
+    def finish(self, last: bool = True, *, whole: bool = False) -> str:
+        """The step is over; `last`: it was the reply's last; `whole`: a note goes out too."""
         out = self._read("", final=True)
-        note = self._note if self._note[len("[note] "):].strip() else self._unsaid or self._note
-        if self._speech:
-            self._said = True
-        elif last and note and not self._said:
-            out += note
-            self._said = True
-        elif self._note:
-            out += "[note] "
-            self._unsaid = self._note
-        else:
-            out += self._opening
+        if self._speech or self._note:
+            self.answered = last and self._speech
+        if not self._speech:
+            out += (self._note if whole else "[note] ") if self._note else self._opening
         self._reset()
         return out

@@ -9,9 +9,9 @@ class DeliveryTagsTest(unittest.TestCase):
         for at in range(len(text) + 1):
             with self.subTest(text=text, cut=at):
                 stream = delivery_tags.Stream()
-                self.assertEqual(stream.feed(text[:at]) + stream.feed(text[at:]) + stream.finish(), expected)
+                self.assertEqual(stream.feed(text[:at]) + stream.feed(text[at:]) + stream.finish(whole=True), expected)
         stream = delivery_tags.Stream()
-        self.assertEqual("".join(map(stream.feed, text)) + stream.finish(), expected)
+        self.assertEqual("".join(map(stream.feed, text)) + stream.finish(whole=True), expected)
 
     def test_spoken_answer_and_written_details(self):
         """Bug guarded: the note tag and its details appeared in the spoken draft."""
@@ -142,16 +142,11 @@ class DeliveryTagsTest(unittest.TestCase):
         self.assertEqual(stream.feed("[note]"), "")
         self.assertEqual(stream.finish(), "[note] ")
 
-    def test_a_note_is_said_only_when_the_whole_reply_is_one(self):
-        """Bug guarded: a note written before a tool call was read aloud at the end of its step, and a note after words
-        already said in an earlier one."""
-        note, more, tag = "[note] Private.", "[note] Details.", "[note] "
-        for steps, said in (((note, "[voice] Yes."), [tag, "[voice] Yes."]), ((note, "Yes."), [tag, "Yes."]),
-                            (("[voice] Let me look.", more), ["[voice] Let me look.", tag]),
-                            (("Let me look.", note, "[done] Saved."), ["Let me look.", tag, "[done] Saved."]),
-                            ((note, more), [tag, more]), ((note, note, more), [tag, tag, more]), ((more,), [more]),
-                            ((note, "[note] "), [tag, note]), ((note, ""), [tag, note])):            # nothing after it: Talk is never silent
-            with self.subTest(steps):
-                stream = delivery_tags.Stream()
-                self.assertEqual([stream.feed(text) + stream.finish(last=i == len(steps)) for i, text in enumerate(steps, 1)], said)
-                self.assertEqual(stream.finish(), "")          # the relay's last call, after every step
+    def test_a_step_that_is_only_a_note_sends_its_tag(self):
+        """Bug guarded: a note written before a tool call was read aloud at the end of its step."""
+        stream = delivery_tags.Stream()
+        for text, last, out, answered in (("[note] Private.", False, "[note] ", False), ("[voice] Let me look.", False, "[voice] Let me look.", False),
+                                          ("", True, "", False), ("[done] Saved. [note] Private.", True, "[done] Saved. ", True), ("", True, "", True)):
+            self.assertEqual((stream.feed(text) + stream.finish(last), stream.answered), (out, answered), text)
+        self.assertEqual(stream.feed("[note] Private.") + stream.finish(whole=True), "[note] Private.")
+

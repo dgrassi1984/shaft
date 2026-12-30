@@ -972,7 +972,7 @@ class CoworkTest(VoiceTest):
         must still be heard there."""
         for n, (written, streamed, delivery) in enumerate((
                 ("[note] By appointment.\n\n[voice] It is available.", "[voice] It is available.", "voice"),
-                ("[note] By appointment.", "[note] By appointment.", "note"))):
+                ("[note] By appointment.", "[note] [note] By appointment.", "note"))):        # its step, then all of it
             cid = web_chat.new_thread("wisp", ME, "Other")["id"]
             with web_chat._lock(cid):
                 chat = web_chat.load(cid)
@@ -986,54 +986,46 @@ class CoworkTest(VoiceTest):
             self.assertEqual(("".join(drafts), saved["delivery"]), (streamed, delivery))
             self.assertNotIn("[", saved["content"])
 
-    def test_a_note_before_a_tool_call_is_not_streamed(self):
-        """Bug guarded: Talk read it aloud, though the answer after it was the thing to say."""
+    def test_a_note_is_said_only_as_the_whole_answer_of_a_reply_that_ended_well(self):
+        """Bugs guarded: Talk read a note written before a tool call aloud, and half a note when the model failed on it;
+        and it said "let me look" and nothing more when the answer was a note."""
         stopped = "I stopped before I could answer: I ran out of steps. Ask me to go on."
-        for n, (first, last, streamed) in enumerate((
-                ("[note] Private.", "[voice] It is available.", ["[note] ", "[voice] It is available."]),
-                ("[note] Private.", stopped, ["[note] ", stopped]),
-                ("[voice] Let me look.", "[note] By appointment.", ["[voice] Let me look.", "[note] "]),
-                ("[note] Private.", "[note] By appointment.", ["[note] ", "[note] By appointment."]))):
+        failed = b'data: {"reply_error": {"message": "the model did not answer"}}\n\n'
+        end, no, yes = [chunk({}, "stop"), DONE], event("step_end", answer=False), event("step_end", answer=True)
+        look = [event("tool_start", name="look"), event("tool_end", name="look", ok=True)]
+        tag, private, let_me = "[note] ", event("draft", text="[note] Private."), event("draft", text="[voice] Let me look.")
+        note = [event("draft", text="[note] By app"), event("draft", text="ointment."), yes]
+        said = chunk({"content": "[note] By appointment."})
+        speech = [event("draft", text="[voice] Yes."), yes, chunk({"content": "[voice] Yes."})]
+        mixed = "[note] By appointment.\n\n[voice] Yes."
+        first = "[voice] Let me look."
+        for name, script, streamed in (
+                ("a note", [*note, said, *end], [tag, "[note] By appointment."]),
+                ("let me look, a note", [let_me, no, *look, *note, said, *end], [first, tag, "[note] By appointment."]),
+                ("a note, a note", [private, no, *look, *note, said, *end], [tag, tag, "[note] By appointment."]),
+                ("a note, speech", [private, no, *look, *speech, *end], [tag, "[voice] Yes."]),
+                ("both at the end", [let_me, no, *look, event("draft", text=mixed), yes, chunk({"content": mixed}), *end],
+                 [first, "[voice] Yes."]),
+                ("let me look, stopped", [let_me, no, *look, chunk({"content": stopped}), *end], [first, stopped]),
+                ("a note, stopped", [private, no, *look, chunk({"content": stopped}), *end], [tag, stopped]),
+                ("a note, stopped and said", [private, no, *look, event("draft", text=stopped), yes,
+                                              chunk({"content": stopped}), *end], [tag, stopped]),
+                ("a note, no answer", [private, no, *look, *end], [tag]),
+                ("half a note, failed", [*note, said, failed, *end], [tag]),            # as the API ends one
+                ("let me look, half a note, failed", [let_me, no, *look, *note, said, failed, *end], [first, tag]),
+                ("half a note, cut", [*note[:2]], [tag]), ("half a note, its end, cut", [*note, said], [tag]),
+                ("a note, an older API's error", [private, no, *look, chunk({"content": "[error: failed]"}), *end], [tag]),
+                ("no draft", [said, *end], [])):                                        # the apps say the answer itself
             cid = web_chat.new_thread("wisp", ME, "Other")["id"]
             with web_chat._lock(cid):
                 chat = web_chat.load(cid)
-                chat["cowork"] = f"2026-11-1{n}"
+                chat["cowork"] = "2026-11-10"
                 web_chat.save(chat)
-            self.fake.script = [event("draft", text=first), event("step_end", answer=False), event("tool_start", name="look"),
-                                event("tool_end", name="look", ok=True), event("draft", text=last), event("step_end", answer=True),
-                                chunk({"content": last}), chunk({}, "stop"), DONE]
-            with self.subTest(first=first, last=last):
-                self.sent(self.send(text="Is it available?", mid=f"tool-{n}", voice="1", cid=cid))
-                saved = self.wait_idle(cid)["turns"][-1]
-                self.assertEqual([e["text"] for e in web_chat.stream_of(cid).events if e["type"] == "draft"], streamed)
-                self.assertEqual(saved["content"], last.partition("] ")[2] or last)            # on screen, all of it
-
-    def test_a_note_is_not_said_in_place_of_how_the_reply_ended(self):
-        """Bug guarded: a note before a tool call was read aloud at the end when nothing after it came as a draft."""
-        stopped = "I stopped before I could answer: I ran out of steps. Ask me to go on."
-        fails = b'data: {"reply_error": {"message": "the model did not answer"}}\n\n'
-        for n, (ending, streamed) in enumerate((
-                ([chunk({"content": stopped}), chunk({}, "stop"), DONE], ["[note] ", stopped]),
-                ([chunk({"content": "[note] By appointment."}), chunk({}, "stop"), DONE], ["[note] ", "[note] By appointment."]),
-                ([chunk({}, "stop"), DONE], ["[note] ", "[note] Private."]),            # the whole reply: Talk is never silent
-                ([fails, chunk({}, "stop"), DONE], ["[note] "]), ([], ["[note] "]),            # it failed, it was cut
-                ([chunk({"content": "[error: failed]"}), chunk({}, "stop"), DONE], ["[note] "]),        # an older API's way
-                ([event("draft", text="[note] Half")], ["[note] "]))):
-            cid = web_chat.new_thread("wisp", ME, "Other")["id"]
-            with web_chat._lock(cid):
-                chat = web_chat.load(cid)
-                chat["cowork"] = f"2026-11-2{n}"
-                web_chat.save(chat)
-            self.fake.script = [event("draft", text="[note] Private."), event("step_end", answer=False),
-                                event("tool_start", name="look"), event("tool_end", name="look", ok=True), *ending]
-            with self.subTest(streamed=streamed, n=n):
-                self.sent(self.send(text="Is it available?", mid=f"end-{n}", voice="1", cid=cid))
+            self.fake.script = script
+            with self.subTest(name):
+                self.sent(self.send(text="Is it available?", mid=name.replace(" ", "-").replace(",", "").replace("'", ""), voice="1", cid=cid))
                 self.wait_idle(cid)
                 self.assertEqual([e["text"] for e in web_chat.stream_of(cid).events if e["type"] == "draft"], streamed)
-        self.fake.script = [chunk({"content": "[voice] Yes."}), chunk({}, "stop"), DONE]
-        self.sent(self.send(text="And now?", mid="end-none", voice="1", cid=cid))
-        self.wait_idle(cid)                                       # no draft at all: the apps say the answer itself
-        self.assertEqual([e for e in web_chat.stream_of(cid).events if e["type"] == "draft"], [])
 
     def test_a_held_note_is_not_said_after_stop(self):
         """Bug guarded: a note held until the step's end went to the voice after Stop."""
