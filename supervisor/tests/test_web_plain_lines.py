@@ -25,6 +25,45 @@ class FirstLineTest(unittest.TestCase):
         self.assertEqual(web_md.first_line("   \n"), "")
 
 
+class FootnoteAnchorTest(unittest.TestCase):
+    def test_only_document_text_is_anchorable(self):
+        source = ("Rome fell[^roman] in 476, see [^missing](here) and `[^roman]`.\n\n"
+                  "| H[^roman] | B |\n| --- | --- |\n| Cell | Value |\n\n"
+                  "[^roman]: First **note**.\n\n    - In a list.")
+        self.assertEqual(web_md.plain_lines(source), [
+            "", "Rome fell in 476, see [^missing](here) and [^roman].", "H\tB", "Cell\tValue",
+            "", "First note.", "In a list.",
+        ])
+        self.assertEqual(web_md.plain("Rome fell[^roman] in 476.", source=source), "Rome fell in 476.")
+        self.assertEqual(web_md.plain("| H[^roman] | B |", source=source), "H\tB")
+        self.assertEqual(web_md.plain("[^roman]: First **note**.", source=source), "First note.")
+
+    def test_bug_text_that_is_not_a_footnote_was_dropped(self):
+        for line in ("use [^abc] here", "regex [^a-z]+", "[^1]", "[^1]: no reference"):
+            self.assertEqual(web_md.plain(line), line)
+            self.assertEqual(web_md.first_line(line), line)
+            self.assertEqual(web_md.plain(line, source="Other[^x].\n\n[^x]: Note."), line)
+            self.assertEqual(web_md.first_line(line + "\n\nOther[^x].\n\n[^x]: Note."), line)
+
+    def test_the_first_line_drops_only_footnotes_with_a_note_outside_code(self):
+        note = "\n\n[^1]: The **note**."
+        self.assertEqual(web_md.first_line("Rome[^1] fell, [^a-z]+" + note), "Rome fell, [^a-z]+")
+        self.assertEqual(web_md.first_line("```\nx[^1]\n```\n\nRome[^1]" + note), "x[^1]")
+        self.assertEqual(web_md.first_line("    x[^1]\n\nRome[^1]" + note), "x[^1]")
+        self.assertEqual(web_md.first_line("`x[^1]` Rome[^1]" + note), "x[^1] Rome")
+        self.assertEqual(web_md.first_line("```\nx[^1]\n\n[^1]: in code\n```"), "x[^1]")
+        self.assertEqual(web_md.first_line("```\n[^1]: in code\n```\n\nRome[^1]"), "[^1]: in code")
+        self.assertEqual(web_md.first_line("[^1]" + note), "The note.")     # never an empty preview
+
+    def test_plain_leaves_code_alone(self):
+        source = "x[^1]\n\n[^1]: Note."
+        self.assertEqual(web_md.plain("`x[^1]`", source=source), "x[^1]")
+        self.assertEqual(web_md.plain("    x[^1]", source=source), "x[^1]")
+        self.assertEqual(web_md.plain("x[^1]", source="```\n[^1]: in code\n```"), "x[^1]")
+        self.assertEqual(web_md.plain(r"\[^roman]"), "[^roman]")
+        self.assertEqual(web_md.plain("    [^roman]"), "[^roman]")
+
+
 class SummariesTest(unittest.TestCase):
     def setUp(self):
         self.sup = Path(tempfile.mkdtemp(prefix="shaft-lines-"))

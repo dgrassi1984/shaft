@@ -254,7 +254,7 @@ class ServerThreadsTest(unittest.TestCase):
         self.assertTrue(json.loads(handler.wfile.getvalue())["replayed"])
 
     def test_launch_sets_broker_talk_before_broker_starts(self):
-        b = mock.Mock()
+        b = mock.Mock(unreadable="")
         self.patch(runner, "Broker", return_value=b)
         self.patch(runner, "instance_config", return_value={})
         self.patch(runner.localmodel, "is_service", return_value=False)
@@ -272,7 +272,7 @@ class ServerThreadsTest(unittest.TestCase):
     def test_a_reply_beside_another_launches_with_a_sandbox_profile_of_its_own(self):
         """Review of the parallel replies (Grok, 2026-12-14): every launch wrote the instance's one profile, which
         sandbox-exec reads at exec, so a second reply's launch gave the first its own broker's ports."""
-        b = mock.Mock()
+        b = mock.Mock(unreadable="")
         for target, attr, value in ((runner, "Broker", b), (runner, "SUP_DIR", self.root), (runner, "rebuild_env", None),
                                     (runner, "open_conversations", [])):
             self.patch(target, attr, return_value=value) if attr != "SUP_DIR" else self.patch(target, attr, value)

@@ -30,6 +30,7 @@ const { Editor, documentSerializerCtx, editorViewCtx, markdownSourceKey, seriali
   await import('@milkdown/kit/core');
 const { TextSelection } = await import('@milkdown/kit/prose/state');
 const { create } = await import('../src/editor.js');
+const { footnotes } = await import('../src/footnotes.js');
 
 const fixtures = {
   'front matter': '---\r\ntitle: "Résumé"\r\ntags: [a, b]\r\n---\r\n\r\nBody.',
@@ -76,7 +77,7 @@ test('the offline bundle exposes all toolbar controls and inserts a three-column
     const buttons = [...container.querySelectorAll('.shaft-editor-toolbar button')];
     assert.deepEqual(buttons.map(button => button.getAttribute('aria-label')), [
       'Undo', 'Redo', 'Paragraph', 'H1', 'H2', 'H3', 'Bold', 'Italic', 'Strikethrough', 'Inline code',
-      'Bulleted list', 'Numbered list', 'Task list', 'Quote', 'Code block', 'Link', 'Table', 'Horizontal rule',
+      'Bulleted list', 'Numbered list', 'Task list', 'Quote', 'Code block', 'Link', 'Footnote', 'Table', 'Horizontal rule',
     ]);
     assert.equal(buttons.find(button => button.getAttribute('aria-label') === 'Bold').title, 'Bold (⌘B)');
     assert.equal(editor.exec('table'), true);
@@ -1224,3 +1225,340 @@ test('the only body row and only column cannot be deleted from the table menu', 
     assert.equal(item('Delete row').disabled, true);
     assert.equal(item('Delete column').disabled, true);
   }));
+
+// -- footnotes ------------------------------------------------------------------------------------------------------
+const essay = 'Rome fell [3] in 476. The East lived on [4], [5-7].\n\nThen came others [8][9] (see [3]).\n\n## References\n\n[3] Gibbon, 1776.\n\n[4] Heather, 2005.\n';
+const caretAfter = (view, word) => view.dispatch(view.state.tr.setSelection(
+  TextSelection.create(view.state.doc, position(view, word) + word.length)));
+const type = (view, text) => view.dispatch(view.state.tr.insertText(text));
+const press = (view, key, more = {}) => view.someProp('handleKeyDown', handle =>
+  handle(view, new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...more })));
+const shownReferences = view => [...view.dom.querySelectorAll('.shaft-footnote-reference')].map(element => element.textContent);
+const shownNotes = view => [...view.dom.querySelectorAll('.shaft-footnote')].map(element => element.textContent);
+
+test('Footnote puts a reference at the caret and the caret in its note; bracketed references stay as written', () =>
+  edit(essay, (editor, view) => {
+    caretAfter(view, 'in 476');
+    assert.equal(editor.exec('footnote'), true);
+    type(view, 'By convention [3].');
+    assert.equal(output(editor), essay.replace('in 476', 'in 476[^1]') + '\n[^1]: By convention [3].\n');
+    assert.deepEqual(shownReferences(view), ['1']);
+    assert.deepEqual(shownNotes(view), ['1.By convention [3].']);
+    assert.equal(editor.exec('undo'), true);
+    while (editor.isDirty() && editor.exec('undo'));
+    assert.equal(output(editor), essay);
+  }));
+
+test('bug: an edit escaped the brackets of [3] in its paragraph', () => edit(essay, (editor, view) => {
+  view.dispatch(view.state.tr.insertText('Old ', position(view, 'Rome')));
+  view.dispatch(view.state.tr.insertText('New ', position(view, 'Then')));
+  view.dispatch(view.state.tr.insertText('E. ', position(view, 'Gibbon')));
+  assert.equal(output(editor), essay.replace('Rome', 'Old Rome').replace('Then', 'New Then').replace('Gibbon', 'E. Gibbon'));
+}));
+
+test('brackets that would open a link, a definition or a footnote are still escaped', async () => {
+  const markdown = 'Target. \\[ref] \\[a](b) \\[^n] \\[x][ref] c\\\\[3]\n\n\\[9]: /not-a-definition\n\nA [link][ref] and a note[^n].\n\n[ref]: /path\n\n[^n]: N\n';
+  await edit(markdown, (editor, view) => {
+    view.dispatch(view.state.tr.insertText('New ', position(view, 'Target')));
+    view.dispatch(view.state.tr.insertText('!', position(view, '/not-a-definition') + '/not-a-definition'.length));
+    const saved = output(editor);
+    assert.equal(saved, markdown.replace('Target', 'New Target').replace('definition\n', 'definition!\n')
+      .replace('\\[a](b)', '[a]\\(b)'));                      // one of the two is escaped, whichever
+  });
+});
+
+test('footnotes are numbered by their place in the text, and the notes follow that order', () => edit(essay, (editor, view) => {
+  for (const [word, note] of [['others', 'Third.'], ['in 476', 'First.'], ['lived on', 'Second.']]) {
+    caretAfter(view, word);
+    editor.exec('footnote');
+    type(view, note);
+  }
+  assert.deepEqual(shownReferences(view), ['1', '2', '3']);
+  assert.deepEqual(shownNotes(view), ['1.First.', '2.Second.', '3.Third.']);
+  assert.ok(output(editor).endsWith('\n[^2]: First.\n\n[^3]: Second.\n\n[^1]: Third.\n'));
+}));
+
+const noted = 'One[^a] two[^b] three[^c].\n\nLast.\n\n[^a]: Alpha.\n\n[^b]: Beta.\n\n[^c]: Gamma.\n';
+function removeReference(view, index) {
+  const { pos } = footnotes(view.state.doc).references[index];
+  view.dispatch(view.state.tr.delete(pos, pos + 1));
+}
+
+test('deleting a reference deletes its note and renumbers the rest; undo brings both back', () => edit(noted, (editor, view) => {
+  removeReference(view, 0);
+  assert.deepEqual(shownReferences(view), ['1', '2']);
+  assert.deepEqual(shownNotes(view), ['1.Beta.', '2.Gamma.']);
+  assert.equal(output(editor), 'One two[^b] three[^c].\n\nLast.\n\n[^b]: Beta.\n\n[^c]: Gamma.\n');
+  editor.exec('undo');
+  assert.equal(output(editor), noted);
+}));
+
+test('a note shared by two references goes only with the last one', () => {
+  const shared = 'One[^a] two[^a] three[^b].\n\n[^a]: Alpha.\n\n[^b]: Beta.\n';
+  return edit(shared, (editor, view) => {
+    removeReference(view, 0);
+    assert.equal(output(editor), shared.replace('One[^a]', 'One'));
+    assert.deepEqual(shownNotes(view), ['1.Alpha.', '2.Beta.']);
+    removeReference(view, 0);
+    assert.equal(output(editor), 'One two three[^b].\n\n[^b]: Beta.\n');
+    assert.deepEqual(shownNotes(view), ['1.Beta.']);
+  });
+});
+
+test('a reference cut and pasted elsewhere keeps its note, in its new order', () => edit(noted, (editor, view) => {
+  const { node } = footnotes(view.state.doc).references[0];
+  removeReference(view, 0);
+  view.dispatch(view.state.tr.insert(position(view, 'Last.') + 'Last.'.length, node));
+  assert.deepEqual(shownNotes(view), ['1.Beta.', '2.Gamma.', '3.Alpha.']);
+  assert.match(output(editor), /^One two\[\^b\] three\[\^c\]\.\n\nLast\.\[\^a\]\n\n\[\^b\]: Beta\.\n\n\[\^c\]: Gamma\.\n\n\[\^a\]: Alpha\.\n$/);
+}));
+
+test('moving text with its references reorders the notes', () => edit(noted, (editor, view) => {
+  const { node, pos } = footnotes(view.state.doc).references[0];
+  const tr = view.state.tr.delete(pos, pos + 1);
+  view.dispatch(tr.insert(tr.mapping.map(position(view, 'Last.') + 'Last.'.length), node));
+  assert.deepEqual(shownNotes(view), ['1.Beta.', '2.Gamma.', '3.Alpha.']);
+  assert.match(output(editor), /Last\.\[\^a\]\n\n\[\^b\]: Beta\.\n\n\[\^c\]: Gamma\.\n\n\[\^a\]: Alpha\.\n$/);
+}));
+
+test('Backspace in an empty note deletes the footnote; at the start of a written one it keeps the note apart', () =>
+  edit(essay, (editor, view) => {
+    caretAfter(view, 'in 476');
+    editor.exec('footnote');
+    type(view, 'x');
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, view.state.selection.from - 1)));
+    assert.equal(press(view, 'Backspace'), true);
+    assert.deepEqual(shownNotes(view), ['1.x']);
+    view.dispatch(view.state.tr.delete(view.state.selection.from, view.state.selection.from + 1));
+    assert.equal(press(view, 'Backspace'), true);
+    assert.deepEqual(shownNotes(view), []);
+    assert.equal(output(editor), essay);
+    assert.equal(view.state.selection.$from.parent.textContent.startsWith('Rome fell'), true);
+  }));
+
+test('an empty note is saved and read back as a footnote', async () => {
+  let saved;
+  await edit(essay, (editor, view) => {
+    caretAfter(view, 'in 476');
+    press(view, 'f', { code: 'KeyF', altKey: true, metaKey: true });
+    saved = output(editor);
+  });
+  await edit(saved, (editor, view) => {
+    assert.equal(editor.lossless, true);
+    assert.deepEqual([shownReferences(view), shownNotes(view)], [['1'], ['1.']]);
+  });
+});
+
+test('no footnote inside code, a note or the middle of a link', () => edit('Text [a link](/x) end[^1].\n\n```\ncode\n```\n\n[^1]: Note.\n', (editor, view) => {
+  for (const word of ['code', 'Note']) {
+    caretAfter(view, word);
+    assert.equal(editor.exec('footnote'), false);
+  }
+  assert.equal(editor.isDirty(), false);
+  caretAfter(view, 'a li');
+  assert.equal(editor.exec('footnote'), true);
+  assert.match(output(editor), /^Text \[a link\]\(\/x\)\[\^2\] end\[\^1\]\./);
+}));
+
+test('a new label avoids one written as plain text, and unused or repeated notes stay in the file', () => {
+  const markdown = 'Text [^7] a[^2] b[^2].\n\n[^2]: Two.\n\n[^9x]: Unused.\n';
+  return edit(markdown, (editor, view) => {
+    assert.deepEqual(shownReferences(view), ['1', '1']);
+    assert.deepEqual(shownNotes(view), ['1.Two.', '[^9x]Unused.']);
+    removeReference(view, 0);
+    assert.deepEqual(shownNotes(view), ['1.Two.', '[^9x]Unused.']);
+    caretAfter(view, 'Text');
+    editor.exec('footnote');
+    type(view, 'New.');
+    assert.equal(output(editor), 'Text[^8] [^7] a b[^2].\n\n[^8]: New.\n\n[^2]: Two.\n\n[^9x]: Unused.\n');
+  });
+});
+
+test('text pasted with its notes gets labels of its own', () => edit(noted, (editor, view) => {
+  let slice = view.state.doc.slice(0, view.state.doc.content.size);
+  view.someProp('transformPasted', transform => { slice = transform(slice, view); });
+  const pasted = footnotes(view.state.schema.topNodeType.create(null, slice.content));
+  assert.equal(pasted.notes.length, 3);
+  assert.ok(pasted.notes.every(note => !['a', 'b', 'c'].includes(note.key)));
+  assert.deepEqual(pasted.references.map(reference => reference.key), pasted.notes.map(note => note.key));
+}));
+
+test('a footnote made in Suggest is sent as suggestions that rebuild the document', () => edit(essay, (editor, view) => {
+  caretAfter(view, 'in 476');
+  editor.exec('footnote');
+  type(view, 'By convention.');
+  const { ok, suggestions, error } = editor.getSuggestions();
+  assert.equal(ok, true, error);
+  const result = suggestions.reduce((text, item) => text.replace(item.old, () => item.new), essay);
+  assert.equal(result, essay.replace('in 476', 'in 476[^1]') + '\n[^1]: By convention.\n');
+}, { mode: 'suggest' }));
+
+test('a comment’s anchor does not hold the footnote’s number', () => {
+  let anchor;
+  return edit(noted, (editor, view) => {
+    const from = position(view, 'One');
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from, from + 'One'.length + 1 + ' two'.length)));
+    assert.equal(anchor.exact, 'One two');
+  }, { onSelection: value => { anchor = value; } });
+});
+
+test('the toolbar stays in sight while the document scrolls, but not on paper', async () => {
+  const css = await readFile(new URL('doc-editor.css', files), 'utf8');
+  assert.match(css, /\.shaft-editor-toolbar\{[^}]*position:sticky;top:0;z-index:5;background:/);
+  assert.match(css, /@media print\{\.shaft-editor-toolbar\{display:none\}\}/);
+});
+
+// -- footnotes: found in review -------------------------------------------------------------------------------------
+function removeReferences(view) {
+  const { references } = footnotes(view.state.doc);
+  const tr = view.state.tr;
+  for (const { pos } of [...references].reverse()) tr.delete(pos, pos + 1);
+  view.dispatch(tr);
+}
+const paste = (view, slice, at = 1) => {
+  view.someProp('transformPasted', transform => { slice = transform(slice, view); });
+  view.dispatch(view.state.tr.replace(at, at, slice));
+};
+
+test('bug: deleting references cut the paragraph after a note that holds another definition', () =>
+  edit('A[^x][^y]\n\n[^x]: alpha\n\n    [^y]: beta\n\nNEIGHBOUR\n', (editor, view) => {
+    removeReferences(view);
+    assert.match(output(editor), /^A\n\nNEIGHBOUR\n$/);
+  }));
+
+for (const [name, markdown, left] of [
+  ['in a quote', 'A[^x]\n\n> [^x]: KEEP\n', 'A\n\n> [^x]: KEEP\n'],
+  ['repeated', 'A[^x]\n\n[^x]: first\n\n[^x]: KEEP\n', 'A\n\n[^x]: KEEP\n'],
+]) test(`bug: a definition ${name} was numbered and deleted like the note`, () => edit(markdown, (editor, view) => {
+  assert.ok(shownNotes(view).includes('[^x]KEEP'));
+  removeReferences(view);
+  assert.equal(output(editor), left);
+}));
+
+test('bug: undo and Discard deleted a note that had no reference before the paste', async () => {
+  const markdown = 'Body\n\n[^x]: KEEP\n';
+  for (const back of [editor => editor.exec('undo'), editor => editor.discardChanges()]) {
+    await edit(markdown, (editor, view) => {
+      view.dispatch(view.state.tr.insert(5, view.state.schema.nodes.footnote_reference.create({ label: 'x' })));
+      assert.deepEqual(shownNotes(view), ['1.KEEP']);
+      back(editor);
+      assert.equal(output(editor), markdown);
+      assert.equal(editor.isDirty(), false);
+    }, { mode: 'suggest' });
+  }
+});
+
+test('bug: undo and Discard put the notes in another order than the file', async () => {
+  const markdown = 'A[^a][^b]\n\n[^b]: B\n\n[^a]: A\n';
+  for (const back of [editor => editor.exec('undo'), editor => editor.discardChanges()]) {
+    await edit(markdown, (editor, view) => {
+      removeReference(view, 0);
+      back(editor);
+      assert.equal(output(editor), markdown);
+      assert.equal(editor.isDirty(), false);
+      editor.exec('redo');
+      assert.ok(footnotes(view.state.doc).notes.length <= 2);
+    }, { mode: 'suggest' });
+  }
+});
+
+test('bug: two pasted notes ended up with one label', () => {
+  let slice;
+  return edit('A[^1][^2]\n\n[^1]: first\n\n[^2]: second\n', (_, view) => { slice = view.state.doc.slice(0, view.state.doc.content.size).toJSON(); })
+    .then(() => edit('B[^1]\n\n[^1]: other\n', async (editor, view) => {
+      const { Slice } = await import('@milkdown/kit/prose/model');
+      paste(view, Slice.fromJSON(view.state.schema, slice), 0);
+      assert.equal(new Set(footnotes(view.state.doc).notes.map(note => note.key)).size, 3);
+      assert.deepEqual(shownReferences(view), ['1', '2', '3']);
+    }));
+});
+
+test('bug: a deleted note came back in another document', async () => {
+  let reference;
+  await edit('A[^1]\n\n[^1]: second\n', (_, view) => { reference = footnotes(view.state.doc).references[0].node.toJSON(); removeReference(view, 0); });
+  await edit('A\n', (editor, view) => {
+    view.dispatch(view.state.tr.insert(2, view.state.schema.nodeFromJSON(reference)));
+    assert.doesNotMatch(output(editor), /second/);
+  });
+});
+
+test('a reload of the same document still pastes a cut reference with its note', async () => {
+  let kept, reference;
+  await edit(noted, (editor, view) => {
+    reference = footnotes(view.state.doc).references[0].node.toJSON();
+    removeReference(view, 0);
+    kept = editor.removedNotes;
+  });
+  await edit('One\n', (editor, view) => {
+    view.dispatch(view.state.tr.insert(4, view.state.schema.nodeFromJSON(reference)));
+    assert.equal(output(editor), 'One[^a]\n\n[^a]: Alpha.\n');
+  }, { removedNotes: kept });
+});
+
+test('bug: a reload moved the caret to the other side of a reference', async () => {
+  const markdown = 'A[^x]B\n\n[^x]: X\n';
+  for (const at of [2, 3]) {
+    let caret;
+    await edit(markdown, (editor, view) => {
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at)));
+      caret = editor.caret();
+    });
+    await edit(markdown, (editor, view) => {
+      editor.placeCaret(caret);
+      assert.equal(view.state.selection.head, at);
+    });
+  }
+});
+
+test('bug: two new notes shared a label after a very large one', () => edit('A[^999999999]\n\n[^999999999]: Big\n', (editor, view) => {
+  for (let i = 0; i < 2; i++) { caretAfter(view, 'A'); editor.exec('footnote'); }
+  assert.equal(new Set(footnotes(view.state.doc).notes.map(note => note.key)).size, 3);
+}));
+
+test('bug: a bibliography line [3]: got a backslash when it was edited', async () => {
+  await edit('[3]: Gibbon, Decline and Fall\n', (editor, view) => {
+    caretAfter(view, 'Fall');
+    type(view, '!');
+    assert.equal(output(editor), '[3]: Gibbon, Decline and Fall!\n');
+  });
+  await edit('\\[3]: Gibbon\n\n\\[^3]: some words\n', (editor, view) => {      // these two would vanish as definitions
+    caretAfter(view, 'words');
+    type(view, '!');
+    caretAfter(view, 'Gibbon');
+    type(view, '!');
+    assert.equal(output(editor), '\\[3]: Gibbon!\n\n\\[^3]: some words!\n');
+  });
+});
+
+test('bug: a note referred to only in a deleted note was left behind', () => edit('A[^x]\n\n[^x]: first[^y]\n\n[^y]: second\n', (editor, view) => {
+  removeReference(view, 0);
+  assert.equal(output(editor), 'A\n');
+  editor.exec('undo');
+  assert.equal(output(editor), 'A[^x]\n\n[^x]: first[^y]\n\n[^y]: second\n');
+}));
+
+test('bug: the line being typed went out of sight when the page got shorter ("Saved" on a phone)', () => edit(noted, (editor, view) => {
+  const height = window.innerHeight, seen = [];
+  const dispatch = view.dispatch;
+  view.dispatch = tr => { if (tr.scrolledIntoView) seen.push(tr); };
+  view.hasFocus = () => true;
+  let bottom = 600;
+  view.coordsAtPos = () => ({ bottom });
+  const resize = to => { window.innerHeight = to; window.dispatchEvent(new Event('resize')); };
+  try {
+    resize(700);
+    seen.length = 0;
+    resize(650);                                             // still in sight
+    assert.equal(seen.length, 0);
+    resize(550);
+    assert.equal(seen.length, 1);
+    bottom = 900;                                            // scrolled away from it before: the page is left alone
+    resize(500);
+    assert.equal(seen.length, 1);
+  } finally {
+    delete view.coordsAtPos;
+    delete view.hasFocus;
+    view.dispatch = dispatch;
+    window.innerHeight = height;
+  }
+}));

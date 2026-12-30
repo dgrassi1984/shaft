@@ -434,6 +434,17 @@ class WarmRunTest(WarmFixture, unittest.TestCase):
         self.assert_next_reply_starts_a_new_process(
             s, lambda: runner.core._update_tool_settings(self.name, off=["delegate_coding"]))
 
+    def test_a_typed_session_never_answers_with_a_folder_no_longer_shared(self):
+        """Bug guarded: the folder stayed open to the process kept between two typed replies."""
+        runner.core._update_tool_settings(self.name, shared=[{"label": "work", "path": str(self.tmp)}])
+        s = self.warm()
+        s.typed = True
+        self.ask(s, "hello")
+        self.assertIn("work", s.broker.access[2])
+        self.assert_next_reply_starts_a_new_process(
+            s, lambda: runner.core._update_tool_settings(self.name, shared=None))
+        self.assertEqual(s.broker.access[2], {})
+
     def test_a_status_left_by_the_reply_is_not_shown_in_the_pause(self):
         """Bug guarded: a status counts while its process lives, so the panel said "thinking" all through a pause."""
         s, status = self.warm(), self.root / ".tmp" / "activity.json"

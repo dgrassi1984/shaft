@@ -134,6 +134,39 @@ class RunTest(unittest.TestCase):
         self.assertEqual(rec["usage"], {"calls": 1})
         self.assertEqual(rec["usd"], 0.01)
 
+    def test_model_loading_does_not_count_toward_replay_budget(self):
+        """Bug guarded: model loading consumed the replay's runtime and its prompt deadline."""
+        dest = self.tmp / "wisp"
+        dest.mkdir()
+        now = 0
+
+        def load(who):
+            nonlocal now
+            now += 180
+
+        def poll(timeout=None):
+            nonlocal now
+            now += 2
+            raise trial.subprocess.TimeoutExpired("example", timeout)
+
+        with mock.patch.object(broker, "ReplayBroker", return_value=mock.Mock(trace=[])), \
+                mock.patch.object(trial, "secrets_env", return_value={}), \
+                mock.patch.object(trial, "_config", return_value={}), \
+                mock.patch.object(trial, "model_of", return_value={"port": trial.localmodel.PORT}), \
+                mock.patch.object(trial.localmodel, "ensure", side_effect=load), \
+                mock.patch.object(trial, "time", monotonic=lambda: now, time=lambda: now), \
+                mock.patch.object(trial, "CYCLE_TIMEOUT_S", 90), \
+                mock.patch.object(runner, "agent_command", return_value=(["example"], {})), \
+                mock.patch.object(trial.subprocess, "Popen") as popen, mock.patch.object(trial.os, "killpg"):
+            waits = iter((poll, lambda timeout=None: 0))
+            popen.return_value.wait.side_effect = lambda timeout=None: next(waits)(timeout)
+            rec = trial._replay_cycle(self.tmp, "wisp", self.state, {}, self.tmp, dest, kind="live",
+                                      clock=datetime.fromisoformat(self.state["t0"]), model="local", cache={},
+                                      cache_lock=threading.Lock(), billed="wisp@trial:example",
+                                      should_stop=lambda: False)
+        self.assertEqual((rec["ended"], rec["seconds"]), ("ok", 2))
+        self.assertEqual(popen.call_args.kwargs["env"]["SHAFT_DEADLINE"], "210")
+
     def test_usage_counts_the_supervisors_late_rows(self):
         """Bug 2026-11-12: a plan channel that reports a turn's usage when the turn ends books it after the instance's
         last reply, so a replay of a real cycle on antigravity/ read 0 tokens though 471,589 were booked."""

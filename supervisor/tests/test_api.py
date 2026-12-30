@@ -49,7 +49,7 @@ def fake_run_agent(name, kind, args, interactive, driver=None, **kw):
     return 0
 
 
-def failed_turn(events, *, stream=True, channel="api", warm=False):
+def failed_turn(events, *, stream=True, channel="api", warm=False, refusal=""):
     """Drive the real handler without a listening socket, with an agent that exits -15."""
     handler = api.Handler.__new__(api.Handler)
     handler.wfile = io.BytesIO()
@@ -70,6 +70,8 @@ def failed_turn(events, *, stream=True, channel="api", warm=False):
         return -15
 
     def reply(request, on_event, on_start, **kwargs):
+        if refusal:
+            return api.runner._refused("wisp", api.runner.RunRefused(refusal))
         on_start(mock.Mock())
         for ev in events:
             on_event(ev)
@@ -82,6 +84,7 @@ def failed_turn(events, *, stream=True, channel="api", warm=False):
     with mock.patch.object(api, "run_agent", side_effect=run) as cold, \
             mock.patch.object(api, "Reply"), mock.patch.object(api, "busy_with", return_value=None), \
             mock.patch.object(api, "paused", return_value=False), mock.patch.object(api.Handler, "voice", voice), \
+            mock.patch.object(api.runner, "log"), \
             mock.patch.object(api, "VOICE_SESSION_IDLE_S", 300), \
             mock.patch.object(api.Handler, "_timed", return_value=None):
         handler._chat("wisp", [{"role": "user", "content": "hi"}], stream, "test", channel=channel, voice=warm)
@@ -95,6 +98,12 @@ def failed_turn(events, *, stream=True, channel="api", warm=False):
 
 
 class InterruptedReplyTest(unittest.TestCase):
+    def test_warm_chat_says_why_settings_refused_the_start(self):
+        """Bug guarded: a refusal caused by unreadable settings was reported as a problem with the instance's code."""
+        reason = "the operator's tool settings cannot be read (wisp.json: expected a JSON object)"
+        error = failed_turn([], channel="web", warm=True, refusal=reason)[-1]["reply_error"]
+        self.assertEqual(error["message"], f"the supervisor refused to start wisp's run: {reason}")
+
     def test_death_after_narration_is_not_an_answer(self):
         """Bug guarded (2026-12-22): narration before a tool hid a killed agent's missing answer."""
         events = ApiTest.NARRATED[:7]

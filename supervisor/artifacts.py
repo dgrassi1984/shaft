@@ -100,6 +100,9 @@ TEXT_CSS = (
     "code,pre{font-family:ui-monospace,Menlo,monospace;font-size:.9em;background:#8882;border-radius:4px}"
     "code{padding:.1em .3em}pre{padding:.8em;overflow-x:auto}pre code{padding:0;background:none}"
     "blockquote{margin:1em 0;padding-left:1em;border-left:3px solid #8886}hr{border:0;border-top:1px solid #8884}"
+    ".md sup.fnref{font-size:.75em;line-height:0;vertical-align:baseline;position:relative;top:-.45em}"
+    ".md .footnotes{font-size:.9em}.md .fnback{margin-inline-start:.4em}"
+    ".md .footnotes li:target,.md .fnref a:target{background:#8882}"
     "li.task-item{list-style:none;margin-left:-1.2em}"
     "@media screen and (prefers-color-scheme:dark){body{color:#ececea;background:#1c1c1b}a{color:#7ab4ff}}"
     "@media print{body{max-width:none;padding:0}.tablewrap{overflow:visible}}")

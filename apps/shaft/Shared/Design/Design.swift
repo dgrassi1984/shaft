@@ -92,9 +92,10 @@ enum ChatLink {
         return nil
     }
 
-    /// Draw links even when following them will show a refusal; a comment passage is the document view's own mark.
+    /// Draw links even when following them will show a refusal; comment passages and footnote references are styled by
+    /// the renderer itself.
     static func isLink(_ url: URL) -> Bool {
-        !isFragment(url) && CommentHighlight.threads(in: url) == nil
+        !isFragment(url) && CommentHighlight.threads(in: url) == nil && url.scheme != Footnotes.scheme
     }
 
     private static func isFragment(_ url: URL) -> Bool {
@@ -216,7 +217,7 @@ extension ChatLink {
             guard preview != nil else { return false }
             browser(url)
         case .discard:
-            if !isFragment(url) { refused() }
+            if !isFragment(url), Footnotes.number(in: url) == nil { refused() }
         }
         return true
     }
