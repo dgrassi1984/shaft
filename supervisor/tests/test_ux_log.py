@@ -71,6 +71,14 @@ class UXLogTest(AppTest):
         self.assertEqual(stored, [{**good, "p": "ios", "v": "1.4.0", "b": "3162"}])
         app_api.log.assert_not_called()
 
+    def test_late_reply_wait_flag_is_optional_and_only_valid_on_reply_timings(self):
+        good = [event(0, "wait", "first_text", ms=500, f={"late": True}), event(1, "wait", "reply", ms=700)]
+        bad = [event(2, "wait", "reply", ms=700, f={"late": 1}),
+               event(3, "wait", "offline", ms=700, f={"late": True}),
+               event(4, "request", "GET /other", ms=700, f={"late": True})]
+        self.assertEqual(self.post(batch(*good, *bad)), {"kept": len(good), "dropped": len(bad)})
+        self.assertEqual([row.get("f") for row in ux_log.read()], [{"late": True}, None])
+
     def test_bad_envelope_and_size(self):
         for data in ({}, {**batch(), "batch": "invalid!"}, {**batch(), "extra": 1},
                      {**batch(), "app": {**APP, "device": "example"}}, {**batch(), "app": {**APP, "build": 3162}},
@@ -166,14 +174,38 @@ class UXReportTest(unittest.TestCase):
                     self.assertEqual(report["missed_taps"], {"List": missed})
                     self.assertEqual(report["repeated_taps"], repeated)
 
-    def test_a_tap_that_opens_a_field_or_a_page_had_an_effect(self):
+    def test_taps_that_follow_a_link_or_close_a_screen_have_an_effect(self):
         for effect in (("compose", "focus", {}), ("voice", "open", {}), ("notice", "window", {}),
+                       ("notice", "link", {}),
                        ("screen", "Chat", {"phase": "in"}), ("screen", "List", {"phase": "out"})):
             with self.subTest(effect=effect):
                 kind, name, fields = effect
                 report = ux_report.summarize([event(0, "pointer", "tap", scr="List", t=100),
                                               event(1, kind, name, f=fields, t=600)])
-                self.assertEqual(report["missed_taps"], {"List": 1} if fields.get("phase") == "out" else {})
+                self.assertEqual(report["missed_taps"], {})
+
+    def test_late_observations_do_not_inflate_reply_wait_statistics(self):
+        report = ux_report.summarize([
+            event(0, "wait", "first_text", ms=100), event(1, "wait", "reply", ms=200),
+            event(2, "wait", "first_text", ms=900_000, f={"late": True}),
+            event(3, "wait", "reply", ms=900_000, f={"late": True}),
+        ])
+        self.assertEqual(report["waits"], {
+            "first_text": {"count": 1, "median_ms": 100, "p90_ms": 100, "max_ms": 100},
+            "reply": {"count": 1, "median_ms": 200, "p90_ms": 200, "max_ms": 200},
+        })
+        self.assertEqual(report["late_waits"], 2)
+        self.assertIn("2 late reply waits omitted", ux_report.format_report(report))
+
+    def test_expected_409_responses_are_reported_apart_from_failures(self):
+        names = ("GET /screen/work", "POST /chat/*/seen", "POST /chat/*/stop")
+        rows = [event(q, "request", name, f={"status": 409, "failed": True}) for q, name in enumerate(names)]
+        rows += [event(3, "request", names[0], f={"status": 503, "failed": True}),
+                 event(4, "request", "POST /chat/*/send", f={"status": 409, "failed": True})]
+        report = ux_report.summarize(rows)
+        self.assertEqual(report["requests"]["failures"], {names[0]: 1, "POST /chat/*/send": 1})
+        self.assertEqual(report["requests"]["expected_conflicts"], dict.fromkeys(names, 1))
+        self.assertIn(", ".join(f"{name}: 1" for name in names), ux_report.format_report(report))
 
     def test_report_counts_and_timings(self):
         rows = [
@@ -204,7 +236,8 @@ class UXReportTest(unittest.TestCase):
         self.assertEqual(report["waits"]["first_text"], {"count": 2, "median_ms": 200, "p90_ms": 300, "max_ms": 300})
         self.assertEqual(report["requests"], {"slowest": [{"name": "GET /chat/*/feed", "ms": 200},
                                                            {"name": "GET /other", "ms": 100}],
-                                              "failures": {"GET /chat/*/feed": 1, "GET /other": 1}})
+                                              "failures": {"GET /chat/*/feed": 1, "GET /other": 1},
+                                              "expected_conflicts": {}})
         self.assertEqual(report["stalls"], {"count": 1, "median_ms": 44, "p90_ms": 44, "max_ms": 44})
         self.assertEqual(report["missed_taps"], {"List": 4})
         self.assertEqual(report["repeated_taps"], {"List": 1})

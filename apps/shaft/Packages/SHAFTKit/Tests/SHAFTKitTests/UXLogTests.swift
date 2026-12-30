@@ -59,6 +59,39 @@ struct UXLogTests {
         #expect(rows.last?["ms"] as? Int == 1_000)
     }
 
+    @Test(arguments: [false, true])
+    func loadingAndContentOfTheSameScreenDoNotCreateGhostVisits(reenable: Bool) throws {
+        let fixture = UXFixture(on: true)
+        let log = fixture.makeLog()
+        let loading = log.screenIn("reminders", surface: .iphone)
+        fixture.time.set(0.25)
+        let content = log.screenIn("reminders", surface: .iphone)
+        #expect(loading != content)
+        let otherSurface = log.screenIn("reminders", surface: .carplay)
+        if reenable {
+            log.setOn(false)
+            fixture.time.set(0.5)
+            log.setOn(true)
+        }
+        fixture.time.set(1)
+        let secondVisit = log.screenIn("reminders", surface: .iphone)
+        log.screenOut(loading)
+        log.screenOut(loading)
+        fixture.time.set(2)
+        log.screenOut(secondVisit)
+        fixture.time.set(3)
+        log.screenOut(content)
+        log.screenOut(otherSurface)
+        log.flush()
+
+        let screens = try fixture.rows().filter { $0["k"] as? String == "screen" }
+        #expect(screens.compactMap { ($0["f"] as? [String: String])?["phase"] } ==
+                ["in", "in", "in", "out", "out", "out"])
+        #expect(screens.compactMap { $0["srf"] as? String } ==
+                ["iphone", "carplay", "iphone", "iphone", "iphone", "carplay"])
+        #expect(screens.compactMap { $0["ms"] as? Int } == [1_000, reenable ? 2_500 : 3_000, reenable ? 2_500 : 2_750])
+    }
+
     @Test func wireShapeAndRestartReuseDiskButRotateSession() throws {
         let fixture = UXFixture(on: true)
         let log = fixture.makeLog()
@@ -124,6 +157,41 @@ struct UXLogTests {
         #expect(sessions[0]["s"] as? String != sessions[1]["s"] as? String)
         #expect((sessions[0]["f"] as? [String: Bool])?["cold"] == true)
         #expect((sessions[1]["f"] as? [String: Bool])?["cold"] == false)
+    }
+
+    @Test func carOnlyPresenceAndPhoneHandoffsKeepOneSessionAndAccountForBothSurfaces() throws {
+        let fixture = UXFixture(on: true)
+        let log = fixture.makeLog()
+        log.surface = .iphone
+        log.background()
+        let foregrounds = UXTestClock()
+        log.observe(change: {}, foreground: { foregrounds.set(foregrounds.read() + 1) })
+        fixture.time.set(10)
+        log.foreground(on: .carplay)
+        log.foreground(on: .carplay)
+        log.record(.control, "button", surface: .ipad)
+        log.recordRequest(method: "GET", path: "/app/v1/status", ms: 10, status: nil, bytes: 0)
+        fixture.time.set(11)
+        log.recordRequest(method: "GET", path: "/app/v1/status", ms: 300, status: 200, bytes: 0)
+        log.recordStall(ms: 200, startedAt: 10.5)
+        fixture.time.set(12)
+        log.foreground(on: .iphone)
+        fixture.time.set(15)
+        log.foreground(on: .carplay)
+        fixture.time.set(19)
+        log.background()
+
+        let rows = try fixture.rows()
+        let intervals = rows.filter { ["foreground", "background"].contains($0["n"] as? String ?? "") }
+        let backgrounds = intervals.filter { $0["n"] as? String == "background" }.dropFirst()
+        #expect(backgrounds.compactMap { $0["ms"] as? Int } == [2_000, 3_000, 4_000])
+        #expect(intervals.dropFirst().compactMap { $0["srf"] as? String } ==
+                ["carplay", "carplay", "iphone", "iphone", "carplay", "carplay"])
+        #expect(Set(rows.compactMap { $0["s"] as? String }).count == 1)
+        #expect(foregrounds.read() == 1)
+        let implicit = rows.filter { ["request", "wait", "stall"].contains($0["k"] as? String ?? "") }
+        #expect(implicit.compactMap { $0["srf"] as? String } == Array(repeating: "carplay", count: 4))
+        #expect(rows.first { $0["n"] as? String == "button" }?["srf"] as? String == "ipad")
     }
 
     @Test func concurrentRecordsHaveUniqueSequencesAndBoundedBatches() throws {
@@ -218,16 +286,20 @@ struct UXLogTests {
     }
 
     /// Bug 2026-12-24: a Mac window left behind the others logged a stall a second, on a busy Mac.
-    @Test func stallsCountOnlyWhileTheAppIsInFront() throws {
+    @Test func stallsCountOnlyIfThePassStartedInTheCurrentForeground() throws {
         let fixture = UXFixture(on: true)
         let log = fixture.makeLog()
         log.foreground()
-        log.recordStall(ms: 200)
+        log.recordStall(ms: 200, startedAt: 0)
         log.background()
-        log.recordStall(ms: 300)
+        log.recordStall(ms: 300, startedAt: 0)
+        fixture.time.set(2_091)
+        log.foreground()
+        log.recordStall(ms: 2_091_000, startedAt: 0)
+        log.recordStall(ms: 400, startedAt: 2_091)
         log.flush()
         let stalls = try fixture.rows().filter { $0["k"] as? String == "stall" }
-        #expect(stalls.compactMap { $0["ms"] as? Int } == [200])
+        #expect(stalls.compactMap { $0["ms"] as? Int } == [200, 400])
     }
 
     /// Bug 2026-12-24: without the server, every poll of every few seconds left five failed rows.
@@ -325,11 +397,10 @@ struct UXLogTests {
         #expect(waits.compactMap { $0["n"] as? String } == ["send", "first_text", "reply"])
         #expect(waits.compactMap { $0["ms"] as? Int } == [1_000, 2_000, 3_000])
         #expect(waits.compactMap { $0["srf"] as? String } == Array(repeating: surface.rawValue, count: 3))
+        #expect(waits.allSatisfy { $0["f"] == nil })
     }
 
-    /// Bug 2026-12-24: a message sent in the main conversation (chat "from") never got its first_text and reply rows,
-    /// for the feed names that chat by another id.
-    @Test func aReplyInTheMainConversationIsTimed() throws {
+    @Test func aFinishedMainReplyFirstSeenAllAtOnceKeepsBothWaitsAsLate() throws {
         let fixture = UXFixture(on: true)
         let log = fixture.makeLog()
         let server = URL(string: "https://example.com")!
@@ -357,6 +428,105 @@ struct UXLogTests {
         let waits = try fixture.rows().filter { $0["k"] as? String == "wait" }
         #expect(waits.compactMap { $0["n"] as? String } == ["send", "first_text", "reply"])
         #expect(waits.compactMap { $0["ms"] as? Int } == [1_000, 4_000, 4_000])
+        #expect(waits.dropFirst().compactMap { ($0["f"] as? [String: Bool])?["late"] } == [true, true])
+    }
+
+    /// The Mac app follows its chat behind other windows too: most of its replies end while another app is in front.
+    @Test func aReplyFollowedBehindOtherWindowsIsNotLate() throws {
+        let fixture = UXFixture(on: true)
+        let log = fixture.makeLog()
+        log.pausesInBackground = false
+        let server = URL(string: "https://example.com")!
+        let message = OutgoingMessage(text: "example")
+        log.beginSend(message, instance: "example", server: server)
+        log.acceptedSend(message.mid, server: server)
+        log.background()
+        fixture.time.set(3)
+        let reply = Reply(started: Date(), activity: [], answer: "example", watchMids: [message.mid])
+        log.observeReply(Feed(instance: "example", partial: true, version: "", live: "", reply: reply, content: nil),
+                         server: server)
+        log.flush()
+
+        let first = try #require(fixture.rows().first { $0["n"] as? String == "first_text" })
+        #expect(first["ms"] as? Int == 3_000)
+        #expect(first["f"] == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func seeingTextAfterBackgroundMarksOnlyTheObservedWaitLate(streamed: Bool) throws {
+        let fixture = UXFixture(on: true)
+        let log = fixture.makeLog()
+        log.pausesInBackground = true
+        let server = URL(string: "https://example.com")!
+        let message = OutgoingMessage(text: "example")
+        log.beginSend(message, instance: "example", server: server)
+        log.acceptedSend(message.mid, server: server)
+        fixture.time.set(1)
+        log.background()
+        fixture.time.set(2)
+        if streamed {
+            _ = log.observeStream(ChatStreamEvent(seq: 1, type: .draft, reply: "reply-id", text: "example"),
+                                  instance: "example", server: server)
+        }
+        fixture.time.set(300)
+        log.foreground()
+        let reply = Reply(started: Date(), activity: [], answer: "example", streamId: "reply-id",
+                          watchMids: [message.mid])
+        log.observeReply(Feed(instance: "example", partial: true, version: "", live: "", reply: reply, content: nil),
+                         server: server)
+        fixture.time.set(301)
+        _ = log.observeStream(ChatStreamEvent(seq: 2, type: .end, reply: "reply-id"),
+                              instance: "example", server: server)
+        log.flush()
+
+        let waits = try fixture.rows().filter { ["first_text", "reply"].contains($0["n"] as? String ?? "") }
+        #expect(waits.compactMap { $0["ms"] as? Int } == [streamed ? 2_000 : 300_000, 301_000])
+        #expect(waits.map { ($0["f"] as? [String: Bool])?["late"] } == [streamed ? nil : true, nil])
+    }
+
+    @Test func voiceStreamInMainFetchesFromAndKeepsStreamTimes() async throws {
+        let fixture = UXFixture(on: true)
+        let clock = fixture.time
+        let log = fixture.makeLog()
+        let message = OutgoingMessage(text: "example", voice: true, cid: "from")
+        let replyID = ChatStreamClientTests.reply
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/chat/example/stream":
+                #expect(request.query("cid") == "from")
+                return .events(ChatStreamClientTests.draft(1, "example"), pieces: [ChatStreamClientTests.end(2)]) { _ in
+                    #expect(await eventually(within: .seconds(5)) { log.waitingCount == 3 })
+                    clock.set(5)
+                }
+            case "/app/v1/from/example":
+                #expect(request.query("watch") == "0")
+                clock.set(4)
+                return .json(200, """
+                {"instance":"example","partial":false,"version":"v1","live":"",
+                 "reply":{"started":"2026-12-24T17:00:00+01:00","activity":[],"answer":"example",
+                          "stream_id":"\(replyID)","watch_mids":["\(message.mid)"]},
+                 "chat":{"id":"web-1","title":"example","state":"replying","created":"2026-12-24T17:00:00+01:00"},
+                 "archived":false,"earlier":0,"items":[],"queued":[],"pending_feedback":[],"pending_edits":[],
+                 "mids":["\(message.mid)"],"last":null,"can_stop":true,"can_end":false,"can_clear":false}
+                """)
+            default:
+                return .json(404, "{}")
+            }
+        }
+        log.beginSend(message, instance: "example", server: server.baseURL)
+        clock.set(1)
+        log.acceptedSend(message.mid, server: server.baseURL)
+        clock.set(2)
+        let stream = server.client.replyStream("example", after: 0, reply: nil, cid: "from", watch: true,
+                                               exact: false, uxLog: log)
+        for try await _ in stream {}
+        log.flush()
+
+        #expect(server.requests.map(\.path) == ["/app/v1/chat/example/stream", "/app/v1/from/example"])
+        let waits = try fixture.rows().filter { $0["k"] as? String == "wait" }
+        #expect(waits.compactMap { $0["n"] as? String } == ["send", "first_text", "reply"])
+        #expect(waits.compactMap { $0["ms"] as? Int } == [1_000, 2_000, 5_000])
+        #expect(waits.allSatisfy { $0["f"] == nil })
     }
 
     @Test func composerEditsClearTimingWhenRecordingIsOff() throws {

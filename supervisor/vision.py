@@ -18,12 +18,16 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import os
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.request
+from collections import OrderedDict
+from concurrent.futures import Future
 from pathlib import Path
 
 from .core import NETWORK_ERRORS, SUP_DIR, knob, positive_int, log
@@ -113,12 +117,12 @@ def sniff(data: bytes) -> str | None:
     return None
 
 
-def _sips(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["/usr/bin/sips", *args], capture_output=True, text=True, timeout=60)
+def _sips(*args: str, timeout: int = 60) -> subprocess.CompletedProcess:
+    return subprocess.run(["/usr/bin/sips", *args], capture_output=True, text=True, timeout=timeout)
 
 
-def _edge(path: str) -> int:
-    r = _sips("-g", "pixelWidth", "-g", "pixelHeight", path)
+def _edge(path: str, *, timeout: int = 60) -> int:
+    r = _sips("-g", "pixelWidth", "-g", "pixelHeight", path, timeout=timeout)
     sizes = [int(line.split(":")[1]) for line in r.stdout.splitlines() if "pixel" in line and ":" in line
              and line.split(":")[1].strip().isdigit()]
     if r.returncode or len(sizes) != 2:
@@ -146,6 +150,115 @@ def prepare_bytes(data: bytes, name: str = "the image") -> tuple[str, bytes]:
     if len(small) > MAX_BYTES:
         raise VisionError(f"{name} is still {len(small)} bytes after downscaling to {MAX_EDGE} px")
     return "image/jpeg", small
+
+
+# -- chat attachment previews ---------------------------------------------------------------------------------------
+_PREVIEW_TIMEOUT = 5
+_PREVIEW_CACHE_BYTES = 16 * 1024 * 1024
+_PREVIEW_CACHE_ENTRIES = 64
+_preview_cache: OrderedDict[tuple[bytes, int], tuple[str, bytes] | None] = OrderedDict()
+_preview_running: dict[tuple[bytes, int], Future[tuple[str, bytes] | None]] = {}
+_preview_lock = threading.Lock()
+_preview_slots = threading.BoundedSemaphore(2)
+
+
+def _still_gif(data: bytes) -> bool:
+    """Count image blocks without mistaking bytes inside an extension or frame for another frame."""
+    i = 13
+    if data[10] & 0x80:
+        i += 3 << ((data[10] & 7) + 1)
+    frames = 0
+    while i < len(data):
+        block = data[i]
+        if block == 0x3b:
+            return frames == 1
+        if block == 0x2c and i + 10 < len(data):
+            frames += 1
+            if frames > 1:
+                return False
+            flags = data[i + 9]
+            i += 11  # descriptor and LZW code size
+            if flags & 0x80:
+                i += 3 << ((flags & 7) + 1)
+        elif block == 0x21:
+            i += 2  # extension and label
+        else:
+            return False
+        while i < len(data) and data[i]:
+            i += data[i] + 1
+        i += 1  # sub-block terminator
+    return False
+
+
+def _preview_suffix(data: bytes) -> str | None:
+    media = sniff(data)
+    if media is not None:
+        return {"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp"}[media]
+    if data[4:8] == b"ftyp":
+        end = min(int.from_bytes(data[:4], "big"), len(data), 64)
+        brands = [data[8:12], *(data[i:i+4] for i in range(16, end - 3, 4))]
+        if any(brand in (b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs")
+               for brand in brands):
+            return ".heic"
+    return None
+
+
+def _make_attachment_preview(data: bytes, suffix: str, pixels: int) -> tuple[str, bytes] | None:
+    if suffix == ".gif" and not _still_gif(data):
+        return None
+    with _preview_slots, tempfile.TemporaryDirectory(prefix="shaft-preview-") as tmp:
+        src = Path(tmp, "in" + suffix)
+        src.write_bytes(data)
+        if _edge(str(src), timeout=_PREVIEW_TIMEOUT) <= pixels:
+            return None
+        # sips carries EXIF orientation through the resize. PNG keeps alpha in non-JPEG sources.
+        jpeg = suffix == ".jpg"
+        out = Path(tmp, "out.jpg" if jpeg else "out.png")
+        fmt = ("jpeg", "-s", "formatOptions", "85") if jpeg else ("png",)
+        r = _sips("-Z", str(pixels), "-s", "format", *fmt, str(src), "--out", str(out), timeout=_PREVIEW_TIMEOUT)
+        if r.returncode:
+            raise VisionError("sips could not resize the attachment")
+        if out.stat().st_size >= len(data):
+            return None
+        small = out.read_bytes()
+        media = "image/jpeg" if jpeg else "image/png"
+        if sniff(small) != media:
+            raise VisionError("sips did not return the requested image format")
+        return media, small
+
+
+def attachment_preview(data: bytes, pixels: int) -> tuple[str, bytes] | None:
+    """A smaller preview of bytes the attachment reader already cleared, or None to serve those bytes."""
+    if len(data) <= 150_000 or (suffix := _preview_suffix(data)) is None:
+        return None
+    key = hashlib.sha256(data).digest(), pixels
+    with _preview_lock:
+        if key in _preview_cache:
+            _preview_cache.move_to_end(key)
+            return _preview_cache[key]
+        pending = _preview_running.get(key)
+        if pending is None:
+            _preview_running[key] = future = Future()
+    if pending is not None:
+        return pending.result()
+    preview = None
+    try:
+        preview = _make_attachment_preview(data, suffix, pixels)
+        with _preview_lock:
+            _preview_cache[key] = preview
+            size = sum(len(item[1]) for item in _preview_cache.values() if item is not None)
+            while len(_preview_cache) > _PREVIEW_CACHE_ENTRIES or size > _PREVIEW_CACHE_BYTES:
+                _, oldest = _preview_cache.popitem(last=False)
+                if oldest is not None:
+                    size -= len(oldest[1])
+        return preview
+    except (OSError, subprocess.SubprocessError, VisionError):
+        return None
+    finally:
+        # Wake callers sharing this conversion even if sips fails.
+        with _preview_lock:
+            future.set_result(preview)
+            del _preview_running[key]
 
 
 def data_url(media: str, data: bytes) -> str:

@@ -15,6 +15,7 @@ public enum HitchMonitor {
     private static let signposter = OSSignposter(subsystem: "SHAFT", category: "Hitches")
     private static var observer: CFRunLoopObserver?
     nonisolated(unsafe) private static var passStarted: UInt64 = 0
+    nonisolated(unsafe) private static var logPassStarted: TimeInterval = 0
     /// Stalls at least this long are logged (100 ms: a click answered later than that reads as slow).
     public static let thresholdNanoseconds: UInt64 = 100_000_000
 
@@ -27,11 +28,13 @@ public enum HitchMonitor {
             let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             if activity == .afterWaiting {
                 passStarted = now
+                // Compare with the interaction log's foreground time on its own clock.
+                logPassStarted = Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9
             } else if passStarted != 0 {
                 let spent = now - passStarted
                 passStarted = 0
                 if spent >= limit {
-                    MainActor.assumeIsolated { report(milliseconds: Int(spent / 1_000_000), endedAt: now) }
+                    MainActor.assumeIsolated { report(milliseconds: Int(spent / 1_000_000), startedAt: logPassStarted) }
                 }
             }
         }
@@ -39,8 +42,8 @@ public enum HitchMonitor {
         self.observer = observer
     }
 
-    private static func report(milliseconds: Int, endedAt: UInt64) {
-        UXLog.shared.recordStall(ms: milliseconds)
+    private static func report(milliseconds: Int, startedAt: TimeInterval) {
+        UXLog.shared.recordStall(ms: milliseconds, startedAt: startedAt)
         let during = TransitionClock.current.map { " during \($0)" } ?? ""
         logger.notice("main thread busy \(milliseconds) ms\(during, privacy: .public)")
         signposter.emitEvent("hitch", "\(milliseconds) ms\(during, privacy: .public)")

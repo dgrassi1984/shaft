@@ -2947,20 +2947,29 @@ def calendar_proposals_page(rows: list[dict], names: list[str], csrf: str, selec
 
 def reminders_body(rows: list[dict], selected: str) -> Html:
     from . import reminders, work_groups
-    from .web_actions import button
+    from .web_actions import CHECK, button, post_attrs
     from .web_md import linkify
 
     rows = work_groups.reminder_fields(rows)
+    evening = "This evening" if reminders._now().hour < reminders.EVENING_HOUR else "Tomorrow evening"
+    presets = (("3d", "3 days"), ("tomorrow", "Tomorrow 9:00"), ("evening", f"{evening} 19:00"),
+               ("1h", "1 hour"), ("3h", "3 hours"), ("15m", "15 minutes"), ("saturday", "Saturday 9:00"),
+               ("monday", "Monday 9:00"), ("1w", "1 week"))
 
     def render(row: dict) -> Html:
         fields = {"id": row["id"], "expect_rev": row["rev"]}
         active = row["status"] in reminders.ACTIVE
         if active:
             acts = [button("reminder-complete", "Done", fields=fields)]
+            acts.append(Html("<span>Snooze:</span>"))
             acts.extend(button("reminder-snooze", label, fields={**fields, "preset": preset})
-                        for preset, label in (("15m", "Snooze 15m"), ("1h", "Snooze 1h"),
-                                              ("tomorrow", "Snooze until tomorrow at 9:00"),
-                                              ("3d", "Snooze 3 days"), ("1w", "Snooze 1 week")))
+                        for preset, label in presets)
+            acts.append(h('<form class="act" data-post="/action/reminder-snooze"{attrs}>'
+                          '<input type="hidden" name="id" value="{id}">'
+                          '<input type="hidden" name="expect_rev" value="{expect_rev}">'
+                          '<label>Choose date and time… <input type="datetime-local" name="until"></label>'
+                          '<button type="submit" class="act">Snooze</button><div data-refusal></div></form>',
+                          attrs=post_attrs(CHECK["reminder-snooze"]), **fields))
             acts.append(button("reminder-cancel", "Cancel", fields=fields))
         else:
             acts = [button("reminder-reopen", "Reopen", fields=fields)]

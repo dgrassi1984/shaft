@@ -1082,7 +1082,10 @@ to set a date and time in the server Mac's local zone or leave the time empty fo
 should receive a note when the reminder falls due. When the reminder has an open thread, follow **Open thread**
 to read the instance's report.
 Use **Done**, **Cancel**, or **Snooze** on an active reminder, and **Reopen** on a finished one.
-The snooze choices are 15 minutes, 1 hour, tomorrow at 09:00, 3 days, and 1 week.
+The snooze choices are **3 days**, **Tomorrow 9:00**, **This evening 19:00**, **1 hour**, **3 hours**,
+**15 minutes**, **Saturday 9:00**, **Monday 9:00**, **1 week**, and **Choose date and time…**.
+From 19:00 the evening choice says **Tomorrow evening 19:00**. Saturday and Monday use the next occurrence
+of 09:00 on that day. Choose a custom date and time in the server Mac's local zone and press **Snooze**.
 SHAFT pushes the reminder at its fire time, and the notification opens the Reminders page at the reminder.
 The instance receives a note and writes in its thread when it has something to add or no device was notified.
 Its message's web or app notification opens the thread.

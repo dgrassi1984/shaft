@@ -28,13 +28,13 @@ extension APIClient {
         replyStream(instance, after: after, reply: reply, cid: cid, watch: watch, exact: false)
     }
 
-    private func replyStream(_ instance: String, after: Int, reply: String?, cid: String?, watch: Bool,
-                             exact: Bool) -> AsyncThrowingStream<ChatStreamEvent, Error> {
+    func replyStream(_ instance: String, after: Int, reply: String?, cid: String?, watch: Bool,
+                     exact: Bool, uxLog: UXLog = .shared) -> AsyncThrowingStream<ChatStreamEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
                     try await self.pourReplyStream(instance, after: after, reply: reply, cid: cid, watch: watch,
-                                                   exact: exact) {
+                                                   exact: exact, uxLog: uxLog) {
                         continuation.yield($0)
                     }
                     continuation.finish()
@@ -115,7 +115,7 @@ extension APIClient {
     /// Open the stream and hand each event to `yield` as its blank line arrives. Returns after `end` or on `409
     /// not_replying`; throws `APIError` (or `CancellationError`) otherwise.
     private func pourReplyStream(_ instance: String, after: Int, reply: String?, cid: String?, watch: Bool, exact: Bool,
-                                 yield: (ChatStreamEvent) -> Void) async throws {
+                                 uxLog: UXLog, yield: (ChatStreamEvent) -> Void) async throws {
         let path = "/app/v1/chat/\(instance)/stream"
         var query = [URLQueryItem(name: "after", value: String(after))]
         if let reply { query.append(URLQueryItem(name: "reply", value: reply)) }
@@ -153,14 +153,14 @@ extension APIClient {
                 }
                 let event: ChatStreamEvent = try Self.decode(data, path: path)
                 yield(event)
-                let needsLink = watch && UXLog.shared.observeStream(event, instance: instance, server: credential.baseURL)
+                let needsLink = watch && uxLog.observeStream(event, instance: instance, server: credential.baseURL)
                 if needsLink, !checkedFeed {
                     checkedFeed = true
                     // A voice session can have a stream open without a ChatStore following its feed.
                     Task {
-                        let ref = cid.map(ChatRef.thread) ?? .current
+                        let ref = ChatRef(cid: cid) ?? .current
                         if case .value(let feed, _) = try? await self.feed(instance, ref: ref, watch: false) {
-                            UXLog.shared.observeReply(feed, server: credential.baseURL)
+                            uxLog.observeReply(feed, server: credential.baseURL)
                         }
                     }
                 }

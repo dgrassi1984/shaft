@@ -96,7 +96,7 @@ def _reminder_action(verb: str, form: dict, names: list[str]) -> tuple[int, str]
         except ValueError:
             raise Refused("expect_rev must be an integer.") from None
         if verb == "reminder-snooze":
-            reminders.snooze(rid, by="operator", preset=form.get("preset"), expect_rev=rev)
+            reminders.snooze(rid, by="operator", preset=form.get("preset"), until=form.get("until"), expect_rev=rev)
             return _ok("Reminder snoozed.")
         if verb == "reminder-reopen":
             reminders.reopen(rid, by="operator", expect_rev=rev)

@@ -13,7 +13,9 @@ public final class UXLog: @unchecked Sendable {
     private struct Screen {
         let name: UXWord
         let surface: UXSurface
+        let opened: TimeInterval
         var entered: TimeInterval
+        var tokens: Set<UUID>
     }
 
     private let lock = NSLock()
@@ -33,13 +35,25 @@ public final class UXLog: @unchecked Sendable {
         .iphone
         #endif
     }()
+    /// Whether the system stops the app behind others: a reply seen on return may be long finished. The Mac app goes on
+    /// following its chat there, so its times stay true.
+    var pausesInBackground: Bool = {
+        #if os(macOS)
+        false
+        #else
+        true
+        #endif
+    }()
+    private var foregroundSurface: UXSurface?
+    private var currentSurface: UXSurface { foregroundSurface ?? storedSurface }
 
     private var session: String?
     private var seq = 0
     private var activeAt: TimeInterval?
+    private var foregroundAt: TimeInterval?
     private var backgroundAt: TimeInterval?
     private var activeTotal: TimeInterval = 0
-    private var screens: [(UUID, Screen)] = []
+    private var screens: [Screen] = []
     private var rows: [UXEvent] = []
     private var writeTask: DispatchWorkItem?
     private var change: (@Sendable () -> Void)?
@@ -69,7 +83,9 @@ public final class UXLog: @unchecked Sendable {
         self.now = now
         self.uptime = uptime
         if !controlled, !purgePending, defaults.object(forKey: Self.overrideKey) as? Bool ?? defaults.bool(forKey: Self.defaultKey) {
-            activeAt = uptime()
+            let at = uptime()
+            activeAt = at
+            foregroundAt = at
             recording.store(true, ordering: .relaxed)
         }
     }
@@ -92,10 +108,10 @@ public final class UXLog: @unchecked Sendable {
 
     /// A main-thread stall, while the app is in front: behind other windows the Mac gives it little time, and nobody
     /// waits for it.
-    func recordStall(ms: Int) {
+    func recordStall(ms: Int, startedAt: TimeInterval) {
         guard isOn else { return }
         lock.withLock {
-            guard isOn, activeAt != nil else { return }
+            guard isOn, let foregroundAt, startedAt >= foregroundAt else { return }
             append(.stall, "main", ms: ms)
         }
     }
@@ -103,9 +119,16 @@ public final class UXLog: @unchecked Sendable {
     public func screenIn(_ name: UXWord, surface: UXSurface? = nil) -> UUID? {
         lock.withLock {
             guard UXWire.matches(name.text, UXWire.name) else { return nil }
-            let surface = surface ?? storedSurface
+            let surface = surface ?? currentSurface
             let id = UUID()
-            screens.append((id, Screen(name: name, surface: surface, entered: isOn ? activeTime(at: uptime()) : 0)))
+            let at = uptime()
+            if let index = screens.lastIndex(where: {
+                $0.name == name && $0.surface == surface && at - $0.opened < 1
+            }) {
+                screens[index].tokens.insert(id)
+                return id
+            }
+            screens.append(Screen(name: name, surface: surface, opened: at, entered: activeTime(at: at), tokens: [id]))
             if isOn { append(.screen, name.text, surface: surface, ["phase": .word("in")]) }
             return id
         }
@@ -114,23 +137,41 @@ public final class UXLog: @unchecked Sendable {
     public func screenOut(_ token: UUID?) {
         guard let token else { return }
         lock.withLock {
-            guard let index = screens.firstIndex(where: { $0.0 == token }) else { return }
-            let screen = screens.remove(at: index).1
+            guard let index = screens.firstIndex(where: { $0.tokens.contains(token) }) else { return }
+            screens[index].tokens.remove(token)
+            guard screens[index].tokens.isEmpty else { return }
+            let screen = screens.remove(at: index)
             guard isOn else { return }
             let ms = UXWire.milliseconds(activeTime(at: uptime()) - screen.entered)
             append(.screen, screen.name.text, ms: ms, surface: screen.surface, ["phase": .word("out")])
         }
     }
 
-    public func foreground() {
-        let callback = lock.withLock {
+    public func foreground() { enterForeground(surface: nil) }
+
+    public func foreground(on surface: UXSurface) { enterForeground(surface: surface) }
+
+    private func enterForeground(surface: UXSurface?) {
+        let callback = lock.withLock { () -> (@Sendable () -> Void)? in
             let at = uptime()
+            if let surface, let activeAt {
+                guard surface != currentSurface else { return nil }
+                closeForeground(since: activeAt, at: at)
+                foregroundSurface = surface
+                self.activeAt = at
+                if isOn { append(.session, "foreground") }
+                return nil
+            }
             let entering = activeAt == nil
             if let backgroundAt, at - backgroundAt >= 300 {
                 session = nil
                 seq = 0
             }
-            if activeAt == nil { activeAt = at }
+            if let surface { foregroundSurface = surface }
+            if entering {
+                activeAt = at
+                foregroundAt = at
+            }
             if isOn, entering { append(.session, "foreground") }
             backgroundAt = nil
             return becameActive
@@ -142,14 +183,19 @@ public final class UXLog: @unchecked Sendable {
         lock.withLock {
             guard backgroundAt == nil else { return }
             let at = uptime()
-            if let activeAt {
-                activeTotal += max(0, at - activeAt)
-                if isOn { append(.session, "background", ms: UXWire.milliseconds(at - activeAt)) }
-            }
+            if let activeAt { closeForeground(since: activeAt, at: at) }
             activeAt = nil
+            foregroundAt = nil
+            foregroundSurface = nil
             backgroundAt = at
+            if pausesInBackground { for mid in sends.keys { sends[mid]?.wasAway = true } }
             writeRows()
         }
+    }
+
+    private func closeForeground(since started: TimeInterval, at: TimeInterval) {
+        activeTotal += max(0, at - started)
+        if isOn { append(.session, "background", ms: UXWire.milliseconds(at - started)) }
     }
 
     public func flush() { lock.withLock { writeRows() } }
@@ -192,12 +238,16 @@ public final class UXLog: @unchecked Sendable {
             if purgePending { turnOff() }
             guard !isOn, !purgePending, !controlled || (origin != nil && directory != nil) else { return }
             recording.store(true, ordering: .relaxed)
-            if activeAt == nil, backgroundAt == nil { activeAt = uptime() }
+            if activeAt == nil, backgroundAt == nil {
+                let at = uptime()
+                activeAt = at
+                foregroundAt = at
+            }
             append(.session, "enabled")
             let entered = activeTime(at: uptime())
             for index in screens.indices {
-                screens[index].1.entered = entered
-                let screen = screens[index].1
+                screens[index].entered = entered
+                let screen = screens[index]
                 append(.screen, screen.name.text, surface: screen.surface, ["phase": .word("in")])
             }
         }
@@ -234,7 +284,7 @@ public final class UXLog: @unchecked Sendable {
                         surface: UXSurface? = nil, _ fields: KeyValuePairs<UXWord, UXValue> = [:]) {
         guard UXWire.matches(name, UXWire.name) else { return }
         let time = Int64(now().timeIntervalSince1970 * 1000)
-        let surface = surface ?? storedSurface
+        let surface = surface ?? currentSurface
         if session == nil {
             let cold = !hasStarted
             hasStarted = true
@@ -248,7 +298,8 @@ public final class UXLog: @unchecked Sendable {
             if UXWire.matches(key.text, UXWire.field), value.fitsWire { values[key.text] = UXFieldValue(value: value) }
         }
         rows.append(UXEvent(s: session!, q: seq, t: time, k: kind, n: name, srf: surface,
-                            scr: screens.last(where: { $0.1.surface == surface })?.1.name.text, at: at?.text, title: title?.text,
+                            scr: screens.last(where: { $0.surface == surface })?.name.text,
+                            at: at?.text, title: title?.text,
                             ms: ms.map { min(86_400_000, max(0, $0)) }, f: values.isEmpty ? nil : values))
         seq += 1
         scheduleWrite()
@@ -472,7 +523,8 @@ extension UXLog {
                 sends[oldest.key] = nil
             }
             sends[message.mid] = UXSendTiming(instance: instance, started: at,
-                                              expectsReply: message.mode != .background, surface: surface)
+                                              expectsReply: message.mode != .background, surface: surface,
+                                              wasAway: pausesInBackground && backgroundAt != nil)
         }
     }
 
@@ -497,12 +549,13 @@ extension UXLog {
                 if observed - send.started >= 86_400 { sends[mid] = nil; continue }
                 let match = feed.uxReply(to: mid)
                 if let reply = match.live {
-                    send.streamID = reply.streamId
-                    let streamed = reply.streamId.flatMap { streamTimings[$0] }
-                    markReply(&send, textAt: streamed?.firstText ?? (reply.answer.isEmpty ? nil : observed),
-                              endAt: streamed?.ended)
+                    if let id = reply.streamId { send.streamID = id }
+                    markReply(&send, streamed: send.streamID.flatMap { streamTimings[$0] },
+                              observed: UXStreamTiming(firstText: reply.answer.isEmpty ? nil : observed))
                 } else if let reply = match.final {
-                    markReply(&send, textAt: reply.content.isEmpty ? nil : observed, endAt: observed)
+                    let seen = UXStreamTiming(firstText: reply.content.isEmpty ? nil : observed, ended: observed)
+                    markReply(&send, streamed: send.streamID.flatMap { streamTimings[$0] },
+                              observed: seen)
                 }
                 sends[mid] = send.accepted && send.ended ? nil : send
             }
@@ -527,20 +580,28 @@ extension UXLog {
             var linked = false
             for (mid, var send) in candidates where send.streamID == event.reply {
                 linked = true
-                markReply(&send, textAt: timing.firstText, endAt: timing.ended)
+                markReply(&send, streamed: timing)
                 sends[mid] = send.accepted && send.ended ? nil : send
             }
             return !linked
         }
     }
 
-    private func markReply(_ send: inout UXSendTiming, textAt: TimeInterval?, endAt: TimeInterval?) {
-        if let textAt, textAt >= send.started, !send.firstText {
-            append(.wait, "first_text", ms: UXWire.milliseconds(textAt - send.started), surface: send.surface)
+    private func markReply(_ send: inout UXSendTiming, streamed: UXStreamTiming?,
+                           observed: UXStreamTiming = UXStreamTiming()) {
+        let text = streamed?.firstText
+        let end = streamed?.ended
+        let seenTogether = !send.firstText && text == nil && end == nil
+            && observed.firstText != nil && observed.ended != nil
+        let late = send.wasAway || seenTogether
+        if let textAt = text ?? observed.firstText, textAt >= send.started, !send.firstText {
+            append(.wait, "first_text", ms: UXWire.milliseconds(textAt - send.started), surface: send.surface,
+                   late && text == nil ? ["late": .flag(true)] : [:])
             send.firstText = true
         }
-        if let endAt, endAt >= send.started {
-            append(.wait, "reply", ms: UXWire.milliseconds(endAt - send.started), surface: send.surface)
+        if let endAt = end ?? observed.ended, endAt >= send.started {
+            append(.wait, "reply", ms: UXWire.milliseconds(endAt - send.started), surface: send.surface,
+                   late && end == nil ? ["late": .flag(true)] : [:])
             send.ended = true
         }
     }
