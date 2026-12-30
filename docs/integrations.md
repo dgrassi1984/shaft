@@ -111,8 +111,7 @@ any paired Mac is reporting and was used in the last five minutes. If one qualif
 once, even during quiet hours. Topic folding and the daily push budget still apply to that send.
 
 Otherwise, the notification goes out within about half a minute of the operator using a paired Mac again, even
-during quiet hours. Web pushes go to all eligible devices, including phones. Normal per-device suppression still
-applies when the chat is on screen. If the operator stays away, the notification goes out after
+during quiet hours. Web pushes go to all eligible devices, including phones and one that has the chat on screen. If the operator stays away, the notification goes out after
 `SHAFT_MAC_WAIT_H` (default 24 hours), or at the end of quiet hours if the limit falls within them.
 Waiting for a Mac also works with `SHAFT_PUSH_HOLD=0`. Urgency takes precedence over waiting for a Mac.
 If SHAFT falls back to a local desktop notification, it skips the Mac wait and uses the usual holds.

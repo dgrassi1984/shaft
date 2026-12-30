@@ -87,14 +87,13 @@ def contact_notice(title: str, count: int = 0, *, mid: str = "") -> None:
                     "tag": "contacts-automatic" if count else f"contacts-{mid}"})
 
 
-def _notify_message(row: dict, *, skipped_counts: bool = False) -> bool:
+def _notify_message(row: dict) -> bool:
     from . import web_chat, webpush
     looking = web_chat.watchers(row["from"], _cid_of_message(row))
     if looking:
         log(f"web: {row['from']}'s message {row['file']} not pushed to {', '.join(sorted(looking))}: its chat is "
             "on screen there")
-    return bool(webpush.notify(event(row), skip=looking)
-                or (skipped_counts and looking and webpush.skips_destination(looking)))
+    return bool(webpush.notify(event(row), skip=looking))
 
 
 def forward_new() -> int:
@@ -111,7 +110,9 @@ def forward_new() -> int:
     _write_cursor(end)
     if webpush.can_wake():
         pushed += pushes.digest(webpush.notify)
-        pushed += pushes.release_at_mac("web", lambda row: _notify_message(row, skipped_counts=True), webpush.notify)
+        # No device is skipped for having the chat on screen: a window left open there is no sign that he saw a message
+        # that waited, and one he did read is dropped by its receipt.
+        pushed += pushes.release_at_mac("web", lambda row: webpush.notify(event(row)), webpush.notify)
     return pushed
 
 

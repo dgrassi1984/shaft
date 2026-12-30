@@ -189,7 +189,8 @@ def _grouped_lines(rows: list[dict]) -> str:
 
 
 def release_at_mac(channel, one, many, now=None, *, eligible=None) -> int:
-    """Claim the ready messages before notifying once, retaining claims for messages already seen."""
+    """Claim the ready messages before notifying once, retaining claims for messages already seen. The lock and the
+    claims are the channel's own: a slow Telegram upload must not stop the web's alerts."""
     from . import messages, presence, receipts
 
     now = now or datetime.now()
@@ -202,9 +203,9 @@ def release_at_mac(channel, one, many, now=None, *, eligible=None) -> int:
                and not row.get("push_due") and (limit := _time(row.get("mac_wait"))) is not None]
     if not waiting:
         return 0
-    with (sup / "push-mac.lock").open("a") as lock:
+    with (sup / f"push-mac-{channel}.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        path = sup / "push-mac.json"
+        path = sup / f"push-mac-{channel}.json"
         try:
             claimed = set(json.loads(path.read_text()))
         except FileNotFoundError:

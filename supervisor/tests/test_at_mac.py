@@ -34,7 +34,6 @@ class AtMacTest(unittest.TestCase):
         self.wake = self.enterContext(mock.patch.object(webpush, "can_wake", return_value=True))
         self.notify = self.enterContext(mock.patch.object(webpush, "notify", return_value=["phone"]))
         self.watchers = self.enterContext(mock.patch("supervisor.web_chat.watchers", return_value=set()))
-        self.subscriptions = self.enterContext(mock.patch.object(webpush, "subscriptions", return_value={}))
         self.enterContext(mock.patch("supervisor.web_chat.public_id", side_effect=lambda name, cid: cid))
         self.enterContext(mock.patch.object(broker.Broker, "_answer_comments"))
         self.enterContext(mock.patch.object(broker.Broker, "_check_orders", return_value=(None, "")))
@@ -140,22 +139,36 @@ class AtMacTest(unittest.TestCase):
         self.tg_send.assert_called_once_with("fake", 123, "telegram.md\nSecond line")
         self.assertEqual(self.notify.call_args.args[0]["body"], "web.md")
 
-    def test_open_chat_counts_as_delivery_but_unreachable_web_does_not(self):
+    def test_a_chat_left_open_does_not_swallow_the_notification(self):
+        """The chat on screen on the only device was taken as delivery: the notification never came."""
         from supervisor import presence
         self.send(when_at_mac=True)
-        self.notify.return_value = []
-        self.watchers.return_value = {"phone"}
+        self.watchers.return_value = {"mac"}
+        self.notify.side_effect = lambda event, skip=frozenset(): sorted({"mac"} - set(skip))
         self.wake.return_value = False
         with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}):
             self.assertEqual(web_alerts.forward_new(), 0)
             self.notify.assert_not_called()
             self.wake.return_value = True
-            self.assertEqual(web_alerts.forward_new(), 0)
-            self.subscriptions.return_value = {"phone": {}}
-            web._write("devices.json", {"phone": {"platform": "ios"}})
             self.assertEqual(web_alerts.forward_new(), 1)
             self.assertEqual(web_alerts.forward_new(), 0)
-        self.assertEqual(self.notify.call_args.kwargs["skip"], {"phone"})
+
+    def test_a_slow_telegram_upload_does_not_hold_the_web(self):
+        """One lock for both channels held the web's alerts for as long as Telegram was sending."""
+        from supervisor import presence
+        self.row("telegram.md", "telegram", when_at_mac=True)
+        self.row("web.md", when_at_mac=True)
+        web_sent = []
+
+        def slow(*args):
+            thread = threading.Thread(target=lambda: web_sent.append(web_alerts.forward_new()), daemon=True)
+            thread.start()
+            thread.join(5)
+            self.assertEqual(web_sent, [1])
+            return [456]
+        self.tg_send.side_effect = slow
+        with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}):
+            self.assertEqual(telegram.forward_new({"example": "fake"}), 1)
 
     def test_telegram_waiting_question_retries_and_keeps_reply_mapping(self):
         from supervisor import presence
@@ -199,7 +212,7 @@ class AtMacTest(unittest.TestCase):
             self.assertEqual(telegram._forward_new(loaded, refresh_mac_tokens=True), 0)
         self.tg_send.assert_called_once_with("first", 123,
                                              "SHAFT: 2 messages waited for you\n\nexample: first.md\nother: second.md")
-        self.assertEqual(json.loads((self.sup / "push-mac.json").read_text()), ["first.md", "second.md"])
+        self.assertEqual(json.loads((self.sup / "push-mac-telegram.json").read_text()), ["first.md", "second.md"])
 
     def test_receipts_and_cancellation_leave_one_grouped_thread_summary(self):
         from supervisor import presence
@@ -241,7 +254,8 @@ class AtMacTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "when_at_mac"):
                 self.b._send_message(**({"to": "operator", "text": "Test"} | kwargs))
         case = metrics._case({"tools": [{"tool": "send_message", "args": '{"when_at_mac": true}', "result": "waits"}]})
-        self.assertIn('"when_at_mac": true', case)
+        self.assertIn("If send_message reports a Mac wait", case)
+        self.assertNotIn("Mac wait", metrics._case({"tools": [{"tool": "send_message", "args": "{}", "result": "sent"}]}))
 
 
 class PresenceTest(unittest.TestCase):
