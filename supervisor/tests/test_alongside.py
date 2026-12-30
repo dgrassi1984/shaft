@@ -484,6 +484,8 @@ class SettleBesideTest(unittest.TestCase):
             (self.root / self.CYCLES).unlink(missing_ok=True)
             with self.subTest(held=bool(held)), mock.patch("supervisor.gate_held.pending", return_value=[held] if held else []), \
                     mock.patch("supervisor.gate_held.held_on_code", return_value={}):
+                if held:
+                    runner._keep_held_code("kiln", just_held=True)
                 runner._reconcile("kiln", self.root)
                 self.assertEqual(bool(alongside.left_code("kiln")), left)
 
@@ -493,7 +495,7 @@ class SettleBesideTest(unittest.TestCase):
         held = [{"id": "h1", "files": {self.CYCLES: {}}}, {"id": "h2", "files": {self.REPLYS: {}}}]
         with mock.patch("supervisor.gate_held.pending", return_value=held), \
                 mock.patch("supervisor.gate_held.held_on_code", return_value={}):
-            runner._keep_held_code("kiln", "h1")                 # another one was settled
+            runner._keep_held_code("kiln", "h1", just_held=True)
             self.assertEqual(alongside.left_code("kiln")[self.REPLYS][2], "h2")
             self.settle_cycle(before)                            # fails, and is none of that change's
             self.assertEqual(self.trees, [{self.REPLYS, self.CYCLES}])
@@ -501,12 +503,24 @@ class SettleBesideTest(unittest.TestCase):
             runner._keep_held_code("kiln", "h2")
             self.assertEqual(alongside.left_code("kiln"), {})
 
+    def test_a_rejected_part_is_not_kept_with_an_older_held_change(self):
+        """Bug guarded (review): it came back with that change's next test."""
+        before = self.both_change_code(reply="broken too")
+        with mock.patch("supervisor.gate_held.pending", return_value=[{"id": "h1", "files": {self.REPLYS: {}}}]), \
+                mock.patch("supervisor.gate_held.held_on_code", return_value={}):
+            self.settle_cycle(before)
+        self.assertEqual(alongside.left_code("kiln"), {})
+
     def test_a_re_gate_that_fails_tests_the_replys_part_by_itself(self):
         before = self.both_change_code()
         held = {"id": "h1", "files": {self.CYCLES: {}, self.REPLYS: {}}, "ts": "2026-12-30T10:00:00", "why": "", "tries": 0}
         with mock.patch("supervisor.gate_held.pending", return_value=[held]), \
                 mock.patch("supervisor.gate_held.held_on_code", return_value={}):
-            runner._keep_held_code("kiln")
+            runner._keep_held_code("kiln", just_held=True)
+            with mock.patch.object(runner, "commit_state", return_value=False), \
+                    mock.patch.object(gate, "run_tests", return_value=(True, "ok")):
+                self.assertFalse(runner._settle("kiln", self.root, "re-gate", before, [], [], regating=held))
+            self.assertIn(self.REPLYS, alongside.left_code("kiln"))      # not committed: held still, and so is its copy
             self.settle_cycle(before, regating=held)
         self.assertEqual(self.trees, [{self.REPLYS, self.CYCLES}, {self.REPLYS}])
         self.assertIn("fixed", snapshots.git(self.root, "show", f"HEAD:{self.REPLYS}"))

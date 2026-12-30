@@ -1984,14 +1984,16 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
         if left:                         # only now: a crash before it leaves them to the next settle, never to the operator
             alongside.config_settled(name)
         if copy:                         # what is still held is tested by itself if its re-gate fails
-            _keep_held_code(name, regating["id"] if regating and result != "held" else "")
+            done = regating and settled and result != "held"      # not committed: it is still held (regate_held)
+            _keep_held_code(name, regating["id"] if done else "", just_held=result == "held")
         return settled
 
 
-def _keep_held_code(name: str, settled_id: str = "") -> None:
+def _keep_held_code(name: str, settled_id: str = "", just_held: bool = False) -> None:
     """Forget the copy of what replies changed, but for the files of the changes still held (`settled_id`: just settled)."""
     from . import gate_held
-    alongside.keep_code(name, {m["id"]: list(m["files"]) for m in gate_held.pending(name) if m["id"] != settled_id})
+    alongside.keep_code(name, {m["id"]: list(m["files"]) for m in gate_held.pending(name) if m["id"] != settled_id},
+                        just_held)
 
 
 def _left_code(name: str) -> dict:

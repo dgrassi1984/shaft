@@ -240,11 +240,12 @@ def forget_code(name: str) -> None:
     _code_path(name).unlink(missing_ok=True)
 
 
-def keep_code(name: str, held: dict[str, list[str]]) -> None:
-    """Of the copy, only what waits with a change still held is kept (`held`: its id -> its files, oldest first)."""
+def keep_code(name: str, held: dict[str, list[str]], just_held: bool) -> None:
+    """Of the copy, only what waits with a change still held is kept (`held`: its id -> its files, oldest first).
+    `just_held`: the settle just done held its change, the newest: its part of the copy waits with it."""
     left, kept = left_code(name), {}
     for p, (old, new, waits) in left.items():
-        now_with = [waits] if waits else reversed(held)          # one of the settle just done waits with the newest
+        now_with = [waits] if waits else list(held)[-1:] if just_held else []
         if with_id := next((i for i in now_with if p in held.get(i, ())), None):
             kept[p] = (old, new, with_id)
     if not kept:
