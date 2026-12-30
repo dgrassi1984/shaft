@@ -356,6 +356,8 @@ targets:
       - path: Shared/Voice/VoiceSystemSettings.swift
       - path: macOS/Permissions/PermissionPresentation.swift
       - path: macOS/Meetings/MeetingMicrophones.swift
+      - path: macOS/Meetings/MeetingAudioSystem.swift
+      - path: macOS/Meetings/MeetingMicrophoneAlert.swift
       - path: macOS/Meetings/MeetingCapture.swift
       - path: macOS/Setup/SetupGate.swift
       - path: macOS/Setup/MacSetup.swift

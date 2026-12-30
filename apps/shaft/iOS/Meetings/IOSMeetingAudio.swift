@@ -5,10 +5,15 @@ import WatchKit
 import UIKit
 #endif
 
+struct MeetingInput: Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+}
+
 enum IOSMeetingAudioEvent: Sendable {
     case interrupted
     case interruptionEnded(shouldResume: Bool)
-    case routeChanged(input: String, recording: Bool)
+    case routeChanged(disconnected: Bool, recording: Bool)
     case failed(String)
 }
 
@@ -20,6 +25,9 @@ protocol IOSMeetingAudio: AnyObject {
     var level: Float { get }
     /// The microphone's raw average power in dBFS.
     var decibels: Float { get }
+    var inputs: [MeetingInput] { get }
+    var currentInput: MeetingInput? { get }
+    func select(_ id: String) throws
     func requestPermission() async -> Bool
     func start(at url: URL) throws -> String
     func pause()
@@ -41,7 +49,18 @@ final class SystemMeetingAudio: NSObject, IOSMeetingAudio, AVAudioRecorderDelega
     var level: Float {
         max(0, min(1, (decibels + 60) / 60))
     }
-    private var inputName: String { session.currentRoute.inputs.first?.portName ?? "Microphone" }
+    var inputs: [MeetingInput] {
+        #if os(watchOS)
+        []
+        #else
+        (session.availableInputs ?? []).map { MeetingInput(id: $0.uid, name: $0.portName) }
+        #endif
+    }
+
+    var currentInput: MeetingInput? {
+        session.currentRoute.inputs.first.map { MeetingInput(id: $0.uid, name: $0.portName) }
+    }
+
     private var previousCategory: (AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)?
 
     private let settings: [String: Any]
@@ -79,7 +98,20 @@ final class SystemMeetingAudio: NSObject, IOSMeetingAudio, AVAudioRecorderDelega
         audio.isMeteringEnabled = true
         recorder = audio
         guard audio.record() else { throw CaptureError.startFailed }
-        return inputName
+        return currentInput?.name ?? "Microphone"
+    }
+
+    func select(_ id: String) throws {
+        #if os(watchOS)
+        throw CaptureError.inputUnavailable
+        #else
+        guard recorder != nil, let port = session.availableInputs?.first(where: { $0.uid == id }) else {
+            throw CaptureError.inputUnavailable
+        }
+        // The recorder keeps its open file. If the change stops it, that is a failure: `record()` on a finished recorder
+        // starts the file again and would erase the meeting.
+        try session.setPreferredInput(port)
+        #endif
     }
 
     func pause() { recorder?.pause() }
@@ -95,6 +127,9 @@ final class SystemMeetingAudio: NSObject, IOSMeetingAudio, AVAudioRecorderDelega
         recorder = nil
         if let (category, mode, options) = previousCategory {
             previousCategory = nil
+            #if !os(watchOS)
+            try? session.setPreferredInput(nil)
+            #endif
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
             try? session.setCategory(category, mode: mode, options: options)
         }
@@ -116,10 +151,16 @@ final class SystemMeetingAudio: NSObject, IOSMeetingAudio, AVAudioRecorderDelega
 
     @objc private nonisolated func routeChanged(_ notification: Notification) {
         guard let raw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
-              AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
+              let reason = AVAudioSession.RouteChangeReason(rawValue: raw), reason != .categoryChange else { return }
+        let disconnected = reason == .oldDeviceUnavailable
         Task { @MainActor [weak self] in
             guard let self, let recorder else { return }
-            onEvent?(.routeChanged(input: inputName, recording: recorder.isRecording))
+            // The recorder can be between two inputs for a moment: only one that stays stopped has stopped.
+            if !recorder.isRecording {
+                try? await Task.sleep(for: .seconds(1))
+                guard self.recorder === recorder else { return }
+            }
+            onEvent?(.routeChanged(disconnected: disconnected, recording: recorder.isRecording))
         }
     }
 
@@ -147,11 +188,13 @@ final class SystemMeetingAudio: NSObject, IOSMeetingAudio, AVAudioRecorderDelega
     private enum CaptureError: LocalizedError {
         case background
         case startFailed
+        case inputUnavailable
 
         var errorDescription: String? {
             switch self {
             case .background: "Bring SHAFT to the foreground to record."
             case .startFailed: "The microphone could not start recording."
+            case .inputUnavailable: "That microphone is no longer available."
             }
         }
     }

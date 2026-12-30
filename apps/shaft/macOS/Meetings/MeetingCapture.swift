@@ -8,51 +8,8 @@ import Synchronization
 private let logger = Logger(subsystem: "io.github.dgrassi1984.shaft", category: "meetings")
 fileprivate func log(_ s: String) { logger.info("\(s, privacy: .public)") }
 
-// MARK: - Core Audio helpers (fileprivate)
-
 fileprivate func check(_ status: OSStatus, _ what: String) throws {
     if status != noErr { throw NSError(domain: "MeetingCapture", code: Int(status), userInfo: [NSLocalizedDescriptionKey: "\(what) failed: OSStatus \(status)"]) }
-}
-
-fileprivate func address(_ selector: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> AudioObjectPropertyAddress {
-    AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
-}
-
-fileprivate func getValue<T>(_ obj: AudioObjectID, _ selector: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal,
-                 initial: T, qualifier: UnsafeRawPointer? = nil, qualifierSize: UInt32 = 0) throws -> T {
-    var addr = address(selector, scope)
-    var value = initial
-    var size = UInt32(MemoryLayout<T>.size)
-    try check(AudioObjectGetPropertyData(obj, &addr, qualifierSize, qualifier, &size, &value), "get property \(selector)")
-    return value
-}
-
-fileprivate func getString(_ obj: AudioObjectID, _ selector: AudioObjectPropertySelector) throws -> String {
-    var addr = address(selector)
-    var value: Unmanaged<CFString>?
-    var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-    try check(AudioObjectGetPropertyData(obj, &addr, 0, nil, &size, &value), "get string \(selector)")
-    return (value?.takeRetainedValue() as String?) ?? ""
-}
-
-/// Channels per input buffer of a device, in the order its IOProc receives them.
-fileprivate func inputBufferChannels(_ device: AudioObjectID) throws -> [Int] {
-    var addr = address(kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeInput)
-    var size: UInt32 = 0
-    try check(AudioObjectGetPropertyDataSize(device, &addr, 0, nil, &size), "stream configuration size")
-    let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
-    defer { raw.deallocate() }
-    try check(AudioObjectGetPropertyData(device, &addr, 0, nil, &size, raw), "stream configuration")
-    let list = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
-    return list.map { Int($0.mNumberChannels) }
-}
-
-/// This process's audio object, or 0 when Core Audio has none for it yet (then the tap excludes nothing — we play
-/// no audio anyway).
-fileprivate func ownProcessObject() -> AudioObjectID {
-    var pid = getpid()
-    return (try? getValue(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyTranslatePIDToProcessObject,
-                          initial: AudioObjectID(0), qualifier: &pid, qualifierSize: UInt32(MemoryLayout<pid_t>.size))) ?? 0
 }
 
 fileprivate func hostSeconds(_ host: UInt64) -> Double { Double(AudioConvertHostTimeToNanos(host)) / 1e9 }
@@ -119,7 +76,8 @@ final class MeetingFrameRing: @unchecked Sendable {
 /// Audio process tap, in one private aggregate device (the mic is the clock, the tap drift-compensated), written as one
 /// IMA4 CAF file (it survives the app quitting or crashing mid-recording, as the iPhone's does) — channel 1 the mic,
 /// channel 2 the system audio. The IO thread queues frames in a `MeetingFrameRing`; the control queue writes them
-/// every quarter second. A watchdog rebuilds tap + aggregate when callbacks stop or
+/// every quarter second. The microphone can change while it records: the new input runs beside the old one until it
+/// sends audio (`MeetingInputs.candidates` says which it should be). A watchdog rebuilds tap + aggregate when callbacks stop or
 /// the tap turns to digital silence while the mic hears speech, and fills each stretch without audio with silence,
 /// recorded as a gap. Ported from the measured spike recorder; the IO thread and the control queue share state only
 /// through atomics, hence @unchecked Sendable.
@@ -127,8 +85,12 @@ final class MeetingCapture: @unchecked Sendable {
     let online: Bool
     let url: URL
     let stallSeconds: Double
-    /// The microphone's UID, or nil for the system default input (MeetingMicrophones resolves the operator's choice).
-    let inputUID: String?
+    /// The microphone chosen for this recording, by UID, or nil for the system default input, which is then followed when
+    /// it changes. Control queue once started.
+    private(set) var chosenUID: String?
+    /// The last choice that was carried out: a refused one goes back to it, never to another still being tried.
+    private var committedUID: String?
+    let system: any MeetingAudioSystem
     let control = DispatchQueue(label: "shaft.meeting.control")
     let io = DispatchQueue(label: "shaft.meeting.io", qos: .userInteractive)
     private var timer: DispatchSourceTimer?
@@ -139,35 +101,56 @@ final class MeetingCapture: @unchecked Sendable {
     /// A live problem by cause ("write", "tap", "mic", "device"), or nil when that cause has cleared: the recorder
     /// shows the ones still standing (review 2026-11-27: a recovered device still said "Recording is paused").
     var onWarning: (@Sendable (String, String?) -> Void)?
+    /// The microphone in use changed, or a choice was refused (control queue).
+    var onInput: (@Sendable (MeetingInputChange) -> Void)?
 
     var file: ExtAudioFileRef?
-    /// The device's rate now: the client format's. It can change at a rebuild (AirPods switching to call mode).
-    var sampleRate: Double = 48_000
+    /// The device's rate now. It changes with the microphone, and with AirPods switching to call mode: set by either
+    /// thread, read by both.
+    var sampleRate: Double {
+        get { Double(bitPattern: rateBits.load(ordering: .relaxed)) }
+        set { rateBits.store(newValue.bitPattern, ordering: .relaxed) }
+    }
+    private let rateBits = Atomic<UInt64>((48_000.0).bitPattern)
     /// The file's rate, fixed at the start; ExtAudioFile converts a later device rate to it.
     var fileRate: Double = 48_000
     var channels: UInt32 { online ? 2 : 1 }
-    var inputDevice: AudioDeviceID = 0
-    var inputName = ""
-    /// The UID of the input actually recorded from, translated again on every rebuild (a USB microphone that
-    /// reconnects keeps its UID but gets a new device id).
-    var activeUID: String?
-    /// Set when the chosen microphone was not connected at start and the system default was used instead.
-    var inputFallback: String?
-    var tap: AudioObjectID = 0
-    var aggregate: AudioObjectID = 0
-    var ioDevice: AudioObjectID = 0
-    var procID: AudioDeviceIOProcID?
-    var bufferChannels: [Int] = []     // per input buffer of ioDevice
-    var micBuffers = 0                 // the first micBuffers buffers are the mic; the rest are the tap
+    /// The input being recorded, and the one being brought up beside it: it takes over once it sends audio, so a change
+    /// of microphone loses none (`route`). Control queue.
+    private(set) var live: MeetingSource?
+    private(set) var pending: (source: MeetingSource, cause: MeetingInputChange.Cause, since: UInt64,
+                                 wanted: String?)?
+    /// Which input's callbacks are recorded: the live one's generation in the high half, the pending one's in the low
+    /// (0: none). One word, so a takeover on the IO thread and a cancel on the control queue cannot both win.
+    private let route = Atomic<UInt64>(0)
+    private var generation: UInt32 = 0
+    /// False between a stopped input and the next one started: `live` is then only the last one used.
+    private(set) var running = false
+    /// Where in the file the last takeover happened (IO thread writes, `settleSwitch` reads).
+    private let takeoverFrame = Atomic<Int>(0)
+    /// Inputs that would not start, skipped until the devices or the choice change.
+    private var refused: Set<String> = []
+    private var startsWithoutAudio = 0
+    private var inputsSeen: MeetingInputs?
+    private var outputChanged = false
+    private var changeCount = 0
+    private var stopped = false
+    private var finished: [String: Any]?
+    /// Every microphone this recording used, for the sidecar.
+    private(set) var inputsUsed: [[String: Any]] = []
+    var inputName: String { live?.microphone.name ?? "?" }
     var started = Date()
-    var gaps: [MeetingGap] = []
+    /// Added to from both threads.
+    var gaps: [MeetingGap] { gapList.withLock { $0 } }
+    private let gapList = Mutex<[MeetingGap]>([])
     var rebuilds: [[String: String]] = []
     var stallThreshold: Double
     var noCallbackGrace: Double = 2              // doubles on each rebuild that brings no callbacks, back to 2 on audio
     var warnedSilentTap = false
     var warnedWriteFailed = false
     var warnedSilentMic = false
-    var warnedRebuildFailed = false
+    var warnedPaused = false
+    private var ticks = 0
 
     // Written by the IO thread, read by the watchdog.
     let lastCallback = Atomic<UInt64>(0)        // mach host time of the last IOProc call, or of the last (re)start
@@ -186,7 +169,11 @@ final class MeetingCapture: @unchecked Sendable {
     let framesLost = Atomic<Int>(0)
     let lastWriteError = Atomic<Int32>(0)
     let tapSilentFrames = Atomic<Int>(0)        // consecutive frames of exact-zero tap audio
-    let micSilentFrames = Atomic<Int>(0)        // consecutive frames where the mic stayed below −70 dBFS
+    /// Consecutive frames where the mic sent digital silence (under −90 dBFS). A working microphone in a quiet room
+    /// never does for long, also when nobody speaks.
+    let micSilentFrames = Atomic<Int>(0)
+    /// Milliseconds awake with no audio, in stretches over `unrecordedLeast`: told at the stop.
+    let unrecorded = Atomic<Int>(0)
     /// The microphone's RMS in the last callback, as Float bits, for the meter.
     let micLevel = Atomic<UInt32>(0)
     /// The system audio's (tap) RMS in the last callback, as Float bits, for the meter; 0 in person.
@@ -201,14 +188,33 @@ final class MeetingCapture: @unchecked Sendable {
     let silence = UnsafeMutablePointer<Float>.allocate(capacity: 2 * 32_768)
     var resamplePosition = 0.0                   // in input frames, from the first frame of the next callback
     var resamplePrevious: (Float, Float) = (0, 0)
+    /// What the pending input has sent so far.
+    private var arriving: (generation: UInt32, since: UInt64, mic: Bool, tap: Bool) = (0, 0, false, false)
+    private var recordedEnd = 0.0                // host seconds, by the input's own time stamps, where its audio ends
+    private let pendingRate = Atomic<UInt64>(0)  // bits of the rate the pending input runs at now (control writes)
+    private var tapRestarts = 0                  // restarts beside itself refused since the output changed (control)
+    private var choiceName: String?              // of the last choice, for one that is not connected (control)
+    /// Why the last choice is not in use, until another is. While paused it does not say what is recorded: it is said
+    /// again, with that, when audio arrives (control).
+    private var refusal: String? {
+        didSet {
+            guard refusal != nil || oldValue != nil else { return }
+            onWarning?("switch", refusal.map { $0 + (warnedPaused ? "" : " The recording goes on from \"\(inputName)\".") })
+        }
+    }
+    private var choiceWaits = false              // a choice made while no input could start (control)
+    private var joinAt = 0.0                     // after a takeover: where the old input's audio ended, until joined
+    private var trimLeft = 0                     // frames of the new input still to leave out
 
-    init(online: Bool, url: URL, stallSeconds: Double, inputUID: String? = nil) {
+    init(online: Bool, url: URL, stallSeconds: Double, inputUID: String? = nil,
+         system: any MeetingAudioSystem = CoreAudioMeetingSystem()) {
         self.online = online
         self.url = url
         self.stallSeconds = stallSeconds
-        self.inputUID = inputUID
+        chosenUID = inputUID
+        committedUID = inputUID
+        self.system = system
         self.stallThreshold = stallSeconds
-        control.setSpecific(key: Self.onControl, value: true)
         silence.initialize(repeating: 0, count: 2 * 32_768)
     }
 
@@ -219,33 +225,57 @@ final class MeetingCapture: @unchecked Sendable {
     }      // here, not in stop(): a start that throws never reaches stop()
 
     func start() throws {
-        // The chosen microphone is looked up here, at the start, not only when the menu was read: one unplugged in
-        // between still falls back to the default, and says so.
-        if let inputUID, let device = MeetingMicrophones.device(uid: inputUID) {
-            inputDevice = device
-        } else {
-            if inputUID != nil { inputFallback = "The chosen microphone is not connected: recording from the system default." }
-            inputDevice = try MeetingMicrophones.defaultInput()
+        // The microphones are looked up here, at the start, not only when the menu was read, and one that will not start
+        // leaves its place to the next.
+        let inputs = system.inputs()
+        inputsSeen = inputs
+        var failure: (any Error)?
+        for microphone in inputs.candidates(chosen: chosenUID) where !running {
+            do { try begin(microphone) } catch {
+                log("\(microphone.name) did not start: \(error.localizedDescription)")
+                failure = failure ?? error
+            }
         }
-        activeUID = try? getString(inputDevice, kAudioDevicePropertyDeviceUID)
-        inputName = (try? getString(inputDevice, kAudioObjectPropertyName)) ?? "?"
-        try buildDevice()
-        sampleRate = try getValue(ioDevice, kAudioDevicePropertyNominalSampleRate, initial: Float64(48_000))
-        try openWriter()
-        started = Date()
-        lastAudio.store(mach_absolute_time(), ordering: .relaxed)    // the clock starts at the start
-        lastAudioWall.store(mach_continuous_time(), ordering: .relaxed)
-        pendingGapReason = "device start"
-        writeStartSidecar()
-        try startIO()
+        guard running, let source = live else {
+            try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: url.deletingPathExtension().appendingPathExtension("json"))
+            throw failure ?? Self.noMicrophone
+        }
         let timer = DispatchSource.makeTimerSource(queue: control)
         timer.schedule(deadline: .now() + 1, repeating: 1)
         timer.setEventHandler { [weak self] in self?.tick() }
         timer.resume()
         self.timer = timer
         startWriter()
-        log("recording \(online ? "online (mic + system)" : "in person (mic)") at \(Int(sampleRate)) Hz from \"\(inputName)\"; input buffers \(bufferChannels), mic buffers \(micBuffers)")
+        log("recording \(online ? "online (mic + system)" : "in person (mic)") at \(Int(sampleRate)) Hz from \"\(inputName)\"; input buffers \(source.bufferChannels), mic buffers \(source.micBuffers)")
     }
+
+    /// Opens the file at this microphone's rate and starts recording from it; undone when it will not start.
+    private func begin(_ microphone: MeetingMicrophone) throws {
+        let source = try open(microphone)
+        do {
+            live = source
+            sampleRate = source.rate
+            try openWriter()
+            started = Date()
+            lastAudio.store(mach_absolute_time(), ordering: .relaxed)    // the clock starts at the start
+            lastAudioWall.store(mach_continuous_time(), ordering: .relaxed)
+            pendingGapReason = "device start"
+            writeStartSidecar()
+            used(source, at: 0, cause: nil)
+            try startLive(source)
+        } catch {
+            system.close(source)
+            live = nil
+            inputsUsed = []
+            if let file { ExtAudioFileDispose(file) }
+            file = nil
+            throw error
+        }
+    }
+
+    private static let noMicrophone = NSError(domain: "MeetingCapture", code: 3, userInfo: [NSLocalizedDescriptionKey:
+        "no microphone is connected"])
 
     /// How often the control queue writes the queued frames to the file: about this much is lost to a kill (more
     /// only while a rebuild holds the control queue).
@@ -255,7 +285,11 @@ final class MeetingCapture: @unchecked Sendable {
     func startWriter() {
         let writer = DispatchSource.makeTimerSource(queue: control)
         writer.schedule(deadline: .now() + Self.writeInterval, repeating: Self.writeInterval)
-        writer.setEventHandler { [weak self] in self?.drain() }
+        writer.setEventHandler { [weak self] in
+            self?.settleSwitch()
+            self?.followPendingRate()
+            self?.drain()
+        }
         writer.resume()
         self.writer = writer
     }
@@ -299,75 +333,61 @@ final class MeetingCapture: @unchecked Sendable {
     /// Gaps up to this long are filled with silence; longer ones are only marked, with their length.
     static let maxGapFill: Double = 60
 
-    func buildDevice() throws {
-        guard online else {
-            ioDevice = inputDevice
-            bufferChannels = try inputBufferChannels(ioDevice)
-            micBuffers = bufferChannels.count
-            return
-        }
-        let own = ownProcessObject()
-        let desc = CATapDescription(monoGlobalTapButExcludeProcesses: own != 0 ? [own] : [])
-        desc.uuid = UUID()
-        desc.name = "SHAFT meeting tap"
-        desc.isPrivate = true
-        desc.muteBehavior = .unmuted
-        var t = AudioObjectID(0)
-        try check(AudioHardwareCreateProcessTap(desc, &t), "create process tap (is System Audio Recording allowed for this app?)")
-        tap = t
-        let micUID = try getString(inputDevice, kAudioDevicePropertyDeviceUID)
-        let agg: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "SHAFT meeting",
-            kAudioAggregateDeviceUIDKey: MeetingMicrophones.aggregatePrefix + UUID().uuidString,
-            kAudioAggregateDeviceMainSubDeviceKey: micUID,
-            kAudioAggregateDeviceIsPrivateKey: true,
-            kAudioAggregateDeviceIsStackedKey: false,
-            kAudioAggregateDeviceTapAutoStartKey: true,
-            kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: micUID]],
-            kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: desc.uuid.uuidString, kAudioSubTapDriftCompensationKey: true]],
-        ]
-        var a = AudioObjectID(0)
-        try check(AudioHardwareCreateAggregateDevice(agg as CFDictionary, &a), "create aggregate device")
-        aggregate = a
-        ioDevice = a
-        bufferChannels = try inputBufferChannels(a)
-        micBuffers = try inputBufferChannels(inputDevice).count
-        if bufferChannels.count <= micBuffers {
-            throw NSError(domain: "MeetingCapture", code: 1, userInfo: [NSLocalizedDescriptionKey:
-                "the aggregate shows \(bufferChannels.count) input buffers, the mic alone \(micBuffers): no tap stream to record"])
-        }
+    private func open(_ microphone: MeetingMicrophone) throws -> MeetingSource {
+        generation += 1
+        return try system.open(microphone, online: online, generation: generation)
     }
 
-    func startIO() throws {
-        var pid: AudioDeviceIOProcID?
-        try check(AudioDeviceCreateIOProcIDWithBlock(&pid, ioDevice, io) { [unowned self] _, input, inputTime, _, _ in
-            self.onAudio(input, inputTime)
-        }, "create IOProc")
-        procID = pid
+    /// Starts `source` as the one recorded from its first callback.
+    private func startLive(_ source: MeetingSource) throws {
+        route.store(UInt64(source.generation) << 32, ordering: .releasing)
         lastCallback.store(mach_absolute_time(), ordering: .relaxed)
-        try check(AudioDeviceStart(ioDevice, pid), "start device")
+        do { try startIO(source) } catch {
+            route.store(0, ordering: .releasing)
+            throw error
+        }
+        running = true
     }
 
-    func teardownDevice() {
-        if let pid = procID { AudioDeviceStop(ioDevice, pid); AudioDeviceDestroyIOProcID(ioDevice, pid) }
-        procID = nil
-        if aggregate != 0 { AudioHardwareDestroyAggregateDevice(aggregate); aggregate = 0 }
-        if tap != 0 { AudioHardwareDestroyProcessTap(tap); tap = 0 }
+    private func startIO(_ source: MeetingSource) throws {
+        try system.start(source, on: io) { [weak self] input, time in self?.onAudio(input, time, from: source) }
+    }
+
+    /// Stops every input: nothing they still send is recorded.
+    private func closeAll() {
+        route.store(0, ordering: .releasing)
+        if let pending { system.close(pending.source) }
+        pending = nil
+        if let live { system.close(live) }
+        running = false
     }
 
     // MARK: IO thread
 
-    func onAudio(_ input: UnsafePointer<AudioBufferList>, _ time: UnsafePointer<AudioTimeStamp>) {
+    func onAudio(_ input: UnsafePointer<AudioBufferList>, _ time: UnsafePointer<AudioTimeStamp>, from source: MeetingSource) {
         let list = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
         guard list.count > 0, list[0].mNumberChannels > 0 else { return }
         let frames = Int(list[0].mDataByteSize) / (4 * Int(list[0].mNumberChannels))
         guard frames > 0, frames <= 65_536 else { return }
+        let now = mach_absolute_time()           // when it arrived: what the watchdog and the gaps go by
         let host = time.pointee.mFlags.contains(.hostTimeValid) ? time.pointee.mHostTime : mach_absolute_time()
-
+        guard isRecorded(source, list, frames: frames) else { return }
+        let micBuffers = source.micBuffers
+        let sampleRate = self.sampleRate
         // Time with no audio since the last callback (a rebuild, a stall, the Mac asleep) becomes a gap.
         let wall = mach_continuous_time()
         let missing = hostSeconds(wall) - hostSeconds(lastAudioWall.load(ordering: .relaxed)) - Double(frames) / sampleRate
+        if missing > 0.5 { (joinAt, trimLeft) = (0, 0) }        // nothing left to join to
+        let skip = joinUp(hostSeconds(host), frames: frames, rate: sampleRate)
+        guard skip < frames else {
+            lastCallback.store(now, ordering: .relaxed)
+            lastAudio.store(now, ordering: .relaxed)
+            lastAudioWall.store(wall, ordering: .relaxed)
+            return
+        }
+
         if missing > 0.5 {
+            countUnrecorded(until: now, less: Double(frames) / sampleRate)
             fillGap(seconds: missing, reason: pendingGapReason.isEmpty ? "no audio (the Mac asleep, or a stall)" : pendingGapReason)
         }
         pendingGapReason = ""
@@ -376,7 +396,7 @@ final class MeetingCapture: @unchecked Sendable {
         var micSq: Float = 0
         var sysSq: Float = 0
         var tapMax: Float = 0
-        for i in 0..<frames {
+        for i in skip..<frames {
             var mic: Float = 0, micN = 0, sys: Float = 0, sysN = 0
             for (b, buf) in list.enumerated() {
                 guard let data = buf.mData?.assumingMemoryBound(to: Float.self) else { continue }
@@ -391,35 +411,104 @@ final class MeetingCapture: @unchecked Sendable {
             micSq += mic * mic
             sysSq += sys * sys
             tapMax = max(tapMax, abs(sys))
-            scratch[i * ch] = mic
-            if ch == 2 { scratch[i * ch + 1] = sys }
+            scratch[(i - skip) * ch] = mic
+            if ch == 2 { scratch[(i - skip) * ch + 1] = sys }
         }
+        recordedEnd = hostSeconds(host) + Double(frames) / sampleRate
+        let kept = frames - skip
         if sampleRate == fileRate {
-            write(scratch, frames: frames)
+            write(scratch, frames: kept)
         } else {
-            write(resampled, frames: resample(frames))
+            write(resampled, frames: resample(kept, from: sampleRate))
         }
-        lastCallback.store(host, ordering: .relaxed)
-        lastAudio.store(host, ordering: .relaxed)
+        lastCallback.store(now, ordering: .relaxed)
+        lastAudio.store(now, ordering: .relaxed)
         lastAudioWall.store(wall, ordering: .relaxed)
         if tapMax > 0 { tapEverHeard.store(true, ordering: .relaxed) }
 
-        micLevel.store((micSq / Float(frames)).squareRoot().bitPattern, ordering: .relaxed)
-        if (micSq / Float(frames)).squareRoot() < 0.0003 {
-            micSilentFrames.add(frames, ordering: .relaxed)
+        micLevel.store((micSq / Float(kept)).squareRoot().bitPattern, ordering: .relaxed)
+        if (micSq / Float(kept)).squareRoot() < Self.digitalSilence {
+            micSilentFrames.add(kept, ordering: .relaxed)
         } else {
             micSilentFrames.store(0, ordering: .relaxed)
         }
         if online {
-            systemLevel.store((sysSq / Float(frames)).squareRoot().bitPattern, ordering: .relaxed)
+            systemLevel.store((sysSq / Float(kept)).squareRoot().bitPattern, ordering: .relaxed)
             if tapMax == 0 {
-                tapSilentFrames.add(frames, ordering: .relaxed)
-                if (micSq / Float(frames)).squareRoot() > 0.003 { micLoudWhileSilent.add(frames, ordering: .relaxed) }
+                tapSilentFrames.add(kept, ordering: .relaxed)
+                if (micSq / Float(kept)).squareRoot() > 0.003 { micLoudWhileSilent.add(kept, ordering: .relaxed) }
             } else {
                 tapSilentFrames.store(0, ordering: .relaxed)
                 micLoudWhileSilent.store(0, ordering: .relaxed)
             }
         }
+    }
+
+    /// −90 dBFS, as RMS.
+    static let digitalSilence: Float = 0.0000316
+
+    /// True when this callback's audio belongs in the recording: it is the live input's, or the pending one's and it takes
+    /// over now. It takes over once its microphone, and online its system audio, have sent more than zeros (a Bluetooth
+    /// microphone's first second is silent). Where the live input is silent too, that is no reason to wait; where it is
+    /// working it is never given up for one that sends nothing. At once when the live input has stopped.
+    private func isRecorded(_ source: MeetingSource, _ list: UnsafeMutableAudioBufferListPointer, frames: Int) -> Bool {
+        let now = route.load(ordering: .acquiring)
+        if UInt32(now >> 32) == source.generation { return true }
+        guard UInt32(truncatingIfNeeded: now) == source.generation else { return false }
+        let clock = mach_absolute_time()
+        if arriving.generation != source.generation { arriving = (source.generation, clock, false, false) }
+        for (b, buffer) in list.enumerated() {
+            guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
+            let samples = 0..<frames * Int(buffer.mNumberChannels)
+            if b < source.micBuffers {
+                if samples.contains(where: { abs(data[$0]) > Self.digitalSilence }) { arriving.mic = true }
+            } else if samples.contains(where: { data[$0] != 0 }) { arriving.tap = true }
+        }
+        let waited = hostSeconds(clock) - hostSeconds(arriving.since) > Self.settleSeconds
+        let stalled = hostSeconds(clock) - hostSeconds(lastCallback.load(ordering: .relaxed)) > 0.5
+        let second = Int(sampleRate)            // of silence: one empty buffer in a pause says nothing
+        let mic = arriving.mic || (waited && micSilentFrames.load(ordering: .relaxed) > second)
+        let tap = !online || arriving.tap || tapSilentFrames.load(ordering: .relaxed) > second
+        guard stalled || (mic && tap) else { return false }
+        let rate = Double(bitPattern: pendingRate.load(ordering: .relaxed))     // before the exchange: still this input's
+        takeoverFrame.store(framesQueued.load(ordering: .relaxed), ordering: .relaxed)       // before the exchange publishes it
+        guard route.compareExchange(expected: now, desired: UInt64(source.generation) << 32,
+                                    ordering: .acquiringAndReleasing).exchanged else { return false }
+        sampleRate = rate
+        resamplePosition = 0
+        resamplePrevious = (0, 0)
+        joinAt = stalled ? 0 : recordedEnd
+        trimLeft = 0
+        pendingGapReason = "the microphone changed"
+        micSilentFrames.store(0, ordering: .relaxed)
+        tapSilentFrames.store(0, ordering: .relaxed)
+        micLoudWhileSilent.store(0, ordering: .relaxed)
+        return true
+    }
+
+    /// Joins a new input's first audio to the old one's last, by the time each says it was heard: the frames to leave out
+    /// because the old input recorded that moment already (perhaps over several callbacks); a short hole is filled with
+    /// silence. Measured once. Time stamps half a second apart are two devices' different delays, not a moment heard twice.
+    private func joinUp(_ start: Double, frames: Int, rate: Double) -> Int {
+        if joinAt > 0 {
+            let overlap = joinAt - start
+            joinAt = 0
+            if overlap > 0, overlap < 0.5 { trimLeft = Int((overlap * rate).rounded()) }
+            if overlap < 0, overlap > -0.5 { write(silence, frames: min(Int(-overlap * fileRate), 32_768)) }
+        }
+        let skip = min(trimLeft, frames)
+        trimLeft -= skip
+        return skip
+    }
+
+    static let settleSeconds = 2.0
+    static let unrecordedLeast = 5.0
+
+    /// Time awake without audio since the last written, when long enough to be told. Host time stops while the Mac
+    /// sleeps: a closed lid is no fault of the microphone's.
+    private func countUnrecorded(until now: UInt64, less heard: Double = 0) {
+        let seconds = hostSeconds(now) - hostSeconds(lastAudio.load(ordering: .relaxed)) - heard
+        if seconds > Self.unrecordedLeast { unrecorded.add(Int(seconds * 1000), ordering: .relaxed) }
     }
 
     /// `frames` file-rate frames from `buffer` queued for the file (IO thread; it never waits on the disk). Frames
@@ -461,8 +550,8 @@ final class MeetingCapture: @unchecked Sendable {
 
     /// Linear resampling of this callback's `frames` device-rate frames in `scratch` to the file's rate, in
     /// `resampled`, carrying the position and the last frame across callbacks. Speech needs no better filter.
-    func resample(_ frames: Int) -> Int {
-        let step = sampleRate / fileRate              // input frames per output frame
+    func resample(_ frames: Int, from rate: Double) -> Int {
+        let step = rate / fileRate                    // input frames per output frame
         let ch = Int(channels)
         var out = 0
         var position = resamplePosition
@@ -507,9 +596,7 @@ final class MeetingCapture: @unchecked Sendable {
         record(MeetingGap(start: start, end: Double(framesQueued.load(ordering: .relaxed)) / fileRate, reason: reason))
     }
 
-    private func record(_ gap: MeetingGap) {
-        if DispatchQueue.getSpecific(key: MeetingCapture.onControl) != nil { gaps.append(gap) } else { control.async { self.gaps.append(gap) } }
-    }
+    private func record(_ gap: MeetingGap) { gapList.withLock { $0.append(gap) } }
 
     /// The sidecar at the start: what a recording cut short by a crash is recovered with (review 2026-11-27: a
     /// recovered in-person recording was taken for online, and the server asked its one channel for two).
@@ -520,8 +607,6 @@ final class MeetingCapture: @unchecked Sendable {
             try? data.write(to: url.deletingPathExtension().appendingPathExtension("json"))
         }
     }
-
-    static let onControl = DispatchSpecificKey<Bool>()
 
     /// True when `file` can be sent: its sidecar says it ended, or it was cut short and still holds audio (then the
     /// sidecar is written from the file, saying so). False for a file with no readable audio.
@@ -591,7 +676,29 @@ final class MeetingCapture: @unchecked Sendable {
             onWarning?("write", "Audio is not being saved (OSStatus \(lastWriteError.load(ordering: .relaxed))). Stop and start "
                        + "the recording again, or record from the iPhone.")
         }
+        settleSwitch()
         let now = mach_absolute_time()
+        // What counts is audio, not an input that started: one can start again and again and send nothing.
+        let sinceAudio = hostSeconds(now) - hostSeconds(lastAudio.load(ordering: .relaxed))
+        if warnedPaused, running, sinceAudio < 1 {     // not the last audio of an input since closed
+            warnedPaused = false
+            onWarning?("device", nil)
+            if let said = refusal { refusal = said }
+        } else if sinceAudio > 10 {
+            warnPaused("no microphone is sending audio")
+        }
+        if warnedSilentTap, tapEverHeard.load(ordering: .relaxed) {
+            warnedSilentTap = false
+            onWarning?(Self.systemAudioWarningCause, nil)
+        }
+        followRate()
+        if let pending {
+            // The input coming up is given its time, whether or not the one before it still sends.
+            if hostSeconds(now) - hostSeconds(pending.since) > Self.switchSeconds { abandonSwitch("it sent no sound: if it is muted, unmute it and choose it again") }
+            return
+        }
+        retryRefused()
+        guard pending == nil else { return }
         let sinceCallback = hostSeconds(now) - hostSeconds(lastCallback.load(ordering: .relaxed))
         if sinceCallback > noCallbackGrace {
             // A device that brings no callbacks after a rebuild is given longer each time: rebuilding every 2 s
@@ -600,12 +707,15 @@ final class MeetingCapture: @unchecked Sendable {
             noCallbackGrace = min(noCallbackGrace * 2, 30)
             return
         }
-        if hostSeconds(now) - hostSeconds(lastAudio.load(ordering: .relaxed)) < 1 { noCallbackGrace = 2 }
+        if hostSeconds(now) - hostSeconds(lastAudio.load(ordering: .relaxed)) < 1 {
+            noCallbackGrace = 2
+            startsWithoutAudio = 0
+        }
         // A muted, dead or wrong microphone records a file of silence (review 2026-11-27): said while it can be fixed.
         if !warnedSilentMic, Double(micSilentFrames.load(ordering: .relaxed)) / sampleRate > 30 {
             warnedSilentMic = true
-            onWarning?("mic", "The microphone \"\(inputName)\" has heard nothing for 30 s. Check it is not muted, or "
-                       + "choose another one under Meeting → Microphone and record again.")
+            onWarning?("mic", "The microphone \"\(inputName)\" has sent only silence for 30 s. If you did not mute it, "
+                       + "choose another microphone: the recording goes on.")
         } else if warnedSilentMic, micSilentFrames.load(ordering: .relaxed) == 0 {
             warnedSilentMic = false
             onWarning?("mic", nil)
@@ -619,6 +729,16 @@ final class MeetingCapture: @unchecked Sendable {
         }
         let silent = Double(tapSilentFrames.load(ordering: .relaxed)) / sampleRate
         let loud = Double(micLoudWhileSilent.load(ordering: .relaxed)) / sampleRate
+        if outputChanged {
+            // The sound went to other speakers or earphones and the tap fell silent with it: a new tap beside the old
+            // one, without waiting for the stall below.
+            if silent > Double(3 * (tapRestarts + 1)) {
+                outputChanged = false
+                if let live { beginSwitch(to: live.microphone, cause: .refreshed) }
+                return
+            }
+            if silent == 0 { outputChanged = false }
+        }
         if silent > stallThreshold && loud > 2 {
             rebuild(reason: "tap-silent \(Int(silent)) s while mic heard \(Int(loud)) s")
             stallThreshold = min(stallThreshold * 2, 300)   // a truly silent far end must not cause a rebuild loop
@@ -627,58 +747,360 @@ final class MeetingCapture: @unchecked Sendable {
         }
     }
 
-    func rebuild(reason: String) {
+    private func warnPaused(_ why: String) {
+        guard !warnedPaused else { return }
+        warnedPaused = true
+        refusal = nil                   // a refusal before it says that the recording goes on
+        onWarning?("device", "Nothing is being recorded: \(why). Connect or choose another microphone; "
+                   + "the missing time becomes a gap.")
+    }
+
+    /// AirPods can change rate while they record (call mode), with no rebuild: resampled from the next callback on.
+    private func followRate() {
+        guard running, let live, let rate = system.rate(live), rate > 0, rate != sampleRate else { return }
+        log("device rate \(Int(sampleRate)) → \(Int(rate)) Hz: resampling to the file's \(Int(fileRate)) Hz")
+        io.sync {
+            // The pending input may have taken over since: this rate is not its.
+            guard UInt32(route.load(ordering: .acquiring) >> 32) == live.generation else { return }
+            sampleRate = rate
+            resamplePosition = 0
+            micSilentFrames.store(0, ordering: .relaxed)        // counted in frames of the old rate
+            tapSilentFrames.store(0, ordering: .relaxed)
+        }
+    }
+
+    /// The input coming up can change rate too, before it takes over (AirPods entering call mode as they open).
+    func followPendingRate() {
+        guard let pending, let rate = system.rate(pending.source), rate > 0 else { return }
+        pendingRate.store(rate.bitPattern, ordering: .relaxed)
+    }
+
+    /// The microphone in use is gone but its device goes on calling (the system audio in it), and the next one would not
+    /// start: tried again every few seconds.
+    private func retryRefused() {
+        ticks += 1
+        guard running, !refused.isEmpty, ticks % 5 == 0, let live,
+              system.inputs().device(live.microphone.uid) != live.device else { return }
+        refused = []
+        reconsider(cause: nil)
+    }
+
+    /// Stops the input and starts it again, or the next microphone when it is gone or will not start (a
+    /// disconnected microphone was tried again until Stop, and the rest of the meeting was not recorded).
+    func rebuild(reason: String, cause: MeetingInputChange.Cause? = nil) {
         log("rebuilding capture: \(reason)")
         // The gap runs from the last audio written, also across rebuilds that brought none (bug 2026-11-25: each
         // rebuild restarted the gap at its own start, so only 1 of 17 gaps was filled and the file came out short).
-        teardownDevice()
-        if let activeUID, let device = MeetingMicrophones.device(uid: activeUID) { inputDevice = device }
+        let asked = cause == .chosen
+        // A change under way keeps its reason, and so does a choice made while nothing could start.
+        let cause = cause ?? pending?.cause ?? (choiceWaits ? .chosen : nil)
+        cancelPending()
+        if pending != nil { return settleSwitch() }         // the next input has just taken over: nothing to rebuild
+        let previous = live
+        route.store(0, ordering: .releasing)
+        if let live { system.close(live) }
+        let ran = running
+        running = false
+        // Nothing was running: whatever may start by now is tried, also what would not before.
+        if !ran { refused = [] }
+        let inputs = system.inputs()
+        noteInputs(inputs)
+        // Started twice with no audio at all: that input is passed over (once is a slow Bluetooth start).
+        if ran, reason.hasPrefix("no-callbacks"), let previous {
+            startsWithoutAudio += 1
+            if startsWithoutAudio > 1 { refused.insert(previous.microphone.uid); startsWithoutAudio = 0 }
+        }
+        var candidates = inputs.candidates(chosen: chosenUID).filter { !refused.contains($0.uid) }
+        if candidates.isEmpty {
+            refused = []
+            candidates = inputs.candidates(chosen: chosenUID)
+        }
         do {
-            try buildDevice()
-            followDeviceRate()
-            pendingGapReason = reason
+            var failure: (any Error)?
+            var started: MeetingSource?
+            let frame = framesQueued.load(ordering: .relaxed)
+            for microphone in candidates where started == nil {
+                do {
+                    let source = try open(microphone)
+                    io.sync {                       // the IO thread's own state, with no input running
+                        sampleRate = source.rate
+                        resamplePosition = 0
+                        resamplePrevious = (0, 0)
+                        pendingGapReason = reason
+                        (joinAt, trimLeft) = (0, 0)
+                    }
+                    do { try startLive(source) } catch { system.close(source); throw error }
+                    started = source
+                } catch { failure = failure ?? error }
+            }
+            guard let started else {
+                throw failure ?? Self.noMicrophone
+            }
+            live = started
+            micSilentFrames.store(0, ordering: .relaxed)
             tapSilentFrames.store(0, ordering: .relaxed)
             micLoudWhileSilent.store(0, ordering: .relaxed)
-            try startIO()
             rebuilds.append(["at": iso(Date()), "reason": reason])
-            if warnedRebuildFailed { onWarning?("device", nil) }
-            warnedRebuildFailed = false
+            choiceWaits = false
+            refusal = nil
+            if cause == .chosen, let chosenUID, chosenUID != started.microphone.uid {
+                let wanted = candidates.first { $0.uid == chosenUID }
+                sayRefused(wanted?.name ?? choiceName, wanted == nil ? "it is not connected"
+                           : failure?.localizedDescription ?? "it did not start")
+            } else { committedUID = chosenUID }
+            if let previous, previous.microphone.uid != started.microphone.uid {
+                used(started, at: frame,
+                     cause: cause ?? self.cause(leaving: previous.microphone, for: started.microphone, inputs))
+            } else if let cause { tell(cause) }
         } catch {
-            log("rebuild failed: \(error.localizedDescription); retrying in 1 s")
+            log("rebuild failed: \(error.localizedDescription); retrying")
             rebuilds.append(["at": iso(Date()), "reason": reason + " (failed: \(error.localizedDescription))"])
             // Said once while it lasts (review 2026-11-27: only logged, the menu still said Recording).
-            if !warnedRebuildFailed {
-                warnedRebuildFailed = true
-                onWarning?("device", "Recording is paused: the audio device could not be restarted (\(error.localizedDescription)). "
-                           + "SHAFT keeps trying; the missing time becomes a gap.")
+            warnPaused("no microphone could be started (\(error.localizedDescription))")
+            // Already paused, that says nothing new: the choice just made is answered too, once. It stays the one tried
+            // first, and is refused as any other when only another microphone starts.
+            if cause == .chosen { choiceWaits = true }
+            if asked {
+                let name = candidates.first { $0.uid == chosenUID }?.name ?? choiceName
+                refusal = "Could not record from \(quoted(name)) (\(error.localizedDescription))."
             }
         }
     }
 
-    /// After a rebuild the device may run at another rate (AirPods switch to 24 kHz for a call): the IO thread
-    /// resamples to the file's rate from then on; the writer's client format never changes mid-file (review
-    /// 2026-11-27: changing it with async writes still queued is undocumented). Runs with the IO stopped.
-    func followDeviceRate() {
-        guard let rate = try? getValue(ioDevice, kAudioDevicePropertyNominalSampleRate, initial: Float64(sampleRate)),
-              rate > 0, rate != sampleRate else { return }
-        log("device rate \(Int(sampleRate)) → \(Int(rate)) Hz: resampling to the file's \(Int(fileRate)) Hz")
-        sampleRate = rate
-        resamplePosition = 0
+    // MARK: changing the microphone (control queue)
+
+    /// How long a new input may take to send audio before the recording stays with the one it has.
+    static let switchSeconds = 10.0
+
+    /// Record from this microphone from now on (nil: follow the system default), for this recording.
+    /// `name` says it when it is not connected.
+    func choose(_ uid: String?, name: String? = nil) {
+        control.async { [self] in
+            guard !stopped else { return }
+            settleSwitch()                          // what has taken over already belongs to the choice before
+            chosenUID = uid
+            choiceName = name
+            choiceWaits = false
+            // A missing one changes nothing: those that would not start are not tried again for it.
+            if uid == nil || uid.flatMap(system.inputs().device) != nil { refused = [] }
+            refusal = nil
+            reconsider(cause: .chosen)
+        }
+    }
+
+    /// A device came or went, or a default changed. macOS sends several of these for one change: looked at once, a
+    /// moment after the last.
+    func devicesChanged(output: Bool = false) {
+        control.async { [self] in
+            if output {
+                outputChanged = true
+                tapRestarts = 0
+            }
+            changeCount += 1
+            let count = changeCount
+            control.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self, !stopped, count == changeCount else { return }
+                reconsider(cause: nil)
+            }
+        }
+    }
+
+    /// True when the inputs differ from the last seen: those that would not start may now. SHAFT's own aggregates also
+    /// send device changes, and must not have a refused input tried again for ever.
+    @discardableResult
+    private func noteInputs(_ inputs: MeetingInputs) -> Bool {
+        guard inputs != inputsSeen else { return false }
+        inputsSeen = inputs
+        refused = []
+        return true
+    }
+
+    /// Moves to the microphone the recording should use now, when it is not the one in use.
+    func reconsider(cause: MeetingInputChange.Cause?) {
+        settleSwitch()
+        let inputs = system.inputs()
+        let changed = noteInputs(inputs)
+        if let uid = chosenUID, inputs.device(uid) == nil,
+           cause == .chosen || uid != committedUID || (pending?.cause == .chosen && pending?.wanted == uid) {
+            return refuseMissing(inputs)
+        }
+        guard running else {
+            // Nothing to run beside. SHAFT's own aggregates send device changes too: those are no reason to try again.
+            if changed || cause != nil { rebuild(reason: "the microphones changed", cause: cause) }
+            return
+        }
+        guard let live, let target = inputs.candidates(chosen: chosenUID).first(where: { !refused.contains($0.uid) }) else { return }
+        let device = inputs.device(target.uid)
+        if let pending, pending.source.microphone.uid == target.uid, pending.source.device == device {
+            if let cause {                          // now the operator's own wish: refused, it is said
+                self.pending?.cause = cause
+                self.pending?.wanted = chosenUID
+            }
+            return
+        }
+        cancelPending()
+        settleSwitch()                              // it may have taken over just before the cancel
+        // Its UID back under another device id is another device: the one in use is dead.
+        guard self.live?.microphone.uid != target.uid || self.live?.device != device else {
+            committedUID = chosenUID
+            return tell(cause ?? .refreshed)        // the choice names the one in use
+        }
+        let current = self.live?.microphone ?? live.microphone
+        beginSwitch(to: target, cause: cause ?? self.cause(leaving: current, for: target, inputs))
+    }
+
+    private func cause(leaving old: MeetingMicrophone, for new: MeetingMicrophone, _ inputs: MeetingInputs) -> MeetingInputChange.Cause {
+        if old.uid == new.uid { return .refreshed }
+        if inputs.device(old.uid) == nil { return .disconnected(old.name) }
+        if refused.contains(old.uid) { return .stoppedSending(old.name) }
+        return new.uid == chosenUID ? .reconnected : .defaultChanged
+    }
+
+    /// Brings `microphone` up beside the input in use, which goes on being recorded until the new one sends audio.
+    private func beginSwitch(to microphone: MeetingMicrophone, cause: MeetingInputChange.Cause) {
+        log("changing to \(microphone.name)")
+        do {
+            let source = try open(microphone)
+            pending = (source, cause, mach_absolute_time(), chosenUID)
+            pendingRate.store(source.rate.bitPattern, ordering: .relaxed)       // before the route names it
+            let current = route.load(ordering: .acquiring)
+            route.store((current >> 32) << 32 | UInt64(source.generation), ordering: .releasing)
+            try startIO(source)
+        } catch {
+            if pending == nil { return refuse(microphone, cause: cause, why: error.localizedDescription) }
+            abandonSwitch(error.localizedDescription)
+        }
+    }
+
+    /// The pending input has taken over (on the IO thread): the one before it is closed.
+    func settleSwitch() {
+        guard let pending, UInt32(route.load(ordering: .acquiring) >> 32) == pending.source.generation else { return }
+        let previous = live
+        live = pending.source
+        self.pending = nil
+        if let previous { system.close(previous) }
+        noCallbackGrace = 2
+        startsWithoutAudio = 0
+        committedUID = pending.wanted               // also when the default changed while the choice came up
+        followRate()                                // it may run at another rate than when it was opened
+        refusal = nil
+        if warnedSilentMic { onWarning?("mic", nil) }
+        warnedSilentMic = false
+        if previous?.microphone.uid == pending.source.microphone.uid {
+            rebuilds.append(["at": iso(Date()), "reason": "restarted beside itself"])
+            tell(pending.cause)
+        } else {
+            tapRestarts = 0
+            outputChanged = online                  // its tap is watched as after a change of speakers
+            used(pending.source, at: takeoverFrame.load(ordering: .relaxed), cause: pending.cause)
+        }
+    }
+
+    /// Drops the pending input unless it has just taken over.
+    private func cancelPending() {
+        guard let pending else { return }
+        let taken = UInt64(pending.source.generation) << 32
+        let current = route.load(ordering: .acquiring)
+        guard current != taken,
+              route.compareExchange(expected: current, desired: (current >> 32) << 32, ordering: .acquiringAndReleasing).exchanged
+        else { return }
+        self.pending = nil
+        system.close(pending.source)
+    }
+
+    private func abandonSwitch(_ why: String) {
+        guard let failed = pending else { return }
+        cancelPending()
+        guard pending == nil else { return settleSwitch() }
+        refuse(failed.source.microphone, cause: failed.cause, why: why)
+    }
+
+    /// `microphone` would not start: a choice goes back to the one before it, and the next possible input is tried.
+    private func refuse(_ microphone: MeetingMicrophone, cause: MeetingInputChange.Cause, why: String) {
+        log("\(microphone.name) was not used: \(why)")
+        // The same microphone would not run beside itself. The one running is kept, unless its device is gone: what else
+        // is wrong with it the watchdog finds out.
+        if cause == .refreshed {
+            if system.inputs().device(microphone.uid) != live?.device { return rebuild(reason: "restart beside itself failed") }
+            // Only a new tap hears the others again after a change of speakers, also when nobody speaks here: tried once
+            // more, then by stopping this one for a moment.
+            guard online else { return }
+            tapRestarts += 1
+            if tapRestarts < 2 { outputChanged = true } else {
+                tapRestarts = 0
+                rebuild(reason: "no second tap beside the one in use")
+            }
+            return
+        }
+        refused.insert(microphone.uid)
+        if cause == .chosen { sayRefused(microphone.name, why) }
+        reconsider(cause: nil)
+    }
+
+    /// The microphone just chosen is not connected, or left before it took over: the one in use goes on (review
+    /// 2026-12-30: the recording moved to the default, and nobody was told). When that one does not work either, the
+    /// next that does.
+    private func refuseMissing(_ inputs: MeetingInputs) {
+        let name = choiceName
+        cancelPending()
+        settleSwitch()
+        chosenUID = committedUID
+        choiceWaits = false
+        let sinceCallback = hostSeconds(mach_absolute_time()) - hostSeconds(lastCallback.load(ordering: .relaxed))
+        if running, let live, inputs.device(live.microphone.uid) == live.device, sinceCallback < max(2, noCallbackGrace) {
+            sayRefused(name, "it is not connected")
+            return reconsider(cause: nil)
+        }
+        rebuild(reason: "the microphone in use does not answer")
+        sayRefused(name, "it is not connected")     // after the change, so it names the one recording now
+        tell(.refreshed)
+    }
+
+    private func quoted(_ name: String?) -> String { name.map { "\"\($0)\"" } ?? "the microphone you chose" }
+
+    private func sayRefused(_ name: String?, _ why: String) {
+        chosenUID = committedUID
+        refusal = "Could not record from \(quoted(name)) (\(why))."
+    }
+
+    /// A microphone starts being recorded: noted in the sidecar and, after the first, in the timeline.
+    private func used(_ source: MeetingSource, at frame: Int, cause: MeetingInputChange.Cause?) {
+        let at = Double(frame) / fileRate
+        inputsUsed.append(["at": at, "device": source.microphone.name, "uid": source.microphone.uid,
+                           "reason": cause?.name ?? "start"])
+        guard let cause else { return }
+        log("recording from \(source.microphone.name): \(cause.name)")
+        record(MeetingGap(start: at, end: at, reason: "Microphone changed to \(source.microphone.name)"))
+        tell(cause)
+    }
+
+    private func tell(_ cause: MeetingInputChange.Cause) {
+        guard let live else { return }
+        onInput?(MeetingInputChange(microphone: live.microphone, chosenUID: chosenUID, cause: cause))
     }
 
     /// Stop and finalise the file; the sidecar (also written next to the file) is returned. Runs on the control queue,
     /// so it never races the watchdog. `reason` is said in the sidecar when SHAFT stopped it by itself.
     func stop(by reason: String? = nil) -> [String: Any] {
         control.sync { () -> [String: Any] in
+        if let finished { return finished }
         timer?.cancel()
         timer = nil
         writer?.cancel()
         writer = nil
-        teardownDevice()
+        let ended = (wall: mach_continuous_time(), host: mach_absolute_time())     // before the teardown takes its time
+        stopped = true
+        cancelPending()
+        settleSwitch()                          // a takeover that beat the cancel
+        closeAll()
+        io.sync {}                              // the last callback is over: its audio and its gap are counted
         drain()                                 // room in the queue for the padding below
         // Audio that never came before the stop is still time on the meeting's clock: pad it, as a gap.
-        let missing = hostSeconds(mach_continuous_time()) - hostSeconds(lastAudioWall.load(ordering: .relaxed))
-        if file != nil, missing > 0.5 { fillGap(seconds: missing, reason: "no audio before stop") }
+        let missing = hostSeconds(ended.wall) - hostSeconds(lastAudioWall.load(ordering: .relaxed))
+        if file != nil, missing > 0.5 {
+            countUnrecorded(until: ended.host)
+            fillGap(seconds: missing, reason: "no audio before stop")
+        }
         drain()
         var finalise: OSStatus = noErr
         if let f = file { finalise = ExtAudioFileDispose(f); file = nil }
@@ -693,6 +1115,9 @@ final class MeetingCapture: @unchecked Sendable {
             problems.append(String(format: "%.1f s of audio could not be written (OSStatus %d)", lost,
                                    lastWriteError.load(ordering: .relaxed)))
         }
+        // Time with no microphone is a problem of the recording, and the sidecar said none.
+        let unrecorded = unrecorded.load(ordering: .relaxed) / 1000
+        if unrecorded > 0 { problems.append("\(unrecorded) s of the meeting were not recorded: no microphone was sending audio") }
         if finalise != noErr { problems.append("the file could not be finalised (OSStatus \(finalise))") }
         if held == nil, accepted > 0 {
             problems.append(String(format: "the file holds no readable audio of the %.1f s recorded", accepted))
@@ -702,9 +1127,9 @@ final class MeetingCapture: @unchecked Sendable {
         if !problems.isEmpty { log("stop: " + problems.joined(separator: "; ")) }
         var sidecar: [String: Any] = [
             "started": iso(started), "ended": iso(Date()), "mode": online ? "online" : "inperson",
-            "input_device": inputName, "input_device_uid": activeUID ?? "?", "input_chosen": inputUID ?? "default", "sample_rate": fileRate, "channels": Int(channels),
+            "input_device": inputName, "input_device_uid": live?.microphone.uid ?? "?", "input_chosen": chosenUID ?? "default", "inputs": inputsUsed, "sample_rate": fileRate, "channels": Int(channels),
             "channel_map": online ? ["mic", "system"] : ["mic"], "seconds": seconds,
-            "input_buffers": bufferChannels, "mic_buffers": micBuffers,
+            "input_buffers": live?.bufferChannels ?? [], "mic_buffers": live?.micBuffers ?? 0,
             "gaps": gaps.map { gap -> [String: Any] in
                 var row: [String: Any] = ["start": gap.start, "end": gap.end, "reason": gap.reason]
                 if let wall = gap.wallSeconds { row["wall_seconds"] = wall }
@@ -718,6 +1143,7 @@ final class MeetingCapture: @unchecked Sendable {
             try? data.write(to: side)
         }
         log(String(format: "stopped: %.1f s written, %d gap(s)", seconds, gaps.count))
+        finished = sidecar
         return sidecar
         }
     }
