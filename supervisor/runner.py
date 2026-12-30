@@ -2832,8 +2832,9 @@ def _end_calls(name: str, root: Path, broker) -> None:
         log(f"{name}: {len(left)} call(s) still running when the reply or run that asked for them ended, so stopped")
         # Which, only where the secrets it was given are taken out again (the mind's scrub, at the settle).
         journal_note(root, "Supervisor: stopped with my reply or run", "This was still going when what I was doing "
-                     f"ended, so it was stopped: {', '.join(left)}. Files a command had already written are kept and "
-                     "checked with the rest; if I still need it, I run it again.")
+                     f"ended, so it was stopped: {', '.join(left)}. It may have done part of its work, or all of it. Before "
+                     "I run it again I check what it had already done: something it sent, posted or changed elsewhere "
+                     "would be done twice. Files a command had already written are kept and checked with the rest.")
     except Exception as e:
         log(f"{name}: ending what the reply or run left running failed ({type(e).__name__}: {e})")
 
