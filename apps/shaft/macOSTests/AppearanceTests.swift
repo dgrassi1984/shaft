@@ -249,6 +249,14 @@ struct SidebarRowPresentationTests {
 }
 
 struct ChatLinkTests {
+    @Test func gmailRoutesToMailOnlyWithAnInstance() throws {
+        let url = try #require(URL(string: "https://mail.google.com/mail/?authuser=operator%40example.com#all/abc123"))
+        #expect(ChatLink.route(url, instance: "example", from: nil) == .mail)
+        #expect(ChatLink.route(url, instance: nil, from: nil) == .outside)
+        let drafts = try #require(URL(string: "https://mail.google.com/mail/#drafts/abc123"))
+        #expect(ChatLink.route(drafts, instance: "example", from: nil) == .outside)
+    }
+
     @Test func unreadMarkdownRoutesDocumentLinksWithoutSendingRelativeURLsToTheSystem() throws {
         let cases: [(String, ChatLink.Route)] = [
             ("notes/docs/a.md", .document("a.md")),

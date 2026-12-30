@@ -164,6 +164,10 @@ out of the run (and logged), and battery exams never get any.
 `shaft mail <name> grant <alias> <label>` enables `mail_search`, `mail_read`, and
 `mail_attachment` for a label (`*`: the whole mailbox, drafts, trash and spam still left out). The credential and the grant stay with
 the supervisor, which enforces the label on every call (see [integrations](integrations.md)).
+Chat email previews check the same mail grants and thread visibility on every request. The server reads from Gmail
+without marking mail read and keeps preview content in memory. It sanitizes email HTML before returning it to the app.
+The app blocks remote images until the operator asks to show them.
+
 `shaft mail <name> grant-draft <alias> <label>` adds `mail_draft`, `mail_drafts` and `mail_draft_update`. It also lets the
 instance find and read unsent drafts in its reach, including drafts written by the operator. A draft grant on
 `*` opens all drafts on that account.

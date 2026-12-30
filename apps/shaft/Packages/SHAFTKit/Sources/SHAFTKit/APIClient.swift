@@ -453,6 +453,20 @@ public final class APIClient: Sendable {
         return response.mailDraft
     }
 
+    public func mailPreview(_ instance: String, url: URL, brief: Bool = false) async throws -> MailPreview {
+        struct Body: Encodable { let url: String; let brief: Bool }
+        struct Response: Decodable { let mailPreview: MailPreview }
+        let path = "/app/v1/chat/\(instance)/mail-preview"
+        var request = makeRequest("POST", path)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try Self.encode(Body(url: url.absoluteString, brief: brief), path: path)
+        let (data, _) = try await send(request, path: path)
+        let response: Response = try Self.decode(data, path: path)
+        return response.mailPreview
+    }
+
     /// Send a message (multipart, §6). The same `mid` again answers as the first send did, never sending twice.
     public func send(_ instance: String, _ message: OutgoingMessage) async throws -> SendResponse {
         try await send(instance, message, mailboxKeyID: nil)
@@ -1863,7 +1877,7 @@ public enum Platform {
 }
 
 /// Refuse redirects to another origin before URLSession can send credentials there.
-final class OriginRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+final class OriginRedirectDelegate: NSObject, URLSessionDataDelegate, Sendable {
     let origin: URL
     private let refused = Mutex(false)
     var refusedRedirect: Bool { refused.withLock { $0 } }
@@ -1878,6 +1892,12 @@ final class OriginRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
             return
         }
         completionHandler(request)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, willCacheResponse response: CachedURLResponse,
+                    completionHandler: @escaping @Sendable (CachedURLResponse?) -> Void) {
+        let noStore = dataTask.originalRequest?.value(forHTTPHeaderField: "Cache-Control") == "no-store"
+        completionHandler(noStore ? nil : response)
     }
 }
 

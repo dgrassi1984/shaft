@@ -1082,6 +1082,30 @@ JSON `{file}`: call it when an open email draft's card appears. The server reads
 version edited there, or the end of one sent or deleted there. Returns `{mail_draft}` (§4.4); the feed carries it too.
 `404 not_found`, `409 refused` (drafts no longer granted), `502 unavailable` (Google; `fix` as above).
 
+### `POST /app/v1/chat/<n>/mail-preview`
+
+Send JSON `{url, brief?}` with a Gmail message or thread link and an optional boolean `brief` (default false). The server
+accepts links with `authuser=<address>`, `/mail/u/<address>/`, `/mail/u/<number>/`, or no account. An address must match
+a granted account. Without an address the server tries the granted accounts. The instance's current mail grants apply
+on every request. Gmail receives only reads.
+
+Returns `{mail_preview: {account, address, thread, url, subject, target, omitted, messages}}`. The `url` opens the
+thread in Gmail. A message link selects that message. A thread link selects the newest received message, or the newest
+message if all were sent by the operator. The server keeps the 30 newest messages and makes room for the target if it is
+older. `omitted` counts messages removed by that limit. The messages are ordered oldest first. A brief response contains
+only the target, with both bodies null and no inline image fetches.
+
+Each message has `id`, `from: {name, address}`, `to` and `cc` display strings, `date` (ISO with offset), `mine`
+(whether the sender is one of the operator's Google accounts), `snippet`, `html`, `text`, `styled`, `remote_images`,
+`cut`, and `attachments: [{name, type, size}]` with sizes in bytes. A full response fills one of `html` and `text`.
+The server sanitizes HTML. `styled` signals message colors or backgrounds. `remote_images` signals images the app can
+offer to load. `cut` signals a shortened or omitted body. Body content is limited to 400 KiB per message and 2 MiB per
+response. Inline images share a 2 MiB limit and count toward the HTML limits.
+
+Errors are `400 bad_link` for an invalid link, `400 bad_request` for an invalid JSON body or `brief`, `409 refused` for
+a missing account grant or login (with `fix` where available), `404 not_found` for deleted, trashed or out-of-grant mail,
+and `502 unavailable` for a Google failure.
+
 ### `POST /app/v1/chat/<n>/send`
 
 The web's `/chat/<n>/send` path (`web_chat.send`, `queue`, `background`), multipart. Choice cards use `/answer` above.

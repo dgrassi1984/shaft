@@ -156,12 +156,13 @@ final class FilePreview {
     let zipper = AttachmentZipper()
     var url: URL?
     var page: MarkdownPage?
+    var mail: MailPreviewRequest?
     var loading: String?
     private(set) var downloadingLink = false
     var error: String? { didSet { wordFallback = nil } }
     private(set) var wordFallback: Attachment?
 
-    var showing: Bool { url != nil || page != nil }
+    var showing: Bool { url != nil || page != nil || mail != nil }
 
     func open(_ attachment: Attachment, client: APIClient) {
         guard !downloadingLink else { return }
@@ -176,6 +177,11 @@ final class FilePreview {
             }
             loading = nil
         }
+    }
+
+    func openMail(_ url: URL, instance: String, client: APIClient, openGmail: @escaping @MainActor (URL) -> Void) {
+        guard !showing, !downloadingLink else { return }
+        mail = MailPreviewRequest(url: url, instance: instance, client: client, openGmail: openGmail)
     }
 
     func openInstanceFile(_ path: String, instance: String, client: APIClient) {
@@ -225,6 +231,7 @@ final class FilePreview {
     func close() {
         url = nil
         page = nil
+        mail = nil
     }
 
     private func show(_ file: URL) {
@@ -241,4 +248,13 @@ struct MarkdownPage: Identifiable, Equatable {
     let file: URL
     let text: String
     var id: URL { file }
+}
+
+
+struct MailPreviewRequest: Identifiable {
+    let id = UUID()
+    let url: URL
+    let instance: String
+    let client: APIClient
+    let openGmail: @MainActor (URL) -> Void
 }

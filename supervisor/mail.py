@@ -43,6 +43,12 @@ ALL = "*"                                             # the grant's label name (
 class NotVisible(PermissionError):
     """A thread outside the granted labels, or one that does not exist: the same answer for both."""
 
+    _thread_missing = False  # Internal only: a preview can try the identifier as a message ID.
+
+
+def gmail_link(address: str, mail_id: str) -> str:
+    return f"https://mail.google.com/mail/?authuser={urllib.parse.quote(address, safe='')}#all/{mail_id}"
+
 
 def _get(acct: google.Account, path: str, **params) -> dict:
     return acct.get(f"{API}/{path}", **params)
@@ -91,7 +97,9 @@ def get_thread(acct: google.Account, label_ids: set[str], thread_id: str, before
         thread = _get(acct, f"threads/{thread_id}", format="full")
     except google.ApiError as e:
         if e.status in (400, 404):
-            raise NotVisible(f"{acct.alias}/{thread_id} is not visible to you") from None
+            hidden = NotVisible(f"{acct.alias}/{thread_id} is not visible to you")
+            hidden._thread_missing = e.status == 404
+            raise hidden from None
         raise
     msgs = visible(thread, label_ids, before)
     if msgs is None:
@@ -305,6 +313,7 @@ def render(handle: str, labels: list[str], msgs: list[dict], acct: google.Accoun
     if not 1 <= message <= len(msgs):
         raise ValueError(f"message is 1 to {len(msgs)} in {handle}")
     bodies = [body_text(acct, m) for m in msgs]
+    address = acct.address
     if not 0 <= offset <= len(bodies[message - 1]):
         raise ValueError(f"offset is 0 to {len(bodies[message - 1])} in message {message}")
 
@@ -327,6 +336,7 @@ def render(handle: str, labels: list[str], msgs: list[dict], acct: google.Accoun
         for name in ("From", "To", "Cc", "Date", "Subject"):
             if (value := _header(m, name.lower())):
                 head.append(f"{name}: {value}")
+        head.append(f"Link: {gmail_link(address, m['id'])}")
         atts = attachments(m)
         if atts:
             from .messages import size_text

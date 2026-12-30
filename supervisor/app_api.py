@@ -1487,6 +1487,25 @@ def _mail_draft(req: Request, n: str) -> Response:
     return _json(200, {"mail_draft": mail_card.shown(draft)})
 
 
+def _mail_preview(req: Request, n: str) -> Response:
+    from . import google, mail, mail_preview
+    data = _body(req)
+    brief = data.get("brief", False)
+    if not isinstance(brief, bool):
+        raise Refusal(400, "bad_request", "brief must be a boolean.")
+    try:
+        preview = mail_preview.preview(n, data.get("url"), brief)
+    except mail_preview.BadLink as e:
+        raise Refusal(400, "bad_link", str(e)) from None
+    except (mail_preview.NotGranted, google.AccountError) as e:
+        raise Refusal(409, "refused", str(e), **fix_of(e)) from None
+    except mail.NotVisible:
+        raise Refusal(404, "not_found", "No such email is visible to this instance.") from None
+    except mail_preview._GOOGLE_FAILURES:
+        raise Refusal(502, "unavailable", "Gmail could not be checked.") from None
+    return _json(200, {"mail_preview": preview})
+
+
 def _action(req: Request, n: str, act: str) -> Response:
     from . import web_chat, web_seen
     data = _body(req)
@@ -4898,6 +4917,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/map/{N}/forget", {"POST": _map_forget}),
     (rf"/chat/{N}/answer", {"POST": _answer}),
     (rf"/chat/{N}/mail-draft", {"POST": _mail_draft}),
+    (rf"/chat/{N}/mail-preview", {"POST": _mail_preview}),
     (rf"/chat/{N}/send", {"POST": _send}),
     (rf"/chat/{N}/stream", {"GET": _stream}),
     (rf"/chat/{N}/prepare", {"POST": _prepare}),
