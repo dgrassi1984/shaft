@@ -704,9 +704,14 @@ confirmations, retries and early finishes can change the actual count. See the e
 `shaft ux` summarizes the last seven server-local arrival days, including today. Use `--days N` to change the
 period, `--surface iphone|ipad|mac|carplay` to select a surface, and `--json` for JSON output.
 The report covers sessions and foreground time, screen visits and durations, controls, waits, requests,
-main-thread stalls, taps without a control event, repeated taps and screen transitions. A tap counts as
-unmatched when the same session has no subsequent control event within one second. A burst starts with
-three taps on the same screen within 1.5 seconds. Overlapping bursts count once.
+main-thread stalls, taps without a recorded effect, repeated taps and screen transitions. A tap counts as
+unmatched when the same session has no recorded effect within one second. Controls, composer and voice events,
+window and link notices, and entering or leaving a screen count as effects. A burst starts with three taps on the
+same screen within 1.5 seconds. Overlapping bursts count once.
+Foreground time follows the phone when both phone and CarPlay are in front. The report counts late reply waits
+separately and omits them from timing statistics. App versions from before late waits were flagged can report
+reply waits that are too long. Expected `409` responses for `GET /screen/work`, `POST /chat/*/seen` and
+`POST /chat/*/stop` appear on a separate line from request failures.
 Controls without a catalog key show their source place. When the checkout's first-parent history resolves
 the app build and source file, the report also shows the source line.
 

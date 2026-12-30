@@ -45,9 +45,10 @@ CREATES_PER_RUN = 5
 MAX_AHEAD = timedelta(days=366)
 SNOOZES = {
     "15m": timedelta(minutes=15), "1h": timedelta(hours=1), "3h": timedelta(hours=3),
-    "tomorrow": timedelta(days=1), "3d": timedelta(days=3), "1w": timedelta(days=7),
+    "3d": timedelta(days=3), "1w": timedelta(days=7),
 }
-TOMORROW_HOUR = 9
+WALL_SNOOZES = ("tomorrow", "evening", "saturday", "monday")
+EVENING_HOUR = 19
 DONE_KEPT = timedelta(days=30)       # finished reminders older than this leave the store (the audit keeps them)
 RADIUS_M = (100, 5000)               # a place's circle: iOS region monitoring is unreliable below ~100 m
 DEFAULT_RADIUS_M = 200
@@ -357,9 +358,29 @@ def update(rid: str, *, by: str, instance: str | None = None, expect_rev: int | 
     return _change(rid, by, instance, expect_rev, "update", "", apply)
 
 
+def _wall_snooze(preset: str, tz: str | None, now: datetime) -> datetime:
+    if tz:
+        zone = parse_time(now.replace(tzinfo=None).isoformat(), tz, now).tzinfo
+        now = now.astimezone(zone)
+    wall = now.replace(tzinfo=None)
+    hour = EVENING_HOUR if preset == "evening" else 9
+    target = wall.replace(hour=hour, minute=0, second=0, microsecond=0)
+    if preset == "tomorrow":
+        target += timedelta(days=1)
+    elif preset == "evening":
+        if target <= wall:
+            target += timedelta(days=1)
+    else:
+        weekday = 5 if preset == "saturday" else 0
+        target += timedelta(days=(weekday - wall.weekday()) % 7)
+        if target <= wall:
+            target += timedelta(days=7)
+    return parse_time(target.isoformat(), tz, now)
+
+
 def snooze(rid: str, *, by: str, until=None, preset: str | None = None, tz: str | None = None,
            instance: str | None = None, expect_rev: int | None = None, fired_for: str | None = None) -> dict:
-    """Fire again at `until` or use 15m, 1h, 3h, tomorrow (09:00), 3d, or 1w.
+    """Fire again at `until` or use 15m, 1h, 3h, 3d, 1w, tomorrow, evening, saturday, or monday.
     The 3d and 1w presets keep the current local time. An undated reminder gets the new time as its due time."""
     def apply(row, now):
         _active(row)
@@ -369,8 +390,8 @@ def snooze(rid: str, *, by: str, until=None, preset: str | None = None, tz: str 
         if _waiting(row):
             raise Refused(f"reminder {row['id']} fires when he arrives at {row['place']['label']}: there is no time "
                           "to snooze yet")
-        if preset == "tomorrow":   # a wall time, localized for that date: a DST change overnight keeps 09:00
-            at = parse_time(f"{(now + SNOOZES[preset]).date().isoformat()}T{TOMORROW_HOUR:02d}:00:00", tz, now)
+        if preset in WALL_SNOOZES:
+            at = _wall_snooze(preset, tz, now)
         elif preset in SNOOZES:
             delay = SNOOZES[preset]
             if delay.days:
@@ -382,7 +403,7 @@ def snooze(rid: str, *, by: str, until=None, preset: str | None = None, tz: str 
             else:
                 at = now + delay
         elif preset is not None:
-            raise Refused(f"preset must be one of {', '.join(SNOOZES)}")
+            raise Refused(f"preset must be one of {', '.join((*SNOOZES, *WALL_SNOOZES))}")
         else:
             at = parse_time(until, tz, now)
         _check_due(at, now)

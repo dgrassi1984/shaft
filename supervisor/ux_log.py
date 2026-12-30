@@ -70,6 +70,9 @@ def valid_row(row) -> bool:
         fields = row["f"]
         if not isinstance(fields, dict) or len(fields) > 12:
             return False
+        if "late" in fields and (row["k"] != "wait" or row["n"] not in ("first_text", "reply")
+                                 or type(fields["late"]) is not bool):
+            return False
         return all(_matches(FIELD, key) and _field_value(value) for key, value in fields.items())
     return True
 

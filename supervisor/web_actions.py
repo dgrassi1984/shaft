@@ -96,7 +96,7 @@ def _reminder_action(verb: str, form: dict, names: list[str]) -> tuple[int, str]
         except ValueError:
             raise Refused("expect_rev must be an integer.") from None
         if verb == "reminder-snooze":
-            reminders.snooze(rid, by="operator", preset=form.get("preset"), expect_rev=rev)
+            reminders.snooze(rid, by="operator", preset=form.get("preset"), until=form.get("until"), expect_rev=rev)
             return _ok("Reminder snoozed.")
         if verb == "reminder-reopen":
             reminders.reopen(rid, by="operator", expect_rev=rev)
@@ -248,10 +248,11 @@ def post_attrs(where: str, server_s: float | None = None) -> Html:
 
 
 def button(verb: str, label: str, confirm: str = "", fields: dict | None = None, disabled: str = "",
-           cls: str = "", typed: str = "", after: str = "") -> Html:
+           cls: str = "", typed: str = "", after: str = "", focus: str = "") -> Html:
     """One action as a button. `disabled`: why it cannot run now (shown as its tooltip, and the button is off).
     `typed`: the word the operator must type to confirm (sent as the `confirm` field, checked again by the server).
-    `after`: what the page does once it succeeded (web.js: "home" goes to the overview)."""
+    `after`: what the page does once it succeeded (web.js: "home" goes to the overview).
+    `focus`: its own name in a polled part where other buttons share the verb: a refresh gives focus back to that one."""
     hidden = join(h('<input type="hidden" name="{k}" value="{v}">', k=k, v=v) for k, v in (fields or {}).items())
     if disabled:
         return h('<button type="button" class="act {cls}" disabled title="{why}">{label}</button>', cls=cls, why=disabled,
@@ -263,8 +264,9 @@ def button(verb: str, label: str, confirm: str = "", fields: dict | None = None,
     if after:
         conf = join([conf, h(' data-after="{a}"', a=after)])
     extra = post_attrs(CHECK.get(verb, "this page"), server_limit(verb))
-    return h('<form class="act" data-post="/action/{verb}"{conf}{extra}>{hidden}<button type="submit" class="act {cls}">'
-             '{label}</button></form>', verb=verb, conf=conf, extra=extra, hidden=hidden, cls=cls, label=label)
+    own = h(' data-focus="{f}"', f=focus) if focus else Html("")
+    return h('<form class="act" data-post="/action/{verb}"{conf}{extra}>{hidden}<button type="submit" class="act {cls}"{own}>'
+             '{label}</button></form>', verb=verb, conf=conf, extra=extra, hidden=hidden, cls=cls, own=own, label=label)
 
 
 _updates: dict[str, tuple[float, tuple[str, str]]] = {}

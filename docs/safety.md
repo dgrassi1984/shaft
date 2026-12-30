@@ -468,6 +468,9 @@ Message text, audio, typed keys, runtime titles, names of people, instances, cha
 location, credentials and account or device identifiers are outside the interaction log contract.
 The app supplies source literals for event names and words. The server checks the shape of the rows and
 stores no pairing or login data with them.
+The composer logs character counts for the draft and answers to quotes. Reply waits can carry a `late` flag
+when the app saw a reply after time away or when it first saw the text and end together in a finished reply.
+The app uses message and stream identifiers only in memory to match timings to sends.
 
 The server keeps daily JSON lines under `SUP_DIR/ux/` (`.supervisor/ux/` by default), with directory mode
 `0700` and file mode `0600`. Access is reserved for the operator and supervisor. Instances cannot read

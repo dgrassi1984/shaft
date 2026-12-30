@@ -6,6 +6,7 @@ struct UXSendTiming {
     let started: TimeInterval
     let expectsReply: Bool
     let surface: UXSurface?
+    var wasAway: Bool
     var accepted = false
     var firstText = false
     var ended = false

@@ -2,8 +2,8 @@ import ImageIO
 import SHAFTKit
 import SwiftUI
 
-/// Files the chat shows (§4.4 attachments, §8): fetched once with the bearer, kept for the session, pictures downsized
-/// here (the server sends no thumbnails), and opened as a page if Markdown, else in the file preview sheet on macOS or Quick Look on iOS.
+/// Files the chat shows (§4.4 attachments, §8): thumbnails request a server preview and decode it at display size.
+/// Originals open as Markdown pages, in the file preview sheet on macOS, or in Quick Look on iOS.
 @MainActor
 final class AttachmentLoader {
     static let shared = AttachmentLoader()
@@ -37,15 +37,21 @@ final class AttachmentLoader {
     /// The bytes of a server-relative URL, from memory after the first fetch.
     func data(_ url: String, client: APIClient) async throws -> Data {
         let key = key(url, client: client)
-        let generation = generation
         if let cached = data.object(forKey: key as NSString) { return cached as Data }
+        return try await fetch(url, client: client, key: key, cacheBytes: true)
+    }
+
+    private func fetch(_ url: String, client: APIClient, key: String, cacheBytes: Bool) async throws -> Data {
+        let generation = generation
         if let task = running[key] { return try await task.value }
         let task = Task { try await client.download(url).data }
         running[key] = task
         defer { if self.generation == generation { running[key] = nil } }
         let fetched = try await task.value
         guard self.generation == generation else { throw CancellationError() }
-        data.setObject(fetched as NSData, forKey: key as NSString, cost: fetched.count)
+        if cacheBytes {
+            data.setObject(fetched as NSData, forKey: key as NSString, cost: fetched.count)
+        }
         return fetched
     }
 
@@ -60,10 +66,18 @@ final class AttachmentLoader {
     /// A picture at most `side` points wide or tall, decoded off the main thread.
     func thumbnail(_ url: String, client: APIClient, side: CGFloat, scale: CGFloat) async throws -> CGImage {
         let generation = generation
-        let key = "\(key(url, client: client))#\(Int(side * scale))"
+        let pixels = Int(side * scale)
+        let originalKey = key(url, client: client)
+        let key = "\(originalKey)#\(pixels)"
         if let cached = thumbnails.object(forKey: key as NSString) { return cached }
-        let bytes = try await data(url, client: client)
-        let pixels = side * scale
+        let bytes: Data
+        if let original = data.object(forKey: originalKey as NSString) {
+            bytes = original as Data
+        } else {
+            let preview = APIClient.attachmentPreviewURL(url, pixels: max(1, pixels))
+            // Older servers can answer with the original. Keep only the decoded thumbnail from this fetch.
+            bytes = try await fetch(preview, client: client, key: "preview|\(key)", cacheBytes: false)
+        }
         let image = try await Task.detached(priority: .userInitiated) { () throws -> CGImage in
             guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
                   let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [

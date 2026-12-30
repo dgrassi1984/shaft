@@ -430,6 +430,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 await model.actOnApprovalNotification(approval, actionIdentifier: response.actionIdentifier)
                 return
             }
+            if let reminder, response.actionIdentifier == ReminderNotification.chooseIdentifier {
+                let firedFor = NotificationContent.reminderAt(from: userInfo)
+                await MainActor.run {
+                    model.chooseReminderSnooze(reminder, firedFor: firedFor)
+                    state.bringForward()
+                }
+                return
+            }
             if let reminder, ReminderNotification.action(response.actionIdentifier) != nil {
                 await actOnReminder(reminder, response.actionIdentifier, NotificationContent.reminderAt(from: userInfo))
                 return

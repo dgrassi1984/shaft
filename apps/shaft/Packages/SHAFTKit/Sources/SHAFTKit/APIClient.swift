@@ -710,6 +710,16 @@ public final class APIClient: Sendable {
 
     // MARK: Files (§8)
 
+    /// Ask for a chat attachment preview while keeping the URL's other query items.
+    public static func attachmentPreviewURL(_ relativeURL: String, pixels: Int) -> String {
+        guard var url = URLComponents(string: relativeURL) else { return relativeURL }
+        var items = url.percentEncodedQueryItems ?? []
+        items.removeAll { $0.name.removingPercentEncoding == "preview" }
+        items.append(URLQueryItem(name: "preview", value: String(pixels)))
+        url.percentEncodedQueryItems = items
+        return url.string ?? relativeURL
+    }
+
     /// A file by its server-relative URL, as an attachment's `url` gives it (`/app/v1/file/…`).
     public func download(_ relativeURL: String) async throws -> DownloadedFile {
         guard let url = URL(string: relativeURL, relativeTo: credential.baseURL)?.absoluteURL else {

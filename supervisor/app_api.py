@@ -1761,18 +1761,37 @@ def _speech(req: Request) -> Response:
 
 
 # -- files (§8) -------------------------------------------------------------------------------------------------------
-def _chat_file(req: Request, cid: str, k: str, j: str) -> Response:
-    r = web._chat_file(cid, int(k), int(j))
+def _preview_size(req: Request) -> int | None:
+    # Request.query drops blanks, but an explicitly empty preview is invalid.
+    values = urllib.parse.parse_qs(urllib.parse.urlsplit(req.target).query, keep_blank_values=True).get("preview")
+    if values is None:
+        return None
+    digits = values[0].lstrip("0")
+    if len(values) != 1 or not re.fullmatch(r"[0-9]+", digits):
+        raise Refusal(400, "bad_request", "Preview must be a positive integer.")
+    return max(64, min(1600, int(digits))) if len(digits) <= 4 else 1600
+
+
+def _attachment_response(r: Response | None, pixels: int | None) -> Response:
     if r is None:
         raise Refusal(404, "not_found", "No such file (any more).")
+    if pixels is not None:
+        from .vision import attachment_preview
+
+        if preview := attachment_preview(r.body, pixels):
+            media, data = preview
+            return Response(200, data, {"Content-Type": media, "Content-Disposition": "inline"})
     return r
+
+
+def _chat_file(req: Request, cid: str, k: str, j: str) -> Response:
+    pixels = _preview_size(req)
+    return _attachment_response(web._chat_file(cid, int(k), int(j)), pixels)
 
 
 def _message_file(req: Request, file: str, j: str) -> Response:
-    r = web._file(urllib.parse.unquote(file), int(j))
-    if r is None:
-        raise Refusal(404, "not_found", "No such file (any more).")
-    return r
+    pixels = _preview_size(req)
+    return _attachment_response(web._file(urllib.parse.unquote(file), int(j)), pixels)
 
 
 def _instance_file(req: Request, n: str) -> Response:
@@ -2975,7 +2994,8 @@ def _create_reminder(req: Request) -> Response:
 
 
 def _reminder_action(req: Request, rid: str, act: str) -> Response:
-    """complete | cancel | reopen | snooze {preset: 15m|1h|3h|tomorrow|3d|1w | until, timezone?} |
+    """complete | cancel | reopen |
+    snooze {preset: 3d|tomorrow|evening|1h|3h|15m|saturday|monday|1w | until, timezone?} |
     update {title?, body?, due_at?, timezone?}; each takes expect_rev (409 when it changed)."""
     from . import reminders, work_groups
     data = _body(req)

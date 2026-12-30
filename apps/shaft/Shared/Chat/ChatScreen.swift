@@ -807,7 +807,9 @@ struct ChatScreen: View {
     }
 }
 
-/// Two header lines in one capsule. The title opens the switcher on a phone; a thread's second line opens Main.
+/// Two header lines in one capsule. On a phone both open the switcher, and what waits on the operator is a button of
+/// its own at the capsule's end: as the second line, 22 pt under the title, it took most taps meant for the title
+/// (16 of 20 came straight back, 2026-12-30). Elsewhere the second line opens Work, or a thread's Main.
 struct ChatTitle: View {
     let instance: String
     /// The thread title; nil for Main or a server before threads.
@@ -823,25 +825,22 @@ struct ChatTitle: View {
 
     var body: some View {
         let row = store.row(instance)
-        VStack(spacing: 0) {
-            Button {
-                if let switchConversations { switchConversations() }
-                else if row != nil { showNote = true }
-            } label: {
-                Text(thread ?? instance)
-                    .foregroundStyle(Color.textPrimary)
-                    .font(.headline)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity)
-                    .contentShape(Rectangle())
+        Group {
+            if let switchConversations {
+                phoneTitle(row, open: switchConversations)
+            } else {
+                VStack(spacing: 0) {
+                    Button { if row != nil { showNote = true } } label: {
+                        name.frame(maxWidth: .infinity).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Shows instance details")
+                    if let row, !archived { status(row) }
+                }
+                .padding(.horizontal, Design.Header.titleInset)
             }
-            .buttonStyle(.plain)
-            .accessibilityHint(switchConversations != nil ? "Choose a conversation" : "Shows instance details")
-            if let row, !archived { status(row) }
         }
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
-        .padding(.horizontal, Design.Header.titleInset)
         .frame(minHeight: Design.Header.height)
         .glassSurface(in: Capsule())
         .popover(isPresented: $showNote) {
@@ -852,6 +851,66 @@ struct ChatTitle: View {
                 }
                 .uxScreen("chat.title.details")
                 .presentationCompactAdaptation(.popover)
+            }
+        }
+    }
+
+    private var name: some View {
+        Text(thread ?? instance)
+            .foregroundStyle(Color.textPrimary)
+            .font(.headline)
+            .lineLimit(1)
+            .truncationMode(.tail)
+    }
+
+    /// One target the capsule's full height for the switcher, and beside it one for each thing that leads elsewhere.
+    /// The notes for the next cycle are the instance's: their button is in Main, whose title is short. In a thread it
+    /// left room for eleven letters of the title.
+    private func phoneTitle(_ row: InstanceRow?, open: @escaping () -> Void) -> some View {
+        let waiting = archived || openWork == nil ? 0 : store.waiting?.byInstance[instance] ?? 0
+        let notes = row == nil || archived || openMain != nil ? 0 : store.pendingNotes[instance]?.count ?? 0
+        return HStack(spacing: 0) {
+            Button(action: open) {
+                VStack(spacing: 0) {
+                    name.minimumScaleFactor(0.85)
+                    if let row, !archived {
+                        Text(ConversationLabels.header(instance: instance, state: row.state, replying: row.replying,
+                                                       inThread: openMain != nil, working: row.brief?.now))
+                            .font(Design.Text.metadata)
+                            .foregroundStyle(Color.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(row.brief?.now == nil ? .middle : .tail)
+                    }
+                }
+                .padding(.leading, Design.Header.titleInset)
+                .padding(.trailing, waiting + notes > 0 ? Design.Space.s4 : Design.Header.titleInset)
+                .frame(maxWidth: .infinity, minHeight: Design.Header.height)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Choose a conversation")
+            if notes > 0 {
+                pendingNotesButton
+                    .font(Design.Text.metadata)
+                    .foregroundStyle(Color.textSecondary)
+                    .padding(.trailing, waiting > 0 ? 0 : Design.Header.titleInset)
+            }
+            if waiting > 0, let openWork {
+                Button { openWork(instance) } label: {
+                    Text(waiting > 99 ? "99+" : "\(waiting)")
+                        .font(Design.Text.metadata.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.brand)
+                        .padding(.horizontal, Design.Space.s4)
+                        .frame(minWidth: 24, minHeight: 24)
+                        .background(Color.brand.opacity(0.14), in: Capsule())
+                        .padding(.trailing, Design.Space.s8)
+                        .frame(minWidth: 40, minHeight: Design.Header.height, alignment: .trailing)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .accessibilityLabel("\(ConversationLabels.waiting(waiting)). Open Work")
             }
         }
     }

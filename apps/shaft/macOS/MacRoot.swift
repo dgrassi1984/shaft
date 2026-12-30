@@ -477,7 +477,12 @@ struct MacChats: View {
             if place != .chat { state.path.removeAll() }
             fitColumns()
         }
-        .onChange(of: state.onScreen(.reminders)) { _, shown in if !shown { model.openReminder = nil } }
+        .onChange(of: state.onScreen(.reminders)) { _, shown in
+            if !shown {
+                model.openReminder = nil
+                model.openReminderSnooze = nil
+            }
+        }
         .onChange(of: columns) { sidebarAsked() }
         .onAppear {
             state.store = store
@@ -575,7 +580,9 @@ struct MacChats: View {
         case .unread:
             UnreadScreen(client: store.client).environment(store)
         case .reminders:
-            RemindersScreen(client: store.client, focus: model.openReminder, openThread: { state.open($0) })
+            @Bindable var model = model
+            RemindersScreen(client: store.client, focus: model.openReminder, snoozeFocus: $model.openReminderSnooze,
+                            openThread: { state.open($0) })
                 .environment(store)
         case .page:
             chat                                 // the Mac shows pages in tabs (TabArea)
