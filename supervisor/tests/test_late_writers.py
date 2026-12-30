@@ -323,6 +323,32 @@ class LateWritersTest(unittest.TestCase):
         broker.closing = False
         t.join(10)
 
+    def test_a_stage_that_starts_as_the_service_stops_is_ended(self):
+        """Bug guarded: it joined the stages after the stop had looked, and outlived the service; and one that failed with
+        an exception of its own counted as a failed test."""
+        started, real, raised = [], subprocess.Popen, []
+
+        def popen(*a, **kw):
+            started.append(real(*a, **kw))
+            self.stopping()
+            return started[0]
+
+        def stage():
+            try:
+                gate._stage("x", ["/bin/sleep", "60"], 60)
+            except UnicodeDecodeError as e:
+                raised.append(e)
+        with mock.patch.object(gate.subprocess, "Popen", side_effect=popen), \
+                mock.patch.object(gate, "_communicate", side_effect=UnicodeDecodeError("utf-8", b"x", 0, 1, "cut")):
+            t = threading.Thread(target=stage, daemon=True)
+            t.start()
+            self.assertTrue(wait_for(lambda: started))
+            self.assertEqual(started[0].wait(10), -signal.SIGKILL)
+            t.join(0.5)
+            self.assertEqual(raised, [])             # held back while the service stops
+            broker.closing = False
+            t.join(10)
+
     def test_a_note_being_written_as_the_service_stops_is_waited_for(self):
         """Bug guarded: a reply had taken what it stopped, and the service ended before its journal said so."""
         at, said = threading.Event(), []

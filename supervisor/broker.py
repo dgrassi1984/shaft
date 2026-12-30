@@ -6136,7 +6136,7 @@ class Broker:
                            "before you run it again",
                 "output": f"stopped: more than {size_text(cap)} came back from {label}; what it did there is not known",
                 "revoked": f"stopped: the operator took {label} back",
-                "ended": f"the connection was ended here, as SHAFT restarts: it may still be running on {label}, so check "
+                "ended": f"the connection was ended on this Mac, as a restart of SHAFT does: it may still be running on {label}, so check "
                          "there before you run it again"}[r.stopped])
         if job["kind"] == "put":
             if r.code != 0:

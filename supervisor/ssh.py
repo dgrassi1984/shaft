@@ -357,11 +357,11 @@ def execute(name: str, grant: dict, command: str, stdin: bytes = b"", timeout: f
     threads = [threading.Thread(target=read, args=(proc.stdout, out), daemon=True),
                threading.Thread(target=read, args=(proc.stderr, err), daemon=True),
                threading.Thread(target=write, daemon=True)]
-    for t in threads:
-        t.start()
     stopped, looked = "", started
     try:
         with going(proc):
+            for t in threads:
+                t.start()
             while True:
                 try:
                     proc.wait(timeout=0.2)
@@ -383,12 +383,13 @@ def execute(name: str, grant: dict, command: str, stdin: bytes = b"", timeout: f
                 os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
         for t in threads:
-            t.join(timeout=5)
+            if t.ident:                          # started
+                t.join(timeout=5)
         for stream in (proc.stdout, proc.stderr):
             stream.close()
     if over.is_set():
         stopped = stopped or "output"
-    if proc.returncode < 0:                      # ssh itself was ended, not by the above: the service stops
+    if proc.returncode < 0:                      # ssh itself was ended, not by the above: a service stop
         stopped = stopped or "ended"
     result = Result(None if stopped else proc.returncode, bytes(out), bytes(err), time.monotonic() - started, stopped)
     if result.code == _SSH_FAILED and (why := _not_connected(name, grant, result.err.decode("utf-8", "replace"))):

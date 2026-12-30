@@ -1508,7 +1508,7 @@ def _end_run(proc: subprocess.Popen, root: Path) -> None:
             _LIVE.pop(proc.pid, None)
 
 
-_TELLING = threading.RLock()     # held from when a reply's thread takes what it stopped until its journal says so
+_telling: list[str] = []         # instances whose reply's thread is taking what it stopped, until their journal says so
 
 
 def end_all_runs() -> None:
@@ -1537,8 +1537,8 @@ def end_all_runs() -> None:
     until = time.monotonic() + 1
     for t in telling:
         t.join(max(0.0, until - time.monotonic()))
-    if _TELLING.acquire(timeout=max(0.0, until - time.monotonic())):     # a reply that was just ending says its own
-        _TELLING.release()
+    while _telling and time.monotonic() < until:     # a reply that was just ending says its own
+        time.sleep(0.02)
     for proc, root in live:
         _end_run(proc, root)
 
@@ -2947,10 +2947,13 @@ def _end_calls(name: str, root: Path, broker) -> None:
     wait_if_stopping()
     try:
         broker.stop_calls()                          # what may take seconds, before the lock
-        with _TELLING:
+        _telling.append(name)                        # before they are taken: end_all_runs finds them, or this
+        try:
             if left := broker.end_calls():
                 log(f"{name}: {len(left)} call(s) still running when the reply or run that asked for them ended, so stopped")
                 _tell_stopped(root, left, "when what I was doing ended")
+        finally:
+            _telling.remove(name)
     except Exception as e:
         log(f"{name}: ending what the reply or run left running failed ({type(e).__name__}: {e})")
     wait_if_stopping()
