@@ -902,10 +902,10 @@ def _opened(held: dict | None, system: str, toolbox: Toolbox, dialogue: list[dic
 
 
 def prepare(cfg, state: State, request: dict, held: dict, client: Client | None = None) -> dict:
-    """Do now what the next spoken reply would do before its first model call, and say nothing: at Talk's opening, and
+    """Do now what the next reply would do before its first model call, and say nothing: at Talk's opening, and
     again while the operator is still speaking (`text`: what was heard so far). The kept prompt is written again only
     when something in it changed, the conversations not written up are read, and memory is searched for the words
-    heard, so the reply finds them ranked (memory._rankings); when nothing is being said yet, the model session is
+    heard, so the reply finds them ranked (memory._rankings); only for voice, before speech starts, the model session is
     opened too (_open). It consumes nothing that is said once (_turn_context).
     Returns the new `held`: one that failed or was stopped half way leaves the old one as it was."""
     held.setdefault("lost", [])  # A failed warm-up leaves its diagnostics for the reply.
@@ -925,7 +925,7 @@ def prepare(cfg, state: State, request: dict, held: dict, client: Client | None 
         if text:
             corrections.closest(state.root, text)
     ready["prepared"] = (ready["asked"], time.monotonic())
-    if not text and client is not None:
+    if request.get("voice") is True and not text and client is not None:
         try:
             _open(cfg, client, toolbox, request, ready)
         except KeyboardInterrupt:     # the operator's message came first: the rest is ready for it
