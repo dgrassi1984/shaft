@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -193,6 +194,40 @@ class GoesOnTest(RunningCycleCase):
         held.along.unreserve()
         held.release()
         self.assertTrue(self.elsewhere(reply=False).startswith("took it"))
+
+    def test_a_reply_finds_said_that_a_cycle_works_beside_it_when_it_gets_the_instance(self):
+        """Bug guarded (review): said a quarter of a second later, the cycle could undo what a quick reply had written."""
+        held = runner._Held("kiln", "live")
+        held.along = alongside.Alongside("kiln", held, live=True)
+        held.acquire(True)
+        said, release = [], held.release
+        with runner.Reply("kiln", alongside.TALKING), mock.patch.object(held, "release", side_effect=lambda: (
+                said.append([(self.root / ".tmp" / n).exists() for n in ("beside", "overlap")]), release())):
+            self.assertTrue(held.along.enter(self.root, os.getpid()))
+        self.assertEqual(said, [[True, True]])
+        self.assertTrue(held.along.come_back())
+        self.assertFalse((self.root / ".tmp" / "beside").exists())
+        held.release()
+
+    def test_with_two_replies_at_once_the_cycle_comes_back_after_the_last(self):
+        for first in (0, 1):
+            with self.subTest(first=first):
+                held = runner._Held("kiln", "live")
+                held.along = alongside.Alongside("kiln", held, live=True)
+                held.acquire(True)
+                replies = [[runner.Reply("kiln", kind) for kind in (alongside.TALKING, "api")] for _ in range(2)]
+                for r in sum(replies, []):
+                    r.__enter__()
+                self.assertTrue(held.along.enter())
+                for r in replies[first]:
+                    r.__exit__(None, None, None)
+                self.assertTrue(alongside.talking("kiln"))
+                self.assertFalse(held.along.come_back())
+                for r in replies[1 - first]:
+                    r.__exit__(None, None, None)
+                self.assertFalse(alongside.talking("kiln"))
+                self.assertTrue(held.along.come_back())
+                held.release()
 
     def test_what_it_changed_in_its_code_is_checked_once_he_is_done_talking(self):
         with runner.Reply("kiln", alongside.TALKING):

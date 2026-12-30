@@ -158,7 +158,7 @@ its talk id): a reply waits for the earlier ones of its thread. Replies to diffe
 them. Voice and Co-work turns, answered by their conversation's warm process, share it the same way. Their starts and settles run one at a time (`runner.settling`); a reply joins the running ones only while the
 code is its approved code (`runner._code_clean`), and one that settles while another still runs leaves the code and
 the core personality to the last to settle (`_settle` `defer_code`), which gates them whole. In the agent, the tools
-that write the mind and each episode take `.tmp/mind-writes.lock` (`state.mind_lock`). Cycles still pause for replies; terminal conversations use the run lock outside this queue. A waiting
+that write the mind and each episode take `.tmp/mind-writes.lock` (`state.mind_lock`). Cycles still pause for replies, except where they go on beside one (below); terminal conversations use the run lock outside this queue. A waiting
 stream names the API thread ahead of it as `waiting: answering in «<title>»`. Each reply logs, once,
 what it waited for and how long (`supervisor.api.Waits`, in `supervisor.log`): the reply ahead of it, the run holding
 the instance (a cycle pausing, a `measure`, another run) and the start-up, for example
@@ -310,7 +310,7 @@ The first typed reply to reuse a process prepared before the request arrived has
 warm process: the instance's agent (`answer --loop`) is started at the conversation's first spoken turn and kept up
 between turns, so its broker, its model session (Codex: one session for the conversation, not one per turn) and its
 memory index stay warm — about 6 s saved per turn in M0. It holds the instance only while a turn runs, exactly as a
-reply in a process of its own does: the run lock, the cycle paused for it, and the reply's checks and commit at its end;
+reply in a process of its own does: the run lock, the cycle paused for it or going on beside it, and the reply's checks and commit at its end;
 between turns cycles run. Its system prompt is kept from turn to turn, so the model session is kept too; it is written
 again (and the model session starts again) only when something it shows changed — goals, facts, digests, self-model,
 personality, skills, drive, improvement plan, last sleep, projects, corrections, open surprises, commitments — or the
@@ -346,8 +346,9 @@ also sends after a minute with nobody talking (it says so first, `VoiceTurn.sile
 the last sign of life, for an app that went away. What each pause cost goes to `.supervisor/pause_timings.jsonl`. The run lock is still held only by the replies and their preparation. A Co-work request
 does the same only while it is being said and answered, and so does a spoken turn that comes with no Talk open. So does a
 typed reply in the apps and the web chat while it is answered (`SHAFT_CYCLES_WHILE_TYPING`): the cycle takes the instance back
-when it ends, and checks then what the reply changed in the code, the config, the core personality or by rewriting the
-journal. The rest of what the reply wrote is committed when the reply ends. A Stop is delivered once the agent has said it read the
+when it ends, and as it settles checks what the reply changed in the code, the config, the core personality or by rewriting
+the journal. The rest of what the reply wrote is committed as the reply ends, or with the next commit when the cycle is
+committing at that moment. A Telegram reply never starts this, but one that overlaps such a reply runs beside the cycle too. A Stop is delivered once the agent has said it read the
 request (`request_taken`), so one sent right after the request is not lost; a request not written yet is not sent. Source: `supervisor/api.py` `VoiceSessions`,
 `supervisor/runner.py` `Warm`, `template/shaft/talk.py` `answer_loop`.
 

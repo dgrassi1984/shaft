@@ -93,7 +93,8 @@ PREPARE_TYPED, _ = knob(
     group="Runs and conversations", services=("api",))
 CYCLES_BESIDE_TYPED, _ = knob(
     "SHAFT_CYCLES_WHILE_TYPING", "on", core.on_off, "an instance's cycle also goes on beside a typed reply in the apps and "
-    "web chat, where SHAFT_CYCLES_WHILE_TALKING lets it; off: it pauses for the reply", group="Runs and conversations",
+    "web chat, where SHAFT_CYCLES_WHILE_TALKING lets it; off: it pauses for the reply, unless the operator also talks with "
+    "the instance", group="Runs and conversations",
     services=("api",))
 LIVE_TEXT, _ = knob(
     "SHAFT_LIVE_TEXT", "on", core.on_off, "show a typed reply in the apps and web chat while the model writes it",
@@ -1375,6 +1376,12 @@ class Handler(BaseHTTPRequestHandler):
         # A typed reply in the apps too: 34 of 237 waited 10 s or more for a cycle to pause, up to 273 s (2026-12-30).
         beside = voice or stream and channel == "web" and CYCLES_BESIDE_TYPED
         aloud = Reply(model, alongside.TALKING) if beside else contextlib.nullcontext()
+
+        def let_go():
+            try:
+                reply.__exit__(None, None, None)
+            finally:                             # left behind, cycles would go beside a reply long over
+                aloud.__exit__(None, None, None)
         try:
             with core.admitting():
                 aloud.__enter__()                # before the reply: a cycle that sees one alone pauses
@@ -1393,9 +1400,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             ticket = self.reply_queue.join(model, title, talk_id)
         except BaseException:
-            reply.__exit__(None, None, None)
-            aloud.__exit__(None, None, None)
             self.live.end(live)
+            let_go()
             raise
         served = threading.Event()               # the handler is done: the answer is kept (rid) and sent
 
@@ -1483,20 +1489,16 @@ class Handler(BaseHTTPRequestHandler):
                             # run it again. A moment: the handler only has the end of the answer left to write.
                             served.wait(SERVED_WAIT_S)
                         finally:
-                            try:
-                                reply.__exit__(None, None, None)
-                            finally:                    # left behind, cycles would go beside a reply long over
-                                aloud.__exit__(None, None, None)
+                            let_go()
                             if warm and voice and not cowork and request.get("answer"):
                                 self._get_ready_again(model, talk_id, request, pick)
 
         try:
             threading.Thread(target=work, daemon=True).start()
         except BaseException:                    # no thread to let go of them
-            reply.__exit__(None, None, None)
-            aloud.__exit__(None, None, None)
             self.reply_queue.leave(model, ticket)
             self.live.end(live)
+            let_go()
             raise
         cid = f"chatcmpl-{uuid.uuid4().hex[:20]}"
         # Only the reply's last step is its answer. Text the model writes before calling a tool ("let me check my

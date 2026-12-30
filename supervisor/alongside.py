@@ -9,6 +9,7 @@ the whole conversation (2026-12-23: 28 and 13 minutes), so a cycle then goes on 
   update, a sleep or a second cycle finds the instance busy;
 - a reply beside it leaves the code, the journal, the core personality and the config lines to it, as it does for
   another reply still running (runner._settle defer_code). The config lines are kept in a file, for the settle that gates;
+- a typed reply in the apps and web chat counts as talking while it is answered (api.CYCLES_BESIDE_TYPED);
 - when nobody talks any more it takes the run lock back and goes on as any cycle;
 - one that ends while he still talks settles its mind at once if no code or config changed, else when he is done. The
   marker is let go only once nothing a reply left to it is unchecked (runner._hand_over, under deferring(name)).
@@ -86,7 +87,7 @@ def allowed(name: str) -> bool:
 
 
 def talking(name: str) -> bool:
-    """The operator is talking with the instance aloud, and its cycle may go on meanwhile."""
+    """The operator is talking with the instance aloud, or a typed reply counts as that, and its cycle may go on."""
     from . import runner
     return any(r.startswith(f"{TALKING}-") for r in runner.replying(name)) and allowed(name)
 
@@ -201,8 +202,10 @@ class Alongside:
     def on(self) -> bool:
         return self.marker is not None
 
-    def enter(self) -> bool:
-        """Go beside the conversation, if there is one: the marker first, then the run lock is let go."""
+    def enter(self, root: Path | None = None, pid: int = 0) -> bool:
+        """Go beside the conversation, if there is one: the marker first, then the run lock is let go. `pid`: its agent,
+        already running in `root`. The reply must find that said when it gets the lock: told a moment later, the cycle
+        could write a file whole from what it had read before a quick reply changed it."""
         with self.mu:
             if self.on:
                 return True
@@ -229,6 +232,8 @@ class Alongside:
                 log(f"{self.name}: its cycle cannot go on beside the conversation: {e}")
                 return False
             _here[self.name] = self
+            if root is not None:
+                self.show(root, pid)
             self.held.release()
         log(f"{self.name}: its cycle goes on while the operator talks with it")
         return True
