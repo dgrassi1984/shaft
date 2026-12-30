@@ -282,8 +282,16 @@ class RereadAndRewriteTest(unittest.TestCase):
                     self.work(path, [first])
                     (self.box.root / new).write_text(EDITED)
                     self.box.begin_step(1)
-                    result = self.box.run("write_file", json.dumps({"path": new, "content": STALE}))
+                    result = self.box.run("write_file", json.dumps({"path": new, "content": STALE, "replace": True}))
                     self.assertTrue(result.startswith("ERROR: not written. "), result)
+
+    def test_what_i_read_before_my_own_write_is_no_longer_the_newest(self):
+        read, _, write = self.calls(NOTES[0])
+        with mock.patch.object(background, "overlapped", return_value=False):       # alone: both writes are made
+            self.work(NOTES[0], [read], "edit", [read, write(MERGED)])
+        self.box.begin_step(1)
+        result = self.box.run("write_file", json.dumps(write(STALE)[1]))            # beside another run: still my version
+        self.assertTrue(result.startswith("wrote"), result)
 
     def test_an_addition_starts_the_count_anew(self):
         read, _, write = self.calls(NOTES[0])
