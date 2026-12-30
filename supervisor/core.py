@@ -1014,6 +1014,30 @@ def _update_tool_settings(name: str, *, expect: dict | None = None, **changes) -
     _modify_tool_settings(name, change)
 
 
+GRANT_ROWS = ("mail", "mail_watch", "gdrive", "gdocs", "apple_reminders", "gchat", "meetings", "shortcuts",
+              "messenger", "calendar", "ssh")
+
+
+def _check_replaced(path: Path, was: dict, now: dict) -> None:
+    """A grant is changed from what was understood of it: one that was not understood would be lost."""
+    for key, old in was.items():
+        if old is None or now.get(key) == old or key == "printing" and old is True:     # True: before printers had names
+            continue
+        wrong = ""
+        if key in GRANT_ROWS:
+            wrong = "" if isinstance(old, list) and all(isinstance(r, dict) for r in old) else "a list of objects"
+        elif key == "printing":
+            wrong = "" if isinstance(old, list) and all(isinstance(r, str) for r in old) else "a list of names"
+        elif key == "shared":
+            wrong = "" if isinstance(old, str) or isinstance(old, list) and all(isinstance(r, (str, dict)) for r in old) \
+                else "a list of folders"
+        elif key in ("browser_tabs", "screen"):
+            never = old.get("never", []) if isinstance(old, dict) else None
+            wrong = "" if isinstance(never, list) and all(isinstance(v, str) for v in never) else "an object"
+        if wrong:
+            raise ToolSettingsError(f"the operator's tool settings cannot be read ({path}: {key} must be {wrong})")
+
+
 def _modify_tool_settings(name: str, change) -> None:
     """Read, change in place (`change(data)`) and write this instance's tool settings under one lock: a change computed
     from what another writer is replacing meanwhile can never land (the read and the write are one step)."""
@@ -1021,7 +1045,10 @@ def _modify_tool_settings(name: str, change) -> None:
     path = SUP_DIR / "tools" / f"{name}.json"
     with config_lock(path):
         data = _read_tool_settings(name)
+        _tools_off(name, data)
+        was = dict(data)
         change(data)
+        _check_replaced(path, was, data)
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{name}-")
         try:

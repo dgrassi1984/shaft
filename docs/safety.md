@@ -151,7 +151,8 @@ The apps grant them too, in Settings → Access and from the composer's + (Folde
 or cycle already running keeps the folders it started with. The next one reads the current grants, including in an
 open conversation. A run refuses to start if the tool settings file cannot be read or its `off` list is malformed.
 The refusal gives the reason in chat. Changes to tool settings require a readable JSON object and leave an unreadable
-file untouched. A missing file starts with empty settings.
+file untouched. A grant whose stored form is not understood is not replaced either. A missing file starts with empty
+settings.
 
 File tools show each folder as `shared/<label>/`, using its folder name and adding `-2`, `-3` and so on for duplicates.
 `run` reads them at their real paths. The grants are kept in `.supervisor/tools/<name>.json`, not in its

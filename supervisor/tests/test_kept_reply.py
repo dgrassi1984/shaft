@@ -1,6 +1,7 @@
 """What a process kept between replies starts each one with (broker.Broker.new_reply)."""
 import contextlib
 import io
+import json
 import tempfile
 import unittest
 from datetime import datetime, timedelta
@@ -135,10 +136,31 @@ class AccessTest(unittest.TestCase):
                     core.tool_access("wisp")
                 with self.assertRaisesRegex(ValueError, "off must be a list of strings"):
                     core.set_tool("wisp", "delegate_coding", False)      # it would forget what else was off
+                with self.assertRaisesRegex(ValueError, "off must be a list of strings"):
+                    core.set_wake_on_messages("wisp", True)              # nor any other change (review)
                 self.assertEqual(path.read_text(), '{"off": ' + value + "}")
         for valid in ('{}', '{"off": null}', '{"off": []}'):
             path.write_text(valid)
             self.assertEqual(core.tool_access("wisp"), (set(), {}))
+
+    def test_a_grant_that_was_not_understood_is_not_replaced(self):
+        """Bug guarded (review): a section of the wrong shape read as no grants, and a new grant took its place."""
+        path = core.SUP_DIR / "tools" / "wisp.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        grant = {"account": "example", "label": "notes"}
+        for section, value, change in (
+                ("mail", grant, lambda: core.set_mail_grants("wisp", core.mail_grants("wisp") + [grant])),
+                ("mail", [grant, "work"], lambda: core.set_mail_grants("wisp", core.mail_grants("wisp") + [grant])),
+                ("shared", {"path": "/example"}, lambda: core.add_shared_folder("wisp", str(self.root))),
+                ("screen", {"on": True, "never": "example"}, lambda: core.set_screen("wisp", "alone", "on")),
+                ("browser_tabs", ["example.com"], lambda: core.set_browser_tabs("wisp", "on"))):
+            with self.subTest(section=section, value=value):
+                path.write_text(text := json.dumps({section: value}))
+                with self.assertRaisesRegex(ValueError, f"{section} must be"):
+                    change()
+                self.assertEqual(path.read_text(), text)
+                core.set_wake_on_messages("wisp", True)                  # another setting keeps it as it is
+                self.assertEqual(json.loads(path.read_text())[section], value)
 
     def test_operator_commands_say_why_settings_cannot_be_read(self):
         """Bug guarded: CLI writes hid the read failure and Telegram reported that a refused wake had started."""
@@ -162,11 +184,14 @@ class AccessTest(unittest.TestCase):
         (core.SUP_DIR / "tools" / "wisp.json").write_text("{")
         b = self.started()
         with mock.patch.object(runner, "Broker", return_value=b), mock.patch.object(b, "start") as start, \
+                mock.patch.object(runner.localmodel, "is_service", return_value=True), \
+                mock.patch.object(runner.localmodel, "ensure") as ensure, \
                 mock.patch.object(runner, "rebuild_env") as rebuild:
             with self.assertRaisesRegex(runner.RunRefused, "tool settings cannot be read"):
                 runner._launch("wisp", self.root, "live", ["live"], None)
         start.assert_not_called()
         rebuild.assert_not_called()
+        ensure.assert_not_called()
 
     def test_refused_trial_stays_pending_and_waits_to_retry(self):
         """Bug guarded: each scheduler pass started a trial worker again for the same unreadable settings."""
