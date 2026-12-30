@@ -33,6 +33,10 @@ struct IOSMeetingsScreen: View {
                         .accessibilityValue(meetingClock(context.date.timeIntervalSince(started)))
                 }
                 if recorder.interrupted { Text("Recording paused by an audio interruption.") }
+                microphone
+                if !recorder.interrupted, let problem = recorder.inputChoiceProblem {       // it says the recording goes on
+                    Text(problem).font(.callout).foregroundStyle(Color.danger)
+                }
                 if let question = recorder.question {
                     MeetingEndQuestionView(question: question, keep: { recorder.keepRecording() },
                                            stop: { recorder.stop() })
@@ -96,5 +100,34 @@ struct IOSMeetingsScreen: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Design.Space.s16)
+    }
+
+    @ViewBuilder private var microphone: some View {
+        let name = recorder.currentInput?.name ?? "Microphone"
+        if recorder.inputs.count > 1 {
+            Menu {
+                ForEach(recorder.inputs) { input in
+                    Button {
+                        recorder.chooseInput(input.id)
+                    } label: {
+                        if input.id == recorder.currentInput?.id {
+                            Label(input.name, systemImage: "checkmark")
+                        } else {
+                            Text(input.name)
+                        }
+                    }
+                }
+            } label: {
+                Label(name, systemImage: "chevron.up.chevron.down")
+                    .touchTarget()
+            }
+            .font(.callout)
+            .tint(Color.brand)
+            .disabled(recorder.interrupted)
+            .accessibilityLabel("Microphone")
+            .accessibilityValue(name)
+        } else {
+            Text(name).font(.callout).foregroundStyle(Color.textSecondary)
+        }
     }
 }

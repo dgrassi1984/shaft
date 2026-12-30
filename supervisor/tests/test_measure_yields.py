@@ -139,7 +139,7 @@ class MeasurementYieldsToRepliesTest(unittest.TestCase):
         runner = self.runner
         root = runner.SUP_DIR / "inst"
         root.mkdir()
-        broker = mock.Mock(handoffs=[], config_writes=[], counts={})
+        broker = mock.Mock(handoffs=[], **{"end_calls.return_value": []}, config_writes=[], counts={})
         got = {}
         with mock.patch.object(runner, "_launch", return_value=(broker, [sys.executable, "-c", "pass"], {})), \
              mock.patch.object(runner, "_snapshot", return_value={}), mock.patch.object(runner, "_reconcile"), \

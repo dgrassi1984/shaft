@@ -364,6 +364,15 @@ struct VoiceEchoTests {
         #expect(turn.state == .speaking)
     }
 
+    /// Found in review: an "a" and the beginning of a word of its own are no "a.m.".
+    @Test func aPieceOfItsOwnAfterAnAIsNoHalfOfTheDay() {
+        var timeline = SpokenTimeline()
+        timeline.started(1, text: "Andiamo a mangiare domani", at: 0)
+        let match = timeline.match(.init(text: "andiamo a m domani", isFinal: true, at: 2, audio: 0...1.8), text: "andiamo a m domani")
+        #expect(match.others == ["m"])
+        #expect(match.strangers.isEmpty, "\(match.strangers)")
+    }
+
     /// Yours stay yours beside its own: other words, words people interrupt with, words it left no place for.
     @Test(arguments: ["la sospendi con", "la no con", "la aspetta con", "la riunione spostala", "riunione lunga con",
                       "hai la riunione lunga con il", "hai la sospendi con il gruppo"])

@@ -1122,12 +1122,15 @@ public final class APIClient: Sendable {
     }
 
     /// With `meeting`, only that meeting's events are taken: another meeting's or chat's stay queued for their own push.
-    func pushLatest(instance: String?, meeting: String?, reminder: String? = nil, approval: String? = nil)
+    /// `event`, the push's own, narrows it to that one; an older server ignores it.
+    func pushLatest(instance: String?, meeting: String?, reminder: String? = nil, approval: String? = nil,
+                    event: String? = nil)
         async throws -> PushLatest {
-        let query = approval.map { [URLQueryItem(name: "approval", value: $0)] }
+        var query = approval.map { [URLQueryItem(name: "approval", value: $0)] }
             ?? meeting.map { [URLQueryItem(name: "meeting", value: $0)] }
             ?? reminder.map { [URLQueryItem(name: "reminder", value: $0)] }
             ?? instance.map { [URLQueryItem(name: "instance", value: $0)] } ?? []
+        if let event { query.append(URLQueryItem(name: "event", value: event)) }
         return try await get("/app/v1/push/latest", query: query)
     }
 

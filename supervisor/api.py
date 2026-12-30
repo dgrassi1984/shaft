@@ -91,10 +91,8 @@ TYPED_SESSION_IDLE_S, _ = knob(
 PREPARE_TYPED, _ = knob(
     "SHAFT_PREPARE_TYPED", "on", core.on_off, "prepare a typed session while the operator writes in the apps",
     group="Runs and conversations", services=("api",))
-# Off: beside a cycle, a code change a reply made is tested with the cycle's at its end, and one failure undoes both. On by
-# default only once the reply's own part is then tested by itself.
 CYCLES_BESIDE_TYPED, _ = knob(
-    "SHAFT_CYCLES_WHILE_TYPING", "off", core.on_off, "an instance's cycle also goes on beside a typed reply in the apps and "
+    "SHAFT_CYCLES_WHILE_TYPING", "on", core.on_off, "an instance's cycle also goes on beside a typed reply in the apps and "
     "web chat, where SHAFT_CYCLES_WHILE_TALKING lets it; off: it pauses for the reply, unless the operator also talks with "
     "the instance", group="Runs and conversations",
     services=("api",))
@@ -871,6 +869,14 @@ def _note(ev: dict) -> str | None:
     return None
 
 
+def no_answer(ended: dict) -> str:
+    """Explain why the reply stopped before answering."""
+    if ended.get("ended_by") == "repeating":
+        return ("I stopped before I could answer: I kept making the same request and got nowhere. "
+                "Ask me again, or tell me what to do differently.")
+    return "I stopped before I could answer: I ran out of steps. Ask me to go on."
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "shaft-api/1"
     reply_queue = ReplyQueue()
@@ -1376,7 +1382,8 @@ class Handler(BaseHTTPRequestHandler):
         # beside it. Co-work let go of it as the request was sent, and its replies waited up to 133 s for the cycle's
         # settle (2026-12-23, #419). A registration of its own: the holds are the conversation's, not one turn's.
         # A typed reply in the apps too: 34 of 237 waited 10 s or more for a cycle to pause, up to 273 s (2026-12-30).
-        beside = voice or stream and channel == "web" and CYCLES_BESIDE_TYPED
+        # Only where its own code knows of it: until its template is updated (while it is idle), its cycle pauses.
+        beside = voice or stream and channel == "web" and CYCLES_BESIDE_TYPED and runner.knows_beside(model)
         aloud = Reply(model, alongside.TALKING) if beside else contextlib.nullcontext()
 
         def let_go():
@@ -1604,6 +1611,11 @@ class Handler(BaseHTTPRequestHandler):
                     narrated()
                 if t == "turn_end":
                     ended = ev
+                    if step and ev.get("ended_by") == "repeating":   # said before a call that was not run: no answer
+                        narrated()
+                        if working:
+                            event(type="said", text=working)
+                            working = ""
                     if step:
                         event(type="step_end", answer=True)
                     content, step = step, []
@@ -1640,7 +1652,7 @@ class Handler(BaseHTTPRequestHandler):
                 if stream:
                     self.wfile.write(_chunk(cid, model, {"content": "".join(step)}))
             if not content and not error and ended and ended.get("ended_by") not in (None, "answer"):
-                content = [f"(no answer: the reply stopped after {ended.get('steps')} steps — {ended['ended_by']})"]
+                content = [no_answer(ended)]
                 if stream:
                     self.wfile.write(_chunk(cid, model, {"content": content[0]}))
             spent = self._timed(model, title, talk_id, channel, timing, answered=bool(content) and not error,

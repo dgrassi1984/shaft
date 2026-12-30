@@ -1539,6 +1539,9 @@ class ReplyIdentityTest(unittest.TestCase):
 
 
 class MarkdownTest(unittest.TestCase):
+    def test_table_separators_alone_are_text(self):
+        self.assertEqual(telegram.to_html("|---|\n|---|"), "|---|\n|---|")
+
     def test_blocks(self):
         md = ("## Findings\n\n- first\n  - nested *it*\n- [x] done\n\n> quoted **b**\n> two\n\n"
               "| model | success |\n|---|---:|\n| mimo | 86% |\n\n```python\nif a < b:\n    x = '<ok>'\n```\n---")

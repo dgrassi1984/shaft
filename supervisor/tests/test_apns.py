@@ -411,7 +411,7 @@ class APNsTest(unittest.TestCase):
                 mock.patch.object(web, "devices", return_value={"phone": {}}), \
                 mock.patch.object(apns, "_wake"):
             self.assertEqual(web_alerts.forward_new(), 1)
-            self.assertEqual(webpush.take("phone"), [{"title": "SHAFT digest (1)", "body": "tundra: held",
+            self.assertEqual(webpush.take("phone"), [{"event": mock.ANY, "title": "SHAFT digest (1)", "body": "tundra: held",
                 "url": "/overview", "tag": "shaft-digest-held.md", "cid": None}])
             self.assertEqual(web_alerts.forward_new(), 0)
 
@@ -432,7 +432,7 @@ class APNsTest(unittest.TestCase):
             self.assertFalse((self.sup / "push-digest.json").exists())
             clock.now.return_value = datetime(2026, 11, 7, 12)
             self.assertEqual(web_alerts.forward_new(), 1)
-            self.assertEqual(webpush.take("phone"), [{"title": "SHAFT digest (1)", "body": "tundra: held",
+            self.assertEqual(webpush.take("phone"), [{"event": mock.ANY, "title": "SHAFT digest (1)", "body": "tundra: held",
                 "url": "/overview", "tag": "shaft-digest-held.md", "cid": None}])
             self.assertEqual(web_alerts.forward_new(), 0)
 
@@ -488,7 +488,7 @@ class APNsTest(unittest.TestCase):
         webpush.log.assert_called_once_with(f"web: {reason}")
         self.assertNotIn("phone", webpush._queue())
         for device in ("both", "web"):
-            self.assertEqual(webpush.take(device), [EVENT])
+            self.assertEqual(webpush.take(device), [{**EVENT, "event": mock.ANY}])
 
     def test_missing_config_turns_push_off_and_logs_without_dropping_token(self):
         self.register()
@@ -536,9 +536,9 @@ class APNsTest(unittest.TestCase):
             self.assertEqual(webpush.notify(EVENT, skip={"watch"}), ["both", "phone", "web"])
         self.assertEqual(set(web.call_args[0][0]), {"web", "both"})
         self.assertEqual(set(native.call_args[0][0]), {"phone", "both"})
-        self.assertEqual(native.call_args[0][1], EVENT)
+        self.assertEqual(native.call_args[0][1], {**EVENT, "event": mock.ANY})
         for device in ("both", "phone", "web"):
-            self.assertEqual(webpush.take(device), [EVENT])
+            self.assertEqual(webpush.take(device), [{**EVENT, "event": mock.ANY}])
         self.assertEqual(webpush.take("watch"), [webpush.NOTHING])
         self.assertNotIn("revoked", apns.devices())
         self.assertNotIn("revoked", webpush.subscriptions())
