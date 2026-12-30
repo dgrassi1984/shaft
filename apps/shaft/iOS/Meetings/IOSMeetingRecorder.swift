@@ -22,6 +22,9 @@ final class IOSMeetingRecorder {
     private var claimProblem: String?
     var started: Date? { capture.started }
     var interrupted: Bool { capture.interrupted }
+    var inputs: [MeetingInput] { capture.inputs }
+    var currentInput: MeetingInput? { capture.currentInput }
+    var inputChoiceProblem: String? { capture.inputChoiceProblem }
     /// The microphone's level while recording (0–1), polled by the meter.
     var level: Float { capture.level }
     var question: MeetingEndQuestion? { capture.question }
@@ -111,6 +114,8 @@ final class IOSMeetingRecorder {
     }
 
     func stop() { capture.stop() }
+
+    func chooseInput(_ id: String) { capture.chooseInput(id) }
 
     func keepRecording() { capture.keepRecording() }
 

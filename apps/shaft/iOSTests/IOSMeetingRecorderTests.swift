@@ -6,7 +6,16 @@ import SHAFTKit
 @MainActor
 struct IOSMeetingRecorderTests {
     private final class Audio: IOSMeetingAudio {
+        static let builtIn = MeetingInput(id: "built-in", name: "Example microphone")
+        static let usb = MeetingInput(id: "usb", name: "USB microphone")
         var onEvent: ((IOSMeetingAudioEvent) -> Void)?
+        var inputs = [Audio.builtIn]
+        var currentInput: MeetingInput? = Audio.builtIn
+        var selections: [String] = []
+        /// iOS takes a choice as a wish.
+        var grants = true
+        var starts = 0
+        var stops = 0
         var canResume = true
         var resumeAttempts = 0
         var currentTime: TimeInterval = 0
@@ -20,7 +29,14 @@ struct IOSMeetingRecorderTests {
         func start(at url: URL) throws -> String {
             try Data("before".utf8).write(to: url)
             file = url
-            return "Example microphone"
+            starts += 1
+            return currentInput?.name ?? "Microphone"
+        }
+
+        func select(_ id: String) throws {
+            selections.append(id)
+            guard let input = inputs.first(where: { $0.id == id }) else { throw CocoaError(.fileNoSuchFile) }
+            if grants { currentInput = input }
         }
 
         func writePlayableAudio() throws {
@@ -46,7 +62,10 @@ struct IOSMeetingRecorderTests {
             return true
         }
 
-        func stop() { file = nil }
+        func stop() {
+            stops += 1
+            file = nil
+        }
     }
 
     @MainActor
@@ -218,16 +237,177 @@ struct IOSMeetingRecorderTests {
         #expect(fixture.audioUse.claim(.voice))
     }
 
+    @Test func choosingAMicrophoneKeepsRecordingAndMarksTheSidecar() async throws {
+        let fixture = Fixture()
+        let recorder = fixture.recorder
+        fixture.audio.inputs.append(Audio.usb)
+        await recorder.start()
+        #expect(recorder.inputs == [Audio.builtIn, Audio.usb])
+        #expect(recorder.currentInput == Audio.builtIn)
+
+        fixture.audio.currentTime = 4
+        recorder.chooseInput(Audio.usb.id)
+        fixture.audio.onEvent?(.routeChanged(disconnected: false, recording: true))
+
+        #expect(recorder.started != nil)
+        #expect(fixture.audio.starts == 1)
+        #expect(fixture.audio.stops == 0)
+        #expect(fixture.audio.resumeAttempts == 0)
+        #expect(recorder.currentInput == Audio.usb)
+        #expect(recorder.problem == nil)
+        #expect(recorder.inputChoiceProblem == nil)
+        let sidecar = try fixture.sidecar()
+        recorder.stop()
+        #expect(sidecar["input_device"] as? String == Audio.usb.name)
+        #expect(sidecar["problems"] as? [String] == [])
+        let gaps = try #require(sidecar["gaps"] as? [[String: Any]])
+        #expect(gaps.count == 1)
+        #expect(gaps.first?["start"] as? Double == 4)
+        #expect(gaps.first?["end"] as? Double == 4)
+        #expect(gaps.first?["reason"] as? String == "Microphone changed to USB microphone")
+    }
+
+    @Test func aFailedMicrophoneChoiceSaysRecordingContinues() async throws {
+        let fixture = Fixture()
+        let recorder = fixture.recorder
+        await recorder.start()
+
+        recorder.chooseInput(Audio.usb.id)
+
+        #expect(recorder.started != nil)
+        #expect(fixture.audio.stops == 0)
+        #expect(recorder.currentInput == Audio.builtIn)
+        #expect(recorder.inputChoiceProblem?.contains("Recording continues.") == true)
+        recorder.stop()
+        #expect(try fixture.sidecar()["problems"] as? [String] == [])
+    }
+
+    @Test func pluggingInAMicrophoneRefreshesTheRouteWithoutAProblem() async throws {
+        let fixture = Fixture()
+        let recorder = fixture.recorder
+        await recorder.start()
+
+        fixture.audio.inputs.append(Audio.usb)
+        fixture.audio.currentInput = Audio.usb
+        fixture.audio.onEvent?(.routeChanged(disconnected: false, recording: true))
+
+        #expect(recorder.started != nil)
+        #expect(recorder.inputs == [Audio.builtIn, Audio.usb])
+        #expect(recorder.currentInput == Audio.usb)
+        #expect(recorder.problem == nil)
+        #expect(recorder.inputChoiceProblem == nil)
+        recorder.stop()
+        let sidecar = try fixture.sidecar()
+        #expect(sidecar["input_device"] as? String == Audio.usb.name)
+        #expect(sidecar["problems"] as? [String] == [])
+        let gaps = try #require(sidecar["gaps"] as? [[String: Any]])
+        #expect(gaps.first?["reason"] as? String == "Microphone changed to USB microphone")
+    }
+
+    /// Review 2026-12-30: a microphone unplugged during a phone call ended the meeting instead of waiting for the call.
+    @Test func aMicrophoneUnpluggedDuringACallDoesNotEndTheMeeting() async throws {
+        let fixture = Fixture()
+        let recorder = fixture.recorder
+        await recorder.start()
+        fixture.audio.onEvent?(.interrupted)
+        fixture.audio.onEvent?(.routeChanged(disconnected: true, recording: false))
+        #expect(recorder.started != nil)
+        #expect(recorder.interrupted)
+        recorder.stop()
+    }
+
+    @Test func aRecorderStoppedByAnyInputChangeIsSaid() async throws {
+        let fixture = Fixture()
+        let recorder = fixture.recorder
+        await recorder.start()
+        fixture.audio.onEvent?(.routeChanged(disconnected: false, recording: false))
+        #expect(recorder.started == nil)
+        #expect(recorder.problem?.contains("stopped recording after the input changed") == true)
+    }
+
+    private func capture(_ fixture: Fixture) -> DeviceMeetingCapture {
+        fixture.audio.inputs.append(Audio.usb)
+        fixture.audio.grants = false
+        return DeviceMeetingCapture(audio: fixture.audio, folder: fixture.folder, retryInterval: .milliseconds(10),
+                                    choiceCheck: .milliseconds(20), defaults: fixture.defaults)
+    }
+
+    private func wait(_ condition: () -> Bool) async throws {
+        for _ in 0..<500 where !condition() { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(condition())
+    }
+
+    /// Review 2026-12-30: the sentence stayed for the rest of the meeting when iOS granted the choice late.
+    @Test func aChoiceNotGrantedIsSaidUntilTheMicrophoneChanges() async throws {
+        let fixture = Fixture()
+        let capture = capture(fixture)
+        await capture.start()
+        capture.chooseInput(Audio.usb.id)
+        #expect(capture.inputChoiceProblem == nil)
+        try await wait { capture.inputChoiceProblem != nil }
+        #expect(capture.inputChoiceProblem?.contains(Audio.builtIn.name) == true)
+
+        fixture.audio.currentInput = Audio.usb
+        fixture.audio.onEvent?(.routeChanged(disconnected: false, recording: true))
+        #expect(capture.inputChoiceProblem == nil)
+        #expect(capture.currentInput == Audio.usb)
+        capture.stop()
+    }
+
+    @Test func aCallPutsOffTheCheckOfAChoice() async throws {
+        let fixture = Fixture()
+        fixture.audio.canResume = false
+        let capture = capture(fixture)
+        await capture.start()
+        capture.chooseInput(Audio.usb.id)
+        fixture.audio.onEvent?(.interrupted)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(capture.inputChoiceProblem == nil)
+        fixture.audio.canResume = true
+        try await wait { capture.inputChoiceProblem != nil }
+        #expect(!capture.interrupted)
+        capture.stop()
+    }
+
+    @Test func aDisconnectionIsNoLongerShownOnceAnotherMicrophoneIsUsed() async throws {
+        let fixture = Fixture()
+        let recorder = fixture.recorder
+        await recorder.start()
+        fixture.audio.onEvent?(.routeChanged(disconnected: true, recording: true))
+        #expect(recorder.problem != nil)
+        fixture.audio.currentInput = Audio.usb
+        fixture.audio.onEvent?(.routeChanged(disconnected: false, recording: true))
+        #expect(recorder.problem == nil)
+        recorder.stop()
+        #expect((try fixture.sidecar()["problems"] as? [String])?.count == 1)
+    }
+
+    @Test func choosingAMicrophoneOutsideARecordingDoesNothing() {
+        let fixture = Fixture()
+        let recorder = fixture.recorder
+        fixture.audio.inputs.append(Audio.usb)
+
+        recorder.chooseInput(Audio.usb.id)
+
+        #expect(fixture.audio.selections.isEmpty)
+        #expect(recorder.currentInput == nil)
+        #expect(recorder.inputChoiceProblem == nil)
+    }
+
     @Test(arguments: [true, false])
     func inputLossKeepsRecordingOnlyWhenTheMicrophoneIsStillRecording(stillRecording: Bool) async throws {
         let fixture = Fixture()
         let recorder = fixture.recorder
         await recorder.start()
         fixture.audio.currentTime = 4
-        fixture.audio.onEvent?(.routeChanged(input: "Built-in Microphone", recording: stillRecording))
+        fixture.audio.currentInput = MeetingInput(id: "fallback", name: "Built-in Microphone")
+        fixture.audio.onEvent?(.routeChanged(disconnected: true, recording: stillRecording))
 
         #expect((recorder.started != nil) == stillRecording)
-        if stillRecording { recorder.stop() }
+        if stillRecording {
+            #expect(recorder.problem == "Audio input disconnected. Current input: Built-in Microphone.")
+            recorder.stop()
+        }
         let sidecar = try fixture.sidecar()
         #expect(sidecar["input_device"] as? String == "Built-in Microphone")
         let problems = try #require(sidecar["problems"] as? [String])
@@ -761,7 +941,8 @@ struct IOSMeetingRecorderTests {
         fixture.defaults.set(1, forKey: MeetingEndRules.longestKey)
         let recorder = fixture.recorder
         await recorder.start()
-        fixture.audio.onEvent?(.routeChanged(input: "iPhone Microphone", recording: true))
+        fixture.audio.currentInput = MeetingInput(id: "iphone", name: "iPhone Microphone")
+        fixture.audio.onEvent?(.routeChanged(disconnected: true, recording: true))
         for _ in 0..<185 {
             fixture.time.addTimeInterval(20)
             recorder.sampleWatch(at: fixture.time)

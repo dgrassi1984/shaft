@@ -46,9 +46,22 @@ final class MeetingRecorder {
     /// The inputs connected now, and the system default's name, kept current as devices come and go.
     private(set) var microphones: [MeetingMicrophone] = []
     private(set) var defaultMicrophoneName: String?
-    /// The microphone the next recording uses, by UID; nil is the system default input. Kept across launches.
+    /// The microphone recordings start from, by UID; nil is the system default input. Kept across launches.
     private(set) var microphoneUID: String?
     @ObservationIgnored private(set) var microphoneName: String?
+    /// The microphone chosen for the recording under way (nil: the system default): it starts as `microphoneUID` and a
+    /// change is for this recording only, so a meeting moved to the speakers does not move the next one.
+    private(set) var recordingChoice: String?
+    @ObservationIgnored private var recordingChoiceName: String?
+    /// Nothing is being recorded now, though the recording is under way.
+    var isPaused: Bool { isRecording && liveWarnings["device"] != nil }
+    /// What the operator must know about the microphone now, during a call: `MeetingMicrophonePrompter` shows it.
+    var microphoneAlert: MeetingMicrophoneAlert? { alerts.shown }
+    private var alerts = MeetingMicrophoneAlerts()
+    @ObservationIgnored private var reminder: Task<Void, Never>?
+    /// Silent microphones already told in this recording: one muted on purpose is not told again.
+    @ObservationIgnored private var toldSilent: Set<String> = []
+    @ObservationIgnored private var recordingUID: String?
     /// The input the current recording is from, and why it is not the chosen one (kept apart from `warning`, which
     /// the capture may overwrite while recording).
     private(set) var recordingFrom: String?
@@ -122,7 +135,12 @@ final class MeetingRecorder {
         microphoneUID = defaults.string(forKey: Self.microphoneUIDKey)
         microphoneName = defaults.string(forKey: Self.microphoneNameKey)
         refreshMicrophones()
-        MeetingMicrophones.observe { [weak self] in Task { @MainActor in self?.refreshMicrophones() } }
+        MeetingMicrophones.observe { [weak self] output in
+            Task { @MainActor in
+                self?.capture?.devicesChanged(output: output)
+                self?.refreshMicrophones()
+            }
+        }
     }
 
     /// Choose the microphone for the next recording (nil: the system default).
@@ -136,7 +154,78 @@ final class MeetingRecorder {
 
     /// The Meeting menu's microphone entries after System Default.
     var microphoneEntries: [MeetingMicrophone] {
-        MeetingMicrophones.menuEntries(saved: microphoneUID, savedName: microphoneName, available: microphones)
+        MeetingMicrophones.menuEntries(saved: selectedMicrophone, savedName: isRecording ? recordingChoiceName : microphoneName,
+                                       available: microphones)
+    }
+
+    /// The menu's choice: for the recording under way, or for the next ones.
+    var selectedMicrophone: String? { isRecording ? recordingChoice : microphoneUID }
+
+    func selectMicrophone(_ uid: String?) {
+        guard isRecording else { return chooseMicrophone(uid) }
+        nameChoice(uid)
+        capture?.choose(uid)
+        #if DEBUG
+        if capture == nil { recordingFrom = microphones.first { $0.uid == uid }?.name ?? defaultMicrophoneName }
+        #endif
+    }
+
+    private func nameChoice(_ uid: String?) {
+        if uid != recordingChoice || uid == nil { recordingChoiceName = microphones.first { $0.uid == uid }?.name }
+        recordingChoice = uid
+    }
+
+    /// OK in the window. A recording still paused says so again after a minute; a microphone muted on purpose does not.
+    func dismissMicrophoneAlert() {
+        reminder?.cancel()
+        guard alerts.dismiss() else { return }
+        reminder = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(60)) } catch { return }
+            self?.alerts.remind()
+        }
+    }
+
+    private func clearAlerts() {
+        reminder?.cancel()
+        alerts = MeetingMicrophoneAlerts()
+    }
+
+    #if DEBUG
+    func pinMicrophoneAlert(_ alert: MeetingMicrophoneAlert?) { alerts.pin(alert) }
+    #endif
+
+    /// The capture moved to another microphone, or a choice was refused.
+    private func inputChanged(_ change: MeetingInputChange) {
+        guard isRecording else { return }
+        nameChoice(change.chosenUID)
+        recordingUID = change.microphone.uid
+        recordingFrom = change.microphone.name
+        guard change.cause != .refreshed else { return }
+        inputNotice = nil
+        // The operator's own choice shows where the microphone is named; a change SHAFT made is told, also when it
+        // followed the Mac's settings or a microphone that came back.
+        let to = change.microphone.name
+        switch change.cause {
+        case .disconnected(let old): alerts.switched(to: to, why: "\(old) disconnected.")
+        case .stoppedSending(let old): alerts.switched(to: to, why: "\(old) stopped sending audio.")
+        case .defaultChanged: alerts.switched(to: to, why: "The Mac's default microphone changed.")
+        case .reconnected: alerts.switched(to: to, why: "The microphone you chose is connected again.")
+        case .chosen: alerts.chosen()
+        case .refreshed: break
+        }
+    }
+
+    private func captureWarned(_ cause: String, _ message: String?) {
+        guard isRecording else { return }
+        liveWarnings[cause] = message
+        switch cause {
+        case "device": alerts.pause(message)
+        case "switch": alerts.refuse(message)
+        case "mic":
+            guard message != nil else { return alerts.silent(nil) }
+            if toldSilent.insert(recordingUID ?? "").inserted { alerts.silent(recordingFrom ?? "The microphone") }
+        default: break
+        }
     }
 
     func refreshMicrophones() {
@@ -169,6 +258,8 @@ final class MeetingRecorder {
         liveWarnings = [:]
         stopWarning = nil
         stoppedBecause = nil
+        clearAlerts()
+        toldSilent = []
         guard await AVCaptureDevice.requestAccess(for: .audio) else {
             phase = .failed("SHAFT may not use the microphone: allow it in System Settings → Privacy & Security → Microphone.")
             return
@@ -180,17 +271,31 @@ final class MeetingRecorder {
             let stamp = Self.stamp.string(from: Date()) + "-" + UUID().uuidString.prefix(8).lowercased()
             let url = folder.appending(path: "\(stamp).\(Self.recordingExtension)")
             refreshMicrophones()
-            let input = MeetingMicrophones.resolve(saved: microphoneUID, savedName: microphoneName, available: microphones)
-            let capture = MeetingCapture(online: online, url: url, stallSeconds: 20, inputUID: input.uid)
-            capture.onWarning = { [weak self] cause, message in
-                Task { @MainActor in self?.liveWarnings[cause] = message }
+            let capture = MeetingCapture(online: online, url: url, stallSeconds: 20, inputUID: microphoneUID)
+            // Only the recording under way is listened to: a word from the one before can arrive late.
+            capture.onWarning = { [weak self, weak capture] cause, message in
+                Task { @MainActor in
+                    if let self, let capture, self.capture === capture { self.captureWarned(cause, message) }
+                }
+            }
+            capture.onInput = { [weak self, weak capture] change in
+                Task { @MainActor in
+                    if let self, let capture, self.capture === capture { self.inputChanged(change) }
+                }
             }
             try capture.start()
             self.capture = capture
             file = url
             holdSleep(true)
-            recordingFrom = capture.inputName
-            inputNotice = input.warning ?? capture.inputFallback
+            let used = capture.control.sync { capture.live?.microphone }
+            recordingFrom = used?.name
+            recordingUID = used?.uid
+            recordingChoice = microphoneUID
+            recordingChoiceName = microphoneName
+            inputNotice = used.flatMap { used in
+                MeetingMicrophones.notice(saved: microphoneUID, savedName: microphoneName,
+                                          connected: microphones.contains { $0.uid == microphoneUID }, recordingFrom: used)
+            }
             let started = Date()
             phase = .recording(started: started, online: online)
             startClock(from: started)
@@ -228,6 +333,9 @@ final class MeetingRecorder {
         recordingTimer = nil
         recordedSeconds = 0
         pretendLevels = online == nil ? nil : (0.55, 0.35)
+        recordingFrom = online == nil ? nil : microphones.first?.name ?? "MacBook Pro Microphone"
+        recordingChoice = nil
+        clearAlerts()
         guard let online else { return phase = .idle }
         let started = Date().addingTimeInterval(-elapsed)
         phase = .recording(started: started, online: online)
@@ -265,7 +373,9 @@ final class MeetingRecorder {
         holdSleep(false)
         IOSAudioUse.shared.release(.meeting)
         recordingFrom = nil
+        recordingUID = nil
         inputNotice = nil
+        clearAlerts()
         phase = .idle
         recordingTimer?.invalidate()
         recordingTimer = nil
