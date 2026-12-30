@@ -5,6 +5,7 @@ Every tool takes JSON arguments and returns text. A failing tool returns
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -193,6 +194,11 @@ MIND_WRITES = frozenset({"write_file", "append_file", "remember", "retire_fact",
                          "update_self_model", "update_personality", "commit_to"})
 
 
+# The writes that replace what I may have read, or make a deleted document again (Toolbox._doc_moved, _moved_beside).
+CHECKED_WRITES = frozenset({"write_file", "append_file", "rewrite_facts", "update_self_model", "update_personality"})
+WHOLE_IN_PROMPT = ("memory/facts.md", "self/self.md", "self/personality.md")
+
+
 def completed(entries: list[dict], plugins: dict) -> list[str]:
     """At most eight successful state-changing calls, with bounded argument summaries from the log alone."""
     from . import surprises   # imported here: surprises reads episodes, which this module's callers write
@@ -239,12 +245,14 @@ class Toolbox:
         self.remote = self._discover_broker()
         self.stepping = self.together = False     # the agent loop runs my calls; several of them in one answer (begin_step)
         self.just_read: dict[str, tuple[str, int | None]] = {}    # file -> digest, when: read in this answer (_saw)
+        self.parts: dict[str, tuple[str, int]] = {}      # a long file read in parts -> its digest, how far I have read
         self.told: dict[str, int] = {}        # such a file, a write of this version refused -> calls of this answer since
-        self.gone = False                     # a write refused because the document was deleted: right if asked again
+        self.gone: dict[str, int] = {}        # a deleted document, a write of it refused -> calls of this answer since
         self.began, self.paused_at = time.time_ns(), 0        # when I last waited for a conversation: it may have written
         self.log: list[dict] = []
         self.read_at: dict[str, int] = {}     # such a file outside notes/docs/ -> when I read it (background.overlapped)
         self.docs_seen: dict[str, str] = {}   # file -> its digest when I last read or wrote it in this run
+        self.cycles_inbox: set[str] = set()  # inbox messages this reply was told my running cycle has (background.at_work)
         self.shown: list[Path] = []       # images view_image showed, for the agent loop to send after the results
         self.commit_source = ""           # "cycle" or "talk" where commit_to is offered (COMMITMENTS on), else ""
         self.commit_talk_id = ""   # the conversation open now: what makes a promise there one to the operator
@@ -399,8 +407,7 @@ class Toolbox:
         builtin = getattr(self, f"_t_{name}", None)
         if builtin and name in {t["function"]["name"] for t in self._builtins()}:
             if name in MIND_WRITES:     # in line with my other replies' writes (state.mind_lock)
-                from .state import mind_lock
-                with mind_lock(self.root):
+                with self.my_change():
                     return builtin(**args)
             return builtin(**args)
         if name in self.plugins:
@@ -462,19 +469,18 @@ class Toolbox:
         target = self._path(path)
         data = target.read_bytes()
         offset = int(offset)
-        if self._is_doc(target):
-            digest, key = hashlib.sha256(data).hexdigest(), str(target)
-            if offset == 0:
-                self._saw(key, digest)
-            elif self.just_read.get(key, (self.docs_seen.get(key, digest),))[0] != digest:   # two pages of two versions are no version at all
+        digest, key, at = hashlib.sha256(data).hexdigest(), str(target), time.time_ns()
+        if self._is_doc(target) and offset != 0:   # two pages of two versions are no version at all
+            start = (self.parts.get(key) or self.just_read.get(key) or (self.docs_seen.get(key, digest),))[0]
+            if start != digest:
                 return f"ERROR: {path} changed since you read its start: read it again from offset 0."
-        elif offset == 0:
-            self._saw(str(target), hashlib.sha256(data).hexdigest(), time.time_ns())
         text = data.decode(errors="replace").replace("\r\n", "\n").replace("\r", "\n")   # as read_text
         offset = max(0, len(text) + offset if offset < 0 else offset)   # a negative offset reads the tail
-        if len(text) - offset <= MAX_RESULT_CHARS:
+        whole = len(text) - offset <= MAX_RESULT_CHARS
+        end = len(text) if whole else offset + MAX_RESULT_CHARS - READ_MARKER_ROOM
+        self._read_to(key, digest, offset, end, len(text), at)
+        if whole:
             return text[offset:] or "(empty)"
-        end = offset + MAX_RESULT_CHARS - READ_MARKER_ROOM
         return (text[offset:end] + f"\n[… {len(text) - end} more characters; read_file({path!r}, offset={end})]")
 
     def begin_step(self, calls: int, goes_on: bool = False) -> bool:
@@ -487,8 +493,9 @@ class Toolbox:
             seen = [key for key, n in self.told.items() if n > GOES_ON_LIMIT]
         else:
             seen = list(self.just_read)
-        told = any(key in self.told for key in seen) or (self.gone and not goes_on)
-        self.gone = self.gone and goes_on
+        gone = {key: n + 1 for key, n in self.gone.items() if goes_on and n < GOES_ON_LIMIT}
+        told = any(key in self.told for key in seen) or len(gone) < len(self.gone)     # deleted: right if asked again
+        self.gone = gone
         for key in seen:
             self.docs_seen[key], at = self.just_read.pop(key)
             self.told.pop(key, None)
@@ -497,15 +504,34 @@ class Toolbox:
         self.stepping, self.together = True, calls > 1 or (goes_on and self.together)
         return told
 
+    def _read_to(self, key: str, digest: str, start: int, end: int, size: int, at: int) -> None:
+        """I read this version from `start` to `end`. It counts as read once I have all of it, from its start on: a long
+        file's first part counted as the whole, and an edit further down was overwritten unseen."""
+        if digest not in (self.docs_seen.get(key), (self.just_read.get(key) or ("",))[0]):
+            had, to = self.parts.setdefault(key, (digest, 0))      # a look at its end leaves a trace too
+            if had != digest:            # an older one, never read whole, is still what I may write from
+                self.docs_seen.setdefault(key, "")
+                self.read_at.setdefault(key, self.began)
+            to = max(to, end) if had == digest and start <= to else end if start == 0 else None
+            if to is None:             # a look further on: what I have of its start stays as it was
+                return
+            if to < size:
+                self.parts[key] = digest, to
+                return
+        elif start:
+            return
+        self._saw(key, digest, at)
+
     def _saw(self, key: str, digest: str, at: int | None = None) -> None:
         """I read this version. A rewrite in the same answer was chosen before the read came back: a cycle asked for a
         note and for its rewrite at once, and an edit a reply had made in between was lost as if seen. So a version
         other than the one I knew counts from the next answer on. The first version I read counts at once when the
         calls come one by one: a script may read a file and rewrite it from what it read."""
+        self.parts.pop(key, None)
         known = self.docs_seen.get(key)
         if self.just_read.get(key, (digest,))[0] != digest:
             self.told.pop(key, None)       # I was told of an older version
-        if self.stepping and known != digest and (self.together or known is not None):
+        if self.stepping and known != digest and (self.together or known is not None or key in self.gone):
             self.just_read[key] = (digest, at)
             return
         self.just_read.pop(key, None)
@@ -514,8 +540,11 @@ class Toolbox:
             self.read_at[key] = at
 
     def _read_too_late(self, target: Path) -> str:
-        key = str(target)
-        if key in self.just_read and self.just_read[key][0] == hashlib.sha256(target.read_bytes()).hexdigest():
+        key, now = str(target), hashlib.sha256(target.read_bytes()).hexdigest()
+        if key in self.parts and self.parts[key][0] == now and self.parts[key][1]:
+            return (f"I have read only its first {self.parts[key][1]} characters: read on with read_file, offset={self.parts[key][1]}, "
+                    "to its end, put your change into the text as it is now, and write it again.")
+        if key in self.just_read and self.just_read[key][0] == now:
             self.told.setdefault(key, 0)
             return ("What read_file returned in this same step is newer than what I chose this write from. Put your change into "
                     "that text, and write it in your next step.")
@@ -525,14 +554,44 @@ class Toolbox:
         """A document the operator may edit too (notes/docs/)."""
         return target.is_relative_to(self.root) and target.relative_to(self.root).parts[:2] == DOCS_DIR
 
+    @contextlib.contextmanager
+    def my_change(self):
+        """Around a write of mine to them: a version I knew, or read in this answer, becomes the one I leave."""
+        from .state import mind_lock
+        with mind_lock(self.root):
+            before = self.mind_now()
+            try:
+                yield
+            finally:
+                for path, digest in self.mind_now().items():
+                    if self.docs_seen.get(path) == before[path]:
+                        self.docs_seen[path] = digest
+                    if path in self.just_read and self.just_read[path][0] == before[path]:
+                        self.just_read[path] = (digest, self.just_read[path][1])
+
+    def mind_now(self) -> dict[str, str]:
+        """The digests of the files my prompt shows and a tool of mine rewrites whole ("": no such file)."""
+        paths = [(self.root / rel).resolve() for rel in WHOLE_IN_PROMPT]      # as read_file knows them
+        return {str(p): hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else "" for p in paths}
+
+    def saw_mind(self, digests: dict[str, str] | None = None, at: int | None = None) -> None:
+        """My prompt is of the version they have now, or had `at` (time.time_ns) with `digests`, taken before it was
+        written. A kept prompt keeps its own: each reply has a new toolbox."""
+        at = time.time_ns() if at is None else at
+        for path, digest in (self.mind_now() if digests is None else digests).items():
+            self.docs_seen[path], self.read_at[path] = digest, at
+            for older in (self.just_read, self.parts):
+                older.pop(path, None)
+
     def _moved_beside(self, target: Path, path: str) -> str | None:
         """Why this file, not a document, may not be rewritten now: I read it, and another run of mine changed it since."""
+        target = target.resolve()
         key = str(target)
         seen = self.docs_seen.get(key)
-        if (seen is None and key not in self.just_read) or not target.is_file() \
+        if (seen is None and key not in self.just_read and key not in self.parts) or not target.is_file() \
                 or seen == hashlib.sha256(target.read_bytes()).hexdigest():
             return None
-        since = self.read_at.get(key, 0) if seen else self.began     # first read beside this write: chosen from my prompt
+        since = self.read_at.get(key, 0) if seen is not None else self.began     # first read beside this write: chosen from my prompt
         if self.paused_at < since and not background.overlapped(self.root, since):
             return None
         return (f"ERROR: not written. {path} changed since I last read it, by another run of mine. "
@@ -545,16 +604,18 @@ class Toolbox:
         if not self._is_doc(target):
             return self._moved_beside(target, path)
         if not target.is_file():
-            if [had.pop(key, None) for had in (self.docs_seen, self.just_read)] != [None, None]:
-                self.gone = True
+            if any([had.pop(key, None) for had in (self.docs_seen, self.just_read, self.parts)]) or key in self.gone:
+                if self.stepping:          # for all of this answer: its next write was chosen before I was told
+                    self.gone.setdefault(key, 0)
                 return (f"ERROR: not written. {path} is gone since you read it: the operator may have deleted it. Write it "
                         "again only if it should be there.")
             return None
         seen = self.docs_seen.get(key)
         if seen == hashlib.sha256(target.read_bytes()).hexdigest():
             return None
-        why = "changed since you last read it (the operator edits it too)" if seen else (
-            "may hold the operator's edits, and you have not read it in this run")
+        now, part = hashlib.sha256(target.read_bytes()).hexdigest(), self.parts.get(key)
+        why = ("changed since you last read it (the operator edits it too)" if seen is not None or (part and part[0] != now) else
+               f"may hold the operator's edits, and you have not read {'all of it' if part and part[1] else 'it in this run'}")
         return f"ERROR: not written. {path} {why}. " + self._read_too_late(target)
 
     def _t_write_file(self, path: str, content: str, replace: bool = False, quote: bool = False) -> str:
@@ -572,10 +633,11 @@ class Toolbox:
         if moved := self._doc_moved(target, path):
             return moved
         target.parent.mkdir(parents=True, exist_ok=True)
+        key, at = str(target), time.time_ns()
         target.write_text(content)
-        if self._is_doc(target) or str(target) in self.docs_seen or str(target) in self.just_read:
-            self.docs_seen[str(target)] = hashlib.sha256(content.encode()).hexdigest()
-            self.just_read.pop(str(target), None)      # what it read before this write is no longer the newest
+        self.docs_seen[key], self.read_at[key] = hashlib.sha256(content.encode()).hexdigest(), at     # of a file I never read too
+        for older in (self.just_read, self.parts):     # what I read before this write is no longer the newest
+            older.pop(key, None)
         if not gone:
             return f"wrote {len(content)} chars to {path}"
         # I once rewrote a running record and silently dropped its earlier entries: say what went — and say
@@ -588,19 +650,25 @@ class Toolbox:
 
     def _t_append_file(self, path: str, content: str, quote: bool = False) -> str:
         target = self._path(path, for_write=True)
+        if not target.exists() and (deleted := self._doc_moved(target, path)):
+            return deleted
         target.parent.mkdir(parents=True, exist_ok=True)
         before_bytes = target.read_bytes() if target.is_file() else b""
         before = before_bytes.decode(errors="replace")
         key, digest = str(target), hashlib.sha256(before_bytes).hexdigest()
-        known = (self._is_doc(target) or key in self.docs_seen) and (not target.exists() or self.docs_seen.get(key) == digest)
-        read = self.just_read.get(key)
+        known, at = not target.exists() or self.docs_seen.get(key) == digest, time.time_ns()
+        read, part = self.just_read.get(key), self.parts.get(key)
         sep = "" if not before or before.endswith("\n") else "\n"
         addition = sep + content + ("" if content.endswith("\n") else "\n")
         with target.open("a") as f:
             f.write(addition)
         now = hashlib.sha256(before_bytes + addition.encode()).hexdigest()     # not the file: another may have written too
         if known:
-            self.docs_seen[key] = now
+            self.docs_seen[key], self.read_at[key] = now, at
+        elif not (read or part):          # I know this version is there, and nothing of what it says
+            self.parts[key] = (now, 0)
+        if part and part[0] == digest:
+            self.parts[key] = (now, part[1])
         if read and read[0] == digest:
             self.just_read[key] = (now, read[1])
             self.told.pop(key, None)
@@ -827,6 +895,8 @@ class Toolbox:
         if len(text) > FACTS_MAX_CHARS:
             return f"ERROR: {len(text)} characters; consolidate to at most {FACTS_MAX_CHARS} (merge or drop more)"
         path = self.root / "memory" / "facts.md"
+        if moved := self._moved_beside(path, "memory/facts.md"):
+            return moved
         old = [l.strip() for l in path.read_text().splitlines() if l.strip().startswith("- ")] if path.exists() else []
         dropped = [l for l in old if l not in set(lines)]
         if dropped:
@@ -869,6 +939,8 @@ class Toolbox:
         if edit.new_self is None:
             return f"ERROR: self-model not changed: {edit.rejected or 'empty or no-change text'}"
         path = self.root / "self" / "self.md"
+        if moved := self._moved_beside(path, "self/self.md"):
+            return moved
         path.write_text(edit.new_self + "\n")
         return "self-model updated"
 
@@ -880,14 +952,8 @@ class Toolbox:
                                self.commit_source, clock.now())
 
     def _t_update_personality(self, layer: str, text: str) -> str:
-        path = (self.root / "self" / "personality.md").resolve()      # as read_file knows it
-        if moved := self._moved_beside(path, "self/personality.md"):
-            return moved
-        result = personality.update(self.root, layer, text)
-        if not result.startswith("ERROR") and (str(path) in self.docs_seen or str(path) in self.just_read):
-            self.docs_seen[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()      # my own change is no other run's
-            self.just_read.pop(str(path), None)
-        return result
+        return (self._moved_beside(self.root / "self" / "personality.md", "self/personality.md")
+                or personality.update(self.root, layer, text))
 
     def _run_plugin(self, name: str, args: dict) -> str:
         # SHAFT_PYTHON: my own environment's interpreter (.venv/), set by the supervisor; I run on the system one.
