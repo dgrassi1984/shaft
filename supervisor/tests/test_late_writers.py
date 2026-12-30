@@ -175,7 +175,7 @@ class LateWritersTest(unittest.TestCase):
             with mock.patch.object(gate, "stop_group", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
                 self.b.end_calls()
             self.assertEqual(self.b.end_calls(), ["the command `sleep 60`"])
-        self.assertIsNotNone(going.poll())
+        self.assertLess(going.wait(10), 0)            # ended by a signal, however long a busy Mac takes to say so
 
     def test_a_settle_follows_though_the_stop_could_not_be_said(self):
         with self.b._goes_on(object(), "x"), mock.patch.object(runner, "journal_note", side_effect=IsADirectoryError):
