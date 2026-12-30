@@ -48,8 +48,10 @@ struct MailDraftCard: View {
         return pending.request.picked == [1] && pending.request.mail != nil && error.code != "changed"
     }
     private var leaveHint: String {
-        if hasEdits { return "Your changes are saved in Gmail's Drafts." }
-        return choices.options[1].detail ?? ""
+        guard hasEdits && !conflict else { return choices.options[1].detail ?? "" }
+        return draft.savesEdits
+            ? String(localized: "Don't send saves your changes in Gmail's Drafts. Your instance is told what you changed, Bcc included, whether you send or not.")
+            : String(localized: "Don't send leaves the original in Gmail's Drafts: this server is too old to save your changes.")
     }
 
     private func binding(_ key: WritableKeyPath<MailEdit, String>) -> Binding<String> {
@@ -139,6 +141,11 @@ struct MailDraftCard: View {
                     .accessibilityHint(leaveHint)
                 }
                 .disabled(sending)
+            }
+            if hasEdits && !conflict {
+                Text(verbatim: leaveHint)
+                    .font(.footnote).foregroundStyle(Color.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .background {

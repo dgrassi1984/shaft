@@ -123,9 +123,13 @@ def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+def has_draft_grant(name: str, alias: str) -> bool:
+    return any(g["account"] == alias and g.get("draft") for g in core.mail_grants(name))
+
+
 def _account(name: str, draft: dict) -> google.Account:
     alias = draft["account"]
-    if not any(g["account"] == alias and g.get("draft") for g in core.mail_grants(name)):
+    if not has_draft_grant(name, alias):
         raise outbox.Refused(f"{name} no longer has email drafts on {alias}. The draft is still in Gmail.")
     return google.Account(alias, core.secrets_env()).require(google.GMAIL_COMPOSE)
 
@@ -312,11 +316,14 @@ def sent_note(draft: dict, text: str) -> str:
             + _quoted(m, _cut(text)))
 
 
+KEPT_NOTE = "(Not sent. The draft stays in the operator's Gmail.)"
+
+
 def kept_note(draft: dict, text: str) -> str:
     """What the instance is told on Don't send: not sent, and what Gmail's Drafts holds now when edited."""
     m = draft["mail"]
     if not draft.get("original") or draft["original"] == {**_as_written(m), "text": text}:
-        return "(Not sent. The draft stays in the operator's Gmail.)"
+        return KEPT_NOTE
     return (f"Not sent. The operator edited the email draft and left it in {draft['account']}'s Drafts in Gmail. "
             f"What it now has:\n\n" + _quoted(m, _cut(text)))
 

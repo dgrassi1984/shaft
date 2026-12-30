@@ -229,6 +229,39 @@ class MailCardTest(MailCardCase):
         self.assertFalse(self.item()["open"])
         self.assertIn("(Not sent. The draft stays in the operator's Gmail.)", self.delivered())
 
+    def test_dont_send_discloses_adopted_gmail_edits_only_with_the_account_grant(self):
+        grants = core.mail_grants("wisp")
+        for granted in (True, False):
+            for with_mail in (False, True):
+                with self.subTest(granted=granted, with_mail=with_mail):
+                    core.set_mail_grants("wisp", grants)
+                    suffix = f"{int(granted)}{int(with_mail)}"
+                    did = self.write()["mail"]["gmail_id"]
+                    msg = EmailMessage()
+                    msg["From"] = "operator@example.com"
+                    for field in ("To", "Cc", "Bcc"):
+                        msg[field] = f"new-{field.lower()}-{suffix}@example.com"
+                    msg["Subject"] = f"New subject {suffix}"
+                    body = f"New body {suffix}"
+                    msg.set_content(body)
+                    self.gmail.put(msg.as_bytes(), did)
+                    self.assertEqual(self.refresh()[0], 200)
+                    self.assertTrue(self.draft()["original"])
+                    fields = self.fields()
+                    self.assertEqual(fields["text"], body)
+                    if not granted:
+                        core.set_mail_grants("wisp", [{**grants[0], "draft": False},
+                                                      {**grants[0], "account": "other"}])
+                    with mock.patch.object(google, "urlopen", side_effect=AssertionError("must not call Gmail")):
+                        self.assertEqual(self.press(1, mid=f"keep-{suffix}", mail=fields if with_mail else None)[0], 200)
+                    self.assertEqual(self.item()["mail_draft"]["state"], "discarded")
+                    delivered = self.delivered()
+                    for value in (msg["To"], msg["Cc"], msg["Bcc"], msg["Subject"], body):
+                        self.assertEqual(str(value) in delivered, granted, str(value))
+        delivered = self.delivered()
+        self.assertEqual(delivered.count("(Not sent. The draft stays in the operator's Gmail.)"), 2)
+        self.assertEqual(delivered.count("What it now has:"), 2)
+
     def test_dont_send_changed_in_gmail_writes_nothing_and_keeps_card_open(self):
         self.write()
         stale = self.fields(subject="Mine")
@@ -514,7 +547,9 @@ class MailCardTest(MailCardCase):
                 self.assertEqual((status, body["error"]["code"]), (400, "bad_answer"))
         self.assertEqual(self.gmail.writes, ["POST drafts"])
         self.assertEqual(self.press(mail=self.fields(subject="a\nBcc: z@example.com"))[0], 200)
-        self.assertIsNone(self.gmail.sent()[0]["Bcc"], "a new line in the subject adds no header")
+        [sent] = self.gmail.sent()
+        self.assertEqual(sent["Subject"], "a Bcc: z@example.com")
+        self.assertIsNone(sent["Bcc"], "a new line in the subject adds no header")
 
     def test_an_update_replaces_the_card(self):
         self.write()

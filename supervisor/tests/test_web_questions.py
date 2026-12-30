@@ -2,6 +2,7 @@
 import re
 import unittest
 import urllib.parse
+from html import escape, unescape
 from html.parser import HTMLParser
 from unittest import mock
 
@@ -107,7 +108,10 @@ class QuestionCardTest(unittest.TestCase):
                 "sent": None, "how": None, **extra}
 
     def test_mail_draft_pending_markup_and_escaping(self):
-        md = self.mail_draft()
+        unsafe = '''"</textarea><script>x</script>' '''
+        long_list = ", ".join(f"person-{i}@example.com" for i in range(60))
+        md = self.mail_draft(to=long_list + unsafe, cc=long_list + unsafe, bcc=long_list + unsafe,
+                             subject=unsafe, text=unsafe + "\nLine 2")
         item = self.item(mail_draft=md)
         html = self.render(item)
         fields = Fields(html).values
@@ -117,10 +121,15 @@ class QuestionCardTest(unittest.TestCase):
             ("subject", "mail_subject", "Subject"),
         ):
             self.assertIn(f'<label for="mail-{suffix}-q&quot;&lt;.md">{label}</label>', html)
-            self.assertIn(f'<input id="mail-{suffix}-q&quot;&lt;.md" type="text" name="{name}"', html)
+            opening = f'<textarea class="mail-header" id="mail-{suffix}-q&quot;&lt;.md" name="{name}" rows="1">\n'
+            field = html.split(opening)[1].split("</textarea>")[0]
+            self.assertEqual(field, escape(md[suffix]))
+            self.assertEqual(unescape(field), md[suffix])
         self.assertIn('<label for="mail-text-q&quot;&lt;.md">Body</label>', html)
         self.assertIn('<textarea id="mail-text-q&quot;&lt;.md" name="mail_text" maxlength="50000"', html)
-        self.assertIn('>\n&lt;/textarea&gt;&lt;script&gt;x&lt;/script&gt;\nLine 2</textarea>', html)
+        self.assertIn(f'>\n{escape(md["text"])}</textarea>', html)
+        self.assertIn('<p class="dim"><small>Don\'t send saves any changes you make here in Gmail\'s Drafts. '
+                      'wisp is told what you changed, Bcc included, whether you send or not.</small></p>', html)
         self.assertIn('From Operator &lt;op&quot;a@example.com&gt;', html)
         self.assertIn('&lt;a&amp;b&gt;.pdf <span class="dim">(1.5 KB)</span>', html)
         self.assertIn('note.txt <span class="dim">(512 B)</span>', html)

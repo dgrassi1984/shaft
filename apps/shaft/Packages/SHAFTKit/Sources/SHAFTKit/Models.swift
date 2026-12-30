@@ -975,6 +975,9 @@ public struct MailDraft: Codable, Sendable, Equatable {
     public var sent: String?
     public var how: String?
     public var reply: Bool? = nil
+
+    // Servers that omit reply also leave the original draft on Don't send.
+    public var savesEdits: Bool { reply != nil }
 }
 
 /// A message or question the instance sent the operator (key `s<file>`).

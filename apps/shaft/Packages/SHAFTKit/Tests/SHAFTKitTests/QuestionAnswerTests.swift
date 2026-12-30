@@ -70,12 +70,15 @@ struct QuestionAnswerTests {
         try SHAFTJSON.decoder().decode(MailDraft.self, from: Data(Self.mailJSON.utf8))
     }
 
-    @Test func mailDraftReplyIsOptional() throws {
-        #expect(try mailDraft().reply == nil)
+    @Test func mailDraftReplySignalsSaveSupport() throws {
+        let legacy = try mailDraft()
+        #expect(legacy.reply == nil && !legacy.savesEdits)
         var object = try #require(JSONSerialization.jsonObject(with: Data(Self.mailJSON.utf8)) as? [String: Any])
-        object["reply"] = true
-        let draft = try SHAFTJSON.decoder().decode(MailDraft.self, from: JSONSerialization.data(withJSONObject: object))
-        #expect(draft.reply == true)
+        for reply in [false, true] {
+            object["reply"] = reply
+            let draft = try SHAFTJSON.decoder().decode(MailDraft.self, from: JSONSerialization.data(withJSONObject: object))
+            #expect(draft.reply == reply && draft.savesEdits)
+        }
     }
 
     @Test func mailDraftDecodesAndRefreshPostsFile() async throws {

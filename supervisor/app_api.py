@@ -1418,8 +1418,11 @@ def _mail_answered(n: str, draft: dict, answer: dict, value) -> str:
     if sending:
         return "\n\n" + mail_card.sent_note(settled, text)
     state = settled["state"]
-    return ("\n\n" + mail_card.kept_note(settled, text) if state == "discarded" and draft["state"] == "pending"
-            else f"\n\n(This draft was {mail_card.STATES.get(state, state)}.)")
+    if state == "discarded" and draft["state"] == "pending":
+        note = (mail_card.kept_note(settled, text) if mail_card.has_draft_grant(n, settled["account"])
+                else mail_card.KEPT_NOTE)
+        return "\n\n" + note
+    return f"\n\n(This draft was {mail_card.STATES.get(state, state)}.)"
 
 
 def _doc_answered(n: str, draft: dict, answer: dict) -> str:

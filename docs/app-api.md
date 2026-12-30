@@ -749,7 +749,9 @@ ISO timestamp when applied, or null in other states. `said` is the outcome text,
 `mail_draft`: `{state, account, from, to, cc, bcc, subject, text, formatted, attachments: [{name, size}], version, max, url,
 sent, how, reply}`. `state` is `pending` (editable while the item is `open`), `sent` (`sent`: ISO local time; `how`: `card`, or
 `gmail` when it was sent there), `gone` (no longer in Gmail's Drafts: sent or deleted there), `replaced` (the instance wrote it again: a newer card follows),
-`discarded` (Don't send: it stays in Gmail's Drafts, with any edits saved there) or `failed`. `reply` is true when the draft is a reply to a thread, false otherwise. `from`, `to`, `cc` and `bcc` are one line each, as the
+`discarded` (Don't send: it stays in Gmail's Drafts, with any edits saved there) or `failed`. `reply` is true when the
+draft is a reply to a thread, false otherwise. Older servers omit `reply` and leave the original draft on Don't send.
+`from`, `to`, `cc` and `bcc` are one line each, as the
 operator edits them (`Anna <a@example.com>, "Doe, Jane" <j@example.com>`); `""` when empty. `formatted`: the email has
 formatting or images made in Gmail, lost only if its text is changed here. `version` names the version shown and goes back
 with Send or Don't send. `max` is the text's limit in Unicode code points (50000). `url` opens the draft in Gmail, null once it is not
@@ -1038,8 +1040,10 @@ gone out, and a second Send checks first), with `fix` (§1.5) when a login or a 
 `mail` or with matching version and fields settles without calling Gmail unless a Send's answer was lost. Then it checks
 Gmail first, reports if the draft already went out, and propagates any check error.
 
-Don't send with edits checks the grant and Gmail's version before saving. It allows empty recipients, updates the
-card's version and link, and tells the instance the new fields. The draft's own labels, star and importance are
+Don't send with edits checks the grant and Gmail's version before saving. It allows empty recipients and updates the
+card's version and link. When Don't send closes the card, the instance is told what changed in the draft, including Bcc
+and any Gmail edits already shown on the card, while it has a draft grant on the account. With the grant revoked, the
+instance gets only the note that the draft stays in Gmail. The draft's own labels, star and importance are
 restored when Gmail allows it. A label failure leaves the save in place. The broker's draft register stays at the
 prior version so the instance reads the operator's edit before changing it again. A conflict returns `409 changed`
 with Gmail's version available in the feed. A lost save answer returns `502 not_sent` and says the changes may have
