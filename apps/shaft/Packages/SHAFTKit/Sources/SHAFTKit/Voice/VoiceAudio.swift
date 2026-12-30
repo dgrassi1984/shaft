@@ -68,6 +68,10 @@ public enum VoiceAudioError: Error, LocalizedError, Equatable, Sendable {
 /// After every start the graph reads back whether echo cancellation is still on, and turns it on again when it is not:
 /// once for each start, never under speech still to be said, and `repairLimit` times in all, since turning it on can
 /// itself stop an engine (the watch once started its engine again without end).
+///
+/// When iOS restarts its audio services, every audio object from before is dead. The engine and its players are then made
+/// anew (`mediaServicesReset`), once for each time it happens. What was queued on the old ones is lost, and the microphone's
+/// owner is told, so that it listens afresh.
 public final class VoiceAudioGraph: @unchecked Sendable {
     /// Every player plays this format: mono, 48 kHz, float. Speech and sounds are converted or generated in it.
     static let playerFormat = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
@@ -78,17 +82,30 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     public let echoCancellation: Bool
     /// Only plays, within an audio session its owner holds (read aloud): no microphone, no session of its own.
     let playbackOnly: Bool
-    let engine = AVAudioEngine()
-    let speechPlayer = AVAudioPlayerNode()
-    let workingPlayer = AVAudioPlayerNode()
-    let earconPlayer = AVAudioPlayerNode()
+    /// The engine and what is attached to it: replaced together.
+    private struct Nodes {
+        let engine = AVAudioEngine()
+        let speech = AVAudioPlayerNode()
+        let working = AVAudioPlayerNode()
+        let earcon = AVAudioPlayerNode()
+        let speed: AVAudioUnitTimePitch = {
+            let unit = AVAudioUnitTimePitch()
+            unit.bypass = true
+            return unit
+        }()
+    }
+    /// Guards `nodes` alone, so that they can be read with or without `lock`; nothing is called while it is held.
+    private let nodesLock = NSLock()
+    private var nodes = Nodes()
+    /// The ones before the last reset, kept while an owner may still be handing them a buffer.
+    private var retired: Nodes?
+    var engine: AVAudioEngine { nodesLock.withLock { nodes.engine } }
+    var speechPlayer: AVAudioPlayerNode { nodesLock.withLock { nodes.speech } }
+    var workingPlayer: AVAudioPlayerNode { nodesLock.withLock { nodes.working } }
+    var earconPlayer: AVAudioPlayerNode { nodesLock.withLock { nodes.earcon } }
     /// Between the speech player and the mixer: the instance's speech speed (§17) for every voice that plays here,
     /// the server's and this device's alike, with the pitch kept. Bypassed at normal speed.
-    let speechSpeed: AVAudioUnitTimePitch = {
-        let unit = AVAudioUnitTimePitch()
-        unit.bypass = true
-        return unit
-    }()
+    var speechSpeed: AVAudioUnitTimePitch { nodesLock.withLock { nodes.speed } }
 
     private let lock = NSLock()
     private var built = false
@@ -111,6 +128,9 @@ public final class VoiceAudioGraph: @unchecked Sendable {
         set { lock.withLock { microphoneLost = newValue } }
     }
     private var restartHandlers: [@Sendable () -> Void] = []
+    /// How often the engine was made anew, and who must forget what the old players had.
+    private var resetCount = 0
+    private var resetHandlers: [@Sendable (Int) -> Void] = []
     /// How much of what plays is left in the microphone; nil without echo cancellation or without a microphone.
     private let echo: EchoMeter?
     static let repairLimit = 3
@@ -199,10 +219,48 @@ public final class VoiceAudioGraph: @unchecked Sendable {
         lock.withLock { restartHandlers.append(handler) }
     }
 
+    /// `handler` gets the count of resets each time the engine was made anew, before it runs: nothing queued on the players
+    /// from before will play, and no completion of theirs can be waited for.
+    func addResetHandler(_ handler: @escaping @Sendable (Int) -> Void) {
+        lock.withLock { resetHandlers.append(handler) }
+    }
+
+    /// Where speech can be queued now: nil when there is nothing to play it on.
+    struct SpeechPlace {
+        var player: AVAudioPlayerNode
+        /// Paused by a call: what is queued plays after it.
+        var waits: Bool
+        var drops: Int
+        var resets: Int
+    }
+
+    func speechPlace() -> SpeechPlace? {
+        lock.withLock {
+            // A player not connected yet refuses a buffer, and takes the app down.
+            guard built, running, interrupted || engine.isRunning else { return nil }
+            return SpeechPlace(player: speechPlayer, waits: !engine.isRunning, drops: drops, resets: resetCount)
+        }
+    }
+
+    /// One of the players, once it is connected.
+    func connected(_ player: KeyPath<VoiceAudioGraph, AVAudioPlayerNode>) -> AVAudioPlayerNode? {
+        lock.withLock { built ? self[keyPath: player] : nil }
+    }
+
+    /// Play, if the engine still runs and the player is still its own: one started on a stopped engine takes the app down.
+    func play(_ player: AVAudioPlayerNode) {
+        lock.withLock {
+            guard built, engine.isRunning, player.engine === engine, !player.isPlaying else { return }
+            player.play()
+        }
+    }
+
     /// Start the engine (idempotent). Voice processing is switched on before the first start, as the input node needs.
     /// After an interruption the system did not end with "resume", this is what resumes; after the system stopped
     /// the engine, this runs it again even before its configuration change is handled.
-    public func start() throws {
+    public func start() throws { try start(telling: .start) }
+
+    private func start(telling why: VoiceAudioRow.Why) throws {
         let repaired = repairs
         let dropped: Bool? = try lock.withLock {
             #if os(macOS)
@@ -252,7 +310,7 @@ public final class VoiceAudioGraph: @unchecked Sendable {
         }
         guard let dropped else { return }
         if dropped { runRestartHandlers() }
-        tellChange(.start, repaired: repaired)
+        tellChange(why, repaired: repaired)
     }
 
     /// `why`, or that echo cancellation had been lost and was turned on again since `repaired`.
@@ -273,6 +331,7 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     /// Stop the engine and every player (idempotent). On iOS the audio session is released for other apps.
     public func stop() {
         lock.withLock {
+            retired = nil
             guard running else { return }
             for player in [speechPlayer, workingPlayer, earconPlayer] { player.stop() }
             engine.stop()
@@ -385,6 +444,46 @@ public final class VoiceAudioGraph: @unchecked Sendable {
             return
         }
         restart(reason: deviceChanged ? "route change" : "route change left the engine stopped", telling: .route)
+    }
+
+    /// iOS restarted its audio services: make the engine and the players anew, and run again if it was running. During a
+    /// call it waits for the next `start()`, as after any interruption. The old ones are not even stopped: they are dead, and
+    /// a call to one may fail or never return.
+    func mediaServicesReset() {
+        let (count, handlers, resumes): (Int, [@Sendable (Int) -> Void], Bool) = lock.withLock {
+            let rate = speechSpeed.rate, bypass = speechSpeed.bypass
+            let fresh = Nodes()
+            fresh.speed.rate = rate
+            fresh.speed.bypass = bypass
+            nodesLock.withLock {
+                retired = nodes
+                nodes = fresh
+            }
+            built = false
+            tapFormat = nil                        // the microphone tap is installed on the new input at the next start
+            repairWaits = false
+            speechToResume = false
+            drops += 1
+            playersDropped = running
+            resetCount += 1
+            return (resetCount, resetHandlers, running && !interrupted && !playbackOnly)
+        }
+        NSLog("SHAFT voice: the system restarted its audio services; the engine was made anew (%d)", count)
+        for handler in handlers { handler(count) }
+        if resumes {
+            for attempt in 0..<3 {
+                if attempt > 0 { Thread.sleep(forTimeInterval: 0.3) }
+                guard lock.withLock({ running && !interrupted }) else { break }     // its owner stopped it meanwhile
+                do {
+                    try start(telling: .reset)
+                    break
+                } catch {
+                    NSLog("SHAFT voice: running again after a reset failed (attempt %d): %@", attempt + 1,
+                          error.localizedDescription)
+                }
+            }
+        }
+        reportMicrophoneLost()                     // what was said meanwhile is lost: its owner listens afresh
     }
 
     /// The system interrupted the audio (a call, Siri): the engine is paused, the players keep their place.
@@ -638,16 +737,19 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     /// the notification center waits for) could wait for the lock of a start that posted the change itself.
     private func observe() {
         let center = NotificationCenter.default
-        func on(_ name: Notification.Name, of object: Any? = nil,
+        func on(_ name: Notification.Name,
                 _ work: @escaping @Sendable (Notification) -> (@Sendable (VoiceAudioGraph) -> Void)?) {
-            observers.append(center.addObserver(forName: name, object: object, queue: nil) { [weak self] note in
+            observers.append(center.addObserver(forName: name, object: nil, queue: nil) { [weak self] note in
                 guard let self, let change = work(note) else { return }
                 changes.addOperation { [weak self] in if let self { change(self) } }
             })
         }
-        on(.AVAudioEngineConfigurationChange, of: engine) { _ in { $0.configurationChanged() } }
+        on(.AVAudioEngineConfigurationChange) { note in
+            guard let changed = (note.object as? AVAudioEngine).map(ObjectIdentifier.init) else { return nil }
+            return { if ObjectIdentifier($0.engine) == changed { $0.configurationChanged() } }     // not one made anew since
+        }
         #if os(iOS)
-        on(AVAudioSession.mediaServicesWereResetNotification) { _ in { $0.reportMicrophoneLost() } }
+        on(AVAudioSession.mediaServicesWereResetNotification) { _ in { $0.mediaServicesReset() } }
         on(AVAudioSession.routeChangeNotification) { note in
             let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
             let reason = raw.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))

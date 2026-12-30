@@ -1358,7 +1358,8 @@ except for `why: "end"`, cleared or retried turns, or if Talk has since closed.
   is how much of the microphone's movement the playback explains, 0 to 1: near 0 for another voice, high for the app's
   own. `echo_db` is that echo's loudness against the playback, given from a share of 0.25; `echo_lag_s` its delay;
   `play_db` the playback's level. The last three are of the last two seconds.
-- **`"audio"` rows** add `why`: `start`, `restart`, `route`, `repair` (the engine started or ran again), `interruption` (began, or ended),
+- **`"audio"` rows** add `why`: `start`, `restart`, `route`, `repair` (the engine started or ran again), `reset`
+  (made anew after iOS restarted its audio services), `interruption` (began, or ended),
   `spoken` (the app stopped speaking: `echo_share` is then the mean of `looks` readings and `echo_max` the highest) or
   `trial` (the Echo check in an iPhone's voice settings: also `step`, the `words` heard, how many of them it had said
   itself (`matched`) `of` how many, and whether "wait" was heard, `waited`). They hold no words. The app sends them in a

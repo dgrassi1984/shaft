@@ -204,6 +204,69 @@ final class VoiceAudioGraphChangeTests: XCTestCase {
         XCTAssertTrue(graph.isInterrupted)
     }
 
+    /// Apple: after the audio services restart, the engine and its players must be made anew. The old ones were started again.
+    func testAfterTheAudioServicesRestartTheEngineIsMadeAnewAndTheLoopGoesOn() async throws {
+        let graph = VoiceAudioGraph(silent: true), told = Events()
+        defer { graph.stop() }
+        let sounds = GeneratedVoiceSounds(graph: graph, volume: 0.25)
+        graph.keepWorkingSound(sounds)
+        graph.onMicrophoneLost = { told.add("lost") }
+        graph.speechRate = 1.2
+        sounds.working(true)
+        let engine = graph.engine, player = graph.workingPlayer
+        graph.onAudioChange = { told.add($0.rawValue) }
+        graph.mediaServicesReset()
+        XCTAssertFalse(graph.engine === engine)
+        XCTAssertFalse(graph.workingPlayer === player)
+        XCTAssertTrue(graph.isRunning)
+        XCTAssertEqual(graph.speechRate, 1.2, accuracy: 0.001)
+        XCTAssertEqual(told.values, ["reset", "lost"], "the microphone's owner must listen afresh, once")
+        let loops = await eventually { graph.workingPlayer.isPlaying }
+        XCTAssertTrue(loops, "the working sound stayed silent")
+
+        let restarts = graph.restarts
+        NotificationCenter.default.post(name: .AVAudioEngineConfigurationChange, object: engine)
+        systemChangesConfiguration(of: graph)
+        let ran = await eventually { graph.restarts > restarts && graph.isRunning }
+        XCTAssertTrue(ran, "the new engine's changes must be followed")
+        XCTAssertEqual(graph.restarts, restarts + 1, "and the old one's no more")
+    }
+
+    /// The completions of a dead player may never come: a sentence waiting for them held every later one back.
+    func testTheSentenceLostInAResetEndsAndTheNextIsSaid() async throws {
+        let graph = VoiceAudioGraph(silent: true), told = Events()
+        defer { graph.stop() }
+        let speech = EngineSpeechOutput(graph: graph)
+        speech.speak(id: 1, text: "This sentence is long enough to be under way when the audio services restart.",
+                     onStart: { _ in told.add("start 1") }, onFinish: { _ in told.add("finish 1") })
+        let began = await eventually { told.values == ["start 1"] }
+        XCTAssertTrue(began)
+        graph.mediaServicesReset()
+        let ended = await eventually(within: .seconds(2)) { told.values == ["start 1", "finish 1"] }
+        XCTAssertTrue(ended, "it was waited for: \(told.values)")
+        XCTAssertEqual(speech.position?.lost, [1])
+        speech.speak(id: 2, text: "And this one follows.", onStart: { _ in told.add("start 2") },
+                     onFinish: { _ in told.add("finish 2") })
+        let next = await eventually { told.values.last == "finish 2" }
+        XCTAssertTrue(next)
+        XCTAssertEqual(told.values, ["start 1", "finish 1", "start 2", "finish 2"], "one end each")
+    }
+
+    func testAResetDuringACallOrAfterTheEndStartsNothing() throws {
+        let graph = VoiceAudioGraph(silent: true)
+        try graph.start()
+        graph.interruptionBegan()
+        graph.mediaServicesReset()
+        XCTAssertFalse(graph.isRunning)
+        XCTAssertTrue(graph.isInterrupted)
+        XCTAssertNil(graph.speechPlace(), "a player not connected yet takes no buffer")
+        try graph.start()
+        XCTAssertTrue(graph.isRunning)
+        graph.stop()
+        graph.mediaServicesReset()
+        XCTAssertFalse(graph.isRunning)
+    }
+
     /// Found in review: a start that had worked failed because the second one, for the repair, did.
     func testARepairThatCannotStartLeavesTheEngineRunning() throws {
         let cancellation = Cancellation(on: false, takes: false), graph = graph(cancellation)
