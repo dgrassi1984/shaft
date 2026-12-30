@@ -28,6 +28,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import weakref
 from datetime import datetime, timedelta
 from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler
@@ -738,7 +739,14 @@ class Late(RuntimeError):
 
 
 _late = threading.RLock()       # held to start a command or write what is gated, and to end them all (Broker.end_calls)
+_open: weakref.WeakSet = weakref.WeakSet()      # the brokers at work in this process (close_all)
 _asked_in: contextvars.ContextVar[int | None] = contextvars.ContextVar("asked_in", default=None)   # Broker.era of a call
+
+
+def close_all() -> list[tuple]:
+    """Broker.close_calls for every broker at work in this process: (broker, what it had going) for each that had."""
+    with _late:
+        return [(b, going) for b in list(_open) if (going := b.close_calls())]
 
 
 def _gchat_capped(result: dict) -> dict:
@@ -1898,6 +1906,8 @@ class Broker:
     # -- lifecycle -------------------------------------------------------------
     def start(self) -> str:
         broker = self
+        with _late:
+            _open.add(self)
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *a):
@@ -2207,10 +2217,11 @@ class Broker:
         return self.server.server_address[1] if self.server else 0
 
     era = 0                     # one more at each end of a reply or run (end_calls)
+    closing = False             # the process is being stopped (close_calls)
 
     def _over(self) -> bool:
-        """Whether the reply or run this call is for has ended."""
-        return (era := _asked_in.get()) is not None and era != self.era
+        """Whether the reply or run this call is for has ended, or this process is ending."""
+        return self.closing or (era := _asked_in.get()) is not None and era != self.era
 
     @contextlib.contextmanager
     def _still_asked(self, done=None):
@@ -2228,7 +2239,7 @@ class Broker:
         up to 300 s, and it is this process's child, not the agent's: it wrote the instance's code while the next run's
         gate tested it, and that newer version was put back (runner._check_kept, _put_back). A command is stopped, never
         waited for: the operator's next message is waiting. A coding handoff goes on, and applies nothing."""
-        from .gate import STOP_GRACE_S, stop_group
+        from . import gate
         with _late:
             self.era += 1
             going = self.__dict__.setdefault("_going", {})
@@ -2236,23 +2247,30 @@ class Broker:
             commands = {p: what for p, what in going.items() if isinstance(p, subprocess.Popen)}
             for key in [k for k in going if k not in commands]:
                 ended.append(going.pop(key))
-        for proc in commands:                       # all of them first: they share one grace
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, signal.SIGTERM)
-        until = time.monotonic() + STOP_GRACE_S
-        for proc, what in commands.items():         # each known until it is gone: interrupted here, `stop` ends the rest
-            stop_group(proc, max(0.0, until - time.monotonic()))
-            with _late:
-                going.pop(proc, None)
-                ended.append(what)
+        # One limit for all of them. Each is known until it is gone: interrupted here, `stop` ends the rest.
+        if commands and (left := gate.stop_groups(commands)):
+            core.log(f"{self.name}: {len(left)} command(s) killed, but not gone yet")
         with _late:
+            for p, what in commands.items():
+                going.pop(p, None)
+                ended.append(what)
             self._ended = []
         return ended
+
+    def close_calls(self) -> dict:
+        """The process is being stopped: nothing more starts here or is written. What was going on, for its caller to end
+        and to say (runner._end_all)."""
+        with _late:
+            self.closing = True
+            going = dict(self.__dict__.get("_going", {}))
+            self.__dict__.get("_going", {}).clear()
+        return going
 
     @contextlib.contextmanager
     def _goes_on(self, key, what: str):
         going = self.__dict__.setdefault("_going", {})
         with _late:
+            _open.add(self)
             going[key] = what
         try:
             yield
@@ -2274,6 +2292,8 @@ class Broker:
             self.server.shutdown()
             self.server.server_close()
             self.server = None
+        with _late:
+            _open.discard(self)
         self.egress.stop()
         from . import browser
         browser.sweep(self.root)   # no orphaned Chromium keeps its profile locked past the run
@@ -3928,6 +3948,7 @@ class Broker:
             resource.setrlimit(resource.RLIMIT_CPU, (timeout_s + 5, timeout_s + 5))
             resource.setrlimit(resource.RLIMIT_FSIZE, (RUN_MAX_FILE_BYTES, RUN_MAX_FILE_BYTES))
 
+        shown = redact.scrub(" ".join(command.split()), self._log_values())[0]     # whole, as half a secret is not known as one
         started = time.monotonic()
         going = contextlib.ExitStack()
         try:
@@ -3935,7 +3956,7 @@ class Broker:
                 proc = subprocess.Popen(sandbox.wrap(Path(prof), ["/bin/zsh", "-f", "-c", command]), cwd=workdir, env=env,
                                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                         text=True, start_new_session=True, preexec_fn=limits)
-                going.enter_context(self._goes_on(proc, "the command `" + " ".join(command.split())[:120] + "`"))
+                going.enter_context(self._goes_on(proc, "the command `" + shown[:120] + "`"))
         except BaseException:
             os.unlink(prof)
             raise

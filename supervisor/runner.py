@@ -1503,10 +1503,27 @@ def _end_run(proc: subprocess.Popen, root: Path) -> None:
 
 
 def end_all_runs() -> None:
+    """Every run's agent, and the commands they had asked their brokers for, which are this process's children: they went
+    on after a restart of the API, with nobody to stop them. All at once, as launchd kills a service 5 seconds after its
+    SIGTERM. Then what slipped out of their groups (_end_run)."""
+    from . import broker as brokers
     with _LIVE_LOCK:
         live = list(_LIVE.values())
+    stopped = brokers.close_all()
+    gate.stop_groups([p for p, _ in live] + [p for _, going in stopped for p in going if isinstance(p, subprocess.Popen)],
+                     kill_s=1)
+
+    def tell():                                      # beside the rest: the journal's lock may be held for a while
+        for b, going in stopped:
+            try:
+                _tell_stopped(b.root, list(going.values()), "when the service I was answering through was restarted")
+            except Exception as e:
+                log(f"{b.name}: not told what was stopped with the service ({type(e).__name__}: {e})")
+    telling = threading.Thread(target=tell, daemon=True)
+    telling.start()
     for proc, root in live:
         _end_run(proc, root)
+    telling.join(1)
 
 
 def _finish(proc: subprocess.Popen, root: Path) -> None:
@@ -2741,17 +2758,18 @@ def _end_calls(name: str, root: Path, broker) -> None:
     settle follows whatever happens here. What a command put in a session of its own is not looked for: that search can
     take half a minute (kill.end_left_in), and the operator's next message is waiting."""
     try:
-        left = broker.end_calls()
-        if not left:
-            return
-        log(f"{name}: {len(left)} call(s) still running when the reply or run that asked for them ended, so stopped")
-        # Which, only where the secrets it was given are taken out again (the mind's scrub, at the settle).
-        journal_note(root, "Supervisor: stopped with my reply or run", "This was still going when what I was doing "
-                     f"ended, so it was stopped: {', '.join(left)}. It may have done part of its work, or all of it. Before "
-                     "I run it again I check what it had already done: something it sent, posted or changed elsewhere "
-                     "would be done twice. Files a command had already written are kept and checked with the rest.")
+        if left := broker.end_calls():
+            log(f"{name}: {len(left)} call(s) still running when the reply or run that asked for them ended, so stopped")
+            _tell_stopped(root, left, "when what I was doing ended")
     except Exception as e:
         log(f"{name}: ending what the reply or run left running failed ({type(e).__name__}: {e})")
+
+
+def _tell_stopped(root: Path, left: list[str], when: str) -> None:
+    journal_note(root, "Supervisor: stopped with my reply or run", f"This was still going {when}, so it was stopped: "
+                 f"{', '.join(left)}. It may have done part of its work, or all of it. Before I run it again I check what "
+                 "it had already done: something it sent, posted or changed elsewhere would be done twice. Files a "
+                 "command had already written are kept and checked with the rest.")
 
 
 class Turn:
