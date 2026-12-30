@@ -1254,7 +1254,7 @@ def _forward_new(toks: dict[str, str], *, refresh_mac_tokens: bool = False) -> i
             return deliver(*args)
         except (TelegramError, *NETWORK_ERRORS) as e:
             if getattr(e, "sent", ()):   # he was notified: sending it all again, here or on the web, would repeat what arrived
-                log(f"telegram: a message that waited for a Mac went out in part: {e}")
+                _state_log(f"telegram: a message that waited for a Mac went out in part: {e}")
                 return list(e.sent)
             if getattr(e, "code", None) in (400, 401, 403, 404):
                 raise pushes.MacAlertRefused(str(e)) from e
@@ -1289,7 +1289,7 @@ def _forward_message(token: str, owner: int, row: dict) -> list[int]:
         try:
             send_file(token, owner, attachment["name"], (PROJECT / attachment["path"]).read_bytes(), ids[0])
         except (TelegramError, *NETWORK_ERRORS) as e:   # an answer cut short is an HTTPException, no OSError
-            log(f"telegram: could not send {attachment['path']}: {e}")
+            _state_log(f"telegram: could not send {attachment['path']}: {e}")
             try:
                 send(token, owner, f"(could not send the attachment {attachment['name']}: {e})", ids[0])
             except (TelegramError, *NETWORK_ERRORS):
@@ -1306,7 +1306,7 @@ def _map_replies(row: dict, ids) -> None:
         if ids and row.get("kind") == "question":
             update(lambda s: s.setdefault("questions", {}).__setitem__(f"{row['from']}:{ids[0]}", row["file"]))
     except OSError as e:
-        log(f"telegram: a reply to {row['file']} will not be linked to it: {type(e).__name__}: {e}")
+        _state_log(f"telegram: a reply to {row['file']} will not be linked to it: {type(e).__name__}: {e}")
 
 
 def _sent_offset(st: dict) -> int | None:

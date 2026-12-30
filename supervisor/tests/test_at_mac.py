@@ -268,6 +268,22 @@ class AtMacTest(unittest.TestCase):
                 self.assertEqual(telegram.forward_new({"example": "fake"}), 0)
             self.assertEqual(call.call_count, 2)
 
+    def test_a_log_that_cannot_be_written_never_sends_the_message_again(self):
+        """The text had arrived; only saying that something after it failed raised, and it all went out again."""
+        from supervisor import presence
+        busy = telegram.TelegramError("try later")
+        busy.code = 429
+        self.row("part.md", "telegram", when_at_mac=True)
+        self.row("attached.md", "telegram", sender="other", when_at_mac=True,
+                 attachments=[{"name": "gone.txt", "path": "gone.txt", "bytes": 1}])
+        busy.sent = (1,)
+        self.tg_send.side_effect = lambda token, *a: [2] if token == "second" else (_ for _ in ()).throw(busy)
+        tokens = {"example": "first", "other": "second"}
+        with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}), \
+                mock.patch.object(telegram, "log", side_effect=OSError("too many open files")):
+            self.assertEqual(telegram.forward_new(tokens), 2)
+            self.assertEqual(telegram.forward_new(tokens), 0)
+
     def test_a_crash_while_a_refusal_is_recorded_leaves_the_message_waiting(self):
         """Refused but still claimed, neither channel would ever have sent it."""
         from supervisor import presence
