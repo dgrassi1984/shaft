@@ -334,7 +334,7 @@ test('a task checkbox edits the document and is disabled in read-only mode', asy
   }, { readOnly: true });
 });
 
-test('the standalone bridge loads UTF-8 exactly, sets zoom and responds to save and ⌘S', async () => {
+test('the standalone bridge loads UTF-8 exactly, sets zoom, gives its text and responds to ⌘S', async () => {
   const html = await readFile(new URL('editor.html', files), 'utf8');
   const native = new JSDOM(html, { runScripts: 'outside-only', pretendToBeVisual: true });
   const messages = [];
@@ -352,9 +352,7 @@ test('the standalone bridge loads UTF-8 exactly, sets zoom and responds to save 
     assert.equal(mount.style.getPropertyValue('--doc-zoom'), '1.15');
     bridge.setZoom(1.3);
     assert.equal(mount.style.getPropertyValue('--doc-zoom'), '1.3');
-    bridge.save();
-    assert.equal(messages.at(-1).type, 'markdown');
-    assert.equal(messages.at(-1).markdown, markdown);
+    assert.equal(bridge.read().markdown, markdown);
     native.window.document.dispatchEvent(new native.window.KeyboardEvent('keydown', { key: 's', metaKey: true }));
     assert.equal(messages.at(-1).requested, 'shortcut');
     assert.equal(messages.at(-1).markdown, markdown);
@@ -867,7 +865,7 @@ async function hosted(run) {
     await run({
       window, bridge, messages, encode,
       tick: () => window.document.querySelector('.milkdown-task-checkbox').click(),      // a change made by hand
-      held: () => { bridge.save(); return messages.at(-1).markdown; },
+      held: () => bridge.read().markdown,
       count: type => messages.filter(m => m.type === type).length,
       wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
     });
@@ -903,6 +901,34 @@ test('what is typed while a version is being put in stays, and the version waits
     assert.equal(await bridge.load(encode(merged), 1, 'edit', true, encode(held())), true);
     assert.equal(held(), merged);
     assert.equal(count('loaded'), 2);
+  });
+});
+
+test('a line just opened is not taken away by a version put in', async () => {
+  await hosted(async ({ window, bridge, encode }) => {
+    await bridge.load(encode('Sage.\n'), 1, 'edit');
+    const view = window.document.querySelector('.ProseMirror');
+    const text = view.querySelector('p').firstChild;
+    view.focus();
+    window.getSelection().collapse(text, 5);
+    window.document.dispatchEvent(new window.Event('selectionchange'));
+    await new Promise(resolve => setTimeout(resolve, 60));
+    view.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+    assert.equal(view.querySelectorAll('p').length, 2);
+    assert.equal(bridge.read().markdown, 'Sage.\n');             // the Markdown does not tell it yet
+    assert.equal(await bridge.load(encode('Sage.\n\nMint.\n'), 1, 'edit', true, encode('Sage.\n')), false);
+    assert.equal(window.document.querySelectorAll('.ProseMirror p').length, 2);
+  });
+});
+
+test('a version that is in is said to be, whatever fails after', async () => {
+  await hosted(async ({ window, bridge, encode, held, count }) => {
+    await bridge.load(encode('Sage.\n'), 1, 'edit');
+    const root = window.document.querySelector('main').firstChild.firstChild;
+    root.remove = () => { throw new Error('gone already'); };
+    assert.equal(await bridge.load(encode('Mint.\n'), 1, 'edit', true, encode('Sage.\n')), true);
+    assert.equal(held(), 'Mint.\n');
+    assert.equal(count('error'), 1);
   });
 });
 

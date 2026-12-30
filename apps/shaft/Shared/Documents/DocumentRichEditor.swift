@@ -83,7 +83,6 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     private var zoom: Double
     private var mode: DocumentMode
     private var annotations: Data?
-    private var pending: CheckedContinuation<Answer, Never>?
     private var pendingProposals: CheckedContinuation<Result<[Proposal], DocumentProblem>, Never>?
 
     struct DocumentProblem: Error, Equatable { let message: String }
@@ -177,11 +176,13 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     /// The Markdown to save, or why there is none.
     func save() async -> Answer {
         guard loaded, let webView else { return .refused(String(localized: "The editor is not ready yet.")) }
-        pending?.resume(returning: .refused(String(localized: "Saving again.")))
-        return await withCheckedContinuation { continuation in
-            pending = continuation
-            webView.evaluateJavaScript("ShaftEditorHost.save()")
+        // Each asks for itself: two at once are both answered.
+        let answer = try? await webView.callAsyncJavaScript("return ShaftEditorHost.read()", contentWorld: .page)
+        let body = answer as? [String: Any]
+        guard body?["ok"] as? Bool == true, let text = body?["markdown"] as? String else {
+            return .refused(body?["error"] as? String ?? String(localized: "The editor gave no text."))
         }
+        return .markdown(text)
     }
 
     /// The edits made in Suggest, as suggestions.
@@ -267,14 +268,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
                 onSnapshot?(ok && text != nil ? .markdown(text!)
                             : .refused(error ?? String(localized: "The editor gave no text.")))
             case "markdown":
-                let answer: Answer = ok && text != nil ? .markdown(text!)
-                    : .refused(error ?? String(localized: "The editor gave no text."))
-                if let pending {
-                    self.pending = nil
-                    pending.resume(returning: answer)
-                } else if requested == "shortcut" {
-                    onShortcutSave?()
-                }
+                if requested == "shortcut" { onShortcutSave?() }
             case "suggestions":
                 let result: Result<[Proposal], DocumentProblem> = ok && proposals != nil ? .success(proposals!)
                     : .failure(DocumentProblem(message: error ?? String(localized: "The editor gave no suggestions.")))
@@ -543,10 +537,10 @@ struct DocumentSurface: View {
             }
             .onChange(of: zoom) { _, new in bridge.setZoom(DocumentZoom.stepped(new)) }
             .onChange(of: mode, initial: true) { old, new in
-                bridge.setMode(new)
                 problem = nil
+                if old == .edit, new != .edit, autosaver != nil { return stopAutosave() }
+                bridge.setMode(new)
                 if new == .edit, autosaver == nil { startAutosave() }
-                if old == .edit, new != .edit { stopAutosave() }
             }
             .onChange(of: doc, initial: true) { _, doc in
                 bridge.annotate(doc)
@@ -615,18 +609,24 @@ struct DocumentSurface: View {
         // Back in Edit before what was typed there was in: the same saving goes on.
         if let saver = finishing {
             finishing = nil
+            follow(saver)
             autosaver = saver
             return
         }
         let saver = DocumentAutosaver(text: loadedText, sha: sha) { [docs, path] text, base in
             try await docs.autosave(path: path, text: text, base: base)
         }
+        follow(saver)
+        autosaver = saver
+    }
+
+    /// The saver reads and writes the page as it is typed in.
+    private func follow(_ saver: DocumentAutosaver) {
         saver.apply = { [bridge] text, read in await bridge.replace(markdown: text, read: read) }
         saver.current = { [bridge] in
             if case .markdown(let text) = await bridge.save() { return text }
             return nil
         }
-        autosaver = saver
     }
 
     private func finishSaving() async -> String? {
@@ -651,13 +651,24 @@ struct DocumentSurface: View {
         unsavable = nil
         finishing = saver
         Task {
+            // Read for the last time before the mode changes: what Suggest writes on the page is not the document's.
+            var last = await saver.current?()
+            let readable = last != nil
+            bridge.setMode(mode)
+            guard finishing === saver else { return }
+            saver.current = { last }
+            saver.apply = { [bridge] text, read in
+                guard await bridge.replace(markdown: text, read: read) else { return false }
+                last = text
+                return true
+            }
             await saver.flush()
             guard finishing === saver else { return }
             finishing = nil
             sha = saver.sha
-            // What the page holds; the server's text where the instance's changes could not be put in.
-            loadedText = saver.base
-            if saver.base != saver.saved { show(saver.saved, sha: saver.sha) }
+            loadedText = saver.base                             // what the page holds
+            // The instance's changes, where they could not be put in; over a change that cannot be saved, they wait.
+            if readable, saver.base != saver.saved { show(saver.saved, sha: saver.sha) }
         }
     }
 

@@ -590,11 +590,14 @@ export async function create(container, {
   notify = () => onChange?.(isDirty());
   return {
     lossless, isDirty, getMarkdown, exec,
-    /// Whether the document is `text` and nothing else: not a letter more, none being composed.
+    /// Whether the document is `text` and nothing else: no letter being composed, no new line just opened, which the
+    /// Markdown does not tell until something is on it.
     holds(text) {
-      if (view.composing) return false;
-      const current = lossless ? getMarkdown() : { ok: false };
-      return current.ok ? current.markdown === text : loaded.eq(view.state.doc);
+      const { doc, selection: { $head } } = view.state;
+      if (loaded.eq(doc)) return markdown === text && !view.composing;
+      if (view.composing || (!$head.parent.content.size && $head.parent.type.name === 'paragraph')) return false;
+      const current = getMarkdown();
+      return current.ok && current.markdown === text;
     },
     focus: () => view.focus(),
     hasFocus: () => view.hasFocus(),
@@ -691,7 +694,7 @@ function nativeBridge(container) {
       pendingMode = mode;
       const previous = editor;
       const scroller = document.scrollingElement ?? document.documentElement;
-      let kept = null;
+      let kept = null, put = false;
       const leave = () => {
         cancelSnapshot();
         annotations = undefined;
@@ -731,6 +734,7 @@ function nativeBridge(container) {
         if (guarded) leave();
         container.replaceChildren(mount);
         editor = next;
+        put = true;
         if (pendingMode) editor.setMode(pendingMode);
         if (annotations) editor.setAnnotations(annotations);
         if (kept) {
@@ -741,11 +745,10 @@ function nativeBridge(container) {
         }
         post({ type: 'loaded', lossless: editor.lossless });
         if (guarded) await previous.destroy();
-        return true;
       } catch (error) {
         if (loading === generation) report(error);
-        return false;
       }
+      return put;                               // an error after the swap does not undo it
     },
     setZoom,
     setMode(mode) {
@@ -769,7 +772,7 @@ function nativeBridge(container) {
     exec(name) {
       try { editor?.exec(name); } catch (error) { report(error); }
     },
-    save: () => save(),
+    read: () => editor?.lossless ? editor.getMarkdown() : refused,
     flush: () => snapshot(),
   };
   window.addEventListener('pagehide', cancelSnapshot);

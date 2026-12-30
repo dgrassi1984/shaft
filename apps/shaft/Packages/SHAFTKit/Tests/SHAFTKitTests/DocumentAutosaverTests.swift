@@ -207,6 +207,26 @@ struct DocumentAutosaverTests {
         #expect(server.sent.isEmpty)
     }
 
+    /// The editor handed over newer text, then holds a change it cannot give: what it gave is still saved.
+    @Test func textHandedOverIsSavedThoughTheEditorCanNoLongerBeRead() async {
+        let server = Server("one\n")
+        let editor = Editor("one\n")
+        let autosaver = saver(server, editor: editor)
+        server.instanceWrites("instance\n")
+        editor.duringSwap = {
+            editor.duringSwap = nil
+            autosaver.edited("ONE more\n")
+            editor.text = "unreadable"
+            autosaver.current = { nil }
+        }
+        editor.text = "ONE\n"
+        autosaver.edited(editor.text)
+        while autosaver.hasUnsaved { await Task.yield() }
+        #expect(server.sent.map(\.text) == ["ONE\n", "ONE more\n"])
+        #expect(server.text == "ONE more\ninstance\n")
+        #expect(editor.text == "unreadable")
+    }
+
     @Test func anOlderReadOfOurOwnSaveChangesNothing() async {
         let server = Server("one\n")
         let editor = Editor("one\n")

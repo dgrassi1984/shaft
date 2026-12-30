@@ -107,18 +107,20 @@ public final class DocumentAutosaver {
             self.sha = sha
             saved = text
             let shown = await apply?(text, read) ?? true
-            if shown { base = text }
-            pending = await typed()
+            if shown {
+                base = text
+                pending = nil                                   // handed over before the change, and in it
+            }
+            await reread()
             version = shown && pending == nil ? next : nil
         }
     }
 
-    /// The editor's text, when it is not what the server holds.
-    private func typed() async -> String? {
-        guard let now = await current?() else { return nil }
-        guard now == saved else { return now }
-        base = now
-        return nil
+    /// What is unsaved is what the editor holds now; where it cannot say, what it last handed over.
+    private func reread() async {
+        guard let now = await current?() else { return }
+        pending = now == saved ? nil : now
+        if now == saved { base = now }
     }
 
     private func start(first: (@MainActor (DocumentAutosaver) async -> Void)? = nil) {
@@ -158,12 +160,13 @@ public final class DocumentAutosaver {
                 // The instance's changes came back with it: shown only if the operator has not typed since.
                 if await apply?(answer.text, text) ?? true {
                     base = answer.text
-                    pending = await typed()
+                    pending = nil                               // handed over before the change, and in it
+                    await reread()
                 } else {
                     base = text
+                    await reread()
                     // The very text sent, refused all the same (a letter being composed): the next change brings them in.
-                    let now = await typed()
-                    pending = now == text ? nil : now
+                    if pending == text { pending = nil }
                 }
             } else {
                 base = text
