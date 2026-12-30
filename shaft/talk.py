@@ -509,6 +509,8 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
         mode += prompts.VOICE_NOTE
     if tones:
         mode += prompts.TONE_NOTE
+    if held is not None:            # counted before it is read: what is written meanwhile is told twice, never missed
+        held["seen"] = len(state.journal_entries()), _inbox_names(state)
     system = prompts.system_prompt(state, cfg, mode, toolbox.describe(), at)
     if app_rules.strip():
         system += (f"\n\n## Instructions from the app {cfg.OPERATOR_NAME} is using (often generic; follow them "
@@ -520,7 +522,7 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
     else:
         kept = made_of(at)
         if "journal" in held:   # a rebuilt prompt already shows the journal up to now
-            held["journal"] = len(state.journal_entries())
+            held["journal"] = held["seen"][0]
         held.update(at=at, kept=kept, system=system)
         held.pop("changed_said", None)
     return system
@@ -678,13 +680,16 @@ def _turn_context(cfg, state: State, talk_id: str, held: dict, threads: str = ""
     if "journal" not in held:
         if since := since_last_talk(state, cfg.OPERATOR_NAME).strip():
             parts.append(since)
+        held["journal"], held["inbox"] = held.get("seen") or (len(entries), inbox)     # prepared before it was asked
+        since_when = "this conversation was prepared"
     else:
-        if new := entries[held["journal"]:]:
-            parts.append("## Journal entries written since my last reply in this conversation\n\n" + prompts.cut(
-                "\n\n".join(e.strip() for e in new), cfg.CONTEXT_JOURNAL_CHARS, "memory/journal.md", "tail"))
-        if arrived := inbox - held["inbox"]:
-            parts.append(f"{len(arrived)} new message(s) arrived in inbox/ since my last reply: "
-                         + ", ".join(sorted(arrived)) + ".")
+        since_when = "my last reply in this conversation"
+    if new := entries[held["journal"]:]:
+        parts.append(f"## Journal entries written since {since_when}\n\n" + prompts.cut(
+            "\n\n".join(e.strip() for e in new), cfg.CONTEXT_JOURNAL_CHARS, "memory/journal.md", "tail"))
+    if arrived := inbox - held["inbox"]:
+        parts.append(f"{len(arrived)} new message(s) arrived in inbox/ since {since_when}: "
+                     + ", ".join(sorted(arrived)) + ".")
     held["journal"], held["inbox"] = len(entries), inbox
     unwritten = recovery.unwritten_context(state, cfg.OPERATOR_NAME, exclude=talk_id)   # this one: the dialogue
     if unwritten and unwritten != held.get("unwritten"):
