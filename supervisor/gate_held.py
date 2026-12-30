@@ -137,6 +137,11 @@ def applies(meta: dict, code: dict) -> list[str]:
     return [p for p, f in meta["files"].items() if _digest(code.get(p)) != f.get("base")]
 
 
+def there(meta: dict, code: dict) -> set[str]:
+    """The files of a held change that are on `code` as it had left them."""
+    return {p for p, f in meta["files"].items() if _digest(code.get(p)) == f.get("after")}
+
+
 def on_code(meta: dict, code: dict) -> bool:
     """An `on_code` held change still standing on `code` (a snapshot): every file it touched as it left it."""
     return bool(meta.get("on_code")) and all(_digest(code.get(p)) == f.get("after") for p, f in meta["files"].items())
@@ -183,15 +188,11 @@ def base_code(name: str, meta: dict, code: dict) -> dict:
 
 def apply(name: str, root: Path, meta: dict) -> None:
     """Write a held change onto the instance's code: each file as a new file renamed into place, each deleted file
-    removed, through descriptors, no link followed (gate._write_fresh, core.unlink_beneath)."""
+    removed first, through descriptors, no link followed (gate.restore)."""
     from . import gate
-    from .core import unlink_beneath
     d = _sup() / HELD / name / meta["id"]
-    for p, f in sorted(meta["files"].items()):
-        if f.get("deleted"):
-            unlink_beneath(root, p)
-        else:
-            gate._write_fresh(root, p, (d / "files" / p).read_bytes())
+    gate.restore(root, {p: (d / "files" / p).read_bytes() for p, f in meta["files"].items() if not f.get("deleted")},
+                 list(meta["files"]))
 
 
 def retried(name: str, meta: dict, why: str, failing: list[str]) -> bool:

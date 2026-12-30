@@ -1961,8 +1961,10 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
                               outcome)
         if left:
             alongside.config_settled(name)
-        if not regating and outcome.get("result") == "candidate-failed":
+        if not regating and outcome.get("result") in ("candidate-failed", "baseline-failed"):
             _tell_undone(name, root, kind, before.get("started"), left, outcome)
+        elif not regating and outcome.get("result") == "held" and left:      # config lines are never held: undone now
+            _tell_undone(name, root, kind, None, left, {**outcome, "files": [], "joined": []})
         if not regating and outcome.get("result") == "held" and outcome.get("held"):
             _note_replies_part(name, root, kind, before.get("started"), outcome)
         return settled
@@ -2063,7 +2065,9 @@ def _tell_undone(name: str, root: Path, kind: str, since: datetime | None, left:
     if outcome.get("secret"):                        # it held a secret, which may be in a file's name
         mine, unsure = (["part of my code"], []) if mine else ([], ["part of my code"])
     _tell(name, root, "what I changed while answering the operator was put back",
-          "The tests failed on what my cycle and my replies to the operator changed together, so all of it was put back. "
+          ("The tests failed on what my cycle and my replies to the operator changed together, so all of it was put back. "
+           if outcome.get("result") == "candidate-failed" else
+           "The tests were failing for a reason of their own, and what I changed could not be kept until they pass. ")
           + (f"My replies had changed {', '.join(mine)}. " if mine else "")
           + (f"A command I ran in a reply, or a reply that was stopped, may also have changed {', '.join(unsure)}. "
              if unsure else "")
@@ -2594,8 +2598,9 @@ def _regate_held(name: str) -> bool:
                           f"baseline was red, no longer applies: {', '.join(moved)} changed since. Nothing of it was "
                           f"put back. What it changed is in the patch below, if I still want it.\n\n```diff\n"
                           + patch + "```",
-                          # the code came to hold the same by another way: nothing of it is missing
-                          {**meta, "replies": None} if gate_held.on_code({**meta, "on_code": True}, approved) else meta,
+                          # what the code came to hold by another way is not missing
+                          {**meta, "replies": [[p for p in part if p not in gate_held.there(meta, approved)]
+                                               for part in meta.get("replies") or ([], [])]},
                           because="It no longer fits its code, so")
                     continue
                 before = _snapshot(root, approved)
