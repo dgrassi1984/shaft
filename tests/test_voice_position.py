@@ -34,7 +34,7 @@ class ChangedWarmTest(unittest.TestCase):
               mock.patch.object(talk, "_answer_prompt", return_value=prompt),
               mock.patch.object(talk.recovery, "unwritten_context"),
               mock.patch.object(talk.memory, "search")):
-            request = {"messages": history, "type": "warm"}
+            request = {"messages": history, "type": "warm", "voice": True}
             ready = talk.prepare(cfg, state, request, held, client)
             self.assertEqual(client.stream.call_count, 1)
             ready = talk.prepare(cfg, state, request, ready, client)
