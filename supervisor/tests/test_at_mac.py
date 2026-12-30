@@ -284,6 +284,28 @@ class AtMacTest(unittest.TestCase):
             self.assertEqual(telegram.forward_new(tokens), 2)
             self.assertEqual(telegram.forward_new(tokens), 0)
 
+    def test_nothing_after_the_first_part_arrived_sends_it_again(self):
+        """Each raised once a part was out, without saying so, and the whole text went out again."""
+        from supervisor import presence
+        self.tg_send.side_effect = self.real_send
+        markup = telegram.TelegramError("can't parse entities")
+        ok = {"message_id": 1}
+        cases = {
+            "the log of the plain-text fallback": (["one", "two"], [ok, markup, ok], {}, OSError("full")),
+            "a text that cannot be formatted": (["one", "|---|\n|---|"], [ok, ok], {}, None),
+            "damaged reply maps": (["one"], [ok], {"replies": None}, None)}
+        for i, (name, (parts, answers, state, log)) in enumerate(cases.items()):
+            with self.subTest(name):
+                self.tg_state.update(state)
+                self.row(f"{i}.md", "telegram", when_at_mac=True)
+                with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}), \
+                        mock.patch.object(telegram, "split_markdown", return_value=parts), \
+                        mock.patch.object(telegram, "log", side_effect=log), \
+                        mock.patch.object(telegram, "call", side_effect=answers) as call:
+                    self.assertEqual(telegram.forward_new({"example": "fake"}), 1)
+                    self.assertEqual(telegram.forward_new({"example": "fake"}), 0)
+                self.assertEqual(call.call_count, len(answers))
+
     def test_a_crash_while_a_refusal_is_recorded_leaves_the_message_waiting(self):
         """Refused but still claimed, neither channel would ever have sent it."""
         from supervisor import presence

@@ -283,15 +283,18 @@ def send(token: str, chat_id: int, text: str, reply_to: int | None = None) -> li
         params = {"chat_id": chat_id}
         if reply_to and k == 0:
             params["reply_parameters"] = {"message_id": reply_to, "allow_sending_without_reply": True}
-        formatted = to_html(part)
         try:
+            try:
+                formatted = to_html(part)
+            except Exception as e:   # a text it cannot format still goes out, or it would be tried again for ever
+                raise TelegramError(f"could not parse its Markdown ({type(e).__name__}: {e})") from e
             if len(formatted) > MAX_TEXT:
                 raise TelegramError("formatted text too long")
             deliver(text=formatted, parse_mode="HTML", link_preview_options={"is_disabled": True}, **params)
         except TelegramError as e:
             if "parse" not in str(e).lower() and "too long" not in str(e):
                 raise
-            log(f"telegram: sent as plain text ({e})")
+            _state_log(f"telegram: sent as plain text ({e})")
             deliver(text=part[:MAX_TEXT], **params)
     return ids
 
@@ -383,6 +386,8 @@ def _inline(text: str) -> str:
 
 def _table(rows: list[str]) -> str:
     cells = [[c.strip() for c in r.strip().strip("|").split("|")] for r in rows if not TABLE_SEP.match(r)]
+    if not cells:                                     # separators alone: nothing to align
+        return html.escape("\n".join(rows), quote=False)
     widths = [max(len(r[i]) if i < len(r) else 0 for r in cells) for i in range(max(map(len, cells)))]
     lines = ["  ".join((r[i] if i < len(r) else "").ljust(widths[i]) for i in range(len(widths))).rstrip()
              for r in cells]
@@ -1305,7 +1310,7 @@ def _map_replies(row: dict, ids) -> None:
             update(lambda s: s.setdefault("replies", {}).__setitem__(f"{row['from']}:{message_id}", row["file"]))
         if ids and row.get("kind") == "question":
             update(lambda s: s.setdefault("questions", {}).__setitem__(f"{row['from']}:{ids[0]}", row["file"]))
-    except OSError as e:
+    except Exception as e:                            # the state unwritable, or its maps damaged
         _state_log(f"telegram: a reply to {row['file']} will not be linked to it: {type(e).__name__}: {e}")
 
 
