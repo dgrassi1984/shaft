@@ -6,7 +6,7 @@ import re
 import sys
 from datetime import datetime
 
-from . import (agent, broker, clock, commitments, corrections, drive_proposals, improvements, loopguard, memory,
+from . import (agent, broker, clock, commitments, corrections, drive_proposals, improvements, loopguard, memory, notices,
                projects, prompts, recovery, staleness, surprises)
 from .facts import FACT_LINE, FACTS_MAX_CHARS, SOURCE, active_size, expired, fact_until
 from .llm import Client, LLMError
@@ -239,6 +239,9 @@ def run(cfg, state: State, client: Client) -> str:
             return real_run(name, raw_args)
         handlers = {"open_project": projects.open_project, "close_project": projects.close_project,
                     "propose_drive_amendment": drive_proposals.propose}
+        if name in notices.KEPT and (refused := toolbox._not_mine_to_save(name, args)):
+            toolbox.log.append({"tool": name, "args": for_log(raw_args), "result": refused})
+            return refused
         if name in handlers:
             try:
                 result = handlers[name](state.root, args, clock.now())
@@ -295,7 +298,7 @@ def run(cfg, state: State, client: Client) -> str:
             return result
         if name == "retire_fact":
             try:
-                with mind_lock(state.root):
+                with toolbox.my_change():
                     result = toolbox._t_retire_fact(**args)
             except Exception as e:
                 result = f"ERROR: {type(e).__name__}: {e}"
@@ -305,6 +308,7 @@ def run(cfg, state: State, client: Client) -> str:
     toolbox.run = gated_run
 
     operator_file = cfg.OPERATOR_NAME.lower().replace(" ", "-")
+    toolbox.saw_mind()           # a reply I wait for may change them, and I go on with this prompt
     system = prompts.system_prompt(state, cfg, prompts.SLEEP_MODE, toolbox.describe())
     if unwritten:
         system += ("\n\n## Recent conversations I have not written up yet (transcripts)\n\n"
