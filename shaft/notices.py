@@ -91,7 +91,8 @@ ENDS = re.compile("|".join(f"(?:{p})" for p in (
     r'\[unexpected:\s+[a-z_]+(?:\s\([^\n]{1,500}?\))?;\s+you\s+expected:\s+(?:nothing\s+stated\s+about\s+this|"[^\n]{0,400}?["…])\]',
     r"\[shrunk:\s[^\n]{1,600}?\s\(\d+\s+characters,\s+from\s+a\s+turn\s+more\s+than\s+\d+\s+turns\s+ago\);\s+read_file\s+\S{1,200}\s+for\s+all\s+of\s+it\]",
     HELD + r"Before\s+this\s+runs\s+—\s+my\s+record\s+of\s+[^\n:]{1,200}\s+in\s+the\s+last\s+\d+\s+days:\s+\d+\s+failed,\s+\d+\s+succeeded"
-    r"(?:\s+\(last\s+failure\s[^\n]{1,900}\))?\.(?:\n- \d{4}-\d\d-\d\d \d\d:\d\d · goal \"[^\n]{0,2000}){0,20}\n" + _finished("Call it again to run it anyway, or change course."),
+    r"(?:\s+\(last\s+failure\s[^\n]{1,900}\))?\.(?:\n- \d{4}-\d\d-\d\d \d\d:\d\d · goal \"[^\n]{0,1000}?\" · (?:ok|failed: [^\n]{0,1000}?)(?: · \d+s)?"
+    r" · (?:not judged|cycle judged [^\n]{1,60})){0,20}\n" + _finished("Call it again to run it anyway, or change course."),
     HELD + _finished("The same kind of action ({kind}) was held earlier in this reply with my record of it; read that first, then "
                      "call it again in my next reply to run it.", kind=r"[^()\n]{1,200}"),
     HELD + _finished("A message to the operator was held earlier in this reply with my corrections; read them first, then send in "
@@ -133,7 +134,9 @@ def strings(value) -> list[str]:
 def _json(text: str) -> list[str] | None:
     """The strings of a JSON text, or of one value to a line; None: it is neither."""
     pairs = lambda items: [part for item in items for part in item]   # noqa: E731 — a key given twice keeps both
-    for parts in ([text], text.splitlines()):
+    for parts in ([text], [line for line in text.split("\n") if MAY_HOLD.search(line)]):      # a line without one is not read
+        if not parts:
+            continue
         try:
             return [s for part in parts if part.strip() for s in strings(json.loads(part, object_pairs_hook=pairs))]
         except (ValueError, RecursionError):
@@ -143,7 +146,7 @@ def _json(text: str) -> list[str] | None:
 
 def held_in(text: str, depth: int = 3) -> list[str]:
     """The finished sentences and cut markers in a text, each as often as it is there."""
-    if not MAY_HOLD.search(text):
+    if len(text) < 16 or not MAY_HOLD.search(text):          # the shortest has 18 characters
         return []
     inside = _json(text) if depth else None
     if inside is not None:       # each string by itself: two of them never make one sentence
@@ -204,11 +207,13 @@ def without(value):
         return [without(v) for v in value]
     if not isinstance(value, str) or not held_in(value):
         return value
-    for sep, parts in (("", [value]), ("\n", value.splitlines())):       # JSON, or one value to a line: each string by itself
+    for sep, parts in (("", [value]), ("\n", value.split("\n"))):       # JSON, or one value to a line: each string by itself
         try:
             return sep.join(_left_out(json.loads(p, object_pairs_hook=_Pairs, parse_int=_Number,
-                                                 parse_float=_Number)) if p.strip() else p for p in parts)
-        except (ValueError, RecursionError):
+                                                 parse_float=_Number)) if MAY_HOLD.search(p) else p for p in parts)
+        except RecursionError:       # too deep to write again: as it is, for as plain text its strings would run together
+            return value
+        except ValueError:
             pass
     # Found in the text as it reads, taken out of the text as it is: a path's \\n elsewhere in it stays what it was.
     plain, at, starts = [], 0, [(0, 0)]             # where a part of the plain text starts, and where in mine
@@ -253,12 +258,12 @@ def _arguments(command: str) -> list[str]:
     """The same words, with a redirect or a pipe written against one of them (…>file) taken off it."""
     found = []
     for m in WORD.finditer(command):
-        found.append("")
+        found.append([])
         for piece in PIECES.findall(m[0]):
             first, *more = [_said(piece)] if piece[0] in "'\"\\" else re.split(r"[<>|;&()]+", piece)
-            found[-1] += first
-            found += more
-    return found
+            found[-1].append(first)
+            found += [[part] for part in more]
+    return ["".join(parts) for parts in found]
 
 
 def _words(command: str) -> list[str]:
@@ -285,6 +290,6 @@ def only_searches(command: str) -> bool:
 
 def in_command(command: str) -> list[str]:
     """A shell command, and what its quoted arguments say once the shell has read them."""
-    words = _words(command) if MAY_HOLD.search(command) or re.search(r"\[['\"]", command) else []
-    return [command, *(w for w in words if "\n" in w or '"' in w or "\\" in w),
+    words = _words(command) if re.search(r"""['"\\]""", command) or MAY_HOLD.search(command) else []
+    return [command, *(w for w in words if "\n" in w or '"' in w or "\\" in w or SENTENCES.search(w)),
             *(w for w in (_arguments(command) if words else []) if CUTS.search(w))]

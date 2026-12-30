@@ -335,6 +335,9 @@ class SavedNoticesTest(unittest.TestCase):
                      f"{cards.HELD} Before this runs — my record of write_file in the last 14 days: {mine}\n{cards.AGAIN}",
                      f"[... truncated, 9 chars total; saved to a. {mine} {notices.REPEATED_STOP} roof]",
                      f"[... truncated, 9 chars total; saved to a. {mine}]",
+                     f'{card}\n- 2026-01-02 10:00 · goal "{mine}\n{cards.AGAIN}',
+                     (apart := json.dumps(["[unexpected: error (", mine, "); you expected: nothing" + " stated about this]"])) + '\n"one\u2028two"',
+                     f'[{apart},{"[" * 600}{"]" * 600},"{notices.REPEATED_STOP}"]',
                      f"[... truncated, 9 chars total; could not save output: {mine}]"):
             with self.subTest(text[-90:]):
                 self.assertIn(mine, notices.without(text))
@@ -346,6 +349,10 @@ class SavedNoticesTest(unittest.TestCase):
         started = time.monotonic()
         notices.without(ledger + " " * 1_000_000)
         self.assertEqual(sorted(notices.without(many).values()), list(range(6000)))
+        long = ["0\n" * 500_000 + json.dumps(notices.REPEATED_STOP), json.dumps(["\\"] * 166_666 + [notices.REPEATED_STOP])]
+        for text in long:
+            self.assertIn(notices.LEFT_OUT, notices.without(text))
+        self.assertEqual(len(notices.in_command("printf %s " + "'abc'" * 200_000 + " '[... 500 more chars]'")), 2)
         self.assertLess(time.monotonic() - started, 5)
 
     def test_json_keeps_each_field_and_number(self):
@@ -398,7 +405,8 @@ class SavedNoticesTest(unittest.TestCase):
         self.assertTrue(notices.only_searches("grep '#' notes/shed.md"))
         self.assertFalse(notices.only_searches(f"grep x # '\necho \"{notices.REPEATED_STOP}\" > b\n# '"))
         for command, saved in (("printf %s '[... 500 more chars]' > notes/a.md", True), ("printf %s '[... 500 more chars]'>notes/a.md", True),
-                               ("printf %s '[... 500 '\"more chars]\">notes/a.md", True), ("printf %s '[''... 500 more chars]'>notes/a.md", True), ("printf %s so'[... 500 more chars]' > notes/a.md", False),
+                               ("printf %s '[... 500 '\"more chars]\">notes/a.md", True), ("printf %s '[''... 500 more chars]'>notes/a.md", True),
+                               (f"printf %s '{notices.REPEATED_STOP[:20]}''{notices.REPEATED_STOP[20:]}' > notes/a.md", True), ("printf %s so'[... 500 more chars]' > notes/a.md", False),
                                ("grep -F '[... 500 more chars]' notes/a.md", False)):
             self.assertEqual(bool(self.box._not_mine_to_save("run", {"command": command})), saved, command)
 
