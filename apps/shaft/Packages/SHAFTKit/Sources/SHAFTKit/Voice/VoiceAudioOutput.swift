@@ -30,7 +30,9 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     }
 
     private let graph: VoiceAudioGraph
-    private var synthesizer = AVSpeechSynthesizer()
+    /// Made when first needed, and again after a reset: never before the resets are followed, or one in between would leave
+    /// a dead one.
+    private var synthesizer: AVSpeechSynthesizer?
     /// Every piece of state, the synthesizer and the speech player are used on this queue only.
     private let queue = DispatchQueue(label: "shaft.voice.speech")
     private let callbacks = DispatchQueue(label: "shaft.voice.speech.callbacks")
@@ -116,7 +118,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
         serverTask?.cancel()
         serverTask = nil
         converter = nil
-        synthesizer = AVSpeechSynthesizer()
+        synthesizer = nil
         for index in items.indices {
             items[index].rendering = false
             items[index].rendered = items[index].started
@@ -210,7 +212,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
             serverTask?.cancel()
             serverTask = nil
             // One from before a reset is dead: a call on it may never return.
-            if isStale { synthesizer = AVSpeechSynthesizer() } else { synthesizer.stopSpeaking(at: .immediate) }
+            if isStale { synthesizer = nil } else { synthesizer?.stopSpeaking(at: .immediate) }
             graph.dropSpeech()
             for item in dropped { callbacks.async { item.onFinish(item.id) } }
         }
@@ -224,6 +226,9 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
             if !on { settle() }                // an utterance rendered meanwhile begins now
         }
     }
+
+    /// Tests: the one in use, if any was needed yet.
+    var currentSynthesizer: AVSpeechSynthesizer? { queue.sync { synthesizer } }
 
     public var position: SpeechPosition? {
         queue.sync {
@@ -323,7 +328,8 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     private func renderHere(_ item: Item) {
         setRenderer(voice?.identifier ?? "default", of: item.id)
         let utterance = AVSpeechUtterance(item.text, spokenBy: voice)
-        let current = generation
+        let current = generation, synthesizer = synthesizer ?? AVSpeechSynthesizer()
+        self.synthesizer = synthesizer
         synthesizer.write(utterance) { [weak self] buffer in
             guard let self else { return }
             // A copy goes to the queue, so nothing depends on whether the synthesizer reuses its buffers.

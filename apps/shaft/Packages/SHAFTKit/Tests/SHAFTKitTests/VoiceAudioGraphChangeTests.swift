@@ -259,6 +259,23 @@ final class VoiceAudioGraphChangeTests: XCTestCase {
         XCTAssertEqual(speech.position?.fraction, 1)
     }
 
+    /// Found in review: one made before the resets were followed stayed in use, dead, after a reset right then.
+    func testTheSynthesizerIsMadeWhenNeededAndAnewAfterAReset() async throws {
+        let graph = VoiceAudioGraph(silent: true), told = Events()
+        defer { graph.stop() }
+        let speech = EngineSpeechOutput(graph: graph)
+        XCTAssertNil(speech.currentSynthesizer, "too early: a reset before this moment is not told")
+        speech.speak(id: 1, text: "One.", onStart: { _ in }, onFinish: { _ in told.add("finish 1") })
+        let first = await eventually { told.values == ["finish 1"] }
+        XCTAssertTrue(first)
+        let before = try XCTUnwrap(speech.currentSynthesizer)
+        graph.mediaServicesReset()
+        speech.speak(id: 2, text: "Two.", onStart: { _ in }, onFinish: { _ in told.add("finish 2") })
+        let second = await eventually { told.values == ["finish 1", "finish 2"] }
+        XCTAssertTrue(second)
+        XCTAssertFalse(try XCTUnwrap(speech.currentSynthesizer) === before)
+    }
+
     func testAResetDuringACallWaitsForItsEndAndOneAfterTheEndStartsNothing() async throws {
         let graph = VoiceAudioGraph(silent: true), told = Events()
         graph.onMicrophoneLost = { told.add("lost") }
