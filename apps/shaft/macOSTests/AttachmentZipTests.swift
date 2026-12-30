@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import SHAFTKit
 
@@ -70,6 +71,107 @@ struct AttachmentZipTests {
         #expect(zipper.job?.message == "first")
         await first.value
         #expect(zipper.saver.file?.name == archive.name)
+    }
+
+    @Test func aHiddenJobOffersTheZipOnceWhenShown() async throws {
+        let archive = archive()
+        let zipper = AttachmentZipper { _, _, _, _ in archive }
+        let task = try #require(start(zipper))
+        zipper.hidden = true
+        await task.value
+        #expect(zipper.job == nil)
+        #expect(zipper.saver.file == nil)
+        #expect(zipper.saver.problem == nil)
+        #expect(zipper.start(message: "second", attachments: attachments, title: title, client: client) == nil)
+
+        zipper.hidden = false
+        #expect(zipper.saver.file?.name == archive.name)
+        #expect(zipper.saver.file?.data == archive.data)
+        zipper.saver.file = nil
+        zipper.hidden = true
+        zipper.hidden = false
+        #expect(zipper.saver.file == nil)
+        #expect(zipper.saver.problem == nil)
+    }
+
+    @Test func cancellingAWaitingZipReleasesItsBytes() async throws {
+        let released = OSAllocatedUnfairLock(initialState: false)
+        let name = title + ".zip"
+        let zipper = AttachmentZipper { _, _, _, _ in
+            let count = 4096
+            let bytes = UnsafeMutableRawPointer.allocate(byteCount: count, alignment: 1)
+            bytes.initializeMemory(as: UInt8.self, repeating: 0, count: count)
+            let data = Data(bytesNoCopy: bytes, count: count, deallocator: .custom { pointer, _ in
+                pointer.deallocate()
+                released.withLock { $0 = true }
+            })
+            return .init(data: data, name: name, missing: [])
+        }
+        zipper.hidden = true
+        let task = try #require(start(zipper))
+        await task.value
+        #expect(zipper.job == nil)
+        #expect(!released.withLock { $0 })
+
+        zipper.cancel()
+        #expect(released.withLock { $0 })
+        zipper.hidden = false
+        #expect(zipper.saver.file == nil)
+        #expect(zipper.saver.problem == nil)
+    }
+
+    @Test func aHiddenJobShowsItsMissingFileWarningWhenShown() async throws {
+        let archive = archive(missing: [.init(name: "tundra.csv", message: "Gone.")])
+        let zipper = AttachmentZipper { _, _, _, _ in archive }
+        zipper.hidden = true
+        let task = try #require(start(zipper))
+        await task.value
+        #expect(zipper.saver.problem == nil)
+        #expect(zipper.saver.warningFile == nil)
+
+        zipper.hidden = false
+        let warning = try #require(zipper.saver.problem)
+        #expect(warning.contains("The zip contains the other files."))
+        #expect(warning.contains("tundra.csv: Gone."))
+        #expect(zipper.saver.warningFile?.name == archive.name)
+        #expect(zipper.saver.warningFile?.data == archive.data)
+        #expect(zipper.saver.file == nil)
+    }
+
+    @Test func aHiddenJobShowsItsErrorWhenShown() async throws {
+        let zipper = AttachmentZipper { _, _, _, _ in
+            throw APIError.transport(code: -1, message: "Connection lost.")
+        }
+        zipper.hidden = true
+        let task = try #require(start(zipper))
+        await task.value
+        #expect(zipper.saver.problem == nil)
+
+        zipper.hidden = false
+        #expect(zipper.saver.problem == "Could not download the attachments: Connection lost.")
+        #expect(zipper.saver.file == nil)
+    }
+
+    @Test func showingTheTabBeforeTheJobFinishesOffersTheZipImmediately() async throws {
+        let gate = ArchiveReplyGate()
+        let archive = archive()
+        let zipper = AttachmentZipper { _, _, _, _ in
+            await gate.hold()
+            return archive
+        }
+        let task = try #require(start(zipper))
+        for _ in 0..<400 {
+            if await gate.started { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await gate.started)
+        zipper.hidden = true
+        zipper.hidden = false
+        await gate.release()
+        await task.value
+        #expect(zipper.saver.file?.name == archive.name)
+        #expect(zipper.saver.file?.data == archive.data)
+        #expect(zipper.saver.problem == nil)
     }
 
     private func start(_ zipper: AttachmentZipper) -> Task<Void, Never>? {
