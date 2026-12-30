@@ -53,8 +53,8 @@ struct CommentThreadView: View {
         guard !artifact, case .found(let place) = thread.place else { return nil }
         switch place.how {
         case "same": return nil
-        case "rewritten": return ("This text was rewritten. Now it reads:", place.exact)
-        case "removed": return ("This text was removed. It was here:", place.exact)
+        case "rewritten": return ("This text changed. In its place there is now:", place.exact)
+        case "removed": return ("This text was removed. It was next to:", place.exact)
         default: return ("This text is gone. Approximate place:", place.exact)
         }
     }

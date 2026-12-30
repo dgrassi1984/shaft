@@ -718,7 +718,7 @@ def _place_said(thread: dict) -> str:
     if place["how"] is None:
         return "That text is not in the document any more, and the versions kept do not tell where it was."
     if place["how"] == "rewritten":
-        return f"That text was rewritten since. In its place there is now {line(place['exact'])}."
+        return f"That text changed since. In its place there is now {line(place['exact'])}."
     if place["how"] == "removed":
         sides = [f"{word} {line(place[k])}" for word, k in (("after", "before"), ("before", "after")) if place[k]]
         return f"That text was removed since. It was {' and '.join(sides)}."

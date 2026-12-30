@@ -285,8 +285,8 @@ class CommentViewsTest(unittest.TestCase):
     def test_place_notes_and_second_quotes_for_every_how(self):
         """Every place.how, null, absent key, non-decodable place, truncation and artifact output."""
         cases = [
-            ("rewritten", "This text was rewritten. Now it reads:", "new words here"),
-            ("removed", "This text was removed. It was here:", "paragraph after the cut"),
+            ("rewritten", "This text changed. In its place there is now:", "new words here"),
+            ("removed", "This text was removed. It was next to:", "paragraph after the cut"),
             ("near", "This text is gone. Approximate place:", "neighbouring paragraph"),
             ("future-kind", "This text is gone. Approximate place:", "unknown how falls back to near"),
         ]

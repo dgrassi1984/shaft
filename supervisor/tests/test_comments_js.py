@@ -614,12 +614,12 @@ function makeArticle(id, { secondQuote = null, noteText = null, legacyDetached =
 }
 
 const aSame = makeArticle("c1");
-const aRew = makeArticle("c2", { noteText: "This text was rewritten. Now it reads:", secondQuote: "freshly rewritten words" });
-const aRem = makeArticle("c3", { noteText: "This text was removed. It was here:", secondQuote: "paragraph after deletion" });
+const aRew = makeArticle("c2", { noteText: "This text changed. In its place there is now:", secondQuote: "freshly rewritten words" });
+const aRem = makeArticle("c3", { noteText: "This text was removed. It was next to:", secondQuote: "paragraph after deletion" });
 const aNear = makeArticle("c4", { noteText: "This text is gone. Approximate place:", secondQuote: "nearby neighbourhood text" });
 const aUnk = makeArticle("c5", { noteText: "This text is gone. Approximate place:", secondQuote: "nearby neighbourhood text" });
 const aNull = makeArticle("c6");
-const aMiss = makeArticle("c7", { noteText: "This text was rewritten. Now it reads:", secondQuote: "not in doc" });
+const aMiss = makeArticle("c7", { noteText: "This text changed. In its place there is now:", secondQuote: "not in doc" });
 const aLegacy = makeArticle("c8", { legacyDetached: true });
 const aResolved = makeArticle("c9");
 const detailsOpen = makeEl("DETAILS", { children: [aSame, aRew, aRem, aNear, aUnk, aNull, aMiss, aLegacy] });
@@ -708,7 +708,7 @@ assert.equal(aLegacy.querySelector("p[data-detached-note]").hidden, false);
 assert.equal(aNull.querySelectorAll("button[data-quote-go]").length, 0);
 assert.equal(aMiss.querySelectorAll("button[data-quote-go]").length, 0);
 assert.equal(aMiss.querySelectorAll("q").length, 2);
-assert.equal(aMiss.childNodes[1].textContent, "This text was rewritten. Now it reads:");
+assert.equal(aMiss.childNodes[1].textContent, "This text changed. In its place there is now:");
 assert.equal(aLegacy.querySelectorAll("button[data-quote-go]").length, 0);
 
 // Located threads (open normal, open loose, AND resolved) have button-wrapped quotes.
