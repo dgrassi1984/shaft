@@ -571,9 +571,9 @@ public final class APIClient: Sendable {
                                                   cut: heard.cut, cut_heard: heard.cutHeard, why: heard.why.rawValue))
     }
 
-    /// What the microphone heard while the instance spoke (§6.6).
-    public func voiceLog(_ instance: String, cid: String, rows: [VoiceSoundRow]) async throws {
-        struct Body: Encodable { let cid: String; let rows: [VoiceSoundRow] }
+    /// What the microphone heard while the instance spoke, and how its audio was (§6.6).
+    public func voiceLog(_ instance: String, cid: String, rows: [VoiceLogRow]) async throws {
+        struct Body: Encodable { let cid: String; let rows: [VoiceLogRow] }
         struct Answer: Decodable { let kept: Int }
         let _: Answer = try await post("/app/v1/chat/\(instance)/voice/log", json: Body(cid: cid, rows: rows))
     }

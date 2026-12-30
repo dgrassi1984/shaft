@@ -14,11 +14,13 @@ google.urlopen is the one door to Google; the tests put a fake Gmail behind it.
 from __future__ import annotations
 
 import base64
+import hashlib
 import html
 import json
 import mimetypes
 import re
 import struct
+import unicodedata
 import urllib.parse
 import uuid
 from datetime import datetime
@@ -592,10 +594,13 @@ def send_draft(acct: google.Account, draft_id: str, raw: bytes, thread_id: str) 
     return acct.send_gmail_draft(draft_id, data, content_type)
 
 
-def find_sent(acct: google.Account, to: str, subject: str, since: datetime, text: str | None = None) -> datetime | None:
-    """When a message with these recipients and this subject (and this text, when given) went out after `since`, or None:
-    whether a draft that is no longer in Gmail was sent. Only the newest few are looked at."""
-    wanted = (_bare(to), " ".join(subject.split()))
+def find_sent(acct: google.Account, to: str, subject: str, since: datetime, proof: str | None = None) -> datetime | None:
+    """When a recent Sent message matched To and Subject, and its fingerprint when proof is supplied."""
+    def subject_key(value: str) -> str:
+        line = " ".join(value.split())
+        return unicodedata.normalize("NFC", line) if proof is not None else line
+
+    wanted = (_bare(to), subject_key(subject))
     for row in _get(acct, "messages", labelIds="SENT", maxResults=10).get("messages") or []:
         try:
             msg = _get(acct, f"messages/{row['id']}", format="metadata", metadataHeaders=["To", "Subject"])
@@ -605,11 +610,11 @@ def find_sent(acct: google.Account, to: str, subject: str, since: datetime, text
             raise
         if _date(msg) < since:
             return None
-        if (_bare(", ".join(_addresses(msg, "to"))), " ".join(_header(msg, "subject").split())) != wanted:
+        if (_bare(", ".join(_addresses(msg, "to"))), subject_key(_header(msg, "subject"))) != wanted:
             continue
-        if text is not None:
+        if proof is not None:
             raw = _get(acct, f"messages/{row['id']}", format="raw")["raw"]
-            if draft_fields(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)))["text"].split() != text.split():
+            if fingerprint(_b64(raw)) != proof:
                 continue
         return _date(msg)
     return None
@@ -703,6 +708,54 @@ def draft_fields(raw: bytes) -> dict:
             "subject": " ".join(str(msg.get("subject") or "").split()),
             "text": text.replace("\r\n", "\n").replace("\r", "\n").strip(),
             "formatted": bool(_FORMATTED.search(markup)), "attachments": files}
+
+
+class _BodyLinks(HTMLParser):
+    """Collect href and src values in source order. Inline images are compared by content."""
+
+    def __init__(self):
+        super().__init__()
+        self.links: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        for name, value in attrs:  # HTMLParser already unescapes attribute values.
+            if name in ("href", "src") and value is not None:
+                address = value.strip()
+                if not address.lower().startswith("cid:"):
+                    self.links.append(address)
+
+
+def fingerprint(raw: bytes) -> str:
+    """Hash recipients, subject, displayed text, HTML links and all non-body parts.
+
+    Ignore the plain-text part beside an HTML body with text in it, because Gmail may regenerate it.
+    """
+    fields = draft_fields(raw)
+    msg = _parse(raw)
+    body, _ = _split(msg)
+    rich, plain = (body.get_body((kind,)) if body is not None else None for kind in ("html", "plain"))
+    text_parts = {rich, plain}
+    links = _BodyLinks()
+    if rich is not None:
+        links.feed(_part_text(rich))
+        links.close()
+    files = []
+
+    def collect(part):
+        filename = part.get_filename()
+        if part.get_content_maintype() == "multipart" and not filename and not part.is_attachment():
+            for child in part.iter_parts():
+                collect(child)
+        elif part not in text_parts or filename or part.is_attachment():
+            data = draft_attachment_data(part)
+            if part.get_content_maintype() == "text":
+                data = data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+            files.append((unicodedata.normalize("NFC", filename or ""), hashlib.sha256(data).hexdigest()))
+
+    collect(msg)
+    recipients = [sorted(_bare(fields[k])) for k in ("to", "cc", "bcc")]
+    subject, text = (unicodedata.normalize("NFC", " ".join(fields[k].split())) for k in ("subject", "text"))
+    return hashlib.sha256(json.dumps([recipients, subject, text, links.links, sorted(files)]).encode()).hexdigest()
 
 
 def draft_differences(sent: bytes, saved: bytes, thread: str | None, saved_thread: str) -> list[str]:

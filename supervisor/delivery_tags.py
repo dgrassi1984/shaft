@@ -218,10 +218,12 @@ def shown_offset(text: str, aloud_chars: int) -> int:
 
 
 class Stream:
-    """Keep the first tag of each step for the Mac and omit notes when the step has something to say. A note that
-    comes first waits: it is let through at the step's end, and only if nothing was to be said. The tag goes out in
-    the one spelling every app reads, "[voice] ", with a space so that no "(" after it makes a link."""
+    """Keep the first tag of each step for the Mac and leave the notes out: of a step that is only a note the tag alone
+    goes out, so that the Mac knows it was one. Only the relay knows, once the reply has ended well, that a note is all
+    of its answer: it sends that one then (`whole`). The words to be said never wait. The tag goes out in the one
+    spelling every app reads, "[voice] ", with a space so that no "(" after it makes a link."""
     def __init__(self):
+        self.answered = False         # the reply's last step had something to say
         self._reset()
 
     def _reset(self):
@@ -258,9 +260,12 @@ class Stream:
     def feed(self, piece: str) -> str:
         return self._read(piece)
 
-    def finish(self) -> str:
+    def finish(self, last: bool = True, *, whole: bool = False) -> str:
+        """The step is over; `last`: it was the reply's last; `whole`: a note goes out too."""
         out = self._read("", final=True)
+        if self._speech or self._note:
+            self.answered = last and self._speech
         if not self._speech:
-            out += self._note or self._opening
+            out += (self._note if whole else "[note] ") if self._note else self._opening
         self._reset()
         return out

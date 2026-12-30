@@ -741,7 +741,7 @@ class Late(RuntimeError):
 
 _late = threading.RLock()       # held to start a command or write what is gated, and to end them all (Broker.end_calls)
 closing = False                 # this process is being stopped (runner._trap_runs)
-_open: weakref.WeakSet = weakref.WeakSet()      # the brokers at work in this process (close_all)
+_open: weakref.WeakSet = weakref.WeakSet()      # the brokers of this process, stopped ones too (close_all)
 _asked_in: contextvars.ContextVar[int | None] = contextvars.ContextVar("asked_in", default=None)   # Broker.era of a call
 
 
@@ -752,8 +752,9 @@ def close_all() -> list[tuple]:
     try:
         found = []
         for b in list(_open):
-            going = {**b.__dict__.get("_going", {}), **b.__dict__.get("_ending", {})}
-            for k in ("_going", "_ending"):
+            going = {}
+            for k in ("_going", "_ending", "_outlive"):
+                going |= b.__dict__.get(k, {})
                 b.__dict__.get(k, {}).clear()
             if going:
                 found.append((b, going))
@@ -2252,14 +2253,14 @@ class Broker:
         up to 300 s, and it is this process's child, not the agent's: it wrote the instance's code while the next run's
         gate tested it, and that newer version was put back (runner._check_kept, _put_back). A command is stopped, never
         waited for: the operator's next message is waiting. A coding handoff goes on, and applies nothing."""
-        self._stop_going()
+        self.stop_calls()
         with _late:
             ending = self.__dict__.setdefault("_ending", {})
             left = list(ending.values())
             ending.clear()
         return left
 
-    def _stop_going(self) -> None:
+    def stop_calls(self) -> None:
         """What was going on is in `_ending` until somebody says it: end_calls, or close_all as the process ends."""
         from . import gate
         with _late:
@@ -2278,9 +2279,16 @@ class Broker:
                 if p in ending:
                     ending[object()] = ending.pop(p)
 
+    def _shown(self, command: str) -> str:
+        """The start of a command, for the journal. Scrubbed as it was written, before the cut: half a secret is not known
+        as one."""
+        return " ".join(redact.scrub(command, self._log_values())[0].split())[:120]
+
     @contextlib.contextmanager
-    def _goes_on(self, key, what: str):
-        going = self.__dict__.setdefault("_going", {})
+    def _goes_on(self, key, what: str, outlives: bool = False):
+        """`key` is known as going on while this lasts. `outlives`: the end of its reply does not end it, only that of
+        the process does (close_all): a command on a host, which the operator may have approved for this once."""
+        going = self.__dict__.setdefault("_outlive" if outlives else "_going", {})
         with _late:
             _open.add(self)
             going[key] = what
@@ -2294,7 +2302,7 @@ class Broker:
                 going.pop(key, None)
 
     def stop(self) -> None:
-        self._stop_going()                           # said by the settle that follows
+        self.stop_calls()                           # said by the settle that follows
         if (stop := getattr(self, "_ledger_stop", None)) is not None:
             stop.set()
             self._ledger_stop = None
@@ -2307,8 +2315,6 @@ class Broker:
             self.server.shutdown()
             self.server.server_close()
             self.server = None
-        with _late:
-            _open.discard(self)
         self.egress.stop()
         from . import browser
         browser.sweep(self.root)   # no orphaned Chromium keeps its profile locked past the run
@@ -3963,7 +3969,7 @@ class Broker:
             resource.setrlimit(resource.RLIMIT_CPU, (timeout_s + 5, timeout_s + 5))
             resource.setrlimit(resource.RLIMIT_FSIZE, (RUN_MAX_FILE_BYTES, RUN_MAX_FILE_BYTES))
 
-        shown = " ".join(redact.scrub(command, self._log_values())[0].split())     # as it was: half a secret is not known as one
+        shown = self._shown(command)
         started = time.monotonic()
         going = contextlib.ExitStack()
         try:
@@ -3971,7 +3977,7 @@ class Broker:
                 proc = subprocess.Popen(sandbox.wrap(Path(prof), ["/bin/zsh", "-f", "-c", command]), cwd=workdir, env=env,
                                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                         text=True, start_new_session=True, preexec_fn=limits)
-                going.enter_context(self._goes_on(proc, "the command `" + shown[:120] + "`"))
+                going.enter_context(self._goes_on(proc, f"the command `{shown}`"))
         except BaseException:
             os.unlink(prof)
             raise
@@ -6112,9 +6118,13 @@ class Broker:
             what = f"copy {job['local']} to {job['remote']}"
         else:
             command, what, cap = ssh.get_command(job["remote"]), f"copy {job['remote']} from the host", ssh.FILE_MAX + 1
+        if closing:
+            raise ssh.Refused("nothing was run: SHAFT is restarting; ask for it again")
+        named = f"`{self._shown(what)}` on {label} (it may still be running there)"
+        going = lambda proc: self._goes_on(proc, named, outlives=True)     # noqa: E731
         try:
             with ssh.logged(self.name, grant, what, how) as row:
-                r = row["result"] = ssh.execute(self.name, grant, command, stdin, job.get("timeout"), cap)
+                r = row["result"] = ssh.execute(self.name, grant, command, stdin, job.get("timeout"), cap, going)
         except ssh.Refused:
             if not grant["changed"] and any(g["id"] == grant["id"] and g["changed"] for g in self.ssh_hosts()):
                 self._ssh_key_changed(label)
@@ -6125,7 +6135,9 @@ class Broker:
                 "timeout": f"stopped waiting after {r.seconds:.0f} s: it may still be running on {label}, so check there "
                            "before you run it again",
                 "output": f"stopped: more than {size_text(cap)} came back from {label}; what it did there is not known",
-                "revoked": f"stopped: the operator took {label} back"}[r.stopped])
+                "revoked": f"stopped: the operator took {label} back",
+                "ended": f"the connection was ended on this Mac, as a restart of SHAFT does: it may still be running on {label}, so check "
+                         "there before you run it again"}[r.stopped])
         if job["kind"] == "put":
             if r.code != 0:
                 raise RuntimeError(f"not copied: {label} said: {err[:500] or f'exit {r.code}'}")

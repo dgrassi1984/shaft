@@ -329,4 +329,205 @@ struct VoiceEchoTests {
                      stepEnd(2.1), .speechStarted(id: 1, at: 3))
         #expect(turn.run(heard("Basta.", 6...6.4, final: true)).contains(.stopSpeaking))
     }
+
+    // MARK: Its own words, misheard
+
+    /// Bug: one of its own words misheard, among others heard right, was enough to stop the reply and become a turn.
+    @Test(arguments: [("La visione con", 3.8...5.2), ("riunione con il grippo alle", 3.9...6),
+                      ("hai la riunione col gruppo alle", 3.4...6)] as [(String, ClosedRange<TimeInterval>)])
+    func itsOwnWordsMisheardStopNothing(text: String, audio: ClosedRange<TimeInterval>) {
+        var turn = speaking()
+        #expect(turn.run(heard(text, audio, final: true, late: 1.5), .tick(at: 9), .tick(at: 12)) == [])
+        #expect(turn.state == .speaking)
+        #expect(turn.takeSoundRows().map(\.kind) == [.echo])
+    }
+
+    @Test func aMisheardWordWithItsOwnTimeStopsNothing() {
+        var turn = speaking()
+        #expect(turn.run(heard("La visione con", 3.8...5.2, final: true, words: [
+            .init(text: "La ", said: 3.9...4.1), .init(text: "visione ", said: 4.1...4.7), .init(text: "con", said: 4.7...4.9)])) == [])
+    }
+
+    /// Last of what was heard it may be yours: held for, until the next result tells what follows.
+    @Test func aMisheardWordStillLastHoldsIt() {
+        var turn = speaking()
+        #expect(turn.run(heard("la visione", 3.7...4.8)) == [.holdSpeaking(true)])
+        #expect(turn.run(heard("la visione con", 3.7...5.1)) == [.holdSpeaking(false)])
+        #expect(turn.run(heard("la visione con spostala a venerdì", 3.7...7)).contains(.stopSpeaking))
+    }
+
+    /// Held for a word of its own misheard alone, it goes on once the next result shows it among the others.
+    @Test func aHoldForAMisheardWordEndsWithTheOthers() {
+        var turn = speaking()
+        #expect(turn.run(heard("visione", 3.9...4.6)) == [.holdSpeaking(true)])
+        #expect(turn.run(heard("La visione con", 3.8...5, final: true, late: 0.6)) == [.holdSpeaking(false)])
+        #expect(turn.state == .speaking)
+    }
+
+    /// Found in review: an "a" and the beginning of a word of its own are no "a.m.".
+    @Test func aPieceOfItsOwnAfterAnAIsNoHalfOfTheDay() {
+        var timeline = SpokenTimeline()
+        timeline.started(1, text: "Andiamo a mangiare domani", at: 0)
+        let match = timeline.match(.init(text: "andiamo a m domani", isFinal: true, at: 2, audio: 0...1.8), text: "andiamo a m domani")
+        #expect(match.others == ["m"])
+        #expect(match.strangers.isEmpty, "\(match.strangers)")
+    }
+
+    /// Yours stay yours beside its own: other words, words people interrupt with, words it left no place for.
+    @Test(arguments: ["la sospendi con", "la no con", "la aspetta con", "la riunione spostala", "riunione lunga con",
+                      "hai la riunione lunga con il", "hai la sospendi con il gruppo", "la visione con il grippo alle"])
+    func yourWordsAmongItsOwnStopIt(text: String) {
+        var turn = speaking()
+        #expect(turn.run(heard(text, 3.6...5.2, final: true)).contains(.stopSpeaking))
+    }
+
+    /// Bug: a correction that sounds like what it corrects was taken for a leak misheard, and never sent.
+    @Test(arguments: [
+        // Last, after words of its own.
+        ("Il pranzo è mercoledì con tutti i colleghi del gruppo.", "il pranzo è martedì", "martedì"),
+        ("La riunione con Marta comincia tra poco in sala grande.", "la riunione con Marco", "Marco"),
+        ("Allora apro la porta grande del garage qui sotto.", "apro la posta", "posta"),
+        // Between two of them: numbers, days, months, names, "not".
+        ("Allora è mercoledì mattina che viene il tecnico.", "è martedì mattina", "è martedì mattina"),
+        ("Ci vogliono quindici minuti per arrivare in centro.", "vogliono quattordici minuti", "vogliono quattordici minuti"),
+        ("Ci vogliono sessanta minuti per arrivare in centro.", "vogliono settanta minuti", "vogliono settanta minuti"),
+        ("Ci vogliono ventitré minuti per arrivare in centro.", "vogliono ventisei minuti", "vogliono ventisei minuti"),
+        ("Parti il tre settembre con il treno delle nove.", "tre dicembre con", "tre dicembre con"),
+        ("Il treno per Milano parte tra dieci minuti.", "per Merano parte", "per Merano parte"),
+        ("La porta era sempre aperta quando sono passato.", "porta era mai aperta quando sono", "mai aperta quando sono"),
+        ("It takes fifteen minutes to get to the station.", "takes fifty minutes", "takes fifty minutes"),
+        ("Dinner is on Sunday evening with the whole family.", "on Monday evening", "on Monday evening"),
+        ("You can come tomorrow with the whole family.", "you can't come tomorrow with the", "can't come tomorrow with the"),
+        ("Then please stop here for a moment, all of you.", "please shop here", "please shop here"),
+        ("We can work together now and see how it goes.", "work to get paid now", "work to get paid now"),
+        ("Go up to the eleventh floor and ring the bell.", "the twelfth floor", "the twelfth floor"),
+        ("You can call Anna now if you still want to.", "call Ann now", "call Ann now"),
+        ("Vengo oggi alle 19:30 con tutti i colleghi del gruppo.", "oggi alle 19:45", "19:45"),
+        ("Book cheaper rooms for tomorrow and tell the others.", "book much cheaper rooms", "book much cheaper rooms"),
+        ("Go anywhere immediately after the end of the call.", "go nowhere immediately", "go nowhere immediately"),
+        ("Please call: Mario now or later this week.", "call: Marco now", "call: Marco now"),
+        ("It will be there at 9 am with all the others.", "there at 9 pm", "pm"),
+        ("We meet there at 9 am with all the others.", "there at 9 p.m.", "p.m."),
+        ("At sunrise tomorrow we leave with all the others.", "at sunset tomorrow", "at sunset tomorrow"),
+        ("Three fifths remain after the first round of cuts.", "three sixths remain", "three sixths remain"),
+        ("Domani è possibile venire con tutti gli altri.", "è impossibile venire", "è impossibile venire"),
+        ("Sono i quarti giorni di fila con la pioggia.", "i quinti giorni", "i quinti giorni"),
+        ("We go to work to help all of the others.", "go toward to", "go toward to"),
+        // One wrong word in four or more.
+        ("Vengo oggi alle 19:30 con tutti i colleghi del gruppo.", "oggi alle 18:30", "18:30"),
+        ("Vengo oggi alle nove e mezza con tutti i colleghi.", "oggi alle otto e mezza con", "otto e mezza con"),
+        ("Allora oggi preparo la cena per tutti i colleghi.", "oggi preparo la cena domani", "domani")] as [(playing: String, said: String, sent: String)])
+    func aCorrectionIsSent(_ row: (playing: String, said: String, sent: String)) {
+        let (playing, said, sent) = row
+        for words in [false, true] {
+            var turn = asked()
+            _ = turn.run(draft(playing, 2), stepEnd(2.1), .speechStarted(id: 1, at: 3))
+            // Said with it, word by word, where the final result tells when.
+            let tokens = said.split(separator: " ").map(String.init)
+            let from = 3 + 0.07 * Double(playing.range(of: tokens[0], options: .caseInsensitive)
+                .map { playing.distance(from: playing.startIndex, to: $0.lowerBound) } ?? 0)
+            let each = tokens.indices.map { index -> TranscriptEvent.Word in
+                let at = from + 0.07 * Double(tokens[..<index].reduce(0) { $0 + $1.count + 1 })
+                return .init(text: tokens[index] + " ", said: at...at + 0.07 * Double(tokens[index].count))
+            }
+            let audio = from...each.last!.said.upperBound
+            var actions = turn.run(heard(said, audio, final: true, late: 0.5, words: words ? each : []))
+            for at in stride(from: audio.upperBound + 0.6, through: audio.upperBound + 6, by: 0.1) { actions += turn.run(.tick(at: at)) }
+            #expect(actions.contains(.stopSpeaking), "\(said), words \(words)")
+            #expect(actions.contains(.send(text: sent)), "\(said), words \(words)")
+        }
+    }
+
+    @Test func wordsThatChangeWhatWasSaid() {
+        for word in ["18", "nove", "ventitré", "ventunesimo", "fourteenth", "trentuno", "duecentotrenta", "tremila", "fifty", "sei", "martedì", "May", "mai", "not"] {
+            #expect(SpokenValues.isValue(word), "\(word)")
+        }
+        for word in ["una", "un", "visione", "riunione", "ottone", "treno", "settore", "often", "tent", "once", "vista"] {
+            #expect(!SpokenValues.isValue(word), "\(word)")
+        }
+        #expect(SpokenValues.names(in: "Il treno per Milano. Parte alle 19:30, dice d'Anna: I go") ==
+            [false, false, false, true, true, false, false, false, false, false, true, false, false])
+    }
+
+    @Test func anotherNumberIsNotAMisheardOne() {
+        var turn = asked()
+        _ = turn.run(draft("Ti aspetto alle 1930 con tutti i colleghi del gruppo.", 2), stepEnd(2.1), .speechStarted(id: 1, at: 3))
+        #expect(turn.run(heard("alle 1830 con", 3.8...5.2, final: true)).contains(.stopSpeaking))
+    }
+
+    /// Bug: part of the number being said ("19" over "1930") was a piece of it, not another number.
+    @Test func partOfANumberIsAnotherNumber() {
+        var turn = asked()
+        _ = turn.run(draft("Ti aspetto alle 1930 con tutti i colleghi del gruppo.", 2), stepEnd(2.1), .speechStarted(id: 1, at: 3))
+        #expect(turn.run(heard("alle 19 con", 3.8...5.2, final: true)).contains(.stopSpeaking))
+    }
+
+    /// Bug: after three words of its own, "no" was the one word in four that a leak may get wrong.
+    @Test(arguments: ["no", "sì", "aspetta", "ok"])
+    func aWordPeopleInterruptWithAfterManyOfItsOwnStopsIt(word: String) {
+        var turn = speaking()
+        #expect(turn.run(heard("hai la riunione \(word)", 3.4...5, final: true)).contains(.stopSpeaking))
+    }
+
+    /// A word of yours said while the speech was held is not lost between two misheard ones.
+    @Test func aWordSaidDuringAHoldIsNotAMisheardOne() {
+        var timeline = SpokenTimeline()
+        timeline.started(1, text: "we have tomorrow morning plans", at: 10)
+        timeline.hold(true, at: 10.875)
+        timeline.hold(false, at: 13.875)
+        timeline.finished(1, at: 14.9375)
+        let said = [("we", 10.0), ("have", 10.1875), ("tomorro", 10.5), ("go", 12.0), ("morningz", 14.0625), ("plans", 14.5625)]
+        let text = said.map(\.0).joined(separator: " ")
+        let event = TranscriptEvent(text: text, isFinal: true, at: 15, audio: 10...14.7,
+                                    words: said.map { .init(text: $0.0 + " ", said: $0.1...($0.1 + 0.1)) })
+        #expect(!timeline.match(event, text: text).isEcho)
+    }
+
+    /// The word due right where the speech was held is played before the hold or after it.
+    @Test func theWordRightAtAHoldIsItsOwnOnEitherSide() {
+        var timeline = SpokenTimeline()
+        timeline.started(1, text: "one two three four five", at: 10)
+        timeline.hold(true, at: 10.5)
+        timeline.hold(false, at: 12.5)
+        timeline.finished(1, at: 13.5)
+        let event = TranscriptEvent(text: "three four", isFinal: true, at: 14, audio: 12.5...13.1)
+        #expect(timeline.match(event, text: event.text).isEcho)
+    }
+
+    /// "No" said just after the speech went on is yours, though the speech said its own near the hold.
+    @Test func aNoRightAfterAHoldIsYours() {
+        var timeline = SpokenTimeline()
+        timeline.started(1, text: "Tomorrow, no trains are running.", at: 3)
+        timeline.hold(true, at: 3.8)
+        timeline.hold(false, at: 6.8)
+        #expect(!timeline.match(TranscriptEvent(text: "no", isFinal: true, at: 7.4, audio: 6.9...7.1), text: "no").isEcho)
+    }
+
+    /// Bug: after a hold, the words near it were taken as played after it when they were played before: at the usual
+    /// pace they were still to come, and this voice is faster.
+    @Test func wordsPlayedJustBeforeAHoldAreItsOwn() {
+        var timeline = SpokenTimeline()
+        timeline.started(1, text: sentence, at: 3)
+        timeline.hold(true, at: 4.5)
+        timeline.hold(false, at: 5.5)
+        timeline.finished(1, at: 4 + 0.05 * Double(sentence.count + 1))
+        let isEcho = { (text: String, audio: ClosedRange<TimeInterval>) in
+            timeline.match(TranscriptEvent(text: text, isFinal: true, at: 9, audio: audio), text: text).isEcho }
+        #expect(isEcho("con il", 4.25...4.6))
+        #expect(isEcho("il pranzo", 6.7...7.3))
+        #expect(!isEcho("con il", 5.2...5.4))
+    }
+
+    /// While it is still speaking, a word near the hold was played before it or after it, not during it.
+    @Test func aWordNearAHoldWasNotPlayedDuringIt() {
+        var timeline = SpokenTimeline()
+        timeline.started(1, text: sentence, at: 3)
+        timeline.hold(true, at: 4.5)
+        timeline.hold(false, at: 9)
+        let isEcho = { (audio: ClosedRange<TimeInterval>) in
+            timeline.match(TranscriptEvent(text: "con il", isFinal: true, at: 12, audio: audio), text: "con il").isEcho }
+        #expect(isEcho(4.2...4.6))
+        #expect(isEcho(9.2...9.6))
+        #expect(!isEcho(6...6.4))
+    }
 }

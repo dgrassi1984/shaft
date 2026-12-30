@@ -112,6 +112,11 @@ class PositionTest(AppTest):
         thread = reader._read_thread(CID)
         self.assertIn("[Written in the chat, not heard aloud:]\nSECRET REMAINDER", thread)
 
+    @staticmethod
+    def said(chat, **kwargs):
+        """The conversation of the request, without the notes before it."""
+        return [m for m in web_chat._api_messages(chat, **kwargs) if m["role"] != "system"]
+
     def interrupted(self, why="speech"):
         self.saved("One. Two.", marked="[tone]One. Two.", tag="[voice] ")
         with mock.patch.object(web_chat, "_warm_after_position"):
@@ -121,14 +126,14 @@ class PositionTest(AppTest):
     def test_spoken_followup_omits_the_remainder(self):
         chat = self.interrupted()
         chat["turns"].append(turn("user", TS, "Continue", via="voice"))
-        text = web_chat._api_messages(chat)[1]["content"]
+        text = self.said(chat)[1]["content"]
         self.assertNotIn("Two.", text)
         self.assertIn("read_thread shows it.", text)
 
     def test_typed_followup_includes_the_labelled_remainder(self):
         chat = self.interrupted(why="stop")
         chat["turns"].append(turn("user", TS, "About the second sentence"))
-        text = web_chat._api_messages(chat)[1]["content"]
+        text = self.said(chat)[1]["content"]
         self.assertIn("[Written in the chat, not heard aloud:]\nTwo.", text)
         self.assertNotIn("[tone]", text)
         self.assertNotIn("[voice]", text)
@@ -139,15 +144,15 @@ class PositionTest(AppTest):
         chat["turns"].extend([turn("user", TS, "About the second sentence"),
                               turn("assistant", TS, "Yes."),
                               turn("user", TS, "Continue", via="voice")])
-        text = web_chat._api_messages(chat)[1]["content"]
+        text = self.said(chat)[1]["content"]
         self.assertIn("[Written in the chat, not heard aloud:]\nTwo.", text)
 
     def test_end_includes_the_remainder_even_for_spoken_followup_or_warmup(self):
         chat = self.interrupted(why="end")
         self.assertIn("[Written in the chat, not heard aloud:]\nTwo.",
-                      web_chat._api_messages(chat, voiced=True)[1]["content"])
+                      self.said(chat, voiced=True)[1]["content"])
         chat["turns"].append(turn("user", TS, "Continue", via="voice"))
-        self.assertIn("[Written in the chat, not heard aloud:]\nTwo.", web_chat._api_messages(chat)[1]["content"])
+        self.assertIn("[Written in the chat, not heard aloud:]\nTwo.", self.said(chat)[1]["content"])
 
     def test_warmup_ignores_hidden_and_retried_turns_and_sees_only_heard_text(self):
         chat = self.interrupted()
@@ -159,13 +164,13 @@ class PositionTest(AppTest):
         self.assertNotIn("Two.", text)
         self.assertIn("read_thread shows it.", text)
         self.assertIn("[Written in the chat, not heard aloud:]\nTwo.",
-                      web_chat._api_messages(chat, voiced=False)[1]["content"])
+                      self.said(chat, voiced=False)[1]["content"])
 
     def test_late_typed_interjection_counts_as_after_the_interrupted_answer(self):
         chat = self.interrupted()
         chat["turns"].insert(1, turn("user", TS, "About the second sentence", after=2))
         chat["turns"].append(turn("user", TS, "Continue", via="voice"))
-        text = web_chat._api_messages(chat)[1]["content"]
+        text = self.said(chat)[1]["content"]
         self.assertIn("[Written in the chat, not heard aloud:]\nTwo.", text)
 
     def test_idle_report_warms_the_updated_history_once(self):
@@ -185,6 +190,14 @@ class PositionTest(AppTest):
         self.assertIs(body["changed"], True)
         self.assertNotIn("SECRET REMAINDER", json.dumps(body))
         self.assertIn("One.\\n\\n[Interrupted here:", json.dumps(body))
+
+    def test_a_reply_with_nothing_to_say_keeps_the_position_reported(self):
+        """Bug guarded: an empty `aloud` was read as speech heard to its end, or broke the report."""
+        for heard, chars in (("", 0), ("One.", 4)):
+            with self.subTest(heard=heard):
+                self.saved("One. Two", aloud="", note="stopped by you", note_kind="stopped")
+                spoken = self.position(heard=heard, cut="", cut_heard="", why="stop")["spoken"]
+                self.assertEqual((spoken["text"], spoken["chars"]), (heard, chars))
 
     def test_end_does_not_prepare_another_reply(self):
         self.saved("One. Two.")
@@ -277,6 +290,39 @@ class PositionTest(AppTest):
                         rendered += "\n\n[Written in the chat, not heard aloud:]\n" + remainder.lstrip()
                     self.assertEqual(web_chat._spoken_text(t, omit), rendered)
 
+    def test_after_a_false_interruption_the_work_is_asked_about_never_repeated(self):
+        chat = self.interrupted()
+        chat["turns"][-1].update(note="stopped by you", note_kind="stopped", activity=[
+            "waiting · my turn", "⚙ web_search {\"query\": \"tides\"}", "✓ web_search", "⚙ send_message {\"text\": \"Hi\"}"])
+        chat["turns"].append(turn("user", TS, "I had not spoken", via="voice"))
+        messages = web_chat._api_messages(chat)
+        self.assertEqual([m["content"] for m in messages].count(web_chat.NOT_SPOKEN_NOTE), 1)
+        self.assertEqual(messages[-1]["content"], "I had not spoken")
+        self.assertIn('Started by then: web_search (returned); send_message (no result seen). '
+                      "Something more may have been.]", messages[-2]["content"])
+
+    def test_an_answer_only_talked_over_says_nothing_of_stopped_work(self):
+        chat = self.interrupted()
+        chat["turns"].append(turn("user", TS, "Go on", via="voice"))
+        self.assertNotIn("Started by then", json.dumps(web_chat._api_messages(chat)))
+        self.assertIn("nothing I know of", web_chat._work_stopped({}))
+
+    def test_of_two_calls_at_once_none_is_said_to_have_returned(self):
+        said = web_chat._work_stopped({"activity": ["⚙ remind {}", "⚙ remind {}", "✓ remind"]})
+        self.assertEqual(said.count("remind (no result seen)"), 2)
+        self.assertNotIn("returned", said)
+
+    def test_an_end_whose_start_was_not_kept_is_not_given_to_a_later_call(self):
+        lines = ["⚙", "⚙ remind {}", "✓", "✓ remind"]
+        kept = ["thinking"] * (web_chat.ACTIVITY_KEPT - len(lines)) + lines
+        self.assertIn("Started by then: remind (no result seen).", web_chat._work_stopped({"activity": kept}))
+        self.assertIn("Started by then: remind (returned).", web_chat._work_stopped({"activity": lines}))
+
+    def test_the_note_on_false_interruptions_comes_only_with_one(self):
+        chat = self.interrupted(why="stop")
+        chat["turns"].append(turn("user", TS, "Go on", via="voice"))
+        self.assertNotIn(web_chat.NOT_SPOKEN_NOTE, [m["content"] for m in web_chat._api_messages(chat)])
+
     def test_position_validation_and_missing_reply(self):
         self.saved("Answer.")
         for bad in ({"why": "bad"}, {"heard": 4}, {"before": "x" * 100001}, {"cut": None}):
@@ -318,7 +364,7 @@ class PositionTest(AppTest):
                 self.assertTrue(web_chat._flush_queue(chat))
                 self.assertTrue(web_chat.spoken(chat))
                 self.assertIs(chat["turns"][-1].get("all_spoken", True), bool(first))
-                self.assertEqual("Two." in web_chat._api_messages(chat)[1]["content"], not first)
+                self.assertEqual("Two." in self.said(chat)[1]["content"], not first)
 
     def test_invalid_spoken_is_ignored_in_feed_request_and_digest(self):
         valid = {"text": "One.", "chars": 4, "why": "speech", "exact": True}
@@ -332,7 +378,7 @@ class PositionTest(AppTest):
                 chat = self.saved("One. Two.", spoken=position)
                 item = self.get(f"/app/v1/chat/wisp/{CID}")["items"][-1]
                 self.assertNotIn("spoken", item)
-                self.assertEqual(web_chat._api_messages(chat)[-1]["content"], "One. Two.")
+                self.assertEqual(self.said(chat)[-1]["content"], "One. Two.")
                 self.assertIn("me: One. Two.", web_chat._api_messages(other)[0]["content"])
 
     def test_heard_code_or_table_is_only_announced(self):
@@ -469,6 +515,38 @@ class PositionTest(AppTest):
         self.assertEqual(self.get(AUDIO_LOG, method="POST", data={"cid": CID, "rows": [row]}), {"kept": 1})
         kept = json.loads((self.sup / web_chat.VOICE_AUDIO).read_text())
         self.assertEqual({k: kept[k] for k in row}, row)
+
+    def test_the_audio_s_state_is_kept_with_a_row_and_on_its_own(self):
+        self.chat([], kind="from")
+        state = {"app": "9.9.9 (9)", "cancelling": True, "agc": False, "mode": "voice", "mic_mode": "standard", "restarts": 1,
+                 "repairs": 0, "playing_s": 2.5, "resumed_s": None, "echo_share": 0.4, "echo_db": -30.5, "echo_lag_s": 0.1,
+                 "play_db": -20.0}
+        rows = [{"kind": "echo", "words": 1, "matched": 1, **state},
+                {"kind": "audio", "why": "trial", "looks": 20, "echo_max": 0.6, "step": "normal", "words": 3, "matched": 2,
+                 "of": 30, "waited": False, **state}]
+        self.assertEqual(self.get(AUDIO_LOG, method="POST", data={"cid": "from", "rows": rows}), {"kept": 2})
+        kept = [json.loads(line) for line in (self.sup / web_chat.VOICE_AUDIO).read_text().splitlines()]
+        self.assertEqual([{k: v for k, v in row.items() if k not in ("ts", "instance", "chat")} for row in kept], rows)
+        # The log is not the conversation: nothing in it reaches the instance.
+        self.assertEqual(web_chat.load(CID)["turns"], [])
+        self.assertNotIn("9.9.9", json.dumps(web_chat._api_messages(web_chat.load(CID))))
+
+    def test_an_audio_row_keeps_no_words(self):
+        self.chat([], kind="from")
+        row = {"kind": "audio", "why": "spoken", "heard": "a made-up phrase", "playing": "another one", "sound": "cough",
+               "words": "three made-up words", "clicks": False, "route": "Speaker"}
+        self.get(AUDIO_LOG, method="POST", data={"cid": "from", "rows": [row, {**row, "kind": "echo"}]})
+        audio, echo = [json.loads(line) for line in (self.sup / web_chat.VOICE_AUDIO).read_text().splitlines()]
+        self.assertEqual({k: v for k, v in audio.items() if k not in ("ts", "instance", "chat")},
+                         {"kind": "audio", "why": "spoken", "clicks": False, "route": "Speaker"})
+        self.assertEqual(echo["heard"], "a made-up phrase")
+
+    def test_the_echo_check_of_an_instance_never_written_to_is_kept_and_makes_no_chat(self):
+        rows = [{"kind": "audio", "why": "trial", "words": 3}]
+        self.assertEqual(self.get(AUDIO_LOG, method="POST", data={"cid": "from", "rows": rows}), {"kept": 1})
+        kept = json.loads((self.sup / web_chat.VOICE_AUDIO).read_text())
+        self.assertEqual((kept["chat"], kept["why"]), ("from", "trial"))
+        self.assertIsNone(web_chat.from_chat(kept["instance"], create=False))
 
 
 class VoicePositionStreamTest(VoiceTest):
