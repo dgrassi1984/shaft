@@ -11,10 +11,10 @@ from pathlib import Path
 from unittest import mock
 
 from supervisor.tests.test_autonomy_gaps_template import InstanceFixture
-from shaft import clock, config, corrections, live, prompts, recovery, reflect, sleep, talk
+from shaft import agent, clock, config, corrections, live, prompts, recovery, reflect, sleep, talk
 from shaft.llm import Reply
 from shaft.tools import Toolbox
-from supervisor import core, corrections as correction_alerts, metrics, panel
+from supervisor import api, core, corrections as correction_alerts, metrics, panel
 
 NOW = datetime(2026, 10, 28, 14, 5)
 
@@ -102,6 +102,29 @@ class ReplyFirstTest(InstanceFixture, unittest.TestCase):
         self.assertEqual([g.startswith("paint the door\n") for g in given], [True] * 3)
         self.assertNotIn("(not run", "".join(given))
         self.assertTrue(seen[-1][1])                                         # its tools are still there
+
+    def test_the_record_of_a_stopped_reply_says_what_the_operator_was_told(self):
+        """Bug guarded: the words beside the last calls of a stopped reply were kept as my answer, in my record and for a
+        cycle at work beside it, while the operator read "I stopped before I could answer" (2026-12-30)."""
+        act = [tool("append_file", {"path": "notes/shed.md", "content": "x\n"})]
+        for ended, replies, steps in (("repeating", [Reply("", tool_calls=act)] * 3 + [Reply("I will look again.", tool_calls=act)], 0),
+                                      ("steps", [Reply("I will look again.", tool_calls=act)], 1)):
+            for web in (False, True):
+                with self.subTest(ended, web=web):
+                    client = mock.Mock()
+                    client.stream.side_effect = [copy.deepcopy(r) for r in replies]
+                    with mock.patch.object(self.cfg, "MAX_STEPS_TALK", steps), mock.patch.object(talk.background, "said") as said:
+                        if web:
+                            with mock.patch.object(talk, "JsonView"):
+                                talk.answer(self.cfg, self.state, client, {"messages": [{"role": "user", "content": "Hello"}]})
+                            self.assertEqual(said.call_args[0][3], api.no_answer({"ended_by": ended}))
+                        else:
+                            with mock.patch.object(talk, "TerminalView") as view:
+                                view.return_value.next_message.side_effect = ["Hello", None]
+                                talk.run(self.cfg, self.state, client)
+                    episode = [e for e in self.episodes() if e.get("role") == "assistant"][-1]
+                    self.assertEqual(episode["content"], api.no_answer({"ended_by": ended}))
+                    self.assertEqual(episode["reply_plan"]["unanswered"], {"ended_by": ended, "words": "I will look again."})
 
     def test_only_tools_that_read_run_again(self):
         from shaft import loopguard
@@ -410,6 +433,17 @@ class CorrectionsTest(InstanceFixture, unittest.TestCase):
             self.assertIn("k1028-1405-1", seen[0][0]["content"])
             self.assertIn("Answer first", seen[0][0]["content"])
             self.assertEqual(corrections.fold(self.root)["k1028-1405-1"]["status"], "open")
+
+    @mock.patch.object(sleep, "entry_problems", new=lambda *a, **k: [], create=True)   # not about the #13 entry check
+    def test_what_a_sleep_keeps_never_holds_a_notice_of_the_runtime(self):
+        self.record()
+        client = mock.Mock()
+        client.complete.side_effect = [Reply("", tool_calls=[tool("close_correction", {
+            "id": "k1028-1405-1", "closed_by": "not_accepted", "evidence": f"episode 2026-10-28T14:06:00: {agent.REPEATED_STOP}"})]),
+            Reply("Closed.")]
+        sleep.run(self.cfg, self.state, client)
+        self.assertEqual(corrections.fold(self.root)["k1028-1405-1"]["status"], "open")
+        self.assertEqual(client.complete.call_count, 2)        # and the sleep ends as usual
 
     @mock.patch.object(sleep, "entry_problems", new=lambda *a, **k: [], create=True)   # not about the #13 entry check
     def test_close_requires_closed_by_and_evidence_and_is_offered_in_sleep(self):
