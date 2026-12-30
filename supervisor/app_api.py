@@ -2563,7 +2563,11 @@ def _latest(req: Request) -> Response:
     approval = query.get("approval", [None])[0]
     if approval is not None and not calendar_proposals.ID.fullmatch(approval):
         raise Refusal(400, "bad_request", "approval must be an approval id.")
-    taken = webpush.take(req.device, instance=instance, meeting=meeting, reminder=reminder, approval=approval)
+    event = query.get("event", [None])[0]
+    if event is not None and not re.fullmatch(webpush.EVENT_ID, event):
+        raise Refusal(400, "bad_request", "event must be a push event id.")
+    taken = webpush.take(req.device, instance=instance, meeting=meeting, reminder=reminder, approval=approval,
+                         event=event)
     events = [{**e, "instance": m[1] if (m := re.fullmatch(r"/i/([A-Za-z0-9_-]+)/(?:chat|from)",
                                                        urllib.parse.urlsplit(e.get("url", "")).path)) else None,
                **({"meeting": mid} if (mid := webpush.meeting_of(e)) else {}),

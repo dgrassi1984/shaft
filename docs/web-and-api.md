@@ -1051,7 +1051,8 @@ next refresh or action opens the pairing page. Your chat draft stays in this bro
   Native iOS and macOS apps use APNs through the same per-device queue and watcher/pairing filters. APNs receives
   the event title, badge count, and identifiers for the destination. An approval push carries its approval ID.
   For a chat push, the notification extension fetches the message over the
-  tailnet from `/app/v1/push/latest?instance=<n>`, using the payload's instance. The request takes only that chat's
+  tailnet from `/app/v1/push/latest?instance=<n>&event=<id>`, using the payload's instance and random event ID. The
+  request takes only that push's event. Without an ID (an older app), it takes only that chat's
   events and falls back only to that chat's last event, leaving other chats queued. An invalid instance name
   returns `400 bad_request`; omitting the parameter keeps the all-events behaviour. The badge counts instances
   unseen by that device. Tokens record `sandbox`

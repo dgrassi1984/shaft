@@ -119,12 +119,17 @@ If SHAFT falls back to a local desktop notification, it skips the Mac wait and u
 
 When the wait ends, the original channel sends the notification if it can. The other channel takes over if
 it can reach the operator. If neither can, the notification keeps waiting. If Telegram permanently refuses a
-notification, only the web can take over. Reading, answering or clearing the message drops the waiting notification.
+notification (a blocked bot, for example), the web takes over. If the web cannot, Telegram is asked again every
+six hours. After seven days of refusals the notification is dropped; the message stays in the chat. Reading, answering or clearing the message drops the waiting notification.
 A display receipt alone does not count as reading.
 
-Questions arrive individually so the operator can answer them from their notifications. Other messages are grouped
+Questions arrive individually. In the SHAFT apps, a one-choice question with two or three options can be answered
+from its notification. A browser notification opens the chat. On Telegram the operator replies to the message, which shows
+the question's text and not its choices. Other messages are grouped
 into one web summary or one Telegram summary per sender, sent by that sender's bot. Telegram has no silent copy.
-A single waiting message arrives there in full. A Telegram summary includes the first line of each message.
+A single waiting message arrives there in full. A Telegram summary includes the first line of each message,
+and one too long for a single Telegram message is split into several that are sent and retried separately.
+A message left alone in its part arrives in full, like a single waiting message.
 A long text that fails after Telegram confirmed its first part is not sent again.
 The full messages are already in SHAFT's inbox.
 

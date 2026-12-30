@@ -29,6 +29,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import subprocess
 import tempfile
 import threading
@@ -259,19 +260,24 @@ def _fields(event: dict) -> dict:
 
 
 def take(device: str, instance: str | None = None, now: float | None = None, meeting: str | None = None,
-         reminder: str | None = None, approval: str | None = None) -> list[dict]:
+         reminder: str | None = None, approval: str | None = None, event: str | None = None) -> list[dict]:
     """What this device shows for the push that woke it: every event still queued for it that its push service could
     still deliver (TTL_S), oldest first, taken off the queue. All of them, not one: a wake that failed (the network, a
     push service's error) left its event behind, and the next wake shows it too, beside its own (Codex review,
     2026-10-20). With nothing queued — an earlier wake showed it all — the last one shown again under its own tag
     (it replaces itself), since iOS shows something for every push; with nothing ever, a plain one. With an instance,
-    take its thread and From URLs and fall back only to its last event; other instances stay queued."""
+    take its thread and From URLs and fall back only to its last event; other instances stay queued. With `event`,
+    the id its push named (notify), only that one: again when it was already taken, nothing when it is not kept."""
     now = time.time() if now is None else now
     with _queue_lock():
         queue = _queue()
         mine = queue.get(device) or {}
         pending = [e for e in mine.get("pending") or [] if now - e.get("at", 0) <= TTL_S]
+        taken = [e for e in mine.get("taken") or [] if now - e.get("at", 0) <= TTL_S]
+        wanted = event
         def matches(event):
+            if wanted is not None:
+                return event.get("event") == wanted
             if meeting is not None:                # a meeting's push takes only its own events
                 return meeting_of(event) == meeting
             if reminder is not None:               # so does a reminder's
@@ -292,12 +298,17 @@ def take(device: str, instance: str | None = None, now: float | None = None, mee
                         key=lambda e: e.get("at", 0), default=None)
                     if instance is not None or meeting is not None or reminder is not None or approval is not None
                     else mine.get("last"))
+        if wanted is not None:
+            fallback = next((e for e in taken if matches(e)), None)
         last = fresh[-1] if fresh else fallback
         if last:
             queue[device] = {"pending": [e for e in pending if not matches(e)],
-                             "last": fresh[-1] if fresh else mine.get("last"), "last_by_url": lasts}
+                             "last": fresh[-1] if fresh else mine.get("last"), "last_by_url": lasts,
+                             "taken": [*taken, *fresh][-QUEUE_MAX:]}
             _save_queue(queue)
-    return [_fields(e) for e in fresh] if fresh else [_fields(last)] if last else [dict(NOTHING)]
+    if fresh or last or wanted is not None:
+        return [_fields(e) for e in fresh or ([last] if last else [])]
+    return [dict(NOTHING)]
 
 
 # -- sending --------------------------------------------------------------------------------------------------------
@@ -340,6 +351,8 @@ def apns_payload(event: dict, badge: int) -> dict:
     instance = parts[2] if len(parts) > 2 and parts[1] == "i" else ""
     payload = {"aps": {"alert": {"title": event["title"]}, "badge": badge, "sound": "default",
                        "thread-id": instance, "mutable-content": 1}, "instance": instance, "cid": event.get("cid")}
+    if event.get("event"):
+        payload["event"] = event["event"]          # a random id (notify): the extension fetches this one, no other
     if event.get("standalone"):
         payload["aps"].pop("mutable-content")
         if event.get("body"):
@@ -359,6 +372,7 @@ def apns_payload(event: dict, badge: int) -> dict:
     return payload
 
 
+EVENT_ID = r"[0-9a-f]{16}"
 MEETING_ID = r"m-[0-9]{8}-[0-9]{4}-[0-9a-f]{4}"
 
 
@@ -401,6 +415,9 @@ def notify(event: dict, skip=frozenset()) -> list[str]:
     if not recipients:
         return []
     why = event["title"]
+    # Two sent close together: the first push to arrive showed the newest, and the other message never showed. The id
+    # is random, since a message's file name says what it is about and this one goes through Apple.
+    event = {**event, "event": secrets.token_hex(8)}
     with _queue_lock():
         queue = _queue()
         for device in recipients:

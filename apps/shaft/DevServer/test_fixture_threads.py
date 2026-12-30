@@ -87,6 +87,15 @@ class FixtureThreadRepliesTest(unittest.TestCase):
         return self.request(f"/app/v1/chat/{name}/send", body=body.encode(),
                             content_type="multipart/form-data; boundary=fixture")
 
+    def test_a_device_registers_for_pushes(self):
+        """The real push module answered here, off without a key: no app paired with the fixture ever got a push."""
+        from supervisor import app_api
+        self.assertFalse(hasattr(app_api.apns, "provider_token"), "the real push module, not the fixture's")
+        said = self.request("/app/v1/push/register", json.dumps({
+            "token": "ab" * 32, "env": "sandbox", "topic": fixture.TOPIC or "example.shaft", "platform": "ios",
+            "time_sensitive": "enabled"}).encode())
+        self.assertEqual((said["push"]["on"], said["push"]["time_sensitive"]), (True, "enabled"))
+
     def test_seeded_file_links_open_through_the_app_api(self):
         paths = (("notes/private/Presentation.txt", b"October reconciliation summary."),
                  ("attachments/report.md", b"# October report"))
