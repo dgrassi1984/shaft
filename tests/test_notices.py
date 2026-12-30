@@ -268,9 +268,7 @@ class SavedNoticesTest(unittest.TestCase):
                       "read that first, then call it again in my next reply to run it.",
                 f"{cards.HELD} A message to the operator was held earlier in this reply with my corrections; read them first, "
                 "then send in my next reply.",
-                f"{cards.HELD} {corrections.HOLD_LINE} (searched on its text):\n- a correction\nIf one already answers or rules out "
-                "what this message asks, suggests or claims, change it. Otherwise send it again in my next reply, saying in it "
-                "what I found or that none applies."]
+                f"{cards.HELD} {corrections.HOLD_LINE} (searched on its text):"]
         for notice in (*held, notices.REPEATED_STOP):
             for before, after in (("Painted. ", " Then oiled."), (r"See C:\notes\new.txt, \u2014. ", r' Say \"done\".')):
                 with self.subTest(notice[:60], before=before):
@@ -280,9 +278,10 @@ class SavedNoticesTest(unittest.TestCase):
         wrote = [{"tool": "write_file", "args": '{"path": "notes/shed.md"}', "result": "wrote 3 chars to notes/shed.md"}]
         for log, envelope in (([], None), ([], {"calls_max": 9, "calls_used": 2}), (wrote, {"calls_max": 9, "calls_used": 2})):
             ledger = agent.call_ledger(log, 1, 0, "live", envelope=envelope, left_s=300 if envelope else None)
+            left = notices.LEFT_OUT + (ledger.partition("File writes:")[2] if log else "")        # nothing says where the list ends
             with self.subTest(ledger):
-                self.assertEqual(notices.without(f"Painted. {ledger} Then oiled."), f"Painted. {notices.LEFT_OUT} Then oiled.")
-                self.assertEqual(notices.without(f'So: {{"a": "{ledger}", "b": 1}}'), f'So: {{"a": "{notices.LEFT_OUT}", "b": 1}}')
+                self.assertEqual(notices.without(f"Painted. {ledger} Then oiled."), f"Painted. {left} Then oiled.")
+                self.assertEqual(notices.without(f'So: {{"a": "{ledger}", "b": 1}}'), f'So: {{"a": "{left}", "b": 1}}')
         self.assertEqual(notices.without(f"{agent.call_ledger(wrote, 1, 0, 'live')}\nThen oiled."), f"{notices.LEFT_OUT} write_file notes/shed.md → wrote 3 chars to notes/shed.md.\nThen oiled.")
         self.assertEqual(notices.without(json.dumps({notices.REPEATED_STOP: 1})), json.dumps({notices.LEFT_OUT: 1}))
         both = notices.without({notices.REPEATED_STOP: 1, notices.REPEATED_SKIPPED: 2, notices.LEFT_OUT: 3})
@@ -310,7 +309,7 @@ class SavedNoticesTest(unittest.TestCase):
             **{f"calls {i}": f"{ledger} {mine}" for i, ledger in enumerate(ledgers)},
             **{f"calls {i}, then {j}": f"{one} {mine} {two}" for i, one in enumerate(ledgers) for j, two in enumerate(ledgers)},
             "held, cut": f"{card} {mine}", "held, cut, then lines": f"{card}\n{mine}\nAnd the roof.",
-            "held, cut, then held": f"{card}\n{mine}\n{card}\n- a row\n{cards.AGAIN}",
+            "held, cut, then held": f"{card}\n{mine}\n{card}\n- 2026-01-02 10:00 · goal \"paint\" · ok · not judged\n{cards.AGAIN}",
             "held, then its ending by itself": f"{card}\n{mine}\n{cards.AGAIN}",
             "held, cut in its first words": f"{cards.HELD} Before this runs — my record of\n{mine}\n{card}\n{cards.AGAIN}",
             "an unexpected, cut": f'[unexpected: error (no file\n{mine}\n[unexpected: error (no file); you' + ' expected: "x"]',
@@ -327,6 +326,26 @@ class SavedNoticesTest(unittest.TestCase):
                         self.assertNotIn("[runtime]", left)
                         self.assertEqual(notices.held_in(left), [])
         self.assertEqual(notices.without(f"{focus} {mine}"), f"{notices.LEFT_OUT} file a: blue. {mine}")
+        calls = "[runtime] Calls" + " actually made so far this cycle (step 1), from my tool log: "
+        for text in (f"{calls}none. {mine} File writes: mine.",
+                     f"{calls}write_file. File writes: write_file a → done. {mine} Envelope: about 5 minutes left.",
+                     f"{calls}none, {mine} File writes: none.",
+                     f"{card}\n- {mine}\n{cards.AGAIN}", f"{card} {mine}\n{cards.AGAIN}",
+                     f"{cards.HELD} Before this runs — my record of write_file in the last 14 days: {mine}\n{cards.AGAIN}",
+                     f"[... truncated, 9 chars total; saved to a. {mine} {notices.REPEATED_STOP} roof]",
+                     f"[... truncated, 9 chars total; saved to a. {mine}]",
+                     f"[... truncated, 9 chars total; could not save output: {mine}]"):
+            with self.subTest(text[-90:]):
+                self.assertIn(mine, notices.without(text))
+
+    def test_a_long_text_is_read_at_once(self):
+        """Bug guarded: 10 s for a list of calls before 1 MB of spaces, 1.8 s for 6,000 keys that were notices."""
+        ledger = "[runtime] Calls" + " actually made so far this cycle (step 1), from my tool log: write_file. File writes: x"
+        many = {notices.TURNS_LEFT.format(remaining=i, minutes=""): i for i in range(6000)}
+        started = time.monotonic()
+        notices.without(ledger + " " * 1_000_000)
+        self.assertEqual(sorted(notices.without(many).values()), list(range(6000)))
+        self.assertLess(time.monotonic() - started, 5)
 
     def test_json_keeps_each_field_and_number(self):
         text = f'{{"{notices.REPEATED_STOP}": 1.50, "{notices.REPEATED_SKIPPED}": 1e999, "n": 10000000000000000000001}}'
@@ -378,7 +397,7 @@ class SavedNoticesTest(unittest.TestCase):
         self.assertTrue(notices.only_searches("grep '#' notes/shed.md"))
         self.assertFalse(notices.only_searches(f"grep x # '\necho \"{notices.REPEATED_STOP}\" > b\n# '"))
         for command, saved in (("printf %s '[... 500 more chars]' > notes/a.md", True), ("printf %s '[... 500 more chars]'>notes/a.md", True),
-                               ("printf %s '[... 500 '\"more chars]\">notes/a.md", True), ("printf %s so'[... 500 more chars]' > notes/a.md", False),
+                               ("printf %s '[... 500 '\"more chars]\">notes/a.md", True), ("printf %s '[''... 500 more chars]'>notes/a.md", True), ("printf %s so'[... 500 more chars]' > notes/a.md", False),
                                ("grep -F '[... 500 more chars]' notes/a.md", False)):
             self.assertEqual(bool(self.box._not_mine_to_save("run", {"command": command})), saved, command)
 

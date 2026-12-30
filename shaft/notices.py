@@ -80,18 +80,23 @@ SENTENCES = re.compile("|".join(f"(?:{p})" for p in (
 BEGINS = re.compile(r"\[runtime\](?:\s+In\s+focus:)?|\[supervisor\]|\[loop\s+guard\]|\[unexpected:|\[shrunk:|\(held,\s+not\s+run\s+yet\)"
                     r"|\(stopped\)|\(not\s+run(?:\s+again)?\)|not\s+run:|\[…|\[\.\.\.")
 LEFT = r"\s+Envelope:\s+(?:\d+\s+of\s+\d+\s+supervisor\s+calls\s+left(?:;\s+about\s+\d+\s+minutes\s+left)?|about\s+\d+\s+minutes\s+left)\."
+CALL = r"[\w.-]+(?:\s+→\s+[^\s,]+)?(?:\s+\((?:ERROR|repeat,\s+not\s+run)\))?(?:\s+×\d+)?"
 HELD = r"\(held,\s+not\s+run\s+yet\)\s+"
 ENDS = re.compile("|".join(f"(?:{p})" for p in (
     _finished(REPEATED, name=r"[^\s{}]{1,200}"), _finished(REPEATED_STOP), _finished(REPEATED_SKIPPED), _finished(OVERTAKEN),
     _finished(TURNS_LEFT, remaining=r"\d+", minutes=r"(?:\s+\(about\s+\d+\s+minutes\))?"), _finished(LOOP_NOTE), _finished(LATE),
-    r"\[runtime\]\s+Calls\s+actually\s+made\s[^\n]{1,1200}?\.\s+File\s+writes:"
-    rf"(?:\s+none\.(?:{LEFT})?|[^\n]{{1,4000}}?{LEFT})?",
-    r'\[unexpected:\s[^\n]{1,600}?;\s+you\s+expected:\s+(?:nothing\s+stated\s+about\s+this|"[^\n]{0,400}?["…])\]',
-    r"\[shrunk:\s[\s\S]{1,600}?\s\(\d+\s+characters,\s[^\n\]]{1,300}\s+for\s+all\s+of\s+it\]",
-    HELD + r"Before\s+this\s+runs\s[^\n]{1,900}(?:\n- [^\n]{0,2000}){0,20}\n" + _finished("Call it again to run it anyway, or change course."),
-    HELD + r"The\s+same\s+kind\s[^\n]{1,900}?" + _finished("call it again in my next reply to run it."),
-    HELD + r"A\s+message\s+to\s+the\s+operator\s[^\n]{1,300}?" + _finished("then send in my next reply."),
-    HELD + r"Before\s+this\s+goes\s+to\s+the\s+operator,\s[\s\S]{1,12000}?" + _finished("saying in it what I found or that none applies."),
+    # its list of files ends nowhere for certain: it stays
+    r"\[runtime\]\s+Calls\s+actually\s+made\s+so\s+far\s+this\s+\w+\s+\([^()\n]{1,40}\),\s+from\s+my\s+tool\s+log:"
+    rf"\s+(?:…\s+\d+\s+earlier,\s+)?(?:{CALL}(?:,\s+{CALL})*)\.\s+File\s+writes:(?:\s+none\.(?:{LEFT})?)?",
+    r'\[unexpected:\s+[a-z_]+(?:\s\([^\n]{1,500}?\))?;\s+you\s+expected:\s+(?:nothing\s+stated\s+about\s+this|"[^\n]{0,400}?["…])\]',
+    r"\[shrunk:\s[^\n]{1,600}?\s\(\d+\s+characters,\s+from\s+a\s+turn\s+more\s+than\s+\d+\s+turns\s+ago\);\s+read_file\s+\S{1,200}\s+for\s+all\s+of\s+it\]",
+    HELD + r"Before\s+this\s+runs\s+—\s+my\s+record\s+of\s+[^\n:]{1,200}\s+in\s+the\s+last\s+\d+\s+days:\s+\d+\s+failed,\s+\d+\s+succeeded"
+    r"(?:\s+\(last\s+failure\s[^\n]{1,900}\))?\.(?:\n- \d{4}-\d\d-\d\d \d\d:\d\d · goal \"[^\n]{0,2000}){0,20}\n" + _finished("Call it again to run it anyway, or change course."),
+    HELD + _finished("The same kind of action ({kind}) was held earlier in this reply with my record of it; read that first, then "
+                     "call it again in my next reply to run it.", kind=r"[^()\n]{1,200}"),
+    HELD + _finished("A message to the operator was held earlier in this reply with my corrections; read them first, then send in "
+                     "my next reply."),
+    HELD + _finished("Before this goes to the operator, my corrections closest to it (searched on its text):"),    # they stay
 )))
 # What stands for the rest of a cut result: my own (tools.run, read_file) and the supervisor's.
 CUTS = re.compile(
@@ -99,7 +104,11 @@ CUTS = re.compile(
     r"|\[\.\.\. truncated, \d+ chars total[;,][^\n]*\]"
     r"|\[\.\.\. \w+ was [\d,]+ characters: [\d,]+ cut here; [^\n]+ \.\.\.\]"
     r"|\[\.\.\. (?:cut here: )?\d+ (?:more chars|chars in all)\])[ \t\r]*$", re.M)
-CUT = re.compile(r"\[(?:…|\.\.\.) [^\n\[\]]*(?:\[[^\n\[\]]*\][^\n\[\]]*)?\]")          # one, and nothing after it
+READ = r"read_file\((?:'[^'\n]*'|\"[^\"\n]*\"), offset=\d+\)"
+CUT = re.compile(                         # one with nothing else in it: only this is taken out
+    rf"\[(?:… \d+ more characters; {READ}|\.\.\. (?:cut here: )?\d+ (?:more chars|chars in all)"
+    rf"|\.\.\. truncated, \d+ chars total(?:; storage cap: first \d+ chars saved)?; saved to \S+\. Read the rest with {READ}"
+    rf"|\.\.\. \w+ was [\d,]+ characters: [\d,]+ cut here; (?:{READ} reads it|past the storage cap, not saved|not saved) \.\.\.)\]")
 # How each of them begins, or an escape that may hide it: a text without any is not looked at further.
 MAY_HOLD = re.compile(r"\[(?:runtime|supervisor|unexpected|shrunk|loop\s+guard|…|\.\.\.)|\((?:stopped\)|held|not\s+run)|not\s+run:|\\")
 # As a program writes them; the last two are an apostrophe in a shell's quoted text.
@@ -164,13 +173,12 @@ class _Number(str):
 
 def _names(keys: list[str]) -> list[str]:
     """The keys of an object without their notices: two that were notices stay two."""
-    names, taken = [], set(keys)
+    names, taken, count = [], set(keys), Counter()
     for key in keys:
         name = first = without(key)
-        n = 1
         while name != key and name in taken:
-            n += 1
-            name = f"{first} {n}"
+            count[first] += 1
+            name = f"{first} {count[first] + 1}"
         taken.add(name)
         names.append(name)
     return names
@@ -277,6 +285,6 @@ def only_searches(command: str) -> bool:
 
 def in_command(command: str) -> list[str]:
     """A shell command, and what its quoted arguments say once the shell has read them."""
-    words = _words(command) if MAY_HOLD.search(command) else []
+    words = _words(command) if MAY_HOLD.search(command) or re.search(r"\[['\"]", command) else []
     return [command, *(w for w in words if "\n" in w or '"' in w or "\\" in w),
             *(w for w in (_arguments(command) if words else []) if CUTS.search(w))]
