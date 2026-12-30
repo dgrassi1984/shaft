@@ -2256,10 +2256,10 @@ def _run(relay: Relay) -> None:
         except OSError:
             pass
     closing = ""
-    if tags is not None and tags.unanswered():       # what ended the reply came as no draft
-        if error or exc is not None or not complete:
-            tags.forget()                            # a note is not said in place of what went wrong
-        else:
+    if tags is not None:
+        if error or exc is not None or not complete or _STREAM_ERROR.fullmatch(answer.strip()):
+            tags.forget()
+        elif tags.unanswered():                      # what ended the reply came as no draft
             closing = answer
     if voiced:
         flush_draft(closing=closing)

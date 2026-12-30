@@ -1016,7 +1016,9 @@ class CoworkTest(VoiceTest):
                 ([chunk({"content": stopped}), chunk({}, "stop"), DONE], ["[note] ", stopped]),
                 ([chunk({"content": "[note] By appointment."}), chunk({}, "stop"), DONE], ["[note] ", "[note] By appointment."]),
                 ([chunk({}, "stop"), DONE], ["[note] ", "[note] Private."]),            # the whole reply: Talk is never silent
-                ([fails, chunk({}, "stop"), DONE], ["[note] "]), ([], ["[note] "]))):          # it failed, it was cut
+                ([fails, chunk({}, "stop"), DONE], ["[note] "]), ([], ["[note] "]),            # it failed, it was cut
+                ([chunk({"content": "[error: failed]"}), chunk({}, "stop"), DONE], ["[note] "]),        # an older API's way
+                ([event("draft", text="[note] Half")], ["[note] "]))):
             cid = web_chat.new_thread("wisp", ME, "Other")["id"]
             with web_chat._lock(cid):
                 chat = web_chat.load(cid)

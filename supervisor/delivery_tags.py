@@ -267,12 +267,13 @@ class Stream:
         return bool(self._unsaid) and not (self._said or self._speech or self._note)
 
     def forget(self) -> None:
-        self._unsaid = ""
+        """The reply failed: a note is not said in place of what went wrong."""
+        self._note = self._unsaid = ""
 
     def finish(self, last: bool = True) -> str:
         """The step is over; `last`: and the reply with it."""
         out = self._read("", final=True)
-        note = self._note or self._unsaid
+        note = self._note if self._note[len("[note] "):].strip() else self._unsaid or self._note
         if self._speech:
             self._said = True
         elif last and note and not self._said:

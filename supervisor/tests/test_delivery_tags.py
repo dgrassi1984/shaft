@@ -150,7 +150,7 @@ class DeliveryTagsTest(unittest.TestCase):
                             (("[voice] Let me look.", more), ["[voice] Let me look.", tag]),
                             (("Let me look.", note, "[done] Saved."), ["Let me look.", tag, "[done] Saved."]),
                             ((note, more), [tag, more]), ((note, note, more), [tag, tag, more]), ((more,), [more]),
-                            ((note, ""), [tag, note])):            # nothing after it: Talk is never silent
+                            ((note, "[note] "), [tag, note]), ((note, ""), [tag, note])):            # nothing after it: Talk is never silent
             with self.subTest(steps):
                 stream = delivery_tags.Stream()
                 self.assertEqual([stream.feed(text) + stream.finish(last=i == len(steps)) for i, text in enumerate(steps, 1)], said)
