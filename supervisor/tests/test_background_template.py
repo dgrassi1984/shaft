@@ -202,6 +202,11 @@ class KeptPromptTest(unittest.TestCase):
         self.assertIn("Changed since the prompt above was written", bodies[1]["messages"][-1]["content"])
         self.assertIn("facts", bodies[1]["messages"][-1]["content"])
 
+    def test_a_typed_reply_beside_the_cycle_reads_what_it_wrote(self):
+        """Bug guarded (review): kept for speech's first word, the old prompt made typed replies decide on old notes."""
+        bodies, _ = voice.two_turns({}, self.pause(running=True), spoken=False)
+        self.assertIn("nine rows", bodies[1]["messages"][0]["content"])
+
     def test_what_the_operator_wants_of_me_is_in_the_prompt_at_once(self):
         with mock.patch("shaft.prompts.drive", side_effect=lambda root: (root / "self/drive.md").read_text()
                         if (root / "self/drive.md").exists() else "none"):

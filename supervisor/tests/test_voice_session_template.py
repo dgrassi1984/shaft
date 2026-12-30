@@ -42,7 +42,8 @@ def cycle_in_the_pause(root: Path, state: State) -> None:
 
 
 def two_turns(held: dict | None, pause=cycle_in_the_pause, orders: list[str] | None = None,
-              again: list[dict] | None = None, first: str = "Sunny.") -> tuple[list[dict], list[dict]]:
+              again: list[dict] | None = None, first: str = "Sunny.", spoken: bool = True,
+              before=None) -> tuple[list[dict], list[dict]]:
     """Two spoken turns of one conversation, with `pause` changing the instance between them (by default a cycle's
     journal entry and an inbox message). Returns (the model request bodies, the talk episodes). held=None: two one-reply
     processes, as cold. `orders`: the standing orders the supervisor's record_order tool shows (a fake broker)."""
@@ -65,9 +66,11 @@ def two_turns(held: dict | None, pause=cycle_in_the_pause, orders: list[str] | N
         fake = FakeLLM([{"content": first}, {"content": "Cloudy."}])
         stack.callback(fake.close)
         client = Client(fake.url, "m", "", 30, root / "usage.jsonl")
-        talk.answer(cfg, state, client, request(ASKED), held)
+        if before is not None:
+            before(cfg, state)
+        talk.answer(cfg, state, client, {**request(ASKED), "voice": spoken}, held)
         pause(root, state)                         # the instance is free between turns: a cycle, the operator
-        talk.answer(cfg, state, client, request(again or AGAIN), held)
+        talk.answer(cfg, state, client, {**request(again or AGAIN), "voice": spoken}, held)
         episodes = [json.loads(line) for p in sorted(state.episodes_dir.glob("*.jsonl"))
                     for line in p.read_text().splitlines()]
         return fake.requests, [e for e in episodes if e.get("kind") == "talk"]
@@ -98,6 +101,21 @@ class WarmPromptTest(unittest.TestCase):
         self.assertEqual([(e["role"], e["content"]) for e in episodes if e["role"] == "user"],
                          [("user", "Weather in Rome?"), ("user", "And tomorrow?")])   # the operator's words only
         self.assertTrue(all(e.get("voice") is True for e in episodes))
+
+    def test_the_first_reply_after_a_preparation_hears_what_a_cycle_wrote_in_between(self):
+        """Bug guarded (review): the prepared prompt had the old journal, and the first reply told only the new titles."""
+        for spoken in (True, False):
+            held = {}
+
+            def prepared_then_a_cycle(cfg, state):
+                held.update(talk.prepare(cfg, state, {**request([]), "voice": spoken}, held))
+                cycle_in_the_pause(state.root, state)
+            bodies, _ = two_turns(held, before=prepared_then_a_cycle, spoken=spoken)
+            first, second = (b["messages"][-1]["content"] for b in bodies)
+            self.assertNotIn("ORCHARD-NOTE", bodies[0]["messages"][0]["content"])
+            self.assertIn("ORCHARD-NOTE", first)
+            self.assertIn("20261109-101500-from-wisp.md", first)
+            self.assertEqual(second.count("ORCHARD-NOTE"), 1)    # the second cycle's own entry
 
     def test_one_reply_per_process_still_builds_its_prompt_each_time(self):
         """Control for the test above, and bug guarded: the warm mode leaking into the one-reply path (typed turns,
@@ -146,6 +164,22 @@ class WarmPreparationTest(unittest.TestCase):
             return next(remaining)
 
         self.respond.side_effect = respond
+
+    def test_typed_prepare_never_opens_a_model_or_hides_a_change_before_send(self):
+        from supervisor import runner
+        self.assertIn(runner.TYPED_PREPARE, Path(talk.__file__).read_bytes())
+        typed = {**request([]), "voice": False}
+        with mock.patch.object(talk, "_open") as opened, \
+                mock.patch.object(talk.memory, "search") as search, \
+                mock.patch.object(talk.recovery, "unwritten_context") as read:
+            held = talk.prepare(self.cfg, self.state, typed, {}, self.client)
+            opened.assert_not_called()
+            search.assert_called_once()
+            read.assert_called_once()
+        (self.root / "memory/facts.md").write_text("The orchard is in Rome.")
+        self.replies(Reply("Sunny."))
+        talk.answer(self.cfg, self.state, self.client, {**request(ASKED), "voice": False}, held)
+        self.assertIn("The orchard is in Rome.", str(self.respond.call_args.args[3]))
 
     def test_typed_replies_keep_their_prompt_across_minutes_and_see_a_change_at_once(self):
         """Bug guarded: the clock written in a typed reply's kept prompt, so that a reply a minute later opened a new
@@ -570,6 +604,17 @@ class OpenSessionTest(unittest.TestCase):
         self.assertEqual(sent[2]["content"], "Sunny.")
         self.assertIn(cut, sent[3]["content"])
         self.assertTrue(sent[3]["content"].endswith("And tomorrow?"))
+
+    def test_a_kept_and_a_new_process_both_read_that_an_answer_was_cut_off(self):
+        """Bug guarded (review): after a Stop the half sentence read as the whole answer."""
+        from supervisor import web_chat
+        cut = "Sun\n\n" + web_chat._cut_off({"note": "stopped by you", "note_kind": "stopped"})
+        again = [ASKED[0], {"role": "assistant", "content": cut}, AGAIN[-1]]
+        kept = self.two({}, lambda root, state: None, again)[1]["messages"]
+        self.assertEqual(kept[2]["content"], "Sunny.")                # its session's own words, then how it reads now
+        self.assertIn(cut, kept[3]["content"])
+        new = two_turns(None, lambda root, state: None, again=again, spoken=False)[0][1]["messages"]
+        self.assertEqual(new[2]["content"], cut)
 
     def test_a_typed_exchange_after_the_answer_is_told(self):
         again = [*AGAIN[:2], {"role": "user", "content": "The code is 42"}, {"role": "assistant", "content": "Noted."}, AGAIN[-1]]

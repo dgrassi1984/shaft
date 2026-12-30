@@ -578,6 +578,7 @@ PATH=FILE`, `--aa`, `--model auto|cloud|local|<instance model id>`, `--hypothesi
 TS…`, `--cycles N`, and `--sleep`. `replay` runs one past cycle with current code for debugging. It accepts
 `--model`, `--cycles`, `--sleep`, and `--keep DIR` to copy the scratch folder. `work` runs queued work that is
 eligible now.
+A refused test gate or replay pair stays pending and becomes eligible for retry after two minutes.
 
 `shaft trial models` replays past cycles on each arm and judges blind against the first arm as baseline.
 Select cycles with `--episodes TS…` or `--draw N`. A draw accepts `--since`, `--until`, and

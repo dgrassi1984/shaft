@@ -319,9 +319,10 @@ def interval(job: dict, e: dict) -> timedelta:
 
 def due(name: str, job: dict, now: datetime) -> bool:
     e = entry(name, job["plugin"])
-    if job.get("long") and e.get("resume") and e.get("hash") == job["hash"]:
-        return True   # a long job to resume goes at the next tick, not its interval
     last = e.get("last_start")
+    if job.get("long") and e.get("resume") and e.get("hash") == job["hash"]:
+        from .runner import REFUSAL_RETRY
+        return e.get("status") != "refused" or not last or now - datetime.fromisoformat(last) >= REFUSAL_RETRY
     return not last or now - datetime.fromisoformat(last) >= interval(job, e)
 
 
@@ -411,15 +412,16 @@ def _run(name: str, root: Path, job: dict) -> int:
     broker = Broker(name, root.parent.parent, secrets_env(), SUP_DIR / "broker.log", max_calls=max_calls)
     broker.unavailable = dict(OFF_IN_JOBS)
     broker.model_allowed = False
-    state_dir = safe_mkdir(root, f".jobs/{plugin}")
-    broker.run_confined_to = state_dir if RUN_CONFINED else None
-    broker.start()
-    safe_mkdir(root, ".tmp")
-    home = safe_mkdir(root, f".jobs/{plugin}/.home")
-    prof = state_dir / ".job.sb"
     from .runner import RunRefused, _refused, check_settings
+    prof = None
     try:
         check_settings(broker)
+        state_dir = safe_mkdir(root, f".jobs/{plugin}")
+        broker.run_confined_to = state_dir if RUN_CONFINED else None
+        safe_mkdir(root, ".tmp")
+        home = safe_mkdir(root, f".jobs/{plugin}/.home")
+        prof = state_dir / ".job.sb"
+        broker.start()
         prof.write_text(sandbox.job_profile(root, HOME, state_dir, broker.shared, egress_port=broker.egress.port,
                                             broker_port=broker.port, env_root=broker.env_root))
         try:
@@ -427,8 +429,9 @@ def _run(name: str, root: Path, job: dict) -> int:
         except core.RuntimeLayoutError as e:          # the app's runtime laid out wrong: the job is refused, saying so
             raise RunRefused(str(e)) from None
     except RunRefused as e:
-        broker.stop()
-        prof.unlink(missing_ok=True)
+        if prof is not None:
+            broker.stop()
+            prof.unlink(missing_ok=True)
         _update(name, plugin, resume=before.get("resume"), status="refused", last_error=str(e))
         _log_row(name, {"ts": stamp.isoformat(timespec="seconds"), "plugin": plugin, "hash": job["hash"],
                         "done": datetime.now().isoformat(timespec="seconds"), "refused": str(e)})
@@ -1025,7 +1028,10 @@ def listing(name: str, now: datetime | None = None, runs: int = 10) -> dict:
         last_start = last_start if isinstance(last_start, str) and last_start else None
         next_run = None
         resuming = bool(job["long"] and e.get("resume") and e.get("hash") == job["hash"])
-        if last_start and not resuming:   # a long job to resume goes at the next tick, not after its interval
+        if last_start and (not resuming or e.get("status") == "refused"):
+            if resuming:
+                from .runner import REFUSAL_RETRY
+                delay = REFUSAL_RETRY
             try:
                 next_run = (datetime.fromisoformat(last_start) + delay).isoformat(timespec="seconds")
             except (ValueError, OverflowError):

@@ -528,6 +528,11 @@ class CommentsTest(unittest.TestCase):
 
 
 class AnchorTextTest(CommentsTest):
+    def test_an_opened_comments_quote_drops_only_the_documents_footnotes(self):
+        self.doc("Rome[^1] fell, [^a-z]+ stays.\n\n[^1]: Note.\n")
+        comments.parse_answer("wisp", '### comment on notes/docs/plan.md: "Rome[^1] fell, [^a-z]+"\nWhy?', [])
+        self.assertEqual(self.thread()["anchor"]["exact"], "Rome fell, [^a-z]+")
+
     def test_w10_a_thread_the_instance_opens_anchors_on_the_text_as_shown(self):
         """W10 (review 2026-10-24): the instance quotes its own Markdown; the page matches anchors against the rendered
         text, so a quote with **bold** or `code` never matched and the thread showed as detached."""

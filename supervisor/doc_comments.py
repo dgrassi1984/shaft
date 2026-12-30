@@ -856,12 +856,13 @@ def parse_answer(name: str, answer: str, sent_ids: list, started_by: str | None 
                 continue
             # The quote is the instance's Markdown; the page matches the anchor against the rendered text, so a quote
             # with **bold** or `code` in it never matched and showed as detached (W10, review 2026-10-24).
-            anchor = {"exact": web_md.plain(opened[2], page=True).strip(), "prefix": "", "suffix": "", "start": 0}
             try:
                 doc = _rel(opened[1])
+                text, sha = docs.read(name, doc)
+                exact = web_md.plain(opened[2], page=True, source=text).strip()
+                anchor = {"exact": exact, "prefix": "", "suffix": "", "start": 0}
                 _anchor(anchor)
                 _text(body)
-                _, sha = docs.read(name, doc)
             except (Refused, docs.Refused):
                 continue
             tid = _new(store, "p-" + secrets.token_hex(8), doc, anchor, sha, body, name, chat_turn_ref)

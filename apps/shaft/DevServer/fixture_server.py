@@ -1803,7 +1803,8 @@ def setup(base: Path, port: int):
               mock.patch.object(web_chat, "_api_conn", side_effect=lambda timeout: _VoiceAPI(web_chat)),
               mock.patch.object(web_chat, "_headers", side_effect=lambda chat: {"X-Shaft-Conversation": chat["id"]}),
               mock.patch.object(web_chat, "_start", side_effect=lambda cid: _start(web_chat, cid)),
-              mock.patch.object(web_chat, "_post", side_effect=lambda chat, route, body, timeout=15: (202, {})),
+              mock.patch.object(web_chat, "_post", side_effect=lambda chat, route, body, timeout=15:
+                                (200, {"warming": True}) if route == "warm" else (202, {})),
               mock.patch.object(web_chat, "_sync_copies", lambda *a, **k: None),
               mock.patch.dict(sys.modules, {"supervisor.apns": apns}),
               mock.patch.object(supervisor, "apns", apns, create=True)):

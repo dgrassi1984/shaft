@@ -52,6 +52,11 @@ SAID = event(type="said", text="Let me check the weather.")      # the working l
 TYPED_STATUS = [TYPED[0], STARTED, TYPED[1], event(type="status", phase="waiting for the model", detail=""),
                 TYPED[2], TYPED[3], SAID, *TYPED[4:6], event(type="status", phase="waiting for the model", detail=""), *TYPED[6:]]
 
+# ... with the text as it is written (SHAFT_LIVE_TEXT), before anyone knows whether it is a working line
+TYPED_LIVE = [*TYPED_STATUS[:4], event(type="writing", text="Let me check "), event(type="writing", text="the weather."),
+              event(type="writing", text="", again=True), *TYPED_STATUS[4:10], event(type="writing", text="It is "), event(type="writing", text="sunny."),
+              *TYPED_STATUS[10:]]
+
 VOICE = [TYPED[0], STARTED, TYPED[1], event(type="status", phase="waiting for the model", detail=""),
          event(type="draft", text="Let me check "), event(type="draft", text="the weather."),
          event(type="step_end", answer=False),
@@ -125,11 +130,41 @@ class VoiceApiTest(unittest.TestCase):
         """Threads: the web chat learns from status events that its reply waits for another thread and when it starts
         (its document snapshot is taken again then), and from the last chunk where the reply's time went (Timing).
         Other typed clients keep the stream captured before voice."""
-        web = self.chat(channel="web")
+        with mock.patch.object(api, "LIVE_TEXT", False):
+            web = self.chat(channel="web")
         timing = web[-2][2].pop("timing")
         self.assertEqual(timing["model_calls"], 0)       # WEATHER reports no usage; the breakdown is there all the same
         self.assertEqual([t["name"] for t in timing["tools"]], ["get_weather"])
         self.assertEqual(web, TYPED_STATUS)
+
+    def test_a_working_line_whose_call_was_skipped_is_not_the_answer(self):
+        """Bug guarded (review): the agent skips a call it repeats, with no tool_start: the line before it came joined to
+        the answer, typed and spoken."""
+        usage = {"type": "usage", "prompt_tokens": 1, "completion_tokens": 1, "seconds": 1}
+        skipped = [{"type": "ready", "name": "wisp"}, {"type": "content", "text": "I will "}, {"type": "content", "text": "look."},
+                   usage, {"type": "content", "text": "It is "}, {"type": "content", "text": "sunny."}, usage,
+                   {"type": "turn_end", "steps": 2, "ended_by": "answer"}]
+        for extra in ({}, {"channel": "web"}, {"voice": True}):
+            with self.subTest(extra=extra):
+                got = self.chat(skipped, **extra)
+                self.assertEqual("".join(d.get("content", "") for d, *_ in got[:-1]), "It is sunny.")
+        web = [e["shaft_event"] for _, _, e in self.chat(skipped, channel="web")[:-1] if "shaft_event" in e]
+        self.assertEqual([e for e in web if e["type"] in ("said", "writing")][2:4],
+                         [{"type": "writing", "text": "", "again": True}, {"type": "said", "text": "I will look."}])
+
+    def test_the_web_chats_typed_stream_carries_the_text_as_it_is_written(self):
+        """Bug guarded: a typed answer was held until its last word, tens of seconds after its first. Only the web chat
+        gets the pieces; the answer itself still comes whole, once."""
+        self.assertEqual(untimed(self.chat(channel="web")), TYPED_LIVE)
+        self.assertEqual(self.chat(channel="telegram")[:1], TYPED[:1])
+        self.assertNotIn("writing", json.dumps(self.chat(channel="telegram")))
+        self.assertNotIn("writing", json.dumps(self.chat(channel="web", voice=True)))
+        got = self.chat(base.ApiTest.CUT_THEN_ASKED_AGAIN, channel="web")
+        self.assertEqual([e["shaft_event"]["text"] or "again" for _, _, e in got[:-1]
+                          if e.get("shaft_event", {}).get("type") == "writing"],
+                         ["Teal is a dark cy", "again", "Teal is ", "blue-green."])
+        self.assertEqual("".join(d.get("content", "") for d, *_ in got[:-1]), "Teal is blue-green.")
+        self.assertEqual(got[-1], "[DONE]")
 
     def test_a_typed_turn_where_working_lines_show_is_told_to_say_what_it_will_do(self):
         """Chat working lines: a typed turn from the apps or Telegram is told its narration shows while it works (so

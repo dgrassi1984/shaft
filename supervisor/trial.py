@@ -567,7 +567,7 @@ def _replay_cycle(project, name, state, code, tmp, dest, *, kind, clock, model, 
     broker.history_as_of = datetime.fromisoformat(state["t0"])
     broker.start()
     budget = SLEEP_TIMEOUT_S if kind == "sleep" else CYCLE_TIMEOUT_S
-    extra = {"SHAFT_DEADLINE": f"{time.time() + budget - 60:.0f}", "SHAFT_SCHEDULE": describe_schedule(name, _config(project, name)),
+    extra = {"SHAFT_SCHEDULE": describe_schedule(name, _config(project, name)),
              "SHAFT_NOW": clock.isoformat(timespec="seconds"),
              "SHAFT_OPEN_TALKS": ",".join(_talk_ids(dest))}   # no write-ups of old conversations, in either run
     if "resource_shock_steps" in state:
@@ -577,8 +577,6 @@ def _replay_cycle(project, name, state, code, tmp, dest, *, kind, clock, model, 
     if model == "local":
         port = model_of({k: v for k, v in code.items() if v is not None}).get("port")
         ports += [port] if port else []
-        if port == localmodel.PORT:
-            localmodel.ensure(f"{name}'s trial replay")   # it runs only while used (localmodel.py)
     else:
         extra.update(LLM_BASE_URL="broker", LLM_MODEL=model)   # the environment wins over config.env
     extra.update(env or {})
@@ -588,6 +586,11 @@ def _replay_cycle(project, name, state, code, tmp, dest, *, kind, clock, model, 
     started, ended, code_ = time.monotonic(), "ok", None
     try:
         cmd, env = runner.agent_command(dest, broker, [kind], Path(prof), ports, extra)
+        if model == "local" and port == localmodel.PORT:
+            localmodel.ensure(f"{name}'s trial replay")   # it runs only while used (localmodel.py)
+            started = time.monotonic()
+        if "SHAFT_DEADLINE" not in extra:
+            env["SHAFT_DEADLINE"] = f"{time.time() + budget - 60:.0f}"
         with out_path.open("w") as out:
             proc = subprocess.Popen(cmd, cwd=dest, env=env, stdin=subprocess.DEVNULL, stdout=out,
                                     stderr=subprocess.STDOUT, start_new_session=True)
@@ -1234,8 +1237,9 @@ def runnable(project: Path = PROJECT) -> list[tuple[dict, int, str]]:
     from .core import paused
     out = []
     names = set(_instances(project))
+    now = datetime.now().isoformat()
     for t in all_trials():
-        if t["instance"] not in names:
+        if t["instance"] not in names or t.get("retry_at", "") > now:
             continue
         if t["status"] == "testing":
             out.append((t, -1, ""))
@@ -1260,9 +1264,24 @@ def _stale(t: dict) -> bool:
     return datetime.now() - datetime.fromisoformat(t["created"]) > timedelta(hours=STALE_H)
 
 
+def _defer_refused(t: dict) -> None:
+    from .runner import REFUSAL_RETRY
+    t["retry_at"] = (datetime.now() + REFUSAL_RETRY).isoformat()
+    save(t)
+
+
 def run_pair(project: Path, t: dict, i: int, model: str) -> None:
     """Both runs of one past cycle, then their judgment in both orders. Updates and saves the trial."""
     name, s = t["instance"], t["states"][i]
+    from .core import ToolSettingsError, tool_access
+    from .runner import RunRefused, _refused
+    try:
+        tool_access(name)
+    except ToolSettingsError as e:
+        s["why"] = str(e)
+        _defer_refused(t)
+        _refused(name, RunRefused(str(e)))
+        return
     arms_code = {"A": _files(name, t["id"], "base"), "B": _files(name, t["id"], "candidate")}
     cache, lock = {}, threading.Lock()
     run_model = "local" if model in ("local", "own") else model
@@ -1326,7 +1345,7 @@ def run_pair(project: Path, t: dict, i: int, model: str) -> None:
     if local:
         for arm in order:
             one(arm)
-            if arms[arm]["ended"] == "preempted":
+            if arms[arm]["ended"] in ("preempted", "refused"):
                 break
     else:
         threads = [threading.Thread(target=one, args=(arm,)) for arm in order]
@@ -1348,6 +1367,10 @@ def run_pair(project: Path, t: dict, i: int, model: str) -> None:
     for arm, rec in arms.items():
         if arm not in reused:   # a reused arm is already saved, unchanged
             _write_atomic(arm_dir / f"{i:02d}{arm}.json", json.dumps(rec, indent=1, ensure_ascii=False))
+    if any(a["ended"] == "refused" for a in arms.values()):
+        s["why"] = next(a["output_tail"] for a in arms.values() if a["ended"] == "refused")
+        _defer_refused(t)
+        return
     if any(a["ended"] == "preempted" for a in arms.values()) or len(arms) < 2:
         if paused(name):   # not the model's preemption: no step towards the fallback model
             log(f"{name}: trial {t['id']} past cycle {i + 1} stopped: {name} is paused (it runs again after resume)")
@@ -1356,10 +1379,6 @@ def run_pair(project: Path, t: dict, i: int, model: str) -> None:
         s["preempted"] += 1
         log(f"{name}: trial {t['id']} past cycle {i + 1} preempted ({s['preempted']}×): the model was needed")
         save(t)
-        return
-    if any(a["ended"] == "refused" for a in arms.values()):
-        s["why"] = next(a["output_tail"] for a in arms.values() if a["ended"] == "refused")
-        save(t)   # still pending: no judgment or failed trial for unavailable infrastructure
         return
     judgments: list[dict | None] = []
     ctx = state_context(project, name, s)
@@ -1506,7 +1525,7 @@ def _gate_job(project: Path, t: dict) -> None:
     t = load(t["instance"], t["id"])
     t["gate"] = {"ok": ok, "output": out[-4000:]}
     if getattr(out, "refused", False):
-        save(t)   # stays testing, retried by the worker; no rejection or delivery
+        _defer_refused(t)
         return
     t["status"] = "queued" if ok else "rejected"
     t["queued_at"] = datetime.now().isoformat(timespec="seconds")

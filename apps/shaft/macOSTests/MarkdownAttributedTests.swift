@@ -1,4 +1,5 @@
 import AppKit
+import SHAFTKit
 import Testing
 import SwiftUI
 
@@ -575,6 +576,66 @@ struct MarkdownAttributedTests {
         #expect(rules == 1)
         #expect(rendered.text.string.hasPrefix("Above"))
         #expect(rendered.text.string.hasSuffix("Below"))
+    }
+
+    @Test @MainActor func footnoteReferencesStyleWithoutUnderlineAndMarkTheirNotes() throws {
+        let source = "1. Lead item.\n\nSee[^1], [docs](https://example.com) and[^2].\n\n[^1]: Alpha.\n[^2]: Beta.\n"
+        for comments in [false, true] {
+            let text = MarkdownAttributed.render(source, comments: comments).text
+            let raw = text.string as NSString
+            let firstRef = raw.range(of: "¹")
+            let secondRef = raw.range(of: "²")
+            try #require(firstRef.location != NSNotFound && secondRef.location != NSNotFound)
+            for (range, expected) in [(firstRef, 1), (secondRef, 2)] {
+                let attrs = text.attributes(at: range.location, effectiveRange: nil)
+                #expect(attrs[.link] as? URL == URL(string: "\(Footnotes.scheme):\(expected)"))
+                #expect(attrs[.foregroundColor] as? NSColor == MacColor.brand)
+                #expect(attrs[.underlineStyle] == nil)
+                #expect(attrs[.toolTip] as? String == "Footnote \(expected)")
+            }
+            let web = text.attributes(at: raw.range(of: "docs").location, effectiveRange: nil)
+            #expect(web[.foregroundColor] as? NSColor == MacColor.brand)
+            #expect(web[.underlineStyle] as? Int == NSUnderlineStyle.single.rawValue)
+
+            #expect(text.attribute(.footnoteNote, at: raw.range(of: "Lead item.").location, effectiveRange: nil) == nil)
+            #expect(text.attribute(.footnoteNote, at: raw.range(of: "Alpha.").location, effectiveRange: nil) as? Int == 1)
+            #expect(text.attribute(.footnoteNote, at: raw.range(of: "Beta.").location, effectiveRange: nil) as? Int == 2)
+        }
+    }
+
+    @Test @MainActor func footnoteLinksNeverOpenOutsideOrShowARefusal() throws {
+        let url = try #require(URL(string: "\(Footnotes.scheme):1"))
+        #expect(!ChatLink.isLink(url))
+        #expect(!ChatLink.opensOutside(url))
+        let preview = FilePreview()
+        #expect(ChatLink.follow(url, instance: "example", client: nil, preview: preview, open: nil))
+        #expect(preview.error == nil)
+    }
+
+    @Test @MainActor func blockStartingFootnoteDrawsItsNumber() throws {
+        let source = "A[^x]\n\n[^x]:\n    - Nested"
+        let text = MarkdownAttributed.render(source).text
+        let marker = (text.string as NSString).range(of: "1.\t")
+        try #require(marker.location != NSNotFound)
+        #expect(text.attribute(.footnoteNote, at: marker.location, effectiveRange: nil) as? Int == 1)
+        #expect(text.string.contains("Nested"))
+    }
+
+    @Test @MainActor func handWrittenFootnoteLinksDoNotGetFootnoteStyling() throws {
+        let source = "[important](shaft-footnote:abc) [important](shaft-footnote:1) [²](shaft-footnote:1)"
+        let text = MarkdownAttributed.render(source).text
+        #expect(text.string == "important important ²")
+        text.enumerateAttribute(.toolTip, in: NSRange(location: 0, length: text.length)) { value, _, _ in
+            #expect(value == nil)
+        }
+    }
+
+    @Test @MainActor func aLinkedParagraphDoesNotUnderlineItsSeparatorNewline() throws {
+        let text = MarkdownAttributed.render("[Link](https://example.com)\n\nNext").text
+        let newline = (text.string as NSString).range(of: "\n")
+        try #require(newline.location != NSNotFound)
+        #expect(text.attribute(.underlineStyle, at: 0, effectiveRange: nil) != nil)
+        #expect(text.attribute(.underlineStyle, at: newline.location, effectiveRange: nil) == nil)
     }
 }
 

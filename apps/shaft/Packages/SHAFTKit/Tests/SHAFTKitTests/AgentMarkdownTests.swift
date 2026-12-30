@@ -4,6 +4,20 @@ import Testing
 @testable import SHAFTKit
 
 struct AgentMarkdownTests {
+    @Test func ordinaryRuleKeepsNumberedSectionContinuation() {
+        let source = "1. First\n\n---\n\nResearch\n2. Second"
+        #expect(AgentMarkdown.normalized(source) == "1. First\n\n---\n\nResearch\n\n2. Second")
+    }
+
+    @Test func footnoteBodyAndNotesNormalizeIndependentlyAndOnlyOnce() {
+        let source = "1. First[^x]\n\nResearch\n2. Second\n\n[^x]: Topics: a · b · c\n\n"
+            + "    1. In the note\n\n    Research\n    2. Continued"
+        let normalized = AgentMarkdown.normalized(source)
+        #expect(normalized == "1. First[¹](shaft-footnote:1)\n\nResearch\n\n2. Second\n\n\(Footnotes.rule)\n\n"
+            + "1. Topics:\n\n   - a\n   - b\n   - c\n\n   1. In the note\n\n   Research\n\n   2. Continued")
+        #expect(AgentMarkdown.normalized(normalized) == normalized)
+    }
+
     @Test func yamlFrontMatterDoesNotAppearInTheDocumentBody() {
         #expect(AgentMarkdown.documentBody("--- \t\r\ntitle: X\r\n\r\n---\t\r\n# Body") == "# Body")
         #expect(AgentMarkdown.documentBody("---\ntitle: X\n---") == "")
