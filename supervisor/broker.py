@@ -1754,6 +1754,7 @@ class Broker:
         self._channel_lock = threading.Lock()
         self.remembered: dict[str, list] = {}    # original cloud-model turns, resent verbatim
         self.handoffs: list[dict] = []           # coding tasks delegated during this run
+        self.handoffs_before = 0                 # of them, those of a kept process's earlier replies (new_reply)
         self.as_of: datetime | None = None       # record() shows only what was known before this (trial replays)
         self.config_writes: list[dict] = []      # config.env lines the instance set (set_config) during this run
         self.server: LocalServer | None = None
@@ -1763,6 +1764,19 @@ class Broker:
         self.env_root = real if real.is_dir() else self.root
         self.network = network       # False: its proxy refuses everything (the battery keeps its exams offline)
         self.egress = self._make_egress()
+
+    def new_reply(self) -> None:
+        """Another reply of a process kept between replies (runner.Warm): it has a run's limits and starts with nothing
+        read, as one in a process of its own. Without this a long spoken conversation had one reply's 30 mail calls and
+        two coding handoffs for all of it, and could write into a thread that only an earlier reply had read."""
+        self.calls = self.threads_opened = self._action_cards = 0
+        self.mail_bytes = self.drive_bytes = self.gchat_bytes = self.messenger_bytes = 0
+        self.handoffs_before = len(self.handoffs)      # the list itself is what each reply's settle reads from
+        for kept in (self.counts, self.thread_reads, self.mail_opened, self.drive_opened, self.gchat_opened,
+                     self.messenger_opened, self.google_accounts, self.google_tokens, self.drive_members,
+                     self.drive_domains, self.browser_reads):
+            kept.clear()
+        self.turn = secrets.token_hex(8)         # a new operator turn: a draft of an earlier one may be sent
 
     def _make_egress(self):
         from .egress import Egress, log_path
@@ -3894,7 +3908,7 @@ class Broker:
 
     def _delegate_coding(self, task: str) -> str:
         from . import coder
-        if len(self.handoffs) >= MAX_HANDOFFS_PER_RUN:
+        if len(self.handoffs) - self.handoffs_before >= MAX_HANDOFFS_PER_RUN:
             raise RuntimeError(f"at most {MAX_HANDOFFS_PER_RUN} coding handoffs per cycle")
         if len(task.strip()) < 20:
             raise ValueError("describe the task: what to change and why")

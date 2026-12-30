@@ -297,7 +297,8 @@ tools and their descriptions (the standing orders are in `record_order`'s). It i
 so in its "Now" section. The current time, new journal entries, inbox messages, unwritten conversations and
 the digest of the other open threads come with each message instead; rewrites of `self/stats.md` do not count as a change. Before a turn, a process started from code or a
 `config.env` that is no longer the instance's (a cycle in the pause kept a code change, `shaft update`, a changed
-setting) is ended and a new one answers. The session ends after `SHAFT_VOICE_SESSION_IDLE_S` (300) without a turn,
+setting), or from other access than the instance has now (a tool switched off, a folder no longer shared), is ended and
+a new one answers; a quiet one ends about a second after the access changed. The session ends after `SHAFT_VOICE_SESSION_IDLE_S` (300) without a turn,
 when its conversation ends (`/v1/chat/end`, or the idle write-up), when the instance is paused (a kill pauses it first),
 updated or deleted, when its process is killed, and with the API. Stop (the client hanging up) interrupts the turn,
 not the process; a turn that does not stop within 15 s ends the process and the next turn starts a new one. On a Codex plan model, a reply
