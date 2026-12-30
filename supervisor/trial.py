@@ -567,7 +567,7 @@ def _replay_cycle(project, name, state, code, tmp, dest, *, kind, clock, model, 
     broker.history_as_of = datetime.fromisoformat(state["t0"])
     broker.start()
     budget = SLEEP_TIMEOUT_S if kind == "sleep" else CYCLE_TIMEOUT_S
-    extra = {"SHAFT_DEADLINE": f"{time.time() + budget - 60:.0f}", "SHAFT_SCHEDULE": describe_schedule(name, _config(project, name)),
+    extra = {"SHAFT_SCHEDULE": describe_schedule(name, _config(project, name)),
              "SHAFT_NOW": clock.isoformat(timespec="seconds"),
              "SHAFT_OPEN_TALKS": ",".join(_talk_ids(dest))}   # no write-ups of old conversations, in either run
     if "resource_shock_steps" in state:
@@ -588,6 +588,9 @@ def _replay_cycle(project, name, state, code, tmp, dest, *, kind, clock, model, 
         cmd, env = runner.agent_command(dest, broker, [kind], Path(prof), ports, extra)
         if model == "local" and port == localmodel.PORT:
             localmodel.ensure(f"{name}'s trial replay")   # it runs only while used (localmodel.py)
+            started = time.monotonic()
+        if "SHAFT_DEADLINE" not in extra:
+            env["SHAFT_DEADLINE"] = f"{time.time() + budget - 60:.0f}"
         with out_path.open("w") as out:
             proc = subprocess.Popen(cmd, cwd=dest, env=env, stdin=subprocess.DEVNULL, stdout=out,
                                     stderr=subprocess.STDOUT, start_new_session=True)

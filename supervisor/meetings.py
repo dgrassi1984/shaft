@@ -413,13 +413,14 @@ def _file_suggested(meeting_id):
 
 def change_grant(name: str, action: str, alias: str | None) -> list[dict]:
     core.instance_root(name)
+    was = core.meetings_grants(name)
     if alias is not None:
         _account_alias(alias, configured=action == "grant")
     with core._grant_lock(name, "meetings"):
-        grants = [g for g in core.meetings_grants(name) if g["account"] != alias]
+        grants = [g for g in was if g["account"] != alias]
         if action == "grant":
             grants.append({"account": alias})
-        return core.set_meetings_grants(name, grants)
+        return core.set_meetings_grants(name, grants, was=was)
 
 
 def delete(meeting_id: str) -> None:
@@ -981,7 +982,7 @@ def command(args) -> int:
             line = (json.dumps(result, indent=2) if args.action == "show"
                     else f"Queued {result['id']}." if result["state"] == "queued"
                     else f"Kept {result['id']}, not queued: {result['error']}")
-    except (Error, OSError) as e:
+    except (Error, OSError, core.StaleSetting) as e:
         if args.json:
             print(json.dumps({"ok": False, "error": str(e)}))
         else:

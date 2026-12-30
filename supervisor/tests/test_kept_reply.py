@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from supervisor import __main__ as cli
-from supervisor import autonomy, battery, broker, core, jobs, runner, telegram, trial
+from supervisor import allowances, autonomy, battery, broker, calendar, core, google, jobs, mail, runner, telegram, trial
 
 
 class NewReplyTest(unittest.TestCase):
@@ -124,6 +124,89 @@ class AccessTest(unittest.TestCase):
                 with read, self.assertRaisesRegex(ValueError, "tool settings cannot be read"):
                     core.set_mail_grants("wisp", core.mail_grants("wisp") + [grant])
                 self.assertEqual(path.read_bytes(), broken)
+
+    def test_mail_and_calendar_grant_keeps_a_revoke_during_google_lookup(self):
+        """Bug guarded: granting new access restored unrelated access revoked during the Google lookup."""
+        for tool, field, lookup, response in (
+                ("mail", "label", (mail, "label_id"), "example"),
+                ("calendar", "calendar", (calendar, "resolve"), {"id": "new", "title": "New"})):
+            with self.subTest(tool=tool):
+                set_grants = getattr(core, f"set_{tool}_grants")
+                get_grants = getattr(core, f"{tool}_grants")
+                set_grants("wisp", [{"account": "example", field: "old"}])
+
+                def revoke(*args):
+                    self.assertEqual(cli.main([tool, "wisp", "revoke", "example", "old"]), 0)
+                    return response
+
+                with mock.patch.object(cli, "instance_root", return_value=self.root), \
+                        mock.patch.object(core, "secrets_env", return_value={}), mock.patch.object(cli, "log"), \
+                        mock.patch.object(google, "account", return_value={"address": "example@example.com"}), \
+                        mock.patch.object(google, "Account"), mock.patch.object(*lookup, side_effect=revoke), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(cli.main([tool, "wisp", "grant", "example", "new"]), 0)
+                self.assertEqual([g[field] for g in get_grants("wisp")], ["new"])
+
+    def test_overlapping_mail_grants_keep_both_labels(self):
+        """Bug guarded: two grants made from the same snapshot could lose the first one saved."""
+        def lookup(account, label):
+            if label == "outer":
+                self.assertEqual(cli.main(["mail", "wisp", "grant", "example", "inner"]), 0)
+            return label
+
+        with mock.patch.object(cli, "instance_root", return_value=self.root), \
+                mock.patch.object(core, "secrets_env", return_value={}), mock.patch.object(cli, "log"), \
+                mock.patch.object(google, "account", return_value={"address": "example@example.com"}), \
+                mock.patch.object(google, "Account"), mock.patch.object(mail, "label_id", side_effect=lookup), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["mail", "wisp", "grant", "example", "outer"]), 0)
+        self.assertEqual([g["label"] for g in core.mail_grants("wisp")], ["inner", "outer"])
+
+    def test_mail_downgrade_refuses_a_grant_revoked_after_the_read(self):
+        """Bug guarded: removing draft access brought back a revoked read grant."""
+        saved = core.set_mail_grants("wisp", [{"account": "example", "label": "notes", "draft": True}])
+
+        def read(name):
+            core.set_mail_grants(name, [])
+            return saved
+
+        err = io.StringIO()
+        with mock.patch.object(cli, "instance_root", return_value=self.root), \
+                mock.patch.object(core, "mail_grants", side_effect=read), contextlib.redirect_stderr(err):
+            self.assertEqual(cli.main(["mail", "wisp", "revoke-draft", "example", "notes"]), 1)
+        self.assertEqual(err.getvalue(), "wisp's access changed meanwhile. Nothing was changed.\n")
+        self.assertEqual(core.mail_grants("wisp"), [])
+
+    def test_every_grant_setter_applies_only_the_difference_from_the_snapshot(self):
+        """Bug guarded: a stale grant list erased new grants or restored revoked ones."""
+        def rows(**fields):
+            return [dict(zip(fields, values)) for values in zip(*fields.values())]
+
+        keys = ("revoked", "drop", "concurrent", "new")
+        cases = (
+            ("mail", rows(account=["example"] * 4, label=keys)),
+            ("gdrive", rows(account=keys, reach=["own"] * 4)),
+            ("gchat", rows(account=keys)),
+            ("calendar", rows(account=["example"] * 4, calendar=keys, name=keys)),
+            ("printer", keys),
+            ("shortcut", rows(id=[f"00000000-0000-0000-0000-{i:012d}" for i in range(4)], name=keys)),
+            ("messenger", rows(app=["signal"] * 4, chat=keys, id=keys, name=keys)),
+            ("meetings", rows(account=(None, *keys[1:]))),
+            ("apple_reminders", rows(list=keys, name=keys)),
+        )
+        for tool, (revoked, drop, concurrent, new) in cases:
+            with self.subTest(tool=tool):
+                set_grants = getattr(core, f"set_{tool}_grants")
+                get_grants = getattr(core, f"{tool}_grants")
+                set_grants("wisp", [revoked, drop])
+                was = get_grants("wisp")
+                set_grants("wisp", [drop, concurrent])
+                with mock.patch.object(allowances, "keep_access") as keep_access:
+                    result = set_grants("wisp", [revoked, new], was=was)
+                self.assertEqual(get_grants("wisp"), [concurrent, new])
+                self.assertEqual(result, None if tool == "apple_reminders" else [concurrent, new])
+                if tool == "shortcut":
+                    keep_access.assert_called_once_with("wisp", "confirm", {concurrent["id"], new["id"]})
 
     def test_false_off_values_are_bad_settings(self):
         """Bug guarded: falsey values of the wrong type silently switched every tool on."""
