@@ -219,11 +219,13 @@ final class VoiceAudioGraphChangeTests: XCTestCase {
         graph.whileQueueingForTests = { [weak graph] in
             guard told.values.isEmpty else { return }
             told.add("queueing")
-            Thread.detachNewThread {
+            let trying = DispatchSemaphore(value: 0)
+            Thread.detachNewThread { [weak graph] in
+                trying.signal()
                 graph?.repairWhatWaited()
-                told.add("tried")
             }
-            Thread.sleep(forTimeInterval: 0.2)
+            trying.wait()
+            Thread.sleep(forTimeInterval: 0.2)         // time enough to run, were the lock free
             told.add(cancellation.turnedOn == 0 ? "queued" : "repaired meanwhile")
         }
         let speech = EngineSpeechOutput(graph: graph)
