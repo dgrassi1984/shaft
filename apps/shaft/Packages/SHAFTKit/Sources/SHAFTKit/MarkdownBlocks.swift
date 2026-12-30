@@ -244,7 +244,8 @@ struct MarkdownBlock {
         return out
     }
 
-    private static let mostCells = 100_000
+    /// The most cells a table is read and drawn with, two versions in one included.
+    static let mostCells = 100_000
 
     /// The number an ordered item is written with.
     var number: Int? { Int(marker.prefix { $0.isNumber }) }
@@ -293,7 +294,7 @@ struct MarkdownBlock {
     private static let headingClose = try! NSRegularExpression(pattern: #"(?:^|[ \t]+)#+[ \t]*$"#)
     private static let rule = try! NSRegularExpression(pattern: #"^([-*_])(?:[ \t]*\1){2,}[ \t]*$"#)
     private static let item = try! NSRegularExpression(
-        pattern: #"^([-*+]|[0-9]{1,9}[.)])(?=[ \t]|$)(?=([ \t]+))?[ \t]*(?:(\[[ xX]\])[ \t]+)?(.*)$"#)
+        pattern: #"^([-*+]|[0-9]{1,9}[.)])(?=[ \t]|$)(?=([ \t]*))[ \t]*(?:(\[[ xX]\])[ \t]+)?(.*)$"#)
     private static let definition = try! NSRegularExpression(
         pattern: #"^\[([^\]]+)\]:[ \t]*(?:<[^<>]*>|[^\s<]\S*)(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?[ \t]*$"#)
     private static let dashes = try! NSRegularExpression(pattern: #"^:?-+:?$"#)

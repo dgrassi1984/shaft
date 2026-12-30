@@ -100,8 +100,9 @@ public struct DocumentChanges: Equatable, Sendable {
         if !page.isEmpty { pages.append(page) }
         guard pages.count > 1, !definitions.isEmpty else { return pages }
         // Links are read by page, so each takes the definitions; a repeated one changes nothing.
+        // Before the text: after it they would stand in the code of a fence that is never closed.
         let links = definitions.joined(separator: "\n")
-        return pages.map { $0 + "\n" + links + "\n" }
+        return pages.map { links + "\n\n" + $0 }
     }
 }
 
@@ -114,6 +115,15 @@ private struct Atom {
         static let emphasis = Style(rawValue: 1)
         static let strong = Style(rawValue: 2)
         static let struck = Style(rawValue: 4)
+
+        init(rawValue: Int) { self.rawValue = rawValue }
+
+        init(_ intent: InlinePresentationIntent) {
+            self = []
+            if intent.contains(.emphasized) { insert(.emphasis) }
+            if intent.contains(.stronglyEmphasized) { insert(.strong) }
+            if intent.contains(.strikethrough) { insert(.struck) }
+        }
     }
 
     struct Key: Hashable {
@@ -152,6 +162,7 @@ private struct Atom {
         guard let parsed = try? AttributedString(markdown: content + "\n\n" + definitions, options: options) else { return nil }
         var atoms: [Atom] = []
         var block: Int?
+        var unread = content[...]
         for run in parsed.runs {
             let blocks = run.presentationIntent?.components ?? []
             guard blocks.count == 1, let only = blocks.first, case .paragraph = only.kind,
@@ -159,10 +170,7 @@ private struct Atom {
             block = only.identity
             let intent = run.inlinePresentationIntent ?? []
             guard !intent.contains(.blockHTML) else { return nil }
-            var style: Style = []
-            if intent.contains(.emphasized) { style.insert(.emphasis) }
-            if intent.contains(.stronglyEmphasized) { style.insert(.strong) }
-            if intent.contains(.strikethrough) { style.insert(.struck) }
+            var style = Style(intent)
             let text = String(parsed[run.range].characters)
             let link = run.link?.absoluteString
             func atom(_ form: Form, _ text: String) -> Atom {
@@ -182,11 +190,45 @@ private struct Atom {
                 atoms.append(isBreak(text) ? atom(.lineBreak, "\n") : atom(.html, text))
             } else if intent.contains(.code) {
                 atoms.append(atom(.code, text))
+            } else if link != nil, intent.isEmpty, let inside = label(text, in: &unread) {
+                for part in inside.runs {
+                    let intent = part.inlinePresentationIntent ?? []
+                    style = Style(intent)
+                    let text = String(inside[part.range].characters)
+                    for piece in intent.contains(.code) ? [text] : words(text) {
+                        atoms.append(atom(intent.contains(.code) ? .code : .text, piece))
+                    }
+                }
             } else {
                 for piece in words(text) { atoms.append(atom(.text, piece)) }
             }
         }
         return atoms
+    }
+
+    /// The next link that reads `text`, with its styles: Foundation tells none inside a link. Nil when it has none.
+    private static func label(_ text: String, in source: inout Substring) -> AttributedString? {
+        var from = source.startIndex
+        while let start = source[from...].firstIndex(of: "[") {
+            from = source.index(after: start)
+            var depth = 0, escaped = false
+            var end: Substring.Index?
+            for index in source[start...].indices {
+                let character = source[index]
+                if escaped { escaped = false; continue }
+                if character == "\\" { escaped = true }
+                if character == "[" { depth += 1 }
+                if character == "]" { depth -= 1 }
+                if depth == 0 { end = index; break }
+            }
+            guard let end else { continue }
+            let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+            guard let inside = try? AttributedString(markdown: String(source[from..<end]), options: options),
+                  String(inside.characters) == text else { continue }
+            source = source[end...]
+            return inside.runs.contains { $0.inlinePresentationIntent?.isEmpty == false } ? inside : nil
+        }
+        return nil
     }
 
     static func isBreak(_ html: String) -> Bool {
@@ -284,6 +326,8 @@ private struct ChangeText: Equatable {
             let block = run.presentationIntent?.components.first?.identity
             defer { last = block }
             if run.imageURL != nil { continue }
+            // A divider is read as a sign of its own, which nobody wrote.
+            if run.presentationIntent?.components.contains(where: { $0.kind == .thematicBreak }) == true { continue }
             var text = String(parsed[run.range].characters)
             let mark = DocumentChanges.mark(in: run.link)
             if mark?.kind == .note || mark?.kind == .gone { continue }
@@ -322,7 +366,7 @@ private struct ChangeWriter {
     private var lastRemoved = false
     /// The columns the text of the items still open starts at in the source, each inside its quotes.
     private var columns: [(depth: Int, column: Int)] = []
-    /// A removed item has just parted an ordered list in two: the next item says the number it is drawn with.
+    /// A removed block may have just parted an ordered list in two: the next item says the number it is drawn with.
     private var parted = false
     /// Items whose number takes more room than the source gave it, or less: what stands in one, from `column` on in the
     /// source, moves along.
@@ -388,12 +432,12 @@ private struct ChangeWriter {
             }
         }
         // A definition that came or went draws nothing, but each version's links are read with its own.
-        for block in before where block.kind == .definition { keptBefore.append("\n" + block.raw + "\n") }
-        for block in after where block.kind == .definition { keptAfter.append("\n" + block.raw + "\n") }
+        keptBefore.insert(contentsOf: before.filter { $0.kind == .definition }.map { $0.raw + "\n\n" }, at: 0)
+        keptAfter.insert(contentsOf: after.filter { $0.kind == .definition }.map { $0.raw + "\n\n" }, at: 0)
         return true
     }
 
-    /// A block of the newer version, with the number it is drawn with where a removed item has parted its list.
+    /// A block of the newer version, with the number it is drawn with where a removed block has parted its list.
     private mutating func numbered(_ index: Int) -> MarkdownBlock {
         var block = new.blocks[index]
         guard parted, case .item(ordered: true, box: _) = block.kind, let number = block.number, let drawn = block.drawn
@@ -428,7 +472,7 @@ private struct ChangeWriter {
             putDiff(old, new)
         case .table:
             guard let from = old.table, let to = new.table else { return put(new, new.raw) }
-            let drawn = table(from, to, in: new)
+            guard let drawn = table(from, to, in: new) else { return putDiff(old, new) }
             put(new, drawn)
         case .rule, .definition:
             unseen = true
@@ -465,8 +509,8 @@ private struct ChangeWriter {
         // A removed item takes no number: it stands between two parts of its list, and the next goes on as it is drawn.
         if case .item(ordered: true, box: _) = block.kind {
             block.marker = "- " + block.marker.drop { $0 != "[" }
-            parted = true
         }
+        parted = true                                   // whatever it was, it may stand between two items of a list
         count += 1
         switch block.kind {
         case .rule: put(block, prefix(block) + label(.gone, labels.lineRemoved), removed: true)
@@ -644,10 +688,15 @@ private struct ChangeWriter {
 
     // MARK: Tables
 
-    private mutating func table(_ old: MarkdownBlock.Table, _ new: MarkdownBlock.Table, in block: MarkdownBlock) -> String {
+    /// The two tables as one. Nil when that is too large to draw: many columns gone and many rows come are, together, far
+    /// more cells than either table has.
+    private mutating func table(_ old: MarkdownBlock.Table, _ new: MarkdownBlock.Table, in block: MarkdownBlock) -> String? {
         let same = old.header.count == new.header.count
         let columns: [Row] = same ? new.header.indices.map { .both($0, $0) }
             : Self.rows(old.header, new.header, bags: (old.header.map(Self.words), new.header.map(Self.words)))
+        let keys = (old.rows.map { $0.joined(separator: "\n") }, new.rows.map { $0.joined(separator: "\n") })
+        let body = Self.rows(keys.0, keys.1, bags: (keys.0.map(Self.words), keys.1.map(Self.words)))
+        guard columns.count * (body.count + 1) <= MarkdownBlock.mostCells else { return nil }
         let delimiter = columns.map { column in
             switch column {
             case .both(let i, let j):
@@ -671,8 +720,7 @@ private struct ChangeWriter {
         }
         let start = count
         var rows = [cells(old.header, new.header)]
-        let keys = (old.rows.map { $0.joined(separator: "\n") }, new.rows.map { $0.joined(separator: "\n") })
-        for row in Self.rows(keys.0, keys.1, bags: (keys.0.map(Self.words), keys.1.map(Self.words))) {
+        for row in body {
             switch row {
             case .both(let i, let j): rows.append(cells(old.rows[i], new.rows[j]))
             case .removed(let i):
@@ -713,13 +761,20 @@ private struct ChangeWriter {
         if self.old.named(old) == self.new.named(new), self.old.definitions(for: old) == self.new.definitions(for: new) {
             return new.isEmpty ? "\u{00A0}" : new
         }
-        let line = inline(unescaped(old), unescaped(new)) ?? plain(unescaped(old), .removed) + plain(unescaped(new), .added)
+        let (from, to) = (Self.words(ofCell: unescaped(old)), Self.words(ofCell: unescaped(new)))
+        let line = inline(from, to) ?? plain(unescaped(old), .removed) + plain(unescaped(new), .added)
         return line.isEmpty ? (new.isEmpty ? "\u{00A0}" : new) : escaped(line)
     }
 
     private func cell(_ text: String, _ kind: DocumentChanges.Kind, in version: Version) -> String {
-        let line = marked(unescaped(text), kind, in: version) ?? plain(unescaped(text), kind)
+        let line = marked(Self.words(ofCell: unescaped(text)), kind, in: version) ?? plain(unescaped(text), kind)
         return line.isEmpty ? "\u{00A0}" : escaped(line)
+    }
+
+    /// A cell read alone: what would start a list, a heading or a quote on a line of its own starts nothing there.
+    private static func words(ofCell cell: String) -> String {
+        let line = leading(cell)
+        return line.hasPrefix("#") || line.hasPrefix(">") || line.hasPrefix("* ") ? "\\" + line : line
     }
 
     private func unescaped(_ cell: String) -> String { cell.replacingOccurrences(of: "\\|", with: "|") }
@@ -743,7 +798,7 @@ private struct ChangeWriter {
         var places = 0
         for (index, run) in runs.enumerated() where run.kind != nil {
             if marked[index] {
-                if index == 0 || runs[index - 1].kind != .removed { places += 1 }
+                if index == 0 || runs[index - 1].kind != .removed || !marked[index - 1] { places += 1 }
             } else if !(index > 0 && marked[index - 1]), !(index + 1 < runs.count && marked[index + 1]) {
                 unseen = true                           // a space alone takes no mark; beside a marked word it goes with it
             }
@@ -922,7 +977,9 @@ private struct ChangeWriter {
         case .code:
             let ticks = atom.text.split(whereSeparator: { $0 != "`" }).map(\.count).max() ?? 0
             let fence = String(repeating: "`", count: ticks + 1)
-            let pad = atom.text.hasPrefix("`") || atom.text.hasSuffix("`") ? " " : ""
+            // The parser takes a space from each end where both have one.
+            let spaced = atom.text.hasPrefix(" ") && atom.text.hasSuffix(" ") && atom.text.contains { $0 != " " }
+            let pad = spaced || atom.text.hasPrefix("`") || atom.text.hasSuffix("`") ? " " : ""
             return fence + pad + atom.text + pad + fence
         case .text, .image, .footnote:
             if !linked, atom.text.hasPrefix("http://") || atom.text.hasPrefix("https://") {

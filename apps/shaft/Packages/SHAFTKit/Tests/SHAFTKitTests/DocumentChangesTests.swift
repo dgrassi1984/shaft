@@ -20,7 +20,8 @@ struct DocumentChangesTests {
     }
 
     private func compact(_ text: String) -> String {
-        text.replacingOccurrences(of: "\u{200B}", with: "").filter { !$0.isWhitespace }
+        // A divider reads as a sign of its own.
+        text.filter { !$0.isWhitespace && $0 != "\u{200B}" && $0 != "⸻" }
     }
 
     private func expectBothVersions(_ source: String, before: String, after: String,
@@ -91,20 +92,12 @@ struct DocumentChangesTests {
         let before = "**Today** bring **rye**, *buns* and `tray A` to the *warm* oven by `slot 1`."
         let after = "**Today** bring **oat**, *rolls* and `tray B` to the *warm* oven by `slot 1`."
         let changes = try marked(before, after)
-        let parsed = try parse(changes.source)
-        let expected: [(String, DocumentChanges.Kind?, InlinePresentationIntent)] = [
-            ("Today", nil, .stronglyEmphasized),
-            ("rye", .removed, .stronglyEmphasized), ("oat", .added, .stronglyEmphasized),
-            ("buns", .removed, .emphasized), ("rolls", .added, .emphasized),
-            ("tray A", .removed, .code), ("tray B", .added, .code),
-            ("warm", nil, .emphasized), ("slot 1", nil, .code),
-        ]
-        for (word, kind, style) in expected {
-            #expect(parsed.runs.contains { run in
-                String(parsed[run.range].characters).contains(word)
-                    && DocumentChanges.mark(in: run.link)?.kind == kind
-                    && run.inlinePresentationIntent?.contains(style) == true
-            }, "Lost style or change mark for \(word)")
+        // Read in the source: Foundation tells no style inside a link, and a mark is one.
+        for written in ["**Today** bring ", "[~~**rye**~~](shaft-change:removed)", "[~~**oat**~~](shaft-change:added)",
+                        "[~~*buns*~~](shaft-change:removed)", "[~~*rolls*~~](shaft-change:added)",
+                        "[~~`tray A`~~](shaft-change:removed)", "[~~`tray B`~~](shaft-change:added)",
+                        " to the *warm* oven by `slot 1`."] {
+            #expect(changes.source.contains(written), "Lost style or change mark: \(written)")
         }
         try expectBothVersions(changes.source, before: before, after: after)
     }
@@ -114,12 +107,7 @@ struct DocumentChangesTests {
         #expect(changes.count == 1)
         #expect(!changes.unseen)
         #expect(try markedText(in: changes.source, kind: .removed) == "rye")
-        let parsed = try parse(changes.source)
-        #expect(parsed.runs.contains { run in
-            String(parsed[run.range].characters) == "rye"
-                && DocumentChanges.mark(in: run.link)?.kind == .added
-                && run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true
-        })
+        #expect(changes.source.contains("[~~**rye**~~](shaft-change:added)"))
     }
 
     @Test func headingWordChangeKeepsTheHeadingLevel() throws {
@@ -250,7 +238,7 @@ struct DocumentChangesTests {
 
     @Test func literalMarkdownPunctuationSurvivesInsideAMark() throws {
         let before = "Paint the bakery sign with chalk before dawn."
-        let after = #"Paint the bakery sign with \* \_ \` \[ \] \| \< \& \# \~ before dawn."#
+        let after = ##"Paint the bakery sign with \* \_ \` \[ \] \| \< \& \# \~ before dawn."##
         let changes = try marked(before, after)
         #expect(compact(try markedText(in: changes.source, kind: .added)) == "*_`[]|<&#~")
         try expectBothVersions(changes.source, before: before, after: after)
@@ -823,5 +811,70 @@ struct DocumentChangesTests {
         #expect(try !isCode("More", in: narrower.source))
         let tabbed = try marked("1. Sage\n1. Mint\n10000.\tRye\n", "1. Sage\n10000.\tRye\n")
         #expect(try !isCode("Rye", in: tabbed.source))
+    }
+
+    /// Bug (review, 2026-12-30): a pattern the system refuses stopped the app when a version was opened.
+    @Test func everyKindOfItemIsRead() {
+        let items = MarkdownBlock.parse("- Sage\n*   Mint\n+\n1. [x] Rye\n2)\tOats\n").filter(\.isItem)
+        #expect(items.map(\.marker) == ["- ", "*   ", "+ ", "1. [x] ", "2)\t"])
+        #expect(items.map(\.content) == ["Sage", "Mint", "", "Rye", "Oats"])
+    }
+
+    /// Bug (review, 2026-12-30): columns gone and rows come make a table far larger than either: 22 s and 2.4 GB.
+    @Test func twoTablesTooLargeTogetherAreComparedAsLines() throws {
+        let wide = "|" + (0..<1_000).map { " bed\($0) |" }.joined() + "\n|" + String(repeating: " --- |", count: 1_000) + "\n"
+        let long = "| Plant |\n| --- |\n" + (0..<1_000).map { "| seed\($0) |\n" }.joined()
+        let start = ContinuousClock.now
+        let changes = try marked(wide, long)
+        #expect(changes.source.hasPrefix("```diff\n") && changes.count == 1)
+        #expect(changes.source.utf8.count < 100_000)
+        #expect(ContinuousClock.now - start < .seconds(5))
+    }
+
+    @Test func aSpaceThatBecomesAHyphenIsOneChange() throws {
+        let changes = try marked("Plant the red blue tulips.", "Plant the red-blue tulips.")
+        #expect(changes.count == 1 && !changes.unseen)
+    }
+
+    @Test func aParagraphRemovedBetweenTwoListsLeavesTheNumbersAsTheyAreDrawn() throws {
+        let changes = try marked("1. Sage\n\nWater them.\n\n1. Mint\n1. Rye\n", "1. Sage\n1. Mint\n1. Rye\n")
+        #expect(changes.source.contains("](shaft-change:removed)\n\n2. Mint\n1. Rye"))
+    }
+
+    @Test func linkDefinitionsStayOutOfAFenceThatIsNeverClosed() throws {
+        let text = "[bed]: https://garden.example/bed\n\n" + String(repeating: "Water the [bed] at dawn.\n\n", count: 20)
+        let source = text + "```\nrake\n"
+        let pages = DocumentChanges.pages(source, length: 200)
+        #expect(pages.count > 1)
+        for page in pages { #expect(try !String(parse(page).characters).contains("garden.example")) }
+        let changes = try marked(source, source.replacingOccurrences(of: "at dawn.\n\n```", with: "at dusk.\n\n```"))
+        #expect(changes.count == 1)
+    }
+
+    @Test func codeKeepsTheSpacesAtItsEnds() throws {
+        let changes = try marked("Type `  a  ` now, today.", "Type `  a  ` now, tonight.")
+        #expect(changes.source.hasPrefix("Type `  a  ` now, "))
+    }
+
+    /// Foundation tells no style inside a link: an edit elsewhere in the paragraph dropped them.
+    @Test func aLinkKeepsItsStylesWhenItsParagraphChanges() throws {
+        let link = "[the **oven** and `tray`](https://garden.example/oven)"
+        let changes = try marked("Read \(link) today.", "Read \(link) tonight.")
+        #expect(changes.source.hasPrefix("Read [the **oven** and `tray`](<https://garden.example/oven>) "))
+        let bold = try marked("Read [the oven](https://garden.example/oven) now.", "Read [the **oven**](https://garden.example/oven) now.")
+        #expect(bold.count == 1)
+    }
+
+    @Test func aDividerThatComesOrGoesIsDrawn() throws {
+        #expect(try marked("Sage.\n\nMint.\n", "Sage.\n\n---\n\nMint.\n").count == 1)
+        #expect(try marked("Sage.\n\n---\n\nMint.\n", "Sage.\n\nMint.\n").count == 1)
+    }
+
+    @Test(arguments: ["3. ", "- ", "# ", "> ", "* "])
+    func aCellThatStartsAsAListWouldIsText(_ start: String) throws {
+        let table = "| Bed | Plant |\n| --- | --- |\n| North | \(start)the *old* mint |\n"
+        let changes = try marked(table, table.replacingOccurrences(of: "mint", with: "sage"))
+        #expect(changes.source.contains("the *old* [~~mint~~](shaft-change:removed)[~~sage~~](shaft-change:added) |"))
+        #expect(try marked("Text.\n", "Text.\n\n" + table).count == 1)
     }
 }
