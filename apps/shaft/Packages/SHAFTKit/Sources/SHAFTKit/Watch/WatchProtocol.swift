@@ -176,6 +176,8 @@ public struct WatchReplyPayload: Equatable, Sendable {
     /// The clips come after the reply, one `WatchSpeechClip` each (the iPhone sends them as the server makes them, so
     /// the watch starts speaking after the first sentence rather than the whole reply).
     public var speechFollows: Bool
+    /// Nothing of the reply is to be said, only shown: it failed or was stopped while it wrote only a note.
+    public var silent = false
     public var map: WatchMapPayload? = nil
 
     public init(instance: String, mid: String?, text: String, spoken: [String], language: String, voice: String?,
@@ -195,6 +197,13 @@ public struct WatchReplyPayload: Equatable, Sendable {
     public var receiptTarget: ReceiptTarget? {
         guard let cid, !cid.isEmpty, let k, k >= 0 else { return nil }
         return .chat(cid: cid, k: k)
+    }
+
+    /// What the watch says, in order: the text itself when no sentences came with it, nothing when it is `silent`.
+    public var sentencesToSay: [String] {
+        guard !silent else { return [] }
+        return (spoken.isEmpty ? [text] : spoken)
+            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
     /// Whether the instance's voice is one of the server's, which the watch can only play as clips.
@@ -235,6 +244,7 @@ public struct WatchReplyPayload: Equatable, Sendable {
         if let failure { out["failure"] = failure }
         if let speech { out["speech"] = speech }
         if speechFollows { out["speechFollows"] = true }
+        if silent { out["silent"] = true }
         if let map { out["map"] = map.dictionary }
         return out
     }
@@ -326,6 +336,7 @@ public struct WatchReplyPayload: Equatable, Sendable {
         failure = dictionary["failure"] as? String
         speech = dictionary["speech"] as? [Data]
         speechFollows = dictionary["speechFollows"] as? Bool ?? false
+        silent = dictionary["silent"] as? Bool ?? false
         map = (dictionary["map"] as? [String: Any]).flatMap(WatchMapPayload.decode)
     }
 }

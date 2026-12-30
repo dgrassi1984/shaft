@@ -1031,6 +1031,40 @@ class CoworkTest(VoiceTest):
         self.assertEqual((relay.events[-2]["text"], relay.events[-2]["aloud"], relay.events[-1]["failure"]),
                          (saved["content"], "It is available.", "stopped by you"))
 
+    def test_a_note_cut_short_leaves_nothing_to_say(self):
+        """Bug guarded: a reply that failed or was stopped halfway through a note gave that half as its speech, and
+        the watch, which speaks the saved answer, read it aloud."""
+        error = {"choices": [], "reply_error": {"message": "The model stopped.", "tools_ran": False}}
+        failed = [f"data: {json.dumps(error)}\n\n".encode(), DONE]
+        whole = [chunk({}, "stop"), DONE]
+        for n, (written, end, content, aloud) in enumerate((
+                ("[note] The gate is", failed, "The gate is", ""),
+                ("[note] The gate is", None, "The gate is", ""),                              # stopped
+                ("[note] The gate is open.", whole, "The gate is open.", None),               # its whole answer: said
+                ("[voice] It is open.\n\n[note] The ga", failed, "It is open.\n\nThe ga", "It is open."),
+                ("[voice] The gate is", failed, "The gate is", None))):
+            with self.subTest(written=written, end=end):
+                cid = web_chat.new_thread("wisp", ME, "Other")["id"]
+                with web_chat._lock(cid):
+                    chat = web_chat.load(cid)
+                    chat["cowork"] = f"2026-11-0{n + 1}"
+                    web_chat.save(chat)
+                hold = threading.Event()
+                self.addCleanup(hold.set)
+                self.fake.script = [event("draft", text=written), chunk({"content": written}),
+                                    event("status", phase="wait", detail="x"), *(end or [hold])]
+                self.sent(self.send(text="Is it open?", mid=f"cut-{n}", voice="1", cid=cid))
+                relay = web_chat.stream_of(cid)
+                if end is None:
+                    self.wait_for(lambda: any(e["type"] == "status" for e in relay.events), what="the half note")
+                    self.get("/app/v1/chat/wisp/stop", method="POST", data={"cid": cid})
+                saved = self.wait_idle(cid)["turns"][-1]
+                item = next(i for i in self.get(f"/app/v1/chat/wisp/{cid}")["items"] if i["type"] == "assistant")
+                answer = next(e for e in relay.events if e["type"] == "answer")
+                self.assertEqual((saved["content"], answer["text"]), (content, content))
+                self.assertEqual([x.get("aloud") for x in (saved, item, answer)], [aloud] * 3)
+                self.assertEqual(saved["note"], {id(failed): "error: The model stopped.", id(whole): ""}.get(id(end), "stopped by you"))
+
     def test_queued_requests_keep_their_ids_when_combined(self):
         """Review 2026-12-14: a Co-work request queued behind a reply lost its id when the queue became one turn, so
         the Mac never learned it was answered and kept it queued for ever."""

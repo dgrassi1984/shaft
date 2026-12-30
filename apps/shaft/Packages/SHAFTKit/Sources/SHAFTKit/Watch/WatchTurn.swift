@@ -190,12 +190,14 @@ public enum WatchTurn {
         let language = ReadAloudLanguage.detect(text) ?? fallback
         var chunker = SpeechChunker(language: language)
         var prefix = SpokenDeliveryPrefix()
-        let spoken = chunker.feed(prefix.feed(turn?.aloud ?? aloud ?? text, final: true)) + chunker.finish()
+        let speech = turn?.aloud ?? aloud
+        let spoken = chunker.feed(prefix.feed(speech ?? text, final: true)) + chunker.finish()
         let voice = await voiceIdentifier(for: instance, language: language, client: client)
         let speed = client.cachedSpeed(instance)          // the lookup above refreshed it, else the last one saved
         var reply = WatchReplyPayload(instance: instance, mid: mid, text: text, spoken: spoken,
                                       language: language.bcp47, voice: voice,
                                       speed: speed == VoiceSpeed.normal ? nil : speed, failure: failure)
+        reply.silent = speech?.isEmpty == true
         reply.map = map.flatMap(WatchMapPayload.init)
         if let cid, let turn {
             reply.cid = cid

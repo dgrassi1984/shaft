@@ -2277,12 +2277,20 @@ def _run(relay: Relay) -> None:
         if cowork:
             parts = delivery_tags.split(answer)
             answer = parts.shown.strip()
-            if voiced and parts.aloud != answer:
-                relay.aloud = parts.aloud
+            if voiced:
+                relay.aloud = _aloud(parts, answer, failed=relay.stopped or bool(error))
         relay.close_stream(answer, "stopped by you" if relay.stopped else f"error: {error}" if error else None)
     _sync_copies(chat["instance"], docs_to_sync)
     if relay.answered_operator:                  # outside every lock: `shaft resume` may take a while
         _first_reply(chat["instance"])
+
+
+def _aloud(parts, shown: str, *, failed: bool) -> str | None:
+    """What a device says of a spoken Co-work reply where it differs from what it shows, else None. A reply that failed
+    or was stopped while it wrote only a note says nothing (""): what there is of the note is not its answer."""
+    if failed and parts.lead == "note":
+        return ""
+    return parts.aloud if parts.aloud != shown else None
 
 
 def _retry_request(turns: list[dict], reply: dict | None, upto: int) -> tuple[str, dict, list[int]]:
@@ -2452,10 +2460,11 @@ def _apply_voice_position(turn: dict, position: dict) -> None:
     current = position["heard"] + position["cut_heard"]
     text = "\n\n".join(part for part in (position["before"], current) if part)
     content = turn["content"]
-    source = turn.get("aloud", content)
+    speech = turn.get("aloud")          # "": nothing was to be said of it
+    source = speech or content
     heard = _spoken_chars(source, current)
     chars = heard
-    if heard is not None and "aloud" in turn:
+    if heard is not None and speech:
         chars = delivery_tags.shown_offset(turn["written"], heard)
     if not content and turn.get("note_kind") == "stopped":
         turn["content"] = text
@@ -2725,8 +2734,7 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
             if whole != tag + answer:
                 written = whole
             if voiced:
-                if parts.aloud != answer:
-                    relay.aloud = parts.aloud
+                relay.aloud = _aloud(parts, answer, failed=bool(note))
                 at_mac = in_cowork(chat, _reply_surface(chat)) if relay.in_cowork is None else relay.in_cowork
                 if not note and at_mac:             # elsewhere the whole answer is said, as in any Talk
                     how = _delivery_kind(parts)
