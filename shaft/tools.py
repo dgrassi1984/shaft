@@ -16,6 +16,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from . import notices
 from .facts import FACT_LINE, FACTS_MAX_CHARS, FACTS_SHOWN_CHARS, SOURCE, UNTIL, active_size, parse_date
 from . import background, broker, clock, images, memory, personality, selfedit
 
@@ -116,6 +117,8 @@ def coerce_args(args: dict, spec: dict | None) -> dict:
 
 
 S = {"type": "string"}
+QUOTE = {"type": "boolean", "description": "true only to quote, on purpose, a notice my runtime adds to tool results "
+                                           "(a write that holds one is refused otherwise; default false)"}
 BUILTINS = [
     _spec("read_file", "Read a text file inside my own folder (paths are relative to it), or under shared/<folder>/ "
           "when the operator has given me folders to read.",
@@ -127,10 +130,11 @@ BUILTINS = [
           "memory/ or self/ is refused unless replace is true.",
           {"path": S, "content": S,
            "replace": {"type": "boolean", "description": "true only to replace a notes/, memory/ or self/ record on "
-                       "purpose, dropping lines it holds now (default false)"}}, ["path", "content"]),
+                       "purpose, dropping lines it holds now (default false)"},
+           "quote": QUOTE}, ["path", "content"]),
     _spec("append_file", "Add text to the end of a text file inside my own folder (created if missing) — "
           "the safe way to add a dated entry to a running record such as a notes/ log; nothing already "
-          "in the file can be lost.", {"path": S, "content": S}),
+          "in the file can be lost.", {"path": S, "content": S, "quote": QUOTE}, ["path", "content"]),
     _spec("list_files", "List files under a directory of my folder (or of shared/, the operator's folders, when I "
           "have any).", {"path": S}, []),
     _spec("rewrite_facts", "Consolidate memory/facts.md (in my sleep): give the whole new list — duplicates "
@@ -306,7 +310,8 @@ class Toolbox:
             args = json.loads(raw_args or "{}")
             if not isinstance(args, dict):
                 raise ValueError("arguments must be a JSON object")
-            result = self._dispatch(name, coerce_args(args, self.spec_of(name)))
+            args = coerce_args(args, self.spec_of(name))
+            result = self._not_mine_to_save(name, args) or self._dispatch(name, args)
         except Exception as e:  # a tool failure must never kill the cycle
             result = f"ERROR: {type(e).__name__}: {e}"
         if len(result) > MAX_RESULT_CHARS:
@@ -334,6 +339,34 @@ class Toolbox:
         self.log.append({"tool": name, "args": for_log(_loggable(name, raw_args)), "result": result,   # what I saw
                          "seconds": round((datetime.now() - started).total_seconds(), 2)})
         return result
+
+    def _not_mine_to_save(self, name: str, args: dict) -> str:
+        """Why this write is refused: it would save my runtime's words as a file's own (notices.py), or ""."""
+        quote = args.get("quote")
+        if name in self.plugins:
+            texts = notices.strings(args)
+        elif name not in notices.WRITTEN or quote is True or str(quote).lower() == "true":
+            return ""
+        else:
+            texts = [str(args[k]) for k in notices.WRITTEN[name] if args.get(k)]
+            if name == "run":
+                texts = [t for text in texts for t in notices.in_command(text)]
+        before = ""
+        if (replaced := args.get("path") if name == "write_file" else notices.REPLACED.get(name)) and texts:
+            path = self._path(str(replaced), for_write=name == "write_file")
+            before = path.read_text(errors="replace") if path.is_file() else ""
+        for text in texts:
+            if said := notices.added(text, before):
+                what = f"it holds a notice my runtime added to a tool result, not the file's own words: {said[:60]!r}…"
+            elif any(e["result"].startswith("ERROR") and e["result"].strip() == text.strip() for e in self.log):
+                what = "it is the error a call returned, not a file's words."
+            else:
+                continue
+            how = ("If I mean to quote it, call again with quote=true." if name in ("write_file", "append_file") else
+                   "If I mean to quote it, quote a part of it, or put it in a file with write_file and quote=true.")
+            return (f"ERROR: not written: {what} Nothing was changed. Take it out; for a result that was cut, read the "
+                    f"rest first. {how}")
+        return ""
 
     def _dispatch(self, name: str, args: dict) -> str:
         builtin = getattr(self, f"_t_{name}", None)
@@ -450,7 +483,7 @@ class Toolbox:
         return (f"ERROR: not written. {path} {why}. Read it with read_file, put your change into the text as it is now, "
                 "and write it again.")
 
-    def _t_write_file(self, path: str, content: str, replace: bool = False) -> str:
+    def _t_write_file(self, path: str, content: str, replace: bool = False, quote: bool = False) -> str:
         target = self._path(path, for_write=True)
         old = target.read_text(errors="replace").splitlines() if target.is_file() else []
         kept = set(content.splitlines())
@@ -478,7 +511,7 @@ class Toolbox:
                 f"history(path={path!r}): history(commit=<id>, path={path!r}, save_as=<new path>) writes it back "
                 f"whole for you to check and put in place; append_file adds without replacing.")
 
-    def _t_append_file(self, path: str, content: str) -> str:
+    def _t_append_file(self, path: str, content: str, quote: bool = False) -> str:
         target = self._path(path, for_write=True)
         target.parent.mkdir(parents=True, exist_ok=True)
         before = target.read_text(errors="replace") if target.is_file() else ""

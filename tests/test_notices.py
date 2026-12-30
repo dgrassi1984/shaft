@@ -1,0 +1,255 @@
+"""What the runtime adds to a tool result is never saved as a file's words: each route by which a script did it, and
+the writes that must still work."""
+import importlib
+import json
+import shlex
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def setUpModule():
+    # Another test of an instance may leave a stand-in for the package in sys.modules.
+    global agent, cards, loopguard, notices, surprises, Reply, Toolbox, completed
+    modules = mock.patch.dict(sys.modules)
+    modules.start()
+    unittest.addModuleCleanup(modules.stop)
+    for name in list(sys.modules):
+        if name == "shaft" or name.startswith("shaft."):
+            del sys.modules[name]
+    agent, cards, loopguard, notices, surprises = (
+        importlib.import_module(f"shaft.{n}") for n in ("agent", "cards", "loopguard", "notices", "surprises"))
+    Reply = importlib.import_module("shaft.llm").Reply
+    tools = importlib.import_module("shaft.tools")
+    Toolbox, completed = tools.Toolbox, tools.completed
+
+
+NOTE = "- [ ] paint the door\n"
+
+
+class SavedNoticesTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for folder in ("notes", "memory", "self"):
+            (self.root / folder).mkdir()
+        self.note = self.root / "notes" / "shed.md"
+        self.note.write_text(NOTE)
+        self.box = Toolbox(self.root)
+
+    def write(self, content, path="notes/copy.md", tool="write_file", **args):
+        return self.box.run(tool, json.dumps({"path": path, "content": content, **args}))
+
+    def refused(self, result):
+        self.assertTrue(result.startswith("ERROR: not written: "), result)
+        self.assertEqual(surprises.flag(result)[0], "error")
+        self.assertEqual(completed(self.box.log[-1:], {}), [])   # no completed write
+
+    def script(self, *reads, results=None, **args):
+        """A plan's script: make these calls one after the other, then save the last result over the note. Returns
+        what the save answered."""
+        turns = list(reads)
+
+        def call(messages, tools=None):
+            given = [m["content"] for m in messages if m["role"] == "tool"]
+            if len(given) < len(turns):
+                name, a = turns[len(given)]
+            elif len(given) == len(turns):
+                name, a = "write_file", {"path": "notes/copy.md", "content": given[-1]}
+            else:
+                return Reply("done")
+            return Reply("", tool_calls=[{"id": str(len(given)), "name": name, "arguments": json.dumps(a)}])
+        if results is not None:
+            real = self.box._dispatch
+            left = list(results)
+            self.enterContext(mock.patch.object(
+                self.box, "_dispatch", side_effect=lambda n, a: real(n, a) if n == "write_file" else left.pop(0)))
+        agent.run(None, [{"role": "user", "content": "go"}], self.box, max_tokens=100, purpose="live", call=call,
+                  **{"max_steps": 0, **args})
+        return self.box.log[-1]["result"]
+
+    # -- the routes ------------------------------------------------------------------------------------------------
+    def test_the_refusal_of_a_command_that_reads_run_twice(self):
+        cat = ("run", {"command": "cat notes/shed.md"})
+        self.refused(self.script(cat, cat, results=[NOTE]))
+        self.assertFalse((self.root / "notes" / "copy.md").exists())
+
+    def test_the_list_of_calls_under_a_first_read(self):
+        self.refused(self.script(("read_file", {"path": "notes/shed.md"})))
+
+    def test_the_turns_left_under_a_repeated_read(self):
+        read = ("read_file", {"path": "notes/shed.md"})
+        # The warning reaches the model's copy of the messages only: that copy is what a plan's channel hands over.
+        self.refused(self.script(read, read, read, max_steps=5, wrap_up="Finish.", ledger=False))
+        self.refused(self.write(NOTE + notices.TURNS_LEFT.format(remaining=2, minutes=" (about 7 minutes)")))
+
+    def test_an_unexpected_result_under_a_repeated_read(self):
+        read = ("mail_read", {"thread": "home/1"})
+        self.refused(self.script(read, read, results=["(empty)", "(empty)"], ledger=False,
+                                 expected=lambda: ["the note says the door is painted"]))
+
+    def test_the_other_notices(self):
+        held = cards.HELD + " Before this runs — my record of letters in the last 14 days: 2 failed, 1 succeeded."
+        for text in (notices.REPEATED.format(name="run"), notices.REPEATED_STOP, notices.REPEATED_SKIPPED,
+                     notices.OVERTAKEN, notices.LATE, loopguard.NOTE, held,
+                     cards.HELD + " A message to the operator was held earlier in this reply with my corrections; read",
+                     cards.HELD + " The same kind of action (write_file notes/draft (1).md/) was held earlier in this reply",
+                     cards.HELD + " The same kind of action (write_file notes/{date}.md/) was held earlier in this reply",
+                     agent.call_ledger([{"tool": "send_message", "args": '{"to": "{team}"}', "result": "sent"}], 1, 0, "talk"),
+                     surprises.note(("error", "A" * 305), []).strip(), "[runtime] In focus: " + "mail 1: ",
+                     surprises.note(("empty", ""), ['{"ok": 1}']).strip(), surprises.note(("empty", ""), []).strip(),
+                     surprises.note(("error", "x"), ["a word " * 90]).strip(),
+                     "[runtime] In focus: " + "goal shed-1: paint the door",
+                     agent.call_ledger([], 1, 0, "talk"), agent.call_ledger([], 3, 30, "live", left_s=600)):
+            with self.subTest(text[:40]):
+                self.refused(self.write(f"{NOTE}\n\n{text}\n"))
+                self.refused(self.write(json.dumps({"rows": [{"text": f"{NOTE}\n{text}"}]}), "notes/copy.json"))
+                self.refused(self.write(f"echo {json.dumps(text)}"))
+                self.refused(self.write(json.dumps(text), "notes/copy.json"))
+                self.refused(self.write(json.dumps({"a": json.dumps({"b": text})}), "notes/copy.json"))
+                self.refused(self.write("1\n" + json.dumps(text), "notes/copy.jsonl"))
+                self.refused(self.box.run("run", json.dumps(
+                    {"command": f"printf %s {json.dumps(json.dumps(text, ensure_ascii=False), ensure_ascii=False)} > notes/copy.md"})))
+                self.refused(self.write(f'{{"a": 1}}\n{json.dumps({"b": text})}\n', "notes/copy.jsonl"))
+                self.refused(self.write(f'{{"a": {json.dumps(text)}, "a": 1}}', "notes/copy.json"))
+                self.refused(self.box.run("run", json.dumps({"command": f"printf %s {shlex.quote(text)} > notes/copy.md"})))
+                self.refused(self.write(text.replace(" ", "\n", 9)))
+
+    def test_a_result_that_was_cut_is_not_the_whole_file(self):
+        self.note.write_text("".join(f"- item {n} of the shed\n" for n in range(2000)))
+        part = self.box.run("read_file", json.dumps({"path": "notes/shed.md"}))
+        self.refused(self.write(part))
+        self.refused(self.write(json.dumps({"text": part}), "notes/copy.json"))
+        with mock.patch.object(self.box, "_dispatch", return_value="x" * 200_000):
+            long = self.box.run("list_files", "{}")
+        self.assertLess(len(long), 200_000)      # whatever this instance's marker says, and wherever it stands
+        self.assertTrue(notices.added(long))
+        for cut in ("[... 500 more chars]", "[... 9000 chars in all]", "[... cut here: 9000 chars in all]"):
+            for text in (f"the start\n{cut}\n", f"the start\r\n{cut}\r\n", json.dumps(f"the start\n{cut}"),
+                         ):
+                self.assertTrue(notices.added(text), text)
+            save = "printf %s " + shlex.quote(f"the start\n{cut}") + " > notes/copy.md"
+            self.refused(self.box.run("run", json.dumps({"command": save})))
+            self.assertEqual([t for t in notices.in_command(f"grep -c '{cut}' notes/a.md") if notices.added(t)], [])
+            self.assertEqual(notices.added(f"{cut}'s meaning is unclear."), "")
+            # A program that names the marker in a string of its own.
+            self.assertEqual(notices.added(f"assert cut(page) == 'the start\\n{cut}\\nthe end'\n"), "")
+
+    def test_an_error_saved_as_a_file(self):
+        self.refused(self.write(self.box.run("read_file", '{"path": "notes/none.md"}')))
+        self.assertIn("wrote", self.write("I tried and got: ERROR: FileNotFoundError: no such note"))
+
+    def test_a_long_text_is_looked_at_quickly(self):
+        """The first pattern of an unexpected result took a minute on a megabyte."""
+        started = time.monotonic()
+        for text in ('[unexpected: empty; you expected: "ok" ', "[unexpected: empty; you expected: ", "[runtime] In focus: " + "goal a",
+                     " ", "[shrunk: a ", cards.HELD + " The same kind of action (", "[… 1 more characters; read_file(", "a word ",
+                     agent.call_ledger([], 1, 0, "talk")[:-20], "\n[... 1", "{", '["', "'\"'"):
+            notices.held_in(text * (300_000 // len(text)))
+            notices.held_in(text + " " * 300_000)
+        rows = [f"[... {n} more chars]\n" for n in range(20_000)]
+        self.assertEqual(notices.added("".join(rows), "".join(reversed(rows))), "")
+        notices.held_in("[" * 900 + ",".join(['""'] * 200_000) + "]" * 900)
+        for text in ("g", "aB3-", "key"):
+            loopguard.only_reads("fetch_page", json.dumps({"url": "https://example.com/" + text * 30_000}))
+        self.assertLess(time.monotonic() - started, 20)      # seconds; about 2 here
+
+    # -- every tool that writes ------------------------------------------------------------------------------------
+    def test_every_tool_that_writes_a_file_looks(self):
+        said = notices.REPEATED_STOP
+        before = {p: p.read_text() for p in self.root.rglob("*") if p.is_file()}
+        for tool, args in (("append_file", {"path": "notes/shed.md", "content": said}),
+                           ("remember", {"fact": said, "source": "inferred"}),
+                           ("rewrite_facts", {"facts": f"- [2026-01-02 10:00] {said}"}), ("write_digest", {"text": said}),
+                           ("update_self_model", {"text": said}), ("update_personality", {"layer": "tone", "text": said}),
+                           ("commit_to", {"promise": said, "due": "", "criterion": "", "made_to": ""}),
+                           ("run", {"command": f"cat > notes/shed.md <<'END'\n{said}\nEND"})):
+            with self.subTest(tool):
+                self.refused(self.box.run(tool, json.dumps(args)))
+        self.box.plugins["shed_log"] = {"function": {"name": "shed_log", "parameters": {}}}
+        self.refused(self.box.run("shed_log", json.dumps({"rows": [{"text": said}]})))
+        error = self.box.run("read_file", '{"path": "notes/none.md"}')
+        self.refused(self.box.run("shed_log", json.dumps({"path": "notes/copy.md", "text": error})))
+        self.assertEqual({p: p.read_text() for p in self.root.rglob("*") if p.is_file()}, before)
+
+    # -- what must still be written ---------------------------------------------------------------------------------
+    def test_a_file_that_holds_one_already_can_be_edited(self):
+        old = NOTE + "\n" + agent.call_ledger([], 1, 0, "talk") + "\n"
+        self.note.write_text(old)
+        self.assertIn("wrote", self.write(old.replace("[ ]", "[x]"), "notes/shed.md", replace=True))
+        self.assertIn("appended", self.write("- [ ] oil the lock", "notes/shed.md", "append_file"))
+        self.refused(self.write(old + "\n" + agent.call_ledger([], 1, 0, "talk"), "notes/shed.md"))   # one more
+        self.assertIn("wrote", self.write(NOTE, "notes/shed.md", replace=True))                       # and taken out
+
+    def test_a_quotation_is_let_through(self):
+        said = f"The reply showed: {notices.REPEATED_STOP}"
+        self.refused(self.write(said))
+        self.assertIn("wrote", self.write(said, quote=True))
+        self.assertIn("appended", self.write(said, tool="append_file", quote="true"))
+        for part in ('It said "(not run again) You just called run", so I stopped.', "`(held, not run yet)` is no failure",
+                     'The mail was cut ("[... truncated, 9000 chars total; head and tail kept ...]").',
+                     "[runtime] lines come from SHAFT.", "[supervisor] said I had few turns left."):
+            self.assertIn("wrote", self.write(part, replace=True), part)
+
+    def test_another_notice_in_place_of_the_old_one_is_not_the_old_one(self):
+        self.note.write_text(NOTE + agent.call_ledger([], 1, 0, "talk"))
+        self.refused(self.write(NOTE + agent.call_ledger([], 2, 0, "talk"), "notes/shed.md", replace=True))
+
+    def test_another_write_in_the_list_of_calls_is_another_notice(self):
+        def calls(path):
+            return agent.call_ledger([{"tool": "write_file", "args": json.dumps({"path": path}), "result": "wrote"}], 1, 0, "talk")
+        self.assertTrue(notices.added(calls("notes/a.md"), calls("notes/b.md")))
+        self.assertEqual(notices.added(calls("notes/a.md"), calls("notes/a.md")), "")
+
+    def test_a_long_result_set_aside(self):
+        messages = [{"role": "user", "content": "go"}]
+        for n in range(3):
+            messages += [{"role": "assistant", "content": "", "tool_calls": [{"id": str(n), "function": {
+                "name": "run", "arguments": json.dumps({"command": "echo a\nb"})}}]},
+                         {"role": "tool", "tool_call_id": str(n), "content": "x " * 300}]
+        agent.shrink(messages, keep_turns=1, root=self.root)
+        self.assertTrue(messages[2]["content"].startswith(agent.SHRUNK))
+        self.refused(self.write(messages[2]["content"]))
+
+    def test_two_strings_of_a_list_are_not_one_sentence(self):
+        halves = notices.REPEATED_STOP.split(" ", 1)
+        self.assertIn("wrote", self.write(json.dumps(halves), "notes/words.json"))
+
+    def test_my_own_code_and_its_tests_can_be_written(self):
+        makers = ("agent", "cards", "loopguard", "notices", "surprises", "tools", "workspace")
+        for path in [*(ROOT / "shaft" / f"{name}.py" for name in makers), Path(__file__)]:
+            self.assertEqual(notices.added(path.read_text()), "", path.name)
+        for path in [*ROOT.glob("*/*.py"), *ROOT.glob("*.md")]:       # an instance's own may hold one: an
+            self.assertEqual(notices.added(path.read_text() + "\n", path.read_text()), "", path.name)   # edit is allowed
+
+
+class KeyedRequestTest(unittest.TestCase):
+    def test_a_request_that_carries_a_key_or_a_body_is_not_a_read(self):
+        page = "https://example.com/plants"
+        for args in ({"auth": "seeds"}, {"body": "x"}, {"body": {"q": 1}}, {"body": {}}, {"body": []}, {"body": 0},
+                     {"headers": {"User-Agent": "app api_key=foo"}}, {"url": page + "?authorization=a"}, {"url": page + "?jwt=x"},
+                     {"url": page + "?refreshtoken=a"}, {"url": page + "/access_token/abc"}, {"url": None}, {"url": "https://x:bad"},
+                     {"headers": {"User-Agent": "app Basic dXNl"}}, {"headers": {"Accept": [1]}},
+                     {"url": page + "?accessToken=1"}, {"url": page + "?apikey=1"}, {"url": page + "/key/abc"},
+                     {"url": page + "?q=abc123def456ghi789jkl012"}, {"url": page + "/1b4e28ba-2fa1-11d2-883f-0016d3cca427"}, {"body_file": "notes/a"},
+                     {"headers": {"X-Api-Key": "k"}}, {"headers": {"Authorization": "Bearer k"}}, {"headers": "X: 1"},
+                     {"url": page + "?api_key=1"}, {"url": page + "?access_token=1"}, {"url": page + "#token=1"},
+                     {"url": "https://me:pw@example.com/plants"}, {"url": page + "?u=0123456789abcdef01234567"},
+                     {"url": page + "/hooks/aB3dE5gH7jK9mN1pQ3sT5v"}, {"url": "https://[bad"}):
+            with self.subTest(args):
+                self.assertFalse(loopguard.only_reads("http_request", json.dumps({"url": page, **args})))
+        for args in ({}, {"method": "HEAD"}, {"headers": {"Accept": "text/html"}}, {"headers": {}}, {"auth": "", "body": ""},
+                     {"url": page + "?page=2&author=ada&keyword=rose"}, {"url": page + "/How-to-prune-roses-in-2026"},
+                     {"url": page + "?accessibility=1"}, {"headers": {"User-Agent": "Mozilla/5.0 (Macintosh)"}}):
+            with self.subTest(args):
+                self.assertTrue(loopguard.only_reads("http_request", json.dumps({"url": page, **args})))
+        self.assertFalse(loopguard.only_reads("fetch_page", json.dumps({"url": page + "?unsubscribe_token=1"})))
+        self.assertTrue(loopguard.only_reads("fetch_page", json.dumps({"url": page})))
+
+
+if __name__ == "__main__":
+    unittest.main()

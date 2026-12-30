@@ -12,6 +12,7 @@ from typing import Callable
 
 from . import broker, cards, images, loopguard, pausing, surprises
 from .llm import Client, LLMError, Reply, Truncated
+from .notices import OVERTAKEN, REPEATED, REPEATED_SKIPPED, REPEATED_STOP, TURNS_LEFT
 from .tools import Toolbox, coerce_args, for_log
 
 
@@ -37,10 +38,6 @@ REPEAT_LIMIT = 2   # identical calls in a row that are refused before the work i
 SAME_READ_LIMIT = 4    # a repeated read runs again: this many times in a row with the same result, then it is a loop
 READ_AGAIN_LIMIT = 12  # and this many times in a row whatever it returns
 SAME_TURN_LIMIT = 10   # measured ~4.5 calls per model turn; bound a channel that never reports a turn's end
-REPEATED = ("(not run again) You just called {name} with exactly these arguments, and its result is the one above "
-            "— running it again cannot change it. Use that result, or do something different.")
-REPEATED_STOP = "(stopped) The same call kept coming back: the work ends here so the loop does not go on."
-REPEATED_SKIPPED = "(not run) The same call kept coming back, which ended the work: nothing else is run."
 
 
 # The ledger: after each step, the calls I actually made so far, from my tool log, under the step's last result.
@@ -53,8 +50,6 @@ LEDGER_CALLS_CHARS = 600   # the list of other calls is cut from its oldest end
 # sleep); each one left out is still in its own tool result, or in the reference that result shrank to.
 LEDGER_WRITES_CHARS = 800
 NOT_RUN = "(repeat: not run)"
-OVERTAKEN = ("(not run) The operator talked with me before this call's turn came, and my files may have changed since I "
-             "chose it. Call it again if it is still right.")
 
 
 def _arg(entry: dict, key: str) -> str:
@@ -341,7 +336,7 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
                 if wrap_up and limit > 0 and 2 <= remaining <= min(3, limit // 4) + 1:
                     minutes = (f" (about {left / 60:.0f} minutes)"
                                if left is not None and left < remaining * WRAP_UP_RESERVE_S else "")
-                    note = f"[supervisor] {remaining} turns left{minutes}: close what you opened."
+                    note = TURNS_LEFT.format(remaining=remaining, minutes=minutes)
                     model_messages = list(messages)
                     # Images or interjections may follow the ledger. Copy its tool result so the warning
                     # reaches only this model call, never the tool log or subsequent turns (including retries).
