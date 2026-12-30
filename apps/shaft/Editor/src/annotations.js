@@ -1,4 +1,5 @@
 import { Decoration, DecorationSet } from '@milkdown/kit/prose/view';
+import { wordDiff } from './word-diff.js';
 
 function blocks(doc) {
   const result = [];
@@ -75,49 +76,6 @@ function stripMarkdown(markdown, parse) {
   } catch {
     return markdown;
   }
-}
-
-function wordDiff(old, replacement) {
-  const oldTokens = old.match(/\s+|\S+/g) ?? [];
-  const newTokens = replacement.match(/\s+|\S+/g) ?? [];
-  // Keep the shared edges out of the LCS table.
-  let start = 0, oldEnd = oldTokens.length, newEnd = newTokens.length;
-  while (start < oldEnd && oldTokens[start] === newTokens[start]) start++;
-  while (oldEnd > start && newEnd > start && oldTokens[oldEnd - 1] === newTokens[newEnd - 1]) {
-    oldEnd--;
-    newEnd--;
-  }
-  const before = oldTokens.slice(start, oldEnd);
-  const after = newTokens.slice(start, newEnd);
-  const lengths = Array.from({ length: before.length + 1 }, () => new Uint32Array(after.length + 1));
-  for (let i = before.length - 1; i >= 0; i--) {
-    for (let j = after.length - 1; j >= 0; j--) {
-      lengths[i][j] = before[i] === after[j]
-        ? lengths[i + 1][j + 1] + 1
-        : Math.max(lengths[i + 1][j], lengths[i][j + 1]);
-    }
-  }
-  const ops = [];
-  const append = (type, text) => {
-    if (!text) return;
-    const last = ops.at(-1);
-    if (last?.type === type) last.text += text;
-    else ops.push({ type, text });
-  };
-  append('equal', oldTokens.slice(0, start).join(''));
-  let i = 0, j = 0;
-  while (i < before.length || j < after.length) {
-    if (i < before.length && before[i] === after[j]) {
-      append('equal', before[i++]);
-      j++;
-    } else if (j === after.length || (i < before.length && lengths[i + 1][j] >= lengths[i][j + 1])) {
-      append('delete', before[i++]);
-    } else {
-      append('insert', after[j++]);
-    }
-  }
-  append('equal', oldTokens.slice(oldEnd).join(''));
-  return ops;
 }
 
 function mapWordDiff(runs, offset, old, replacement) {

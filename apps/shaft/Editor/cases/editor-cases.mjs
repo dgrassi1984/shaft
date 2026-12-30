@@ -481,6 +481,39 @@ test('separated changes share one pair of controls at the last change', () => {
   });
 });
 
+test('a suggestion is drawn by the cases the server and the apps are held to', async () => {
+  const { wordDiff } = await import('../src/word-diff.js');
+  const cases = JSON.parse(await readFile(new URL('./word-diff.json', import.meta.url), 'utf8'));
+  assert.ok(cases.length > 30);
+  const op = { equal: '=', delete: '-', insert: '+' };
+  for (const { name, old, new: replacement, shown } of cases) {
+    assert.deepEqual(wordDiff(old, replacement).map(({ type, text }) => [op[type], text]), shown, name);
+  }
+  const long = word => `Start. ${`${word} `.repeat(6000)}`;
+  assert.deepEqual(wordDiff(long('rye'), long('oats')).map(({ type }) => type), ['equal', 'delete', 'insert', 'equal']);
+});
+
+test('bug: a sentence mostly rewritten was drawn word by word; it is one suggestion still', () => {
+  const kept = 'The garden is quiet.', old = 'The **bakery** sells rye bread and oat cakes to the village.';
+  const markdown = `${kept} ${old} The gate is red.`;
+  const decided = [];
+  return edit(markdown, editor => {
+    editor.setAnnotations({ suggestions: [{
+      id: 'one', old: markdown, applies: true,
+      new: `${kept} The bakery now offers fresh loaves with seeds for every guest. The gate is blue.`,
+    }] });
+    assert.equal([...container.querySelectorAll('.shaft-deleted')].map(node => node.textContent).join('|'),
+      'The |bakery| sells rye bread and oat cakes to the village.|red');
+    assert.deepEqual([...container.querySelectorAll('.shaft-suggestion ins')].map(node => node.textContent),
+      ['The bakery now offers fresh loaves with seeds for every guest.', 'blue']);
+    const buttons = [...container.querySelectorAll('.shaft-suggestion button')];
+    assert.deepEqual(buttons.map(node => node.textContent), ['✓', '✗']);
+    for (const button of buttons) button.click();
+    assert.deepEqual(decided, [['one', 'accept'], ['one', 'reject']]);
+    assert.equal(output(editor), markdown);
+  }, { onDecide: (...said) => decided.push(said) });
+});
+
 test('a suggestion located by blocks keeps the whole-range preview', () => {
   const markdown = 'The quiet cat.\n\nIt sleeps.';
   return edit(markdown, editor => {
