@@ -346,7 +346,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// What is open over a window, whatever it is: a quit cannot save it, and says so.
     private static var sheets: [QuitReview.Page] {
         NSApp.windows.filter { $0.attachedSheet != nil }.map {
-            QuitReview.Page(name: $0.title, settle: { String(localized: "A panel is open over this window.") }, reopen: {})
+            QuitReview.Page(name: $0.title, settle: { String(localized: "A panel is open over this window: what is written in it would be lost.") }, reopen: {})
         }
     }
 
