@@ -1241,12 +1241,19 @@ def _forward_new(toks: dict[str, str], *, refresh_mac_tokens: bool = False) -> i
             current = tokens()
         return bool(current.get(row["from"]))
 
+    def send_mac(deliver, *args):
+        try:
+            return deliver(*args)
+        except TelegramError as e:
+            if e.code in (400, 401, 403, 404):
+                raise pushes.MacAlertRefused(str(e)) from e
+            raise
+
     def one(row):
-        return _forward_message(current[row["from"]], owner, row)
+        return send_mac(_forward_message, current[row["from"]], owner, row)
 
     def many(event):
-        token = current.get(event["_first_sender"]) or next(iter(current.values()))
-        return send(token, owner, event["title"] + "\n\n" + event["body"])
+        return send_mac(send, current[event["_sender"]], owner, event["title"] + "\n\n" + event["body"])
 
     return sent + pushes.release_at_mac("telegram", one, many, eligible=eligible)
 

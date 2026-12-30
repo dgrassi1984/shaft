@@ -84,14 +84,13 @@ def known(instance: str, target: dict | str, states, source: str) -> bool:
 
 
 def person_saw(instance: str, file: str) -> bool:
-    """An explicit read or a display on an iPhone or Watch is evidence of seeing this message."""
+    """Only an explicit read counts as seeing this message."""
     target = f"message:{file}"
     try:
         with _lock, _file().open("rb") as f:
             fcntl.flock(f, fcntl.LOCK_SH)
-            return any(name == instance and key == target and (state == "read" or
-                       (state == "shown" and source in ("iphone", "watch")))
-                       for name, key, state, source in _rows(f))
+            return any(name == instance and key == target and state == "read"
+                       for name, key, state, _ in _rows(f))
     except OSError:
         return False
 
