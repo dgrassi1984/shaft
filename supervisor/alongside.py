@@ -207,7 +207,7 @@ def leave_code(name: str, base: dict, found: dict, after: dict) -> None:
         return            # a link where a folder was reads as all its files deleted: no copy of that
     left = left_code(name)
     for p in paths:
-        left[p] = (left[p][0] if p in left else base.get(p), after.get(p))
+        left[p] = (left[p][0] if p in left and not left[p][2] else base.get(p), after.get(p), "")
     _write_code(name, left)
 
 
@@ -215,7 +215,8 @@ def _write_code(name: str, left: dict) -> None:
     path = _code_path(name)
     tmp = path.with_suffix(".tmp")
     tmp.unlink(missing_ok=True)
-    text = json.dumps({p: [None if b is None else base64.b64encode(b).decode() for b in two] for p, two in left.items()})
+    text = json.dumps({p: [*(None if b is None else base64.b64encode(b).decode() for b in (old, new)), held]
+                       for p, (old, new, held) in left.items()})
     try:
         with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
             f.write(text)
@@ -224,27 +225,32 @@ def _write_code(name: str, left: dict) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def left_code(name: str) -> dict[str, tuple[bytes | None, bytes | None]]:
-    """By file: its approved bytes and the ones a reply left (None: no such file)."""
+def left_code(name: str) -> dict[str, tuple[bytes | None, bytes | None, str]]:
+    """By file: its approved bytes and the ones a reply left (None: no such file), and the held change it waits with
+    ("": it is of the settle to come)."""
     try:
         left = json.loads(_code_path(name).read_text())
     except FileNotFoundError:
         return {}
-    return {p: tuple(None if b is None else base64.b64decode(b) for b in two) for p, two in left.items()}
+    return {p: (*(None if b is None else base64.b64decode(b) for b in (old, new)), held)
+            for p, (old, new, held) in left.items()}
 
 
 def forget_code(name: str) -> None:
     _code_path(name).unlink(missing_ok=True)
 
 
-def keep_code(name: str, paths) -> None:
-    """Only `paths` of the copy are still waiting for their tests; the rest is settled."""
-    left = left_code(name)
-    if kept := {p: two for p, two in left.items() if p in paths}:
-        if len(kept) < len(left):
-            _write_code(name, kept)
-    else:
+def keep_code(name: str, held: dict[str, list[str]]) -> None:
+    """Of the copy, only what waits with a change still held is kept (`held`: its id -> its files, oldest first)."""
+    left, kept = left_code(name), {}
+    for p, (old, new, waits) in left.items():
+        now_with = [waits] if waits else reversed(held)          # one of the settle just done waits with the newest
+        if with_id := next((i for i in now_with if p in held.get(i, ())), None):
+            kept[p] = (old, new, with_id)
+    if not kept:
         forget_code(name)
+    elif kept != left:
+        _write_code(name, kept)
 
 
 class Alongside:

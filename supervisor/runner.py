@@ -1968,7 +1968,8 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
             return True
         if defer_code:
             return _settle_now(name, root, kind, before, handoffs, config_writes, rejected_to, regating, outcome, True)
-        left, part = alongside.left_config(name), _left_code(name)
+        left, copy, mine = alongside.left_config(name), _left_code(name), regating["id"] if regating else ""
+        part = {p: (old, new) for p, (old, new, held) in copy.items() if held == mine}    # another held change's: not now
         outcome = {} if outcome is None else outcome
         joint = None
         if (left or part) and before["code"] is not None:
@@ -1982,7 +1983,7 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
                                      regating is not None) and settled
         if left:                         # only now: a crash before it leaves them to the next settle, never to the operator
             alongside.config_settled(name)
-        if part:                         # what is still held is tested by itself if its re-gate fails
+        if copy:                         # what is still held is tested by itself if its re-gate fails
             _keep_held_code(name, regating["id"] if regating and result != "held" else "")
         return settled
 
@@ -1990,7 +1991,7 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
 def _keep_held_code(name: str, settled_id: str = "") -> None:
     """Forget the copy of what replies changed, but for the files of the changes still held (`settled_id`: just settled)."""
     from . import gate_held
-    alongside.keep_code(name, {p for m in gate_held.pending(name) if m["id"] != settled_id for p in m["files"]})
+    alongside.keep_code(name, {m["id"]: list(m["files"]) for m in gate_held.pending(name) if m["id"] != settled_id})
 
 
 def _left_code(name: str) -> dict:

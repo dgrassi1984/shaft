@@ -487,14 +487,30 @@ class SettleBesideTest(unittest.TestCase):
                 runner._reconcile("kiln", self.root)
                 self.assertEqual(bool(alongside.left_code("kiln")), left)
 
-    def test_another_held_change_keeps_its_copy(self):
-        self.both_change_code()
-        pending = [{"id": "h1", "files": {self.CYCLES: {}}}, {"id": "h2", "files": {self.REPLYS: {}}}]
-        with mock.patch("supervisor.gate_held.pending", return_value=pending):
-            runner._keep_held_code("kiln", "h1")
+    def test_a_copy_waits_with_its_own_held_change_only(self):
+        """Bug guarded (review): kept for a held change, it was put on when another change to the same file failed."""
+        before = self.both_change_code()
+        held = [{"id": "h1", "files": {self.CYCLES: {}}}, {"id": "h2", "files": {self.REPLYS: {}}}]
+        with mock.patch("supervisor.gate_held.pending", return_value=held), \
+                mock.patch("supervisor.gate_held.held_on_code", return_value={}):
+            runner._keep_held_code("kiln", "h1")                 # another one was settled
+            self.assertEqual(alongside.left_code("kiln")[self.REPLYS][2], "h2")
+            self.settle_cycle(before)                            # fails, and is none of that change's
+            self.assertEqual(self.trees, [{self.REPLYS, self.CYCLES}])
             self.assertIn(self.REPLYS, alongside.left_code("kiln"))
             runner._keep_held_code("kiln", "h2")
             self.assertEqual(alongside.left_code("kiln"), {})
+
+    def test_a_re_gate_that_fails_tests_the_replys_part_by_itself(self):
+        before = self.both_change_code()
+        held = {"id": "h1", "files": {self.CYCLES: {}, self.REPLYS: {}}, "ts": "2026-12-30T10:00:00", "why": "", "tries": 0}
+        with mock.patch("supervisor.gate_held.pending", return_value=[held]), \
+                mock.patch("supervisor.gate_held.held_on_code", return_value={}):
+            runner._keep_held_code("kiln")
+            self.settle_cycle(before, regating=held)
+        self.assertEqual(self.trees, [{self.REPLYS, self.CYCLES}, {self.REPLYS}])
+        self.assertIn("fixed", snapshots.git(self.root, "show", f"HEAD:{self.REPLYS}"))
+        self.assertEqual(alongside.left_code("kiln"), {})
 
     def test_a_folder_replaced_by_a_link_is_never_taken_for_deleted_files(self):
         folder = (self.root / self.REPLYS).parent
