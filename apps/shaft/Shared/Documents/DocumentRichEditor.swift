@@ -166,6 +166,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         pageReady()
     }
 
+    /// Whether the page was loaded with this very text: what suggestions are told from, and Discard goes back to.
+    func startsFrom(_ text: String) -> Bool { markdown == text }
+
     /// The document as it now reads, made from `read`: put in only while the page still holds that text, checked in the
     /// page in one step with the swap; the reader stays where they were, the caret after the same words. False: it was
     /// typed over since (or is not up), and stays as it is.
@@ -661,6 +664,10 @@ struct DocumentSurface: View {
             if case .markdown(let text) = await bridge.save() { saver.edited(text) }
             await saver.flush()
             await saver.catchUp()
+            // Saved as it was typed, the page was not loaded again: Discard would go back to before Edit.
+            if saver.base == saver.saved, !saver.hasUnsaved, !bridge.startsFrom(saver.saved) {
+                _ = await bridge.replace(markdown: saver.saved, read: saver.saved)
+            }
             guard finishing === saver else { return }           // back in Edit: it is the autosaver again
             finishing = nil
             if saver.base != saver.saved, !saver.hasUnsaved, mode == .view {

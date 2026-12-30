@@ -16,6 +16,9 @@ struct DocumentAutosaverTests {
         var ids: [String] = []
         /// The next save is written, and its answer lost on the way.
         var losesAnswer = false
+        /// The next save does not reach it.
+        var losesRequest = false
+        var written: Set<String> = []
         var fail: APIError?
 
         init(_ text: String) { self.text = text }
@@ -30,7 +33,9 @@ struct DocumentAutosaverTests {
             sent.append((mine, base))
             ids.append(id)
             if let fail { throw fail }
-            if mine == base { return DocAutosaveResponse(path: "a.md", sha: "s\(sha)", text: text) }
+            if losesRequest { losesRequest = false; throw URLError(.networkConnectionLost) }
+            if mine == base { return DocAutosaveResponse(path: "a.md", sha: "s\(sha)", text: text, known: written.contains(id)) }
+            if !id.isEmpty { written.insert(id) }
             let merged = text == base ? mine : (mine.hasSuffix(instanceTail) ? mine : mine + instanceTail)
             if merged != text { text = merged; sha += 1 }
             if losesAnswer { losesAnswer = false; throw URLError(.networkConnectionLost) }
@@ -311,8 +316,8 @@ struct DocumentAutosaverTests {
     }
 
     /// The bug: a save was written and its answer lost; what was typed since then went out as made from the old base, and
-    /// the merge put the same words in twice. The same save goes first, as it was.
-    @Test func aSaveWithNoAnswerIsSentAgainAsItWas() async {
+    /// the merge put the same words in twice. The server is asked about that save first.
+    @Test func whatIsTypedAfterALostAnswerIsToldFromTheSaveThatIsIn() async {
         let server = Server("one\n")
         let editor = Editor("one\n")
         let autosaver = saver(server, editor: editor)
@@ -323,10 +328,61 @@ struct DocumentAutosaverTests {
         editor.text = "one ab\n"
         autosaver.edited(editor.text)
         await autosaver.flush()
-        #expect(server.sent.map(\.text) == ["one a\n", "one a\n", "one ab\n"])
+        #expect(server.sent.map(\.text) == ["one a\n", "one\n", "one ab\n"])
         #expect(server.sent.map(\.base) == ["one\n", "one\n", "one a\n"])
         #expect(server.ids[0] == server.ids[1] && server.ids[1] != server.ids[2])
         #expect(server.text == "one ab\n" && !autosaver.hasUnsaved)
+    }
+
+    @Test func aSaveWithNoAnswerIsSentAgainAsItWas() async {
+        let server = Server("one\n")
+        let editor = Editor("one\n")
+        let autosaver = saver(server, editor: editor)
+        server.losesAnswer = true
+        editor.text = "one a\n"
+        autosaver.edited(editor.text)
+        await autosaver.flush()
+        #expect(server.sent.map(\.text) == ["one a\n", "one a\n"] && server.ids[0] == server.ids[1])
+        #expect(!autosaver.hasUnsaved)
+    }
+
+    /// The bug: a change undone while offline was sent all the same, over what the instance had written there.
+    @Test func aChangeUndoneBeforeItsSaveArrivedIsNotSent() async {
+        let server = Server("red\n")
+        let editor = Editor("red\n")
+        let autosaver = saver(server, editor: editor)
+        server.losesRequest = true
+        editor.text = "blue\n"
+        autosaver.edited(editor.text)
+        while server.sent.isEmpty { await Task.yield() }
+        editor.text = "red\n"
+        autosaver.edited(editor.text)
+        server.text = "green\n"
+        server.sha = 1
+        await autosaver.flush()
+        #expect(server.text == "green\n" && editor.text == "green\n")
+        #expect(server.sent.map(\.text) == ["blue\n", "red\n", "red\n"])
+        #expect(!autosaver.hasUnsaved && autosaver.base == "green\n")
+    }
+
+    /// The bug: a text refused by the server kept the shorter one typed since from being sent.
+    @Test func whatIsTypedAfterARefusedTextIsSent() async {
+        let server = Server("one\n")
+        let editor = Editor("one\n")
+        var autosaver: DocumentAutosaver!
+        autosaver = DocumentAutosaver(text: "one\n", sha: "s0", retryDelay: .milliseconds(10)) { mine, base, id in
+            guard mine != "too long\n" else {
+                editor.text = "short\n"
+                autosaver.edited(editor.text)
+                throw APIError.server(status: 409, error: ServerError(code: "refused", message: "too large"))
+            }
+            return try server.save(mine, base, id)
+        }
+        autosaver.current = { editor.text }
+        editor.text = "too long\n"
+        autosaver.edited(editor.text)
+        await autosaver.flush()
+        #expect(server.text == "short\n" && !autosaver.hasUnsaved)
     }
 
     /// The bug: a version told while there was something unsaved counted as taken in before any save had brought it, and

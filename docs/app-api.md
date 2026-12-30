@@ -1792,7 +1792,10 @@ at once while it replies, else with the operator's next message.
 
 For autosave, send the editor's starting text as a string in `base`. The server merges the edit into the current
 document and ignores `sha`. Give each save a `save_id` of its own and send it again with the same text and `base` when
-no answer came: a save that is in already is not merged twice. Autosave requires an existing document. The response
+no answer came: a save that is in already is not merged twice (the last 20 of a document are known). If the text has
+changed since, first ask with that `save_id` and `text` equal to `base`: nothing is changed, `known` says whether that
+save is in, and one that is not will not go in any more. Tell the next save from the text of the one that is in, else
+from the old `base`. Autosave requires an existing document. The response
 always includes the resulting `text`, the total number of `conflicts`, and the first 20 instance snippets discarded in
 `dropped`. The operator's text wins in conflicts. While the instance replies, autosave interjects at most once per 20
 seconds per conversation and document.

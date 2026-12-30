@@ -2501,7 +2501,8 @@ def _write_doc(form: dict, write) -> Response:
                       diff=None if creating else e.diff or None) from None
     if "base" in form:
         said, rel, sha, written, dropped = result
-        return _said(said, path=rel, sha=sha, text=written, conflicts=len(dropped), dropped=dropped[:20])
+        return _said(said, path=rel, sha=sha, text=written, conflicts=len(dropped), dropped=dropped[:20],
+                     **{k: form[k] for k in ("known",) if k in form})
     said, rel, sha = result
     return _said(said, path=rel, sha=sha)
 
