@@ -235,10 +235,11 @@ struct MailPreviewSheet: View {
 }
 
 enum MailExternalLink {
+    /// Not an address that reads as another one: a user name before the host, or a line break in a mailto.
     static func allows(_ url: URL) -> Bool {
         switch url.scheme?.lowercased() {
-        case "http", "https": url.host()?.isEmpty == false
-        case "mailto", "tel": true
+        case "http", "https": url.host()?.isEmpty == false && url.user() == nil && url.password() == nil
+        case "mailto", "tel": url.absoluteString.range(of: "%0[ad]", options: [.regularExpression, .caseInsensitive]) == nil
         default: false
         }
     }

@@ -6,7 +6,7 @@ import re
 from collections import Counter
 from collections.abc import Callable
 from html.parser import HTMLParser
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 MESSAGE_BYTES = 400 * 1024
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
@@ -47,14 +47,15 @@ def _numeric_ref(match: re.Match) -> str:
 
 
 def _css(value: str) -> str:
-    # Escapes can spell both property and function names. Comments can obscure the token boundaries.
-    if "\\" in value or "/*" in value or any(ord(c) < 32 and c not in "\t\n\r" for c in value):
+    # Comments can obscure the token boundaries; escapes can spell property and function names (dropped below).
+    value = re.sub(r"/\*.*?\*/", " ", value, flags=re.S)
+    if "/*" in value or any(ord(c) < 32 and c not in "\t\n\r" for c in value):
         return ""
     value = value.replace("<", " ")
     value = re.sub(r"@import\b[^;{}]*(?:;|$)|@font-face\b\s*\{[^{}]*\}", "", value, flags=re.I)
     if re.search(r"@(?:import|font-face)\b", value, re.I):
         return ""
-    return "".join(piece if not _UNSAFE_CSS.search(piece) else " "
+    return "".join(piece if "\\" not in piece and not _UNSAFE_CSS.search(piece) else " "
                    for piece in re.split(r"([;{}])", value))
 
 
@@ -65,6 +66,25 @@ def _url(value: str, schemes: set[str]) -> str:
             c.isspace() or c == "\ufffd" or ord(c) < 32 or 127 <= ord(c) <= 159 for c in value):
         return value
     return ""
+
+
+def _href(value: str) -> str:
+    """A link's address, or "" when it could be read as another one: a user name before the host
+    (https://bank.example@evil.example), a backslash, or a line break that adds a header to a mailto:."""
+    value = _url(value, {"http", "https", "mailto", "tel"})
+    if value.lower().startswith(("http:", "https:")):
+        try:
+            netloc = urlsplit(value).netloc
+        except ValueError:
+            return ""
+        return value if netloc and "@" not in netloc and "\\" not in value else ""
+    return "" if re.search(r"%0[ad]", value, re.I) else value
+
+
+def shows_something(clean: str) -> bool:
+    """Whether sanitized HTML has any text or image to look at."""
+    body = re.sub(r"<style>.*?</style>|<summary>.*?</summary>", "", clean, flags=re.S)
+    return "<img " in body or bool(html.unescape(re.sub(r"<[^>]*>", "", body)).strip())
 
 
 def _pixel(attrs: dict[str, str]) -> bool:
@@ -131,7 +151,7 @@ class _Parser(HTMLParser):
         css = _css(attrs.get("style", ""))
         if css.strip():
             clean["style"] = css
-        if tag == "a" and (href := _url(attrs.get("href", ""), {"http", "https", "mailto", "tel"})):
+        if tag == "a" and (href := _href(attrs.get("href", ""))):
             clean["href"] = href
         remote = False
         if tag == "img":
@@ -207,6 +227,7 @@ def sanitize(source: str, resolve_cid: Callable[[str], str | None], *, limit: in
     except AssertionError:
         # HTMLParser rejects some malformed declarations. Keep only the safe output already emitted.
         parser.cut = True
+    parser.cut |= bool(parser.drop) or parser.in_style      # a tag left open took the rest with it
     while parser.stack:
         parser._close()
     cut = parser.cut or len(source) > MESSAGE_BYTES or len(source_bytes) > MESSAGE_BYTES

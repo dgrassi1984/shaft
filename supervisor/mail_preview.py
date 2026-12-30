@@ -33,15 +33,17 @@ def parse_link(url: str) -> tuple[str, str]:
     try:
         parts = urlsplit(url)
         path = re.fullmatch(r"/mail(?:/u/([^/]+))?/?", parts.path)
-        query = parse_qs(parts.query, keep_blank_values=True, errors="strict")
+        query = {}
+        for key, values in parse_qs(parts.query, keep_blank_values=True, errors="strict").items():
+            query.setdefault(key.lower(), []).extend(values)
         addresses = query.get("authuser", [])
         slot = unquote(path[1] or "", errors="strict") if path else ""
         fragment = unquote(parts.fragment, errors="strict").lower().split("/")
     except ValueError:
         raise bad from None
     if (parts.scheme != "https" or parts.netloc.lower() != "mail.google.com" or not path or
-            len(addresses) > 1 or "compose" in query or query.get("view") == ["cm"] or
-            fragment[0] in {"drafts", "compose"} or (fragment[0] == "search" and len(fragment) < 3) or
+            len(addresses) > 1 or "compose" in query or "cm" in map(str.lower, query.get("view", [])) or
+            len(fragment) < 2 or fragment[0] in {"", "drafts", "compose"} or (fragment[0] == "search" and len(fragment) < 3) or
             not mail.THREAD_RE.fullmatch(fragment[-1])):
         raise bad
     if re.fullmatch(r"[0-9]+", slot):
@@ -156,6 +158,14 @@ def _body(acct: google.Account, msg: dict, limit: int, inline_left: int) -> tupl
 
         text, styled, remote, html_cut = mail_html.sanitize(text, resolve, limit=limit)
         cut |= html_cut
+        if not mail_html.shows_something(text):      # broken or empty HTML: its plain text, or Gmail's own summary
+            plain = {**msg, "payload": {"parts": [p for p in candidates if p.get("mimeType") == "text/plain"]}}
+            if limit and (any(mail._has_part_data(p) for p in plain["payload"]["parts"]) or msg.get("snippet")):
+                if not any(mail._has_part_data(p) for p in plain["payload"]["parts"]):
+                    summary = html.unescape(msg["snippet"]).encode()[:limit].decode(errors="ignore")
+                    return {"html": None, "text": summary, "styled": False, "remote_images": False,
+                            "cut": True}, inline_left
+                return _body(acct, plain, limit, inline_left)
     else:
         raw = text[:limit].encode("utf-8", errors="replace")
         cut |= len(text) > limit or len(raw) > limit

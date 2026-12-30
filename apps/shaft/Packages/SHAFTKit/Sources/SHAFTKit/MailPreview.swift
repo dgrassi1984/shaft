@@ -87,7 +87,7 @@ public final class MailPreviewCache {
         if entries.count >= 128, let oldest = entries.min(by: { $0.value.expires < $1.value.expires }) {
             entries.removeValue(forKey: oldest.key)
         }
-        entries[key] = Entry(preview: preview, expires: .now.advanced(by: .seconds(180)))
+        entries[key] = Entry(preview: preview, expires: .now.advanced(by: .seconds(60)))
         return preview
     }
 }

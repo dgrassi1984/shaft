@@ -6,11 +6,12 @@ public enum MailLinks {
         public let label: String
     }
 
+    /// The same grammar as the server's `mail_preview.parse_link`: what one takes, so does the other.
     public static func isEmail(_ url: URL) -> Bool {
         guard url.scheme?.lowercased() == "https", url.host()?.lowercased() == "mail.google.com",
               url.user() == nil, url.password() == nil, url.port == nil,
               let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              parts.path == "/mail" || parts.path.hasPrefix("/mail/"),
+              parts.path.wholeMatch(of: /\/mail(?:\/u\/[^\/]+)?\/?/) != nil,
               let fragment = parts.fragment else { return false }
         let compose = parts.queryItems?.contains {
             let name = $0.name.lowercased()
@@ -19,6 +20,7 @@ public enum MailLinks {
         let segments = fragment.split(separator: "/", omittingEmptySubsequences: false)
         guard !compose, segments.count > 1, let folder = segments.first, !folder.isEmpty,
               !["drafts", "compose"].contains(folder.lowercased()),
+              folder.lowercased() != "search" || segments.count > 2,
               let id = segments.last, (6...32).contains(id.utf8.count) else { return false }
         return id.utf8.allSatisfy { (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }
     }

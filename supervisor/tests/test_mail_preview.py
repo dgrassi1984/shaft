@@ -236,10 +236,21 @@ class MailPreviewTest(test_app_api.AppTest):
                 self.assertEqual(message[field], want)
                 self.assertEqual([a["name"] for a in message["attachments"]], ["plans.pdf"])
 
+    def test_html_that_shows_nothing_falls_back_to_the_text(self):
+        message = self.gmail.threads[THREAD][1]
+        broken = test_mail.msg(NEW, THREAD, ["INBOX"], 10, "Morgan Vale <morgan@example.com>", "Re: Garden plans",
+                               text="the plain words", html="<title>T<p>lost</p>")
+        message["payload"] = broken["payload"]
+        shown = next(m for m in self.shown()["messages"] if m["id"] == NEW)
+        self.assertEqual((shown["html"], shown["text"]), (None, "the plain words"))
+
     def test_invalid_input_never_reaches_gmail(self):
         for url in (12, "", "x" * 2049, "https://example.com/mail/#all/abc123",
                     "https://mail.google.com/mail/#drafts/abc123", "https://mail.google.com/mail/#search/abcdef",
-                    "https://mail.google.com/mail/?compose=new#all/abc123"):
+                    "https://mail.google.com/mail/?compose=new#all/abc123",
+                    "https://mail.google.com/mail/?Compose=1#all/abc123", "https://mail.google.com/mail/?view=CM#all/abc123",
+                    "https://mail.google.com/mail/extra#all/abc123", "https://mail.google.com/mail/#/abc123",
+                    "https://mail.google.com/mail/#abc123"):
             with self.subTest(url=str(url)[:70]):
                 self.error(self.request(url), 400, "bad_link")
         self.error(self.request(brief=1), 400, "bad_request")

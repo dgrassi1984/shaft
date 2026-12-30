@@ -1,6 +1,6 @@
 import unittest
 
-from supervisor.mail_html import MESSAGE_BYTES, sanitize
+from supervisor.mail_html import MESSAGE_BYTES, sanitize, shows_something
 
 
 class MailHTMLTest(unittest.TestCase):
@@ -32,6 +32,28 @@ class MailHTMLTest(unittest.TestCase):
     def test_an_embed_which_has_no_end_tag_does_not_swallow_the_rest(self):
         clean, *_ = self.clean('<p>before</p><embed src="https://example.com/x"><p>after</p>')
         self.assertEqual(clean, "<p>before</p><p>after</p>")
+
+    def test_a_tag_left_open_is_reported_as_cut(self):
+        for source in ("<p>x</p><title>T<p>body</p>", "<script>x<p>body</p>", "<style>x<p>body</p>", "<svg><p>body</p>"):
+            with self.subTest(source=source):
+                clean, _, _, cut = self.clean(source)
+                self.assertTrue(cut, clean)
+        self.assertFalse(shows_something("<style>p {}</style><div><br></div>"))
+        self.assertTrue(shows_something("<div>a</div>"))
+
+    def test_a_link_that_reads_as_another_address_loses_it(self):
+        for href in ("https://bank.example:x@evil.example/", "https://bank.example\\@evil.example/",
+                     "mailto:a@example.com%0ABcc:b@example.com", "https:///path"):
+            with self.subTest(href=href):
+                self.assertEqual(self.clean(f'<a href="{href}">x</a>')[0], "<a>x</a>")
+
+    def test_css_comments_and_escapes_cost_only_their_own_rule(self):
+        clean, styled, *_ = self.clean("<style>/* a */p{color:red /* b */;width:1\\9;background:#fff}</style>x")
+        self.assertIn("color:red", clean)
+        self.assertIn("background:#fff", clean)
+        self.assertNotIn("\\", clean)
+        self.assertNotIn("rl(", self.clean("<style>p{background:u/**/rl(https://e.example/x)}</style>")[0].replace("u rl(", ""))
+        self.assertTrue(styled)
 
     def test_css_and_style_breakout(self):
         clean, styled, remote, _ = self.clean('''
