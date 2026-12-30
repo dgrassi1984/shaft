@@ -1740,6 +1740,8 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
                 raise subprocess.TimeoutExpired(cmd, budget)
         else:
             proc = _start(cmd, root, env, output is not None, interactive)
+            if along is not None and along.on:
+                along.show(root, proc.pid)
             take_back, readers = None, []
             try:
                 take_back = _give_terminal(proc) if interactive else None

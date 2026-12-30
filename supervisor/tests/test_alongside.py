@@ -209,6 +209,35 @@ class GoesOnTest(RunningCycleCase):
         self.assertFalse((self.root / ".tmp" / "beside").exists())
         held.release()
 
+    def test_a_cycle_that_cannot_say_it_works_beside_a_reply_pauses(self):
+        """Bug guarded (review): with the disk full the reply ran beside it unwarned, or a half said note outlived it."""
+        for fails in (".tmp/beside", ".tmp/overlap"):
+            with self.subTest(fails=fails):
+                self.pauses_when_not_said(fails)
+
+    def pauses_when_not_said(self, fails: str):
+        write = core.safe_write
+        held = runner._Held("kiln", "live")
+        held.along = alongside.Alongside("kiln", held, live=True)
+        held.acquire(True)
+
+        def full(root, path, *args, **kwargs):
+            if path == fails:
+                raise OSError("No space left on device")
+            return write(root, path, *args, **kwargs)
+        try:
+            with runner.Reply("kiln", alongside.TALKING):
+                with mock.patch.object(core, "safe_write", full):
+                    self.assertFalse(held.along.enter(self.root, os.getpid()))
+                self.assertIsNotNone(held.stack)                                   # it still holds the instance
+                self.assertFalse(held.along.on)
+                self.assertFalse((self.root / ".tmp" / "beside").exists())
+                self.assertTrue(held.along.enter(self.root, os.getpid()))          # nothing left locked
+            self.assertTrue(held.along.come_back())
+        finally:
+            held.along.leave()
+            held.release()
+
     def test_with_two_replies_at_once_the_cycle_comes_back_after_the_last(self):
         for first in (0, 1):
             with self.subTest(first=first):

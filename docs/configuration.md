@@ -100,7 +100,7 @@ Defaults below are source defaults, not values read from this checkout's private
 | `SHAFT_INBOX_WAKES_PER_HOUR` | `4` | wakes per hour inbox messages may start for one instance | [api.py](../supervisor/api.py) |
 | `SHAFT_VOICE_SESSION_IDLE_S` | `300` | seconds a voice conversation keeps its instance's process up between spoken turns (its model session and memory stay warm); 0: none, every spoken turn starts its own process | [api.py](../supervisor/api.py) |
 | `SHAFT_TYPED_SESSION_IDLE_S` | `90` | seconds to keep a process between streamed typed web replies (one per instance, three in all); 0: every typed reply starts its own process | [api.py](../supervisor/api.py) |
-| `SHAFT_CYCLES_WHILE_TYPING` | `on` | an instance's cycle also goes on beside a typed reply in the apps and web chat, where `SHAFT_CYCLES_WHILE_TALKING` lets it; off: it pauses for the reply, unless the operator also talks with the instance | [api.py](../supervisor/api.py) |
+| `SHAFT_CYCLES_WHILE_TYPING` | `off` | an instance's cycle also goes on beside a typed reply in the apps and web chat, where `SHAFT_CYCLES_WHILE_TALKING` lets it; off: it pauses for the reply, unless the operator also talks with the instance | [api.py](../supervisor/api.py) |
 | `SHAFT_LIVE_TEXT` | `on` | show a typed reply in the apps and web chat while the model writes it | [api.py](../supervisor/api.py) |
 | `SHAFT_PREPARE_TYPED` | `on` | prepare a typed session while the operator writes in the apps | [api.py](../supervisor/api.py) |
 | `SHAFT_COWORK_SESSION_IDLE_S` | `1800` | seconds a Co-work conversation (the Mac's always-listening mode) keeps its instance's process up between requests, which come minutes apart; capped by SHAFT_IDLE_MINUTES | [api.py](../supervisor/api.py) |

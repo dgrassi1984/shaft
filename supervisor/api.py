@@ -91,8 +91,10 @@ TYPED_SESSION_IDLE_S, _ = knob(
 PREPARE_TYPED, _ = knob(
     "SHAFT_PREPARE_TYPED", "on", core.on_off, "prepare a typed session while the operator writes in the apps",
     group="Runs and conversations", services=("api",))
+# Off: beside a cycle, a code change a reply made is tested with the cycle's at its end, and one failure undoes both. On by
+# default only once the reply's own part is then tested by itself.
 CYCLES_BESIDE_TYPED, _ = knob(
-    "SHAFT_CYCLES_WHILE_TYPING", "on", core.on_off, "an instance's cycle also goes on beside a typed reply in the apps and "
+    "SHAFT_CYCLES_WHILE_TYPING", "off", core.on_off, "an instance's cycle also goes on beside a typed reply in the apps and "
     "web chat, where SHAFT_CYCLES_WHILE_TALKING lets it; off: it pauses for the reply, unless the operator also talks with "
     "the instance", group="Runs and conversations",
     services=("api",))
@@ -1400,9 +1402,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             ticket = self.reply_queue.join(model, title, talk_id)
         except BaseException:
-            self.live.end(live)
-            let_go()
-            raise
+            with contextlib.ExitStack() as out:  # each is done, whatever fails in another
+                out.callback(let_go)
+                out.callback(self.live.end, live)
+                raise
         served = threading.Event()               # the handler is done: the answer is kept (rid) and sent
 
         def work():
@@ -1496,10 +1499,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             threading.Thread(target=work, daemon=True).start()
         except BaseException:                    # no thread to let go of them
-            self.reply_queue.leave(model, ticket)
-            self.live.end(live)
-            let_go()
-            raise
+            with contextlib.ExitStack() as out:
+                out.callback(let_go)
+                out.callback(self.live.end, live)
+                out.callback(self.reply_queue.leave, model, ticket)
+                raise
         cid = f"chatcmpl-{uuid.uuid4().hex[:20]}"
         # Only the reply's last step is its answer. Text the model writes before calling a tool ("let me check my
         # notes…") is narration: it goes to reasoning_content with the tool activity, never into the reply — it
