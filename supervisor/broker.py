@@ -1701,7 +1701,11 @@ class Broker:
         self.root = Path(root).resolve() if root else (project / "instances" / name).resolve()
         self.usage_name = usage_name or name
         from .core import tool_access
-        self.disabled, granted = tool_access(name)   # switched off by the operator: not offered, and refused
+        self.unreadable = ""                   # why nothing may start with this broker (runner.check_settings)
+        try:
+            self.disabled, granted = tool_access(name)   # switched off by the operator: not offered, and refused
+        except ValueError as e:
+            self.disabled, granted, self.unreadable = set(), {}, str(e)
         # What this broker, and the sandbox profile made from it, keep for as long as they live (runner._access). The
         # grants are not here: each is read again on every call.
         self.access = dict(secrets_env), set(self.disabled), dict(granted)
@@ -1772,11 +1776,11 @@ class Broker:
         """Another reply of a process kept between replies (runner.Warm): it has a run's limits and starts with nothing
         read, as one in a process of its own. Without this a long spoken conversation had one reply's 30 mail calls and
         two coding handoffs for all of it, and could write into a thread that only an earlier reply had read."""
-        self.calls = self.threads_opened = self._action_cards = 0
+        self.calls = self.threads_opened = self._action_cards = self.ssh_cards = 0
         self.mail_bytes = self.drive_bytes = self.gchat_bytes = self.messenger_bytes = 0
         self.handoffs_before = len(self.handoffs)      # the list itself is what each reply's settle reads from
         for kept in (self.counts, self.thread_reads, self.mail_opened, self.drive_opened, self.gchat_opened,
-                     self.messenger_opened, self.google_accounts, self.google_tokens, self.drive_members,
+                     self.gchat_me, self.gchat_names, self.messenger_opened, self.google_accounts, self.google_tokens, self.drive_members,
                      self.drive_domains, self.browser_reads):
             kept.clear()
         self.turn = secrets.token_hex(8)         # a new operator turn: a draft of an earlier one may be sent

@@ -257,7 +257,7 @@ class PredictionCopyTest(unittest.TestCase):
             root.mkdir()
             shutil.copytree(template / "shaft", root / "shaft", ignore=shutil.ignore_patterns("__pycache__"))
             (root / "config.env").write_text(f'LLM_BASE_URL="{fake.url}"\nLLM_MODEL="fake"\n')
-            broker = mock.Mock(port=fake.port, token="fake", shared=None, env_root=root)
+            broker = mock.Mock(port=fake.port, token="fake", shared=None, unreadable="", env_root=root)
             broker.egress.port = fake.port
             broker.mail_env.return_value = ""
             broker.calendar_env.return_value = ""

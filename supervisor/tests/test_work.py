@@ -984,7 +984,7 @@ class WorkTest(unittest.TestCase):
              mock.patch.object(battery.sandbox, "wrap", return_value=["fake"]), \
              mock.patch.object(battery.subprocess, "Popen", side_effect=exam_process), \
              mock.patch.object(battery.os, "killpg"):
-            broker = mock.Mock(sandbox_env=mock.Mock(return_value={}))
+            broker = mock.Mock(unreadable="", sandbox_env=mock.Mock(return_value={}))
             result = battery._exam(NAME, dest, broker, {}, None, lambda: None)
             self.assertEqual(result["answer"], "ok")
             start.assert_not_called()

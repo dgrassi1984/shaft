@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from supervisor import broker, core, runner
+from supervisor import battery, broker, core, jobs, runner
 
 
 class NewReplyTest(unittest.TestCase):
@@ -87,12 +87,37 @@ class AccessTest(unittest.TestCase):
         """Bug guarded: they read as empty, and the agent started with every tool switched on."""
         core._update_tool_settings("wisp", off=["trial"])
         path = core.SUP_DIR / "tools" / "wisp.json"
-        for broken in ("{", "[]"):
+        for broken in ("{", "[]", '{"off": "trial"}', '{"off": [{}]}', '{"off": 1}'):
             path.write_text(broken)
-            with self.subTest(broken), self.assertRaisesRegex(ValueError, "tool settings"):
-                self.started()
-        with mock.patch.object(runner, "instance_config", return_value={}), \
-                self.assertRaisesRegex(runner.RunRefused, "tool settings"):
-            runner._launch("wisp", self.root, "api", [], None, {})
+            with self.subTest(broken):
+                b = self.started()
+                self.assertEqual(b.shared, {})
+                self.assertNotRegex(b.unreadable, r": \)$")          # it says why
+                with self.assertRaisesRegex(runner.RunRefused, "tool settings"):
+                    runner.agent_command(self.root, b, [], self.root / "p.sb", [], {})
+                self.assertFalse((self.root / "p.sb").exists())
+                b.egress = mock.Mock(port=1)
+                with mock.patch.object(battery, "base", return_value=self.root), mock.patch.object(runner, "log"):
+                    result = battery._exam("wisp", self.root, b, {}, None, lambda: "")
+                self.assertTrue(result["refused"])       # said as a refusal, not a crash that ends the night's battery
+                self.assertIsNone(runner._access("wisp"))
         path.unlink()
-        self.assertEqual(self.started().disabled, set())
+        b = self.started()
+        self.assertEqual((b.disabled, b.unreadable), (set(), ""))
+
+    def test_a_job_on_settings_that_cannot_be_read_is_refused_and_keeps_its_place(self):
+        """Bug guarded (review): the job crashed, still marked as running, and a long one lost its count of restarts."""
+        path = core.SUP_DIR / "tools" / "wisp.json"
+        path.parent.mkdir(parents=True)
+        path.write_text("{")
+        kept = {"resume": 2, "hash": "h"}
+        job = {"plugin": "brief", "long": True, "hash": "h", "args": {}}
+        root = self.root / "instances" / "wisp"
+        root.mkdir(parents=True)
+        with mock.patch.object(jobs, "SUP_DIR", self.root), mock.patch.object(jobs, "entry", return_value=dict(kept)), \
+                mock.patch.object(jobs, "_update", side_effect=lambda name, plugin, **new: kept.update(new)), \
+                mock.patch.object(jobs, "_log_row") as row, mock.patch.object(jobs, "log"), \
+                mock.patch.object(core, "secrets_env", return_value={}), mock.patch.object(runner, "log"):
+            self.assertEqual(jobs._run("wisp", root, job), runner.REFUSED)
+        self.assertEqual((kept["resume"], kept["status"], kept["running"], kept["pid"]), (2, "refused", None, None))
+        self.assertIn("tool settings", row.call_args.args[1]["refused"])

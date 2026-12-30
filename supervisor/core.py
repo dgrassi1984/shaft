@@ -1022,10 +1022,11 @@ def tool_access(name: str) -> tuple[set[str], dict[str, Path]]:
     except FileNotFoundError:
         data = {}
     except (OSError, ValueError) as e:
-        raise ValueError(f"the operator's tool settings cannot be read ({path}: {err_text(e)})") from None
-    if not isinstance(data, dict):
-        raise ValueError(f"the operator's tool settings are not an object ({path})")
-    return set(data.get("off") or []), {e["label"]: Path(e["path"]) for e in _shared_entries(data.get("shared"))}
+        raise ValueError(f"the operator's tool settings cannot be read ({path}: {type(e).__name__}: {e})") from None
+    off = (data.get("off") or []) if isinstance(data, dict) else None
+    if not isinstance(off, list) or not all(isinstance(tool, str) for tool in off):
+        raise ValueError(f"the operator's tool settings are not as SHAFT writes them ({path})")
+    return set(off), {e["label"]: Path(e["path"]) for e in _shared_entries(data.get("shared"))}
 
 
 def disabled_tools(name: str) -> set[str]:
