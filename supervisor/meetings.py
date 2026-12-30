@@ -420,7 +420,8 @@ def change_grant(name: str, action: str, alias: str | None) -> list[dict]:
         grants = [g for g in was if g["account"] != alias]
         if action == "grant":
             grants.append({"account": alias})
-        return core.set_meetings_grants(name, grants, was=was)
+        return core.set_meetings_grants(name, grants, was=was,
+                                        named={"account": alias} if action == "grant" else None)
 
 
 def delete(meeting_id: str) -> None:

@@ -166,16 +166,68 @@ class AccessTest(unittest.TestCase):
         """Bug guarded: removing draft access brought back a revoked read grant."""
         saved = core.set_mail_grants("wisp", [{"account": "example", "label": "notes", "draft": True}])
 
-        def read(name):
+        stored = core.mail_grants
+
+        def read(name):                 # the command's own read: revoked right after it
+            read_again.side_effect = stored
             core.set_mail_grants(name, [])
             return saved
 
         err = io.StringIO()
         with mock.patch.object(cli, "instance_root", return_value=self.root), \
-                mock.patch.object(core, "mail_grants", side_effect=read), contextlib.redirect_stderr(err):
+                mock.patch.object(core, "mail_grants", side_effect=read) as read_again, \
+                contextlib.redirect_stderr(err):
             self.assertEqual(cli.main(["mail", "wisp", "revoke-draft", "example", "notes"]), 1)
-        self.assertEqual(err.getvalue(), "wisp's access changed meanwhile. Nothing was changed.\n")
+        self.assertEqual(err.getvalue(), "wisp's access changed meanwhile. Nothing was changed: try again.\n")
         self.assertEqual(core.mail_grants("wisp"), [])
+
+    def test_two_changes_to_the_same_grant_never_undo_each_other(self):
+        """Bug guarded (review): a grant waiting on Google put back a signature or write access switched off meanwhile,
+        left "all files" standing where it was asked to narrow, or reported on a grant that was revoked."""
+        chat, cal = {"account": "example"}, {"account": "example", "calendar": "c", "name": "Old"}
+        drive, label = {"account": "example", "reach": "own"}, {"account": "example", "label": "notes"}
+        signal = {"app": "signal", "chat": "c", "id": "c", "name": "C"}
+        for tool, was, meanwhile, asked in (
+                ("gchat", {**chat, "signed": True}, chat, {**chat, "signed": True, "send": True}),
+                ("calendar", {**cal, "write": True}, cal, {**cal, "write": True, "name": "New"}),
+                ("gdrive", drive, {**drive, "reach": "all"}, drive),
+                ("mail", label, None, label), ("gchat", chat, None, chat), ("calendar", cal, None, cal),
+                ("printer", "Example", None, "Example"), ("meetings", chat, None, chat),
+                ("messenger", signal, None, signal),
+                ("mail", None, {**label, "draft": True}, label)):          # not to strip what was granted meanwhile
+            with self.subTest(tool=tool, meanwhile=meanwhile):
+                set_grants, get_grants = getattr(core, f"set_{tool}_grants"), getattr(core, f"{tool}_grants")
+                set_grants("wisp", [was] if was else [])
+                read = get_grants("wisp")
+                set_grants("wisp", [meanwhile] if meanwhile else [])
+                stored = get_grants("wisp")
+                with self.assertRaises(core.StaleSetting):
+                    set_grants("wisp", [asked], was=read, named=asked)
+                self.assertEqual(get_grants("wisp"), stored)
+                set_grants("wisp", [], was=read)                           # taking it away always works
+                self.assertEqual(get_grants("wisp"), [] if was else stored)
+
+    def test_the_same_grant_made_twice_at_once_is_kept_once(self):
+        label = {"account": "example", "label": "notes"}
+        core.set_mail_grants("wisp", [label])
+        self.assertEqual(core.set_mail_grants("wisp", [label], was=[], named=label), [label])
+        self.assertEqual(core.set_mail_grants("wisp", [label], was=[label], named=label), [label])
+
+    def test_the_drive_command_says_that_a_grant_revoked_meanwhile_is_not_on(self):
+        """Bug guarded (review): it reported success, and the access stayed off."""
+        core.set_gdrive_grants("wisp", [{"account": "example", "reach": "own"}])
+
+        def revoked(*args, **kwargs):
+            core.set_gdrive_grants("wisp", [])
+            return {"address": "example@example.com", "scopes": ["drive"]}
+        err = io.StringIO()
+        with mock.patch.object(cli, "instance_root", return_value=self.root), mock.patch.object(cli, "log"), \
+                mock.patch.object(google, "account", side_effect=revoked), \
+                mock.patch.object(google, "has_scope", return_value=True, create=True), \
+                mock.patch.object(google, "Account"), contextlib.redirect_stderr(err), contextlib.redirect_stdout(err):
+            self.assertEqual(cli.main(["gdrive", "wisp", "grant", "example"]), 1, err.getvalue())
+        self.assertIn("changed meanwhile", err.getvalue())
+        self.assertEqual(core.gdrive_grants("wisp"), [])
 
     def test_every_grant_setter_applies_only_the_difference_from_the_snapshot(self):
         """Bug guarded: a stale grant list erased new grants or restored revoked ones."""

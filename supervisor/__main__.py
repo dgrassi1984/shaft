@@ -1349,7 +1349,7 @@ def cmd_mail(target: str | None, action: str | None, alias: str | None, label: s
         grant = {"account": alias, "label": label}
         if action == "grant-draft" or prior.get("draft"):
             grant["draft"] = True
-        set_mail_grants(target, grants + [grant], was=grants)
+        set_mail_grants(target, grants + [grant], was=grants, named=grant)
         log(f"{target}: mail {action} {alias}/{label} added by the operator")
     else:   # revoke-draft leaves the read grant; neither revoke contacts Google.
         hits = [g for g in grants if (g["account"], g["label"]) == (alias, label)]
@@ -1490,10 +1490,11 @@ def cmd_gdrive(target: str | None, action: str | None, alias: str | None, all_re
         rest = [g for g in grants if g["account"] != alias]
         if action == "grant":
             reach = "all" if all_reach else "own"
-            had_all = reach == "own" and {"account": alias, "reach": "all"} in gdrive_grants(target)
-            saved = set_gdrive_grants(target, rest + [{"account": alias, "reach": reach}], was=grants)
+            had_all = reach == "own" and {"account": alias, "reach": "all"} in grants
+            row = {"account": alias, "reach": reach}
+            set_gdrive_grants(target, rest + [row], was=grants, named=row)
             log(f"{target}: gdrive grant {alias} ({reach}) added by the operator")
-            if had_all and {"account": alias, "reach": reach} in saved:
+            if had_all:
                 try:
                     remove_gdrive_copies(target, alias)
                 except (OSError, UnsafePath) as e:
@@ -1873,7 +1874,7 @@ def cmd_printing(target: str | None, action: str | None = None, printer: str | N
                         raise SystemExit(f"printer {wanted!r} is not on this Mac; printers: {', '.join(names)}")
                     raise SystemExit(f"printer {wanted!r} is not on this Mac: no printers are configured on this Mac")
                 try:
-                    set_printer_grants(target, [*grants, wanted], was=grants)
+                    set_printer_grants(target, [*grants, wanted], was=grants, named=wanted)
                 except ValueError as e:
                     raise SystemExit(str(e)) from None
                 log(f"{target}: printer {wanted} allowed by the operator")
@@ -1890,7 +1891,7 @@ def cmd_printing(target: str | None, action: str | None = None, printer: str | N
                     raise SystemExit(f"no default printer is set on this Mac; allow one with: "
                                      f"shaft printing {target} allow <printer> (printers: {names})")
                 try:
-                    set_printer_grants(target, [*grants, default], was=grants)
+                    set_printer_grants(target, [*grants, default], was=grants, named=default)
                 except ValueError as e:
                     raise SystemExit(str(e)) from None
                 log(f"{target}: printer {default} allowed by the operator")
@@ -2000,7 +2001,7 @@ def cmd_shortcuts(target: str | None, action: str | None, shortcut: str | None, 
             hit = shortcuts.resolve(shortcut, list(current.values()))
             if hit is None:
                 raise SystemExit(f"no single shortcut {shortcut!r} on this Mac: shaft shortcuts --available lists them")
-            set_shortcut_grants(target, [*grants, hit], was=grants)
+            set_shortcut_grants(target, [*grants, hit], was=grants, named=hit)
             log(f"{target}: may run the shortcut {hit['name']} ({hit['id']}), granted by the operator")
         elif action == "revoke":
             rows = [{**g, "name": current[g["id"]]["name"]} if g["id"] in current else g for g in grants]
@@ -2140,10 +2141,11 @@ def cmd_gchat(target: str | None, action: str | None, alias: str | None) -> int:
         rest = [g for g in grants if g["account"] != alias]
         old = next((g for g in grants if g["account"] == alias), None)
         if action == "grant":   # reading; a send grant it already has stays
-            set_gchat_grants(target, rest + [old or {"account": alias}], was=grants)
+            set_gchat_grants(target, rest + [old or {"account": alias}], was=grants, named={"account": alias})
             log(f"{target}: gchat grant {alias} added by the operator")
         elif action == "grant-send":   # drafts the operator sends: reading comes with it
-            set_gchat_grants(target, rest + [{**(old or {"account": alias}), "send": True}], was=grants)
+            set_gchat_grants(target, rest + [{**(old or {"account": alias}), "send": True}], was=grants,
+                             named={"account": alias})
             log(f"{target}: gchat send grant {alias} added by the operator")
         elif action == "revoke-send":   # back to reading only; its pending drafts can no longer be sent
             if not (old and old.get("send")):
@@ -2155,7 +2157,7 @@ def cmd_gchat(target: str | None, action: str | None, alias: str | None) -> int:
             if not (old and old.get("send")):
                 print(f"{target} has no gchat send grant {alias}", file=sys.stderr)
                 return 1
-            set_gchat_grants(target, rest + [{**old, "signed": True}], was=grants)
+            set_gchat_grants(target, rest + [{**old, "signed": True}], was=grants, named=old)
             log(f"{target}: gchat signature {alias} enabled by the operator")
         elif action == "unsign":
             if not (old and old.get("signed")):
@@ -2254,7 +2256,7 @@ def cmd_messenger(target: str | None, action: str | None, app: str | None, chat:
             row = {"app": app, "chat": hits[0].key, "id": hits[0].id, "name": hits[0].name}
     with messenger_lock(target):
         if action == "grant":
-            set_messenger_grants(target, grants + [row], was=grants)
+            set_messenger_grants(target, grants + [row], was=grants, named=row)
             log(f"{target}: messenger grant {app}/{row['id']} added by the operator")
         else:
             which = (chat or "").removeprefix(f"{app}/")
@@ -2345,7 +2347,7 @@ def cmd_calendar(target: str | None, action: str | None, alias: str | None, whic
         if action == "grant-write" or prior.get("write"):
             grant["write"] = True
         rest = [g for g in grants if (g["account"], g["calendar"]) != (alias, cal["id"])]
-        set_calendar_grants(target, rest + [grant], was=grants)
+        set_calendar_grants(target, rest + [grant], was=grants, named=grant)
         log(f"{target}: calendar {action} {alias}/{cal['id']} ({cal['title']}) added by the operator")
     else:   # revoke by the stored name/ID without contacting Google; revoke-write leaves its read grant.
         ids = {(google.account(alias) or {}).get("address", "").casefold()} if which == "primary" else set()
