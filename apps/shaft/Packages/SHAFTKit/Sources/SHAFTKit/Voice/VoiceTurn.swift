@@ -557,10 +557,12 @@ public struct VoiceTurn: Sendable {
             }
         } else if text != heard.volatile {
             heard.volatile = text
-            let kept = Self.normalized(text)
-            heard.volatileLeftOut = whole.hasSuffix(kept) ? String(whole.dropLast(kept.count)).trimmingCharacters(in: .whitespaces) : ""
             heard.volatileUntil = event.audio?.upperBound
             if !text.isEmpty && newWords { heard.lastSpeechAt = event.at }
+        }
+        if !event.isFinal {                         // also with the same words of yours: what came before them may have changed
+            let kept = Self.normalized(text)
+            heard.volatileLeftOut = whole.hasSuffix(kept) ? String(whole.dropLast(kept.count)) : ""
         }
         if wasEmpty && !heard.isEmpty && !heard.visible {
             heard.interrupting = state == .thinking || state == .speaking
@@ -942,8 +944,7 @@ public struct VoiceTurn: Sendable {
             sentBefore = nil
         }
         // With the words left out of it: the late final has them too, and is compared from its beginning.
-        promoted = [promoted, heard.volatileLeftOut, Self.normalized(heard.volatile)].compactMap { $0 }
-            .filter { !$0.isEmpty }.joined(separator: " ")
+        promoted = Self.normalized([promoted ?? "", heard.volatileLeftOut, heard.volatile].joined(separator: " "))
         promotedUntil = heard.volatileUntil
         heard.finals.append(heard.volatile)
         heard.finalOthers += heard.volatileOthers

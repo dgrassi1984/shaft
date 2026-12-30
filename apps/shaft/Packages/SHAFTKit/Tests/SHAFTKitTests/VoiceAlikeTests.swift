@@ -107,6 +107,18 @@ struct VoiceAlikeTests {
         #expect(!actions.contains(.stopSpeaking) && !actions.contains(.stopReply))
     }
 
+    /// Bug found in review: with its own words gone from the next result, the ones left out before were still counted, and a
+    /// new word of yours was lost.
+    @Test func aNewWordInTheLateFinalIsNotLost() {
+        var turn = speaking()
+        _ = turn.handle(heard("domani hai la visione kon", 3...5))
+        _ = turn.handle(heard("visione kon", 3...5.1))
+        _ = ticks(&turn, 5.6, 8)
+        var actions = turn.handle(.transcript(TranscriptEvent(text: "visione kon oggi", isFinal: true, at: 8.1, audio: 3...5.6)))
+        actions += ticks(&turn, 8.2, 13)
+        #expect(actions.contains { if case .sendAddition(let text) = $0 { text == "oggi" } else if case .send(let text) = $0 { text == "oggi" } else { false } })
+    }
+
     /// Bug found in review: a word of yours it was not sure of was added with them, and the speech went on over you.
     @Test func aWordOfYoursBeforeThemStopsIt() {
         var turn = speaking()
