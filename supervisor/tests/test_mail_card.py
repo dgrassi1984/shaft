@@ -1,6 +1,7 @@
 """An email draft on its card (mail_card.py): the operator edits it and sends it from the chat. No real Google call."""
 import base64
 import json
+import re
 from email.message import EmailMessage
 from pathlib import Path
 from unittest import mock
@@ -676,6 +677,96 @@ class MailCardTest(MailCardCase):
         self.assertFalse(self.b.call("gchat_send", {"id": d["id"]})["ok"])
         self.assertFalse(self.b.call("mail_send", {"id": d["id"]})["ok"])
         self.assertEqual(self.gmail.sent(), [])
+
+
+class HeaderOrderTest(MailCardCase):
+    """Bug, 2026-12-30: a changed To, Cc, Bcc or Subject was written after Content-Type. A public report says Gmail's API
+    then delivers nothing to those recipients, though its Sent copy shows them (googleworkspace/cli issue 569)."""
+
+    @staticmethod
+    def split(raw):
+        """(its header fields in order, as written; everything after them)"""
+        head, blank, body = re.fullmatch(rb"(.*?\n)(\r?\n)(.*)", raw, re.S).groups()
+        return re.findall(rb"[^\n]*\n(?:[ \t][^\n]*\n)*", head), blank + body
+
+    def names(self, raw):
+        return [f.split(b":")[0].decode().lower() for f in self.split(raw)[0]]
+
+    def assert_mime_last(self, raw):
+        names = self.names(raw)
+        mime = [n == "mime-version" or n.startswith("content-") for n in names]
+        self.assertIn(True, mime)
+        self.assertEqual(mime, sorted(mime), names)
+
+    def assert_only_order_changed(self, before, after):
+        self.assertEqual(sorted(self.split(before)[0]), sorted(self.split(after)[0]))
+        self.assertEqual(self.split(before)[1], self.split(after)[1])
+
+    def sent_raw(self):
+        return base64.b64decode(self.gmail.box()["sent"][-1]["raw"])
+
+    def test_recipients_changed_on_the_card_go_before_the_mime_headers(self):
+        drafts = {"plain": self.write,
+                  "with a file": lambda: (self.write(subject="With a file"), self.gmail.put(
+                      html_draft("x").replace(b"\n", b"\r\n"), self.draft()["mail"]["gmail_id"]), self.refresh()),
+                  "reply": self.reply_draft}
+        for n, (kind, write) in enumerate(drafts.items()):
+            with self.subTest(kind=kind):
+                write()
+                before = self.gmail.raw(self.draft()["mail"]["gmail_id"])
+                wanted = self.fields(to="z@example.com", cc="c@example.com", bcc="b@example.com", subject="Re: other")
+                self.assertEqual(self.press(mid=f"s{n}", mail=wanted)[0], 200)
+                raw = self.sent_raw()
+                self.assert_mime_last(raw)
+                self.assertEqual({k: mail.draft_fields(raw)[k] for k in ("to", "cc", "bcc", "subject")},
+                                 {k: wanted[k] for k in ("to", "cc", "bcc", "subject")})
+                changed = {"to", "cc", "bcc", "subject"}
+                kept = [[f for f in self.split(r)[0] if f.split(b":")[0].decode().lower() not in changed]
+                        for r in (before, raw)]
+                self.assertEqual(kept[0], kept[1], "every other header as it was")
+                self.assertEqual(self.split(before)[1], self.split(raw)[1], "and the body")
+                if kind == "reply":
+                    self.assertLess(self.names(raw).index("in-reply-to"), self.names(raw).index("content-type"))
+                    self.assertLess(self.names(raw).index("references"), self.names(raw).index("content-type"))
+
+    def test_a_draft_saved_in_the_old_order_is_put_right_when_sent_without_edits(self):
+        self.write()
+        old = mail.edit_draft(self.gmail.raw("r1"), {"cc": mail.parse_addresses("c@example.com"),
+                                                     "bcc": mail.parse_addresses("b@example.com")})
+        self.assertGreater(self.names(old).index("bcc"), self.names(old).index("content-type"), "as the old code saved it")
+        self.gmail.put(old, "r1")
+        self.assertEqual(self.refresh()[0], 200)
+        self.assertEqual(self.press(mail=self.fields())[0], 200)
+        self.assert_mime_last(self.sent_raw())
+        self.assert_only_order_changed(old, self.sent_raw())
+
+    def test_a_draft_saved_from_the_card_or_by_the_instance_has_the_right_order(self):
+        self.write()
+        self.assertEqual(self.press(1, mail=self.fields(cc="c@example.com", bcc="b@example.com"))[0], 200)
+        self.assert_mime_last(self.gmail.raw("r1"))
+        for new in (self.write, self.reply_draft):
+            new(cc=["c@example.com"], bcc=["b@example.com"], subject="New")
+            self.assert_mime_last(self.gmail.raw(self.draft()["mail"]["gmail_id"]))
+        self.write()
+        did = self.draft()["mail"]["gmail_id"]
+        out = self.b._mail_draft_update(f"work/draft/{did}", cc=["c@example.com"])
+        self.assertIn("c@example.com", mail.draft_fields(self.gmail.raw(did))["cc"], out)
+        self.assert_mime_last(self.gmail.raw(did))
+
+    def test_only_the_order_of_the_headers_changes(self):
+        body = b"\r\nCc: not a header\r\n\r\nBcc: nor this\r\n"
+        for nl in (b"\r\n", b"\n"):
+            with self.subTest(nl=nl):
+                raw = (b"From: a@example.com\r\ncontent-type: multipart/mixed;\r\n\tboundary=x\r\nMIME-Version: 1.0\r\n"
+                       b"Received: one\r\nReceived: two\r\nCc: =?utf-8?q?Zo=C3=AB?=\r\n <c@example.com>\r\n" + body).replace(
+                           b"\r\n", nl)
+                right = (b"From: a@example.com\r\nReceived: one\r\nReceived: two\r\nCc: =?utf-8?q?Zo=C3=AB?=\r\n <c@example.com>"
+                         b"\r\ncontent-type: multipart/mixed;\r\n\tboundary=x\r\nMIME-Version: 1.0\r\n" + body).replace(
+                             b"\r\n", nl)
+                self.assertEqual(mail._mime_last(raw), right)
+                self.assertEqual(mail._mime_last(right), right)
+        for odd in (b"", b"no headers at all", b"Content-Type: text/plain\r\nnot a field\r\nTo: a@example.com\r\n\r\nx"):
+            self.assertEqual(mail._mime_last(odd), odd)
 
 
 class OrdersBypassTest(MailCardCase):
