@@ -273,7 +273,13 @@ public final class VoiceAudioGraph: @unchecked Sendable {
             #endif
             if running && !interrupted && engine.isRunning { return nil }
             // Stopped by its owner, or called, since the reset: that stands.
-            if why == .reset && (!running || interrupted) { return nil }
+            if why == .reset && (!running || interrupted) {
+                if running && !connected {         // the call came after the reset: as for a reset during a call
+                    attachPlayers()
+                    lossUntold = true
+                }
+                return nil
+            }
             if why == .reset && failingRestarts > 0 {
                 failingRestarts -= 1
                 throw VoiceAudioError.engineFailed("the audio services are not back")
