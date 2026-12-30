@@ -5,13 +5,19 @@ import SHAFTKit
 
 @MainActor
 protocol CoworkSystem: AnyObject {
+    /// The other app using the microphone, as last read in the background; `onMicrophoneUser` tells of a change.
     var microphoneUser: String? { get }
+    /// The same, read now: before the microphone opens or a reply is said, a call that has just begun counts.
+    func microphoneUserNow() -> String?
+    var onMicrophoneUser: (@MainActor () -> Void)? { get set }
     var screenLocked: Bool { get }
     var recordingMeeting: Bool { get }
     func prepareDictation(language: VoiceLanguage) async throws
     func refuse(_ message: String)
     func makeDictation(language: VoiceLanguage, mayPrompt: Bool,
                        onAudio: (@Sendable (AVAudioPCMBuffer) -> Void)?) async throws -> (any TranscriptSource, VoiceAudioGraph)
+    func playWaitingTick(at now: TimeInterval) -> Bool
+    func stopWaitingTick()
     func playDone(onFinish: @escaping @MainActor () -> Void)
     /// A short confirmation the operator hears and sees at once: his name was heard, or his request was taken.
     func acknowledge(_ cue: CoworkCue, instance: String, text: String)
@@ -35,6 +41,7 @@ protocol CoworkSystem: AnyObject {
 enum CoworkCue: Equatable {
     case heard   // the instance's name (or the hold key) began a request
     case sent    // the request was taken and is on its way
+    case waiting // only the dev log records it
     case ended   // listening stopped without a send (only the dev log records it)
 }
 
@@ -144,7 +151,16 @@ final class CoworkSession {
     var voiceReplies: Bool {
         didSet {
             defaults.set(voiceReplies, forKey: "cowork.voiceReplies")
-            if !voiceReplies, playing { interruptDelivery() }
+            if !voiceReplies {
+                system.stopWaitingTick()
+                if playing { interruptDelivery() }
+            }
+        }
+    }
+    var waitingSound: Bool {
+        didSet {
+            defaults.set(waitingSound, forKey: "cowork.waitingSound")
+            if !waitingSound { system.stopWaitingTick() }
         }
     }
     let shortcuts: CoworkShortcuts
@@ -295,10 +311,13 @@ final class CoworkSession {
     /// Its own speech ended then: results for audio before it are its voice, misheard ones too.
     private var ownVoiceUntil: TimeInterval = 0
     /// When each request's last word was said and when it was sent, until its answer is heard.
-    private var waits: [String: (lastWord: TimeInterval, sent: TimeInterval)] = [:]
+    private var waits: [String: (lastWord: TimeInterval, sent: TimeInterval, audible: Bool, offline: Bool)] = [:]
+    private var lastWaitingTick: TimeInterval?
+    private var tickAudio: ClosedRange<TimeInterval>?
     private var readied = -TimeInterval.infinity
     private var spokenDelivery: (instance: String, at: TimeInterval)?
     private var talkKey = CoworkTalkKey()
+    private var talkKeyDown = false
     private var holding = false
     /// A request is waiting for the microphone to start.
     private var talkPending = false
@@ -369,9 +388,15 @@ final class CoworkSession {
         language = defaults.string(forKey: "cowork.language").flatMap(VoiceLanguage.init(rawValue:)) ?? .en
         mode = defaults.string(forKey: "cowork.mode").flatMap(Mode.init(rawValue:)) ?? .auto
         voiceReplies = defaults.object(forKey: "cowork.voiceReplies") == nil || defaults.bool(forKey: "cowork.voiceReplies")
+        waitingSound = defaults.object(forKey: "cowork.waitingSound") == nil
+            || defaults.bool(forKey: "cowork.waitingSound")
         shortcuts = CoworkShortcuts(defaults: defaults)
         pauseUntil = defaults.object(forKey: "cowork.pauseUntil") as? Date
         devOverride = dev
+        system.onMicrophoneUser = { [weak self] in
+            guard let self, enabled else { return }
+            updateBlockage(at: VoiceClock.now())
+        }
         system.onUtterance = { [weak self] event in
             guard let self, self.speechInterruption != nil else { return }
             switch event {
@@ -467,6 +492,8 @@ final class CoworkSession {
         if on {
             pauseUntil = nil
         } else {
+            for id in Array(waits.keys) { waits[id]?.audible = false }
+            system.stopWaitingTick()
             cancelPreparation()
             stopCapture()
             interruptDelivery()
@@ -509,6 +536,8 @@ final class CoworkSession {
     }
 
     func hold(_ down: Bool) {
+        talkKeyDown = down
+        if down { system.stopWaitingTick() }
         let now = VoiceClock.now()
         guard let action = down ? talkKey.press(at: now) : talkKey.release(at: now) else { return }
         applyTalkAction(action)
@@ -589,6 +618,7 @@ final class CoworkSession {
 
     func cancelTalk() {
         guard canCancelTalk else { return }
+        system.stopWaitingTick()
         let now = VoiceClock.now()
         let started = holding || releasing != nil
         talkKey.reset()
@@ -675,10 +705,35 @@ final class CoworkSession {
         if blockage == nil, preparing == nil, now >= retryAt, wanted { startCapture() }
         if !wanted, ready || starting != nil { stopCapture() }   // hold mode: the microphone is off between holds
         routeDelivery(at: now)
+        updateWaitingSound(at: VoiceClock.now())
     }
 
-    private func updateBlockage(at now: TimeInterval) {
-        let external = pause.update(otherApp: system.microphoneUser, at: now)
+    func updateWaitingSound(at now: TimeInterval) {
+        guard enabled, waitingSound, voiceReplies, !waits.isEmpty else { return }
+        // The level meter can hear speech before the transcriber returns its first words.
+        let heardVoice = source?.0.voicedUntil.map { now - $0 < 2 } ?? false
+        // Its voice may still be on its way from the server: until its first sound the operator is waiting.
+        let preparing = playing ? (livePlayback?.id ?? deliveries.first?.id).flatMap { waits[$0] == nil ? nil : $0 } : nil
+        let blocked = blockage != nil || startError != nil || (playing && preparing == nil) || playingCue || talkKeyDown || talkKey.latched
+            || !manualDraft.text.isEmpty
+            || quietForSpeech(at: now) < 2 || heardVoice
+        var waiting = Set(queue.active.filter { $0.state != .sending }.map(\.id))
+        if let preparing { waiting.insert(preparing) }
+        let lastWords = waiting.compactMap { id -> TimeInterval? in
+            guard let wait = waits[id], wait.audible, !wait.offline else { return nil }
+            return wait.lastWord
+        }
+        // The monitor polls all enabled modes once a second. Event-driven ticks can also find a sound due.
+        let decision = CoworkWaitingSound.decide(at: now, lastWords: lastWords,
+                                                 lastTick: lastWaitingTick, blocked: blocked)
+        if decision.tick, system.playWaitingTick(at: now) {
+            lastWaitingTick = now
+            tickAudio = GeneratedVoiceSounds.waitingTickPickup(at: now)
+        }
+    }
+
+    private func updateBlockage(at now: TimeInterval, lookingNow: Bool = false) {
+        let external = pause.update(otherApp: lookingNow ? system.microphoneUserNow() : system.microphoneUser, at: now)
         let owner = IOSAudioUse.shared.owner
         let meeting = owner == .meeting || system.recordingMeeting
         let next: Pause?
@@ -706,6 +761,7 @@ final class CoworkSession {
 
     private func block(_ reason: Pause, asNote: Bool) {
         blockage = reason
+        system.stopWaitingTick()
         refusePending(reason.refusal)
         if ready || starting != nil {
             if case .until = reason {
@@ -781,7 +837,7 @@ final class CoworkSession {
                 let (transcriber, graph) = try await system.makeDictation(language: language, mayPrompt: mayPrompt, onAudio: audioTap)
                 guard id == captureID, !Task.isCancelled else { graph.retireMicrophone(); return }
                 // A permission or model check may have taken longer than the poll interval.
-                updateBlockage(at: VoiceClock.now())
+                updateBlockage(at: VoiceClock.now(), lookingNow: true)
                 guard id == captureID else { graph.retireMicrophone(); return }
                 source = (transcriber, graph)
                 measureManner(for: instance)
@@ -796,7 +852,7 @@ final class CoworkSession {
                     try await transcriber.start(language: language, onResult: onResult)
                 }
                 guard id == captureID else { return }
-                updateBlockage(at: VoiceClock.now())   // a call or the lock may have come while it started
+                updateBlockage(at: VoiceClock.now(), lookingNow: true)   // a call or the lock may have come while it started
                 guard id == captureID else { return }
                 let now = VoiceClock.now()
                 readySince = now
@@ -837,6 +893,7 @@ final class CoworkSession {
     }
 
     private func recordStartFailure(_ problem: VoiceStartProblem) {
+        system.stopWaitingTick()
         startError = problem
         retryAt = VoiceClock.now() + retryDelay
         retryDelay = min(retryDelay * 2, 30)
@@ -886,6 +943,11 @@ final class CoworkSession {
         guard id == captureID, canCapture else { return }
         if mode == .hold, !holding, releasing == nil { return }   // between holds nothing is heard
         let now = VoiceClock.now()
+        let hasWords = event.text.contains { $0.isLetter || $0.isNumber }
+        // A punctuation result for the tick alone can otherwise open a draft or reschedule the turn's end.
+        if !hasWords, let audio = event.audio, let tickAudio,
+           tickAudio.contains(audio.lowerBound), tickAudio.contains(audio.upperBound) { return }
+        if hasWords { system.stopWaitingTick() }
         if speechInterruption != nil {
             let name = livePlayback.flatMap { liveReplies[$0.id]?.target.instance } ?? deliveries.first?.target.instance ?? instance
             if speechInterruption?.shouldStop(for: event, name: name, ownVoice: ownVoice,
@@ -900,7 +962,7 @@ final class CoworkSession {
         if capture.text.isEmpty, !holding, releasing == nil, ownVoice.isOwn(event) { return }
         // Counted, its own voice held back every next sentence of an answer by two seconds.
         let own = event.audio.map { $0.upperBound <= ownVoiceUntil } == true
-        if !own, event.text.contains(where: { $0.isLetter || $0.isNumber }) { lastHeard = now }
+        if !own, hasWords { lastHeard = now }
         if mode == .manual { expireManualDraft(at: now) }
         if capture.apply(event) {
             segmentChangedAt = now
@@ -1160,7 +1222,7 @@ final class CoworkSession {
         var message = OutgoingMessage(mid: item.id, text: item.text, mode: .queue, voice: true)
         message.manner = manner?.fitted(to: item.text)
         queue.removeFailed(id: item.id)
-        waits[message.mid] = (lastWord, VoiceClock.now())
+        waits[message.mid] = (lastWord, VoiceClock.now(), enabled, false)
         cue(.sent, text: item.text)
         queue.enqueue(message, created: VoiceClock.now())
         outgoing.append(Outgoing(message: message, instance: item.instance, language: item.language))
@@ -1238,6 +1300,7 @@ final class CoworkSession {
         } catch {
             inFlight.remove(id)
             if !Task.isCancelled {
+                waits[id] = nil
                 notifyUnsentIfNeeded()
                 preparingVoices.removeValue(forKey: id)?.cancel()
                 queue.transition(id: id, to: .failed(reason: error.localizedDescription))
@@ -1264,10 +1327,15 @@ final class CoworkSession {
         do {
             for try await event in FeedPoll(client: client, instance: target.instance, cid: target.cid) {
                 guard !Task.isCancelled, pairedStore()?.client === client else { return }
-                guard case .feed(let feed) = event else { continue }
+                guard case .feed(let feed) = event else {
+                    waits[id]?.offline = true   // a tick would say it is being worked on
+                    continue
+                }
+                waits[id]?.offline = false
                 if let reply = feed.coworkReply(to: id) {
                     streaming.removeValue(forKey: id)?.cancel()
                     if let failure = reply.failure {
+                        if waits.removeValue(forKey: id)?.audible == true { system.stopWaitingTick() }
                         discardLive(id)
                         queue.transition(id: id, to: .failed(reason: failure.detail))
                         return
@@ -1301,9 +1369,11 @@ final class CoworkSession {
                     }
                 }
             }
+            if !Task.isCancelled { silenceWait(for: id) }
         } catch {
             if !Task.isCancelled {
                 streaming.removeValue(forKey: id)?.cancel()
+                if waits.removeValue(forKey: id)?.audible == true { system.stopWaitingTick() }
                 discardLive(id)
                 queue.transition(id: id, to: .failed(reason: error.localizedDescription))
             }
@@ -1413,6 +1483,8 @@ final class CoworkSession {
                   liveReplies[playback.id]?.speech.canStart(playback.sentence, at: now) == true else { return false }
             if let delivery = deliveries.first, delivery.id == playback.id, now - delivery.arrived >= 30 { return false }
             if blockage == nil, quietForSpeech(at: now) >= 2 {
+                updateBlockage(at: now, lookingNow: true)
+                guard blockage == nil else { continue }
                 clearSegment()
                 liveReplies[playback.id]?.speech.start(playback.sentence)
                 livePlayback?.admitted = true
@@ -1438,6 +1510,7 @@ final class CoworkSession {
         guard !playing, !playingCue else { return }
         if enabled, blockage == nil, !deferredNotes.isEmpty {
             let note = deferredNotes.removeFirst()
+            system.stopWaitingTick()
             system.notify(id: note.id, target: note.target, line: note.line)
             return
         }
@@ -1486,12 +1559,15 @@ final class CoworkSession {
             if enabled, blockage == nil, quiet < 2 { scheduleQuiet(at: now) }
             return
         case .sound:
+            waits[next.id]?.audible = false
+            system.stopWaitingTick()
             playingCue = true
             system.playDone { [weak self] in
                 guard let self, playingCue, deliveries.first?.id == next.id else { return }
                 finishDelivery()
             }
         case .note:
+            system.stopWaitingTick()
             deliveries[0].kind = .note
             system.notify(id: next.id, target: next.target, line: next.line)
             finishDelivery()
@@ -1528,6 +1604,8 @@ final class CoworkSession {
             let now = VoiceClock.now()
             if now - delivery.arrived >= 30 { break }
             if blockage == nil, quietForSpeech(at: now) >= 2 {
+                updateBlockage(at: now, lookingNow: true)
+                guard blockage == nil else { continue }
                 clearSegment()
                 speechInterruption = CoworkSpeechInterruption(playbackStartedAt: now)
                 reportWait(for: delivery.id, at: now)
@@ -1538,8 +1616,15 @@ final class CoworkSession {
         return false
     }
 
+    private func silenceWait(for id: String) {
+        guard waits[id]?.audible == true else { return }
+        waits[id]?.audible = false
+        system.stopWaitingTick()
+    }
+
     /// The first sound of an answer: how long it took from the operator's last word goes with it to the server.
     private func reportWait(for id: String, at now: TimeInterval) {
+        system.stopWaitingTick()
         guard let wait = waits.removeValue(forKey: id) else { return }
         let total = now - wait.lastWord
         let turnEnd = wait.sent - wait.lastWord
@@ -1631,6 +1716,9 @@ final class CoworkSession {
         streaming.removeAll()
         liveReplies.removeAll()
         waits.removeAll()
+        lastWaitingTick = nil
+        tickAudio = nil
+        system.stopWaitingTick()
         for job in preparingVoices.values { job.cancel() }
         preparingVoices.removeAll()
         quietWake?.cancel()

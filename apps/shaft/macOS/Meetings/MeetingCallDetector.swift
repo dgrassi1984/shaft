@@ -74,7 +74,6 @@ enum MeetingCallDetector {
     #endif
 
     /// Includes background helpers and processes without a bundle identifier, except known system speech services.
-    @MainActor
     static func otherMicrophoneUser() -> String? {
         let own = ProcessInfo.processInfo.processIdentifier
         let processes = processObjects().lazy.compactMap { process -> (pid: pid_t?, bundleID: String?)? in

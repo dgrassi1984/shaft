@@ -726,6 +726,133 @@ struct CoworkSessionTests {
         }
     }
 
+    /// The microphone's user is read in the background: a call that takes it pauses Co-work then, not at the next tick.
+    @Test func anAppTakingTheMicrophonePausesAtOnce() async throws {
+        try await withLiveSession { session, system, _ in
+            system.microphoneUser = "Phone"
+            system.onMicrophoneUser?()
+            #expect(session.state == .paused(.otherApp("Phone")))
+        }
+    }
+
+    @Test func waitingTickStartsAfterEightSecondsAndStopsAfterSpeechStarts() async throws {
+        try await withLiveSession { session, system, feed in
+            _ = try await request(session, system: system, feed: feed)
+            let sent = try #require(session.queue.active.first?.created)
+            session.updateWaitingSound(at: sent + 7)
+            #expect(system.waitingTicks.isEmpty)
+            session.updateWaitingSound(at: sent + 8)
+            #expect(system.waitingTicks == [sent + 8])
+
+            system.emit(.draft, text: "[voice] First.")
+            system.emit(.stepEnd, answer: true)
+            try await waitUntil { system.sentenceWasHeard }
+            #expect(!system.waitingTickPlaying)
+            system.finishSentence()
+            session.updateWaitingSound(at: sent + 12)
+            #expect(system.waitingTicks == [sent + 8])
+        }
+    }
+
+    @Test func waitingTickGoesOnUntilTheVoiceIsHeard() async throws {
+        try await withLiveSession { session, system, feed in
+            _ = try await request(session, system: system, feed: feed)
+            let sent = try #require(session.queue.active.first?.created)
+            system.voiceIsLate = true
+            system.emit(.draft, text: "[voice] First.")
+            system.emit(.stepEnd, answer: true)
+            try await waitUntil { !system.sentences.isEmpty }
+            session.updateWaitingSound(at: sent + 8)
+            #expect(system.waitingTicks == [sent + 8])
+            system.voiceIsLate = false
+            try await waitUntil { system.sentenceWasHeard }
+            #expect(!system.waitingTickPlaying)
+        }
+    }
+
+    /// A call that began after the last background reading: the answer is not said over it.
+    @Test func aCallThatHasJustBegunHoldsTheAnswer() async throws {
+        try await withLiveSession { session, system, feed in
+            _ = try await request(session, system: system, feed: feed)
+            system.voiceIsLate = true
+            system.emit(.draft, text: "[voice] First.")
+            system.emit(.stepEnd, answer: true)
+            try await waitUntil { !system.sentences.isEmpty }
+            system.justTaken = "Phone"
+            system.voiceIsLate = false
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(!system.sentenceWasHeard)
+        }
+    }
+
+    @Test func waitingTickSkipsTalkAndKeepsTheNextDraft() async throws {
+        try await withLiveSession { session, system, feed in
+            _ = try await request(session, system: system, feed: feed)
+            let due = try #require(session.queue.active.first?.created) + 8
+            session.hold(true)
+            try await waitUntil { session.flash == .heard }
+            system.transcriber.say("new words", at: VoiceClock.now(), final: false)
+            try await waitUntil { session.state == .hearing("new words") }
+            session.updateWaitingSound(at: due)
+            #expect(system.waitingTicks.isEmpty)
+            session.cancelTalk()
+            session.hold(false)
+
+            let cues = system.cues
+            session.updateWaitingSound(at: due)
+            #expect(system.waitingTicks == [due])
+            system.transcriber.say(".", audio: due...(due + 0.1))
+            system.transcriber.say("example keep these words", at: VoiceClock.now(), final: false)
+            try await waitUntil { session.state == .hearing("keep these words") }
+            #expect(system.cues == cues + [.heard])
+            #expect(!system.waitingTickPlaying)
+            session.sendNow()
+            try await waitUntil { session.queue.active.last?.text == "keep these words" }
+        }
+    }
+
+    @Test func waitingTickSkipsPauseAndSwitchesOff() async throws {
+        try await withLiveSession(mode: .hold) { session, system, feed in
+            _ = try await request(session, system: system, feed: feed)
+            let due = try #require(session.queue.active.first?.created) + 8
+            session.pauseListening(until: Date().addingTimeInterval(60))
+            session.updateWaitingSound(at: due)
+            #expect(system.waitingTicks.isEmpty)
+            session.pauseListening(until: nil)
+            session.waitingSound = false
+            session.updateWaitingSound(at: due)
+            #expect(system.waitingTicks.isEmpty)
+            session.waitingSound = true
+            session.voiceReplies = false
+            session.updateWaitingSound(at: due)
+            #expect(system.waitingTicks.isEmpty)
+            session.voiceReplies = true
+            session.updateWaitingSound(at: due)
+            #expect(system.waitingTicks == [due])
+            session.setEnabled(false)
+            #expect(!system.waitingTickPlaying)
+            session.updateWaitingSound(at: due + 4)
+            session.setEnabled(true)
+            session.updateWaitingSound(at: due + 4)
+            #expect(system.waitingTicks == [due])
+        }
+    }
+
+    @Test func twoWaitingRequestsShareOneTick() async throws {
+        try await withLiveSession { session, system, feed in
+            _ = try await request(session, system: system, feed: feed)
+            try await beginHeldRequest(session, system: system)
+            session.hold(false)
+            try await waitUntil { session.queue.active.count == 2 && session.queue.active.last?.state == .queued }
+            let due = try #require(session.queue.active.last?.created) + 8
+            session.updateWaitingSound(at: due)
+            session.updateWaitingSound(at: due)
+            #expect(system.waitingTicks == [due])
+            session.updateWaitingSound(at: due + 4)
+            #expect(system.waitingTicks == [due, due + 4])
+        }
+    }
+
     private func request(_ session: CoworkSession, system: TestCoworkSystem, feed: LiveFeedStub) async throws -> String {
         try await beginHeldRequest(session, system: system)
         session.hold(false)
@@ -1002,6 +1129,12 @@ private final class TestCoworkSystem: CoworkSystem {
     private var playback: Task<Void, Never>?
     private var finish: (@MainActor (Bool, Bool) -> Void)?
     var onUtterance: (@MainActor (CoworkPlaybackEvent) -> Void)?
+    var onMicrophoneUser: (@MainActor () -> Void)?
+    /// What a look at this moment finds when the background reading is behind.
+    var justTaken: String?
+    func microphoneUserNow() -> String? { justTaken ?? microphoneUser }
+    /// The sentence's voice is still on its way from the server.
+    var voiceIsLate = false
     private var utteranceID = 0
     private(set) var playbackStartedAt: TimeInterval?
 
@@ -1024,6 +1157,17 @@ private final class TestCoworkSystem: CoworkSystem {
 
     func failStream() { stream?.finish(throwing: URLError(.networkConnectionLost)) }
 
+    private(set) var waitingTicks: [TimeInterval] = []
+    private(set) var waitingTickPlaying = false
+
+    func playWaitingTick(at now: TimeInterval) -> Bool {
+        waitingTicks.append(now)
+        waitingTickPlaying = true
+        return true
+    }
+
+    func stopWaitingTick() { waitingTickPlaying = false }
+
     func playDone(onFinish: @escaping @MainActor () -> Void) { onFinish() }
     func speak(id: String, body: String, voice: String?, speed: Double, language: VoiceLanguage, client: APIClient,
                waitToPlay: @escaping @MainActor () async -> Bool, onFinish: @escaping @MainActor (Bool) -> Void) {
@@ -1043,6 +1187,7 @@ private final class TestCoworkSystem: CoworkSystem {
         sentenceWasHeard = false
         finish = onFinish
         playback = Task {
+            while voiceIsLate, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
             let admitted = await waitToPlay()
             guard !Task.isCancelled else { return }
             sentenceWasHeard = admitted
