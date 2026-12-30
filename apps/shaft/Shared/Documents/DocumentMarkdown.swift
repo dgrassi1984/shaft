@@ -78,6 +78,7 @@ struct DocumentMarkdown: View {
         }
         #else
         MarkdownText(source: source, theme: .document)
+            .background(HeldComments(version: doc))
             .environment(\.fitDocumentTables, true)
             .environment(\.openURL, OpenURLAction { url in
                 if let threads = CommentHighlight.threads(in: url) {
@@ -94,6 +95,59 @@ struct DocumentMarkdown: View {
         #endif
     }
 }
+
+#if os(iOS)
+/// Keeps the comments below a document's text where they are when the text changes length: a suggestion accepted there
+/// would move the card just touched. Reading the text itself, the page keeps its offset.
+private struct HeldComments: UIViewRepresentable {
+    let version: DocumentDetail
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        let changed = context.coordinator.version.map { $0 != version } ?? false
+        context.coordinator.version = version
+        guard changed, !context.coordinator.holding, let scroll = view.enclosingScroll,
+              scroll.contentOffset.y + scroll.adjustedContentInset.top > 1 else { return }
+        let bottom = view.convert(view.bounds, to: scroll).maxY - scroll.contentOffset.y
+        guard bottom < scroll.bounds.height - scroll.adjustedContentInset.bottom else { return }
+        context.coordinator.holding = true
+        // After this update's layout, with whatever came or went above the text.
+        DispatchQueue.main.async { [coordinator = context.coordinator] in
+            coordinator.holding = false
+            scroll.layoutIfNeeded()
+            let moved = view.convert(view.bounds, to: scroll).maxY - scroll.contentOffset.y - bottom
+            guard abs(moved) >= 1 else { return }
+            let least = -scroll.adjustedContentInset.top
+            let most = max(least, scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height)
+            scroll.contentOffset.y = min(max(scroll.contentOffset.y + moved, least), most)
+        }
+    }
+
+    @MainActor
+    final class Coordinator {
+        var version: DocumentDetail?
+        var holding = false
+    }
+}
+
+extension UIView {
+    fileprivate var enclosingScroll: UIScrollView? {
+        var view = superview
+        while let current = view {
+            if let scroll = current as? UIScrollView { return scroll }
+            view = current.superview
+        }
+        return nil
+    }
+}
+#endif
 
 extension Theme {
     /// The chat's theme, reading a document's marks. `CommentHighlight` marks a passage as a strikethrough in a link of
