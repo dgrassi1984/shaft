@@ -2,6 +2,21 @@ import SHAFTKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+@MainActor
+final class WarnedDocument {
+    private(set) var document: SavedDocument?
+
+    init(_ document: SavedDocument) {
+        self.document = document
+    }
+
+    func take() -> SavedDocument? {
+        let document = self.document
+        self.document = nil
+        return document
+    }
+}
+
 /// Download on a document, from its row in the list, its page or its pop out: the document's bytes (§10.3, whatever its
 /// size) saved where the operator picks, under its own name — the save panel on a Mac, Files on an iPhone or iPad. An
 /// artifact's pop out saves the page it shows the same way (`save`).
@@ -14,11 +29,12 @@ final class DocumentSaver {
     var problem: String? {
         didSet {
             fix = nil
-            warningFile = nil
+            warned = nil
         }
     }
     /// The downloaded file waiting for the operator to acknowledge a warning.
-    private(set) var warningFile: SavedDocument?
+    private(set) var warned: WarnedDocument?
+    var warningFile: SavedDocument? { warned?.document }
     /// The steps out of `problem`, when it is an operator Google account's refusal: offered as the alert's buttons.
     private(set) var fix: GoogleFix?
 
@@ -74,7 +90,7 @@ final class DocumentSaver {
         let document = SavedDocument(data: data, name: SavedDocument.name(name, path: name))
         if let warning {
             problem = warning
-            warningFile = document
+            warned = WarnedDocument(document)
             return
         }
         #if DEBUG
@@ -85,6 +101,17 @@ final class DocumentSaver {
         }
         #endif
         file = document
+    }
+
+    func saveWarned(_ warned: WarnedDocument) {
+        let document = warned.take()
+        problem = nil
+        if let document { save(document.data, name: document.name) }
+    }
+
+    func dropWarned(_ warned: WarnedDocument) {
+        _ = warned.take()
+        problem = nil
     }
 }
 
@@ -167,14 +194,14 @@ private struct SaverProblemAlert: ViewModifier {
         content
             .alert(saver.fix?.summary ?? saver.problem ?? "", isPresented: Binding(get: { saver.problem != nil },
                                                                                    set: { if !$0 { saver.problem = nil } })) {
-                if let document = saver.warningFile {
+                // The buttons hold a box so their closures can outlive the bytes.
+                if let warned = saver.warned {
                     Button {
-                        saver.problem = nil
-                        saver.save(document.data, name: document.name)
+                        saver.saveWarned(warned)
                     } label: {
                         Text("Save…", tableName: "Deck")
                     }
-                    Button("Cancel", role: .cancel) { saver.problem = nil }
+                    Button("Cancel", role: .cancel) { saver.dropWarned(warned) }
                 } else {
                     if let fix = saver.fix {
                         GoogleFixButtons(fix: fix) { saver.problem = $0 }

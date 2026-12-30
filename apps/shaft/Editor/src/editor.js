@@ -17,6 +17,7 @@ import { Fragment } from '@milkdown/kit/prose/model';
 import { Plugin, TextSelection } from '@milkdown/kit/prose/state';
 import { decorations, selectionAnchor, trackedSuggestions } from './annotations.js';
 import { asItStands, caretLeaf, footnotes, insertFootnote, withFootnotes } from './footnotes.js';
+import { movedFrom, placeOf } from './place.js';
 import { tableNodeView, withTableWidths } from './tables.js';
 
 // A reference link ([text][ref], [text][], [ref]) becomes an ordinary link when parsed (remark-inline-links), and an
@@ -296,6 +297,25 @@ function findContextOffset(text, context) {
   return Math.max(0, Math.min(text.length, expected));
 }
 
+// Where the selected words stand now: of several, those with most of the same text on both sides, then the nearest. With
+// neither side whole they may be the same words elsewhere, and are not taken.
+function findSelected(text, words, anchor, head) {
+  const [start, end] = anchor.offset <= head.offset ? [anchor, head] : [head, anchor];
+  let best = -1, bestScore = -1, bestDist = Infinity;
+  for (let at = words ? text.indexOf(words) : -1; at >= 0; at = text.indexOf(words, at + 1)) {
+    const { before } = start, { after } = end;
+    let left = 0, right = 0;
+    while (left < before.length && left < at && text[at - 1 - left] === before[before.length - 1 - left]) left++;
+    while (right < after.length && text[at + words.length + right] === after[right]) right++;
+    if (left < before.length && right < after.length) continue;
+    const dist = Math.abs(at - start.offset);
+    if (left + right > bestScore || (left + right === bestScore && dist < bestDist)) {
+      [best, bestScore, bestDist] = [at, left + right, dist];
+    }
+  }
+  return best;
+}
+
 function offsetToPos(doc, target) {
   let offset = 0, first = true, found = null;
   doc.descendants((node, pos) => {
@@ -355,13 +375,14 @@ export async function create(container, {
   root.className = 'shaft-editor';
   root.dataset.mode = mode;
   const content = document.createElement('div');
-  let notify, draw;
+  let notify, draw, frozen = false;
   const pickThreads = event => {
     const target = event.target.closest?.('[data-shaft-threads]');
     if (target) onThreads?.(JSON.parse(target.dataset.shaftThreads));
   };
   content.addEventListener('click', pickThreads);
   const changes = $prose(() => new Plugin({
+    filterTransaction: transaction => !(frozen && transaction.docChanged),
     props: {
       decorations: state => draw?.(state.doc),
       nodeViews: {
@@ -564,9 +585,8 @@ export async function create(container, {
     view.updateState(view.state);
   }
 
-  function caret() {
+  function caret(head = view.state.selection.head) {
     const doc = view.state.doc;
-    const head = view.state.selection.head;
     const beforeAll = doc.textBetween(0, head, '\n', caretLeaf);
     const afterAll = doc.textBetween(head, doc.content.size, '\n', caretLeaf);
     return {
@@ -577,14 +597,42 @@ export async function create(container, {
     };
   }
 
-  function placeCaret(context) {
-    if (!context) return;
+  function positionOf(context) {
     const doc = view.state.doc;
     const text = doc.textBetween(0, doc.content.size, '\n', caretLeaf);
-    const offset = findContextOffset(text, context);
-    const pos = offsetToPos(doc, offset);
-    const selection = TextSelection.near(doc.resolve(Math.min(pos, doc.content.size)), -1);
+    const pos = offsetToPos(doc, findContextOffset(text, context));
+    return TextSelection.near(doc.resolve(Math.min(pos, doc.content.size)), -1);
+  }
+
+  function placeCaret(context) {
+    if (context) view.dispatch(view.state.tr.setSelection(positionOf(context)));
+  }
+
+  function selected() {
+    const { empty, from, to, anchor, head } = view.state.selection;
+    return { head: caret(head), ...(empty ? {} : {
+      anchor: caret(anchor), text: view.state.doc.textBetween(from, to, '\n', caretLeaf),
+    }) };
+  }
+
+  // The caret after the same words; a selection too, where the text it held still stands.
+  function select({ head, anchor, text }) {
+    placeCaret(head);
+    if (!anchor) return;
+    const doc = view.state.doc;
+    const between = (from, to) => {
+      const found = TextSelection.between(doc.resolve(from), doc.resolve(to));
+      return doc.textBetween(found.from, found.to, '\n', caretLeaf) === text ? found : null;
+    };
+    const at = findSelected(doc.textBetween(0, doc.content.size, '\n', caretLeaf), text, anchor, head);
+    const ends = [at, at + text.length].map(offset => offsetToPos(doc, offset));
+    if (anchor.offset > head.offset) ends.reverse();
+    const selection = (at >= 0 ? between(...ends) : null) ?? between(positionOf(anchor).head, positionOf(head).head);
+    if (!selection) return;
     view.dispatch(view.state.tr.setSelection(selection));
+    if (view.editable) return;                  // drawn when it takes the focus; text only read never does
+    const [from, to] = [view.domAtPos(selection.anchor), view.domAtPos(selection.head)];
+    window.getSelection()?.setBaseAndExtent(from.node, from.offset, to.node, to.offset);
   }
 
   notify = () => onChange?.(isDirty());
@@ -594,6 +642,11 @@ export async function create(container, {
     hasFocus: () => view.hasFocus(),
     caret,
     placeCaret,
+    selected,
+    select,
+    freeze: () => { frozen = true; },
+    place: () => placeOf(view, bar.hidden ? 0 : bar.getBoundingClientRect().bottom),
+    moved: place => movedFrom(view, place),
     removedNotes,
     setMode,
     setAnnotations(next) {
@@ -638,7 +691,8 @@ function nativeBridge(container) {
     if (handler) handler.postMessage(message);
     else console.log(message);
   };
-  let editor, generation = 0, pendingMode, annotations, snapshotTimer = 0;
+  // `shown` stays on the page, and `editor` is none, while a newer version is made ready.
+  let editor, shown, generation = 0, pendingMode, annotations, snapshotTimer = 0;
   const SNAPSHOT_DEBOUNCE_MS = 400;
   const decode = base64 => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
     .decode(Uint8Array.from(atob(base64), char => char.charCodeAt(0)));
@@ -674,29 +728,35 @@ function nativeBridge(container) {
       if (editor && (pendingMode ?? 'edit') === 'edit') snapshot();
     }, SNAPSHOT_DEBOUNCE_MS);
   }
+  const scroller = () => document.scrollingElement ?? document.documentElement;
+  // The passage being read stays where it is on screen when text above it comes or goes. At the very top there is
+  // nothing above: what is added there is seen.
+  const placed = () => (scroller()?.scrollTop > 0 ? shown?.place() : null);
+  function hold(place, frames = 2) {
+    if (!place) return;
+    const by = editor.moved(place);
+    if (Math.abs(by) >= 1) scroller().scrollTop += by;
+    // A table is fitted a frame later, and may get higher or lower: once more, unless the reader has scrolled since.
+    const held = editor, at = scroller().scrollTop;
+    if (frames) requestAnimationFrame(() => {
+      if (editor === held && scroller().scrollTop === at) hold(place, frames - 1);
+    });
+  }
   window.ShaftEditorHost = {
-    async load(base64Utf8Markdown, zoom, mode, keep) {
+    async load(base64Utf8Markdown, zoom, mode, keep, load) {
       const loading = ++generation;
       cancelSnapshot();
       pendingMode = mode;
       annotations = undefined;
-      const previous = editor;
       editor = undefined;
+      shown?.freeze();                          // what is typed into the version going away would go with it, unsaved
+      let previous;
       try {
-        const scroller = document.scrollingElement ?? document.documentElement;
-        const kept = keep && previous ? {
-          docScroll: scroller ? scroller.scrollTop : 0,
-          containerScroll: container.scrollTop,
-          focused: previous.hasFocus(),
-          caret: previous.caret(),
-        } : null;
-        await previous?.destroy();
-        if (loading !== generation) return;
         setZoom(zoom);
         const markdown = decode(base64Utf8Markdown);
         const mount = document.createElement('div');
         const next = await create(mount, {
-          markdown, mode: pendingMode, removedNotes: keep ? previous?.removedNotes : undefined,
+          markdown, mode: pendingMode, removedNotes: keep ? shown?.removedNotes : undefined,
           onChange: dirty => {
             post({ type: 'changed', dirty });
             if ((pendingMode ?? 'edit') === 'edit') scheduleSnapshot();
@@ -706,19 +766,38 @@ function nativeBridge(container) {
           onSelection: (anchor, rect) => post({ type: 'selection', anchor, rect }),
         });
         if (loading !== generation) { await next.destroy(); return; }
+        // Read only now: the reader may have scrolled meanwhile. An emptied page would have gone to its top.
+        previous = shown;
+        const kept = keep && previous ? {
+          docScroll: scroller()?.scrollTop ?? 0,
+          containerScroll: container.scrollTop,
+          focused: previous.hasFocus(),
+          selected: previous.selected(),
+          place: placed(),
+        } : null;
         container.replaceChildren(mount);
-        editor = next;
+        editor = shown = next;
         if (pendingMode) editor.setMode(pendingMode);
         if (annotations) editor.setAnnotations(annotations);
         if (kept) {
-          editor.placeCaret(kept.caret);
+          editor.select(kept.selected);
           if (kept.focused) editor.focus();
-          if (scroller) scroller.scrollTop = kept.docScroll;
-          if (container !== scroller) container.scrollTop = kept.containerScroll;
+          if (scroller()) scroller().scrollTop = kept.docScroll;
+          if (container !== scroller()) container.scrollTop = kept.containerScroll;
+          hold(kept.place);
+          // The app may have been told of a selection made meanwhile in the version that is gone.
+          if (!editor.selected().anchor) post({ type: 'selection', anchor: null, rect: null });
         }
-        post({ type: 'loaded', lossless: editor.lossless });
+        post({ type: 'loaded', lossless: editor.lossless, load });
       } catch (error) {
-        if (loading === generation) report(error);
+        if (loading !== generation) return;
+        report(error);
+        if (!editor) {                          // the old version cannot be worked on any more
+          previous = shown;
+          shown = undefined;
+        }
+      } finally {
+        await previous?.destroy();
       }
     },
     setZoom,
@@ -731,7 +810,10 @@ function nativeBridge(container) {
     setAnnotations(base64Json) {
       try {
         annotations = JSON.parse(decode(base64Json));
-        editor?.setAnnotations(annotations);
+        if (!editor) return;
+        const place = placed();
+        editor.setAnnotations(annotations);
+        hold(place);
       } catch (error) { report(error); }
     },
     reveal: id => editor?.reveal(id),

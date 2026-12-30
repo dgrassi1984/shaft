@@ -301,6 +301,30 @@ class RunTest(SSHCase):
         self.assertEqual(far.read_text(), "old")
         self.assertEqual([p.name for p in self.far.iterdir()], ["f"])
 
+    def test_ssh_has_ended_before_it_stops_being_known_as_going_on(self):
+        """Bug guarded: past its limit it was ended only after `going`, which may wait for another call; and it was left
+        running when `going` itself failed."""
+        self.add()
+        seen = []
+
+        @contextlib.contextmanager
+        def going(proc):
+            yield seen.append(proc)
+            seen.append(proc.poll())
+
+        @contextlib.contextmanager
+        def fails(proc):
+            seen.append(proc)
+            raise OSError("no")
+            yield
+        grant = ssh.hosts(NAME)[0]
+        self.assertEqual(ssh.execute(NAME, grant, "sleep 30", timeout=0.5, going=going).stopped, "timeout")
+        self.assertIsNotNone(seen[1])
+        with self.assertRaises(OSError):
+            ssh.execute(NAME, grant, "sleep 30", going=fails)
+        self.assertIsNotNone(seen[2].poll())
+        self.assertTrue(seen[2].stdin.closed)
+
     def test_its_keys_and_other_folders_are_never_copied(self):
         self.add()
         for local in ("secrets/secrets.json", "Secrets/x", ".git/config", "../x", "/etc/hosts"):

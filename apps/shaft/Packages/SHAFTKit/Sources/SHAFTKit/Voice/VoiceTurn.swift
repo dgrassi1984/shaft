@@ -25,9 +25,9 @@ import Foundation
 ///   (read at the instance's next step, or answered right after it), and the speech carries on. What the reply says
 ///   meanwhile is queued, not dropped. Add with nothing said after it is given up, and "stop" still stops.
 /// - **Its own voice is not you.** Words heard while the very same words are played are its own voice leaking into the
-///   microphone (`SpokenTimeline`): they stop nothing, add nothing and are never your turn, however many they are and
-///   also when they are transcribed only after it finished speaking. Yours are heard as before, a repeated word of its
-///   too, since you say it after it was played.
+///   microphone (`SpokenTimeline`): they stop nothing, add nothing and are never your turn, however many they are, also
+///   with one misheard between two of them and when they are transcribed only after it finished speaking. Yours are heard as
+///   before, a repeated word of its too, since you say it after it was played.
 /// - **Echo is not an interjection**, and neither is a sound that was no word: dropped, never sent.
 /// - **A pause sends your turn only with `autoSend`.** Without it, you take as long as you like, and Send
 ///   (`.submit`) sends what you said. Send works with `autoSend` too, without waiting for the pause.
@@ -489,7 +489,7 @@ public struct VoiceTurn: Sendable {
         // Its words and then yours, in one result: yours alone count, for a command as for the turn.
         // One word of its own is left out only where it would make a command of yours, or hide one: you may be repeating it.
         if match.leading > 0, match.leading < match.words {
-            let yours = Self.dropping(match.leading, wordsOf: text)
+            let yours = Self.dropping(match.leading, wordsOf: text, wholeOnly: true)
             let first = String(text.prefix { !$0.isWhitespace })
             if match.leading >= 2 || match.leadsForSure
                 && (Self.isStopWord(yours) || Self.isStopWord(first) || Self.addsToReply(first) == true) { text = yours }
@@ -1356,10 +1356,11 @@ public struct VoiceTurn: Sendable {
     }
 
     /// `text` without its first `count` words as `normalized` counts them ("e.g." is two), keeping the rest as said.
-    static func dropping(_ count: Int, wordsOf text: String) -> String {
+    /// `wholeOnly`: one of which only a part is among them stays: "19:45" after the "19" of "19:30", "can't" after "can".
+    static func dropping(_ count: Int, wordsOf text: String, wholeOnly: Bool = false) -> String {
         var left = count
         var tokens = text.split(whereSeparator: { $0.isWhitespace })[...]
-        while left > 0, let token = tokens.first {
+        while left > 0, let token = tokens.first, !wholeOnly || wordCount(String(token)) <= left {
             left -= wordCount(String(token))
             tokens = tokens.dropFirst()
         }

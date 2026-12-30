@@ -277,7 +277,10 @@ The instance must read the operator's version before changing it again. An updat
 Resolve a version conflict before saving. If Gmail's save answer is lost, pressing Don't send again checks first and shows
 the current draft if the save went through. With no edits or fields, Don't send skips Gmail unless a send or save answer
 was lost. Then it checks Gmail and shows a newer draft for review or reports an email that already went out.
-A second Send also checks first.
+A second Send also checks first. If the draft is gone after a lost Send answer, SHAFT compares To, Cc, Bcc, subject,
+text, links and remote image addresses, and attachment names and contents in Gmail's Sent, including inline images.
+Without a match, including when Gmail's copy lacks a Bcc, SHAFT says it could not confirm whether the email went out.
+Check Gmail's Sent folder.
 Notifications have no Send button, and an app too old to show the email cannot send it. An older server leaves the
 original Gmail draft when you choose Don't send in the app.
 A text over 50,000 characters has no card: use Gmail. The card's record is `.supervisor/drafts/<name>.json`.

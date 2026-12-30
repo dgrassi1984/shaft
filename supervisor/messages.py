@@ -465,7 +465,9 @@ def _deliver(name: str, text: str, kind: str, in_reply_to: str | None = None, *,
     # The thread shows the same settled background row, regardless of the inbox file's sender.
     record(SUP_DIR, path, "operator", name, kind, stamp, text, attachments, via=via, mid=mid, shown=shown,
            comments=comments, thread=thread[0] if thread else None, settled=settled)
-    from .autonomy import event_wake   # it wakes for this once idle, not at its next timed wake (review C15)
+    from .autonomy import event_wake, talked   # it wakes for this once idle, not at its next timed wake (review C15)
+    if not (event_start or settled):
+        talked(name)
     event_wake(name, "event preparation from the supervisor" if event_start else "message from the operator")
     return path
 
