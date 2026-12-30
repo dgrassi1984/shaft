@@ -432,7 +432,8 @@ struct UXLogTests {
     }
 
     /// The Mac app follows its chat behind other windows too: most of its replies end while another app is in front.
-    @Test func aReplyFollowedBehindOtherWindowsIsNotLate() throws {
+    /// With the window covered it stops: a reply found minutes later is late.
+    @Test(arguments: [false, true]) func aReplyFollowedBehindOtherWindowsIsLateOnlyOnceCovered(covered: Bool) throws {
         let fixture = UXFixture(on: true)
         let log = fixture.makeLog()
         log.pausesInBackground = false
@@ -441,6 +442,7 @@ struct UXLogTests {
         log.beginSend(message, instance: "example", server: server)
         log.acceptedSend(message.mid, server: server)
         log.background()
+        if covered { log.stoppedFollowing("example", server: server) }
         fixture.time.set(3)
         let reply = Reply(started: Date(), activity: [], answer: "example", watchMids: [message.mid])
         log.observeReply(Feed(instance: "example", partial: true, version: "", live: "", reply: reply, content: nil),
@@ -449,7 +451,7 @@ struct UXLogTests {
 
         let first = try #require(fixture.rows().first { $0["n"] as? String == "first_text" })
         #expect(first["ms"] as? Int == 3_000)
-        #expect(first["f"] == nil)
+        #expect((first["f"] as? [String: Bool])?["late"] == (covered ? true : nil))
     }
 
     @Test(arguments: [false, true])

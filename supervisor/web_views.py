@@ -2960,19 +2960,20 @@ def reminders_body(rows: list[dict], selected: str) -> Html:
         fields = {"id": row["id"], "expect_rev": row["rev"]}
         active = row["status"] in reminders.ACTIVE
         if active:
-            acts = [button("reminder-complete", "Done", fields=fields)]
+            acts = [button("reminder-complete", "Done", fields=fields, focus=f"{row['id']}-complete")]
             acts.append(Html("<span>Snooze:</span>"))
-            acts.extend(button("reminder-snooze", label, fields={**fields, "preset": preset})
+            acts.extend(button("reminder-snooze", label, fields={**fields, "preset": preset},
+                               focus=f"{row['id']}-{preset}")
                         for preset, label in presets)
             acts.append(h('<form class="act" data-post="/action/reminder-snooze"{attrs}>'
                           '<input type="hidden" name="id" value="{id}">'
                           '<input type="hidden" name="expect_rev" value="{expect_rev}">'
                           '<label>Choose date and time… <input type="datetime-local" name="until"></label>'
-                          '<button type="submit" class="act">Snooze</button><div data-refusal></div></form>',
+                          '<button type="submit" class="act" data-focus="{id}-until">Snooze</button><div data-refusal></div></form>',
                           attrs=post_attrs(CHECK["reminder-snooze"]), **fields))
-            acts.append(button("reminder-cancel", "Cancel", fields=fields))
+            acts.append(button("reminder-cancel", "Cancel", fields=fields, focus=f"{row['id']}-cancel"))
         else:
-            acts = [button("reminder-reopen", "Reopen", fields=fields)]
+            acts = [button("reminder-reopen", "Reopen", fields=fields, focus=f"{row['id']}-reopen")]
         body = h('<p class="wrap">{body}</p>', body=linkify(row["body"])) if row["body"] else Html("")
         at = row["fire_at"]
         when = (h('<time datetime="{at}">{local}</time>', at=at,

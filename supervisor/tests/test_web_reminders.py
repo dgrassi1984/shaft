@@ -150,6 +150,15 @@ class WebRemindersTest(test_web.WebTest):
         self.assertEqual(result.status, 200, result.body)
         self.assertEqual(reminders.get(row["id"])["fire_at"], at.astimezone().isoformat())
 
+    def test_every_reminder_button_has_its_own_focus_name(self):
+        """Regression: a refresh gave focus back to the first Snooze on the page, so Return snoozed another reminder."""
+        import re
+        self.make("First")
+        self.make("Second")
+        names = re.findall(r'<button type="submit"[^>]* data-focus="([^"]+)"', self.get("/reminders"))
+        self.assertGreaterEqual(len(names), 24)
+        self.assertEqual(len(names), len(set(names)))
+
     def test_an_undated_reminder_has_its_own_section_and_can_be_snoozed(self):
         self.assertEqual(self.post("create", title="Review the checklist", due_at="").status, 200)
         row, = reminders.listing()

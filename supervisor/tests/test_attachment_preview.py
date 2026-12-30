@@ -116,10 +116,14 @@ class AttachmentPreviewTest(test_app_api.AppTest):
         url = self.urls[0]
         original = self.api(url)
         failure = subprocess.CompletedProcess(["sips"], 1, "", "cannot read")
-        with mock.patch.object(vision, "_sips", return_value=failure):
+        with mock.patch.object(vision, "_sips", return_value=failure) as sips:
             self.assertEqual(self.api(url + "?preview=120"), original)
-        with mock.patch.object(vision, "_sips", side_effect=subprocess.TimeoutExpired("sips", 5)):
+            sips.assert_called()
+        # The same picture and size again: a failure is not kept, and nobody is left waiting for it.
+        with mock.patch.object(vision, "_sips", side_effect=subprocess.TimeoutExpired("sips", 5)) as sips:
             self.assertEqual(self.api(url + "?preview=120"), original)
+            sips.assert_called()
+        self.assertEqual(vision._preview_running, {})
 
     def test_preview_that_is_not_smaller_serves_the_original(self):
         data = png()

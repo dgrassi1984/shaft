@@ -36,7 +36,7 @@ public final class UXLog: @unchecked Sendable {
         #endif
     }()
     /// Whether the system stops the app behind others: a reply seen on return may be long finished. The Mac app goes on
-    /// following its chat there, so its times stay true.
+    /// following its chat there while the window shows; `stoppedFollowing` says when it does not.
     var pausesInBackground: Bool = {
         #if os(macOS)
         false
@@ -525,6 +525,15 @@ extension UXLog {
             sends[message.mid] = UXSendTiming(instance: instance, started: at,
                                               expectsReply: message.mode != .background, surface: surface,
                                               wasAway: pausesInBackground && backgroundAt != nil)
+        }
+    }
+
+    /// The chat left the screen or its window was covered: what its feed says later was not seen when it happened.
+    func stoppedFollowing(_ instance: String, server: URL) {
+        guard isOn else { return }
+        lock.withLock {
+            guard matches(server) else { return }
+            for (mid, send) in sends where send.instance == instance { sends[mid]?.wasAway = true }
         }
     }
 

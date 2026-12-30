@@ -111,7 +111,10 @@ private struct RemindersList: View {
     var body: some View {
         list
             .sheet(item: $customSnooze) { choice in
-                SnoozeReminderForm(store: store, choice: choice) { customSnooze = nil }
+                SnoozeReminderForm(store: store, choice: choice) {
+                    // A save that ends after its sheet was closed leaves the next one open.
+                    if customSnooze == choice { customSnooze = nil }
+                }
             }
             .onChange(of: notificationSnooze, initial: true) { _, choice in
                 guard let choice else { return }
@@ -620,7 +623,9 @@ private struct SnoozeReminderForm: View {
                     Button("Snooze") {
                         saving = true
                         Task {
-                            let snoozed = await store.snooze(choice.reminder, until: until, firedFor: choice.firedFor)
+                            // After a refusal the list is read again: the next try is for the reminder as it is now.
+                            let current = store.reminders.first { $0.id == choice.reminder.id } ?? choice.reminder
+                            let snoozed = await store.snooze(current, until: until, firedFor: choice.firedFor)
                             saving = false
                             if snoozed { done() }
                         }
