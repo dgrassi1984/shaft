@@ -78,42 +78,38 @@ def merge3(base: str, theirs: str, mine: str) -> tuple[str, list[str]]:
         return mine, []
     if base == mine:
         return theirs, []
-    added, noted, their_new = [], set(), set()
-    if any("[^" in text for text in (base, theirs, mine)):
+    added, their_new = [], {}
+    if "[^" in theirs:
         from .web_md import _merge_footnotes
-        theirs, mine, added, noted, their_new = _merge_footnotes(base, theirs, mine)
+        base, theirs, mine, added, their_new = _merge_footnotes(base, theirs, mine)
     dropped: list[str] = []
     merged = _merge_parts(base.splitlines(keepends=True), theirs.splitlines(keepends=True),
-                          mine.splitlines(keepends=True), dropped, by_line=True, noted=noted, their_new=their_new)
+                          mine.splitlines(keepends=True), dropped, by_line=True, their_new=set(their_new))
+    # A note goes with its last reference: the operator deleted the text it was on.
+    for label, note in their_new.items():
+        ref = f"{REF}{label}{REF_END}"
+        cited = any(f"[^{label}]" in other.casefold() for other in added if other != note)
+        if ref in theirs.casefold() and ref not in merged.casefold() and not cited:
+            added.remove(note)
+            dropped.append(note.strip())
+    merged, *dropped = (_REF.sub(r"[^\1]", text) for text in (merged, *dropped))
     if added:
         from .web_md import _append_footnotes
         merged = _append_footnotes(merged, added)
     return merged, dropped
 
 
-_TOKEN = re.compile(r"\s+|\w+|[^\w\s]")
-
-
-def _merge_tokens(text: str, noted: set[str]) -> list[str]:
-    if not noted or "[^" not in text:
-        return _TOKEN.findall(text)
-    from .web_md import _inline_footnotes
-    tokens = []
-    cursor = 0
-    for start, end, label in _inline_footnotes(text):
-        if label.casefold() in noted:
-            tokens.extend(_TOKEN.findall(text, cursor, start))
-            tokens.append(text[start:end])
-            cursor = end
-    tokens.extend(_TOKEN.findall(text, cursor))
-    return tokens
+# A footnote reference while two texts are merged: one token, and never the same characters in a code block.
+REF, REF_END = "\ue002", "\ue003"
+_REF = re.compile(f"{REF}([^{REF_END}]*){REF_END}")
+_TOKEN = re.compile(rf"{_REF.pattern.replace('(', '(?:')}|\s+|\w+|[^\w\s]")
 
 
 def _merge_parts(base: list[str], theirs: list[str], mine: list[str], dropped: list[str], *,
-                 by_line: bool, noted: set[str], their_new: set[str]) -> str:
+                 by_line: bool, their_new: set[str]) -> str:
     mine_refs = set()
     if their_new and not by_line:
-        mine_refs = {token[2:-1].casefold() for token in mine if token.startswith("[^")}
+        mine_refs = {token[1:-1].casefold() for token in mine if token[0] == REF}
     hunks = []
     for side, parts in enumerate((theirs, mine)):
         for tag, start, end, lo, hi in difflib.SequenceMatcher(None, base, parts, autojunk=False).get_opcodes():
@@ -154,9 +150,9 @@ def _merge_parts(base: list[str], theirs: list[str], mine: list[str], dropped: l
         elif current == original or current == operator:
             merged.extend(operator)
         elif by_line:
-            tokens = [_merge_tokens("".join(parts), noted) for parts in (original, current, operator)]
-            merged.append(_merge_parts(*tokens, dropped, by_line=False, noted=noted, their_new=their_new))
-        elif not their_new:
+            tokens = [_TOKEN.findall("".join(parts)) for parts in (original, current, operator)]
+            merged.append(_merge_parts(*tokens, dropped, by_line=False, their_new=their_new))
+        elif not their_new or not "".join(operator).strip():
             merged.extend(operator)
             dropped.append("".join(current))
         else:
@@ -164,14 +160,14 @@ def _merge_parts(base: list[str], theirs: list[str], mine: list[str], dropped: l
             remaining = []
             kept = set()
             for token in current:
-                label = token[2:-1].casefold() if token.startswith("[^") else ""
+                label = token[1:-1].casefold() if token[0] == REF else ""
                 if label in their_new or label in mine_refs:
                     if label not in mine_refs and label not in kept:
                         merged.append(token)
                     kept.add(label)
                 else:
                     remaining.append(token)
-            operator_text = [token for token in operator if not token.startswith("[^")]
+            operator_text = [token for token in operator if token[0] != REF]
             if not kept or remaining not in (original, operator_text):
                 dropped.append("".join(remaining))
         cursor, i = end, j

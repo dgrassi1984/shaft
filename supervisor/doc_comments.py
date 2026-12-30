@@ -623,8 +623,9 @@ def threads(name: str, doc: str | None = None) -> list[dict]:
             except (docs.Refused, OSError, SystemExit):
                 source = ""
             noted = web_md._noted(source)
-            rendered[target] = ("\n".join(web_md.plain_lines(source)), noted) if noted else ("", noted)
-        text, noted = rendered[target]
+            refs = web_md._scan_footnotes(web_md._footnote_lines(source))[1] if noted else []
+            rendered[target] = ("\n".join(web_md.plain_lines(source)) if noted else "", noted, refs)
+        text, noted, refs = rendered[target]
         if not noted or anchor["exact"] in text:
             continue
         repaired = {**anchor}
@@ -634,7 +635,10 @@ def threads(name: str, doc: str | None = None) -> list[dict]:
                 value, ((start, end, "") for start, end, label in web_md._inline_footnotes(value)
                         if label.casefold() in noted))
         if repaired["exact"] and repaired["exact"] in text:
-            item["anchor"] = repaired
+            # `start` picks among equal matches: near enough without the references before it.
+            before = sum(end - start for start, end, label in refs
+                         if end <= anchor["start"] and label.casefold() in noted)
+            item["anchor"] = {**repaired, "start": anchor["start"] - before}
     return sorted(items, key=lambda t: (t["state"] != "open", int(t["id"][1:])))
 
 

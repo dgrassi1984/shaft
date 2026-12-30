@@ -547,7 +547,7 @@ class AnchorTextTest(CommentsTest):
         with mock.patch.object(docs, "read", wraps=docs.read) as read:
             items = comments.threads("wisp", "plan.md")
         read.assert_called_once_with("wisp", "plan.md")
-        self.assertEqual(items[0]["anchor"], {**legacy, "exact": "Rome fell", "prefix": "Before ", "suffix": " after."})
+        self.assertEqual(items[0]["anchor"], {**legacy, "exact": "Rome fell", "prefix": "Before ", "suffix": " after.", "start": 6})
         self.assertIn(items[1]["anchor"]["exact"], rendered)
         self.assertEqual([item["anchor"] for item in items[2:]], literals)
         self.assertEqual(store.read_bytes(), before)

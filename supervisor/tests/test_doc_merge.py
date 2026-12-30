@@ -64,6 +64,18 @@ class DocMergeTest(unittest.TestCase):
         self.assertEqual(merge3("word.", "word[^a].\n\n[^a]: Other.", "word!"),
                          ("word![^a]\n\n[^a]: Other.\n", []))
 
+    def test_bug_a_new_reference_never_joins_the_paragraph_after_a_deleted_one(self):
+        self.assertEqual(merge3("one.\n\ntwo.\n\nthree.\n", "one.\n\ntwo[^a].\n\nthree.\n\n[^a]: T.\n", "one.\n\nthree.\n"),
+                         ("one.\n\nthree.\n", ["two[^a].\n\n", "[^a]: T."]))
+
+    def test_bug_a_reference_was_added_to_a_code_line_both_sides_changed(self):
+        code = "```\n{}\n```\n\nEnd{}.\n"
+        for old, theirs, mine in (("keep [^1] here", "KEEP [^1] HERE", "changed"), ("a", "[^1]", "[^2]")):
+            merged, dropped = merge3(code.format(old, ""), code.format(theirs, "[^1]") + "\n[^1]: Note.\n",
+                                     code.format(mine, ""))
+            self.assertEqual(merged, code.format(mine, "[^1]") + "\n[^1]: Note.\n")
+            self.assertTrue(dropped)
+
     def test_concurrent_label_collision_renames_only_theirs_live_references(self):
         ticks = chr(96) * 3
         base = f"First[^1].\n\nLast: {chr(96)}[^Same]{chr(96)} and \\[^Same].\n\n{ticks}\n[^Same]\n{ticks}\n"

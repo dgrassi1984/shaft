@@ -651,8 +651,12 @@ def _footnotes(text: str, literals: dict[str, str] | None = None) -> tuple[str, 
     return _replace_spans(text, merge(body_marks, removed)), notes
 
 
-def _merge_footnotes(base: str, theirs: str, mine: str) -> tuple[str, str, list[str], set[str], set[str]]:
-    """Lift new notes out of the line merge and keep mine's labels on collisions."""
+def _merge_footnotes(base: str, theirs: str, mine: str) -> tuple[str, str, str, list[str], dict[str, str]]:
+    """Lift new notes out of the line merge and keep mine's labels on collisions. Returns the three texts with their
+    references as docs.REF tokens, the notes lifted, and theirs of those by label."""
+    from .docs import REF, REF_END
+    if any(mark in text for text in (base, theirs, mine) for mark in (REF, REF_END)):
+        return base, theirs, mine, [], {}
     sources = [_scan_footnotes(_footnote_lines(text)) if "[^" in text else ([], [])
                for text in (base, theirs, mine)]
     existing = {note.label.casefold() for note in sources[0][0]}
@@ -670,7 +674,7 @@ def _merge_footnotes(base: str, theirs: str, mine: str) -> tuple[str, str, list[
     other, ours = first(their_notes), first(my_notes)
     noted = {note.label.casefold() for notes, _ in sources for note in notes}
     if not other:
-        return theirs, mine, [], noted, set()
+        return base, theirs, mine, [], {}
     collisions = [label for label, note in other.items() if label in ours and note.text != ours[label].text]
     if collisions:
         their_refs = list(sources[1][1])
@@ -713,7 +717,14 @@ def _merge_footnotes(base: str, theirs: str, mine: str) -> tuple[str, str, list[
     added = [theirs[note.start:note.end] for note in their_notes]
     added.extend(mine[note.start:note.end] for note in my_notes
                  if (key := note.label.casefold()) not in other or note is not ours[key])
-    return lift(theirs, their_notes), lift(mine, my_notes), added, noted, set(other)
+
+    def tokens(text: str) -> str:
+        return _replace_spans(text, ((start, end, f"{REF}{label}{REF_END}")
+                                     for start, end, label in _scan_footnotes(_footnote_lines(text))[1]
+                                     if label.casefold() in noted))
+
+    return (tokens(base), tokens(lift(theirs, their_notes)), tokens(lift(mine, my_notes)), added,
+            {label: theirs[note.start:note.end] for label, note in other.items()})
 
 
 def _append_footnotes(text: str, notes: list[str]) -> str:
