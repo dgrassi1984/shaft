@@ -607,12 +607,16 @@ def _followed(thread: dict, rows: list[dict], page, diff) -> dict:
             first = None
         elif old["how"] in comment_place.RANK:
             at = comment_place.Span(old["how"], old["a"], old["b"])
+    base = None
+    if made := [i for i, row in enumerate(rows) if row["sha"] == thread["sha"]]:
+        there = page(thread["sha"])
+        if start := comment_place.find(there, anchor):
+            base = (there, start)
     if first is None:
-        made = [i for i, row in enumerate(rows) if row["sha"] == thread["sha"]]
         if made:                                      # the text can have come back later: the version it was made on
             created = datetime.fromisoformat(thread["created"]).astimezone()
             first = next((i for i in reversed(made) if datetime.fromisoformat(rows[i]["at"]) <= created), made[0])
-            at = comment_place.find(page(rows[first]["sha"]), anchor)
+            at = base and base[1]
         if at is None:                                # not kept any more: the last version that still held the words
             for i in range(len(rows) - 1, (first or 0) - 1, -1):
                 if at := comment_place.find(page(rows[i]["sha"]), anchor):
@@ -620,14 +624,16 @@ def _followed(thread: dict, rows: list[dict], page, diff) -> dict:
                     break
         if first is None:
             first = len(rows) - 1
-    known = at is not None or (old.get("sha") == rows[first]["sha"] and old["how"] is None)
+    known = at is not None or base is not None or (old.get("sha") == rows[first]["sha"] and old["how"] is None)
     # Not a row at a time: the walk looks at both ends too
     shas = [rows[i]["sha"] for i in range(first, len(rows))]
-    at = comment_place.follow(at, [page(sha) for sha in shas], anchor, diff)
+    at = comment_place.follow(at, [page(sha) for sha in shas], anchor, diff, base)
     now = page(shas[-1])
     if at is None and not known:                      # never read in a version kept: the client's own search decides
         return {"sha": shas[-1], "page": _digest(now), "how": "unread"}
-    return {"sha": shas[-1], "page": _digest(now), "how": at.how if at else None,
+    # `still`: nothing changed since it was found among its equals; until something does, that search decides too
+    still = at and at.how == "near" and len(shas) == 1
+    return {"sha": shas[-1], "page": _digest(now), "how": at.how if at else None, **({"still": True} if still else {}),
             **({"a": at.a, "b": at.b, **comment_place.shown(now, at)} if at else {})}
 
 
@@ -639,17 +645,24 @@ def _digest(page) -> str:
 def follow(name: str, doc: str, rows: list[dict] | None = None) -> None:
     """Bring the places on a document to its last recorded version, and its copy of the comments with them. `rows`: the
     versions with their texts still there, from doc_history.record, which may be about to drop some."""
+    for _ in range(3):                                # again when a save and a reader followed at the same moment
+        if _follow(name, doc, rows):
+            return
+
+
+def _follow(name: str, doc: str, rows: list[dict] | None) -> bool:
+    """False when another follower wrote some of the places meanwhile, perhaps for an older version."""
     from . import doc_history
     doc = _rel(doc)
     if is_artifact(doc):
-        return
+        return True
     with _store(name) as store:
         items = {tid: t for tid, t in store["threads"].items() if t["doc"] == doc and t.get("anchor")}
     if not items:
-        return
+        return True
     rows = [r for r in (doc_history.rows(name, doc) if rows is None else rows) if r["sha"] != "none"]
     if not rows:
-        return
+        return True
     pages, diffs = {}, {}
 
     def page(sha: str):
@@ -670,19 +683,31 @@ def follow(name: str, doc: str, rows: list[dict] | None = None) -> None:
             found[tid] = _followed(thread, rows, page, diff)
         except Exception as e:                        # noqa: BLE001: one thread stored wrong never costs the others
             core.log(f"{name}: could not follow {tid} on {doc}: {type(e).__name__}: {e}")
-    if not found:
-        return
-    said = False
-    with _store(name, True) as store:
-        for tid, place in found.items():
-            thread = store["threads"].get(tid)
-            if thread is None or thread.get("place") != items[tid].get("place"):
-                continue                              # deleted, or followed by someone else meanwhile
-            before = _place_said(thread)
-            thread["place"] = place
-            said |= thread["state"] == "open" and _place_said(thread) != before
-    if said:
+    # `copy`: the instance's copy does not tell this place yet, also when writing it failed the last time
+    late = {tid for tid, t in items.items() if (t.get("place") or {}).get("copy") is False}
+    alone = True
+    if found:
+        with _store(name, True) as store:
+            for tid, place in found.items():
+                thread = store["threads"].get(tid)
+                if thread is None:
+                    continue
+                if thread.get("place") != items[tid].get("place"):
+                    alone = False
+                    continue
+                before = _place_said(thread)
+                thread["place"] = place
+                if tid in late or (thread["state"] == "open" and _place_said(thread) != before):
+                    place["copy"] = False
+                    late.add(tid)
+    if late:
         sync_copy(name, doc)
+        with _store(name, True) as store:
+            for tid in late:
+                place = (store["threads"].get(tid) or {}).get("place") or {}
+                if place == (found.get(tid) or items[tid].get("place")):
+                    place.pop("copy", None)
+    return alone
 
 
 def settle(name: str, doc: str) -> str:
@@ -707,7 +732,7 @@ def shown_place(thread: dict, sha: str) -> dict:
     """{"place": …} for a client that shows the version `sha`, null when the versions do not tell where the passage is;
     {} when it was not followed to that version, or its words were in none that is kept."""
     place = thread.get("place")
-    if not thread.get("anchor") or not place or place["sha"] != sha or place["how"] == "unread":
+    if not thread.get("anchor") or not place or place["sha"] != sha or place["how"] == "unread" or place.get("still"):
         return {}
     return {"place": {k: place[k] for k in ("how", "exact", "prefix", "suffix", "start")} if place["how"] else None}
 
@@ -721,7 +746,7 @@ def shown_threads(name: str, doc: str, sha: str) -> list[dict]:
 def _place_said(thread: dict) -> str:
     """What the instance is told of a passage whose words changed; empty when they are still there."""
     place, line = thread.get("place"), prompt_text.one_line
-    if not thread.get("anchor") or not place or place["how"] in ("same", "unread"):
+    if not thread.get("anchor") or not place or place["how"] in ("same", "unread") or place.get("still"):
         return ""
     if place["how"] is None:
         return "That text is not in the document any more, and the versions kept do not tell where it was."
@@ -730,7 +755,7 @@ def _place_said(thread: dict) -> str:
     if place["how"] == "removed":
         sides = [f"{word} {line(place[k])}" for word, k in (("after", "before"), ("before", "after")) if place[k]]
         return f"That text was removed since. It was {' and '.join(sides)}."
-    return ("That text is not in the document any more. Its place is only approximate, near "
+    return ("That text changed or moved since. Its place is only approximate, near "
             f"{line(place['exact'])}: check it before you rely on it.")
 
 

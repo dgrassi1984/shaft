@@ -1,6 +1,7 @@
 """A comment stays at its place when the words it was made on are rewritten, moved or removed (comment_place)."""
 from __future__ import annotations
 
+import time
 from unittest import mock
 
 from supervisor import app_api, comment_place as place, doc_comments as comments, doc_history as history, docs
@@ -137,6 +138,53 @@ class FollowTest(Base):
         self.assertEqual(follow("green pear", "- red apple\n- green pear\n- blue plum\n", "- red apple\n- blue plum\n")["how"],
                          "removed")
 
+    def test_a_part_of_a_word_is_not_taken_for_the_word(self):
+        """Bug found in review: with nothing edited, "car" inside "carpet" went to the only whole "car"."""
+        text = "The carpet is red. The car is blue.\n"
+        p = place.page(text)
+        inside, alone = place.find(p, anchor(text, "car")), place.find(p, anchor(text, "car", 1))
+        self.assertEqual((inside.how, place.shown(p, inside)["exact"], place.shown(p, inside)["start"]), ("same", "carpet", 4))
+        self.assertEqual((alone.how, place.shown(p, alone)["start"]), ("same", text.index("car is")))
+        got = follow("car", text, "Before.\n\n" + text)
+        self.assertEqual((got["how"], got["exact"]), ("same", "carpet"))
+
+    def test_one_of_two_equal_paragraphs_deleted_is_never_the_other_with_certainty(self):
+        """Bug found in review: the one left was paired with the deleted one, all around it being reworded too."""
+        text = "# North\n\nApproved\n\n# South\n\nApproved\n\n# End\n"
+        new = "# North\n\n# Southern wing\n\nApproved\n\n# Closing\n"
+        self.assertEqual(follow("Approved", text, new)["how"], "near")
+        self.assertEqual(follow("Approved", text, text + "\nMore.\n")["how"], "same")
+        self.assertEqual(follow("Approved", text, text + "\nMore.\n", nth=1)["start"], text.replace("# ", "").replace("\n\n", "\n").rindex("Approved"))
+
+    def test_the_old_words_written_elsewhere_do_not_take_a_rewritten_place(self):
+        """Bug found in review."""
+        old, new = "Check the soil before each round.", "Feel the earth with a finger first."
+        edited = DOC.replace(old, new)
+        got = follow(old, DOC, edited, edited + "\nFrom the old guide: Check the soil before each round. No longer.\n")
+        self.assertEqual((got["how"], got["exact"]), ("rewritten", new))
+        self.assertEqual(follow(old, DOC, edited, DOC)["how"], "same")
+        self.assertEqual(follow("soil", DOC, DOC.replace("soil", "earth"), DOC)["how"], "same")
+
+    def test_an_emptied_document_has_no_place(self):
+        """Bug found in review: an IndexError at every read."""
+        gone = DOC.replace("Check the soil before each round. ", "")
+        self.assertIsNone(follow("Check the soil before each round.", DOC, gone, ""))
+        self.assertIsNone(follow("Check the soil before each round.", DOC, gone, "\n\n"))
+        self.assertEqual(follow("Check the soil before each round.", DOC, gone, "", DOC)["how"], "same")
+
+    def test_text_that_repeats_itself_does_not_hold_a_save_up(self):
+        """Bug found in review: 48 s and 16 s with the document locked. The ceilings are wide, for a busy machine."""
+        started = time.monotonic()
+        text = "Gardens, bridges and rivers cross the valley again.\n\n" * 4500
+        p = place.page(text)
+        self.assertIsNotNone(place.find(p, {**anchor(text, "v"), "prefix": "", "suffix": ""}))
+        words = " ".join(["one two one three"] * 4000)
+        swapped = " ".join(["two one three one"] * 4000)
+        for a, b in ((words, swapped), (words, "Zero. " + words + " End."), ("- same\n" * 5000 + "- z\n", "- z\n" + "- same\n" * 4900)):
+            old, new = place.page(a), place.page(b)
+            place.step(old, new, place.blocks(old, new), place.Span("same", 5, 9))
+        self.assertLess(time.monotonic() - started, 15)
+
 
 class StoredTest(Base):
     EXACT = "Check the soil before each round."
@@ -255,3 +303,41 @@ class StoredTest(Base):
         b = broker.Broker("wisp", self.base, {}, self.base / "broker.log", root=self.root)
         self.assertTrue(b.call("doc_suggestion", {"doc": "plan.md", "thread": tid, "n": 0, "decision": "accept"})["ok"])
         self.assertIn(f'In its place there is now "{self.NEW}"', (self.root / "notes/comments/plan.md").read_text())
+
+    def test_saves_one_at_a_time_end_as_all_of_them_at_once(self):
+        """The state kept after each save must not know less than the whole history tells."""
+        gone = DOC.replace(self.EXACT + " ", "")
+        self.comment()
+        for text in (gone, DOC.replace(self.EXACT, self.NEW)):
+            self.save(text)
+            shown = self.shown()["place"]
+        self.assertEqual((shown["how"], shown["exact"]), ("rewritten", self.NEW))
+
+    def test_a_copy_that_could_not_be_written_is_written_later(self):
+        self.comment()
+        copy = self.root / "notes/comments/plan.md"
+        comments.sync_copy("wisp", "plan.md")
+        with mock.patch.object(comments, "sync_copy", side_effect=comments.Refused("full")):
+            self.save(DOC.replace(self.EXACT, self.NEW))
+        self.assertNotIn(self.NEW, copy.read_text())
+        self.shown()
+        self.assertIn(self.NEW, copy.read_text())
+        with mock.patch.object(comments, "sync_copy") as again:
+            self.shown()
+        again.assert_not_called()
+
+    def test_a_save_beside_a_reader_that_was_behind(self):
+        """The reader writes an older place while the save follows: the save follows again."""
+        self.comment()
+        real, first = comments._followed, []
+        def slow(thread, *rest):
+            got = real(thread, *rest)
+            if not first:
+                first.append(1)
+                with comments._store("wisp", True) as store:
+                    store["threads"][thread_id]["place"] = {"sha": "older", "page": "", "how": None}
+            return got
+        thread_id = comments.threads("wisp", "plan.md")[0]["id"]
+        with mock.patch.object(comments, "_followed", slow):
+            self.save(DOC.replace(self.EXACT, self.NEW))
+        self.assertEqual(comments.threads("wisp", "plan.md")[0]["place"]["exact"], self.NEW)
