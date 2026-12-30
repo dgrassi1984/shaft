@@ -58,7 +58,7 @@ class RunningCycleCase(unittest.TestCase):
         self.root.mkdir(parents=True)
         (self.root / "config.env").write_text('LLM_BASE_URL="broker"\n')
         self.settles, self.result = [], {}
-        broker = mock.Mock(handoffs=[], config_writes=[], counts={}, begun=True)
+        broker = mock.Mock(handoffs=[], **{"end_calls.return_value": []}, config_writes=[], counts={}, begun=True)
 
         def settle(*a, defer_code=False, **k):
             self.settles.append(defer_code)

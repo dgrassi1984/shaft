@@ -898,6 +898,8 @@ def _pause(name: str, root: Path, kind: str, proc, held: _Held, run: dict, broke
     log(f"{name}: {kind} still preparing, goes on reading — a reply to the operator has the instance; it waits for "
         "the reply before its first model call" if preparing else
         f"{name}: {kind} paused — a reply to the operator needs the instance")
+    if not preparing:
+        _end_calls(name, root, broker)               # one it no longer waited for would write under the reply
     from . import ledger_mirror
     with core.timed_phases(f"{name}: settling the paused {kind} before the reply"):
         try:      # from its own commit on, until it ends: its episode, its promises' source, is not written yet (#21)
@@ -1818,6 +1820,11 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
                      f"{stopped}) before I finished it. What I changed is checked when I next run.")
         os.kill(os.getpid(), stopped)
         return code
+    if held is not None and held.stack is None and not (along is not None and along.on):
+        # Ctrl-C while it had lent the instance to a reply (_pause): what it did was settled before that, and the
+        # instance is the reply's now. A settle here tested, and could put back, what that reply was writing.
+        log(f"{name}: {kind} interrupted while a reply had the instance; what it did was settled before the reply")
+        return code
     log(f"{name}: end {kind} exit={code} broker_calls={broker.counts or {}}")
     unlink_beneath(root, ".tmp/yield")
     _clean_tmp(root)
@@ -1828,6 +1835,7 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
         why = "".join(err_tail).strip()[-1200:] or "(it printed nothing)"
         journal_note(root, f"Supervisor: {kind} failed", f"My {kind} run ended with an error (exit {code}), so it "
                      f"did not complete. What it printed last:\n\n```\n{why}\n```")
+    _end_calls(name, root, broker)
     writes = list(broker.config_writes[run["cseen"]:])
     if along is not None:
         along.enter()                               # Talk was opened as it ended: he does not wait for its settle
@@ -2813,6 +2821,23 @@ def _access(name: str) -> tuple | None:
         return None
 
 
+def _end_calls(name: str, root: Path, broker) -> None:
+    """Before a settle: nothing the reply or run asked its broker for goes on writing under it (Broker.end_calls). The
+    settle follows whatever happens here. What a command put in a session of its own is not looked for: that search can
+    take half a minute (kill.end_left_in), and the operator's next message is waiting."""
+    try:
+        left = broker.end_calls()
+        if not left:
+            return
+        log(f"{name}: {len(left)} call(s) still running when the reply or run that asked for them ended, so stopped")
+        # Which, only where the secrets it was given are taken out again (the mind's scrub, at the settle).
+        journal_note(root, "Supervisor: stopped with my reply or run", "This was still going when what I was doing "
+                     f"ended, so it was stopped: {', '.join(left)}. Files a command had already written are kept and "
+                     "checked with the rest; if I still need it, I run it again.")
+    except Exception as e:
+        log(f"{name}: ending what the reply or run left running failed ({type(e).__name__}: {e})")
+
+
 class Turn:
     """The instance, held for one reply of an open conversation: `with turn():` takes the run lock
     (waiting for another run if needed), and on leaving checks and commits what the reply changed. `shared` (the API's
@@ -2896,6 +2921,8 @@ class Turn:
         main = threading.current_thread() is threading.main_thread()
         old = signal.signal(signal.SIGINT, signal.SIG_IGN) if main else None
         try:
+            if self.broker:
+                _end_calls(self.name, self.root, self.broker)
             handoffs = self.broker.handoffs[self.handoffs_seen:] if self.broker else []
             configured = self.broker.config_writes[self.config_seen:] if self.broker else []
             if self.shared:

@@ -48,7 +48,7 @@ class OpenConversationTest(unittest.TestCase):
 
         fake_proc = mock.Mock(returncode=0)
         fake_proc.poll.return_value = 0
-        broker = mock.Mock(handoffs=[], config_writes=[], counts={})
+        broker = mock.Mock(handoffs=[], **{"end_calls.return_value": []}, config_writes=[], counts={})
         access = mock.Mock(return_value=broker.access)
         with mock.patch.object(runner, "instance_root", return_value=self.sup), \
              mock.patch.object(runner, "PROJECT", Path(__file__).resolve().parents[2]), \
@@ -81,7 +81,7 @@ class OpenConversationTest(unittest.TestCase):
     def test_a_terminal_talk_ends_when_what_the_instance_may_use_changed(self):
         """Bug guarded: a terminal talk keeps one process, so a folder no longer shared stayed readable until it was
         closed. Each of its replies also has limits of its own."""
-        broker = mock.Mock(handoffs=[], config_writes=[], counts={})
+        broker = mock.Mock(handoffs=[], **{"end_calls.return_value": []}, config_writes=[], counts={})
         turn = runner.Turn("shaft", self.sup, "talk")
         turn.broker, broker.access = broker, ({}, set(), {})
         with mock.patch.object(runner, "_snapshot", return_value={}), mock.patch.object(runner, "_reconcile"), \

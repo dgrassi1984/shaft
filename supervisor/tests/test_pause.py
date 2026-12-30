@@ -133,7 +133,7 @@ class SupervisorSideTest(unittest.TestCase):
         root.mkdir(parents=True)
         settles, deferred = [], []
         (root / "config.env").write_text('LLM_BASE_URL="broker"\n')
-        broker = mock.Mock(handoffs=[], config_writes=[], counts={}, begun=True)   # at work: paused, never started over
+        broker = mock.Mock(handoffs=[], **{"end_calls.return_value": []}, config_writes=[], counts={}, begun=True)   # at work: paused, never started over
         cmd = [sys.executable, "-c", FAKE_CYCLE]
         env = {"SHAFT_DEADLINE": f"{time.time() + 600:.0f}"}
         result, during = {}, {}
@@ -213,7 +213,7 @@ class StillPreparingTest(unittest.TestCase):
 
         def launch(*a, **k):   # each start has a launch of its own: a reply's launch replaces the sandbox profile
             out["launches"] += 1
-            return (mock.Mock(handoffs=[], config_writes=[], counts={}, begun=False),
+            return (mock.Mock(handoffs=[], **{"end_calls.return_value": []}, config_writes=[], counts={}, begun=False),
                     [sys.executable, "-c", PREPARING_CYCLE], {})
         with mock.patch.object(runner, "SUP_DIR", sup), mock.patch.object(runner, "API_TALKS", sup / "api.json"), \
              mock.patch.object(runner.core, "SUP_DIR", sup), \
@@ -379,7 +379,7 @@ class LivelyChatTest(unittest.TestCase):
         sup, root = project / ".supervisor", project / "instances" / "shaft"
         root.mkdir(parents=True)
         (root / "config.env").write_text('LLM_BASE_URL="broker"\n')
-        broker = mock.Mock(handoffs=[], config_writes=[], counts={}, begun=False)
+        broker = mock.Mock(handoffs=[], **{"end_calls.return_value": []}, config_writes=[], counts={}, begun=False)
         model = SlowModel(delay=0)
         self.addCleanup(model.close)
         asked = []

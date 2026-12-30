@@ -733,6 +733,14 @@ class ChatMarked(Exception):
 GCHAT_ERROR_ROOM = 100
 
 
+class Late(RuntimeError):
+    """A call went on after the reply, or run, that made it had ended: what it would still write is not written."""
+
+
+_late = threading.RLock()       # held to start a command or write what is gated, and to end them all (Broker.end_calls)
+_asked_in: contextvars.ContextVar[int | None] = contextvars.ContextVar("asked_in", default=None)   # Broker.era of a call
+
+
 def _gchat_capped(result: dict) -> dict:
     """Ruling R23, the one choke point for the Chat tools' output: a result is cut at gchat.PAGE_CHARS, an error at
     PAGE_CHARS less GCHAT_ERROR_ROOM, at its end, ending `[cut at 6,000 characters]`. Past 6,000 characters the
@@ -1926,6 +1934,7 @@ class Broker:
                 self._reply(404, {"ok": False, "error": "not found"})
 
             def do_POST(self):
+                asked_in = broker.era      # first of all: what comes before the tool can wait, and its reply may end meanwhile
                 if not self._authorised():
                     return
                 if self.path != "/tools/record":
@@ -1934,9 +1943,11 @@ class Broker:
                 from . import cloudllm, ledger
                 token = ledger.charges.set(broker._project_charges)
                 source = cloudllm.usage_source.set(broker.usage_source())
+                era = _asked_in.set(asked_in)
                 try:
                     return self._post()
                 finally:
+                    _asked_in.reset(era)
                     cloudllm.usage_source.reset(source)
                     ledger.charges.reset(token)
 
@@ -2195,7 +2206,62 @@ class Broker:
     def port(self) -> int:
         return self.server.server_address[1] if self.server else 0
 
+    era = 0                     # one more at each end of a reply or run (end_calls)
+
+    def _over(self) -> bool:
+        """Whether the reply or run this call is for has ended."""
+        return (era := _asked_in.get()) is not None and era != self.era
+
+    @contextlib.contextmanager
+    def _still_asked(self, done=None):
+        """To start a command, or write what the gate checks: never once the reply that asked for it has ended. `done`:
+        the call (_goes_on) that is over once this is written."""
+        with _late:
+            if self._over():
+                raise Late("the reply or run that asked for this has ended; nothing was done")
+            yield
+            self.__dict__.get("_going", {}).pop(done, None)
+
+    def end_calls(self) -> list[str]:
+        """Before what a reply or run changed is settled, end what it left running here, and say what that was (each once,
+        also what `stop` ended). Its agent waits 120 s for a tool and a Stop does not wait at all, but a `run` goes on for
+        up to 300 s, and it is this process's child, not the agent's: it wrote the instance's code while the next run's
+        gate tested it, and that newer version was put back (runner._check_kept, _put_back). A command is stopped, never
+        waited for: the operator's next message is waiting. A coding handoff goes on, and applies nothing."""
+        from .gate import STOP_GRACE_S, stop_group
+        with _late:
+            self.era += 1
+            going = self.__dict__.setdefault("_going", {})
+            ended = self.__dict__.setdefault("_ended", [])
+            commands = {p: what for p, what in going.items() if isinstance(p, subprocess.Popen)}
+            for key in [k for k in going if k not in commands]:
+                ended.append(going.pop(key))
+        for proc in commands:                       # all of them first: they share one grace
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGTERM)
+        until = time.monotonic() + STOP_GRACE_S
+        for proc, what in commands.items():         # each known until it is gone: interrupted here, `stop` ends the rest
+            stop_group(proc, max(0.0, until - time.monotonic()))
+            with _late:
+                going.pop(proc, None)
+                ended.append(what)
+        with _late:
+            self._ended = []
+        return ended
+
+    @contextlib.contextmanager
+    def _goes_on(self, key, what: str):
+        going = self.__dict__.setdefault("_going", {})
+        with _late:
+            going[key] = what
+        try:
+            yield
+        finally:
+            with _late:
+                going.pop(key, None)
+
     def stop(self) -> None:
+        self._ended = self.end_calls()               # said by the settle that follows
         if (stop := getattr(self, "_ledger_stop", None)) is not None:
             stop.set()
             self._ledger_stop = None
@@ -3863,9 +3929,16 @@ class Broker:
             resource.setrlimit(resource.RLIMIT_FSIZE, (RUN_MAX_FILE_BYTES, RUN_MAX_FILE_BYTES))
 
         started = time.monotonic()
-        proc = subprocess.Popen(sandbox.wrap(Path(prof), ["/bin/zsh", "-f", "-c", command]), cwd=workdir, env=env,
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                start_new_session=True, preexec_fn=limits)
+        going = contextlib.ExitStack()
+        try:
+            with self._still_asked():
+                proc = subprocess.Popen(sandbox.wrap(Path(prof), ["/bin/zsh", "-f", "-c", command]), cwd=workdir, env=env,
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        text=True, start_new_session=True, preexec_fn=limits)
+                going.enter_context(self._goes_on(proc, "the command `" + " ".join(command.split())[:120] + "`"))
+        except BaseException:
+            os.unlink(prof)
+            raise
         try:
             out, err = proc.communicate(timeout=timeout_s)
             status = f"exit {proc.returncode}"
@@ -3878,7 +3951,10 @@ class Broker:
         finally:
             from .gate import stop_group
             stop_group(proc)   # and on every other way out: nothing it put in the background outlives it (B9)
+            going.close()
             os.unlink(prof)
+        if self._over():
+            status = f"stopped, as the reply or run that asked for it ended or paused ({status})"
         _shutil.rmtree(home / ".cache", ignore_errors=True)
         return self._run_result(root, f"{status} · {time.monotonic() - started:.1f} s",
                                 [("stdout", out or "")] + ([("stderr", err)] if err else []))
@@ -3948,12 +4024,16 @@ class Broker:
         if len(task.strip()) < 20:
             raise ValueError("describe the task: what to change and why")
         try:
-            r = coder.delegate(self.root, self.name, task)
-        except coder.CoderError as e:
+            with self._goes_on(key := object(), "a coding handoff (nothing of it is applied)"):
+                r = coder.delegate(self.root, self.name, task, lambda: self._still_asked(key))
+        except (coder.CoderError, Late) as e:
+            if self._over():                         # not one of the next reply's two
+                raise
             self.handoffs.append({"task": task, "applied": False, "error": str(e)})
             raise
         r["task"] = task
-        self.handoffs.append(r)
+        if not self._over():
+            self.handoffs.append(r)
         lines = [f"{'APPLIED' if r['applied'] else 'NOT applied'} — {r['model']}, ${r['usd']:.2f}",
                  f"files: {', '.join(r['files']) or '(none)'}", f"summary: {r['summary']}"]
         if r.get("error"):
@@ -4024,7 +4104,8 @@ class Broker:
             if os.path.lexists(self._root() / save_as):
                 raise ValueError(f"{save_as} already exists: save to a new path, check it, then replace the file "
                                  "with run")
-            safe_write_bytes(self._root(), save_as, r.stdout)
+            with self._still_asked():
+                safe_write_bytes(self._root(), save_as, r.stdout, exclusive=True)
             lines = r.stdout.count(b"\n")
             return (f"saved {save_as}: {path} as it was after {commit} ({len(r.stdout)} bytes, {lines} lines). "
                     "Nothing else was changed.")
@@ -4498,7 +4579,8 @@ class Broker:
         if secret and secret.encode() in raw:
             raw = raw.replace(secret.encode(), b"[your key]")
         self._new_file(rel, "save_to")
-        safe_write_bytes(self._root(), rel, raw)
+        with self._still_asked():
+            safe_write_bytes(self._root(), rel, raw, exclusive=True)
         return f"{head}\n\nsaved {rel}: {len(raw)} bytes, sha256 {hashlib.sha256(raw).hexdigest()}"
 
     def _secret_set(self, name: str, value: str, hosts, header: str = "Authorization", scheme: str = "Bearer") -> str:
@@ -4565,7 +4647,7 @@ class Broker:
         key, value = str(key).strip(), str(value)
         new = config_set_line(key, value)
         path = contained(self._root(), "config.env")
-        with config_lock(path):                      # the operator may be writing it too (shaft config, the web UI)
+        with config_lock(path), self._still_asked():     # the operator may be writing it too (shaft config, the web UI)
             text = safe_read(self._root(), "config.env", "")
             old = config_line(text, key)
             safe_write(self._root(), "config.env", config_with(text, key, new))
