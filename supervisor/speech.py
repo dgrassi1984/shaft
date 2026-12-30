@@ -59,6 +59,7 @@ ZONOS_TONES = {
     "urgent": {"mood.arousal": 1.5, "delivery.tempo": 0.2, _LIVELY: 2},
     "calm": {"emotions.serene": 3, _LIVELY: 4},
     "sorry": {"emotions.sad": 4, "delivery.tempo": -0.3, _LIVELY: 3},
+    "ironic": {"mood.valence": 1.5, "mood.arousal": -1.5, "delivery.conversational": 2, "delivery.tempo": -0.4},
 }
 ZONOS_STRONG = {       # "[tone: happy strong]"
     "happy": {"emotions.happy": 2.2, _LIVELY: 5}, "warm": {"emotions.content": 3, _LIVELY: 6},
@@ -67,9 +68,13 @@ ZONOS_STRONG = {       # "[tone: happy strong]"
     "urgent": {"mood.arousal": 2.2, "delivery.tempo": 0.2, _LIVELY: 4},
     "calm": {"emotions.serene": 4.5, _LIVELY: 5},
     "sorry": {"emotions.sad": 6, "delivery.tempo": -0.3, _LIVELY: 3},
+    "ironic": {"mood.valence": 1.5, "mood.arousal": -2, "delivery.conversational": 2.5, "delivery.tempo": -0.6, _LIVELY: -4},
 }
 ZONOS_LEAN = {"emphasis_nv_nodur.emphasis": 4.8, "mood.arousal": 1.2}     # on the word an instance leans on
 TURN_PAUSE_S = 0.22    # before a sentence whose tone differs from the last one's
+PAUSES_S = {"short": 0.5, "long": 1.1}     # where an instance asks for one
+FEW_WORDS = 3          # before a pause: with "…" after them ZONOS often says nothing at all, with a comma seldom
+TRIES = 3              # a stretch it said nothing for, as it does with one word now and then, is asked for again
 CATALOGUE = {
     f"server:{engine}:{name}": {
         "identifier": f"server:{engine}:{name}", "name": f"{name.replace('_', ' ').title()} ({label})",
@@ -637,7 +642,7 @@ def pcm16(raw):
 
 
 class SegmentPause:
-    """Keep at most one short pause at a language switch, on the preceding segment."""
+    """Keep a short tail at a language switch, or trim both sides of an explicit pause."""
 
     def __init__(self, rate, first, last):
         self.first = first
@@ -646,6 +651,18 @@ class SegmentPause:
         self.limit = rate * SWITCH_PAUSE_MS // 1000 * 2
         self.pending = []
         self.partial = b""
+        self.onset = b""
+        self.onset_limit = 0
+        self.voiced = False
+
+    def marked(self, rate, before, after, sentence_pause=False):
+        if sentence_pause:
+            self.started = False
+        if before or after and self.first:      # no silence before the first words either: they come sooner
+            self.first = False
+            self.onset_limit = rate * 30 // 1000 * 2
+        if after:
+            self.limit = 0
 
     def feed(self, pcm):
         pcm = self.partial + pcm
@@ -653,7 +670,7 @@ class SegmentPause:
         self.partial, pcm = pcm[end:], pcm[:end]
         if not pcm:
             return
-        if self.started and self.last:
+        if self.started and self.last and self.voiced:
             yield pcm
             return
 
@@ -662,13 +679,24 @@ class SegmentPause:
             samples.byteswap()
         end = next((len(samples) - i for i, x in enumerate(reversed(samples))
                     if abs(x) >= SILENCE_THRESHOLD), 0) * 2
+        self.voiced = self.voiced or end > 0
+        if self.started and self.last:
+            yield pcm
+            return
         if not end:
             if self.started or self.first:
                 self.pending.append(pcm)
+            elif self.onset_limit:
+                self.onset = (self.onset + pcm)[-self.onset_limit:]
             return
         start = 0
         if not self.started and not self.first:
             start = next(i for i, x in enumerate(samples) if abs(x) >= SILENCE_THRESHOLD) * 2
+            if self.onset_limit:
+                onset = (self.onset + pcm[:start])[-self.onset_limit:]
+                if onset:
+                    yield onset
+                self.onset = b""
         self.started = True
         # A quiet run followed by speech belongs to the segment, including the first segment's lead.
         yield from self.pending
@@ -704,13 +732,60 @@ def speaker_ids(rows):
     return matches
 
 
+def _word_places(text: str) -> dict[tuple[str, int], tuple[int, int]]:
+    places, seen = {}, {}
+    for m in re.finditer(r"[^\W_]+", text):
+        word = m[0].lower()
+        count = seen.get(word, 0)
+        places[word, count] = m.span()
+        seen[word] = count + 1
+    return places
+
+
 def lean_at(said, text: str) -> tuple[int, int] | None:
     """Where in the sentence is the word leant on (tones.Said.lean)."""
-    if not said or not said.lean:
-        return None
-    word, before = said.lean
-    places = [m.span() for m in re.finditer(r"[^\W_]+", text) if m[0].lower() == word]
-    return places[before] if before < len(places) else None
+    return _word_places(text).get(said.lean) if said and said.lean else None
+
+
+def pauses_at(said, text: str) -> dict[int, str]:
+    """Where to cut the sentence, after the word and any punctuation attached to it."""
+    cuts = {}
+    if said and said.pauses:
+        places = _word_places(text)
+        for word, before, kind in said.pauses:
+            if span := places.get((word, before)):
+                end = span[1]
+                while end < len(text) and not (text[end].isspace() or text[end].isalnum()):
+                    end += 1
+                cuts[end] = kind
+    return cuts
+
+
+def _stretches(parts, cuts):
+    """Keep the original offsets, folding a pause at a language boundary into that boundary."""
+    pending = iter(sorted(cuts.items()))
+    cut = next(pending, None)
+    at = 0
+    for i, (lang, part) in enumerate(parts):
+        stop = at + len(part)
+        last_word_end = next((stop - j for j, char in enumerate(reversed(part)) if char.isalnum()), at)
+        ends = {}
+        while cut and cut[0] <= stop:
+            end, kind = cut
+            cut = next(pending, None)
+            if end > at:
+                end = stop if end >= last_word_end else end
+                if (end < stop or i < len(parts) - 1) and ends.get(end) != "long":
+                    ends[end] = kind
+        start = at
+        for end, kind in ends.items():
+            stretch = part[start - at:end - at]
+            if any(char.isalnum() for char in stretch):
+                yield lang, stretch, kind
+                start = end
+        if start < stop:
+            yield lang, part[start - at:], None
+        at = stop
 
 
 def steering(said, part: str, lean: tuple[int, int] | None = None, rewrite=lambda text: text) -> dict:
@@ -794,10 +869,22 @@ class Zonos(Manager):
             raise Unavailable("The ZONOS speaker is missing from its catalogue.")
         language = ZONOS_LANGUAGES[name][1]
         parts = segments(text) if language == "it" else [(language, text)]
+        stretches = list(_stretches(parts, pauses_at(said, text)))
         previous_rate = None
-        turned = not (said and said.turn)      # the pause before another tone was given, or there is none
+        lead = max(TURN_PAUSE_S if said and said.turn else 0, PAUSES_S.get(said.before, 0) if said else 0)
+        after_pause = False
         lean, at = lean_at(said, text), 0
-        for i, (lang, part) in enumerate(parts):
+
+        def send(pcm):
+            nonlocal lead, heard
+            if lead:        # with the voice, so that a pause alone never passes for audio
+                emit((rate, bytes(2 * round(rate * lead))))
+                lead = 0
+            if not done.is_set():
+                emit((rate, pcm))
+                heard = True
+
+        for i, (lang, part, kind) in enumerate(stretches):
             here = lean and at <= lean[0] < at + len(part) and (lean[0] - at, lean[1] - at)
             at += len(part)
             if done.is_set():
@@ -808,48 +895,53 @@ class Zonos(Manager):
                 if lang != "it":
                     lang = "en_us"
             rewrite = (lambda text: respell(prepare(text), "zonos")) if lang == "it" else (lambda text: text)
-            body = json.dumps({"text": rewrite(part), "stream": True, "format": "pcm", "language": lang,
+            spoken = rewrite(part)
+            if kind and part.rstrip().rstrip("\"'”’)]}»").rstrip()[-1:].isalnum():
+                spoken = spoken.rstrip() + ("," if len(re.findall(r"[^\W_]+", part)) <= FEW_WORDS else "…")
+            body = json.dumps({"text": spoken, "stream": True, "format": "pcm", "language": lang,
                                "speaker_embedding_id": speakers[name],
                                **steering(said, part, here, rewrite)})
-            conn = self._connect(port)
-            try:
-                conn.request("POST", "/v2/generate", body, {"Content-Type": "application/json"})
-                with conn.getresponse() as response:
-                    if response.status != 200:
-                        raise Unavailable(f"The ZONOS server refused generation (HTTP {response.status}).")
-                    rate = int(response.headers.get("X-Sample-Rate", "44100"))
-                    if rate <= 0 or (previous_rate is not None and rate != previous_rate):
-                        raise Unavailable("The ZONOS server returned an invalid sample rate.")
-                    previous_rate = rate
-                    level = Leveler(rate, bool(said and said.later))
-                    pause = SegmentPause(rate, i == 0, i == len(parts) - 1)
-                    tail = b""
-                    while raw := response.read1(65536):
-                        if done.is_set():   # closing the connection stops this generation
-                            return
-                        raw = tail + raw
-                        end = len(raw) - len(raw) % 4
-                        if end:
-                            for pcm in pause.feed(pcm16(level.feed(raw[:end]))):
+            heard = False
+            for _ in range(TRIES):
+                conn = self._connect(port)
+                try:
+                    conn.request("POST", "/v2/generate", body, {"Content-Type": "application/json"})
+                    with conn.getresponse() as response:
+                        if response.status != 200:
+                            raise Unavailable(f"The ZONOS server refused generation (HTTP {response.status}).")
+                        rate = int(response.headers.get("X-Sample-Rate", "44100"))
+                        if rate <= 0 or (previous_rate is not None and rate != previous_rate):
+                            raise Unavailable("The ZONOS server returned an invalid sample rate.")
+                        previous_rate = rate
+                        level = Leveler(rate, after_pause or bool(said and said.later))
+                        pause = SegmentPause(rate, i == 0, i == len(stretches) - 1)
+                        pause.marked(rate, after_pause, kind, bool(lead))
+                        tail = b""
+                        while raw := response.read1(65536):
+                            if done.is_set():   # closing the connection stops this generation
+                                return
+                            raw = tail + raw
+                            end = len(raw) - len(raw) % 4
+                            if end:
+                                for pcm in pause.feed(pcm16(level.feed(raw[:end]))):
+                                    if done.is_set():
+                                        return
+                                    send(pcm)
+                            tail = raw[end:]
+                        if tail or proc.poll() is not None:
+                            raise Unavailable("The ZONOS audio stream ended unexpectedly.")
+                        if not done.is_set():
+                            for pcm in (*pause.feed(pcm16(level.finish())), *pause.finish()):
                                 if done.is_set():
                                     return
-                                if not turned:        # with the voice, so that a pause alone never passes for audio
-                                    emit((rate, bytes(2 * round(rate * TURN_PAUSE_S))))
-                                    turned = True
-                                emit((rate, pcm))
-                        tail = raw[end:]
-                    if tail or proc.poll() is not None:
-                        raise Unavailable("The ZONOS audio stream ended unexpectedly.")
-                    if not done.is_set():
-                        for pcm in (*pause.feed(pcm16(level.finish())), *pause.finish()):
-                            if done.is_set():
-                                return
-                            if not turned:
-                                emit((rate, bytes(2 * round(rate * TURN_PAUSE_S))))
-                                turned = True
-                            emit((rate, pcm))
-            finally:
-                conn.close()
+                                send(pcm)
+                finally:
+                    conn.close()
+                if pause.voiced or done.is_set():
+                    break
+            if kind and heard and not done.is_set():
+                emit((rate, bytes(2 * round(rate * PAUSES_S[kind]))))
+            after_pause = kind is not None
 
     def audio(self, proc, name, text, check, said=None):
         # HTTP reads block. Keep them on a separate thread so the request can notice a disconnect or a stall

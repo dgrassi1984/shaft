@@ -961,10 +961,11 @@ Italian server voices switch to English synthesis for clear English clauses whil
 ### Emotion in the voice
 
 With a ZONOS voice, an instance chooses how it says each sentence of a spoken reply: happy, warm, curious, puzzled, firm,
-urgent, calm or sorry. It begins the sentence with a mark such as `[tone: happy]`, or `[tone: happy strong]` when the
-moment calls for it, and leans on a word by putting it between asterisks. A sentence without a mark is said in a lively
-ordinary voice, and a short pause comes where the tone changes. The instance is also told to write for the ear: one thing
-per sentence, in the words of someone talking.
+urgent, calm, sorry or ironic. It begins the sentence with `[tone: happy]`, or `[tone: happy strong]` when the moment
+calls for it. It leans on a word by putting it between asterisks. A plain sentence is said in a lively voice, and a
+short pause comes where the tone changes. In a spoken reply, `[pause: short]` or `[pause: long]` adds half a second or
+1.1 seconds of silence before the next words. The instance is also told to write for the ear: one thing per sentence,
+in the words of someone talking.
 
 The supervisor (`supervisor/tones.py`) takes the marks and the asterisks out before the reply is shown, streamed or saved,
 and remembers how each sentence is said. When an app asks for that sentence's audio, the server finds it from the text, so
