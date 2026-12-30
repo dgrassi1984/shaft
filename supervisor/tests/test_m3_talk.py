@@ -81,6 +81,38 @@ class ReplyFirstTest(InstanceFixture, unittest.TestCase):
                 seen = self.respond(replies, advance=[elapsed] * len(replies))
                 self.assertTrue(all(tools for _, tools in seen))
 
+    def test_a_reply_that_keeps_repeating_a_call_still_answers(self):
+        """Bug guarded: the third identical call ended the reply, and the operator got no answer (2026-12-30)."""
+        act = Reply("", tool_calls=[tool("append_file", {"path": "notes/shed.md", "content": "x\n"})])
+        seen = self.respond([act, act, act, Reply("The door is painted.")])
+        self.assertEqual(seen[-1][1], [])                                    # words only
+        self.assertIn("Answer now in words", seen[-1][0][-1]["content"])
+        self.view.turn_end.assert_called_once_with(4, "answer")
+        # the model session that answered without tools is not the one the next message goes on in
+        self.assertTrue(self.box.reply_plan["cut"] and self.box.reply_plan["repeating"])
+        self.assertEqual((self.root / "notes" / "shed.md").read_text(), "x\n")
+
+    def test_a_note_read_again_and_again_to_edit_it_is_given_each_time(self):
+        """Bug guarded: a script reading a note it had read got "(not run again)" in place of the note."""
+        (self.root / "notes").mkdir(exist_ok=True)
+        (self.root / "notes" / "shed.md").write_text("paint the door\n")
+        read = Reply("", tool_calls=[tool("read_file", {"path": "notes/shed.md"})])
+        seen = self.respond([read, read, read, Reply("Done.")])
+        given = [m["content"] for m in seen[-1][0] if m["role"] == "tool"]
+        self.assertEqual([g.startswith("paint the door\n") for g in given], [True] * 3)
+        self.assertNotIn("(not run", "".join(given))
+        self.assertTrue(seen[-1][1])                                         # its tools are still there
+
+    def test_only_tools_that_read_run_again(self):
+        from shaft import loopguard
+        from shaft.tools import BUILTINS, STATE_CHANGING
+        from supervisor import broker
+        named = {t["function"]["name"] for t in BUILTINS} | {"search_corrections"} | set(broker.SPECS)
+        self.assertEqual(loopguard.READS - named, set())                     # a renamed tool is refused again unseen
+        acts = STATE_CHANGING | {t for group in (broker.CALENDAR_WRITE_TOOLS, broker.REMARKABLE_WRITE_TOOLS,
+                                                broker.APPLE_REMINDERS_WRITE_TOOLS) for t in group}
+        self.assertEqual(loopguard.READS & acts, set())
+
     def test_a_running_answer_is_never_cut_at_the_time_budget(self):
         text = "An answer that finishes after the budget. " * 200
         seen = self.respond([Reply(text)], advance=[90])

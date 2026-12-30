@@ -871,6 +871,14 @@ def _note(ev: dict) -> str | None:
     return None
 
 
+def no_answer(ended: dict) -> str:
+    """Explain why the reply stopped before answering."""
+    if ended.get("ended_by") == "repeating":
+        return ("I stopped before I could answer: I kept making the same request and got nowhere. "
+                "Ask me again, or tell me what to do differently.")
+    return "I stopped before I could answer: I ran out of steps. Ask me to go on."
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "shaft-api/1"
     reply_queue = ReplyQueue()
@@ -1604,6 +1612,11 @@ class Handler(BaseHTTPRequestHandler):
                     narrated()
                 if t == "turn_end":
                     ended = ev
+                    if step and ev.get("ended_by") == "repeating":   # said before a call that was not run: no answer
+                        narrated()
+                        if working:
+                            event(type="said", text=working)
+                            working = ""
                     if step:
                         event(type="step_end", answer=True)
                     content, step = step, []
@@ -1640,7 +1653,7 @@ class Handler(BaseHTTPRequestHandler):
                 if stream:
                     self.wfile.write(_chunk(cid, model, {"content": "".join(step)}))
             if not content and not error and ended and ended.get("ended_by") not in (None, "answer"):
-                content = [f"(no answer: the reply stopped after {ended.get('steps')} steps — {ended['ended_by']})"]
+                content = [no_answer(ended)]
                 if stream:
                     self.wfile.write(_chunk(cid, model, {"content": content[0]}))
             spent = self._timed(model, title, talk_id, channel, timing, answered=bool(content) and not error,

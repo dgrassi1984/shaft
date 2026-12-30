@@ -183,7 +183,7 @@ class RepeatGuardTest(unittest.TestCase):
         return out, box, fake, root
 
     def test_an_identical_call_in_a_row_is_not_run_and_the_third_ends_the_reply(self):
-        same = {"tool_calls": [("list_files", {"path": "."})]}
+        same = {"tool_calls": [("append_file", {"path": "notes/a.md", "content": "x"})]}   # it acts: never run twice
         out, box, fake, _ = self.loop([same, same, same, same, {"content": "never reached"}])
         self.assertEqual(out.ended_by, "repeating")
         self.assertEqual(len(fake.requests), 3)                       # not a fourth model call

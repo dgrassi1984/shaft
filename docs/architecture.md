@@ -1046,7 +1046,14 @@ The scheduler uses the battery's night window. It runs the exam every `SHAFT_MEM
 
 ### Repeated actions and effect measurement
 
-The shared template `shaft/agent.py` loop keeps its exact-call repeat guard and adds an effect guard,
+The shared template `shaft/agent.py` loop has an exact-call repeat guard. The same call straight after itself
+runs again when its tool only reads and costs nothing (`loopguard.READS`; an `http_request` only with GET or HEAD), and returns the
+real result: a plan's model writes scripts that use what a tool returns, so a refusal there breaks the script. It is a
+loop once the result has stayed the same `SAME_READ_LIMIT` times, or after `READ_AGAIN_LIMIT` times whatever it
+returns. Any other call is never run twice in a row, and the third ends the work. A cycle then gets one turn to call
+`finish_cycle`, a conversation one turn without tools to answer the operator. A sleep ends, and is run again once.
+
+The loop also has an effect guard,
 configured by `LOOP_GUARD` and `LOOP_EFFECT_ROUNDS`. Its target table lives in `shaft/loopguard.py`:
 lexical paths, URL host/path without query parameters, query words with case/punctuation/request filler removed,
 a shell command's program and subcommand, or a plugin/tool name. This groups cosmetic variants, not arbitrary
