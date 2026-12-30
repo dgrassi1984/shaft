@@ -134,7 +134,7 @@ def strings(value) -> list[str]:
 def _json(text: str) -> list[str] | None:
     """The strings of a JSON text, or of one value to a line; None: it is neither."""
     pairs = lambda items: [part for item in items for part in item]   # noqa: E731 — a key given twice keeps both
-    for parts in ([text], [line for line in text.split("\n") if MAY_HOLD.search(line)]):      # a line without one is not read
+    for parts in ([text], [line for line in re.split(r"[\r\n]+", text) if MAY_HOLD.search(line)]):      # a line without one is not read
         if not parts:
             continue
         try:
@@ -207,9 +207,9 @@ def without(value):
         return [without(v) for v in value]
     if not isinstance(value, str) or not held_in(value):
         return value
-    for sep, parts in (("", [value]), ("\n", value.split("\n"))):       # JSON, or one value to a line: each string by itself
+    for parts in ([value], re.split(r"([\r\n]+)", value)):       # JSON, or one value to a line: each string by itself
         try:
-            return sep.join(_left_out(json.loads(p, object_pairs_hook=_Pairs, parse_int=_Number,
+            return "".join(_left_out(json.loads(p, object_pairs_hook=_Pairs, parse_int=_Number,
                                                  parse_float=_Number)) if MAY_HOLD.search(p) else p for p in parts)
         except RecursionError:       # too deep to write again: as it is, for as plain text its strings would run together
             return value

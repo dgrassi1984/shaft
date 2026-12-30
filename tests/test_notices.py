@@ -337,6 +337,7 @@ class SavedNoticesTest(unittest.TestCase):
                      f"[... truncated, 9 chars total; saved to a. {mine}]",
                      f'{card}\n- 2026-01-02 10:00 · goal "{mine}\n{cards.AGAIN}',
                      (apart := json.dumps(["[unexpected: error (", mine, "); you expected: nothing" + " stated about this]"])) + '\n"one\u2028two"',
+                     f"{apart}\r0", f"{apart}\r\n0",
                      f'[{apart},{"[" * 600}{"]" * 600},"{notices.REPEATED_STOP}"]',
                      f"[... truncated, 9 chars total; could not save output: {mine}]"):
             with self.subTest(text[-90:]):
@@ -359,6 +360,9 @@ class SavedNoticesTest(unittest.TestCase):
         text = f'{{"{notices.REPEATED_STOP}": 1.50, "{notices.REPEATED_SKIPPED}": 1e999, "n": 10000000000000000000001}}'
         left = notices.without(text)
         self.assertEqual(len(json.loads(left)), 3)
+        for end in ("\n", "\r", "\r\n"):                # one value to a line, however the lines end
+            self.assertEqual(notices.added(f'0{end}"[... 500 more' + ' chars]"'), "[... 500 more" + " chars]")
+            self.assertEqual(notices.without(f'0{end}"{notices.REPEATED_STOP}"{end}'), f'0{end}"{notices.LEFT_OUT}"{end}')
         for number in ("1.50", "1e999", "10000000000000000000001"):
             self.assertIn(number, left)
 
