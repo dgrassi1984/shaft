@@ -46,7 +46,7 @@ import time
 import urllib.parse
 from datetime import datetime
 
-from . import apns, group_context, meetings, order, page_seen, screen, speakers, tabs, thread_groups, ux_log, web
+from . import apns, core, group_context, meetings, order, page_seen, screen, speakers, tabs, thread_groups, ux_log, web
 from .core import NAME_RE, log
 from .web import Request, Response
 from .watch import CONFIG_KEYS, MODES
@@ -183,6 +183,8 @@ def route(req: Request) -> Response:
         return _route(req)
     except Refusal as e:
         return e.response
+    except core.ToolSettingsError as e:
+        return error(409, "refused", str(e))
     except (Exception, SystemExit) as e:          # SystemExit: core.instance_root's way to say an instance is gone
         log(f"app api: {req.method} {req.path} failed: {type(e).__name__}: {e}")
         return error(500, "internal", f"{req.path} failed: {type(e).__name__}: {e}")
@@ -3135,6 +3137,8 @@ def _set_settings(req: Request, n: str) -> Response:
             or field not in (*CONFIG_FIELDS, "cloud_cap", "channel", "wake_on_messages")
             or not all(_setting_shape(field, data[k]) for k in ("value", "expect"))):
         raise Refusal(400, "bad_request", "Send one field, its value and its expect value, with the setting's type.")
+    if field not in CONFIG_FIELDS:
+        core._read_tool_settings(n)
     cfg = core.instance_config(n)
     current = _settings(n, cfg)
     if current[field]["value"] != data["expect"]:
@@ -3989,6 +3993,7 @@ def _set_access(req: Request, n: str) -> Response:
             raise Refusal(409, "refused", "The browser is shared by every instance and reached from inside run: there "
                                           f"is none to take back from {n} alone (only turning off its run tool would, "
                                           "which also stops it running its own code).")
+        core._read_tool_settings(n)
         if not browser.version():
             ok, said = actions.run_now(["browser", "install"], BROWSER_INSTALL_S, who=who)
             if not ok:
