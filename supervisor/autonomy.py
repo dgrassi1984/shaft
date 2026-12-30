@@ -702,6 +702,17 @@ UPDATE_QUIET_S = 5 * 60         # a queued update starts this long after the ope
 UPDATE_QUIET_MAX_S = 30 * 60    # but waits no longer than this for it, counted from when it was asked for
 
 
+def talked(name: str) -> None:
+    """The operator has just written to the instance with no reply under way (its next cycle reads it): an exchange like
+    the others for in_conversation. Never raises: the message is already delivered."""
+    try:
+        folder = SUP_DIR / "replying" / name
+        folder.mkdir(parents=True, exist_ok=True)
+        os.utime(folder)
+    except OSError as e:
+        log(f"{name}: message from the operator not noted for a queued update: {e}")
+
+
 def in_conversation(name: str, now: float | None = None) -> bool:
     """Whether the instance's queued update still waits for the operator to have finished with it: an update holds the
     instance for minutes, and one that started 18 s after a reply made his next message wait 2 min 14 s (2026-12-30).

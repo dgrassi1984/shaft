@@ -323,7 +323,7 @@ def cmd_update(names: list[str]) -> int:
     Untracked files are safe: the merge refuses to overwrite one and the rollback never touches one.
 
     A busy instance's update is queued, not refused: the scheduler runs it once the instance is idle and the operator
-    has not talked with it for a few minutes (autonomy.in_conversation), before its next wake (autonomy.update_jobs). Retrying by hand lost the race to the next cycle, which starts
+    has not talked with it for a few minutes (autonomy.in_conversation), before its next wake after that (autonomy.update_jobs). Retrying by hand lost the race to the next cycle, which starts
     as soon as the last one ends (2026-10-25). Every outcome is also logged, since a queued run has no terminal.
     If only held on-code files are dirty, the update stays queued until they settle; wakes continue meanwhile.
 
@@ -335,6 +335,8 @@ def cmd_update(names: list[str]) -> int:
         root = instance_root(name)
         try:
             with run_lock(name, wait=False, kind="update"):
+                if runner.waiting_replies(name):   # it came as this one started: it would wait minutes for the gate
+                    raise Busy(name)
                 runner._commit_outside_config(name, root, [])
                 runner._commit_outside_drive(name, root)
                 dirty = git_wt(root, "status", "--porcelain", "--untracked-files=no").stdout.rstrip()
@@ -450,7 +452,7 @@ def cmd_update(names: list[str]) -> int:
             set_update_queued(name, True)
             log(f"{name}: update queued — busy ({busy_with(name)})")
             print(f"{name} is busy ({busy_with(name)}): update queued. The scheduler runs it once {name} is "
-                  f"idle and you have not talked with it for 5 minutes (30 at most), before its next wake; the outcome is in the supervisor log and `shaft status`.")
+                  f"idle and you have not talked with it for 5 minutes (30 at most); the outcome is in the supervisor log and `shaft status`.")
     return worst
 
 
