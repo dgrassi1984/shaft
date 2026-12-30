@@ -133,7 +133,7 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     /// A reset during a call: the microphone's owner is told once the graph runs again.
     private var lossUntold = false
     private var speed = VoiceSpeed.normal
-    private var resetHandlers: [@Sendable () -> Void] = []
+    private var resetHandlers: [@Sendable (Int) -> Void] = []
     /// How much of what plays is left in the microphone; nil without echo cancellation or without a microphone.
     private let echo: EchoMeter?
     static let repairLimit = 3
@@ -152,6 +152,8 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     private var resumedAt: TimeInterval?
     /// The one-minute try: a start during a call fails instead of resuming, as voice mode's does.
     var refusesToResume = false
+    /// Tests: how many tries to run again after a reset fail.
+    var failingRestarts = 0
     /// Tests: stands in for the input node of a silent graph, whose echo cancellation is on or off.
     var cancellationForTests: (isOn: @Sendable () -> Bool, turnOn: @Sendable () -> Void)?
     /// Tests: runs between seeing the engine run and queueing a piece of speech on it, under the lock.
@@ -230,8 +232,8 @@ public final class VoiceAudioGraph: @unchecked Sendable {
 
     /// `handler` runs each time the engine was made anew: nothing queued on the players from before will play, and no
     /// completion of theirs can be waited for.
-    /// Gives `resets` as it was then: each later one is told.
-    func addResetHandler(_ handler: @escaping @Sendable () -> Void) -> Int {
+    /// Gives `resets` as it was then: each later one is told, with its own number (another may have come since).
+    func addResetHandler(_ handler: @escaping @Sendable (Int) -> Void) -> Int {
         lock.withLock {
             resetHandlers.append(handler)
             return resetCount
@@ -272,6 +274,10 @@ public final class VoiceAudioGraph: @unchecked Sendable {
             if running && !interrupted && engine.isRunning { return nil }
             // Stopped by its owner, or called, since the reset: that stands.
             if why == .reset && (!running || interrupted) { return nil }
+            if why == .reset && failingRestarts > 0 {
+                failingRestarts -= 1
+                throw VoiceAudioError.engineFailed("the audio services are not back")
+            }
             if refusesToResume && interrupted { throw VoiceAudioError.engineFailed("the audio was interrupted") }
             try activateSession()
             #if os(iOS)
@@ -473,7 +479,7 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     func mediaServicesReset() {
         let old = nodesLock.withLock { nodes }     // let go at the end, outside the locks: its last callbacks may be running
         defer { withExtendedLifetime(old) {} }
-        let (count, handlers, resumes): (Int, [@Sendable () -> Void], Bool) = lock.withLock {
+        let (count, handlers, resumes): (Int, [@Sendable (Int) -> Void], Bool) = lock.withLock {
             let fresh = Nodes()
             Self.set(speed, on: fresh.speed)
             nodesLock.withLock {
@@ -506,7 +512,7 @@ public final class VoiceAudioGraph: @unchecked Sendable {
                 }
             }
         }
-        for handler in handlers { handler() } // after the start: what they say next has an engine to play on
+        for handler in handlers { handler(count) } // after the start: what they say next has an engine to play on
         // What was said meanwhile is lost: the microphone's owner listens afresh, after the call if there is one.
         if !lock.withLock({ lossUntold }) { reportMicrophoneLost() }
     }

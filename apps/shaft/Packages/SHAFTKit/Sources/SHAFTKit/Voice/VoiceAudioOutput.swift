@@ -99,9 +99,9 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     }
 
     private func followResets() {
-        let before = graph.addResetHandler { [weak self] in
+        let before = graph.addResetHandler { [weak self] count in
             guard let self else { return }
-            queue.async { self.beginAnew() }
+            queue.async { self.beginAnew(count) }
         }
         queue.sync { resets = max(resets, before) }          // a reset since may have been told already
     }
@@ -109,9 +109,11 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     /// The system restarted its audio services: what was on the player went with it, and the synthesizer is as dead as the
     /// engine. Waiting for either would hold every later sentence back. The sentence under way ends there, lost; those not
     /// begun yet are rendered again. A new generation: whatever the old engine, synthesizer or server request still sends is late.
-    private func beginAnew() {                              // told once the new engine runs, or cannot
-        guard graph.resets > resets else { return }
-        resets = graph.resets
+    /// Told once the new engine runs, or cannot. `count` is that reset's own number: after another one the engine is not
+    /// running yet, and what waits would be tried on it and lost, so it stays stale until that one is told.
+    private func beginAnew(_ count: Int) {
+        guard count > resets else { return }
+        resets = count
         generation += 1
         onPlayer.removeAll()
         graph.dropSpeech()

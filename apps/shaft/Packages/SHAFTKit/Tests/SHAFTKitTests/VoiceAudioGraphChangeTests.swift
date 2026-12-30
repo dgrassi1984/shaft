@@ -259,6 +259,32 @@ final class VoiceAudioGraphChangeTests: XCTestCase {
         XCTAssertEqual(speech.position?.fraction, 1)
     }
 
+    /// Found in review: told of the first of two resets, it took the count of the second, whose engine was not running yet:
+    /// what waited was tried on it and lost.
+    func testTheSentenceWaitingIsSaidAfterTwoResetsCloseTogether() async throws {
+        let graph = VoiceAudioGraph(silent: true), told = Events()
+        defer { graph.stop() }
+        _ = graph.addResetHandler { [weak graph] count in          // told before the speech is
+            guard count == 1, let graph else { return }
+            graph.failingRestarts = 2                              // the second engine runs after 0.9 s
+            Thread.detachNewThread { graph.mediaServicesReset() }
+            while graph.resets < 2 { Thread.sleep(forTimeInterval: 0.01) }
+        }
+        let speech = EngineSpeechOutput(graph: graph)
+        speech.speak(id: 1, text: "This sentence is long enough to be under way when the audio services restart.",
+                     onStart: { _ in told.add("start 1") }, onFinish: { _ in told.add("finish 1") })
+        let began = await eventually { told.values == ["start 1"] }
+        XCTAssertTrue(began)
+        speech.speak(id: 2, text: "And this one follows.", onStart: { _ in told.add("start 2") },
+                     onFinish: { _ in told.add("finish 2") })
+        graph.mediaServicesReset()
+        XCTAssertEqual(graph.resets, 2)
+        let said = await eventually { told.values.last == "finish 2" }
+        XCTAssertTrue(said)
+        XCTAssertEqual(told.values, ["start 1", "finish 1", "start 2", "finish 2"], "one end each")
+        XCTAssertEqual(speech.position?.lost, [1], "the second one was really played")
+    }
+
     /// Found in review: one made before the resets were followed stayed in use, dead, after a reset right then.
     func testTheSynthesizerIsMadeWhenNeededAndAnewAfterAReset() async throws {
         let graph = VoiceAudioGraph(silent: true), told = Events()
