@@ -318,6 +318,27 @@ class KeptPromptTest(unittest.TestCase):
                 self.assertEqual(first["facts.md"], "")                      # not there when the prompt was written
                 self.assertEqual(second, first)                              # nor has the model been shown it since
 
+    def test_what_was_written_just_after_the_prompt_was_read_is_told_with_the_next_message(self):
+        """Bug guarded (review of #622): the kept prompt's sources were read after it, so a change in between was taken
+        for shown, and the next reply could write the file whole without it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            for folder in ("self", "memory", "inbox"):
+                (root / folder).mkdir()
+            state, held, facts, write = State(root), {}, root / "memory/facts.md", prompts.system_prompt
+            cfg = config.load(root, environ={"LLM_BASE_URL": "http://127.0.0.1:1/v1", "LLM_MODEL": "codex/x"})
+
+            def written_after(*a, **k):
+                text = write(*a, **k)
+                facts.write_text("- [2026-12-30 10:00] The orchard has nine rows\n")
+                return text
+            with mock.patch.dict(os.environ, {"SHAFT_ROOT": str(root)}, clear=True):
+                with mock.patch.object(prompts, "system_prompt", side_effect=written_after):
+                    self.assertNotIn("nine rows", talk._answer_prompt(cfg, state, tools.Toolbox(root), {}, held))
+                held["open"] = "s1"
+                talk._answer_prompt(cfg, state, tools.Toolbox(root), {}, held)
+                self.assertIn("nine rows", talk._turn_context(cfg, state, "t1", held))
+
     def test_what_only_a_lost_session_was_told_is_not_known_any_more(self):
         """Bug guarded (review): the version told in a message outlived the model session that had read it."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -358,9 +379,7 @@ class KeptPromptTest(unittest.TestCase):
 
     def test_the_supervisor_finds_the_word_in_this_code(self):
         from supervisor import runner
-        for root, knows in ((Path(talk.__file__).parents[1], True), (Path("/nowhere"), False)):
-            with mock.patch.object(runner, "instance_root", return_value=root):
-                self.assertIs(runner.knows_beside("ada"), knows)
+        self.assertIn(runner.BESIDE_TYPED, Path(background.__file__).read_bytes())
 
     def test_what_the_operator_wants_of_me_is_in_the_prompt_at_once(self):
         with mock.patch("shaft.prompts.drive", side_effect=lambda root: (root / "self/drive.md").read_text()

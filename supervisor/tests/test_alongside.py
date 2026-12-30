@@ -387,7 +387,9 @@ class SettleBesideTest(unittest.TestCase):
         episodes = self.root / "memory/episodes"
         episodes.mkdir(parents=True, exist_ok=True)
         old = {"ts": "2026-01-01T10:00:00", "kind": "talk", "tools": [{"tool": "run", "args": "{}"}]}
-        rows = [old, {"ts": now.isoformat(timespec="seconds"), "kind": "talk", "tools": tools}]
+        asked, at = {"kind": "talk", "talk_id": "t1", "role": "user"}, now.isoformat(timespec="seconds")
+        answered = [] if tools is None else [{"ts": at, "kind": "talk", "talk_id": "t1", "role": "assistant", "tools": tools}]
+        rows = [old, {"ts": at, **asked}, *answered]
         (episodes / f"{now:%Y-%m-%d}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
         with mock.patch.object(gate, "run_tests", return_value=(not broken, "FAIL: test_x\n" if broken else "ok")) as tests, \
                 mock.patch.object(webpush, "notify") as sent:
@@ -424,6 +426,51 @@ class SettleBesideTest(unittest.TestCase):
     def test_nobody_is_told_of_a_failure_that_was_the_cycles_alone_or_of_none(self):
         self.assertEqual(self.both_change_code([{"tool": "read_file", "args": '{"path": "' + self.REPLYS + '"}'}]), [])
         self.assertEqual(self.told(), "")
+
+    def test_a_write_that_was_refused_is_not_said_to_be_the_replys(self):
+        for result in ("ERROR: not written", "(repeat: not run)"):
+            call = {"tool": "write_file", "args": json.dumps({"path": self.REPLYS}), "result": result}
+            with self.subTest(result=result):
+                self.assertEqual(runner._replies_wrote(self.wrote(call), datetime.now() - timedelta(minutes=1)), (set(), False))
+        self.assertEqual(runner._replies_wrote(self.wrote({"tool": "run", "result": "ERROR: timed out"}),
+                                               datetime.now() - timedelta(minutes=1)), (set(), True))
+
+    def wrote(self, call) -> Path:
+        folder = self.root / "memory/episodes"
+        folder.mkdir(parents=True, exist_ok=True)
+        now = datetime.now()
+        (folder / f"{now:%Y-%m-%d}.jsonl").write_text("[" * 200000 + '"talk"\n' + json.dumps(         # one no parser takes
+            {"ts": now.isoformat(timespec="seconds"), "kind": "talk", "role": "assistant", "tools": [call]}) + "\n")
+        return self.root
+
+    def test_a_stopped_reply_leaves_no_log_and_is_said_as_perhaps(self):
+        """Bug guarded (review): a reply stopped after it wrote has no assistant row, and nobody was told."""
+        self.assertIn("may have changed", self.both_change_code(None)[0]["body"])
+        self.assertIn("a reply that was stopped", self.told())
+
+    def test_a_secret_that_failed_the_tests_is_not_in_what_is_said(self):
+        """Bug guarded (review): a file's name can hold the secret itself."""
+        with mock.patch.object(runner, "_tell") as tell, mock.patch("supervisor.webpush.notify") as sent, \
+                mock.patch.object(runner, "log") as log:
+            root = self.wrote({"tool": "run", "result": "ok"})
+            runner._tell_undone("kiln", root, datetime.now() - timedelta(minutes=1), [],
+                                {"files": ["plugins/sk-hidden/main.py"], "secret": True})
+        tell.assert_called_once()
+        for call in (tell, sent, log):
+            self.assertNotIn("sk-hidden", str(call.call_args_list))
+
+    def test_only_approved_code_says_it_knows_of_a_cycle_beside(self):
+        """Bug guarded (review of #623): a cycle's own untested edit let another go on beside code that did not know."""
+        path = self.root / "shaft/background.py"
+        path.parent.mkdir(exist_ok=True)
+        with mock.patch.object(runner, "instance_root", return_value=self.root):
+            path.write_text("# older\n")
+            snapshots.git(self.root, "add", "-f", "shaft/background.py")
+            snapshots.git(self.root, "commit", "-qm", "older")
+            path.write_text('BESIDE_TYPED = "beside_typed"\n')
+            self.assertFalse(runner.knows_beside("kiln"))
+            snapshots.git(self.root, "commit", "-qam", "newer")
+            self.assertTrue(runner.knows_beside("kiln"))
 
     def test_nobody_is_told_when_all_of_it_is_kept(self):
         self.assertEqual(self.both_change_code([{"tool": "run", "args": "{}"}], broken=False), [])

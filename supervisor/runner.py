@@ -1966,28 +1966,44 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
         return settled
 
 
+REPLIES_READ_MAX = 64 * 1024 ** 2       # a day's episodes past this are not read while the operator may be waiting
+
+
 def _replies_wrote(root: Path, since: datetime | None) -> tuple[set[str], bool]:
-    """The files my replies since `since` say they wrote with a file tool, and whether one also ran something that can
-    write any file (their episodes' tool logs)."""
-    files, any_file = set(), False
+    """The files my replies since `since` wrote with a file tool, and whether one may have written any other: it ran a
+    command, or was stopped and left no log of its tools (their episodes)."""
+    files, any_file, open_replies = set(), False, set()
     for rel in list_beneath(root, "memory/episodes"):
         if since is None or not rel.endswith(".jsonl") or rel[:10] < since.strftime("%Y-%m-%d"):
             continue
+        if os.lstat(root / "memory/episodes" / rel).st_size > REPLIES_READ_MAX:
+            any_file = True
+            continue
         for line in safe_read(root, f"memory/episodes/{rel}", "", errors="replace").splitlines():
+            if '"talk"' not in line:
+                continue
             try:
                 row = json.loads(line)
-                if row.get("kind") != "talk" or datetime.fromisoformat(row["ts"]).astimezone() < since.replace(microsecond=0).astimezone():
+                at = datetime.fromisoformat(row["ts"]).astimezone()
+                if row.get("kind") != "talk" or at < since.replace(microsecond=0).astimezone():
                     continue
+                if row.get("role") == "user":
+                    open_replies.add(row.get("talk_id"))
+                    continue
+                open_replies.discard(row.get("talk_id"))
                 for call in row.get("tools") or []:
-                    if call["tool"] in ("run", "delegate_coding"):
+                    result = str(call.get("result") or "")
+                    if result.startswith(("(not run)", "(repeat: not run)")):
+                        continue
+                    if call["tool"] in ("run", "delegate_coding"):            # one that failed may have written too
                         any_file = True
-                    elif call["tool"] in ("write_file", "append_file"):       # its arguments may be cut in the log
+                    elif call["tool"] in ("write_file", "append_file") and not result.startswith("ERROR"):    # its arguments may be cut in the log
                         path = re.search(r'"path":\s*("(?:[^"\\]|\\.)*")', str(call.get("args") or ""))
                         files |= {str(Path(json.loads(path[1])))} if path else set()
                         any_file = any_file or path is None
-            except (ValueError, KeyError, TypeError, AttributeError):
+            except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
                 continue
-    return files, any_file
+    return files, any_file or bool(open_replies)
 
 
 def _tell_undone(name: str, root: Path, since: datetime | None, left: list[dict], outcome: dict) -> None:
@@ -1996,27 +2012,32 @@ def _tell_undone(name: str, root: Path, since: datetime | None, left: list[dict]
     undone = set(outcome.get("files") or [])
     try:
         files, any_file = _replies_wrote(root, since)
-    except (OSError, UnsafePath) as e:
+    except Exception as e:                           # what they wrote is the instance's file: never the settle's end
         log(f"{name}: what its replies wrote could not be read ({type(e).__name__}: {e})")
         files, any_file = set(), True
     mine = sorted(files & undone) + sorted({w["key"] for w in left} & set(outcome.get("lines") or []))
     unsure = sorted(undone - files) if any_file else []
     if not mine and not unsure:
         return
-    what = ", ".join(mine) or "perhaps " + ", ".join(unsure)
-    log(f"{name}: undone with its cycle's changes, though a reply may have said it was done: {what}")
+    if outcome.get("secret"):                        # it held a secret, which may be in a file's name
+        mine, unsure = (["part of my code"], []) if mine else ([], ["part of my code"])
+    log(f"{name}: undone with its cycle's changes, though a reply may have said it was done: "
+        f"{', '.join(mine)}{'; perhaps ' + ', '.join(unsure) if unsure else ''}")
     _tell(name, root, "what I changed while answering the operator was put back",
           "The tests failed on what my cycle and my replies to the operator changed together, so all of it was put back. "
           + (f"My replies had changed {', '.join(mine)}. " if mine else "")
-          + (f"A command I ran in a reply may also have changed {', '.join(unsure)}. " if unsure else "")
+          + (f"A command I ran in a reply, or a reply that was stopped, may also have changed {', '.join(unsure)}. "
+             if unsure else "")
           + "If I told the operator it was done, it no longer is. I look at what was asked in that conversation, do it "
             "again without what failed, and tell the operator how it went."
           + (f" A copy of what was put back is in {outcome['mine']}." if outcome.get("mine") else ""))
     from . import webpush
+    which = " and ".join(filter(None, (", ".join(mine), "perhaps " + ", ".join(unsure) if unsure else "")))
+    which = "" if outcome.get("secret") else f" ({which})"
     try:
         webpush.notify({"title": f"{name}: a change was put back", "url": "/overview", "tag": f"undone-{name}",
-                        "body": (f"The tests failed, so what it changed while answering you ({what}) was put back with its "
-                                 "own work. It was asked to do it again.")[:300]})
+                        "body": f"The tests failed, so what it {'' if mine else 'may have '}changed while answering you was "
+                                f"put back with its own work. It was asked to do it again.{which}"[:300]})
     except Exception as e:
         log(f"{name}: push to the operator failed ({type(e).__name__}: {e})")
 
@@ -2203,7 +2224,8 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
             gate_held.log_run(name, "re-gated" if regating else result, files, why, failing, test_log, held,
                               result if regating else "")
             if outcome is not None:
-                outcome.update(result=result, why=why, failing=failing, mine=mine, files=list(touched), lines=list(back))
+                outcome.update(result=result, why=why, failing=failing, mine=mine, files=list(touched), lines=list(back),
+                               secret=getattr(test_log, "secret_leak", False))
             if held and not regating:
                 text = (f"held: the gate's baseline is red — {why}. My change to {', '.join(touched)} did not fail "
                         "it; it was taken off my code and held, not lost, and it will be re-gated automatically "
@@ -2978,11 +3000,13 @@ WARM_END_S = 5               # how long a quiet process has to leave on its own 
 
 
 def knows_beside(name: str) -> bool:
-    """Whether the instance's code is made for a typed reply and a cycle at once. Its template is merged while it is
-    idle, so a cycle running now has the code that is there now."""
+    """Whether the instance's approved code, what its runs start from, is made for a typed reply and a cycle at once. Its
+    template is merged while it is idle, so a running cycle has it too; an edit of its own not tested yet does not count."""
+    from . import baseline
     try:
-        return BESIDE_TYPED.decode() in safe_read(instance_root(name), "shaft/background.py", "", errors="replace")
-    except (OSError, UnsafePath):
+        return BESIDE_TYPED in (baseline.approved_file(name, instance_root(name), "shaft/background.py") or b"")
+    except Exception as e:                                     # its cycle pauses, as for one that does not know
+        log(f"{name}: its approved code could not be read, so its cycle pauses for this reply: {type(e).__name__}: {e}")
         return False
 
 
