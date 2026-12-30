@@ -256,6 +256,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        // A second quit while the first is put off comes straight here, asking nothing (measured, macOS 27): what is being
+        // saved still gets a few seconds, unless the question is up, which it answers.
+        leavingNow = true
+        let end = ContinuousClock.now + .seconds(5)
+        while quitting, !quitAsks, .now < end { RunLoop.main.run(mode: .default, before: .now + 0.05) }
+        if quitting { finishQuit() }
         model.session?.store?.flushDrafts()
         UXApp.presence(false)
         UXLog.shared.flush()
@@ -325,6 +331,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var quitting = false
     private var macQuits = false
     private var quitAsks = false
+    private var leavingNow = false
 
     private var holding: [PageGuard] {
         (state.store == nil ? [] : state.tabs.holding) + PageCloseDelegate.holding
@@ -335,7 +342,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         guard let event = NSAppleEventManager.shared().currentAppleEvent else { return false }
         let key = AEKeyword(kAEQuitReason)
         guard let why = event.attributeDescriptor(forKeyword: key) ?? event.paramDescriptor(forKeyword: key) else { return false }
-        return [kAEShutDown, kAERestart, kAEReallyLogOut].contains { OSType($0) == why.typeCodeValue || OSType($0) == why.enumCodeValue }
+        return [kAEQuitAll, kAEShutDown, kAERestart, kAEReallyLogOut].contains { OSType($0) == why.typeCodeValue || OSType($0) == why.enumCodeValue }
     }
 
     /// Text typed is saved and talk finished first, then a recording's file (review 2026-11-27: a quit left an .m4a without
@@ -345,11 +352,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         model.session?.store?.flushDrafts()
         if Self.askedByMac { macQuits = true }
-        if quitting {
-            guard macQuits else { return .terminateCancel }     // already on its way
-            if quitAsks { NSApp.abortModal() }
-            return .terminateLater
-        }
+        if quitting { return .terminateLater }                  // already on its way
         guard VoiceScreenModel.hasWorkForQuit || !holding.isEmpty else {
             finishQuit()
             return .terminateNow
@@ -363,9 +366,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                     }
                 },
                 late: String(localized: "The last changes are not saved yet."),
-                attended: { [self] in !macQuits }, ask: { [self] in quitsAnyway(losing: $0) })
+                attended: { [self] in !macQuits && !leavingNow }, ask: { [self] in quitsAnyway(losing: $0) })
             if goes {
-                if VoiceScreenModel.hasWorkForQuit { await VoiceScreenModel.closeForQuit() }
+                if VoiceScreenModel.hasWorkForQuit {
+                    await VoiceScreenModel.closeForQuit(within: .seconds(macQuits ? 3 : 10))
+                }
                 finishQuit()
             }
             quitting = false

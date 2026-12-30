@@ -9,7 +9,7 @@ public enum QuitReview {
         public var name: String
         /// Saves what the page holds and closes it to typing; why something would be lost, nil: nothing would.
         public var settle: @MainActor () async -> String?
-        /// The app stays: the page takes typing again.
+        /// The app stays: the page takes typing again. Called again when one still settling is done, which closes it.
         public var reopen: @MainActor () -> Void
 
         public init(name: String, settle: @escaping @MainActor () async -> String?,
@@ -26,22 +26,30 @@ public enum QuitReview {
                            attended: @MainActor () -> Bool, ask: @MainActor ([String]) -> Bool) async -> Bool {
         let end = ContinuousClock.now + limit
         var held = pages()
-        var lost = await settle(held, until: end, late: late)
-        if lost.isEmpty, !held.isEmpty {
-            // Again: one with nothing to save may have been written in while another was saved.
+        let outcome = Outcome()
+        var lost = await settle(held, until: end, late: late, outcome)
+        if !held.isEmpty {
+            // Again: one with nothing to save may have been written in while another was saved, or could not be.
             held = pages()
-            lost = await settle(held, until: max(end, .now + .seconds(1)), late: late)
+            lost = await settle(held, until: max(end, .now + .seconds(1)), late: late, outcome)
         }
         if lost.isEmpty || !attended() || ask(lost) { return true }
+        outcome.stays = true
         held.forEach { $0.reopen() }
         return false
     }
 
-    private static func settle(_ pages: [Page], until end: ContinuousClock.Instant, late: String) async -> [String] {
+    private final class Outcome { var stays = false }
+
+    private static func settle(_ pages: [Page], until end: ContinuousClock.Instant, late: String,
+                               _ outcome: Outcome) async -> [String] {
         final class Answers { var given: [Int: String?] = [:] }
         let answers = Answers()
         for (n, page) in pages.enumerated() {
-            Task { answers.given.updateValue(await page.settle(), forKey: n) }
+            Task {
+                answers.given.updateValue(await page.settle(), forKey: n)
+                if outcome.stays { page.reopen() }
+            }
         }
         while answers.given.count < pages.count, .now < end { try? await Task.sleep(for: .milliseconds(20)) }
         return pages.enumerated().compactMap { n, page in

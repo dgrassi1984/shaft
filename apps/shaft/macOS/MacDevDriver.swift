@@ -891,7 +891,9 @@ enum MacDevDriver {
         case "quitask":
             // A quit while a tab holds something: the app stays and asks. `quit` ends the run whatever is open.
             guard state.tabs.holds else { return log("quitask: no tab holds anything") }
-            NSApp.terminate(nil)
+            // From the run loop, as a menu's: asked from a task, a quit that is put off waits for that very task.
+            RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
+            try? await Task.sleep(for: .seconds(1))
             log("quitask: still running")
         case "tab":
             tab(rest, state: state)
@@ -1388,7 +1390,7 @@ enum MacDevDriver {
         case "quit":
             log("done")
             for tab in state.tabs.model.tabs { state.tabs.pageGuard(tab.id).holds = { false } }
-            NSApp.terminate(nil)
+            RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
         case "place":
             // What the sidebar's Meetings or Reminders row, or a chat's, shows in the detail pane (the rows are SwiftUI
             // buttons a script cannot press).

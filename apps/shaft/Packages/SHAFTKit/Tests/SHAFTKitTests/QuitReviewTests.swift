@@ -101,4 +101,30 @@ struct QuitReviewTests {
         #expect(got.quits && got.asked.isEmpty)
         #expect(!first.unsaved && first.settled == 2)
     }
+
+    /// The bug: with another page stuck there was no second look, and what was typed meanwhile was lost without a word.
+    @Test func writtenInWhileAnotherIsStuckIsSavedToo() async {
+        let first = Fake("a"), stuck = Fake("b", unsaved: true)
+        stuck.stuck = true
+        let typing = Task {
+            while stuck.settled == 0 || first.settled == 0 { await Task.yield() }
+            first.type()
+        }
+        let got = await quit([first, stuck], limit: .milliseconds(100), answer: true)
+        await typing.value
+        #expect(got.quits && got.asked == [["b: still saving"]])
+        #expect(!first.unsaved)
+        stuck.stuck = false
+    }
+
+    /// The bug: a page that closed only after Don't Quit stayed closed to typing.
+    @Test func aPageThatClosesAfterTheAnswerIsOpenedAgain() async {
+        let slow = Fake("a", unsaved: true)
+        slow.stuck = true
+        let got = await quit([slow], limit: .milliseconds(100))
+        #expect(!got.quits)
+        slow.stuck = false
+        for _ in 0..<200 where slow.unsaved || !slow.open { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(!slow.unsaved && slow.open)
+    }
 }

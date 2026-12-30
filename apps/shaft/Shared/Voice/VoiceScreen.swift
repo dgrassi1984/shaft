@@ -336,9 +336,9 @@ final class VoiceScreenModel {
 
     static var hasWorkForQuit: Bool { current != nil || !pendingSessions.isEmpty }
 
-    static func closeForQuit() async {
+    static func closeForQuit(within limit: Duration = .seconds(10)) async {
         let active = current?.session
-        await VoiceSession.waitForQuit(timeout: .seconds(10), closing: {
+        await VoiceSession.waitForQuit(timeout: limit, closing: {
             if let model = current {
                 if model.closed { await model.stopping?.value } else { await model.close() }
             }
