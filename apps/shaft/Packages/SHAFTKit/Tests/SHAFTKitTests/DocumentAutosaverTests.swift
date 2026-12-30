@@ -36,7 +36,15 @@ struct DocumentAutosaverTests {
         let saver = DocumentAutosaver(text: server.text, sha: "s0", retryDelay: .milliseconds(10)) { mine, base in
             try server.save(mine, base)
         }
-        saver.apply = { editor.text = $0; editor.applied.append($0) }
+        saver.apply = { text, read in
+            if let typed = editor.typedBeforeSwap { editor.text = typed; editor.typedBeforeSwap = nil }
+            await editor.duringSwap?()
+            guard editor.text == read, !editor.composing else { return false }
+            editor.text = text
+            editor.applied.append(text)
+            if let typed = editor.typedAfterSwap { editor.text += typed; editor.typedAfterSwap = nil }
+            return true
+        }
         saver.current = { editor.text }
         return saver
     }
@@ -44,6 +52,11 @@ struct DocumentAutosaverTests {
     final class Editor {
         var text: String
         var applied: [String] = []
+        /// What the operator makes of the text after it was read, before a newer version is put in; what they add right after.
+        var typedBeforeSwap: String?
+        var typedAfterSwap: String?
+        var duringSwap: (@MainActor () async -> Void)?
+        var composing = false
         init(_ text: String) { self.text = text }
     }
 
@@ -82,11 +95,7 @@ struct DocumentAutosaverTests {
         let autosaver = saver(server, editor: editor)
         server.instanceWrites("instance\n")
         editor.text = "ONE\n"
-        autosaver.current = {
-            // The operator keeps typing while the first save is on its way.
-            if server.sent.count == 1, editor.text == "ONE\n" { editor.text = "ONE more\n" }
-            return editor.text
-        }
+        editor.typedBeforeSwap = "ONE more\n"                      // while the first save is on its way
         autosaver.edited("ONE\n")
         await autosaver.flush()
         #expect(server.sent.first?.text == "ONE\n")
@@ -121,6 +130,81 @@ struct DocumentAutosaverTests {
         await autosaver.flush()
         #expect(server.text == "ONE\ninstance\n")
         #expect(editor.text == "ONE\ninstance\n")
+    }
+
+    /// The bug: the editor's text was read, and what was typed before the newer version was in went with the old page.
+    @Test func typingAsARemoteVersionIsPutInIsMerged() async {
+        let server = Server("one\n")
+        let editor = Editor("one\n")
+        let autosaver = saver(server, editor: editor)
+        server.instanceWrites("instance\n")
+        editor.typedBeforeSwap = "ONE\n"
+        await autosaver.remote(text: server.text, sha: "s1")
+        #expect(server.sent.map(\.text) == ["ONE\n"])
+        #expect(server.sent.map(\.base) == ["one\n"])             // not the version it was never made from
+        #expect(server.text == "ONE\ninstance\n")
+        #expect(editor.text == "ONE\ninstance\n")
+        #expect(!autosaver.hasUnsaved)
+    }
+
+    @Test func typingRightAfterAVersionIsPutInIsMadeFromIt() async {
+        let server = Server("one\n")
+        let editor = Editor("one\n")
+        let autosaver = saver(server, editor: editor)
+        server.instanceWrites("instance\n")
+        editor.typedAfterSwap = "more\n"
+        await autosaver.remote(text: server.text, sha: "s1")
+        #expect(server.sent.map(\.base) == ["one\ninstance\n"])
+        #expect(server.text == "one\ninstance\nmore\n")
+        #expect(editor.text == server.text)
+    }
+
+    @Test func aVersionThatComesWhileAnotherIsPutInIsShownToo() async {
+        let server = Server("one\n")
+        let editor = Editor("one\n")
+        let autosaver = saver(server, editor: editor)
+        server.instanceWrites("two\n")
+        let first = server.text
+        editor.duringSwap = {
+            editor.duringSwap = nil
+            server.instanceWrites("three\n")
+            await autosaver.remote(text: server.text, sha: "s2")
+        }
+        await autosaver.remote(text: first, sha: "s1")
+        #expect(editor.applied == ["one\ntwo\n", "one\ntwo\nthree\n"])
+        #expect(autosaver.sha == "s2" && autosaver.base == editor.text)
+        #expect(server.sent.isEmpty)
+    }
+
+    /// A letter being composed: the version waits, without saving over and over, and the next change brings it in.
+    @Test func aRefusedVersionWaitsForTheNextChange() async {
+        let server = Server("one\n")
+        let editor = Editor("one\n")
+        let autosaver = saver(server, editor: editor)
+        server.instanceWrites("instance\n")
+        editor.composing = true
+        await autosaver.remote(text: server.text, sha: "s1")
+        #expect(server.sent.count == 1)
+        #expect(editor.text == "one\n" && autosaver.base == "one\n")
+        editor.composing = false
+        editor.text = "one è\n"
+        autosaver.edited(editor.text)
+        await autosaver.flush()
+        #expect(server.text == "one è\ninstance\n")               // the instance's line is not taken back out
+        #expect(editor.text == server.text)
+    }
+
+    /// The editor cannot give its text (a change it cannot save in place): it is not replaced, and nothing is sent.
+    @Test func textThatCannotBeReadIsNotReplaced() async {
+        let server = Server("one\n")
+        let editor = Editor("one\n")
+        let autosaver = saver(server, editor: editor)
+        server.instanceWrites("instance\n")
+        editor.text = "typed\n"
+        autosaver.current = { nil }
+        await autosaver.remote(text: server.text, sha: "s1")
+        #expect(editor.text == "typed\n" && autosaver.base == "one\n")
+        #expect(server.sent.isEmpty)
     }
 
     @Test func anOlderReadOfOurOwnSaveChangesNothing() async {

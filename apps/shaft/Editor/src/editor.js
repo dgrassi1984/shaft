@@ -590,6 +590,12 @@ export async function create(container, {
   notify = () => onChange?.(isDirty());
   return {
     lossless, isDirty, getMarkdown, exec,
+    /// Whether the document is `text` and nothing else: not a letter more, none being composed.
+    holds(text) {
+      if (view.composing) return false;
+      const current = lossless ? getMarkdown() : { ok: false };
+      return current.ok ? current.markdown === text : loaded.eq(view.state.doc);
+    },
     focus: () => view.focus(),
     hasFocus: () => view.hasFocus(),
     caret,
@@ -675,23 +681,35 @@ function nativeBridge(container) {
     }, SNAPSHOT_DEBOUNCE_MS);
   }
   window.ShaftEditorHost = {
-    async load(base64Utf8Markdown, zoom, mode, keep) {
+    /// Whether the document was put in. With `read`, the text this version was made from, it is only while the page
+    /// still holds that text: typed over since, the page stays as it is and can be typed in all along.
+    async load(base64Utf8Markdown, zoom, mode, keep, read) {
+      const guarded = read !== undefined;
+      const from = guarded ? decode(read) : undefined;
+      if (guarded && !editor?.holds(from)) return false;
       const loading = ++generation;
-      cancelSnapshot();
       pendingMode = mode;
-      annotations = undefined;
       const previous = editor;
-      editor = undefined;
-      try {
-        const scroller = document.scrollingElement ?? document.documentElement;
-        const kept = keep && previous ? {
+      const scroller = document.scrollingElement ?? document.documentElement;
+      let kept = null;
+      const leave = () => {
+        cancelSnapshot();
+        annotations = undefined;
+        editor = undefined;
+        if (!keep || !previous) return;
+        kept = {
           docScroll: scroller ? scroller.scrollTop : 0,
           containerScroll: container.scrollTop,
           focused: previous.hasFocus(),
           caret: previous.caret(),
-        } : null;
-        await previous?.destroy();
-        if (loading !== generation) return;
+        };
+      };
+      try {
+        if (!guarded) {
+          leave();
+          await previous?.destroy();
+          if (loading !== generation) return false;
+        }
         setZoom(zoom);
         const markdown = decode(base64Utf8Markdown);
         const mount = document.createElement('div');
@@ -705,7 +723,12 @@ function nativeBridge(container) {
           onDecide: (id, action) => post({ type: 'decide', id, action }),
           onSelection: (anchor, rect) => post({ type: 'selection', anchor, rect }),
         });
-        if (loading !== generation) { await next.destroy(); return; }
+        // From here to the swap nothing waits: no key can come between.
+        if (loading !== generation || (guarded && !previous.holds(from))) {
+          await next.destroy();
+          return false;
+        }
+        if (guarded) leave();
         container.replaceChildren(mount);
         editor = next;
         if (pendingMode) editor.setMode(pendingMode);
@@ -717,8 +740,11 @@ function nativeBridge(container) {
           if (container !== scroller) container.scrollTop = kept.containerScroll;
         }
         post({ type: 'loaded', lossless: editor.lossless });
+        if (guarded) await previous.destroy();
+        return true;
       } catch (error) {
         if (loading === generation) report(error);
+        return false;
       }
     },
     setZoom,

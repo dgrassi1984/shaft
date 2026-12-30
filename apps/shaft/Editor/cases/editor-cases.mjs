@@ -849,6 +849,75 @@ test('bridge load with keep restores scroll, focus, and caret when text is inser
   } finally { window.close(); }
 });
 
+/// The bundled page as the app drives it, with what it posted.
+async function hosted(run) {
+  const native = new JSDOM('<!doctype html><html><body><main data-shaft-native-editor></main></body></html>', {
+    runScripts: 'outside-only', pretendToBeVisual: true,
+  });
+  const messages = [];
+  const { window } = native;
+  window.TextDecoder = TextDecoder;
+  window.Range.prototype.getBoundingClientRect = () => new window.DOMRect();
+  window.Range.prototype.getClientRects = () => [];
+  window.webkit = { messageHandlers: { shaftEditor: { postMessage: m => messages.push(JSON.parse(JSON.stringify(m))) } } };
+  runInContext(bundle, native.getInternalVMContext());
+  const bridge = window.ShaftEditorHost;
+  const encode = text => Buffer.from(text).toString('base64');
+  try {
+    await run({
+      window, bridge, messages, encode,
+      tick: () => window.document.querySelector('.milkdown-task-checkbox').click(),      // a change made by hand
+      held: () => { bridge.save(); return messages.at(-1).markdown; },
+      count: type => messages.filter(m => m.type === type).length,
+      wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
+    });
+  } finally { window.close(); }
+}
+
+// The bug: the app merged the text it had read, and what was typed between that reading and the swap went with the old page.
+test('a version made from an older text does not replace what was typed since', async () => {
+  await hosted(async ({ bridge, encode, tick, held, count, wait }) => {
+    const read = '- [ ] Water the beds\n';
+    await bridge.load(encode(read), 1, 'edit');
+    tick();                                                       // after the app read the text, before the swap
+    assert.equal(await bridge.load(encode(read + '\nSow the peas.\n'), 1, 'edit', true, encode(read)), false);
+    assert.equal(held(), '- [x] Water the beds\n');
+    assert.equal(count('loaded'), 1);
+    await wait(450);
+    assert.equal(count('snapshot'), 1);                           // and it still goes out to be saved
+  });
+});
+
+test('what is typed while a version is being put in stays, and the version waits', async () => {
+  await hosted(async ({ bridge, encode, tick, held, count, wait }) => {
+    const read = '- [ ] Water the beds\n';
+    await bridge.load(encode(read), 1, 'edit');
+    const loading = bridge.load(encode(read + '\nSow the peas.\n'), 1, 'edit', true, encode(read));
+    tick();
+    assert.equal(await loading, false);
+    assert.equal(held(), '- [x] Water the beds\n');
+    await wait(450);
+    assert.equal(count('snapshot'), 1);
+    // Merged again from what was typed, it goes in.
+    const merged = '- [x] Water the beds\n\nSow the peas.\n';
+    assert.equal(await bridge.load(encode(merged), 1, 'edit', true, encode(held())), true);
+    assert.equal(held(), merged);
+    assert.equal(count('loaded'), 2);
+  });
+});
+
+test('a change taken back since the text was read keeps the page as it is too', async () => {
+  await hosted(async ({ bridge, encode, tick, held, count }) => {
+    await bridge.load(encode('- [ ] Water the beds\n'), 1, 'edit');
+    tick();
+    const read = held();
+    tick();
+    assert.equal(await bridge.load(encode(read + '\nSow the peas.\n'), 1, 'edit', true, encode(read)), false);
+    assert.equal(held(), '- [ ] Water the beds\n');
+    assert.equal(count('loaded'), 1);
+  });
+});
+
 // Table column widths (tables.js): an HTML comment on the line before the table, read into the table and written back
 // with it; every other block stays byte-identical.
 const { dragged, fitted, parseWidths, rounded } = await import('../src/tables.js');

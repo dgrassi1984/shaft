@@ -82,8 +82,6 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     private var markdown: String
     private var zoom: Double
     private var mode: DocumentMode
-    /// The next load keeps the reader's scroll and caret (a newer version put in while editing).
-    private var keepPlace = false
     private var annotations: Data?
     private var pending: CheckedContinuation<Answer, Never>?
     private var pendingProposals: CheckedContinuation<Result<[Proposal], DocumentProblem>, Never>?
@@ -150,17 +148,30 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         webView?.evaluateJavaScript("ShaftEditorHost.discard()")
     }
 
-    /// The document as it now reads, after the page was reloaded with a newer version. `keep`: the reader stays where
-    /// they were, the caret after the same words (the instance's changes merged in while editing).
-    func reload(markdown: String, keep: Bool = false) {
+    /// The document as it now reads, after the page was reloaded with a newer version.
+    func reload(markdown: String) {
         self.markdown = markdown
-        keepPlace = keep
         guard loaded else { return }
         loaded = false
         // The new version's text replaces the page: a selection in the old one is not in it any more.
         selection = nil
         selectionEnd = nil
         pageReady()
+    }
+
+    /// The document as it now reads, made from `read`: put in only while the page still holds that text, checked in the
+    /// page in one step with the swap; the reader stays where they were, the caret after the same words. False: it was typed over since (or is not up), and stays as it is.
+    func replace(markdown: String, read: String) async -> Bool {
+        guard loaded, let webView else { return false }
+        let arguments: [String: Any] = [
+            "text": Data(markdown.utf8).base64EncodedString(), "read": Data(read.utf8).base64EncodedString(),
+            "zoom": zoom, "mode": mode.rawValue,
+        ]
+        let answer = try? await webView.callAsyncJavaScript(
+            "return await ShaftEditorHost.load(text, zoom, mode, true, read)", arguments: arguments, contentWorld: .page)
+        guard answer as? Bool == true else { return false }
+        self.markdown = markdown
+        return true
     }
 
     /// The Markdown to save, or why there is none.
@@ -196,9 +207,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
 
     fileprivate func pageReady() {
         let encoded = Data(markdown.utf8).base64EncodedString()
-        let keep = keepPlace
-        keepPlace = false
-        webView?.evaluateJavaScript("ShaftEditorHost.load('\(encoded)', \(zoom), '\(mode.rawValue)', \(keep))")
+        webView?.evaluateJavaScript("ShaftEditorHost.load('\(encoded)', \(zoom), '\(mode.rawValue)', false)")
     }
 
     nonisolated func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -247,6 +256,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
                 }
             case "loaded":
                 loaded = true
+                // A selection in the version that is gone is not in this one.
+                selection = nil
+                selectionEnd = nil
                 lossless = flag
                 dirty = false
                 sendAnnotations()
@@ -458,6 +470,8 @@ struct DocumentSurface: View {
     @State private var leaving: DocumentMode?
     /// Saving what Edit types, while in Edit.
     @State private var autosaver: DocumentAutosaver?
+    /// The one of the Edit just left, until what was typed there is in.
+    @State private var finishing: DocumentAutosaver?
     /// Why the editor's latest change cannot be saved in place (Edit Markdown can).
     @State private var unsavable: String?
 
@@ -536,9 +550,9 @@ struct DocumentSurface: View {
             }
             .onChange(of: doc, initial: true) { _, doc in
                 bridge.annotate(doc)
-                if mode == .edit, let autosaver {
+                if let saver = mode == .edit ? autosaver : finishing {
                     // The instance wrote: shown at once when nothing is unsaved, else merged with what was typed.
-                    Task { await autosaver.remote(text: doc.text, sha: doc.sha) }
+                    Task { await saver.remote(text: doc.text, sha: doc.sha) }
                 } else if doc.sha != sha, mode == .view || !bridge.dirty {
                     // A newer version arrived while only reading: show it.
                     show(doc.text, sha: doc.sha)
@@ -581,26 +595,37 @@ struct DocumentSurface: View {
             }
     }
 
-    /// The editor shows `text`, the server's version `sha`.
-    private func show(_ text: String, sha: String, keep: Bool = false) {
-        self.sha = sha
-        loadedText = text
-        bridge.reload(markdown: text, keep: keep)
+    /// The editor shows `text`, the server's version `sha`; while suggesting, only if nothing was written meanwhile.
+    private func show(_ text: String, sha: String) {
+        guard mode == .suggest, bridge.loaded else {
+            self.sha = sha
+            loadedText = text
+            bridge.reload(markdown: text)
+            return
+        }
+        Task {
+            guard await bridge.replace(markdown: text, read: loadedText) else { return }
+            self.sha = sha
+            loadedText = text
+        }
     }
 
     private func startAutosave() {
+        unsavable = nil
+        // Back in Edit before what was typed there was in: the same saving goes on.
+        if let saver = finishing {
+            finishing = nil
+            autosaver = saver
+            return
+        }
         let saver = DocumentAutosaver(text: loadedText, sha: sha) { [docs, path] text, base in
             try await docs.autosave(path: path, text: text, base: base)
         }
-        saver.apply = { [bridge] text in
-            loadedText = text
-            bridge.reload(markdown: text, keep: true)
-        }
+        saver.apply = { [bridge] text, read in await bridge.replace(markdown: text, read: read) }
         saver.current = { [bridge] in
             if case .markdown(let text) = await bridge.save() { return text }
             return nil
         }
-        unsavable = nil
         autosaver = saver
     }
 
@@ -624,10 +649,15 @@ struct DocumentSurface: View {
         guard let saver = autosaver else { return }
         autosaver = nil
         unsavable = nil
+        finishing = saver
         Task {
             await saver.flush()
+            guard finishing === saver else { return }
+            finishing = nil
             sha = saver.sha
-            loadedText = saver.saved
+            // What the page holds; the server's text where the instance's changes could not be put in.
+            loadedText = saver.base
+            if saver.base != saver.saved { show(saver.saved, sha: saver.sha) }
         }
     }
 

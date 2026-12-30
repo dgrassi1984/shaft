@@ -865,7 +865,11 @@ struct DocumentEditor: View {
     }
 
     private func wire() {
-        autosaver.apply = { merged in text = merged }
+        autosaver.apply = { merged, read in
+            guard text == read else { return false }
+            text = merged
+            return true
+        }
         autosaver.current = { text }
     }
 

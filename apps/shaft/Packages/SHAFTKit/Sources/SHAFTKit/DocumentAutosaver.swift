@@ -6,9 +6,10 @@ import Observation
 /// The editor hands over its text as it changes (`edited`); one save at a time sends the newest text with `base`, the
 /// version that text was made from, and the server merges it into what the document holds now (three-way, §10.4), so
 /// neither side's changes are lost. When the answer holds changes of the instance's, they are put into the editor
-/// (`apply`) only while the operator is not typing (`current` still says what was sent); otherwise the text sent becomes
-/// the base of the next save, which merges again. A newer version that arrives on its own (`remote`) is shown at once
-/// when there is nothing unsaved, else merged the same way.
+/// (`apply`) only while the operator is not typing: the editor itself refuses them when it no longer holds the text sent,
+/// which then becomes the base of the next save, and that merges again. `base` moves to a merged text only once the
+/// editor shows it: before, a save would take the instance's changes back out. A newer version that arrives on its own
+/// (`remote`) is shown at once when there is nothing unsaved, else merged the same way.
 @MainActor
 @Observable
 public final class DocumentAutosaver {
@@ -38,14 +39,18 @@ public final class DocumentAutosaver {
     public var hasUnsaved: Bool { pending.map { $0 != saved } ?? false }
 
     public typealias Save = @MainActor (_ text: String, _ base: String) async throws -> DocAutosaveResponse
-    /// Put this text into the editor (the instance's changes merged in).
-    public var apply: (@MainActor (String) -> Void)?
+    /// Put this text into the editor (the instance's changes merged in) if it still holds `read`, checked in one step with
+    /// the change. False: it was typed over since, and is as it was.
+    public var apply: (@MainActor (_ text: String, _ read: String) async -> Bool)?
     /// The editor's text right now (nil: it cannot say), to tell whether the operator typed since a save was sent.
     public var current: (@MainActor () async -> String?)?
 
     @ObservationIgnored private let save: Save
     @ObservationIgnored private var running: Task<Void, Never>?
     @ObservationIgnored private var known: Set<String>
+    /// A newer version is being put into the editor, and the one that came meanwhile.
+    @ObservationIgnored private var showing = false
+    @ObservationIgnored private var next: (text: String, sha: String)?
     @ObservationIgnored private let retryDelay: Duration
 
     public init(text: String, sha: String, retryDelay: Duration = .seconds(3), save: @escaping Save) {
@@ -74,31 +79,55 @@ public final class DocumentAutosaver {
     /// The server's version as a poll read it. One this editor already knows (its own save, an older read) changes
     /// nothing; a new one (the instance wrote) is shown at once when the editor holds nothing unsaved, else merged.
     public func remote(text: String, sha: String) async {
+        if showing, !known.contains(sha) { next = (text, sha) }
         guard !known.contains(sha), running == nil else { return }
         let now = await current?() ?? pending ?? saved
         guard !known.contains(sha), running == nil else { return }
         known.insert(sha)
-        if now == saved {
-            adopt(text, sha: sha)
-            apply?(text)
-        } else {
+        guard now == saved else {
             pending = now
             start()
+            return
+        }
+        // As one with the saves: what is typed into the new version is not sent as made from the old one.
+        start { await $0.show(text, sha: sha) }
+        await running?.value
+    }
+
+    /// The server's newer version, and any that comes while it is put in. Typed over meanwhile, it is merged as any
+    /// other change.
+    private func show(_ text: String, sha: String) async {
+        showing = true
+        defer { showing = false; next = nil }
+        var version: (text: String, sha: String)? = (text, sha)
+        while let (text, sha) = version {
+            let read = saved
+            next = nil
+            known.insert(sha)
+            self.sha = sha
+            saved = text
+            let shown = await apply?(text, read) ?? true
+            if shown { base = text }
+            pending = await typed()
+            version = shown && pending == nil ? next : nil
         }
     }
 
-    private func adopt(_ text: String, sha: String) {
-        self.sha = sha
-        known.insert(sha)
-        base = text
-        saved = text
-        pending = nil
+    /// The editor's text, when it is not what the server holds.
+    private func typed() async -> String? {
+        guard let now = await current?() else { return nil }
+        guard now == saved else { return now }
+        base = now
+        return nil
     }
 
-    private func start() {
+    private func start(first: (@MainActor (DocumentAutosaver) async -> Void)? = nil) {
         guard running == nil else { return }
         running = Task { [weak self] in
-            await self?.loop()
+            if let self {
+                await first?(self)
+                await self.loop()
+            }
             self?.running = nil
         }
     }
@@ -127,14 +156,14 @@ public final class DocumentAutosaver {
             let merged = answer.text != text
             if merged {
                 // The instance's changes came back with it: shown only if the operator has not typed since.
-                let now = await current?() ?? pending
-                if now == text || now == nil {
+                if await apply?(answer.text, text) ?? true {
                     base = answer.text
-                    pending = nil
-                    apply?(answer.text)
+                    pending = await typed()
                 } else {
                     base = text
-                    pending = now
+                    // The very text sent, refused all the same (a letter being composed): the next change brings them in.
+                    let now = await typed()
+                    pending = now == text ? nil : now
                 }
             } else {
                 base = text
