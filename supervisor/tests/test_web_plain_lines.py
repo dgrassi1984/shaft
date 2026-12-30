@@ -25,6 +25,21 @@ class FirstLineTest(unittest.TestCase):
         self.assertEqual(web_md.first_line("   \n"), "")
 
 
+class FootnoteAnchorTest(unittest.TestCase):
+    def test_only_document_text_is_anchorable(self):
+        source = ("Rome fell[^roman] in 476, see [^missing](here) and `[^roman]`.\n\n"
+                  "| H[^roman] | B |\n| --- | --- |\n| Cell | Value |\n\n"
+                  "[^roman]: First **note**.\n\n    - In a list.")
+        self.assertEqual(web_md.plain_lines(source), [
+            "", "Rome fell in 476, see [^missing](here) and [^roman].", "H\tB", "Cell\tValue",
+            "", "First note.", "In a list.",
+        ])
+        self.assertEqual(web_md.plain("Rome fell[^roman] in 476."), "Rome fell in 476.")
+        self.assertEqual(web_md.plain("[^roman]: First **note**."), "First note.")
+        self.assertEqual(web_md.plain(r"\[^roman]"), "[^roman]")
+        self.assertEqual(web_md.plain("    [^roman]"), "[^roman]")
+
+
 class SummariesTest(unittest.TestCase):
     def setUp(self):
         self.sup = Path(tempfile.mkdtemp(prefix="shaft-lines-"))

@@ -1,6 +1,6 @@
 import {
   Editor, defaultValueCtx, documentSerializerCtx, editorViewCtx, editorViewOptionsCtx, markdownSourceKey,
-  preserveSourceCtx, rootCtx, sourceParserCtx,
+  preserveSourceCtx, remarkStringifyOptionsCtx, rootCtx, sourceParserCtx,
 } from '@milkdown/kit/core';
 import {
   commonmark, createCodeBlockCommand, insertHrCommand, linkSchema, remarkInlineLinkPlugin,
@@ -16,6 +16,7 @@ import { callCommand, $prose, $remark } from '@milkdown/kit/utils';
 import { Fragment } from '@milkdown/kit/prose/model';
 import { Plugin, TextSelection } from '@milkdown/kit/prose/state';
 import { decorations, selectionAnchor, trackedSuggestions } from './annotations.js';
+import { asItStands, caretLeaf, footnotes, insertFootnote, withFootnotes } from './footnotes.js';
 import { tableNodeView, withTableWidths } from './tables.js';
 
 // A reference link ([text][ref], [text][], [ref]) becomes an ordinary link when parsed (remark-inline-links), and an
@@ -80,7 +81,7 @@ const documentCommonmark = commonmark.flatMap(plugin =>
 // What a button shows: a glyph, its name in the tooltip and to VoiceOver.
 const glyphs = {
   undo: '↶', redo: '↷', paragraph: '¶', h1: 'H1', h2: 'H2', h3: 'H3', bold: 'B', italic: 'I', strike: 'S',
-  code: '‹›', bullet: '•', ordered: '1.', task: '☑', quote: '❝', codeblock: '{ }', link: 'Link', table: '▦', hr: '—',
+  code: '‹›', bullet: '•', ordered: '1.', task: '☑', quote: '❝', codeblock: '{ }', link: 'Link', footnote: 'x¹', table: '▦', hr: '—',
 };
 
 const commands = [
@@ -109,12 +110,26 @@ const commands = [
   ],
   [
     ['link', 'Link', setLinkCommand],
+    ['footnote', 'Footnote', undefined, undefined, '⌥⌘F'],
     ['table', 'Table', insertTableCommand, { col: 3, row: 2 }],
     ['hr', 'Horizontal rule', insertHrCommand],
   ],
 ];
 const byName = new Map(commands.flat().map(entry => [entry[0], entry]));
 const refused = { ok: false, error: 'Saving here would rewrite parts of the document you did not change. Use Edit Markdown instead.' };
+
+// The serializer escapes every [ it writes as text, so one edit turned each [3] of its paragraph into \[3] in the file.
+// Brackets that open no link, reference, definition, footnote or task box are written as they read. `opens` tells the
+// labels the document defines.
+function plainBrackets(text, after, opens) {
+  const all = text + after;
+  return text.replace(/(?<!\\)((?:\\\\)*)\\\[(?=([^[\]\\\n]*)\])/g, (match, slashes, label, at) => {
+    const rest = all.slice(at + match.length + label.length + 1);
+    const second = /^\\?\[([^[\]\\\n]*)\]/.exec(rest)?.[1];
+    return /^[ xX]?$/.test(label) || rest.startsWith('(') || (at === 0 && rest.startsWith(':') && (label.startsWith('^') || !/^:[ \t]*[^\s<]\S*[ \t]+[^\s"'(]/.test(rest))) ||
+      opens(label) || (second && opens(second)) ? match : slashes + '[';
+  });
+}
 
 function withoutEmptyParagraphs(doc) {
   const blocks = [];
@@ -285,8 +300,7 @@ function offsetToPos(doc, target) {
   let offset = 0, first = true, found = null;
   doc.descendants((node, pos) => {
     if (found !== null) return false;
-    const leaf = !node.isText && node.isLeaf && node.type.spec.leafText
-      ? node.type.spec.leafText(node) : '';
+    const leaf = !node.isText && node.isLeaf ? caretLeaf(node) : '';
     if (node.isBlock && ((node.isLeaf && leaf) || node.isTextblock)) {
       if (first) first = false;
       else offset += 1;
@@ -327,6 +341,7 @@ export function selectionEnd(view) {
 }
 
 export async function create(container, {
+  removedNotes = new Map(),                // kept by a reload of the same document: a cut reference is still pasted with its note
   markdown, onChange, readOnly = false, mode = 'edit', modePicker = false,
   threads, suggestions, onThreads, onDecide, onSelection,
 }) {
@@ -393,16 +408,43 @@ export async function create(container, {
       };
     },
   }));
+  // Scrolled under the toolbar, the selection's end is out of sight.
+  function underBar(view) {
+    try {
+      const { from, to } = view.state.selection;
+      return view.coordsAtPos(Math.max(from, to), -1).bottom < bar.getBoundingClientRect().bottom;
+    } catch {
+      return false;
+    }
+  }
   function tellSelection(view) {
     const anchor = selectionAnchor(view.state.doc, view.state.selection);
-    onSelection?.(anchor, anchor ? selectionEnd(view) : null);
+    onSelection?.(anchor, anchor && !underBar(view) ? selectionEnd(view) : null);
   }
+  let defined = new Set();                 // the labels of the document's link definitions
+  const opens = label => {
+    const name = label.trim().replace(/\s+/g, ' ').toLowerCase();
+    return name.startsWith('^') ? footnotes(view.state.doc).notes.some(note => note.key === name.slice(1)) : defined.has(name);
+  };
   const editor = Editor.make().config(ctx => {
     ctx.set(rootCtx, content);
     ctx.set(defaultValueCtx, body);
     ctx.set(preserveSourceCtx, true);
-    ctx.set(editorViewOptionsCtx, { editable: () => mode !== 'view', attributes: { 'aria-label': 'Document' } });
-  }).use(documentCommonmark).use(withTableWidths(gfm)).use(history).use(taskCheckboxPlugin).use(changes);
+    ctx.update(remarkStringifyOptionsCtx, options => ({
+      ...options,
+      handlers: {
+        ...options.handlers,
+        text: (node, parent, state, info) =>
+          plainBrackets(options.handlers.text(node, parent, state, info), info.after ?? '', opens),
+      },
+    }));
+    // The toolbar covers the top of the page while it scrolls: a caret brought into view stops below it.
+    const covered = extra => ({ left: extra, right: extra, bottom: extra, get top() { return extra + bar.offsetHeight; } });
+    ctx.set(editorViewOptionsCtx, {
+      editable: () => mode !== 'view', attributes: { 'aria-label': 'Document' },
+      scrollThreshold: covered(0), scrollMargin: covered(5),
+    });
+  }).use(documentCommonmark).use(withFootnotes(withTableWidths(gfm), removedNotes)).use(history).use(taskCheckboxPlugin).use(changes);
 
   const picker = modePicker ? document.createElement('select') : null;
   if (picker) {
@@ -433,6 +475,7 @@ export async function create(container, {
   const loaded = view.state.doc;
   const original = markdownSourceKey.getState(view.state)?.current;
   const lossless = original?.blocks != null;
+  defined = new Set((original?.detached ?? []).map(piece => String(piece.id).toLowerCase()));
   const parse = editor.action(ctx => ctx.get(sourceParserCtx));
   let drawnDoc, marks;
   draw = doc => {
@@ -487,6 +530,7 @@ export async function create(container, {
       payload = { href };
     }
     view.focus();
+    if (name === 'footnote') return insertFootnote(view, removedNotes);
     return editor.action(callCommand(command.key, payload));
   }
 
@@ -503,8 +547,8 @@ export async function create(container, {
   function caret() {
     const doc = view.state.doc;
     const head = view.state.selection.head;
-    const beforeAll = doc.textBetween(0, head, '\n');
-    const afterAll = doc.textBetween(head, doc.content.size, '\n');
+    const beforeAll = doc.textBetween(0, head, '\n', caretLeaf);
+    const afterAll = doc.textBetween(head, doc.content.size, '\n', caretLeaf);
     return {
       before: sliceTail(beforeAll, 40),
       after: sliceHead(afterAll, 40),
@@ -516,7 +560,7 @@ export async function create(container, {
   function placeCaret(context) {
     if (!context) return;
     const doc = view.state.doc;
-    const text = doc.textBetween(0, doc.content.size, '\n');
+    const text = doc.textBetween(0, doc.content.size, '\n', caretLeaf);
     const offset = findContextOffset(text, context);
     const pos = offsetToPos(doc, offset);
     const selection = TextSelection.near(doc.resolve(Math.min(pos, doc.content.size)), -1);
@@ -530,6 +574,7 @@ export async function create(container, {
     hasFocus: () => view.hasFocus(),
     caret,
     placeCaret,
+    removedNotes,
     setMode,
     setAnnotations(next) {
       annotations = next;
@@ -555,7 +600,7 @@ export async function create(container, {
     discardChanges() {
       if (!loaded.eq(view.state.doc)) {
         view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, loaded.content)
-          .setMeta('addToHistory', false));
+          .setMeta('addToHistory', false).setMeta(asItStands, true));
       }
     },
     destroy() {
@@ -630,7 +675,7 @@ function nativeBridge(container) {
         const markdown = decode(base64Utf8Markdown);
         const mount = document.createElement('div');
         const next = await create(mount, {
-          markdown, mode: pendingMode,
+          markdown, mode: pendingMode, removedNotes: keep ? previous?.removedNotes : undefined,
           onChange: dirty => {
             post({ type: 'changed', dirty });
             if ((pendingMode ?? 'edit') === 'edit') scheduleSnapshot();

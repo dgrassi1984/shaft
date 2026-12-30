@@ -10,7 +10,7 @@ import zipfile
 from unittest import mock
 from xml.etree import ElementTree as ET
 
-from supervisor import core, docexport, docs, gdocs, google
+from supervisor import core, docexport, docs, gdocs, google, wordfile
 from supervisor.tests import test_app_api
 
 MARKDOWN = """# Export heading
@@ -59,6 +59,50 @@ W = "{" + NS["w"] + "}"
 
 
 class DocxTest(unittest.TestCase):
+    def test_word_footnotes_have_their_own_links_and_share_numbering(self):
+        source = (
+            "# Heading[^a]\n\n- List[^b]\n\n> Quote[^c]\n\n"
+            "| Column | Table[^d] |\n| --- | --- |\n| Cell[^a] | 42 |\n\n"
+            "[^a]: Note with [only in note](https://example.test/note) and nested[^e].\n\n"
+            "    - A note list item\n\n"
+            "[^b]: List note.\n[^c]: Quote note.\n[^d]: Table note.\n[^e]: Nested note."
+        )
+        data = docexport.docx(source, "Footnotes")
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            parts = {name: ET.fromstring(archive.read(name)) for name in archive.namelist()}
+        document = parts["word/document.xml"]
+        self.assertEqual([node.get(W + "id") for node in document.findall(".//w:footnoteReference", NS)],
+                         ["1", "2", "3", "4"])
+        repeats = [run.findtext("w:t", namespaces=NS) for run in document.findall(".//w:tc/w:p/w:r", NS)
+                   if run.find("w:rPr/w:rStyle[@w:val='FootnoteReference']", NS) is not None
+                   and run.find("w:t", NS) is not None]
+        self.assertEqual(repeats, ["1"])
+        self.assertNotIn("Note with", "".join(document.itertext()))
+        notes = parts["word/footnotes.xml"]
+        self.assertEqual([(node.get(W + "id"), node.get(W + "type")) for node in notes],
+                         [("-1", "separator"), ("0", "continuationSeparator"), ("1", None),
+                          ("2", None), ("3", None), ("4", None)])
+        self.assertEqual(len(notes.findall(".//w:footnoteRef", NS)), 4)
+        self.assertIsNone(notes.find(".//w:footnoteReference", NS))
+        first = notes.find("w:footnote[@w:id='1']", NS)
+        paragraphs = ["".join(node.itertext()) for node in first.findall("w:p", NS)]
+        self.assertTrue(any("Nested note." in para for para in paragraphs[1:]))
+        self.assertNotIn("↩", "".join(notes.itertext()))
+        note_num = first.find(".//w:numId", NS).get(W + "val")
+        numbering = parts["word/numbering.xml"]
+        self.assertIsNotNone(numbering.find(f"w:num[@w:numId='{note_num}']", NS))
+        href = first.find(".//w:hyperlink", NS).get("{" + NS["r"] + "}id")
+        part_links = parts["word/_rels/footnotes.xml.rels"]
+        self.assertEqual([(rel.get("Id"), rel.get("Target")) for rel in part_links],
+                         [(href, "https://example.test/note")])
+        self.assertIn("footnotes.xml", [rel.get("Target") for rel in parts["word/_rels/document.xml.rels"]])
+        self.assertIn("/word/footnotes.xml", [entry.get("PartName") for entry in parts["[Content_Types].xml"]])
+        for style in ("FootnoteText", "FootnoteReference"):
+            self.assertIsNotNone(parts["word/styles.xml"].find(f"w:style[@w:styleId='{style}']", NS))
+        rendered = wordfile.render(data)
+        for shown in ("Footnotes", "Nested note.", "A note list item", 'href="https://example.test/note"'):
+            self.assertIn(shown, rendered)
+
     def test_markdown_to_word(self):
         title = 'Città & "idee" 🙌'
         with zipfile.ZipFile(io.BytesIO(docexport.docx(MARKDOWN, title))) as archive:

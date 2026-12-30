@@ -373,5 +373,30 @@ process.stdout.write(JSON.stringify(context.window.shaftComments.walk(root).text
         self.assertEqual(json.loads(result.stdout), "\nx = 1\nafter")
 
 
+    def test_walk_keeps_footnote_text_without_navigation(self):
+        script = """
+const fs = require("node:fs"), vm = require("node:vm");
+const context = { window: {} };
+vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), context);
+const text = data => ({ nodeType: 3, data, length: data.length });
+const el = (tagName, ...childNodes) => {
+  const node = { nodeType: 1, tagName, childNodes };
+  childNodes.forEach(c => { c.parentNode = node; });
+  return node;
+};
+const ref = Object.assign(el("SUP", el("A", text("1"))), { classList: new Set(["fnref"]) });
+const back = Object.assign(el("A", text("↩")), { classList: new Set(["fnback"]) });
+ref.classList.contains = ref.classList.has;
+back.classList.contains = back.classList.has;
+const root = el("DIV", el("P", text("Rome fell"), ref, text(" in 476")),
+                el("SECTION", el("HR"), el("OL", el("LI", el("P", text("The note"), back)))));
+const { text: shown } = context.window.shaftComments.walk(root);
+process.stdout.write(JSON.stringify(shown));
+"""
+        result = subprocess.run([NODE, "-e", script, str(COMMENTS_JS)], text=True, capture_output=True,
+                                timeout=NODE_TIMEOUT_S, check=True)
+        self.assertEqual(json.loads(result.stdout), "\nRome fell in 476\n\nThe note")
+
+
 if __name__ == "__main__":
     unittest.main()

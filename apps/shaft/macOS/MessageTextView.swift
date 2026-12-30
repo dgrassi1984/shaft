@@ -170,6 +170,10 @@ struct MessageTextView: NSViewRepresentable {
             let url = (link as? URL) ?? (link as? String).flatMap { URL(string: $0) }
             guard let url else { return true }
             UXLog.shared.record(.notice, "link")
+            if let number = Footnotes.number(in: url) {
+                view?.reveal(footnote: number)
+                return true
+            }
             if let document, let threads = CommentHighlight.threads(in: url) {
                 document.opens(threads)
                 return true
@@ -221,7 +225,8 @@ struct MessageTextView: NSViewRepresentable {
         func commentOnSelection(dictate: Bool) {
             guard let view, let comment = document?.comment, view.selectedText != nil,
                   let range = view.selectedRange else { return }
-            comment(view.rendered.text.string, range, dictate)
+            let (shown, mapped) = DocumentSelection.withoutFootnotes(view.rendered.text, selecting: range)
+            comment(shown, mapped, dictate)
         }
 
         func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
@@ -475,9 +480,7 @@ final class MessageNSView: NSView {
     }
 
     private func style(_ text: MessageNSTextView) {
-        text.linkTextAttributes = isDocument ? [.cursor: NSCursor.pointingHand]
-            : [.foregroundColor: MacColor.brand, .underlineStyle: NSUnderlineStyle.single.rawValue,
-               .cursor: NSCursor.pointingHand]
+        text.linkTextAttributes = [.cursor: NSCursor.pointingHand]
     }
 
     override func layout() {
@@ -516,6 +519,25 @@ final class MessageNSView: NSView {
             }
         }
         guard let found else { return }
+        reveal(range: found)
+    }
+
+    /// Scrolls the enclosing scroll view to a footnote's item and bounces it as a commented passage does.
+    func reveal(footnote: Int) {
+        layoutSubtreeIfNeeded()
+        var found: NSRange?
+        storage.enumerateAttribute(.footnoteNote, in: NSRange(location: 0, length: storage.length)) { value, range, stop in
+            if (value as? Int) == footnote {
+                found = found.map { NSUnionRange($0, range) } ?? range
+            } else if let other = value as? Int, other != footnote, found != nil {
+                stop.pointee = true
+            }
+        }
+        guard let found else { return }
+        reveal(range: found)
+    }
+
+    private func reveal(range found: NSRange) {
         let glyphs = manager.glyphRange(forCharacterRange: found, actualCharacterRange: nil)
         var rect = NSRect.null
         var first: (text: MessageNSTextView, range: NSRange)?

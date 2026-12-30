@@ -78,9 +78,16 @@ def merge3(base: str, theirs: str, mine: str) -> tuple[str, list[str]]:
         return mine, []
     if base == mine:
         return theirs, []
+    added = []
+    if "[^" in theirs and "[^" in mine:
+        from .web_md import _merge_footnotes
+        theirs, mine, added = _merge_footnotes(base, theirs, mine)
     dropped: list[str] = []
     merged = _merge_parts(base.splitlines(keepends=True), theirs.splitlines(keepends=True),
                           mine.splitlines(keepends=True), dropped, by_line=True)
+    if added:
+        from .web_md import _append_footnotes
+        merged = _append_footnotes(merged, added)
     return merged, dropped
 
 
