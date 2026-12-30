@@ -9,7 +9,10 @@ A place says how sure it is:
   rewritten  other words are there: the text right before and right after them survived
   removed    nothing is left there: the text before and after it now meet
   near       only the neighbourhood is known
-and there is none (None) when the versions do not tell. A weaker answer is never given as a stronger one.
+and there is none (None) when the versions do not tell. A weaker answer is never given as a stronger one: the first
+three only between two landmarks, words or lines there once in both versions, with nothing between them that could be
+taken for the passage. Each version is compared with the one before it and nothing else, so that following one save at a
+time and all of them together end the same.
 """
 from __future__ import annotations
 
@@ -17,18 +20,18 @@ import re
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from difflib import SequenceMatcher
-from functools import cache
 from typing import NamedTuple
 
 LONG = 5                           # words a passage needs to be known by its words alone, wherever it moved
 ALIKE = 0.5                        # the share of words two paragraphs have in common to be one, edited
 PAIRS = 4000                       # paragraphs of one side times the other's: past it a changed stretch is not paired
+CELLS = 1_000_000                  # words of one side times the other's, compared freely; past it from landmarks only
 MATCHES = 400_000                  # equal words of both sides of a change: past it they are not compared (a save waits)
 HITS = 5000                        # equal passages told apart, the nearest to where the comment was
-BESIDE = 200                       # words beside a passage that say which of several equal ones it is
+OVERLAP = 2_000_000                # characters of passages found one over another, before only those apart are taken
 MAX_EXACT = 2000                   # as a comment's anchor
 AROUND = 32
-RANK = {"same": 4, "rewritten": 3, "removed": 2, "near": 1}
+HOWS = ("same", "rewritten", "removed", "near")
 _TOKEN = re.compile(r"\w+|[^\w\s]")
 _WIDE = re.compile("[\U00010000-\U0010ffff]")    # two UTF-16 units
 
@@ -39,6 +42,8 @@ class Page(NamedTuple):
     tokens: list                   # (start, end) in text
     words: list                    # the tokens' text
     lines: list                    # (first token, past the last) of each line
+    count: Counter                 # how often each word is there
+    rows: Counter                  # how often each line is, as its words
 
 
 class Span(NamedTuple):
@@ -67,40 +72,62 @@ def page(markdown: str) -> Page:
             words.append(m[0])
         bounds.append((first, len(tokens)))
         at += len(line) + 1
-    return Page("\n".join(lines), tokens, words, bounds)
+    return Page("\n".join(lines), tokens, words, bounds, Counter(words), Counter(tuple(words[a:b]) for a, b in bounds))
 
 
 def _hits(words: list, wanted: list) -> list[int]:
+    """Where a run of words begins, each time it is there. In one pass, however much both repeat themselves."""
     if not wanted:
         return []
-    n, first = len(wanted), wanted[0]
-    return [i for i in range(len(words) - n + 1) if words[i] == first and words[i:i + n] == wanted]
+    back, k = [0] * len(wanted), 0
+    for i in range(1, len(wanted)):
+        while k and wanted[i] != wanted[k]:
+            k = back[k - 1]
+        k += wanted[i] == wanted[k]
+        back[i] = k
+    out, k = [], 0
+    for i, word in enumerate(words):
+        while k and (k == len(wanted) or word != wanted[k]):
+            k = back[k - 1]
+        k += word == wanted[k]
+        if k == len(wanted):
+            out.append(i - k + 1)
+    return out
 
 
 def _wordy(words: list) -> int:
     return sum(1 for w in words if w[0].isalnum())
 
 
-def _single(words: list, wanted: list) -> bool:
-    """Whether a run of words is there exactly once."""
-    n, head, found = len(wanted), wanted[:8], 0
-    for i in range(len(words) - n + 1):
-        if words[i] == head[0] and words[i:i + len(head)] == head and words[i:i + n] == wanted:
-            found += 1
-            if found > 1:
-                return False
-    return found == 1
+def _spans(text: str, exact: str) -> tuple[list[tuple[int, int]], bool]:
+    """Every stretch of `text` that is `exact`, any white space being equal, and whether some were passed over."""
+    parts = [m.span() for m in re.finditer(r"\S+", text)]
+    flat, wanted = " ".join([text[a:b] for a, b in parts]), " ".join(exact.split())
+    firsts, at = [], 0                                # where each part begins in `flat`
+    for a, b in parts:
+        firsts.append(at)
+        at += b - a + 1
+
+    def back(i: int) -> int:
+        k = bisect_right(firsts, i) - 1
+        return parts[k][0] + i - firsts[k]
+    out, spent, at = [], 0, flat.find(wanted)
+    while at >= 0:
+        out.append((back(at), back(at + len(wanted) - 1) + 1))
+        spent += len(wanted)
+        at = flat.find(wanted, at + (1 if spent <= OVERLAP else len(wanted)))
+    return out, spent > OVERLAP and len(wanted) > 1
 
 
-def find(p: Page, anchor: dict) -> Span | None:
+def find(p: Page, anchor: dict, own: bool = True) -> Span | None:
     """The anchor's passage in a page that holds its words. Equal passages are told apart by the text around them, then
-    by the offset; when neither does, the first one is only `near`."""
+    by the offset; when neither does, the first one is only `near`. `own`: this is the page the comment was made on, so
+    the only one is it; elsewhere it must have the same text around it, or be long."""
     exact, prefix, suffix = anchor["exact"], anchor.get("prefix", ""), anchor.get("suffix", "")
     if not exact.strip():
         return None
     # Inside words too: a selection can begin or end there, and only its context says that it did
-    pattern = r"\s+".join(map(re.escape, exact.split()))
-    spans = [m.span(1) for m in re.finditer(f"(?=({pattern}))", p.text)]
+    spans, crowded = _spans(p.text, exact)
     if not spans:                                     # drawn with other spaces, or its references were still text
         for wanted in (exact, re.sub(r"\[\^[^\]\s]+\]", "", exact)):
             wanted = _TOKEN.findall(wanted)
@@ -108,7 +135,18 @@ def find(p: Page, anchor: dict) -> Span | None:
                 break
     if not spans:
         return None
-    if len(spans) == 1:
+
+    def whole(before: str, inner: str, after: str) -> bool:
+        return not (re.search(r"\w\Z", before) and re.match(r"\w", inner)
+                    or re.search(r"\w\Z", inner) and re.match(r"\w", after))
+
+    def cut(s: tuple[int, int]) -> bool:
+        return not whole(p.text[max(0, s[0] - 1):s[0]], p.text[slice(*s)], p.text[s[1]:s[1] + 1])
+    if whole(prefix, exact, suffix):                  # words are not a part of one, whatever is around it
+        spans = [s for s in spans if not cut(s)] or (spans if own else [])
+    if not spans:
+        return None
+    if len(spans) == 1 and own:
         return _cover(p, "same", *spans[0])
     wide, start = [m.start() for m in _WIDE.finditer(p.text)], anchor.get("start", 0)
 
@@ -120,19 +158,18 @@ def find(p: Page, anchor: dict) -> Span | None:
         after = "".join(p.text[s[1]:s[1] + 4 * AROUND].split())
         return before.endswith("".join(prefix.split())) and after.startswith("".join(suffix.split()))
 
-    def whole(before: str, inner: str, after: str) -> bool:
-        return not (re.search(r"\w\Z", before) and re.match(r"\w", inner)
-                    or re.search(r"\w\Z", inner) and re.match(r"\w", after))
     if len(spans) > HITS:
         spans = sorted(sorted(spans, key=off)[:HITS])
     around = [s for s in spans if fits(s)] if prefix or suffix else []
-    if len(around) == 1:
+    if len(around) == 1 and not crowded:
         return _cover(p, "same", *around[0])
     near = around
-    if not around:                                    # at least a word is not taken for a part of one, nor a part for it
-        kind = whole(prefix, exact, suffix)
-        near = [s for s in spans if whole(p.text[max(0, s[0] - 1):s[0]], p.text[slice(*s)], p.text[s[1]:s[1] + 1]) == kind]
-    if not near or not (around or start):
+    if not around:                                    # nor a part of one taken for words
+        near = [s for s in spans if cut(s) != whole(prefix, exact, suffix)]
+    if not own:
+        long = len(near) == 1 and _wordy(_TOKEN.findall(exact)) >= LONG
+        return _cover(p, "same" if long and not crowded else "near", *min(near, key=off)) if near else None
+    if crowded or not near or not (around or start):
         return _cover(p, "near", *min(near or spans, key=off))
     near = sorted(near, key=off)
     sure = len(near) == 1 or off(near[0]) * 2 < off(near[1])
@@ -150,24 +187,38 @@ def _utf16(wide: list[int], at: int) -> int:
     return at + bisect_left(wide, at)
 
 
-def _alike(a: list, b: list) -> float:
+def _bag(words: list) -> Counter:
+    return Counter(w.lower() for w in words if w[0].isalnum())
+
+
+def _alike(a: Counter, b: Counter) -> float:
     """The share of words two lines have in common, in any order: cheap, and enough to pair an edited paragraph."""
-    a, b = [w.lower() for w in a if w[0].isalnum()], [w.lower() for w in b if w[0].isalnum()]
-    return 2 * sum((Counter(a) & Counter(b)).values()) / (len(a) + len(b)) if a and b else 0.0
+    if len(a) > len(b):
+        a, b = b, a
+    return 2 * sum(min(n, b[w]) for w, n in a.items()) / (a.total() + b.total()) if a and b else 0.0
 
 
 def _equal(a: list, b: list) -> list[tuple[int, int, int]]:
-    """The runs both have, in order: (where in a, where in b, how many). When what differs repeats itself so much that
-    comparing it would hold a save up, only what is equal at both ends."""
+    """The runs both have, in order: (where in a, where in b, how many). A large change is first split where something
+    is there once on both sides. What still repeats itself so much that comparing it would hold a save up is left out."""
     head = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
     most = min(len(a), len(b)) - head
     tail = next((i for i in range(most) if a[-1 - i] != b[-1 - i]), most)
-    was, now = a[head:len(a) - tail], b[head:len(b) - tail]
-    count, runs = Counter(was), [(0, 0, head)]
-    if sum(n * count[x] for x, n in Counter(now).items()) <= MATCHES:
-        runs += [(head + i, head + j, n)
-                 for i, j, n in SequenceMatcher(None, was, now, autojunk=False).get_matching_blocks()]
-    runs.append((len(a) - tail, len(b) - tail, tail))
+    ends, runs, left = (len(a) - tail, len(b) - tail), [(0, 0, head)], MATCHES
+    marks = _landmarks(a[head:ends[0]], b[head:ends[1]]) if (ends[0] - head) * (ends[1] - head) > CELLS else []
+    i = j = head
+    for i1, j1 in [(head + x, head + y) for x, y in marks] + [ends]:
+        was, now = a[i:i1], b[j:j1]
+        if was and now and len(was) * len(now) <= CELLS:
+            count = Counter(was)
+            left -= (pairs := sum(n * count[x] for x, n in Counter(now).items()))
+            if pairs and left >= 0:
+                runs += [(i + x, j + y, n)
+                         for x, y, n in SequenceMatcher(None, was, now, autojunk=False).get_matching_blocks()]
+        if (i1, j1) != ends:
+            runs.append((i1, j1, 1))
+        i, j = i1 + 1, j1 + 1
+    runs.append((*ends, tail))
     out: list[tuple[int, int, int]] = []
     for i, j, n in runs:
         if out and out[-1][0] + out[-1][2] == i and out[-1][1] + out[-1][2] == j:
@@ -176,6 +227,23 @@ def _equal(a: list, b: list) -> list[tuple[int, int, int]]:
         if n:
             out.append((i, j, n))
     return out
+
+
+def _landmarks(a: list, b: list) -> list[tuple[int, int]]:
+    """What is there once on both sides, as many as are in the same order."""
+    once_a, once_b = Counter(a), Counter(b)
+    where = {x: j for j, x in enumerate(b) if once_b[x] == 1}
+    pairs = [(i, where[x]) for i, x in enumerate(a) if once_a[x] == 1 and x in where]
+    ends, last, before = [], [], [-1] * len(pairs)    # the longest rising sequence
+    for k, (_, j) in enumerate(pairs):
+        at = bisect_left(ends, j)
+        before[k] = last[at - 1] if at else -1
+        ends[at:at + 1], last[at:at + 1] = [j], [k]
+    out, k = [], last[-1] if last else -1
+    while k >= 0:
+        out.append(pairs[k])
+        k = before[k]
+    return out[::-1]
 
 
 def blocks(old: Page, new: Page) -> list[Block]:
@@ -202,9 +270,16 @@ def blocks(old: Page, new: Page) -> list[Block]:
             was, now = a + i + n, c + j + n
         add(was, b, now, d, False)
 
-    @cache
+    bags: dict[tuple[bool, int], Counter] = {}
+
+    def bag(now: bool, i: int) -> Counter:
+        if (now, i) not in bags:
+            p = new if now else old
+            bags[now, i] = _bag(p.words[slice(*p.lines[i])])
+        return bags[now, i]
+
     def alike(i: int, j: int) -> float:
-        return _alike(old.words[slice(*old.lines[i])], new.words[slice(*new.lines[j])])
+        return _alike(bag(False, i), bag(True, j))
 
     def tokens(lines: list, first: int, last: int, total: int) -> tuple[int, int]:
         if first < last:
@@ -258,18 +333,22 @@ def step(old: Page, new: Page, how: list[Block], at: Span) -> Span | None:
     tight = ((first.kept or _marks_only(old.words[first.a:at.a]))
              and (last.kept or _marks_only(old.words[at.b:last.b])))
     words = old.words[at.a:at.b]
-    sure = _sure(old, new, how, at)
+    i1, i2, j1, j2 = _between(old, new, how, at.a, at.b)
+    was, now = _hits(old.words[i1:i2], words), _hits(new.words[j1:j2], words)
     if words == new.words[a:b]:
+        # One of several equal ones between the same landmarks: the same one only when as many are left
+        sure = len(was) == len(now) and was.index(at.a - i1) == now.index(a - j1)
         return Span(at.how if sure else "near", a, b)
     if line := _line_moved(old, new, at):
         return line
+    # It went from here for certain: no other could be meant, and it is not somewhere it was not before
+    gone = (at.how != "near" and len(was) == 1 and not now
+            and len(_hits(new.words, words)) < len(_hits(old.words, words)))
     if b <= a or (_marks_only(new.words[a:b]) and not _marks_only(words)):
         if not any(x.kept for x in how):
             return None
         if found := _elsewhere(old, new, how, at):
             return found
-        # As many of them as before: it may have moved, and few words do not say which one it is
-        gone = sure and at.how != "near" and len(_hits(new.words, words)) < len(_hits(old.words, words))
         return Span("removed" if gone else "near", a, a)
     if not any(x.kept for x in how):
         return None
@@ -277,24 +356,53 @@ def step(old: Page, new: Page, how: list[Block], at: Span) -> Span | None:
         return found
     if not tight and (b - a) * 2 > len(new.words):     # most of the page is not a neighbourhood
         return None
-    return Span("rewritten" if tight and sure and at.how in ("same", "rewritten") else "near", a, b)
+    sure = tight and gone and at.how in ("same", "rewritten") and _framed(old, new, (i1, i2, j1, j2), at, a, b)
+    return Span("rewritten" if sure else "near", a, b)
 
 
-def _sure(old: Page, new: Page, how: list[Block], at: Span) -> bool:
-    """Whether what stayed says which place this is: the text kept with the passage, or right before or after it, is
-    there once in both pages. Among equal lines the comparison pairs any one with any other."""
-    first = next((i for i, x in enumerate(how) if x.b > at.a), len(how) - 1)
-    last = next((i for i in range(len(how) - 1, -1, -1) if how[i].a < at.b), 0)
-    if first > last:                                  # a point between two blocks
-        first, last = last, first
-    # A block kept beside one kept is a part of it: past it is text that changed, which says nothing
-    near = how[first - (first > 0 and not how[first].kept):last + 1 + (not how[last].kept)]
-    near = [x for x in near if x.kept]
-    for x in near:
-        words = old.words[max(x.a, min(at.a, x.b) - BESIDE):min(x.b, max(at.b, x.a) + BESIDE)]
-        if _single(old.words, words) and _single(new.words, words):
-            return True
-    return False
+def _between(old: Page, new: Page, how: list[Block], a: int, b: int) -> tuple[int, int, int, int]:
+    """The stretch of both pages from the landmark before tokens [a, b) of the old one to the one after: a word, or a
+    whole line, that stayed and is there once in both. Without one, from the start or to the end."""
+    starts, ends = {x: y for x, y in old.lines}, {y: x for x, y in old.lines}
+
+    def line(i: int, k: int, x: Block) -> bool:
+        words = tuple(old.words[i:k])
+        return x.a <= i and k <= x.b and old.rows[words] == new.rows[words] == 1
+    i1 = j1 = 0
+    i2, j2 = len(old.words), len(new.words)
+    for x in reversed(how):
+        if not x.kept or x.a >= a:
+            continue
+        if hit := next((i for i in range(min(a, x.b) - 1, x.a - 1, -1)
+                        if old.count[old.words[i]] == new.count[old.words[i]] == 1
+                        or i + 1 in ends and line(ends[i + 1], i + 1, x)), -1) + 1:
+            i1, j1 = hit, x.c + hit - x.a
+            break
+    for x in how:
+        if not x.kept or x.b <= b:
+            continue
+        hit = next((i for i in range(max(b, x.a), x.b)
+                    if old.count[old.words[i]] == new.count[old.words[i]] == 1
+                    or i in starts and line(i, starts[i], x)), None)
+        if hit is not None:
+            i2, j2 = hit, x.c + hit - x.a
+            break
+    return i1, i2, j1, j2
+
+
+def _framed(old: Page, new: Page, span: tuple[int, int, int, int], at: Span, a: int, b: int) -> bool:
+    """Whether [a, b) of the new page is what the passage became and nothing more: as many lines, begun and ended as it
+    was, between words that are not one of several there."""
+    i1, i2, j1, j2 = span
+    if any(w[0].isalnum() and old.words[i1:i2].count(w) != new.words[j1:j2].count(w)
+           for w in old.words[max(i1, at.a - 1):at.a] + old.words[at.b:min(i2, at.b + 1)]):
+        return False
+
+    def frame(p: Page, a: int, b: int) -> tuple:
+        lines = [x for x in p.lines if x[0] < b and x[1] > a]
+        return len(lines), a == lines[0][0], b == lines[-1][1]
+    was, now = frame(old, at.a, at.b), frame(new, a, b)
+    return was == now
 
 
 def _point(old: Page, new: Page, how: list[Block], at: Span) -> Span | None:
@@ -308,19 +416,22 @@ def _point(old: Page, new: Page, how: list[Block], at: Span) -> Span | None:
     if x is None:
         return None
     to = x.c + at.a - x.a if x.kept else x.c
-    return Span(at.how if _sure(old, new, how, at) else "near", to, to)
+    i1, i2, j1, j2 = _between(old, new, how, at.a, at.a)
+    sure = at.a - i1 == to - j1 and old.words[i1:i2] == new.words[j1:j2]
+    return Span(at.how if sure else "near", to, to)
 
 
 def _line_moved(old: Page, new: Page, at: Span) -> Span | None:
     """The passage in its own line, when that line moved whole and there is one like it before and after: a list item or
-    a table row put elsewhere, too short to be known by the passage's words."""
+    a table row put elsewhere, too short to be known by the passage's words. A line of one word can be another."""
     line = next(((a, b) for a, b in old.lines if a <= at.a and at.b <= b), None)
-    if line is None or _wordy(words := old.words[line[0]:line[1]]) < 2:
+    if line is None:
         return None
-    was, now = ([a for a, b in p.lines if p.words[a:b] == words] for p in (old, new))
-    if len(was) != 1 or len(now) != 1:
+    words = old.words[line[0]:line[1]]
+    if not _wordy(words) or not old.rows[tuple(words)] == new.rows[tuple(words)] == 1:
         return None
-    return Span(at.how, now[0] + at.a - line[0], now[0] + at.b - line[0])
+    to = next(a for a, b in new.lines if new.words[a:b] == words)
+    return Span(at.how if _wordy(words) > 1 else "near", to + at.a - line[0], to + at.b - line[0])
 
 
 def _elsewhere(old: Page, new: Page, how: list[Block], at: Span) -> Span | None:
@@ -333,8 +444,8 @@ def _elsewhere(old: Page, new: Page, how: list[Block], at: Span) -> Span | None:
              if (i := bisect_right(fresh, a, key=lambda x: x.c)) and b <= fresh[i - 1].d]
     if line is None or not added or len(added) > PAIRS:
         return None
-    words = old.words[at.a:min(at.b, line[1])]
-    share, best = max(((_alike(words, new.words[a:b]), (a, b)) for a, b in added), key=lambda s: s[0])
+    words = _bag(old.words[at.a:min(at.b, line[1])])
+    share, best = max(((_alike(words, _bag(new.words[a:b])), (a, b)) for a, b in added), key=lambda s: s[0])
     return Span("near", *best) if share >= ALIKE else None
 
 
@@ -350,33 +461,24 @@ def moved(old: Page, new: Page, anchor: dict, at: Span | None) -> Span | None:
     return Span("same", hits[0], hits[0] + len(wanted))
 
 
-def follow(at: Span | None, pages: list[Page], anchor: dict, diff=blocks,
-           base: tuple[Page, Span] | None = None) -> Span | None:
-    """`at` in the first page, through every page to the last. The walk can lose what the first and the last page still
-    show together (a passage deleted, then written again), so a doubtful end is compared with that too: with `base`, the
-    page the comment was made on and the passage there, so that a walk of one save at a time ends as one of them all."""
+def follow(at: Span | None, pages: list[Page], anchor: dict, diff=blocks) -> Span | None:
+    """`at` in the first page, through every page to the last."""
     wanted = _TOKEN.findall(anchor["exact"])
-    base = base or (at and (pages[0], at))
     for old, new in zip(pages, pages[1:]):
         if old is new or old.words == new.words:
             continue
-        here = step(old, new, diff(old, new), at) if at and new.words else None
+        if not new.words:
+            at = None
+            continue
+        here = step(old, new, diff(old, new), at) if at else None
         if here and here.how == "rewritten" and new.words[here.a:here.b] == wanted:
             here = here._replace(how="same")          # written back as it was
         # The old words somewhere else are no reason to leave a place already known to be rewritten
         settled = here and (here.how == "same" or here.how == at.how == "rewritten")
         at = here if settled else moved(old, new, anchor, at) or here
-    last = pages[-1]
-    if not last.words:
-        return None
-    if base and base[0] is not last and (at is None or at.how in ("near", "removed")):
-        first, start = base
-        straight = start if first.words == last.words else step(first, last, diff(first, last), start)
-        if straight and (at is None or RANK[straight.how] > RANK[at.how]):
-            at = straight
-    if base and at is None and (again := find(last, anchor)):
-        return again._replace(how="near")             # its words, but nothing says they are the same passage
-    return at
+        if at is None and (again := find(new, anchor, own=False)):
+            at = again._replace(how="near")           # its words, but nothing says they are the same passage
+    return at if pages[-1].words else None
 
 
 def shown(p: Page, at: Span) -> dict:

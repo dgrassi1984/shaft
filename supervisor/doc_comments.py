@@ -603,31 +603,26 @@ def _followed(thread: dict, rows: list[dict], page, diff) -> dict:
     at, first = None, next((i for i in range(len(rows) - 1, -1, -1) if rows[i]["sha"] == old.get("sha")), None)
     if first is not None:
         there = page(rows[first]["sha"])
-        if old.get("page") != _digest(there):         # drawn otherwise by a later release: its positions mean nothing
+        if old.get("page") != _digest(there) or old["how"] == "unread":    # drawn otherwise by a later release: its positions mean nothing
             first = None
-        elif old["how"] in comment_place.RANK:
+        elif old["how"] in comment_place.HOWS:
             at = comment_place.Span(old["how"], old["a"], old["b"])
-    base = None
-    if made := [i for i, row in enumerate(rows) if row["sha"] == thread["sha"]]:
-        there = page(thread["sha"])
-        if start := comment_place.find(there, anchor):
-            base = (there, start)
     if first is None:
-        if made:                                      # the text can have come back later: the version it was made on
+        if made := [i for i, row in enumerate(rows) if row["sha"] == thread["sha"]]:
+            # The text can have come back later: the version it was made on
             created = datetime.fromisoformat(thread["created"]).astimezone()
             first = next((i for i in reversed(made) if datetime.fromisoformat(rows[i]["at"]) <= created), made[0])
-            at = base and base[1]
+            at = comment_place.find(page(rows[first]["sha"]), anchor)
         if at is None:                                # not kept any more: the last version that still held the words
             for i in range(len(rows) - 1, (first or 0) - 1, -1):
-                if at := comment_place.find(page(rows[i]["sha"]), anchor):
+                if at := comment_place.find(page(rows[i]["sha"]), anchor, own=False):
                     first = i
                     break
         if first is None:
             first = len(rows) - 1
-    known = at is not None or base is not None or (old.get("sha") == rows[first]["sha"] and old["how"] is None)
-    # Not a row at a time: the walk looks at both ends too
+    known = at is not None or (old.get("sha") == rows[first]["sha"] and old["how"] is None)
     shas = [rows[i]["sha"] for i in range(first, len(rows))]
-    at = comment_place.follow(at, [page(sha) for sha in shas], anchor, diff, base)
+    at = comment_place.follow(at, [page(sha) for sha in shas], anchor, diff)
     now = page(shas[-1])
     if at is None and not known:                      # never read in a version kept: the client's own search decides
         return {"sha": shas[-1], "page": _digest(now), "how": "unread"}
@@ -697,7 +692,7 @@ def _follow(name: str, doc: str, rows: list[dict] | None) -> bool:
                     continue
                 before = _place_said(thread)
                 thread["place"] = place
-                if tid in late or (thread["state"] == "open" and _place_said(thread) != before):
+                if tid in late or _place_said(thread) != before:
                     place["copy"] = False
                     late.add(tid)
     if late:
@@ -946,6 +941,9 @@ def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
                       f"and {prompt_text.one_line(anchor['suffix'])}: it may come from its data, not "
                       "from its page file as written.]")
         else:
+            place = thread.get("place") or {}
+            if place.get("sha") == sha and place["how"] == "same" and place["exact"] == exact:
+                anchor = {**anchor, "prefix": place["prefix"], "suffix": place["suffix"]}
             intro += f"\n[{moved}]" if moved else _where_in_doc(name, thread["doc"], anchor)
     if word and not prior:
         intro += "\n[The operator can download the Word file with the comments in it.]"

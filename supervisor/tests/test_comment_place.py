@@ -37,9 +37,11 @@ class FollowTest(Base):
         self.assertEqual((got["how"], got["exact"]), ("rewritten", "Feel the earth with a finger first."))
 
     def test_a_paragraph_rewritten_whole(self):
+        got = follow(WATER, DOC, DOC.replace(WATER, "Irrigation follows the weather station."))
+        self.assertEqual((got["how"], got["exact"]), ("rewritten", "Irrigation follows the weather station."))
+        # Two paragraphs for one: the second can be new text that has nothing to do with it
         got = follow(WATER, DOC, DOC.replace(WATER, "Irrigation follows the weather station.\n\nSee the table."))
-        self.assertEqual((got["how"], got["exact"]),
-                         ("rewritten", "Irrigation follows the weather station.\nSee the table."))
+        self.assertEqual((got["how"], got["exact"]), ("near", "Irrigation follows the weather station."))
 
     def test_removed_leaves_the_point_between_its_neighbours(self):
         got = follow("Check the soil before each round.", DOC, DOC.replace("Check the soil before each round. ", ""))
@@ -84,11 +86,11 @@ class FollowTest(Base):
                          "Use the probe in bed four.")
         self.assertEqual(follow("Check the soil before each round.", DOC, one, two, DOC)["how"], "same")
 
-    def test_deleted_then_written_anew_is_seen_across_both_saves(self):
+    def test_written_where_a_passage_was_removed_is_only_near(self):
         gone = DOC.replace("Check the soil before each round. ", "")
         new = DOC.replace("Check the soil before each round.", "Feel the earth with a finger first.")
         got = follow("Check the soil before each round.", DOC, gone, new)
-        self.assertEqual((got["how"], got["exact"]), ("rewritten", "Feel the earth with a finger first."))
+        self.assertEqual((got["how"], got["exact"]), ("near", "Feel the earth with a finger first."))
 
     def test_lists_tables_and_offsets_in_utf16(self):
         text = "Intro 🌳 line stays.\n\n- prune the pears\n- mulch the beds\n\n| Bed | Crop |\n|---|---|\n| 1 | leeks |\n| 2 | beans |\n"
@@ -183,7 +185,45 @@ class FollowTest(Base):
         for a, b in ((words, swapped), (words, "Zero. " + words + " End."), ("- same\n" * 5000 + "- z\n", "- z\n" + "- same\n" * 4900)):
             old, new = place.page(a), place.page(b)
             place.step(old, new, place.blocks(old, new), place.Span("same", 5, 9))
+        many = "a " * 60000
+        whole = "a " * 999 + "a"
+        self.assertEqual(place.find(place.page(many), {"exact": whole, "prefix": "", "suffix": "", "start": 0}).how, "near")
+        for a, b, exact in (("b " + many, "c " + many, whole), ("a " * 20000, "b\n\n" * 1500, "a"),
+                            ("".join(f"{i} a " for i in range(6000)), "".join(f"{i} b " for i in range(6000)), "0")):
+            follow(exact, a, b)
         self.assertLess(time.monotonic() - started, 15)
+
+    def test_never_certain_among_equal_ones(self):
+        """Bugs found in review: the one left of two, the one that took a swapped one's place, the paragraph added."""
+        for before, after, how in (
+                ("- a\n- x\n- x\n", "- a\n- x\n", "near"), ("a\n\nx\n\nx\n", "a\n\nx\n", "near"),
+                ("- x\n- a\n- b\n- y\n", "- y\n- a\n- b\n- x\n", "near"),
+                ("a x b c y d", "a y b c x d", "near"), ("a x", "a y\n\nz", "near"), ("a x", "a y", "rewritten"),
+                ("- a\n- x\n- x\n", "- new\n- a\n- x\n- x\n", "same")):
+            with self.subTest(before=before, after=after):
+                got = follow("x", before, after)
+                self.assertEqual(got["how"], how)
+        self.assertEqual(follow("x", "a x", "a y\n\nz")["exact"], "y")
+        self.assertEqual(follow("x", "- x\n- a\n- b\n- y\n", "- y\n- a\n- b\n- x\n")["exact"], "x")
+
+    def test_away_from_its_own_version_a_part_of_a_word_is_nothing(self):
+        """Bug found in review: "x" became "tax" with certainty."""
+        a = anchor("a x", "x")
+        self.assertIsNone(place.find(place.page("tax"), a, own=False))
+        self.assertEqual(place.find(place.page("so x"), a, own=False).how, "near")
+        self.assertEqual(place.find(place.page("b. a x"), a, own=False).how, "same")
+
+    def test_one_save_at_a_time_is_the_same_as_all(self):
+        """Bugs found in review: a comparison made only at the end of each walk made the two differ."""
+        for versions in (["x", "", "x a", "b a"], ["x a", "a", "b a", "b"], ["x a", "a", "b a", "x a", "x b"]):
+            with self.subTest(versions=versions):
+                pages, a = [place.page(v) for v in versions], anchor(versions[0], "x")
+                at = place.find(pages[0], a)
+                every = place.follow(at, pages, a)
+                for pair in zip(pages, pages[1:]):
+                    at = place.follow(at, list(pair), a)
+                self.assertEqual(at, every)
+                self.assertNotIn(at and at.how, ("rewritten",))
 
 
 class StoredTest(Base):
@@ -311,7 +351,22 @@ class StoredTest(Base):
         for text in (gone, DOC.replace(self.EXACT, self.NEW)):
             self.save(text)
             shown = self.shown()["place"]
-        self.assertEqual((shown["how"], shown["exact"]), ("rewritten", self.NEW))
+        with comments._store("wisp", True) as store:
+            next(iter(store["threads"].values())).pop("place")
+        self.assertEqual(self.shown()["place"], shown)
+        self.assertEqual((shown["how"], shown["exact"]), ("near", self.NEW))
+
+    def test_the_copy_follows_a_resolved_thread_too(self):
+        """Bug found in review: the copy went on telling the place of an earlier version."""
+        self.comment()
+        self.save(DOC.replace(self.EXACT, self.NEW))
+        comments.close_threads("wisp", "plan.md")
+        comments.sync_copy("wisp", "plan.md")
+        self.save(DOC.replace(self.EXACT, "Use the probe in bed four."))
+        root = self.root / "notes/comments/plan.md"
+        with comments._store("wisp") as store:
+            items = [{"id": tid, **t} for tid, t in store["threads"].items()]
+        self.assertEqual(root.read_text(), comments._copy(items, "plan.md"))
 
     def test_a_copy_that_could_not_be_written_is_written_later(self):
         self.comment()
