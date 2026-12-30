@@ -97,10 +97,11 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     }
 
     private func followResets() {
-        resets = graph.addResetHandler { [weak self] in
+        let before = graph.addResetHandler { [weak self] in
             guard let self else { return }
             queue.async { self.beginAnew() }
         }
+        queue.sync { resets = max(resets, before) }          // a reset since may have been told already
     }
 
     /// The system restarted its audio services: what was on the player went with it, and the synthesizer is as dead as the
