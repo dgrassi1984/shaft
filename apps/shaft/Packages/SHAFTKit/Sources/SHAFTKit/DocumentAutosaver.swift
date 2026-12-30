@@ -36,7 +36,9 @@ public final class DocumentAutosaver {
     public private(set) var saved: String
     /// The editor's newest text not yet confirmed saved (nil: none).
     public private(set) var pending: String?
-    public var hasUnsaved: Bool { pending.map { $0 != saved } ?? false }
+    /// Also with a save that got no answer: until it is settled, what the server holds is not known.
+    public var hasUnsaved: Bool { unanswered != nil || typed != nil }
+    private var typed: String? { pending == saved ? nil : pending }
 
     /// `id`: the save's own, the same when it is sent again.
     public typealias Save = @MainActor (_ text: String, _ base: String, _ id: String) async throws -> DocAutosaveResponse
@@ -54,8 +56,9 @@ public final class DocumentAutosaver {
     @ObservationIgnored private var settled: String
     /// The text of a save with no answer: it may be in, and what was typed since, told from the old base, would then bring
     /// its words in twice. Sent again as it was; with something else to save by then, the server is first asked whether it
-    /// is in (its id, with nothing changed), and one that is not no longer counts.
-    @ObservationIgnored private var unanswered: (text: String, id: String)?
+    /// is in (its id, with nothing changed), and one that is not no longer counts. `asked`: it was, and only the answer
+    /// settles it, whatever is typed meanwhile.
+    @ObservationIgnored private var unanswered: (text: String, id: String, asked: Bool)?
     @ObservationIgnored private var dropping = false
     /// A newer version is being put into the editor, and the one that came meanwhile.
     @ObservationIgnored private var showing = false
@@ -82,7 +85,7 @@ public final class DocumentAutosaver {
     public func edited(_ text: String) {
         guard !dropping else { return }
         pending = text
-        guard text != saved else { return }
+        guard text != saved || unanswered != nil else { return }
         start()
     }
 
@@ -112,6 +115,7 @@ public final class DocumentAutosaver {
     public func drop() {
         dropping = true
         pending = nil
+        unanswered = nil
         apply = nil
         current = nil
         running?.cancel()
@@ -126,6 +130,11 @@ public final class DocumentAutosaver {
         }
         if showing, !known.contains(sha) { next = (text, sha) }
         guard running == nil else { missed = sha; return }
+        guard unanswered == nil else {                          // it may be that very save: settled first
+            missed = sha
+            start()
+            return
+        }
         let now = await current?() ?? pending ?? saved
         guard !dropping, !knows(sha) else { return }
         guard running == nil else { missed = sha; return }
@@ -183,12 +192,12 @@ public final class DocumentAutosaver {
 
     private func loop() async {
         while !dropping {
-            let typed = hasUnsaved ? pending : nil
             if missed == sha { settled = sha }
             let behind = missed.flatMap { knows($0) ? nil : $0 }
             missed = behind
             // With nothing typed, the text it was made from: the server changes nothing, and says what it holds.
-            let asks = unanswered.map { $0.text != (pending ?? saved) } ?? false
+            let asks = unanswered.map { $0.asked || $0.text != (pending ?? saved) } ?? false
+            if asks { unanswered?.asked = true }
             guard let text = asks ? base : unanswered?.text ?? typed ?? (behind == nil ? nil : base) else { return }
             let id = unanswered?.id ?? (text == base ? "" : UUID().uuidString)
             status = .saving
@@ -196,16 +205,19 @@ public final class DocumentAutosaver {
             do {
                 answer = try await save(text, base, id)
             } catch {
+                if dropping { return }
                 let failure = APIError.from(error)
                 status = .failed(failure?.message ?? error.localizedDescription)
                 // A refusal (the document is gone, the path is refused) waits for the next change; the network is
                 // tried again on its own.
-                if let status = failure?.status, (400..<500).contains(status) {
-                    unanswered = nil
-                    if hasUnsaved, pending != text, !asks { continue }
+                if let status = failure?.status, (400..<500).contains(status), status != 408, status != 429 {
+                    if asks { return }
+                    // One sent before may be in all the same: asked about, not sent again.
+                    if unanswered != nil { unanswered?.asked = true; continue }
+                    if typed != nil, pending != text { continue }
                     return
                 }
-                if text != base { unanswered = (text, id) }
+                if text != base, unanswered == nil { unanswered = (text, id, false) }
                 try? await Task.sleep(for: retryDelay)
                 if Task.isCancelled { return }
                 continue
@@ -214,7 +226,8 @@ public final class DocumentAutosaver {
             if asks, let sent = unanswered {
                 unanswered = nil
                 let mine = pending ?? saved
-                if answer.known { base = sent.text }            // it is in: what was typed since is told from it
+                // It is in: what was typed since is told from it. An older server does not say.
+                if answer.known ?? (answer.text == sent.text) { base = sent.text }
                 saved = answer.text
                 sha = answer.sha
                 known.insert(answer.sha)
