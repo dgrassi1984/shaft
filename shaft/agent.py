@@ -285,6 +285,7 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
     # The same call a third time with close_on_repeat: the next turn is the last one. Ending there threw away the
     # finish of cycles that had worked for 50 steps and were only re-reading a file they had just written.
     stuck = False
+    refused = False           # the last call that ran was a write that a tool refused
     summary: list[tuple[int, str]] = []   # where the ledger and focus line stand now, and that result without them
 
     def ended(how: str) -> Outcome:   # the last summary leaves too: a conversation keeps these messages
@@ -393,7 +394,7 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
             return ended("answer")
         stop = False
         overtaken = False
-        if toolbox.begin_step(len(reply.tool_calls), goes_on=reply.same_turn):
+        if toolbox.begin_step(len(reply.tool_calls), goes_on=reply.same_turn) and refused:
             last_call, repeats = None, 0      # a write refused until I had seen the file: the same one may be right now
         for c in reply.tool_calls:
             if pausing.requested():   # 2026-12-18: seven calls of one step ran on for six minutes, the operator waiting
@@ -454,6 +455,7 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
                 _tag(toolbox.log[-1])
             else:
                 result = toolbox.run(c["name"], c["arguments"])
+                refused = result.startswith("ERROR: not written")
                 if result.startswith(cards.HELD) and not reads:   # a file may start with those words
                     last_call = None   # held, not run: calling it again must run it, not be refused as a repeat
                 hit = _tag(toolbox.log[-1])

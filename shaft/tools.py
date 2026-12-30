@@ -584,6 +584,7 @@ class Toolbox:
             self.docs_seen[key] = now
         if read and read[0] == digest:
             self.just_read[key] = (now, read[1])
+            self.told.pop(key, None)
         return f"appended {len(content)} chars to {path}"
 
     def _shared_list(self) -> str:

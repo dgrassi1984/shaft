@@ -191,6 +191,36 @@ class RereadAndRewriteTest(unittest.TestCase):
         self.box.begin_step(1)
         self.assertTrue(self.box.run("write_file", json.dumps(write(STALE)[1])).startswith("ERROR: not written. "))
 
+    def test_another_write_after_a_refused_one_is_not_run_twice(self):
+        path = NOTES[1]
+        read, _, write = self.calls(path)
+        add = ("append_file", {"path": "notes/log.md", "content": "- swept"})
+        with mock.patch.object(Toolbox, "_t_list_files", lambda box, **a: self.file.unlink() or "ok"):
+            self.work(path, [read], [("list_files", {})], [write(STALE), add], [add])
+        self.assertEqual((self.file.parents[2] / "notes/log.md").read_text(), "- swept\n")
+
+    def test_an_addition_starts_the_count_anew(self):
+        read, _, write = self.calls(NOTES[0])
+        self.work(NOTES[0], [read])
+        self.file.write_text(EDITED)
+        step = lambda call: (self.box.begin_step(1, goes_on=True), self.box.run(call[0], json.dumps(call[1])))[1]   # noqa: E731
+        step(read)
+        self.assertTrue(step(write(STALE)).startswith("ERROR"))
+        for _ in range(9):
+            step(("list_files", {}))
+        step(("append_file", {"path": NOTES[0], "content": "- sweep"}))
+        self.assertTrue(step(write(MERGED)).startswith("ERROR: not written. "))
+
+    def test_a_dropped_reply_keeps_what_the_one_before_read(self):
+        self.box = Toolbox(Path(self.enterContext(tempfile.TemporaryDirectory())))
+        self.box.just_read = {"a": ("digest", 1)}
+        client = mock.Mock()
+        client.stream.side_effect = LLMError("no answer")
+        cfg = mock.Mock(MAX_TOKENS_TALK=9, MAX_STEPS_TALK=0, TALK_REPLY_CALLS=0, TALK_REPLY_S=0, LOOP_GUARD="off",
+                        LOOP_EFFECT_ROUNDS=9, RESULTS_KEEP_TURNS=0)
+        self.assertIsNone(talk._respond(client, cfg, self.box, [{"role": "user", "content": "go"}], mock.Mock()))
+        self.assertEqual(self.box.just_read, {"a": ("digest", 1)})
+
     def test_a_deleted_document_is_said_once(self):
         read, _, write = self.calls(NOTES[1])
         self.work(NOTES[1])
