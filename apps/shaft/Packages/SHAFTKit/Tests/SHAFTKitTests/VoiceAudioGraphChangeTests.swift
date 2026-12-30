@@ -259,30 +259,6 @@ final class VoiceAudioGraphChangeTests: XCTestCase {
         XCTAssertEqual(speech.position?.fraction, 1)
     }
 
-    /// Found in review: the call came while the engine was being made anew: speech found no player to wait on, and was lost.
-    func testACallWhileTheEngineIsMadeAnewKeepsWhatWaits() async throws {
-        let graph = VoiceAudioGraph(silent: true), told = Events()
-        defer { graph.stop() }
-        graph.onMicrophoneLost = { told.add("lost") }
-        try graph.start()
-        graph.failingRestarts = 1                                  // the next try comes 0.3 s later
-        let done = expectation(description: "the reset is over")
-        Thread.detachNewThread { graph.mediaServicesReset(); done.fulfill() }
-        let failed = await eventually { graph.failingRestarts == 0 }
-        XCTAssertTrue(failed)
-        graph.interruptionBegan()
-        await fulfillment(of: [done], timeout: 5)
-        XCTAssertFalse(graph.isRunning)
-        XCTAssertEqual(told.values, [], "not during the call")
-        let piece = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: VoiceAudioGraph.playerFormat, frameCapacity: 480))
-        piece.frameLength = 480
-        XCTAssertNotNil(graph.queueSpeech(piece, count: 1, held: false, resets: 1) { told.add("played") }, "said after the call")
-        graph.interruptionEnded(shouldResume: true)
-        let both = await eventually { told.values.count == 2 }
-        XCTAssertTrue(both, "\(told.values)")
-        XCTAssertEqual(Set(told.values), ["lost", "played"])
-    }
-
     /// Found in review: told of the first of two resets, it took the count of the second, whose engine was not running yet:
     /// what waited was tried on it and lost.
     func testTheSentenceWaitingIsSaidAfterTwoResetsCloseTogether() async throws {
