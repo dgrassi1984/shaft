@@ -275,7 +275,7 @@ class AtMacTest(unittest.TestCase):
         refused = telegram.TelegramError("blocked")
         refused.code = 403
         self.tg_send.side_effect = refused
-        save, calls = pushes._save_claims, []
+        save, calls = pushes._save_json, []
 
         def crash_on_third(path, files):
             calls.append(path.name)
@@ -283,7 +283,7 @@ class AtMacTest(unittest.TestCase):
                 raise KeyboardInterrupt
             save(path, files)
         with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}):
-            with mock.patch.object(pushes, "_save_claims", crash_on_third), self.assertRaises(KeyboardInterrupt):
+            with mock.patch.object(pushes, "_save_json", crash_on_third), self.assertRaises(KeyboardInterrupt):
                 telegram.forward_new({"example": "fake"})
             self.tg_send.side_effect = None
             self.assertEqual(telegram.forward_new({"example": "fake"}), 1)
@@ -369,8 +369,61 @@ class AtMacTest(unittest.TestCase):
             mock.call("first", 123, "example: 2 messages waited for you\n\nexample: first.md\nexample: second.md"),
             mock.call("second", 123, "other.md\nSecond line"),
         ])
-        self.assertEqual(json.loads((self.sup / "push-mac-refused.json").read_text()), ["first.md", "second.md"])
+        self.assertEqual(json.loads((self.sup / "push-mac-refused.json").read_text()).keys(), {"first.md", "second.md"})
         self.assertEqual(self.notify.call_args.args[0]["body"], "example: first.md\nexample: second.md")
+
+    def test_a_refused_message_is_asked_again_every_six_hours_for_a_week(self):
+        """Refused once, a message never went back to Telegram: with no web alerts it waited for ever."""
+        from supervisor import presence
+        self.can_alert.side_effect = lambda name, ch: "" if ch == "telegram" else "no web alerts"
+        blocked = telegram.TelegramError("bot blocked")
+        blocked.code = 403
+        for unblocked_after, sends in ((2, 3), (None, 29)):
+            with self.subTest(unblocked_after=unblocked_after):
+                file = f"refused-{sends}.md"
+                self.row(file, "telegram", when_at_mac=True)
+                self.tg_send.reset_mock()
+                self.tg_send.side_effect = lambda *a: (
+                    [456] if unblocked_after and self.tg_send.call_count > unblocked_after else (_ for _ in ()).throw(blocked))
+                with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}):
+                    for _ in range(9 * 24):
+                        for _ in range(3):              # the loop's own pace: no second send within the six hours
+                            telegram.forward_new({"example": "fake"})
+                        self.at += timedelta(hours=1)
+                self.assertEqual(self.tg_send.call_count, sends)
+                self.assertIn(file, json.loads((self.sup / "push-mac-telegram.json").read_text()))
+
+    def test_a_refusal_kept_by_the_version_before_is_asked_again(self):
+        from supervisor import presence
+        self.can_alert.side_effect = lambda name, ch: "" if ch == "telegram" else "no web alerts"
+        self.row("old.md", "telegram", when_at_mac=True)
+        (self.sup / "push-mac-refused.json").write_text('["old.md"]')
+        with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}):
+            self.assertEqual(telegram.forward_new({"example": "fake"}), 1)
+
+    def test_a_long_summary_that_fails_partway_still_notifies_the_rest_once(self):
+        """The first part named some messages; those named only in the part that failed never notified."""
+        from supervisor import presence
+        files = [f"{i:02d}-{'x' * 180}.md" for i in range(40)]
+        for file in files:
+            self.row(file, "telegram", when_at_mac=True)
+        self.tg_send.side_effect = self.real_send
+        busy = telegram.TelegramError("try later")
+        busy.code = 429
+        texts, replies = [], iter([None, busy, None, None, None, None])
+
+        def call(token, method, **params):
+            if error := next(replies):
+                raise error
+            texts.append(params["text"])
+            return {"message_id": len(texts)}
+        with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}), \
+                mock.patch.object(telegram, "call", side_effect=call):
+            for _ in range(3):
+                telegram.forward_new({"example": "fake"})
+        self.assertGreater(len(texts), 2)
+        for file in files:
+            self.assertEqual(sum(file in text for text in texts), 1, file)
 
     def test_transient_telegram_failure_retries_only_the_failed_sender(self):
         from supervisor import presence

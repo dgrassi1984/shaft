@@ -120,6 +120,7 @@ class QueueTest(PushTest):
         with mock.patch.object(webpush, "_wake"):
             webpush.notify(a)
             webpush.notify(b)
+        a, b = ({**e, "event": mock.ANY} for e in (a, b))
         self.assertEqual(webpush.take("phone", instance="wisp"), [a])
         self.assertEqual([e["body"] for e in webpush._queue()["phone"]["pending"]], ["Which one?"])
         self.assertEqual(webpush.take("phone", instance="wisp-message"), [b])
@@ -164,7 +165,8 @@ class QueueTest(PushTest):
             webpush.notify({"title": "A", "body": "", "url": "/", "tag": "a"})     # its wake failed: nothing taken
             webpush.notify({"title": "B", "body": "", "url": "/", "tag": "b"})
         self.assertEqual([e["title"] for e in webpush.take("phone")], ["A", "B"])
-        self.assertEqual(webpush.take("phone"), [{"title": "B", "body": "", "url": "/", "tag": "b", "cid": None}])
+        self.assertEqual(webpush.take("phone"), [{"title": "B", "body": "", "url": "/", "tag": "b", "cid": None,
+                                                  "event": mock.ANY}])
 
     def test_a_failed_wake_is_tried_again_a_gone_one_is_not(self):
         said = iter(["not sent: no network", "201"])
@@ -186,6 +188,48 @@ class QueueTest(PushTest):
                 webpush.notify({"title": str(k), "body": "", "url": "/", "tag": "x"})
         shown = webpush.take("phone")
         self.assertEqual((len(shown), shown[0]["title"]), (webpush.QUEUE_MAX, "5"))
+
+
+class NamedPushTest(PushTest):
+    """Two messages sent close together: the first push to arrive took both and showed the newest, so one showed twice
+    and the other never. A push now names its own event."""
+    def two(self):
+        with mock.patch.object(webpush, "_wake"), mock.patch("supervisor.apns._wake") as wake, \
+                mock.patch("supervisor.apns.configured", return_value=None), \
+                mock.patch("supervisor.apns.refresh_widgets"), \
+                mock.patch("supervisor.apns.devices", return_value={"phone": {}}):
+            for text in ("First, about the secret plan", "Second"):
+                webpush.notify({"title": "wisp says", "body": text, "url": "/i/wisp/chat", "cid": "from",
+                                "tag": f"wisp-{text}", "_receipt": {"file": f"{text}.md"}})
+        return [webpush.apns_payload(call.args[1], 0) for call in wake.call_args_list]
+
+    def shown(self, **kwargs):
+        return [e["body"] for e in webpush.take("phone", **kwargs)]
+
+    def test_each_push_shows_its_own_message_in_any_order_and_again(self):
+        first, second = (p["event"] for p in self.two())
+        self.assertRegex(first, f"^{webpush.EVENT_ID}$")
+        self.assertNotEqual(first, second)
+        for event, text in ((second, "Second"), (first, "First, about the secret plan"), (second, "Second")):
+            self.assertEqual(self.shown(instance="wisp", event=event), [text])
+        self.assertEqual(self.shown(instance="wisp", event="0" * 16), [])     # never another message's text
+
+    def test_an_older_app_that_took_them_all_leaves_a_newer_request_its_own(self):
+        first, _ = (p["event"] for p in self.two())
+        self.assertEqual(len(self.shown(instance="wisp")), 2)
+        self.assertEqual(self.shown(instance="wisp"), ["Second"])
+        self.assertEqual(self.shown(event=first), ["First, about the secret plan"])
+
+    def test_the_payload_adds_only_a_random_id(self):
+        for payload in self.two():
+            self.assertEqual(payload.keys(), {"aps", "instance", "cid", "event"})
+            self.assertNotIn("secret", json.dumps(payload))
+            self.assertNotIn(".md", json.dumps(payload))
+
+    def test_what_was_taken_is_kept_only_for_the_pushs_lifetime(self):
+        first, _ = (p["event"] for p in self.two())
+        self.assertEqual(len(self.shown(event=first)), 1)
+        self.assertEqual(self.shown(event=first, now=time.time() + webpush.TTL_S + 5), [])
 
 
 class RoutesTest(WebTest):
@@ -249,7 +293,7 @@ class RoutesTest(WebTest):
         shown = json.loads(self.latest().body)["events"]
         self.assertEqual([s["title"] for s in shown], ["tundra replied", "wisp asks"])
         self.assertEqual(shown[1], {"title": "wisp asks", "body": "Which one?", "url": "/i/wisp/chat",
-                                    "tag": "wisp-message", "cid": None})
+                                    "tag": "wisp-message", "cid": None, "event": mock.ANY})
         self.assertEqual(webpush._queue()[dev]["pending"], [])               # all taken
 
     def test_the_service_worker_shows_what_it_fetches_and_opens_the_chat(self):

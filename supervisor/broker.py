@@ -297,7 +297,8 @@ SPECS = {
                                        "Only for questions to the operator: 2–6 options with short unique labels "
                                        "(1–60 characters), optional detail (up to 120 characters), and multiple "
                                        "(boolean, defaults to false). Other free text is always offered by the UI; "
-                                       "do not add an Other option.",
+                                       "do not add an Other option. Telegram shows only the question's text: when "
+                                       "the options matter to the answer, name them there too.",
                                        "properties": {"options": {"type": "array", "items": {"type": "object",
                                            "properties": {"label": S, "detail": S}, "required": ["label"]}},
                                                       "multiple": {"type": "boolean", "default": False}},

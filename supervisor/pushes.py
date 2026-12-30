@@ -120,10 +120,14 @@ def hold_until(row: dict, sup_dir: Path, now: datetime, sent: int = 0, live: boo
 
 
 def _save_claims(path: Path, claimed: set[str]) -> None:
+    _save_json(path, sorted(claimed))
+
+
+def _save_json(path: Path, value) -> None:
     fd, tmp = tempfile.mkstemp(prefix=f".{path.stem}-", dir=path.parent)
     try:
         with os.fdopen(fd, "w") as f:
-            json.dump(sorted(claimed), f)
+            json.dump(value, f)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
@@ -199,7 +203,22 @@ def _read_claims(path: Path) -> set[str]:
         return set()
 
 
-def _mac_channel(row: dict, refused: set[str]) -> str | None:
+# A bot he blocked can be unblocked. Until then nothing else says so: ask Telegram again this often, for this long.
+REFUSED_RETRY = timedelta(hours=6)
+REFUSED_LIMIT = timedelta(days=7)
+
+
+def _read_refused(path: Path, now: datetime) -> dict[str, dict]:
+    """{file: {"first", "last"}}: when Telegram first and last refused it. 1.23.1 kept a plain list: those are
+    asked again at once. It reads this file's keys, so either version can follow the other."""
+    try:
+        data = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+    return data if isinstance(data, dict) else {file: {"first": now.isoformat(timespec="seconds")} for file in data}
+
+
+def _mac_channel(row: dict, refused) -> str | None:
     from .channel import can_alert
 
     own = row["alert"]
@@ -211,8 +230,20 @@ def _mac_channel(row: dict, refused: set[str]) -> str | None:
     return None
 
 
-def release_at_mac(channel, one, many, now=None, *, eligible=None) -> int:
-    """Claim each due group before sending, as in digest. A callback can raise MacAlertRefused."""
+def _fitting(channel: str, rows: list[dict], fits) -> list[list[dict]]:
+    """The summary's rows in runs that each fit one message, so a send that fails leaves out only its own rows."""
+    parts = []
+    for row in rows:
+        if parts and fits(_mac_event(channel, [*parts[-1], row])):
+            parts[-1].append(row)
+        else:
+            parts.append([row])
+    return parts
+
+
+def release_at_mac(channel, one, many, now=None, *, eligible=None, fits=None) -> int:
+    """Claim each due group before sending, as in digest. A callback can raise MacAlertRefused. With `fits(event)`,
+    a summary too long for one message goes out as several, each claimed alone."""
     from . import messages, presence, receipts
 
     now = now or datetime.now()
@@ -243,6 +274,9 @@ def release_at_mac(channel, one, many, now=None, *, eligible=None) -> int:
                 "summary", row["from"] if channel == "telegram" else "")
             groups.setdefault(key, []).append(row)
 
+    if fits:
+        groups = {(*key, i): part for key, group in groups.items()
+                  for i, part in enumerate(_fitting(channel, group, fits))}
     refused_path = sup / "push-mac-refused.json"
     archived = sup / "operator-inbox" / "read"
     sent = 0
@@ -251,7 +285,9 @@ def release_at_mac(channel, one, many, now=None, *, eligible=None) -> int:
             fcntl.flock(lock, fcntl.LOCK_EX)
             own = _read_claims(path)
             claimed = own | _read_claims(other_path)
-            refused = _read_claims(refused_path)
+            refusals = _read_refused(refused_path, now)
+            refused = {file for file, seen in refusals.items()
+                       if (last := _time(seen.get("last"))) and now - last < REFUSED_RETRY}
             closed, unseen = set(), []
             for row in group:
                 file = row["file"]
@@ -277,11 +313,24 @@ def release_at_mac(channel, one, many, now=None, *, eligible=None) -> int:
             error = exc
         with lock_path.open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            _save_claims(path, _read_claims(path) - files)   # first: refused and still claimed, nobody would send it
+            given_up = set()
             if isinstance(error, MacAlertRefused):
-                _save_claims(refused_path, _read_claims(refused_path) | files)
+                refusals, at = _read_refused(refused_path, now), now.isoformat(timespec="seconds")
+                for row in unseen:
+                    seen = refusals.setdefault(row["file"], {"first": at})
+                    seen["last"] = at
+                    first = _time(seen["first"])
+                    if first and now - first >= REFUSED_LIMIT and _mac_channel(row, {row["file"]}) is None:
+                        given_up.add(row["file"])
+            # first: refused and still claimed, nobody would send it
+            _save_claims(path, _read_claims(path) - (files - given_up))
+            if isinstance(error, MacAlertRefused):
+                _save_json(refused_path, refusals)
         reason = "no delivery reported" if error is None else f"{type(error).__name__}: {error}"
         core.log(f"{channel}: Mac wait notification failed for {', '.join(sorted(files))}: {reason}")
+        if given_up:
+            core.log(f"{channel}: no longer trying to notify {', '.join(sorted(given_up))}: refused for "
+                     f"{REFUSED_LIMIT.days} days; the message is in the chat")
     return sent
 
 

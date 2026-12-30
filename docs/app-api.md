@@ -2098,9 +2098,15 @@ meeting's events. It must have the form `m-YYYYMMDD-HHMM-<4 lowercase hex digits
 send `?approval=<id>` to take only that approval's events. The approval filter falls back to the last event for
 the same approval when none is queued. An invalid reminder or approval ID returns `400 bad_request`.
 
+Each push names its own event: `event` in the APNs payload is a random id (16 lowercase hex digits), so nothing about
+the message passes through Apple. Send it back as `?event=<id>`, beside the parameter above, to take only that event
+and leave the others for their own pushes. Asked again, it returns the same event while it is kept (the last 20 taken,
+for the push's lifetime), then an empty `events`: leave the title alone and never show another message. A server from
+before this ignores the parameter and returns events without `event`. An invalid ID returns `400 bad_request`.
+
 | Field | Type | |
 |---|---|---|
-| `events` | list | `{title, body, url, tag, instance, cid}`, plus `meeting` on a meeting event, `reminder` and `reminder_at` (its fire time) on a reminder event, or `approval` on an approval event. The corresponding ID is in `meeting`, `reminder`, or `approval`. |
+| `events` | list | `{title, body, url, tag, instance, cid, event}`, plus `meeting` on a meeting event, `reminder` and `reminder_at` (its fire time) on a reminder event, or `approval` on an approval event. The corresponding ID is in `meeting`, `reminder`, or `approval`. |
 | `title` | str | "example replied", "example's reply failed", "example's reply was interrupted", "example asks", "example says" |
 | `body` | str | A short preview for chat events, or "The reply was interrupted before it finished." for an interrupted reply with no answer text. Approval events say all that the approval's card says, on separate lines: the headline, title, time, the time before, who would be told, warnings and other changes. |
 | `url` | str | the web path it opens (`/i/example/chat?id=web-abc` or `/i/example/from`); `/overview?meeting=<id>` for a meeting that is ready or failed, or has a speaker proposal (the APNs payload then carries `meeting`, and the apps open it in Meetings; the web UI has no meeting page, so a Web Push tap opens the overview) |
@@ -2126,8 +2132,8 @@ For an operator-authorized urgent alert (§18.6.3), the event also has `"time_se
 `Urgent from <name>`. APNs sets `aps.interruption-level` to `time-sensitive` for that event. Apple receives the title
 and the app fetches the body as usual. Ordinary urgent messages have no interruption-level.
 
-The APNs payload has top-level `instance` and `cid`; `aps.thread-id` remains the instance name.
-The notification extension fetches by instance, preserves each fetched event's `cid`, and opens that thread
+The APNs payload has top-level `instance`, `cid` and `event`; `aps.thread-id` remains the instance name.
+The notification extension fetches by event and instance, preserves each fetched event's `cid`, and opens that thread
 or the From feed. If fetching fails, the payload still identifies the destination. Older builds ignore `cid`
 and open the shown chat. Legacy queued events without `cid` return null.
 A reply skips only devices watching that reply's thread. From messages skip only devices watching From.

@@ -1266,7 +1266,10 @@ def _forward_new(toks: dict[str, str], *, refresh_mac_tokens: bool = False) -> i
     def many(event):
         return send_mac(send, current[event["_sender"]], owner, event["title"] + "\n\n" + event["body"])
 
-    return sent + pushes.release_at_mac("telegram", one, many, eligible=eligible)
+    def fits(event):
+        return len(split_markdown(event["title"] + "\n\n" + event["body"])) == 1
+
+    return sent + pushes.release_at_mac("telegram", one, many, eligible=eligible, fits=fits)
 
 
 def _forward_message(token: str, owner: int, row: dict) -> list[int]:
