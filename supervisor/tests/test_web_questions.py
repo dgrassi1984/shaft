@@ -254,25 +254,26 @@ class QuestionRoutesTest(fixtures.AppTest):
         self.assertNotIn("choice.md", questions.answers())
         self.assertEqual(self.post(fields, {"x-csrf-token": self.csrf(self.cookie)}).status, 200)
 
-    def test_mail_draft_post_builds_mail_only_for_picked_zero(self):
+    def test_mail_draft_post_builds_mail_for_send_and_dont_send(self):
         token = {"x-csrf-token": self.csrf(self.cookie)}
         base = {"cid": "from", "file": "choice.md", "mid": "web-mail-1",
                 "mail_version": "v1", "mail_to": "a@example.com", "mail_cc": "c@example.com",
                 "mail_bcc": "", "mail_subject": "Hello", "mail_text": "Line 1\r\nLine 2"}
+        expected = {"version": "v1", "to": "a@example.com", "cc": "c@example.com",
+                    "bcc": "", "subject": "Hello", "text": "Line 1\r\nLine 2"}
         with mock.patch.object(app_api, "_answer_question", return_value={"said": "Sent."}) as answer_q:
             r = self.post({**base, "picked": "0"}, token)
             self.assertEqual(r.status, 200, r.body)
             data = answer_q.call_args.args[2]
             self.assertEqual(data["picked"], [0])
-            self.assertEqual(data["mail"], {"version": "v1", "to": "a@example.com", "cc": "c@example.com",
-                                            "bcc": "", "subject": "Hello", "text": "Line 1\r\nLine 2"})
+            self.assertEqual(data["mail"], expected)
 
             answer_q.reset_mock()
             r = self.post({**base, "picked": "1"}, token)
             self.assertEqual(r.status, 200, r.body)
             data = answer_q.call_args.args[2]
             self.assertEqual(data["picked"], [1])
-            self.assertNotIn("mail", data)
+            self.assertEqual(data["mail"], expected)
 
             answer_q.reset_mock()
             r = self.post({**base, "picked": "", "other": "Wait"}, token)

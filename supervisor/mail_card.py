@@ -10,6 +10,7 @@ deleted there closes its card.
   replaced(name, gmail_id)       the instance rewrote the draft: its earlier card closes
   refresh(name, id)              the card as Gmail has the draft now
   send(name, id, shown)          sends it, with the operator's changes
+  keep(name, id, shown, at)      leaves it in Gmail's Drafts, saving any changes made on the card
   shown(draft)                   the feed's `mail_draft` (docs/app-api.md)
 
 Every call that reads or changes the Gmail draft holds the lock the broker's mail_draft_update holds ("mail-drafts").
@@ -37,7 +38,7 @@ class Changed(outbox.Refused):
 
 
 class Unknown(RuntimeError):
-    """Gmail never said whether a send went out. Sending again is safe: a draft that went out is no longer there."""
+    """Gmail never said whether a send went out or edits were saved. A retry checks the draft first."""
 
 
 def _lock(name: str):
@@ -171,7 +172,7 @@ def refresh(name: str, draft_id: str) -> dict:
 
 
 def validate(value) -> dict:
-    """The operator's Send: the version the card showed and every field as it stood there."""
+    """The operator's card fields: the version the card showed and every field as it stood there."""
     if not isinstance(value, dict) or not all(isinstance(value.get(k), str) for k in ("version", *FIELDS)):
         raise ValueError("mail must carry version, to, cc, bcc, subject and text.")
     out = {k: value[k].replace("\r\n", "\n").replace("\r", "\n").strip() for k in FIELDS}
@@ -181,13 +182,13 @@ def validate(value) -> dict:
     return {**out, "version": value["version"]}
 
 
-def _changes(m: dict, wanted: dict) -> dict:
+def _changes(m: dict, wanted: dict, *, require_recipient: bool = True) -> dict:
     """What the operator changed, ready for mail.edit_draft. An address field left as it was is never parsed again."""
     out = {k: wanted[k] for k in ("subject", "text") if wanted[k] != m[k]}
     for k in ("to", "cc", "bcc"):
         if wanted[k] != m[k]:
             out[k] = mail.parse_addresses(wanted[k])
-    if not any(out.get(k, m[k]) for k in ("to", "cc", "bcc")):
+    if require_recipient and not any(out.get(k, m[k]) for k in ("to", "cc", "bcc")):
         raise ValueError("Add at least one recipient.")
     return out
 
@@ -195,6 +196,31 @@ def _changes(m: dict, wanted: dict) -> dict:
 def differs(draft: dict, wanted: dict) -> bool:
     """Whether what the operator sent differs from the draft as it went out."""
     return draft.get("digest") != _digest(wanted)
+
+
+def _prepare(name: str, draft: dict, wanted: dict, *, sending: bool):
+    """Check the grant and Gmail's current version; adopt any newer version or closure.
+    Returns (acct, draft, changes, raw, out, thread, labels), or acct=None when a lost Send already went out."""
+    acct, m = _account(name, draft), draft["mail"]
+    msg = mail.draft_message(acct, m["gmail_id"])
+    if msg is None or msg["id"] != m["version"]:
+        draft = _adopt(name, draft, acct)
+        if draft["state"] != "pending":
+            _close(draft)
+            if sending and draft.get("how") == "card" and not differs(draft, wanted):   # our own Send, its answer lost
+                return None, draft, {}, b"", {}, "", []
+            raise outbox.Refused(f"this draft was {STATES[draft['state']]}")
+    if msg is None or msg["id"] != wanted["version"]:
+        raise Changed(f"This draft was changed in Gmail meanwhile. Check it and {'send' if sending else 'try'} again.")
+    m = draft["mail"]
+    changes = _changes(m, wanted, require_recipient=sending)
+    raw = mail._b64(msg["raw"])
+    edited = mail.edit_draft(raw, changes) if changes else raw
+    fields = mail.draft_fields(edited)
+    out = {**m, **{k: fields[k] for k in (*changes, "formatted") if k in fields}}
+    thread = str(msg.get("threadId") or "") if m.get("reply") or "subject" not in changes else ""
+    labels = sorted(i for i in (msg.get("labelIds") or []) if i.startswith("Label_") or i in ("STARRED", "IMPORTANT"))
+    return acct, draft, changes, edited, out, thread, labels
 
 
 def send(name: str, draft_id: str, wanted: dict) -> tuple[dict, str]:
@@ -205,25 +231,14 @@ def send(name: str, draft_id: str, wanted: dict) -> tuple[dict, str]:
         draft = outbox.get(name, draft_id)
         if draft["state"] != "pending":
             raise outbox.Refused(f"this draft was {STATES.get(draft['state'], draft['state'])}")
-        acct, m = _account(name, draft), draft["mail"]
-        found = mail.read_draft(acct, m["gmail_id"])
-        if found is None or found[0] != m["version"]:
-            draft = _adopt(name, draft, acct)
-            if draft["state"] != "pending":
-                _close(draft)
-                if draft.get("how") == "card" and not differs(draft, wanted):   # our own Send, its answer lost
-                    return draft, wanted["text"]
-                raise outbox.Refused(f"this draft was {STATES[draft['state']]}")
-        if found is None or found[0] != wanted["version"]:
-            raise Changed("This draft was changed in Gmail meanwhile. Check it and send again.")
+        acct, draft, changes, raw, out, thread, _ = _prepare(name, draft, wanted, sending=True)
+        if acct is None:   # our own Send, its answer lost
+            return draft, wanted["text"]
         m = draft["mail"]
-        changes = _changes(m, wanted)
-        raw = mail.edit_draft(found[2], changes) if changes else found[2]
-        out = {**m, **{k: v for k, v in mail.draft_fields(raw).items() if k in changes}}
         # The send may reach Google and its answer never us: what was tried is kept, to be found again (_adopt).
         draft = outbox.update(name, draft_id, attempt=_now(), trying={k: out[k] for k in FIELDS})
         try:
-            sent = mail.send_draft(acct, m["gmail_id"], raw, found[1] if m.get("reply") or "subject" not in changes else "")
+            sent = mail.send_draft(acct, m["gmail_id"], raw, thread)
         except google.ApiError as e:
             if 400 <= e.status < 500:   # refused: nothing went out
                 outbox.update(name, draft_id, attempt=None, trying=None)
@@ -237,12 +252,51 @@ def send(name: str, draft_id: str, wanted: dict) -> tuple[dict, str]:
         return _settle(name, {**draft, "mail": out}, "sent", sent=_now(), how="card", message=mid, **original), out["text"]
 
 
+def keep(name: str, draft_id: str, wanted: dict | None, at: str) -> tuple[dict, str]:
+    """Leave the draft in Gmail's Drafts, saving any edits the operator made on the card. Missing or unchanged fields
+    settle without calling Gmail unless a Send's answer was lost. Does not update the broker's draft register: this is an
+    operator's edit, so the instance must read it before changing it again. Returns the draft and its whole text."""
+    with _lock(name):
+        draft = outbox.get(name, draft_id)
+        if draft["state"] != "pending":
+            return draft, draft["mail"]["text"]
+        m = draft["mail"]
+        if wanted is None or (wanted["version"] == m["version"] and all(wanted[k] == m[k] for k in FIELDS)):
+            if draft.get("attempt"):
+                acct = _account(name, draft)
+                if mail.draft_message_id(acct, m["gmail_id"]) != m["version"]:
+                    draft = _adopt(name, draft, acct)
+                    m = draft["mail"]
+                    if draft["state"] != "pending":
+                        _close(draft)
+                        return draft, m["text"]
+            return outbox.discard(name, draft_id, at), m["text"]
+        acct, draft, changes, raw, out, thread, labels = _prepare(name, draft, wanted, sending=False)
+        m = draft["mail"]
+        if not changes:
+            return _settle(name, draft, "discarded", discarded=at), m["text"]
+        try:
+            saved = mail.update_draft(acct, m["gmail_id"], raw, thread)
+        except (OSError, ValueError) as e:   # a dropped connection, or an answer cut short
+            raise Unknown(f"Gmail's answer was lost ({type(e).__name__}: {e}).") from None
+        mid = str((saved.get("message") or {}).get("id") or "")
+        _restore_labels(acct, mid, labels)
+        out = {**out, **({"version": mid} if mid else {})}
+        original = {"original": draft.get("original") or _as_written(m)}
+        return _settle(name, {**draft, "mail": out}, "discarded", discarded=at, **original), out["text"]
+
+
+def _restore_labels(acct: google.Account, mid: str, labels: list[str]) -> None:
+    """Restore labels onto the replacement message; a label failure never undoes the save or send."""
+    if labels and mid:
+        with contextlib.suppress(google.ApiError, google.AccountError, OSError, ValueError):
+            mail.label_message(acct.require(google.GMAIL_MODIFY), mid, labels, [])
+
+
 def _relabel(name: str, acct: google.Account, gmail_id: str, mid: str) -> None:
     """The labels the instance put on the draft go on the email sent: the message in the request carries none."""
     labels = outbox.mail_registry(name).get(gmail_id, {}).get("labels") or {}
-    if labels and mid:
-        with contextlib.suppress(google.ApiError, google.AccountError, OSError, ValueError):
-            mail.label_message(acct, mid, sorted(labels.values()), [])
+    _restore_labels(acct, mid, sorted(labels.values()))
 
 
 STATES = {"sent": "already sent", "gone": "no longer in Gmail's Drafts: sent or deleted there", "replaced": "replaced by a newer version",
@@ -258,10 +312,20 @@ def sent_note(draft: dict, text: str) -> str:
             + _quoted(m, _cut(text)))
 
 
+def kept_note(draft: dict, text: str) -> str:
+    """What the instance is told on Don't send: not sent, and what Gmail's Drafts holds now when edited."""
+    m = draft["mail"]
+    if not draft.get("original") or draft["original"] == {**_as_written(m), "text": text}:
+        return "(Not sent. The draft stays in the operator's Gmail.)"
+    return (f"Not sent. The operator edited the email draft and left it in {draft['account']}'s Drafts in Gmail. "
+            f"What it now has:\n\n" + _quoted(m, _cut(text)))
+
+
 def shown(draft: dict) -> dict:
     """The feed's `mail_draft`. No Gmail link once the draft is no longer there."""
     m, address = draft["mail"], google.account(draft["account"]) or {}
     link = (f"https://mail.google.com/mail/?authuser={urllib.parse.quote(address.get('address') or '')}"
             f"#drafts?compose={m['version']}") if draft["state"] in ("pending", "discarded") else None
     return {"state": draft["state"], "account": draft["account"], "sent": draft.get("sent"), "how": draft.get("how"),
+            "reply": bool(m.get("reply")),
             **{k: m[k] for k in ("from", *FIELDS, "formatted", "attachments", "version")}, "max": TEXT_MAX, "url": link}

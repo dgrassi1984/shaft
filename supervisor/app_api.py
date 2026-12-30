@@ -1281,8 +1281,9 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
             else:
                 _, said = web_chat.send(n, login, text, [], mid=mid, cid=cid, quoted=False, surface=surface)
         except BaseException as e:
-            if isinstance(e, Exception) and draft and draft["app"] == "gmail" and answer["picked"] == [0]:
-                said = f"The email was sent. {n} was not told: {e}"   # nothing is left to press: the card closes
+            if isinstance(e, Exception) and draft and draft["app"] == "gmail" and answer["picked"] in ([0], [1]):
+                done = "The email was sent." if answer["picked"] == [0] else "Nothing was sent from the card."
+                said = f"{done} {n} was not told: {e}"   # nothing is left to press: the card closes
             elif isinstance(e, Exception) and draft and draft["app"] == "gdoc" and answer["picked"] == [0]:
                 said = f"{docs_card.said(outbox.get(n, draft['id']))} {n} was not told: {e}"
             elif isinstance(e, web_chat.Refused) and draft and draft["app"] == "browser":
@@ -1297,8 +1298,8 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
                 raise
         try:
             messages._archive(messages.OPERATOR_INBOX / file, "reply")
-        except FileNotFoundError:   # a words-send may already have archived the card
-            if not (draft and (outbox.get(n, draft["id"])["state"] == "sent" or draft["app"] == "browser")):
+        except FileNotFoundError:   # a send or Gmail check may already have archived the card
+            if not (draft and (outbox.get(n, draft["id"])["state"] in ("sent", "gone") or draft["app"] == "browser")):
                 raise
         reply_links.record(n, file, f"send:{n}:{mid}", client=client)
         if draft and draft["app"] == "browser":
@@ -1378,43 +1379,47 @@ def _draft_answered(n: str, draft: dict | None, answer: dict, text=None) -> str:
 
 def _mail_answered(n: str, draft: dict, answer: dict, value) -> str:
     """What an email draft's card answer did (mail_card.py), said to the instance after the answer: Send sends the Gmail
-    draft as the card shows it, Don't send leaves it in Gmail's Drafts. A client that does not show the email whole
-    (an older app, a notification's button) carries no `mail`: it cannot send."""
+    draft as the card shows it; Don't send leaves it in Gmail's Drafts, saving any edits when `mail` is supplied. A
+    client that does not show the email whole (an older app, a notification's button) carries no `mail`: it cannot send."""
     from . import google, mail_card, outbox
-    if answer["picked"] == [1]:
-        settled = outbox.discard(n, draft["id"], answer["ts"])
-        state = settled["state"]
-        return ("\n\n(Not sent. The draft stays in the operator's Gmail.)" if state == "discarded"
-                else f"\n\n(This draft was {mail_card.STATES.get(state, state)}.)")
-    if answer["picked"] != [0]:
+    picked = answer["picked"]
+    if picked not in ([0], [1]):
         return ""
-    if value is None:
+    sending = picked == [0]
+    if sending and value is None:
         raise Refusal(409, "not_sent", "Not sent: open this email in an updated SHAFT app, or send it from Gmail.")
     try:
-        wanted = mail_card.validate(value)
+        wanted = None if value is None else mail_card.validate(value)
     except ValueError as e:
         raise Refusal(400, "bad_answer", str(e)) from None
-    if draft["state"] == "sent":   # an earlier Send went out and its answer was not kept
+    if sending and draft["state"] == "sent":   # an earlier Send went out and its answer was not kept
         if mail_card.differs(draft, wanted):
             raise Refusal(409, "not_sent", "This email was already sent and these changes were not.")
         return "\n\n" + mail_card.sent_note(draft, draft["mail"]["text"])
+    no = "Not sent" if sending else "Not saved"
     try:
-        sent, text = mail_card.send(n, draft["id"], wanted)
+        settled, text = (mail_card.send(n, draft["id"], wanted) if sending
+                         else mail_card.keep(n, draft["id"], wanted, answer["ts"]))
     except mail_card.Changed as e:
         raise Refusal(409, "changed", str(e)) from None
     except outbox.Refused as e:
-        raise Refusal(409, "not_sent", f"Not sent: {e}") from None
+        raise Refusal(409, "not_sent", f"{no}: {e}") from None
     except google.ForbiddenWrite:
         raise
     except mail_card.Unknown as e:
-        raise Refusal(502, "not_sent", f"{e} The email may have gone out. Press Send again: it checks first, and never "
-                                       "sends it twice.") from None
+        retry = ("The email may have gone out. Press Send again: it checks first, and never sends it twice." if sending
+                 else "Your changes may have been saved. Press Don't send again: it checks first.")
+        raise Refusal(502, "not_sent", f"{e} {retry}") from None
     except ValueError as e:
         raise Refusal(400, "bad_answer", str(e)) from None
     except Exception as e:   # Google's refusal or a network failure: said as it is, so he can retry or log in again
         what = str(e) if isinstance(e, google.ApiError) else f"{type(e).__name__}: {e}"
-        raise Refusal(502, "not_sent", f"Not sent: {what}", **fix_of(e)) from None
-    return "\n\n" + mail_card.sent_note(sent, text)
+        raise Refusal(502, "not_sent", f"{no}: {what}", **fix_of(e)) from None
+    if sending:
+        return "\n\n" + mail_card.sent_note(settled, text)
+    state = settled["state"]
+    return ("\n\n" + mail_card.kept_note(settled, text) if state == "discarded" and draft["state"] == "pending"
+            else f"\n\n(This draft was {mail_card.STATES.get(state, state)}.)")
 
 
 def _doc_answered(n: str, draft: dict, answer: dict) -> str:

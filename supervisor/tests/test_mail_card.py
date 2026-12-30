@@ -63,6 +63,18 @@ class MailCardCase(AppTest):
                                           "body": "Ciao Anna,\n\necco l'offerta.", **kw})
         return self.draft()
 
+    def reply_draft(self, tid="a1b2c3", **kw):
+        incoming = EmailMessage()
+        incoming["From"] = "Anna <anna@example.com>"
+        incoming["To"] = "operator@work.example"
+        incoming["Subject"] = "Project plan"
+        incoming["Message-ID"] = "<orig@example.com>"
+        incoming["References"] = "<root@example.com>"
+        incoming.set_content("Original message.")
+        self.gmail.thread(tid, incoming.as_bytes())
+        self.said = self.b._mail_draft(**{"reply_to": f"work/{tid}", "body": "Ciao Anna.", **kw})
+        return self.draft()
+
     def draft(self, i=-1):
         return json.loads((self.sup / "drafts" / "wisp.json").read_text())[i]
 
@@ -97,9 +109,10 @@ class MailCardTest(MailCardCase):
         self.assertTrue(item["open"])
         self.assertIsNone(item["draft"], "an older app must not show it as a Google Chat message")
         shown = item["mail_draft"]
-        self.assertEqual((shown["state"], shown["to"], shown["cc"], shown["subject"], shown["text"], shown["formatted"]),
+        self.assertEqual((shown["state"], shown["to"], shown["cc"], shown["subject"], shown["text"], shown["formatted"],
+                          shown["reply"]),
                          ("pending", "Anna <anna@example.com>", "b@example.com", "Offer",
-                          "Ciao Anna,\n\necco l'offerta.", False))
+                          "Ciao Anna,\n\necco l'offerta.", False, False))
         self.assertIn("compose=m1", shown["url"])
 
     def test_mismatch_card_uses_the_saved_bytes(self):
@@ -162,10 +175,200 @@ class MailCardTest(MailCardCase):
     def test_dont_send_leaves_it_in_gmail(self):
         self.write()
         self.assertEqual(self.press(1)[0], 200)
+        self.assertEqual(self.gmail.writes, ["POST drafts"])
         self.assertIn("r1", self.gmail.box()["drafts"])
         self.assertEqual(self.gmail.sent(), [])
-        self.assertIn("stays in the operator's Gmail", self.delivered())
+        self.assertIn("(Not sent. The draft stays in the operator's Gmail.)", self.delivered())
         self.assertEqual(self.item()["mail_draft"]["state"], "discarded")
+
+    def test_dont_send_saves_edits_and_preserves_reply_and_attachments(self):
+        self.b._root().mkdir(parents=True, exist_ok=True)
+        (self.b._root() / "offer.pdf").write_bytes(b"%PDF-1.7")
+        d = self.reply_draft(attachments=["offer.pdf"])
+        did = d["mail"]["gmail_id"]
+        self.assertTrue(self.item()["mail_draft"]["reply"])
+        status, _ = self.press(1, mail=self.fields(
+            cc='Carla <carla@example.com>, "D, Dan" <dan@example.com>',
+            bcc="hidden@example.com", subject="Updated project plan", text="Revised text."))
+        self.assertEqual(status, 200)
+        self.assertEqual(self.gmail.writes, ["POST drafts", f"PUT drafts/{did}"])
+        self.assertEqual(self.gmail.sent(), [])
+        saved_box = self.gmail.box()["drafts"][did]
+        self.assertEqual(saved_box["thread"], "a1b2c3")
+        parsed = mail._parse(self.gmail.raw(did))
+        self.assertEqual([(a.display_name, a.addr_spec) for a in parsed["Cc"].addresses],
+                         [("Carla", "carla@example.com"), ("D, Dan", "dan@example.com")])
+        self.assertEqual((str(parsed["Bcc"]), str(parsed["Subject"])), ("hidden@example.com", "Updated project plan"))
+        self.assertEqual(parsed.get_body(("plain",)).get_content().strip(), "Revised text.")
+        self.assertEqual([(a.get_filename(), a.get_payload(decode=True)) for a in parsed.iter_attachments()],
+                         [("offer.pdf", b"%PDF-1.7")])
+        self.assertEqual((str(parsed["In-Reply-To"]), str(parsed["References"])),
+                         ("<orig@example.com>", "<root@example.com> <orig@example.com>"))
+        item = self.item()
+        self.assertFalse(item["open"])
+        shown = item["mail_draft"]
+        self.assertEqual((shown["state"], shown["version"], shown["subject"], shown["bcc"]),
+                         ("discarded", saved_box["id"], "Updated project plan", "hidden@example.com"))
+        self.assertIn(f"compose={saved_box['id']}", shown["url"])
+        said = self.delivered()
+        self.assertIn("Not sent. The operator edited the email draft", said)
+        self.assertIn("> Cc: Carla <carla@example.com>, \"D, Dan\" <dan@example.com>", said)
+        self.assertIn("> Bcc: hidden@example.com", said)
+        self.assertIn("> Subject: Updated project plan", said)
+        self.assertIn("> Revised text.", said)
+
+    def test_dont_send_unedited_skips_gmail_even_when_gmail_or_grant_is_gone(self):
+        self.write()
+        fields = self.fields()
+        core.set_mail_grants("wisp", [])
+        with mock.patch.object(google, "urlopen", side_effect=AssertionError("must not call Gmail")):
+            status, _ = self.press(1, mail=fields)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.gmail.writes, ["POST drafts"])
+        self.assertEqual(self.item()["mail_draft"]["state"], "discarded")
+        self.assertFalse(self.item()["open"])
+        self.assertIn("(Not sent. The draft stays in the operator's Gmail.)", self.delivered())
+
+    def test_dont_send_changed_in_gmail_writes_nothing_and_keeps_card_open(self):
+        self.write()
+        stale = self.fields(subject="Mine")
+        self.gmail.put(html_draft("Nuovo testo"), "r1")
+        status, body = self.press(1, mail=stale)
+        self.assertEqual((status, body["error"]["code"]), (409, "changed"))
+        self.assertEqual(self.gmail.writes, ["POST drafts"])
+        self.assertTrue(self.item()["open"])
+        self.assertEqual(self.item()["mail_draft"]["text"], "Nuovo testo")
+
+    def test_dont_send_after_a_lost_send_answer_reports_already_sent(self):
+        for with_mail in (False, True):
+            with self.subTest(with_mail=with_mail):
+                self.write(subject=f"Offer {with_mail}")
+                fields = self.fields()
+                self.gmail.fail_send = OSError("connection dropped")
+                self.assertEqual(self.press(mid=f"send-{with_mail}", mail=fields)[0], 502)
+                self.assertEqual(self.press(1, mid=f"keep-{with_mail}", mail=fields if with_mail else None)[0], 200)
+                self.assertEqual((self.item()["open"], self.item()["mail_draft"]["state"]), (False, "sent"))
+        self.assertEqual(len(self.gmail.sent()), 2)
+        said = self.delivered()
+        self.assertEqual(said.count("This draft was already sent."), 2)
+        self.assertNotIn("Not sent", said)
+
+    def test_dont_send_after_a_lost_save_answer_checks_before_writing_again(self):
+        self.write()
+        edited = self.fields(cc="copy@example.com", subject="Saved subject", text="Saved text.")
+        self.gmail.fail_put = OSError("connection dropped")
+        status, body = self.press(1, mail=edited)
+        self.assertEqual((status, body["error"]["code"]), (502, "not_sent"))
+        self.assertEqual(body["error"]["message"], "Gmail's answer was lost (OSError: connection dropped). "
+                         "Your changes may have been saved. Press Don't send again: it checks first.")
+        self.assertTrue(self.item()["open"])
+        status, body = self.press(1, mid="a2", mail=edited)
+        self.assertEqual((status, body["error"]["code"]), (409, "changed"))
+        self.assertEqual(self.gmail.writes, ["POST drafts", "PUT drafts/r1"])
+        self.assertTrue(self.item()["open"])
+        self.assertEqual(self.press(1, mid="a3", mail=self.fields())[0], 200)
+        self.assertEqual(self.gmail.writes, ["POST drafts", "PUT drafts/r1"])
+        self.assertEqual((self.item()["open"], self.item()["mail_draft"]["state"]), (False, "discarded"))
+        said = self.delivered()
+        self.assertIn("Not sent. The operator edited the email draft", said)
+        for field in ("> Cc: copy@example.com", "> Subject: Saved subject", "> Saved text."):
+            self.assertIn(field, said)
+
+    def test_dont_send_invalid_address_and_empty_recipients(self):
+        self.write()
+        status, body = self.press(1, mail=self.fields(cc="not-an-address"))
+        self.assertEqual((status, body["error"]["code"]), (400, "bad_answer"))
+        self.assertTrue(self.item()["open"])
+        self.assertEqual(self.gmail.writes, ["POST drafts"])
+        status, _ = self.press(1, mid="a2", mail=self.fields(to="", cc="", bcc=""))
+        self.assertEqual(status, 200)
+        self.assertEqual(self.gmail.writes, ["POST drafts", "PUT drafts/r1"])
+        parsed = mail._parse(self.gmail.raw("r1"))
+        self.assertEqual((parsed["To"], parsed["Cc"], parsed["Bcc"]), (None, None, None))
+        self.assertFalse(self.item()["open"])
+        self.assertEqual(self.item()["mail_draft"]["state"], "discarded")
+
+    def test_dont_send_restores_non_system_labels_and_survives_label_failure(self):
+        self.write()
+        self.gmail.label("r1", "Label_7", "STARRED", "IMPORTANT", "INBOX")
+        status, _ = self.press(1, mail=self.fields(subject="Saved with labels"))
+        self.assertEqual(status, 200)
+        self.assertEqual(self.gmail.writes, ["POST drafts", "PUT drafts/r1", "POST messages/m2/modify"])
+        self.assertEqual(self.gmail.box()["drafts"]["r1"]["labelIds"], ["DRAFT", "IMPORTANT", "Label_7", "STARRED"])
+
+        d2 = self.write(subject="Second")
+        did2 = d2["mail"]["gmail_id"]
+        self.gmail.label(did2, "Label_7")
+        self.gmail.fail_modify = 500
+        status, _ = self.press(1, mid="a2", mail=self.fields(text="Saved despite label failure"))
+        self.assertEqual(status, 200)
+        self.assertFalse(self.item()["open"])
+        self.assertEqual(mail.draft_fields(self.gmail.raw(did2))["text"], "Saved despite label failure")
+
+    def test_dont_send_revoked_grant_missing_scope_and_gone_say_not_saved(self):
+        self.write()
+        edited = self.fields(text="mio")
+        self.login(google.GMAIL)
+        status, body = self.press(1, mail=edited)
+        self.assertEqual((status, body["error"]["code"], body["error"]["fix"]["scope"]), (502, "not_sent", "gmail.compose"))
+        self.assertTrue(body["error"]["message"].startswith("Not saved:"))
+        self.assertTrue(self.item()["open"])
+
+        self.login(SCOPES)
+        core.set_mail_grants("wisp", [{"account": "work", "label": "AssistantAccess"}])
+        status, body = self.press(1, mid="a2", mail=edited)
+        self.assertEqual((status, body["error"]["code"]), (409, "not_sent"))
+        self.assertTrue(body["error"]["message"].startswith("Not saved:"))
+        self.assertTrue(self.item()["open"])
+
+        core.set_mail_grants("wisp", [{"account": "work", "label": "AssistantAccess", "draft": True}])
+        self.gmail.delete("r1")
+        status, body = self.press(1, mid="a3", mail=edited)
+        self.assertEqual((status, body["error"]["code"]), (409, "not_sent"))
+        self.assertTrue(body["error"]["message"].startswith("Not saved:"))
+        self.assertFalse(self.item()["open"])
+        self.assertEqual(self.item()["mail_draft"]["state"], "gone")
+        self.assertEqual(self.gmail.writes, ["POST drafts"])
+
+    def test_dont_send_edit_leaves_broker_register_untouched_so_instance_must_read_first(self):
+        self.write()
+        before = json.loads((self.sup / "mail-drafts" / "wisp.json").read_text())
+        self.assertEqual(before["r1"]["message_id"], "m1")
+        self.assertEqual(self.press(1, mail=self.fields(text="Operator edit"))[0], 200)
+        after = json.loads((self.sup / "mail-drafts" / "wisp.json").read_text())
+        self.assertEqual(after, before, "operator's save never claims ownership for the instance")
+        with self.assertRaisesRegex(ValueError, "mail_read"):
+            self.b._mail_draft_update(id="work/draft/r1", subject="Follow-up")
+        new_ver = self.gmail.box()["drafts"]["r1"]["id"]
+        self.b._mail_draft_update(id="work/draft/r1", subject="Follow-up", version=new_ver)
+        fields = mail.draft_fields(self.gmail.raw("r1"))
+        self.assertEqual((fields["subject"], fields["text"]), ("Follow-up", "Operator edit"))
+
+    def test_send_reply_with_multiple_recipients_and_changed_subject_keeps_thread(self):
+        self.reply_draft()
+        self.assertTrue(self.item()["mail_draft"]["reply"])
+        status, _ = self.press(mail=self.fields(
+            to="Anna <anna@example.com>, Bob <bob@example.com>",
+            cc='Carla <carla@example.com>, "D, Dan" <dan@example.com>',
+            bcc="Eve <eve@example.com>, Frank <frank@example.com>",
+            subject="Renamed thread subject"))
+        self.assertEqual(status, 200)
+        [sent_box] = self.gmail.box()["sent"]
+        self.assertEqual(sent_box["thread"], "a1b2c3")
+        [m] = self.gmail.sent()
+        self.assertEqual([(a.display_name, a.addr_spec) for a in m["To"].addresses],
+                         [("Anna", "anna@example.com"), ("Bob", "bob@example.com")])
+        self.assertEqual([(a.display_name, a.addr_spec) for a in m["Cc"].addresses],
+                         [("Carla", "carla@example.com"), ("D, Dan", "dan@example.com")])
+        self.assertEqual([(a.display_name, a.addr_spec) for a in m["Bcc"].addresses],
+                         [("Eve", "eve@example.com"), ("Frank", "frank@example.com")])
+        self.assertEqual((str(m["Subject"]), str(m["In-Reply-To"]), str(m["References"])),
+                         ("Renamed thread subject", "<orig@example.com>", "<root@example.com> <orig@example.com>"))
+        said = self.delivered()
+        self.assertIn("> To: Anna <anna@example.com>, Bob <bob@example.com>", said)
+        self.assertIn("> Cc: Carla <carla@example.com>, \"D, Dan\" <dan@example.com>", said)
+        self.assertIn("> Bcc: Eve <eve@example.com>, Frank <frank@example.com>", said)
+        self.assertIn("> Subject: Renamed thread subject", said)
 
     def test_edited_in_gmail_is_never_sent_unseen(self):
         self.write()

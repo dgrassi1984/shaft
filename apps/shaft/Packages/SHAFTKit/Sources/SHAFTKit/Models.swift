@@ -974,6 +974,7 @@ public struct MailDraft: Codable, Sendable, Equatable {
     public var url: String?
     public var sent: String?
     public var how: String?
+    public var reply: Bool? = nil
 }
 
 /// A message or question the instance sent the operator (key `s<file>`).

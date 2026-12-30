@@ -171,7 +171,11 @@ A label grant opens drafts carrying the label, drafts in visible threads under t
 drafts outside a thread of that account. Changes to a version written by the operator require its current version
 from `mail_read`. An instance never sends one: a draft goes
 out only when you press Send on its card, exactly as the card shows it (`app_api._mail_answered`, `mail_card.send`, which
-checks the draft grant and Gmail's current version again).
+checks the draft grant and Gmail's current version again). Don't send saves card edits after checking the grant and Gmail's
+version (`mail_card.keep`). A conflict shows Gmail's version for review. After a lost save answer, retrying checks the
+version before writing. With no edits or fields, Don't send skips Gmail unless a Send's answer was lost. Then it checks
+Gmail before reporting the outcome. The draft's own labels, star and importance are restored when Gmail allows it.
+A label failure leaves the save in place. The instance must read the operator's version before changing it again.
 An instance can add only labels granted for drafts on that account, and remove labels it previously set.
 Existing labels on a draft are restored after an update.
 
