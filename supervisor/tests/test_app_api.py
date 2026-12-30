@@ -2365,6 +2365,9 @@ class DocsTest(AppTest):
         self.assertEqual(self.get(url, method="POST", data=form)["text"], first["text"] + "instance\n")
         self.doc("plan.md", base)
         self.assertEqual(self.get(url, method="POST", data={**form, "save_id": "two"})["text"], mine)
+        # Another save since, or a restart (nothing is kept in memory), and it is still known.
+        self.assertEqual(self.get(url, method="POST", data=form)["text"], mine)
+        self.assertEqual(len(self.ran), 2)
 
     def test_autosave_reports_conflicts_and_refuses_to_create(self):
         url = "/app/v1/docs/wisp/save"

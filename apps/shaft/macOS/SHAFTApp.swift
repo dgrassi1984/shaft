@@ -322,6 +322,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         #endif
     }
 
+    /// Every tab and window that held something has said it may go: set as the quit is asked again.
+    private var pagesLetGo = false
+
     /// Quitting while recording finishes the meeting's file first (review 2026-11-27: a quit left an .m4a without its
     /// index, which no decoder opens); it is sent at the next launch. The window and the menu bar say a recording is
     /// running; a Sparkle update relaunch also comes here.
@@ -339,8 +342,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         // Text not saved, suggestions not sent: their tabs and windows are asked first, and the quit goes on once they
         // let go.
-        if state.tabs.holds || PageCloseDelegate.holds, state.store != nil {
-            state.tabs.leaveAll { PageCloseDelegate.leaveAll { NSApp.terminate(nil) } }
+        if !pagesLetGo, state.tabs.holds || PageCloseDelegate.holds, state.store != nil {
+            state.tabs.leaveAll {
+                PageCloseDelegate.leaveAll { [self] in
+                    pagesLetGo = true                           // a page still in Edit holds, whatever it has said
+                    NSApp.terminate(nil)
+                    pagesLetGo = false                          // still here: the quit was stopped elsewhere
+                }
+            }
             return .terminateCancel
         }
         MainActor.assumeIsolated {
