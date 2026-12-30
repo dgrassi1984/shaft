@@ -651,6 +651,8 @@ The message still enters the inbox. Urgent messages and open conversations bypas
 a reply within two hours of the operator's message bypasses quiet hours but keeps the budget.
 Non-urgent notifications from the same instance and topic wait for the digest if an immediate notification
 was logged within `SHAFT_PUSH_TOPIC_HOURS` (default 4). This also applies with `SHAFT_PUSH_HOLD=0`.
+With `when_at_mac=True`, the supervisor can hold a notification until a paired Mac is used or the wait expires,
+and excludes it from the daily count even after release.
 See `supervisor/pushes.py`, `hold_until`. Replays reconstruct
 the instance's spend and trial starts strictly before the cycle start on that date, probation cycles
 judged before it, and the next scheduled sleep and wake. They carry no replay flag. Closed probation

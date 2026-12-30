@@ -4245,7 +4245,7 @@ class Broker:
             text = module.record_text(self.name, limit=limit, as_of=self.as_of)
         else:
             raise ValueError("kind must be judgments, runs, tools, code_changes, trials, egress, jobs, works, consults, calendar, "
-                             "gate, receipts, " + " or ".join([", ".join(list(LEDGER_KINDS)[:-1]),
+                             "gate, receipts, presence, " + " or ".join([", ".join(list(LEDGER_KINDS)[:-1]),
                                                                  list(LEDGER_KINDS)[-1]]))
         text = text or "(nothing recorded yet)"
         return text if len(text) <= RUN_OUTPUT_CHARS else "[... older entries cut]\n" + text[-RUN_OUTPUT_CHARS:]
