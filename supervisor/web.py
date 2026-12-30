@@ -837,7 +837,7 @@ def _post(req: Request, dev: str) -> Response:
         except ValueError:
             return _html(400, web_pages.h("<p>{t}</p>", t="picked must contain whole-number option indices"))
         data.pop("mail", None)
-        if "mail_version" in form and data["picked"] == [0]:
+        if "mail_version" in form and data["picked"] in ([0], [1]):
             data["mail"] = {k: form.get(f"mail_{k}", "")
                             for k in ("version", "to", "cc", "bcc", "subject", "text")}
         try:

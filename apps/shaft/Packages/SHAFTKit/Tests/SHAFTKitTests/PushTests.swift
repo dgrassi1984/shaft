@@ -164,6 +164,95 @@ struct NotificationContentTests {
         #expect(filled == NotificationContent.Filled(title: "tundra says", body: "Totals sent.", badge: 2, instance: "tundra"))
     }
 
+    static let namedReplies = """
+        {"events":[
+          {"title":"Reply","body":"First reply","url":"/i/example/chat?id=web-a","tag":"example",
+           "instance":"example","cid":"web-a","event":"0000000000000001"},
+          {"title":"Reply","body":"Unidentified reply","url":"/i/example/chat?id=web-a","tag":"example",
+           "instance":"example","cid":"web-a"},
+          {"title":"Reply","body":"Second reply","url":"/i/example/chat?id=web-a","tag":"example",
+           "instance":"example","cid":"web-a","event":"0000000000000002"}
+        ],"badge":2}
+        """
+
+    @Test func twoPushesInOneThreadEachFetchTheirOwnReply() async throws {
+        let server = StubServer { _ in .json(200, Self.namedReplies) }
+        let store = MemoryCredentialStore(server.credential)
+        for (id, body) in [("0000000000000001", "First reply"), ("0000000000000002", "Second reply")] {
+            let userInfo: [AnyHashable: Any] = ["instance": "example", "cid": "web-a", "event": id]
+            let filled = try #require(await NotificationContent.fetch(
+                instance: NotificationContent.instance(from: userInfo), cid: NotificationContent.cid(from: userInfo),
+                event: NotificationContent.event(from: userInfo), store: store, session: server.session))
+            let content = UNMutableNotificationContent()
+            filled.apply(to: content)
+            #expect(content.body == body)
+            let request = try #require(server.requests.last)
+            #expect(request.path == "/app/v1/push/latest")
+            #expect(request.query("instance") == "example")
+            #expect(request.query("event") == id)
+        }
+    }
+
+    /// The first push never reached the device, so its event is still queued when the second one asks.
+    @Test func aPushAfterALostOneShowsItsOwnReply() async throws {
+        let server = StubServer { request in
+            // As the server answers: the named event alone, or everything queued to a request that names none.
+            guard let id = request.query("event") else { return .json(200, Self.namedReplies) }
+            let body = id == "0000000000000002" ? "Second reply" : "First reply"
+            return .json(200, """
+                {"events":[{"title":"Reply","body":"\(body)","url":"/i/example/chat?id=web-a","tag":"example",
+                "instance":"example","cid":"web-a","event":"\(id)"}],"badge":2}
+                """)
+        }
+        let store = MemoryCredentialStore(server.credential)
+        for (id, body) in [("0000000000000002", "Second reply"), ("0000000000000001", "First reply")] {   // it came late
+            let filled = await NotificationContent.fetch(instance: "example", cid: "web-a", event: id, store: store,
+                                                         session: server.session)
+            #expect(filled?.body == body)
+            #expect(server.requests.last?.query("event") == id)
+        }
+        // An answer that still holds both: each shows its own, the late one not the newest.
+        let latest = try JSONDecoder().decode(PushLatest.self, from: Data(Self.namedReplies.utf8))
+        for (id, body) in [("0000000000000001", "First reply"), ("0000000000000002", "Second reply")] {
+            #expect(NotificationContent.choose(latest, instance: "example", cid: "web-a", event: id)?.body == body)
+        }
+    }
+
+    @Test func aMissingNamedEventLeavesTheTitleAlone() throws {
+        let latest = try JSONDecoder().decode(PushLatest.self, from: Data(Self.namedReplies.utf8))
+        #expect(NotificationContent.choose(latest, instance: "example", cid: "web-a",
+                                           event: "0000000000000003") == nil)
+        #expect(NotificationContent.choose(PushLatest(events: [], badge: 2), instance: "example",
+                                           event: "0000000000000003") == nil)
+    }
+
+    @Test func anOlderServerWithoutEventIDsStillShowsTheNewestReply() {
+        let filled = NotificationContent.choose(Self.latest, instance: "tundra", event: "0000000000000001")
+        #expect(filled?.body == "Totals sent.")
+    }
+
+    @Test func aPushWithoutAnEventIDStillShowsTheNewestReply() throws {
+        let latest = try JSONDecoder().decode(PushLatest.self, from: Data(Self.namedReplies.utf8))
+        let userInfo: [AnyHashable: Any] = ["instance": "example", "cid": "web-a"]
+        let event = NotificationContent.event(from: userInfo)
+        #expect(event == nil)
+        #expect(NotificationContent.event(from: ["event": ""]) == nil)
+        #expect(NotificationContent.event(from: ["event": 1]) == nil)
+        let filled = NotificationContent.choose(latest, instance: NotificationContent.instance(from: userInfo),
+                                                cid: NotificationContent.cid(from: userInfo), event: event)
+        #expect(filled?.body == "Second reply")
+    }
+
+    @Test func aSummaryPushWithAnEmptyInstanceShowsItsOwnEvent() {
+        let userInfo: [AnyHashable: Any] = ["instance": "", "event": "0000000000000001"]
+        let summary = PushEvent(title: "Summary", body: "Your daily summary", url: "/overview", tag: "summary",
+                                instance: nil, event: "0000000000000001")
+        let latest = PushLatest(events: [summary] + Self.latest.events, badge: 2)
+        let filled = NotificationContent.choose(latest, instance: NotificationContent.instance(from: userInfo),
+                                                event: NotificationContent.event(from: userInfo))
+        #expect(filled?.body == summary.body)
+    }
+
     /// A push about a finished meeting carried no instance (`""`) and no meeting: the body came from whichever event was
     /// newest and the tap opened nothing (review 2026-11-27). It shows its own event and the tap opens the meeting.
     @Test func aMeetingPushShowsItsOwnEventAndOpensTheMeeting() throws {
@@ -195,6 +284,18 @@ struct NotificationContentTests {
         let latest = try await server.client.pushLatest(instance: nil, meeting: "m-20261127-0855-8291")
         let filled = try #require(NotificationContent.choose(latest, instance: nil, meeting: "m-20261127-0855-8291"))
         #expect(filled.body == "moov atom not found")
+    }
+
+    @Test func twoEventsForOneMeetingShowTheNamedEvent() {
+        let meeting = "m-20261127-0855-8291"
+        let first = PushEvent(title: "Meeting failed", body: "Transcription failed", url: "/meetings/\(meeting)",
+                              tag: meeting, instance: nil, meeting: meeting, event: "0000000000000001")
+        let second = PushEvent(title: "Meeting ready", body: "Transcription ready", url: "/meetings/\(meeting)",
+                               tag: meeting, instance: nil, meeting: meeting, event: "0000000000000002")
+        let latest = PushLatest(events: [first, second], badge: 2)
+        let filled = NotificationContent.choose(latest, instance: nil, meeting: meeting, event: first.event)
+        #expect(filled?.body == first.body)
+        #expect(filled?.meeting == meeting)
     }
 
     @Test func noEventForTheInstanceLeavesTheTitleAlone() {

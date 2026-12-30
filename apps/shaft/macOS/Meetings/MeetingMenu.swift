@@ -20,11 +20,12 @@ struct MeetingMenuItems: View {
 
         switch recorder.phase {
         case .recording(let started, let online):
-            Text(online ? "Recording the call" : "Recording in person")
+            Text(recorder.isPaused ? "Recording is paused" : online ? "Recording the call" : "Recording in person")
             Text("Since \(started.formatted(date: .omitted, time: .shortened))")
             if let from = recorder.recordingFrom { Text("From \(from)") }
             if let notice = recorder.inputNotice { Text(notice) }
             if let warning = recorder.warning { Text(warning) }
+            MeetingMicrophoneMenu(recorder: recorder)
             Divider()
             Button("Stop Recording") { Task { await recorder.stop() } }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
@@ -84,11 +85,11 @@ struct MeetingMenuLabel: View {
             Label {
                 Text(Duration.seconds(recorder.recordedSeconds).formatted(.time(pattern: .minuteSecond)))
             } icon: {
-                Image(nsImage: Self.recordingDot)
+                Image(nsImage: recorder.isPaused ? Self.pausedMark : Self.recordingDot)
             }
                 .labelStyle(.titleAndIcon)
                 .monospacedDigit()
-                .accessibilityLabel("SHAFT is recording a meeting")
+                .accessibilityLabel(recorder.isPaused ? "The SHAFT meeting recording is paused" : "SHAFT is recording a meeting")
         } else if coworkListening {
             Label {
                 Text(Image(systemName: coworkFlash == .sent ? "checkmark.circle.fill"
@@ -105,24 +106,28 @@ struct MeetingMenuLabel: View {
     }
 
     /// Made once: red in both appearances, never a template, so the menu bar does not repaint it in its own color.
-    static let recordingDot: NSImage = {
+    static let recordingDot = mark("circle.fill", .systemRed, "Recording")
+    /// Nothing is being recorded: not the red dot (it said Recording while nothing was recorded).
+    static let pausedMark = mark("pause.circle.fill", .systemOrange, "Paused")
+
+    private static func mark(_ symbol: String, _ color: NSColor, _ description: String) -> NSImage {
         let configuration = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
-            .applying(NSImage.SymbolConfiguration(paletteColors: [.systemRed]))
-        let image = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: "Recording")?
+            .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: description)?
             .withSymbolConfiguration(configuration) ?? NSImage()
         image.isTemplate = false
         return image
-    }()
+    }
 }
 
 /// The Meeting menu's Microphone submenu: System Default or one connected input, kept for the next recordings
-/// (online and in person). Shown only while not recording: a recording keeps the input it started with.
+/// (online and in person). While recording it changes the microphone of that recording only, without stopping it.
 struct MeetingMicrophoneMenu: View {
     let recorder: MeetingRecorder
 
     var body: some View {
-        Picker("Microphone", selection: Binding(get: { recorder.microphoneUID ?? "" },
-                                                set: { recorder.chooseMicrophone($0.isEmpty ? nil : $0) })) {
+        Picker("Microphone", selection: Binding(get: { recorder.selectedMicrophone ?? "" },
+                                                set: { recorder.selectMicrophone($0.isEmpty ? nil : $0) })) {
             Text(recorder.defaultMicrophoneName.map { "System Default (\($0))" } ?? "System Default").tag("")
             ForEach(recorder.microphoneEntries) { mic in Text(mic.name).tag(mic.uid) }
         }

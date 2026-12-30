@@ -24,6 +24,9 @@ the system to resume prompts an immediate attempt. SHAFT resumes in the same fil
 the gap's duration (`wall_seconds` in the sidecar), and the transcript shows where and for how long the audio paused.
 If the microphone cannot resume, SHAFT keeps the partial recording. The reason appears in a notification in the
 background and in a banner above the chat until Meetings is opened.
+While recording, Meetings names the microphone in use. With a wired or USB microphone connected, tap the name to
+change it, for that recording only. The recording goes on; if iOS stops it at the change, SHAFT keeps what was
+recorded and says so. AirPods are not used for these recordings.
 A compact capsule centered below the header in chats and Reminders shows **Recording**, a red mark, and the elapsed
 time. While paused, it says **Paused** and the mark and time turn amber. Tap the status to open Meetings. The capsule
 and the meeting's toolbar both have a **Stop** button. The Live Activity shows a red record mark and the elapsed
@@ -67,9 +70,23 @@ the watch app ended during a recording, the iPhone uses the original start time 
 The Mac records from the system default input unless you choose another in **Meeting → Microphone** (in
 the menu bar and in the SHAFT menu bar icon). The choice applies to online and in-person recordings and is
 kept across launches. If the chosen microphone is not connected when you start, SHAFT records from the
-system default and says so while recording. The sidecar names the input recorded from as `input_device`, its
-Core Audio UID as `input_device_uid`, and the choice as `input_chosen` (`default` when none was chosen). A
-microphone unplugged and plugged back in during a recording is picked up again by its UID.
+system default and says so while recording.
+
+**While recording**, change the microphone in the same menu, or from its name on the recording card in Meetings. The
+recording goes on: the new microphone runs beside the old one until it sends audio, then takes over. The change is
+for that recording only. The card names the microphone in use; the menu ticks the one chosen.
+
+SHAFT also changes it by itself. With **System Default** it follows the Mac when the default input changes. A
+microphone that disconnects, or stops sending audio, is replaced by the system default, then by the Mac's own; a chosen
+one is used again when it comes back. A working microphone is never left for one that sends nothing. A small window over
+the call says when SHAFT changed the microphone, when nothing is being recorded (again every minute after **OK**; the
+menu bar mark turns to an orange pause), and, once for each microphone, when the one in use has sent only digital silence
+for 30 seconds: that one is not replaced, because it may be muted on purpose. Not speaking is not silence: a working microphone always sends some
+noise.
+
+The sidecar names the last input as `input_device`, its Core Audio UID as `input_device_uid`, the choice as
+`input_chosen` (`default` when none was chosen), and every input used, with its position in seconds and why it was
+taken, as `inputs`. Each change is also a line in the transcript. Time awake with no audio at all is a recording problem.
 
 Record from the Meeting menu, the menu bar icon or **Meetings** in the sidebar (⌥⌘M, **Show Meetings**), which shows
 the meetings where a chat shows: the list by day (Today, Yesterday, This Week, then by month), with a filter field in
@@ -107,7 +124,7 @@ A recording that holds no readable audio is kept in `~/Library/Application Suppo
 and listed in Meetings and the Meeting menu with **Show in Finder** and **Delete…** (to the Trash). While recording, the Mac does not
 go to sleep on its own; closing the lid still sleeps it, and the time asleep becomes a gap: up to a minute is
 filled with silence, a longer one is only marked, with its clock length (`wall_seconds`), as the iPhone's are. The recording says so while it runs when the
-microphone has heard nothing for 30 seconds, when the system audio stays silent (the permission), when audio
+microphone has sent only silence for 30 seconds, when the system audio stays silent (the permission), when audio
 cannot be written, and when the audio device cannot be restarted; a warning goes once its cause clears. If the
 microphone's rate changes during the recording (AirPods switching to call mode), the file keeps its rate and SHAFT
 resamples. A recording stopped while another uploads is sent after it. What a recording could not

@@ -244,6 +244,12 @@
   }
 
   const MAIL_FIELDS = ["mail_to", "mail_cc", "mail_bcc", "mail_subject", "mail_text"];
+  const mailHeaders = "textarea.mail-header";
+  const nativeMailSizing = window.CSS?.supports("field-sizing", "content");
+  function sizeMailHeaders(root) {
+    if (!nativeMailSizing) root.querySelectorAll(mailHeaders).forEach(box => grow(box, Infinity));
+  }
+  window.addEventListener("resize", () => sizeMailHeaders(document));
   function mailField(root, name) {
     return root.querySelector(`[name="${name}"]`);
   }
@@ -292,6 +298,7 @@
     if (!answer.dataset.busy) {
       answer.querySelectorAll("button[type=submit]").forEach(b => { b.disabled = false; });
     }
+    sizeMailHeaders(draft);
   }
   function showMailConflict(answer, incoming) {
     answer._mailIncoming = incoming;
@@ -421,6 +428,7 @@
       // What it replaces goes at once: left in place, the next item kept would be moved over it, and moving an
       // artifact's frame reloads it (a deck saved by hand went back to its first slide).
       if (cur && cur !== node) cur.remove();
+      if (node !== cur) sizeMailHeaders(node);
       cursor = node.nextElementSibling;
       kept.add(node);
       if (node._cardChipScroll !== undefined) {
@@ -916,10 +924,12 @@
     const typed = exactDoc ?? (box ? box.value : null); // what this send carries
     const mid = chatSend(form) || form.dataset.answer ? form.querySelector("input[name=mid]") : null;
     const mailVer = form.querySelector('[name="mail_version"]');
-    const draftText = mailVer ? null : form.querySelector(".question-draft textarea");
+    const draftText = form.querySelector(".question-draft textarea[name=text]");
     if (mailVer && mid) {
-      const currentMail = ["mail_version", "mail_to", "mail_cc", "mail_bcc", "mail_subject", "mail_text"]
-        .map(name => form.querySelector(`[name="${name}"]`)?.value ?? "").join("\0");
+      const currentMail = JSON.stringify([
+        ...["mail_version", ...MAIL_FIELDS, "other"].map(name => mailField(form, name)?.value ?? ""),
+        form.querySelector("input[name=picked]:checked")?.value ?? "",
+      ]);
       if (form._mailDraft !== currentMail) mid.value = "";
       form._mailDraft = currentMail;
     } else if (draftText && mid) {
@@ -1335,7 +1345,10 @@
   // The text box grows with what is written in it (up to a third of the window), and keeps its draft.
   function grow(box, part = 1 / 3) {           // at most `part` of the window
     box.style.height = "auto";
-    box.style.height = `${Math.min(box.scrollHeight + 2, box.className === "quoteanswer" ? 128 : Infinity, Math.round((window.visualViewport?.height || window.innerHeight) * part))}px`;
+    const height = box.scrollHeight;
+    if (!height) { box.style.height = ""; return; }
+    const cap = part === Infinity ? Infinity : Math.round((window.visualViewport?.height || window.innerHeight) * part);
+    box.style.height = `${Math.min(height + 2, box.className === "quoteanswer" ? 128 : Infinity, cap)}px`;
   }
   const draftKey = (form) => `shaft.draft.${form.dataset.draft}`;
   const pastedKey = (form) => `shaft.pasted.${form.dataset.draft}`;
@@ -1575,6 +1588,7 @@
       : "Unsaved edit restored";
   }
   document.addEventListener("input", (ev) => {
+    if (!nativeMailSizing && ev.target.matches?.(mailHeaders)) grow(ev.target, Infinity);
     const reviewing = ev.target.closest && ev.target.closest("form[data-diff]");
     if (reviewing && ev.target.name === "text") hideDiff(reviewing);   // the shown diff is no longer this text
     const keeping = ev.target.closest && ev.target.closest("form[data-keep]");
@@ -5604,6 +5618,7 @@
 
   function start() {
     sizeTables();
+    sizeMailHeaders(document);
     if (typeof MutationObserver === "function" && document.body)
       new MutationObserver(sizeTables).observe(document.body, { childList: true, subtree: true });
     manageState(document);
@@ -5638,6 +5653,8 @@
         .addEventListener("change", () => syncSheets());
       const observer = new ResizeObserver(() => syncSheets());
       observer.observe(grid.parentElement);        // main is the chat-area query container
+      const chatPage = !nativeMailSizing && grid.querySelector(".chatpage");
+      if (chatPage) new ResizeObserver(() => sizeMailHeaders(chatPage)).observe(chatPage);
     } else if (document.querySelector(".pagebar")) {   // another page: its rail is a sheet on a phone
       window.matchMedia("(max-width: 720px), (pointer: coarse) and (max-height: 520px)")
         .addEventListener("change", () => syncSheets());

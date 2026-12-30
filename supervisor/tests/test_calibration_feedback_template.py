@@ -404,8 +404,9 @@ class AgentStepLimitTest(unittest.TestCase):
         self.assertIn("(step 1 of 3)", fake.requests[1]["messages"][-1]["content"])
 
     def test_repeat_guard_still_stops_identical_tool_calls(self):
-        # Pinned: only a repeatable control opts out of the guard; three identical reads still end the run.
-        fake, outcome = self.drive(5, [[read(0)], [read(0)], [read(0)], [read(1)]])
+        # Pinned: a repeatable control and a read opt out of the guard; three identical calls that act end the run.
+        act = ("append_file", {"path": "notes/a.md", "content": "x"})
+        fake, outcome = self.drive(5, [[act], [act], [act], [read(1)]])
         self.assertEqual((len(fake.requests), outcome.ended_by), (3, "repeating"))
 
     def test_repeatable_control_resets_the_guard(self):

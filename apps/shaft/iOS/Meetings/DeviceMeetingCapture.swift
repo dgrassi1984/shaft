@@ -29,6 +29,9 @@ final class DeviceMeetingCapture {
     private(set) var problem: String?
     private(set) var question: MeetingEndQuestion?
     private(set) var stoppedBecause: MeetingEndReason?
+    private(set) var inputs: [MeetingInput] = []
+    private(set) var currentInput: MeetingInput?
+    private(set) var inputChoiceProblem: String?
     private var recording: Recording?
     var file: URL? { recording?.file }
     var started: Date? { recording?.sidecar.started }
@@ -52,16 +55,22 @@ final class DeviceMeetingCapture {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var interruptionTask: Task<Void, Never>?
     @ObservationIgnored private var watchTask: Task<Void, Never>?
+    @ObservationIgnored private var choiceTask: Task<Void, Never>?
+    @ObservationIgnored private let choiceCheck: Duration
+    /// The microphone chosen, until the route names it or the check says it was not granted.
+    @ObservationIgnored private var wantedInput: String?
 
     init(audio: any IOSMeetingAudio, folder: URL, now: @escaping @MainActor () -> Date = { Date() },
          device: String? = nil, interruptionLimit: Duration = .seconds(3 * 3600),
-         retryInterval: Duration = .seconds(1), defaults: UserDefaults = .standard) {
+         retryInterval: Duration = .seconds(1), choiceCheck: Duration = .seconds(2),
+         defaults: UserDefaults = .standard) {
         self.audio = audio
         self.folder = folder
         self.now = now
         self.device = device
         self.interruptionLimit = interruptionLimit
         self.retryInterval = retryInterval
+        self.choiceCheck = choiceCheck
         self.defaults = defaults
         audio.onEvent = { [weak self] in self?.handle($0) }
     }
@@ -85,6 +94,8 @@ final class DeviceMeetingCapture {
             sidecar.inputDevice = try audio.start(at: file)
             try sidecar.save(for: file)
             recording = Recording(file: file, sidecar: sidecar, watch: MeetingEndWatch(started: sidecar.started))
+            inputs = audio.inputs
+            currentInput = audio.currentInput
             watchTask = Task { [weak self] in
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(2)) } catch { return }
@@ -103,6 +114,37 @@ final class DeviceMeetingCapture {
 
     func stop() {
         finish()
+    }
+
+    func chooseInput(_ id: String) {
+        guard recording != nil, !interrupted else { return }
+        choiceTask?.cancel()
+        inputChoiceProblem = nil
+        wantedInput = nil
+        do {
+            try audio.select(id)
+            wantedInput = id
+            refreshInputs()
+            checkChoice()
+        } catch {
+            refreshInputs()
+            inputChoiceProblem = "Could not switch microphones. Recording continues. \(error.localizedDescription)"
+        }
+    }
+
+    /// iOS takes a choice as a wish: a moment later the route says whether it was granted. A call in between puts the
+    /// question off until the recording goes on.
+    private func checkChoice() {
+        choiceTask?.cancel()
+        guard wantedInput != nil else { return }
+        choiceTask = Task { [weak self, choiceCheck] in
+            do { try await Task.sleep(for: choiceCheck) } catch { return }
+            guard let self, recording != nil, !interrupted else { return }
+            refreshInputs()
+            guard wantedInput != nil else { return }
+            wantedInput = nil
+            inputChoiceProblem = "The microphone you chose is not in use. Recording continues from \(currentInput?.name ?? "the same one")."
+        }
     }
 
     func keepRecording() {
@@ -153,18 +195,41 @@ final class DeviceMeetingCapture {
         case .interruptionEnded(let shouldResume):
             if shouldResume { tryResume() }
             else { restartInterruptionRetries() }
-        case .routeChanged(let input, let stillRecording):
-            let time = max(audio.currentTime, recording.interruption?.start ?? 0)
-            let note = "Audio input disconnected. Current input: \(input)."
-            recording.sidecar.inputDevice = input
-            recording.sidecar.gaps.append(.init(start: time, end: time, reason: note))
-            recording.sidecar.problems.append(note)
-            self.recording = recording
-            if stillRecording { problem = note }
-            else { finish(problem: "The microphone stopped recording after the input changed.") }
+        case .routeChanged(let disconnected, let stillRecording):
+            refreshInputs(disconnected: disconnected)
+            // Paused by a call, it is not recording and will go on after it.
+            if !stillRecording, !interrupted {
+                finish(problem: "The microphone stopped recording after the input changed.")
+            }
         case .failed(let problem):
             finish(problem: problem)
         }
+    }
+
+    private func refreshInputs(disconnected: Bool = false) {
+        guard var recording else { return }
+        inputs = audio.inputs
+        let input = audio.currentInput
+        let previous = currentInput
+        currentInput = input
+        if let input, input.id == wantedInput { wantedInput = nil }
+        if input != nil, input != previous {        // what was said names the microphone before
+            inputChoiceProblem = nil
+            problem = nil
+        }
+        guard disconnected || (input != nil && input != previous) else { return }
+        let name = input?.name ?? "Microphone"
+        let time = max(audio.currentTime, recording.interruption?.start ?? 0)
+        let note = disconnected ? "Audio input disconnected. Current input: \(name)." : "Microphone changed to \(name)"
+        recording.sidecar.inputDevice = name
+        recording.sidecar.gaps.append(.init(start: time, end: time, reason: note))
+        if disconnected {
+            recording.sidecar.problems.append(note)
+            problem = note
+        }
+        self.recording = recording
+        // Keep the new route with the audio if the system ends the app. Finish retries the save.
+        try? recording.sidecar.save(for: recording.file)
     }
 
     func tryResume() {
@@ -203,6 +268,8 @@ final class DeviceMeetingCapture {
         guard (try? audio.resume()) == true else { return }
         recording.endGap(at: audio.currentTime, now: now())
         self.recording = recording
+        refreshInputs()
+        checkChoice()
         interruptionTask?.cancel()
         interruptionTask = nil
         onInterruption?(false)
@@ -218,6 +285,12 @@ final class DeviceMeetingCapture {
         watchTask = nil
         audio.stop()
         self.recording = nil
+        choiceTask?.cancel()
+        choiceTask = nil
+        wantedInput = nil
+        inputs = []
+        currentInput = nil
+        inputChoiceProblem = nil
         let hadQuestion = question != nil
         question = nil
         // "Stopped and saved" would claim too much for a recording with problems: the problem says why it stopped.

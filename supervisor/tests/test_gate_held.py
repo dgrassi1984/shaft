@@ -163,6 +163,97 @@ class HeldCase(trx.RunTransactionCase):
         return held
 
 
+class HeldReplyTest(HeldCase):
+    PLUGIN = "plugins/text_stats/main.py"
+
+    def hold(self, kind: str) -> None:
+        self.verdict = "baseline"
+        with self.patched():
+            before = runner._snapshot(self.root)
+            (self.root / self.PLUGIN).write_text(NEW)
+            self.assertTrue(runner._settle("kiln", self.root, kind, before, []))
+        self.assertEqual(len(self.held()), 1)
+
+    def test_a_replys_held_change_that_fails_later_is_told_to_the_operator_too(self):
+        """Bug guarded: held, then undone at its next gate, a change he had been told of was reported to the instance only."""
+        for verdict, sent in (("candidate", 1), ("pass", 0)):
+            with self.subTest(verdict=verdict), mock.patch("supervisor.webpush.notify") as push:
+                self.hold("api")
+                push.assert_not_called()             # nothing is decided yet
+                self.verdict = verdict
+                self.regate()
+                self.assertEqual((self.held(), push.call_count), ([], sent))
+                self.assertEqual("while answering the operator" in self.told()[-1], bool(sent))
+                if sent:
+                    self.assertIn(self.PLUGIN, push.call_args.args[0]["body"])
+
+    def test_a_replys_unchecked_change_undone_with_a_later_one_is_told_too(self):
+        """Bug guarded (review): joined to a later cycle's change, which failed, it was forgotten that a reply made it."""
+        outcome = {"result": "candidate-failed", "files": [self.PLUGIN, "tests/test_x.py"], "joined": [[[self.PLUGIN], []]]}
+        for kind in ("live", "api"):
+            with self.subTest(kind=kind), self.patched(), mock.patch("supervisor.webpush.notify") as push:
+                runner._tell_undone("kiln", self.root, kind, runner.datetime.now(), [], outcome)
+                self.assertIn(f"({self.PLUGIN})", push.call_args.args[0]["body"])
+        meta = {"id": "x", "gave_way": True, "on_code": True, "files": {}, "replies": [[self.PLUGIN], []]}
+        out: dict = {}
+        with self.patched(), mock.patch.object(runner, "_with_unchecked", side_effect=lambda n, c: (c, [meta])):
+            before = runner._snapshot(self.root)
+            (self.root / self.PLUGIN).write_text(NEW)
+            self.verdict = "pass"
+            runner._settle("kiln", self.root, "live", before, [], outcome=out)
+        self.assertEqual(out["joined"], [meta["replies"]])
+
+    def test_a_held_change_the_code_came_to_hold_anyway_is_not_said_to_be_undone(self):
+        with mock.patch("supervisor.webpush.notify") as push:
+            for text, sent in ((NEW, 0), ("def run(**args):\n    return 'other'\n", 1)):
+                with self.subTest(sent=sent):
+                    self.hold("api")
+                    (self.root / self.PLUGIN).write_text(text)
+                    with self.patched(), mock.patch.object(runner, "_reconcile", side_effect=lambda n, r: gate.snapshot(r)):
+                        runner.regate_held("kiln")
+                    self.assertEqual((self.held(), push.call_count), ([], sent))
+                    (self.root / self.PLUGIN).write_text(trx.COMMITTED)
+        self.assertIn("no longer fits its code", push.call_args.args[0]["body"])
+
+    def test_a_held_file_that_replaced_a_folder_is_put_on_again(self):
+        folder = self.root / "plugins/text_stats"
+        new = {"plugins/text_stats": b"a file"}
+        with self.patched():
+            before = gate.snapshot(self.root)
+            paths = [p for p in before if p.startswith("plugins/text_stats/")] + list(new)
+            hid = gate_held.save("kiln", "base", before, new, paths, "red", [])
+            gate_held.apply("kiln", self.root, next(m for m in self.held() if m["id"] == hid))
+        self.assertEqual(folder.read_bytes(), b"a file")
+
+    def test_a_replys_config_line_that_a_red_baseline_undoes_is_told(self):
+        """Bug guarded (review): config lines are never held; they were undone and only the instance's journal said so."""
+        for result in ("held", "baseline-failed"):
+            with self.subTest(result=result), self.patched(), mock.patch("supervisor.webpush.notify") as push, \
+                    mock.patch.object(runner.alongside, "left_config", return_value=[{"key": "LLM_MODEL"}]), \
+                    mock.patch.object(runner.alongside, "config_settled"), \
+                    mock.patch.object(runner, "_note_replies_part"), \
+                    mock.patch.object(runner, "_settle_now", side_effect=lambda *a: a[8].update(
+                        result=result, files=["shaft/x.py"], lines=["LLM_MODEL"], held="h") or True):
+                runner._settle("kiln", self.root, "live", {"started": None}, [])
+                self.assertIn("(LLM_MODEL)", push.call_args.args[0]["body"])
+                self.assertIn("a reason of their own", self.told()[-1])
+
+    def test_a_secret_in_a_files_name_is_not_sent(self):
+        with self.patched(), mock.patch("supervisor.webpush.notify") as push, \
+                mock.patch("supervisor.redact.secret_values", return_value={"example-secret-1234": "KEY"}):
+            runner._push_undone("kiln", self.root, ["plugins/example-secret-1234.py"], [])
+        self.assertNotIn("example-secret", str(push.call_args_list) + str(self.logged.call_args_list))
+
+    def test_a_cycles_own_held_change_is_not(self):
+        with mock.patch("supervisor.webpush.notify") as push:
+            self.hold("live")
+            self.assertNotIn("replies", self.held()[0])
+            self.verdict = "candidate"
+            self.regate()
+        push.assert_not_called()
+        self.assertNotIn("while answering the operator", self.told()[-1])
+
+
 class WithdrawTest(HeldCase):
     def hold_one(self) -> dict:
         path = "plugins/text_stats/main.py"

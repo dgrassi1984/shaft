@@ -109,6 +109,10 @@ def _kind(fmt: int) -> str:
             stat.S_IFBLK: "a device"}.get(fmt, "not a plain file")
 
 
+def _skip(rel: str) -> bool:
+    return "__pycache__" in rel.split("/") or rel.split("/")[-1] == ".DS_Store"      # Finder's
+
+
 def snapshot(instance_root: Path) -> dict[str, bytes | Link]:
     """The code files' bytes, listed and read through descriptors (core.walk_beneath, read_beneath): never through a
     link the instance planted, even one swapped in after a check — a failed change is restored from this, so a file
@@ -119,7 +123,6 @@ def snapshot(instance_root: Path) -> dict[str, bytes | Link]:
     from .core import Budget, TooBig, TreeTooBig, UnsafePath, dir_beneath, read_beneath, walk_beneath
     files: dict[str, bytes | Link] = {}
     budget = Budget()   # one for all the code paths: SHAFT_SNAPSHOT_MAX_MB in all; past it TreeTooBig, never a part
-    skip = lambda rel: "__pycache__" in rel.split("/") or rel.split("/")[-1] == ".DS_Store"   # noqa: E731 — Finder's
     top = dir_beneath(instance_root)
     try:
         for name in CODE_PATHS:
@@ -130,7 +133,7 @@ def snapshot(instance_root: Path) -> dict[str, bytes | Link]:
             if stat.S_ISLNK(mode):
                 files[name] = Link(os.readlink(name, dir_fd=top))
             elif stat.S_ISDIR(mode):
-                for rel, f in walk_beneath(instance_root, name, skip, links=True, budget=budget, others=True):
+                for rel, f in walk_beneath(instance_root, name, _skip, links=True, budget=budget, others=True):
                     if isinstance(f, str):
                         files[f"{name}/{rel}"] = Link(f)
                     elif isinstance(f, int):
@@ -177,6 +180,29 @@ def _clear_links_above(instance_root: Path, rel: str) -> None:
             os.close(fd)
 
 
+def _clear_empty_folder(instance_root: Path, rel: str) -> None:
+    """Remove a folder standing where the file root/rel belongs, if nothing but what a snapshot never takes is in it
+    (_skip): with anything else there, _write_fresh refuses."""
+    import shutil
+    import stat
+    from .core import dir_beneath, walk_beneath
+    parts = Path(rel).parts
+    try:
+        fd = dir_beneath(instance_root, parts[:-1])
+    except FileNotFoundError:
+        return
+    try:
+        if not stat.S_ISDIR(os.stat(parts[-1], dir_fd=fd, follow_symlinks=False).st_mode):
+            return
+        if any(f is not None for _, f in walk_beneath(instance_root, rel, _skip, links=True, others=True)):
+            return
+        shutil.rmtree(parts[-1], dir_fd=fd)
+    except FileNotFoundError:
+        return
+    finally:
+        os.close(fd)
+
+
 def _write_fresh(instance_root: Path, rel: str, data: bytes) -> None:
     """root/rel as a new file holding `data`: written to a temporary name beside it (O_EXCL, no link followed) and
     renamed over what stands there, through the folder's descriptor — a link, a pipe or one name of a hard-linked
@@ -215,8 +241,10 @@ def restore(instance_root: Path, before: dict, paths: list[str]) -> None:
     """Each path back as it was, written or removed through descriptors, no link followed: a link standing where an
     approved folder or file belongs is removed (the link, never its target) and the folder made again. RestoreFailed
     when a path cannot be put back — it was left as it was, silently, until Codex's final review."""
-    from .core import UnsafePath, unlink_beneath
-    for rel in sorted(paths, key=lambda r: (r.count("/"), r)):   # a linked folder goes before what was below it
+    from .core import TreeTooBig, UnsafePath, unlink_beneath
+    # What goes, first: a file that became a folder is put back only once nothing of the folder is left. Of each kind, a
+    # linked folder goes before what was below it.
+    for rel in sorted(paths, key=lambda r: (r in before, r.count("/"), r)):
         try:
             _clear_links_above(instance_root, rel)
             if rel not in before:
@@ -224,14 +252,35 @@ def restore(instance_root: Path, before: dict, paths: list[str]) -> None:
                 continue
             if not isinstance(before[rel], bytes):
                 raise RestoreFailed(f"{rel}: {before[rel]!r} is never put back as code")
+            _clear_empty_folder(instance_root, rel)
             _write_fresh(instance_root, rel, before[rel])
         except RestoreFailed:
             raise
-        except (OSError, UnsafePath) as e:
+        except (OSError, UnsafePath, TreeTooBig) as e:
             raise RestoreFailed(f"{instance_root}/{rel} could not be put back: {type(e).__name__}: {e}") from None
 
 
 _UNREADABLE = object()
+
+
+def _below_a_file(instance_root: Path, parts: tuple[str, ...]) -> bool:
+    """Whether a plain file, never a link, stands where a folder above root/parts would be: nothing can be below it."""
+    import stat
+    from .core import UnsafePath, dir_beneath
+    for i in range(1, len(parts)):
+        try:
+            fd = dir_beneath(instance_root, parts[:i - 1])
+        except (OSError, UnsafePath):
+            return False
+        try:
+            mode = os.stat(parts[i - 1], dir_fd=fd, follow_symlinks=False).st_mode
+        except OSError:
+            return False
+        finally:
+            os.close(fd)
+        if not stat.S_ISDIR(mode):
+            return stat.S_ISREG(mode)
+    return False
 
 
 def _entry(instance_root: Path, rel: str):
@@ -245,7 +294,7 @@ def _entry(instance_root: Path, rel: str):
     except FileNotFoundError:
         return None
     except (OSError, UnsafePath):
-        return _UNREADABLE
+        return None if _below_a_file(instance_root, parts) else _UNREADABLE
     try:
         st = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
         mode = st.st_mode
@@ -508,6 +557,32 @@ def stop_group(p: subprocess.Popen, grace_s: float = STOP_GRACE_S) -> None:
             return
         time.sleep(0.02)
     _end_group(p)
+
+
+KILL_WAIT_S = 3   # how long stop_groups waits for what it killed to be gone: one that hangs in the kernel never is
+
+
+def stop_groups(procs, grace_s: float = STOP_GRACE_S, kill_s: float = KILL_WAIT_S) -> list[subprocess.Popen]:
+    """As stop_group, for several at once within one limit: SIGTERM to all, `grace_s` for all of them together, SIGKILL
+    to what is left for `kill_s` at most. Returns those still there then. They run nothing more of their own: a killed
+    process only finishes the system call it hangs in."""
+    import signal
+    import time
+
+    def there(p, *signals) -> bool:
+        p.poll()                                      # the leader, reaped once it exits
+        try:
+            for s in signals or (0,):
+                os.killpg(p.pid, s)
+        except (ProcessLookupError, PermissionError):
+            return False
+        return True
+    left = [p for p in procs if there(p, signal.SIGTERM, signal.SIGCONT)]
+    for limit, signals in ((grace_s, ()), (kill_s, (signal.SIGKILL,))):
+        until = time.monotonic() + limit
+        while (left := [p for p in left if there(p, *signals)]) and time.monotonic() < until:
+            time.sleep(0.02)
+    return left
 
 
 _STAGES: set[subprocess.Popen] = set()   # the stages running in this process (end_stages)

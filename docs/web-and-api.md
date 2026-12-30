@@ -344,10 +344,12 @@ meanwhile at its next step, and `background_work` in the conversation shows, cha
 every cycle with `SHAFT_CYCLES_WHILE_TALKING=off`. The conversation ends with `over`, which the app
 also sends after a minute with nobody talking (it says so first, `VoiceTurn.silenceS`), or `SHAFT_TALK_HOLD_S` (120) after
 the last sign of life, for an app that went away. What each pause cost goes to `.supervisor/pause_timings.jsonl`. The run lock is still held only by the replies and their preparation. A Co-work request
-does the same only while it is being said and answered, and so does a spoken turn that comes with no Talk open. With
-`SHAFT_CYCLES_WHILE_TYPING=on` (off by default) so does a typed reply in the apps and the web chat while it is answered: the cycle takes the instance back
+does the same only while it is being said and answered, and so does a spoken turn that comes with no Talk open. So does a
+typed reply in the apps and the web chat while it is answered (`SHAFT_CYCLES_WHILE_TYPING`): the cycle takes the instance back
 once no reply is left, and as it settles checks what the reply changed in the code, the config, the core personality or by rewriting
-the journal. The code of both is tested together, and a failure undoes both. The rest of what the reply wrote is committed as the reply ends, or with the next commit when the cycle is
+the journal. The code of both is tested together, and a failure undoes both: they write the same files, and nothing tells their work
+apart. The instance is then told in its inbox, and the operator by a notification, which changes made in replies went
+with it (`runner._tell_undone`), also when a reply's change was held first and fails its next gate. An instance whose code is from before it knew of this (`runner.knows_beside`) still pauses. The rest of what the reply wrote is committed as the reply ends, or with the next commit when the cycle is
 committing at that moment. A Telegram reply never starts this, but one that overlaps such a reply runs beside the cycle too. A Stop is delivered once the agent has said it read the
 request (`request_taken`), so one sent right after the request is not lost; a request not written yet is not sent. Source: `supervisor/api.py` `VoiceSessions`,
 `supervisor/runner.py` `Warm`, `template/shaft/talk.py` `answer_loop`.
@@ -1049,7 +1051,8 @@ next refresh or action opens the pairing page. Your chat draft stays in this bro
   Native iOS and macOS apps use APNs through the same per-device queue and watcher/pairing filters. APNs receives
   the event title, badge count, and identifiers for the destination. An approval push carries its approval ID.
   For a chat push, the notification extension fetches the message over the
-  tailnet from `/app/v1/push/latest?instance=<n>`, using the payload's instance. The request takes only that chat's
+  tailnet from `/app/v1/push/latest?instance=<n>&event=<id>`, using the payload's instance and random event ID. The
+  request takes only that push's event. Without an ID (an older app), it takes only that chat's
   events and falls back only to that chat's last event, leaving other chats queued. An invalid instance name
   returns `400 bad_request`; omitting the parameter keeps the all-events behaviour. The badge counts instances
   unseen by that device. Tokens record `sandbox`

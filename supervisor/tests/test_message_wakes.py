@@ -202,7 +202,7 @@ class MessageWakeTest(unittest.TestCase):
         root = self.inst / "wisp"
         failure = (self.clock.now(), reason) if reason else None
         b = mock.Mock(root=root, plan_wait_failure=failure, peers_written=set(answered),
-                      handoffs=[], config_writes=[], counts={})
+                      handoffs=[], **{"end_calls.return_value": []}, config_writes=[], counts={})
         proc = mock.Mock()
         proc.wait.return_value = int(reason is not None)
         with (mock.patch.multiple(

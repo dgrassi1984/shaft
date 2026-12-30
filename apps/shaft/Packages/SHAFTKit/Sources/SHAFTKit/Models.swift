@@ -974,6 +974,10 @@ public struct MailDraft: Codable, Sendable, Equatable {
     public var url: String?
     public var sent: String?
     public var how: String?
+    public var reply: Bool? = nil
+
+    // Servers that omit reply also leave the original draft on Don't send.
+    public var savesEdits: Bool { reply != nil }
 }
 
 /// A message or question the instance sent the operator (key `s<file>`).
@@ -2076,6 +2080,7 @@ public struct PushEvent: Codable, Sendable, Equatable {
     public var reminderAt: String? = nil
     public var approval: String? = nil
     public var timeSensitive: Bool? = nil
+    public var event: String? = nil
 }
 
 // MARK: - Errors (§1.5)

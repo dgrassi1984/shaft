@@ -75,15 +75,26 @@ struct MeetingRecordStatus: View {
         VStack(alignment: .leading, spacing: Design.Space.s8) {
             switch recorder.phase {
             case .recording(let started, let online):
-                card(tint: .danger) {
+                card(tint: recorder.isPaused ? .warning : .danger) {
                     HStack(spacing: Design.Space.s8) {
-                        Image(systemName: "record.circle.fill").foregroundStyle(Color.danger)
-                        Text(online ? "Recording the call" : "Recording in person").fontWeight(.semibold)
+                        Image(systemName: recorder.isPaused ? "pause.circle.fill" : "record.circle.fill")
+                            .foregroundStyle(recorder.isPaused ? Color.warning : Color.danger)
+                        Text(recorder.isPaused ? "Recording is paused" : online ? "Recording the call" : "Recording in person").fontWeight(.semibold)
                         Spacer(minLength: Design.Space.s8)
                         SteadyTimerText(since: started)
                     }
                     if let from = recorder.recordingFrom {
-                        Text("From \(from)").font(.caption).foregroundStyle(Color.textSecondary).lineLimit(1)
+                        Menu {
+                            MeetingMicrophoneMenu(recorder: recorder).pickerStyle(.inline)
+                        } label: {
+                            Label("From \(from)", systemImage: "mic").lineLimit(1)
+                        }
+                        .menuStyle(.borderlessButton)
+                        .font(.caption)
+                        .foregroundStyle(Color.textSecondary)
+                        .help("Change the microphone. The recording goes on.")
+                        .accessibilityLabel("Microphone")
+                        .accessibilityValue(from)
                     }
                     HStack(spacing: Design.Space.s8) {
                         TimelineView(.periodic(from: .now, by: 0.2)) { _ in
