@@ -284,6 +284,9 @@ class RereadAndRewriteTest(unittest.TestCase):
                     self.box.begin_step(1)
                     result = self.box.run("write_file", json.dumps({"path": new, "content": STALE, "replace": True}))
                     self.assertTrue(result.startswith("ERROR: not written. "), result)
+                    self.work(path, [first])                   # nobody else changed it: mine to rewrite
+                    result = self.box.run("write_file", json.dumps({"path": new, "content": STALE, "replace": True}))
+                    self.assertTrue(result.startswith("wrote"), result)
 
     def test_what_i_read_before_my_own_write_is_no_longer_the_newest(self):
         read, _, write = self.calls(NOTES[0])
