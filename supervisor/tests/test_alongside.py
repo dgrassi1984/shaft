@@ -3,6 +3,7 @@ time. A live cycle now goes on beside the conversation, and the conversation nev
 from __future__ import annotations
 
 import fcntl
+import io
 import json
 import os
 import shutil
@@ -224,6 +225,21 @@ class GoesOnTest(RunningCycleCase):
         self.assertIsNotNone(started[0].poll())
         self.assertFalse(alongside.active("kiln"))
 
+    def test_a_cycle_that_starts_beside_him_and_cannot_say_so_does_not_run(self):
+        """Bug guarded (review): with the disk full it went on, and nothing warned the replies of it."""
+        started, start = [], runner._start
+
+        def begin(*args, **kwargs):
+            started.append(start(*args, **kwargs))
+            return started[-1]
+        with runner.Reply("kiln", alongside.TALKING), mock.patch.object(runner, "_start", side_effect=begin), \
+                mock.patch.object(alongside.Alongside, "show", return_value=False), \
+                mock.patch("sys.stderr", new_callable=io.StringIO):
+            self.assertEqual(runner.run_agent("kiln", "live", ["live"], False), runner.REFUSED)
+        self.addCleanup(started[0].kill)
+        self.assertIsNotNone(started[0].poll())
+        self.assertEqual(self.settles, [])
+
     def test_a_cycle_that_cannot_say_it_works_beside_a_reply_pauses(self):
         """Bug guarded (review): with the disk full the reply ran beside it unwarned, or a half said note outlived it."""
         for fails in (".tmp/beside", ".tmp/overlap"):
@@ -353,6 +369,83 @@ class SettleBesideTest(unittest.TestCase):
             self.assertTrue(runner._settle("kiln", self.root, "live", before, [], []))      # the cycle's own
         self.assertIn("set-by-a-reply", snapshots.git(self.root, "show", "HEAD:config.env"))
         self.assertEqual(alongside.left_config("kiln"), [])
+
+    REPLYS, CYCLES = "plugins/text_stats/main.py", "plugins/other/main.py"
+
+    def both_change_code(self, cycle: str = "broken", reply: str = "def run(**args):\n    return 'fixed'\n", lines=()):
+        """A cycle writes a plugin, a reply beside it another; the cycle's settle finds the first broken."""
+        (self.root / "config.env").write_text('LLM_MODEL="operators"\n')
+        snapshots.git(self.root, "add", "config.env")
+        snapshots.git(self.root, "commit", "-qm", "config")
+        before = runner._snapshot(self.root)
+        other = self.root / self.CYCLES
+        other.parent.mkdir(parents=True, exist_ok=True)
+        other.write_text(cycle)
+        marker = self.cycle_beside()
+        found: dict = {}
+        approved = runner._reconcile("kiln", self.root, settle=False, found=found)
+        self.assertEqual((found[self.CYCLES], self.CYCLES in approved), (cycle.encode(), False))
+        mine = {**runner._snapshot(self.root, approved), "found": found}
+        (self.root / self.REPLYS).write_text(reply)
+        if lines:
+            (self.root / "config.env").write_text('LLM_MODEL="set-by-a-reply"\n')
+        with mock.patch.object(runner, "instance_root", return_value=self.root):
+            self.assertTrue(runner._left_to_cycle("kiln", list(lines), mine))
+        marker.close()
+        return before
+
+    def settle_cycle(self, before, **k):
+        self.trees = []
+
+        def tests(tree, home, env_root=None, data_root=None):
+            code = gate.snapshot(tree)
+            self.trees.append({p for p in (self.REPLYS, self.CYCLES) if code.get(p) != before["code"].get(p)})
+            bad = any(b"broken" in b for b in code.values() if isinstance(b, bytes))
+            return (False, "FAIL: test_x\n") if bad else (True, "ok")
+        with mock.patch.object(gate, "run_tests", side_effect=tests):
+            self.assertTrue(runner._settle("kiln", self.root, "live", before, [], [], **k))
+
+    def test_a_replys_code_outlives_a_cycle_whose_code_fails_with_it(self):
+        """Bug guarded (review of #617): tested only together, the cycle's failure undid a fix the operator was told of."""
+        write = {"key": "LLM_MODEL", "old": 'LLM_MODEL="operators"', "new": 'LLM_MODEL="set-by-a-reply"', "sequence": 1}
+        write.update({k: core.config_line(f"{write[k]}\n", "LLM_MODEL") for k in ("old", "new")})
+        self.settle_cycle(self.both_change_code(lines=[write]))
+        self.assertEqual(self.trees, [{self.REPLYS, self.CYCLES}, {self.REPLYS}])
+        self.assertIn("fixed", snapshots.git(self.root, "show", f"HEAD:{self.REPLYS}"))
+        self.assertIn("fixed", (self.root / self.REPLYS).read_text())
+        self.assertIn("set-by-a-reply", snapshots.git(self.root, "show", "HEAD:config.env"))
+        self.assertFalse((self.root / self.CYCLES).exists())
+        self.assertIn("what I changed while replying is kept", (self.root / "memory/journal.md").read_text())
+        self.assertEqual((alongside.left_code("kiln"), alongside.left_config("kiln")), ({}, []))
+        self.assertTrue(runner._code_clean("kiln", self.root))
+
+    def test_both_are_kept_after_one_test_when_they_pass_together(self):
+        self.settle_cycle(self.both_change_code(cycle="def run(**args):\n    return 1\n"))
+        self.assertEqual(self.trees, [{self.REPLYS, self.CYCLES}])
+        self.assertTrue((self.root / self.CYCLES).exists())
+        self.assertEqual(alongside.left_code("kiln"), {})
+
+    def test_a_replys_code_that_fails_by_itself_goes_too(self):
+        before = self.both_change_code(reply="broken too")
+        self.settle_cycle(before)
+        self.assertEqual(self.trees, [{self.REPLYS, self.CYCLES}, {self.REPLYS}])
+        self.assertEqual(gate.changed(before["code"], gate.snapshot(self.root)), [])
+        self.assertTrue(runner._code_clean("kiln", self.root))
+
+    def test_a_replys_code_that_was_alone_is_not_tested_twice(self):
+        before = self.both_change_code(reply="broken")
+        (self.root / self.CYCLES).unlink()                       # the cycle took its own back
+        self.settle_cycle(before)
+        self.assertEqual(self.trees, [{self.REPLYS}])
+
+    def test_a_copy_is_never_written_over_newer_code(self):
+        before = self.both_change_code()
+        left = alongside.left_code("kiln")
+        alongside.code_settled("kiln")
+        alongside.leave_code("kiln", {self.REPLYS: b"an older approved version"}, {}, {self.REPLYS: left[self.REPLYS][1]})
+        self.settle_cycle(before)
+        self.assertEqual(self.trees, [{self.REPLYS, self.CYCLES}])
+        self.assertNotIn("fixed", (self.root / self.REPLYS).read_text())
 
     def test_a_reply_never_waits_for_the_cycles_commit(self):
         self.cycle_beside()

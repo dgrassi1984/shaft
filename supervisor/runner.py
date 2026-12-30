@@ -119,7 +119,7 @@ def _settle_shared(name: str, held, settle, writes: list[dict]) -> bool:
     """Settle one of the API's replies that may run beside others; under settling(name). `settle`: _settle with what
     the reply did. While another still runs, the code and config lines are left for the last one to check."""
     if _unsettled.get(name, 0) <= 1 and alongside.active(name):      # the last reply, but a cycle goes on beside it
-        if _left_to_cycle(name, _deferred_config.get(name, []) + writes):
+        if _left_to_cycle(name, _deferred_config.get(name, []) + writes, _reply_group.get(name, {}).get("before")):
             _deferred_config.pop(name, None)
             _settled_reply(name, held)
             return settle([], defer_code=True)
@@ -140,13 +140,19 @@ def _settle_shared(name: str, held, settle, writes: list[dict]) -> bool:
         raise
 
 
-def _left_to_cycle(name: str, writes: list[dict]) -> bool:
+def _left_to_cycle(name: str, writes: list[dict], before: dict | None = None) -> bool:
     """Leave a reply's code, journal, core and config lines to the settle of the cycle beside the conversation
-    (alongside.py). False when that cycle has just ended: the reply then checks them itself."""
+    (alongside.py). False when that cycle has just ended: the reply then checks them itself. `before`: what the reply
+    started from (the first one, of several at once)."""
     with alongside.deferring(name):
         if not alongside.active(name):
             return False
         alongside.leave_config(name, writes)
+        if before and before.get("found") and before.get("code") is not None:
+            try:
+                alongside.leave_code(name, before["code"], before["found"], gate.snapshot(instance_root(name)))
+            except (TreeTooBig, OSError, ValueError) as e:      # it is then tested with the cycle's only
+                log(f"{name}: no copy of the code changed beside the cycle: {err_text(e) or type(e).__name__}")
         return True
 
 
@@ -1199,7 +1205,7 @@ def _code_clean(name: str, root: Path) -> bool:
         return False
 
 
-def _reconcile(name: str, root: Path, settle: bool = True) -> dict:
+def _reconcile(name: str, root: Path, settle: bool = True, found: dict | None = None) -> dict:
     """Settle code an earlier run left unsettled, before a new run takes its baseline: a run that died before
     _settle (the supervisor killed, the Mac shut down, an exception) left its edits on disk, and the next run's
     snapshot took them as its starting point, so they were never gated (B8, review of 2026-10-24). Whatever code
@@ -1209,7 +1215,8 @@ def _reconcile(name: str, root: Path, settle: bool = True) -> dict:
     .supervisor/rejected/ first. Before an instance's first record, git's view is the approved code. config.env and
     drive.md are not code (the operator's: _commit_outside_config, _commit_outside_drive). Nothing is guessed:
     a merge or rebase in progress (the operator's work), or code that cannot be compared, refuses the run
-    (RunRefused) — it failed open until Codex's review. Returns the code it verified as approved: the caller's run
+    (RunRefused) — it failed open until Codex's review. `found`, when given, is filled with the code as it is on disk now,
+    another run's unchecked edits included (alongside.leave_code). Returns the code it verified as approved: the caller's run
     starts from exactly that (_snapshot), so a write landing after this check is the run's change, and gated."""
     from . import baseline
 
@@ -1241,6 +1248,8 @@ def _reconcile(name: str, root: Path, settle: bool = True) -> dict:
         return now, base
 
     now, base = unapproved()
+    if found is not None:
+        found.update(now)
     touched = gate.changed(base, now)
     if not touched:
         return now
@@ -1681,8 +1690,10 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
         others = shared and (_unsettled.get(name, 0) > 0 or alongside.active(name)) or along is not None and along.on
         if not others:
             _clean_tmp(root)
-        run = {"before": _snapshot(root, _reconcile(name, root, **({"settle": False} if others else {}))),
+        found: dict = {}
+        run = {"before": _snapshot(root, _reconcile(name, root, **({"settle": False, "found": found} if others else {}))),
                "seen": 0, "cseen": 0}
+        run["before"]["found"] = found
         if along is not None and along.on:
             run["before"].update(along.floor)
         if shared:
@@ -1742,8 +1753,8 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
             proc = _start(cmd, root, env, output is not None, interactive)
             take_back, readers = None, []
             try:
-                if along is not None and along.on:
-                    along.show(root, proc.pid)
+                if along is not None and along.on and not along.show(root, proc.pid):
+                    raise RunRefused("it cannot be said that it works beside a conversation (.tmp/beside): not started")
                 take_back = _give_terminal(proc) if interactive else None
                 readers.append(_tee(proc.stderr, sys.stderr, err_tail))   # shown live; the tail explains a failure
                 if output is not None:
@@ -1955,12 +1966,74 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
             return True
         if defer_code:
             return _settle_now(name, root, kind, before, handoffs, config_writes, rejected_to, regating, outcome, True)
-        left = alongside.left_config(name)
+        left, part = alongside.left_config(name), _left_code(name)
+        outcome = {} if outcome is None else outcome
+        joint = None
+        if (left or part) and before["code"] is not None:
+            with contextlib.suppress(TreeTooBig):
+                joint = gate.snapshot(root)
         settled = _settle_now(name, root, kind, before, handoffs, left + list(config_writes), rejected_to, regating,
                               outcome)
         if left:
             alongside.config_settled(name)
+        if joint is not None and outcome.get("result") == "candidate-failed":
+            settled = _replies_alone(name, root, kind, part, left, joint, bool(config_writes), rejected_to,
+                                     regating is not None) and settled
+        from . import gate_held
+        if part and not any(p in m["files"] for m in gate_held.pending(name) for p in part):
+            alongside.code_settled(name)             # still held: tested by itself if its re-gate fails
         return settled
+
+
+def _left_code(name: str) -> dict:
+    try:
+        return alongside.left_code(name)
+    except (OSError, ValueError, TypeError) as e:
+        log(f"{name}: the copy of the code changed beside the cycle cannot be read: {type(e).__name__}: {e}")
+        alongside.code_settled(name)
+        return {}
+
+
+def _replies_alone(name: str, root: Path, kind: str, part: dict, left: list[dict], joint: dict, others_lines: bool,
+                   rejected_to: Path | None, regating: bool) -> bool:
+    """The code of a cycle and of the replies beside it has failed together and is off: the replies' part is put on again
+    and tested by itself, so that what I told the operator is done is not undone for the cycle's fault. `part`:
+    alongside.left_code; `left`: their config lines; `joint`: the code that failed; `others_lines`: config lines of the
+    cycle failed with it. Returns False if a commit failed."""
+    from .core import config_line, config_lock, config_with, contained, safe_write
+    now = gate.snapshot(root)
+    if any(now.get(p) != old for p, (old, _) in part.items()):       # written over newer code: never
+        part = {}
+    part = {p: new for p, (old, new) in part.items() if new != old}
+    if not part and not left:
+        return True
+    if not others_lines and {p: joint.get(p) for p in gate.changed(now, joint)} == part:
+        return True                                  # nothing else was in it: it is what has just failed
+    before = _snapshot(root, now)
+    gate.restore(root, {p: b for p, b in part.items() if b is not None}, list(part))
+    lines = []
+    if left:
+        with config_lock(contained(root, "config.env")):
+            text = safe_read(root, "config.env", "")
+            for w in sorted(left, key=lambda w: w.get("sequence", 0)):
+                if config_line(text, w["key"]) == w["old"]:      # not over a line changed since
+                    text = config_with(text, w["key"], w["new"])
+                    lines.append(w)
+            if lines:
+                safe_write(root, "config.env", text)
+    what = ", ".join(sorted(part) + sorted({w["key"] for w in lines}))
+    if not what:
+        return True
+    log(f"{name}: what replies changed beside the cycle is tested by itself: {what}")
+    out: dict = {}
+    settled = _settle_now(name, root, kind, before, [], lines, rejected_to, None, out)
+    if out.get("result") == "kept":
+        text = (f"The tests failed on what my cycle and my replies to the operator changed together. What changed while I "
+                f"replied ({what}) passed them by itself: it is on my code and committed. The rest was put back.")
+        journal_note(root, "Supervisor: what I changed while replying is kept", text)
+        if regating:
+            _tell(name, root, "what I changed while replying is kept", text)
+    return settled
 
 
 def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[dict],
@@ -2787,8 +2860,9 @@ class Turn:
                 self.broker.new_reply()
             with settling(self.name) if self.shared else nullcontext():   # as _run: never beside another's settle
                 others = self.shared and _unsettled.get(self.name, 0) > 0 or alongside.active(self.name)
-                approved = _reconcile(self.name, self.root, **({"settle": False} if others else {}))
-                self.before = _snapshot(self.root, approved)
+                found: dict = {}
+                approved = _reconcile(self.name, self.root, **({"settle": False, "found": found} if others else {}))
+                self.before = {**_snapshot(self.root, approved), "found": found}
                 if self.shared:
                     _unsettled_reply(self.name, self, self.before)
         except RunRefused as e:
@@ -2817,7 +2891,7 @@ class Turn:
                 with settling(self.name):
                     _settle_shared(self.name, self, partial(_settle, self.name, self.root, self.kind, self.before,
                                                             handoffs), configured)
-            elif alongside.active(self.name) and _left_to_cycle(self.name, configured):
+            elif alongside.active(self.name) and _left_to_cycle(self.name, configured, self.before):
                 _settle(self.name, self.root, self.kind, self.before, handoffs, [], defer_code=True)
             else:
                 _settle(self.name, self.root, self.kind, self.before, handoffs, configured)

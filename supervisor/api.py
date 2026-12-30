@@ -91,10 +91,8 @@ TYPED_SESSION_IDLE_S, _ = knob(
 PREPARE_TYPED, _ = knob(
     "SHAFT_PREPARE_TYPED", "on", core.on_off, "prepare a typed session while the operator writes in the apps",
     group="Runs and conversations", services=("api",))
-# Off: beside a cycle, a code change a reply made is tested with the cycle's at its end, and one failure undoes both. On by
-# default only once the reply's own part is then tested by itself.
 CYCLES_BESIDE_TYPED, _ = knob(
-    "SHAFT_CYCLES_WHILE_TYPING", "off", core.on_off, "an instance's cycle also goes on beside a typed reply in the apps and "
+    "SHAFT_CYCLES_WHILE_TYPING", "on", core.on_off, "an instance's cycle also goes on beside a typed reply in the apps and "
     "web chat, where SHAFT_CYCLES_WHILE_TALKING lets it; off: it pauses for the reply, unless the operator also talks with "
     "the instance", group="Runs and conversations",
     services=("api",))

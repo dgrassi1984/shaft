@@ -14,7 +14,8 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "template"))
-from shaft import agent, background, commitments, live, pausing, tools   # noqa: E402
+from shaft import agent, background, commitments, live, pausing, talk, tools   # noqa: E402
+from shaft.state import State     # noqa: E402
 from shaft.llm import Client     # noqa: E402
 
 from supervisor.tests import test_voice_session_template as voice   # noqa: E402
@@ -60,6 +61,21 @@ class ConversationSideTest(BackgroundCase):
         self.assertIn("finish_cycle", notes()[0]["content"])
         self.assertTrue(notes.stopped)
         self.assertEqual([n["kind"] for n in notes.taken], ["tell", "said", "stop"])
+
+    def test_a_reply_is_told_what_the_cycle_has_in_hand_and_leaves_it_there(self):
+        """Bug guarded (review of #617): a reply could act on, and archive, a message the cycle was already acting on."""
+        for name in ("20261230-1-from-operator.md", "20261230-2-from-operator.md"):
+            (self.root / "inbox" / name).write_text("From: operator\nTo: ada\nKind: note\n\nOrder the filters.\n")
+        self.assertEqual(background.at_work(self.root), "")
+        self.cycle(goal="Order the filters", inbox=["20261230-1-from-operator.md"])
+        said = background.at_work(self.root)
+        for part in ("Order the filters", "20261230-1-from-operator.md", "a second time", "background_work"):
+            self.assertIn(part, said)
+        box = tools.Toolbox(self.root)
+        for name in ("20261230-1-from-operator.md", "20261230-2-from-operator.md"):
+            box.run("read_file", json.dumps({"path": f"inbox/{name}"}))
+        talk.archive_read_inbox(State(self.root), box.log)
+        self.assertEqual([p.name for p in (self.root / "inbox").glob("*.md")], ["20261230-1-from-operator.md"])
 
     def test_with_no_cycle_at_work_it_says_so_and_leaves_nothing(self):
         for action in ("status", "tell", "stop"):
@@ -161,6 +177,52 @@ class SharedFilesTest(BackgroundCase):
         box.run("read_file", json.dumps({"path": "notes/plan.txt"}))
         path.write_text("one\ntwo\n")
         (self.root / ".tmp/overlap").write_text(str(time.time_ns()))           # the supervisor's, on its way back
+        write = json.dumps({"path": "notes/plan.txt", "content": "three\n", "replace": True})
+        self.assertTrue(box.run("write_file", write).startswith("ERROR: not written"))
+
+    def test_nor_what_my_prompt_shows_whole_and_the_other_run_changed(self):
+        """Bug guarded (review of #617): facts and self-model were written whole over what the cycle had just learned."""
+        facts, me = self.root / "memory/facts.md", self.root / "self/self.md"
+        fact, learned = "- [2026-12-30 10:00] The pump is blue", "- [2026-12-30 11:00] The pump was replaced"
+        for tool, path, args in (("rewrite_facts", facts, {"facts": fact}),
+                                 ("update_self_model", me, {"text": "# Me\n\n" + "I check pumps every morning. " * 12})):
+            for running in (True, False):
+                with self.subTest(tool=tool, running=running):
+                    path.write_text(fact + "\n")
+                    box = tools.Toolbox(self.root)
+                    box.saw_mind()
+                    if running:
+                        self.cycle()
+                    path.write_text(f"{fact}\n{learned}\n")
+                    said = box.run(tool, json.dumps(args))
+                    self.assertEqual(said.startswith("ERROR: not written"), running, said)
+                    self.assertEqual("replaced" in path.read_text(), running)
+                    if running:
+                        box.run("read_file", json.dumps({"path": path.relative_to(self.root).as_posix()}))
+                        self.assertFalse(box.run(tool, json.dumps(args)).startswith("ERROR"))
+                    (self.root / ".tmp/beside").unlink(missing_ok=True)
+                    (self.root / ".tmp/overlap").unlink(missing_ok=True)
+
+    def test_my_own_change_is_not_taken_for_the_other_runs(self):
+        (self.root / "memory/facts.md").write_text("- [2026-12-30 10:00] The pump is blue\n")
+        box = tools.Toolbox(self.root)
+        box.saw_mind()
+        self.cycle()
+        said = box.run("remember", json.dumps({"fact": "The tank is green", "source": "inferred"}))
+        self.assertFalse(said.startswith("ERROR"), said)
+        said = box.run("rewrite_facts", json.dumps({"facts": "- [2026-12-30 10:00] The pump is blue"}))
+        self.assertTrue(said.startswith("facts consolidated"), said)
+
+    def test_nor_what_a_cycle_wrote_last_before_it_is_settled(self):
+        """Bug guarded (review of #617): its process was gone and its return not said yet, so nothing seemed to overlap."""
+        pid = self.cycle()
+        box, path = tools.Toolbox(self.root), self.root / "notes/plan.txt"
+        path.write_text("one\n")
+        box.run("read_file", json.dumps({"path": "notes/plan.txt"}))
+        path.write_text("one\ntwo, by the cycle\n")
+        os.kill(pid, 9)
+        os.waitpid(pid, 0)
+        self.assertIsNone(background.beside(self.root))
         write = json.dumps({"path": "notes/plan.txt", "content": "three\n", "replace": True})
         self.assertTrue(box.run("write_file", write).startswith("ERROR: not written"))
 

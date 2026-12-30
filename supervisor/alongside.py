@@ -8,8 +8,9 @@ the whole conversation (2026-12-23: 28 and 13 minutes), so a cycle then goes on 
 - while the marker is locked only a process with a reply registered may take the run lock (runner._take_run_lock): an
   update, a sleep or a second cycle finds the instance busy;
 - a reply beside it leaves the code, the journal, the core personality and the config lines to it, as it does for
-  another reply still running (runner._settle defer_code). The config lines are kept in a file, for the settle that gates;
-- a typed reply in the apps and web chat counts as talking while it is answered, if api.CYCLES_BESIDE_TYPED is on;
+  another reply still running (runner._settle defer_code). The config lines, and a copy of the code it changed, are kept in
+  a file for the settle that gates: if all of it fails together, the reply's part is tested by itself;
+- a typed reply in the apps and web chat counts as talking while it is answered (api.CYCLES_BESIDE_TYPED);
 - when nobody talks any more it takes the run lock back and goes on as any cycle;
 - one that ends while he still talks settles its mind at once if no code or config changed, else when he is done. The
   marker is let go only once nothing a reply left to it is unchecked (runner._hand_over, under deferring(name)).
@@ -17,6 +18,7 @@ the whole conversation (2026-12-23: 28 and 13 minutes), so a cycle then goes on 
 Only live cycles, and only on a cloud model: one that shares a model server with the conversation would slow it."""
 from __future__ import annotations
 
+import base64
 import contextlib
 import fcntl
 import json
@@ -185,6 +187,43 @@ def left_config(name: str) -> list[dict]:
 
 def config_settled(name: str) -> None:
     _config_path(name).unlink(missing_ok=True)
+
+
+def _code_path(name: str) -> Path:
+    return _locks() / f"{name}.replies-code.json"
+
+
+def leave_code(name: str, base: dict, found: dict, after: dict) -> None:
+    """What changed in the code while a reply ran beside the cycle (`found` -> `after`), kept for the settle that gates it:
+    tested by itself if it fails with the rest (runner._replies_alone). `base`: the approved code. The cycle writes the same
+    files, so what it wrote in that time is in it too: nothing tells them apart."""
+    paths = [p for p in found.keys() | after.keys() if found.get(p) != after.get(p)]
+    paths = [p for p in paths if all(isinstance(c.get(p, b""), bytes) for c in (base, after))]
+    if not paths:
+        return
+    left = left_code(name)
+    for p in paths:
+        left[p] = (left[p][0] if p in left else base.get(p), after.get(p))
+    path = _code_path(name)
+    tmp = path.with_suffix(".tmp")
+    tmp.unlink(missing_ok=True)
+    text = json.dumps({p: [None if b is None else base64.b64encode(b).decode() for b in two] for p, two in left.items()})
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def left_code(name: str) -> dict[str, tuple[bytes | None, bytes | None]]:
+    """By file: its approved bytes and the ones a reply left (None: no such file)."""
+    try:
+        left = json.loads(_code_path(name).read_text())
+    except FileNotFoundError:
+        return {}
+    return {p: tuple(None if b is None else base64.b64decode(b) for b in two) for p, two in left.items()}
+
+
+def code_settled(name: str) -> None:
+    _code_path(name).unlink(missing_ok=True)
 
 
 class Alongside:
