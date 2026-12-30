@@ -270,7 +270,7 @@ struct SpokenTimeline: Sendable {
     /// The words heard that are its own, misheard: they stand where words of its own were due, beside others heard right,
     /// and more than half of their letters are the same ("la visione con" while it says "la riunione con", "al leone"
     /// for "alle nove"). Beside two of its own in a final result; beside one before it, since the next result says more.
-    /// Never a word people interrupt with, a command or another number, nor one with nothing of its own left out there: it is yours.
+    /// Never a word people interrupt with, a command or a number, nor one with nothing of its own left out there: it is yours.
     private static func misheard(_ heard: [String], as played: [Played], pairs: [Int: Int], isFinal: Bool,
                                  inTime: (_ word: Int, _ played: Int) -> Bool) -> Set<Int> {
         var garbled: Set<Int> = [], first = 0
@@ -286,12 +286,11 @@ struct SpokenTimeline: Sendable {
             while pairs[index] != nil { beside += 1; index += 1 }
             let run = heard[first..<end], due = (before.map { $0 + 1 } ?? 0)..<(after ?? played.count)
             guard beside >= (isFinal ? 2 : 1), !due.isEmpty, !run.contains(where: isYoursAlways) else { continue }
-            let letters = Self.letters(run), hasNumber = run.contains { $0.contains(where: \.isNumber) }
+            let letters = Self.letters(run)
             func isAlike(_ words: Range<Int>) -> Bool {
                 guard inTime(first, words.lowerBound), inTime(end - 1, words.upperBound - 1),
                       (first..<end).allSatisfy({ word in words.contains { inTime(word, $0) } }) else { return false }
                 let own = Self.letters(played[words].map(\.text))
-                guard !hasNumber else { return letters == own }    // "19:30" for "1930"; any other number is yours
                 // The last word of a volatile result may be only begun.
                 let begun = !isFinal && end == heard.count && own.count > letters.count
                 return areAlike(letters, own) || begun && areAlike(letters, Array(own.prefix(letters.count)))
@@ -322,6 +321,7 @@ struct SpokenTimeline: Sendable {
 
     private static func isYoursAlways(_ word: String) -> Bool {
         VoiceTurn.interrupting.contains(word) || VoiceTurn.isStopWord(word) || VoiceTurn.addWords.contains(word)
+            || word.contains(where: \.isNumber)
     }
 
     private static func letters(_ words: some Sequence<String>) -> [Character] {

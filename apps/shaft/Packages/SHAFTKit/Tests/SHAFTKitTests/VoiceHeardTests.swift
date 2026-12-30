@@ -383,12 +383,6 @@ struct VoiceEchoTests {
         #expect(turn.run(heard("alle 19 con", 3.8...5.2, final: true)).contains(.stopSpeaking))
     }
 
-    @Test func theSameNumberWrittenAnotherWayIsItsOwn() {
-        var turn = asked()
-        _ = turn.run(draft("Ti aspetto alle 1930 con tutti i colleghi del gruppo.", 2), stepEnd(2.1), .speechStarted(id: 1, at: 3))
-        #expect(turn.run(heard("alle 19:30 con", 3.8...5.2, final: true)) == [])
-    }
-
     /// Bug: after three words of its own, "no" was the one word in four that a leak may get wrong.
     @Test(arguments: ["no", "sì", "aspetta", "ok"])
     func aWordPeopleInterruptWithAfterManyOfItsOwnStopsIt(word: String) {
