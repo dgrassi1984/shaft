@@ -72,6 +72,7 @@ SENTENCES = re.compile("|".join(f"(?:{p})" for p in (
 CUTS = re.compile(
     r"^[ \t]*(?:\[… \d+ more characters; read_file\([^\n]+, offset=\d+\)\]"
     r"|\[\.\.\. truncated, \d+ chars total[;,][^\n]*\]"
+    r"|\[\.\.\. \w+ was [\d,]+ characters: [\d,]+ cut here; [^\n]+ \.\.\.\]"
     r"|\[\.\.\. (?:cut here: )?\d+ (?:more chars|chars in all)\])[ \t\r]*$", re.M)
 # As a program writes them; the last two are an apostrophe in a shell's quoted text.
 ESCAPES = {r"\n": "\n", r"\"": '"', r"\u2014": "—", r"\u2026": "…", "'\"'\"'": "'", r"'\''": "'"}

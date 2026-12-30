@@ -342,10 +342,10 @@ class Toolbox:
 
     def _not_mine_to_save(self, name: str, args: dict) -> str:
         """Why this write is refused: it would save my runtime's words as a file's own (notices.py), or ""."""
-        quote = args.get("quote")
+        quote = name in ("write_file", "append_file") and str(args.get("quote")).lower() == "true"
         if name in self.plugins:
             texts = notices.strings(args)
-        elif name not in notices.WRITTEN or quote is True or str(quote).lower() == "true":
+        elif name not in notices.WRITTEN or quote:
             return ""
         else:
             texts = [str(args[k]) for k in notices.WRITTEN[name] if args.get(k)]

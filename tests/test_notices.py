@@ -128,7 +128,8 @@ class SavedNoticesTest(unittest.TestCase):
             long = self.box.run("list_files", "{}")
         self.assertLess(len(long), 200_000)      # whatever this instance's marker says, and wherever it stands
         self.assertTrue(notices.added(long))
-        for cut in ("[... 500 more chars]", "[... 9000 chars in all]", "[... cut here: 9000 chars in all]"):
+        for cut in ("[... 500 more chars]", "[... 9000 chars in all]", "[... cut here: 9000 chars in all]",
+                    "[... stdout was 18,000 characters: 13,000 cut here; not saved ...]"):
             for text in (f"the start\n{cut}\n", f"the start\r\n{cut}\r\n", json.dumps(f"the start\n{cut}"),
                          ):
                 self.assertTrue(notices.added(text), text)
@@ -170,6 +171,8 @@ class SavedNoticesTest(unittest.TestCase):
                            ("run", {"command": f"cat > notes/shed.md <<'END'\n{said}\nEND"})):
             with self.subTest(tool):
                 self.refused(self.box.run(tool, json.dumps(args)))
+                if tool != "append_file":        # quote=true is write_file's and append_file's alone
+                    self.refused(self.box.run(tool, json.dumps({**args, "quote": True})))
         self.box.plugins["shed_log"] = {"function": {"name": "shed_log", "parameters": {}}}
         self.refused(self.box.run("shed_log", json.dumps({"rows": [{"text": said}]})))
         error = self.box.run("read_file", '{"path": "notes/none.md"}')
