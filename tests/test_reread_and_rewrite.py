@@ -345,6 +345,50 @@ class RereadAndRewriteTest(unittest.TestCase):
             self.box.begin_step(1, goes_on=True)
         self.assertTrue(self.file.exists())
 
+    def test_a_deleted_document_that_came_back(self):
+        """Bug guarded: the refusal forgot that I had known it, and what a script read of it anew counted at once."""
+        path = next(p for p in NOTES if p.startswith("notes/docs/"))
+        read, _, write = self.calls(path)
+        self.work(path, [read])
+        self.file.unlink()
+        self.box.begin_step(1)
+        self.box.run("write_file", json.dumps(write(STALE)[1]))
+        self.file.write_text(EDITED)
+        for name, args in (read, write(STALE)):
+            self.box.begin_step(1, goes_on=True)
+            result = self.box.run(name, json.dumps(args))
+        self.assertTrue(result.startswith("ERROR: not written. "), result)
+        self.assertEqual(self.file.read_text(), EDITED)
+
+    def test_nor_does_an_addition_make_a_deleted_document_again(self):
+        path = next(p for p in NOTES if p.startswith("notes/docs/"))
+        read, _, write = self.calls(path)
+        add = ("append_file", {"path": path, "content": "- a nail"})
+        for step in ([add], [write(STALE), add]):
+            with self.subTest(step=len(step)):
+                self.work(path, [read])
+                self.file.unlink()
+                self.box.begin_step(len(step))
+                for name, args in step:
+                    result = self.box.run(name, json.dumps(args))
+                    self.assertTrue(result.startswith("ERROR: not written. "), result)
+                self.assertFalse(self.file.exists())
+                self.box.begin_step(1)
+                self.assertTrue(self.box.run(add[0], json.dumps(add[1])).startswith("appended"))
+        self.assertIn("append_file", importlib.import_module("shaft.tools").CHECKED_WRITES)     # the same one may run again
+
+    def test_two_looks_at_the_end_of_two_versions(self):
+        path = NOTES[0]
+        parts, (_, _, write) = self.parts(path), self.calls(path)
+        tail = ("read_file", {"path": path, "offset": -10})
+        self.work(path, [tail], "edit", [tail], first=self.LONG, then=self.LONGER)
+        self.file.write_text(self.LONG)              # changed back
+        with mock.patch.object(background, "overlapped", return_value=True):
+            for i, (name, args) in enumerate((*parts, write(STALE))):
+                self.box.begin_step(1, goes_on=bool(i))
+                result = self.box.run(name, json.dumps(args))
+        self.assertTrue(result.startswith("ERROR: not written. "), result)
+
     def test_an_addition_starts_the_count_anew(self):
         read, _, write = self.calls(NOTES[0])
         self.work(NOTES[0], [read])

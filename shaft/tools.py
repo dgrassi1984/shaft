@@ -194,8 +194,8 @@ MIND_WRITES = frozenset({"write_file", "append_file", "remember", "retire_fact",
                          "update_self_model", "update_personality", "commit_to"})
 
 
-# The writes that replace what I may have read (Toolbox._doc_moved, _moved_beside).
-CHECKED_WRITES = frozenset({"write_file", "rewrite_facts", "update_self_model", "update_personality"})
+# The writes that replace what I may have read, or make a deleted document again (Toolbox._doc_moved, _moved_beside).
+CHECKED_WRITES = frozenset({"write_file", "append_file", "rewrite_facts", "update_self_model", "update_personality"})
 WHOLE_IN_PROMPT = ("memory/facts.md", "self/self.md", "self/personality.md")
 
 
@@ -490,7 +490,7 @@ class Toolbox:
         file's first part counted as the whole, and an edit further down was overwritten unseen."""
         if digest not in (self.docs_seen.get(key), (self.just_read.get(key) or ("",))[0]):
             had, to = self.parts.setdefault(key, (digest, 0))      # a look at its end leaves a trace too
-            if had != digest and start == 0:            # an older one, never read whole, is still what I may write from
+            if had != digest:            # an older one, never read whole, is still what I may write from
                 self.docs_seen.setdefault(key, "")
                 self.read_at.setdefault(key, self.began)
             to = max(to, end) if had == digest and start <= to else end if start == 0 else None
@@ -512,7 +512,7 @@ class Toolbox:
         known = self.docs_seen.get(key)
         if self.just_read.get(key, (digest,))[0] != digest:
             self.told.pop(key, None)       # I was told of an older version
-        if self.stepping and known != digest and (self.together or known is not None):
+        if self.stepping and known != digest and (self.together or known is not None or key in self.gone):
             self.just_read[key] = (digest, at)
             return
         self.just_read.pop(key, None)
@@ -631,6 +631,8 @@ class Toolbox:
 
     def _t_append_file(self, path: str, content: str, quote: bool = False) -> str:
         target = self._path(path, for_write=True)
+        if not target.exists() and (deleted := self._doc_moved(target, path)):
+            return deleted
         target.parent.mkdir(parents=True, exist_ok=True)
         before_bytes = target.read_bytes() if target.is_file() else b""
         before = before_bytes.decode(errors="replace")
