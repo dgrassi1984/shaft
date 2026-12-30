@@ -72,6 +72,12 @@ class TimingTest(unittest.TestCase):
         self.assertIn("took 86s: waited 30s", api.Timing.line("wisp", "Teal", s))
         self.assertIn("mail_search 10s", api.Timing.line("wisp", "Teal", s))
 
+    def test_written_time_counts_only_the_final_attempt_of_the_last_step(self):
+        t = api.Timing(api.Waits())
+        for at, kind in enumerate(("content", "tool_start", "content", "retry", "content", "content", "turn_end")):
+            t.event({"type": kind, "text": "words"}, now=at)
+        self.assertEqual(t.summary()["written_s"], 2)
+
     def test_the_first_words_and_the_parts_of_memory_are_told(self):
         """Bug guarded: "first token" counts reasoning and tool calls, so nothing said when a listener could first
         hear something, nor which part of the memory phase was slow."""

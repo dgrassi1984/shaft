@@ -304,6 +304,22 @@ class EnforcementTest(MailCase):
             b.call("mail_read", {"id": "work/aaa111"})
         self.assertIn(f"at most {broker.MAIL_CALLS_PER_RUN} mail calls", self.refused(b, "mail_read", {"id": "work/aaa111"}))
 
+    def test_each_reply_of_a_kept_process_has_its_own_caps(self):
+        """Bug guarded: the tool counts of a process kept between replies never starting again, so that a long
+        conversation had one reply's mail calls for all of it; and a plan that failed once staying unused."""
+        b = self.broker()
+        for _ in range(broker.MAIL_CALLS_PER_RUN):
+            b.call("mail_read", {"id": "work/aaa111"})
+        failed = b.channel = mock.Mock()
+        b.channel_down, turn = "timed out", b.turn
+        b.new_reply()
+        self.assertNotEqual(b.turn, turn)
+        b.call("mail_read", {"id": "work/aaa111"})
+        self.assertEqual((b.counts["mail_read"], b.channel_down), (1, "timed out"))
+        b.new_reply(retry_plan=True)
+        failed.close.assert_called_once()
+        self.assertEqual((b.channel, b.channel_down), (None, None))
+
     def test_zero_and_first_message_strings_count_against_mail_cap(self):
         for args in ({'offset': '00'}, {'offset': ' 0 '}, {'offset': '+0'},
                      {'message': '01'}, {'message': ' 1 '}, {'message': '+1'},

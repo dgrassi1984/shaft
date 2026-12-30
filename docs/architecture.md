@@ -323,14 +323,14 @@ A run is one sandboxed agent process with its own broker (`supervisor/runner.py`
 approved code, and after it the checks (append-only journal, core pace, the gate on code) and the commit. API replies
 to different threads hold the run lock together and run at once; their starts and checks run one at a time, and the
 code is checked by the last of them to end ([web and API](web-and-api.md)). A
-conversation whose agent stays up between replies — the terminal client (`run_conversation`) and an API voice session
+conversation whose agent stays up between replies — the terminal client (`run_conversation`) and a streamed voice or typed web session
 (`Warm`, [web and API](web-and-api.md#v1-wire-contract)) — is checked one reply at a time instead: each reply takes the
 run lock and a Reply presence (`Turn`), and gives them back when it is checked and committed, so cycles run in the
-pauses and pause only while a reply is written. A voice session's process is started again before a reply whose
+pauses and pause only while a reply is written. An API session's process is started again before a reply whose
 approved code, `config.env` or access (tools switched off, shared folders, the supervisor's credentials; a grant is read
 again on every call)
 changed since it started, and a quiet one ends as soon as the access changes; a terminal talk ends at its next reply
-and says to start it again. Each reply has a run's tool limits. A voice session's process is registered under `.supervisor/warm/<instance>/`, so
+and says to start it again. Each reply has a run's tool limits. An API session's process is registered under `.supervisor/warm/<instance>/`, so
 `shaft update` and `shaft delete` end a quiet one from their own process (`end_warm`, under the run lock), `shaft kill`
 stops it as any process of the instance, and a stopped API ends it with its other runs.
 

@@ -99,6 +99,7 @@ Defaults below are source defaults, not values read from this checkout's private
 | `SHAFT_INBOX_PER_HOUR` | `30` | messages per hour the API's inbox (doorbell) accepts for one instance | [api.py](../supervisor/api.py) |
 | `SHAFT_INBOX_WAKES_PER_HOUR` | `4` | wakes per hour inbox messages may start for one instance | [api.py](../supervisor/api.py) |
 | `SHAFT_VOICE_SESSION_IDLE_S` | `300` | seconds a voice conversation keeps its instance's process up between spoken turns (its model session and memory stay warm); 0: none, every spoken turn starts its own process | [api.py](../supervisor/api.py) |
+| `SHAFT_TYPED_SESSION_IDLE_S` | `90` | seconds to keep a process between streamed typed web replies (one per instance, three in all); 0: every typed reply starts its own process | [api.py](../supervisor/api.py) |
 | `SHAFT_COWORK_SESSION_IDLE_S` | `1800` | seconds a Co-work conversation (the Mac's always-listening mode) keeps its instance's process up between requests, which come minutes apart; capped by SHAFT_IDLE_MINUTES | [api.py](../supervisor/api.py) |
 | `SHAFT_TALK_HOLD_S` | `120` | seconds an instance's cycles wait after the last sign of a conversation the operator is having with it aloud (Talk), and no longer go on beside it (SHAFT_CYCLES_WHILE_TALKING); 0: only its replies count as the conversation | [api.py](../supervisor/api.py) |
 | `SHAFT_CYCLES_WHILE_TALKING` | `on` | an instance's cycle goes on while the operator talks with it aloud, if it thinks with a cloud model; off: it waits until the conversation is over | [alongside.py](../supervisor/alongside.py) |
@@ -371,6 +372,10 @@ model call of the reply with this effort, and marks the turn's talk episodes `vo
 The spoken turns of one conversation share one warm process (supervisor setting `SHAFT_VOICE_SESSION_IDLE_S`, default 300 s
 between turns; [API](web-and-api.md#v1-wire-contract)); a change to `config.env` starts a new one at the next turn, so a
 changed setting is never answered with the old one.
+Streamed typed replies in the apps and web chat keep a separate process for `SHAFT_TYPED_SESSION_IDLE_S` (90 s).
+Set it to 0 to start a new process for every typed reply. The API keeps one typed process per instance and three
+in all. It ends the least recently used quiet process that would make room. If all candidates are busy, the reply
+runs in a process of its own.
 
 `READING_PROGRESS` (`on`/`off`, default `on`) lets the supervisor give each reply the progress signals from SHAFT apps.
 These cover answers shown, documents and artifacts explicitly opened, and proposal decisions. Missing marks are unknown.

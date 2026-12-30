@@ -181,7 +181,9 @@ operator's last word to the turn's send and to the first sound, comes from the a
 `.supervisor/reply_timings.jsonl`, and the web chat's stream gets it in its last chunk (`timing`): the chat keeps it on
 the answer, with `web_s` from the send, and shows it under the answer as `⏱ 2m 01s`, collapsed (the apps:
 [app API](app-api.md) §4.6). A settle that takes 5 s or more logs its phases (`core.timed_phases`), so a slow one
-names its step.
+names its step. The log row also records `written_s` from the first text of the final step to `turn_end`.
+A tool call or retry discards the previous step's text. For typed replies, `process` says whether the API reused a
+process (`warm`), started one to keep (`started`) or ran just this reply (`cold`). These fields stay out of the stream.
 
 The web client sends the UTF-8 percent-encoded title in `X-Shaft-Thread-Title`. The API stores the decoded title beside
 the talk id and returns `X-Shaft-Talk` on completions. A non-streamed answer also carries `talk_id`, so an idempotent
@@ -285,6 +287,15 @@ instruction or an approval.
 invalid values treated as `{"on":"unknown"}`. The instance reads it with the current operator message.
 Warm-up and the kept system prompt omit it.
 
+**Typed session.** A streamed typed reply on `X-Shaft-Channel: web` can reuse its conversation's process for
+`SHAFT_TYPED_SESSION_IDLE_S` (90 seconds by default, 0 to disable). The API keeps at most one per instance and
+three across all instances. It ends the least recently used quiet one that makes room. If none can, the reply runs
+in its own process. Speech has a separate process. Both end with the conversation, model change, pause, update,
+deletion or API shutdown. Each typed reply has the usual time and call limits. It checks its prompt sources every
+time, never relying on a check made a moment before; as in a voice session, the kept prompt stays as it is and what
+changed since, with the time, comes with the message.
+Telegram, other typed API channels, non-streamed requests and paused instances use a new process for each reply.
+
 **Voice session.** A spoken, streamed turn (`"voice": true`, `"stream": true`) is answered by its conversation's
 warm process: the instance's agent (`answer --loop`) is started at the conversation's first spoken turn and kept up
 between turns, so its broker, its model session (Codex: one session for the conversation, not one per turn) and its
@@ -305,9 +316,8 @@ not the process; a turn that does not stop within 15 s ends the process and the 
 stopped before the model was asked, or while it was answering, leaves the model session open: the next message goes on in
 it and tells how the conversation reads since (`talk._stopped`, `planchannel._after_stop`). Stopped while a tool ran, or
 written to meanwhile, the session starts again. The instance's main conversation, which never ends, is sent from a start
-that moves only every 20,000 characters (`web_chat._from_window`), so the session goes on between those. Typed
-turns, non-streamed requests, every turn of a paused instance and every turn with `SHAFT_VOICE_SESSION_IDLE_S=0` run in a
-process of their own, as before, and stream exactly as before. 
+that moves only every 20,000 characters (`web_chat._from_window`), so the session goes on between those. With
+`SHAFT_VOICE_SESSION_IDLE_S=0`, each spoken reply runs in its own process.
 While the operator is still speaking, the app sends the words heard so far (`/app/v1/chat/<n>/voice/warm`, `text`): a
 `warm` request makes the process bring its prompt up to date and rank its memory for them (`talk.prepare`), as one that
 opens the session does, and the reply finds both done. On a plan whose model session stays open (Codex, Claude Code, Grok,

@@ -1772,10 +1772,12 @@ class Broker:
         self.network = network       # False: its proxy refuses everything (the battery keeps its exams offline)
         self.egress = self._make_egress()
 
-    def new_reply(self) -> None:
+    def new_reply(self, retry_plan: bool = False) -> None:
         """Another reply of a process kept between replies (runner.Warm): it has a run's limits and starts with nothing
         read, as one in a process of its own. Without this a long spoken conversation had one reply's 30 mail calls and
-        two coding handoffs for all of it, and could write into a thread that only an earlier reply had read."""
+        two coding handoffs for all of it, and could write into a thread that only an earlier reply had read.
+        `retry_plan`: a plan that failed in an earlier reply is asked again, not left for the local model until the
+        process ends."""
         self.calls = self.threads_opened = self._action_cards = self.ssh_cards = 0
         self.mail_bytes = self.drive_bytes = self.gchat_bytes = self.messenger_bytes = 0
         self.handoffs_before = len(self.handoffs)      # the list itself is what each reply's settle reads from
@@ -1784,6 +1786,11 @@ class Broker:
                      self.drive_domains, self.browser_reads):
             kept.clear()
         self.turn = secrets.token_hex(8)         # a new operator turn: a draft of an earlier one may be sent
+        if retry_plan and self.channel_down is not None:
+            with self._channel_lock:
+                failed, self.channel, self.channel_down = self.channel, None, None
+            if failed is not None:
+                failed.close()
 
     def _make_egress(self):
         from .egress import Egress, log_path

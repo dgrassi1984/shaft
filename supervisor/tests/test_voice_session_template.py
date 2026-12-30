@@ -147,6 +147,26 @@ class WarmPreparationTest(unittest.TestCase):
 
         self.respond.side_effect = respond
 
+    def test_typed_replies_keep_their_prompt_across_minutes_and_see_a_change_at_once(self):
+        """Bug guarded: the clock written in a typed reply's kept prompt, so that a reply a minute later opened a new
+        model session; or a change missed because the prompt had been checked a moment before."""
+        self.replies(Reply("Sunny."), Reply("Cloudy."), Reply("Rain."))
+        third = [*AGAIN, {"role": "assistant", "content": "Cloudy."}, {"role": "user", "content": "Sunday?"}]
+        held = {}
+        with mock.patch.object(talk, "SESSION_CHANNELS", ("fake",)):
+            for minute, messages in enumerate((ASKED, AGAIN, third)):
+                if messages is third:
+                    (self.root / "memory/facts.md").write_text("The orchard is in Rome.")
+                with mock.patch.object(talk.clock, "now", return_value=datetime(2026, 12, 10, 12, minute)):
+                    talk.answer(self.cfg, self.state, self.client, {**request(messages), "voice": False}, held)
+        calls = self.respond.call_args_list
+        self.assertEqual(len({c.args[3][0]["content"] for c in calls}), 1)
+        self.assertNotIn(talk.prompts.VOICE_NOTE, calls[0].args[3][0]["content"])
+        self.assertFalse(any(c.kwargs.get("effort") for c in calls))
+        for minute, c in enumerate(calls):
+            self.assertIn(f"12:0{minute}", c.args[3][-1]["content"])
+        self.assertIn("The orchard is in Rome.", calls[-1].args[3][-1]["content"])
+
     def test_kept_turn_has_no_loss(self):
         self.replies(Reply("Sunny."), Reply("Cloudy."))
         with mock.patch.object(talk, "SESSION_CHANNELS", ("fake",)):
@@ -257,8 +277,8 @@ class WarmPreparationTest(unittest.TestCase):
         self.assertEqual(set(reads), {changed})
         self.assertNotIn(removed, surprises._SLIM)
 
-    def test_typed_answer_keeps_no_episode_parse_and_voice_note_is_spoken_only(self):
-        """Bug guarded: typed replies keep the warm parse or get the spoken opening instruction."""
+    def test_cold_typed_answer_keeps_no_episode_parse_and_voice_note_is_spoken_only(self):
+        """Bug guarded: cold typed replies keep the warm parse or get the spoken opening instruction."""
         self.write_day("2026-12-09", {"kind": "sleep"})
         talk.answer(self.cfg, self.state, self.client, {**request(ASKED), "voice": False})
         self.assertEqual((surprises._REUSING, surprises._PARSED, surprises._SLIM), (0, {}, {}))
@@ -714,7 +734,19 @@ class WarmCodexSessionTest(unittest.TestCase):
         ask("S2", [*second, {"role": "assistant", "content": "Four."}, user("e")], [tool])
         self.assertEqual(seen, ["new", "kept", "prompt", "history", "tools"])
 
-    def spoken(self, turns, opened=False):
+    def test_typed_turns_keep_the_session_and_say_what_changed(self):
+        self.use([[{"text": "Sunny."}], [{"text": "Cloudy."}], [{"text": "Rain."}]])
+        third = [*AGAIN, {"role": "assistant", "content": "Cloudy."}, {"role": "user", "content": "Sunday?"}]
+
+        def change(root, state):
+            (root / "memory/facts.md").write_text("- The orchard is in Rome.")
+
+        seen, sent = self.spoken([(ASKED, False, None), (AGAIN, False, None), (third, False, change)], typed=True)
+        self.assertEqual(seen, ["new", "kept", "kept"])
+        self.assertEqual(len(self.requests("thread/start")), 1)
+        self.assertIn("The orchard is in Rome.", sent[-1]["messages"][-1]["content"])
+
+    def spoken(self, turns, opened=False, typed=False):
         """Spoken turns of one conversation, the instance's side and the plan's channel together. Each: (the messages,
         whether it is stopped while the model answers, what changes before it). Returns (sessions, bodies sent)."""
         channel, seen, sent = self.channel, [], []
@@ -751,6 +783,9 @@ class WarmCodexSessionTest(unittest.TestCase):
                     if change:
                         change(root, state)
                     plan.stop = stop
+                    if typed:
+                        talk.answer(cfg, state, plan, {**request(messages), "voice": False}, held)
+                        continue
                     held = talk.prepare(cfg, state, {**request(messages[:-1]), "text": "and"}, held, plan)
                     if isinstance(stop, str) and stop.startswith("shaft."):     # stopped there, before the model was asked: as answer_loop does
                         with mock.patch(stop, side_effect=KeyboardInterrupt):
