@@ -96,8 +96,9 @@ final class TabWorkspace {
         Task {
             let goes = await QuitReview.run({ [self] in holding.map(\.review) },
                                             late: String(localized: "The last changes are not saved yet."), attended: { true },
-                                            ask: { PageGuard.goesAnyway(String(localized: "Close and lose what is not saved?"),
-                                                                        go: String(localized: "Close Anyway"), losing: $0) })
+                                            ask: { await PageGuard.goesAnyway(String(localized: "Close and lose what is not saved?"),
+                                                                              go: String(localized: "Close Anyway"), losing: $0,
+                                                                              on: PageCloseDelegate.main) })
             leaving = false
             guard goes else { return }
             let held = holding

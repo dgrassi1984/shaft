@@ -23,7 +23,7 @@ public enum QuitReview {
     /// Whether the app may quit. `late`: what is said of a page that gave no answer in time. `attended` is read at the end:
     /// a shutdown may begin while the pages are being saved.
     public static func run(_ pages: @MainActor () -> [Page], limit: Duration = .seconds(5), late: String,
-                           attended: @MainActor () -> Bool, ask: @MainActor ([String]) -> Bool) async -> Bool {
+                           attended: @MainActor () -> Bool, ask: @MainActor ([String]) async -> Bool) async -> Bool {
         let end = ContinuousClock.now + limit
         var held = pages()
         let outcome = Outcome()
@@ -33,7 +33,8 @@ public enum QuitReview {
             held = pages()
             lost = await settle(held, until: max(end, .now + .seconds(1)), late: late, outcome)
         }
-        if lost.isEmpty || !attended() || ask(lost) { return true }
+        if lost.isEmpty || !attended() { return true }
+        if await ask(lost) { return true }
         outcome.stays = true
         held.forEach { $0.reopen() }
         return false

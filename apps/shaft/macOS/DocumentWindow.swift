@@ -98,13 +98,18 @@ extension PageGuard {
         QuitReview.Page(name: name, settle: { [self] in await settle?() }, reopen: { [self] in reopen?() })
     }
 
-    /// The one question before what cannot be saved is lost; Return keeps it.
-    static func goesAnyway(_ title: String, stay: String = String(localized: "Cancel"), go: String, losing: [String]) -> Bool {
+    /// The one question before what cannot be saved is lost; Return keeps it. On `window` as a sheet: meanwhile the rest of
+    /// the app goes on, also a quit.
+    static func goesAnyway(_ title: String, stay: String = String(localized: "Cancel"), go: String, losing: [String],
+                           on window: NSWindow? = nil) async -> Bool {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = losing.joined(separator: "\n")
         alert.addButton(withTitle: stay)
         alert.addButton(withTitle: go).hasDestructiveAction = true
+        if let window, window.attachedSheet == nil {
+            return await alert.beginSheetModal(for: window) == .alertSecondButtonReturn
+        }
         NSApp.activate()
         return alert.runModal() == .alertSecondButtonReturn
     }
@@ -130,6 +135,11 @@ final class PageCloseDelegate: NSObject, NSWindowDelegate {
         guard asks.holds() else { return true }
         asks.ask { [weak sender] in sender?.close() }
         return false
+    }
+
+    /// The main window.
+    static var main: NSWindow? {
+        NSApp.windows.first { ($0.delegate as? PageCloseDelegate)?.tabs == true }
     }
 
     /// The document windows that hold something.

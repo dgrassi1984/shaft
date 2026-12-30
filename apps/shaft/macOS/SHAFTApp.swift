@@ -268,6 +268,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NotificationCenter.default.addObserver(self, selector: #selector(sheetOpens),
+                                               name: NSWindow.willBeginSheetNotification, object: nil)
         state.presence.observeInstances(model)
         mailbox.observe(model)
         screenHost.observe(model)
@@ -341,6 +343,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         (state.store == nil ? [] : state.tabs.holding) + PageCloseDelegate.holding
     }
 
+    /// What is open over a window, whatever it is: a quit cannot save it, and says so.
+    private static var sheets: [QuitReview.Page] {
+        NSApp.windows.filter { $0.attachedSheet != nil }.map {
+            QuitReview.Page(name: $0.title, settle: { String(localized: "A panel is open over this window.") }, reopen: {})
+        }
+    }
+
+    /// With a sheet open AppKit refuses every quit with a beep, a restart's too, and never asks the app. It is asked instead.
+    @objc private func sheetOpens(_ note: Notification) {
+        guard let window = note.object as? NSWindow else { return }
+        RunLoop.main.perform(inModes: [.common]) {              // the sheet is there from the next turn
+            MainActor.assumeIsolated { window.sheets.forEach { $0.preventsApplicationTerminationWhenModal = false } }
+        }
+    }
+
     /// The Mac is shutting down, restarting or logging out: the quit event says so.
     private static var askedByMac: Bool {
         guard let event = NSAppleEventManager.shared().currentAppleEvent else { return false }
@@ -357,7 +374,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         model.session?.store?.flushDrafts()
         if Self.askedByMac { macQuits = true }
         if quitting { return .terminateLater }                  // already on its way
-        guard VoiceScreenModel.hasWorkForQuit || !holding.isEmpty else {
+        guard VoiceScreenModel.hasWorkForQuit || !holding.isEmpty || !Self.sheets.isEmpty else {
             finishQuit()
             return .terminateNow
         }
@@ -370,9 +387,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             guard quitting, quits == quit else { return }       // answered without it
             quitRuns = true
             let goes = await QuitReview.run(
-                { [self] in holding.map(\.review) },
+                { [self] in holding.map(\.review) + Self.sheets },
                 late: String(localized: "The last changes are not saved yet."),
-                attended: { [self] in !macQuits && !leavingNow }, ask: { [self] in quitsAnyway(losing: $0) })
+                attended: { [self] in !macQuits && !leavingNow }, ask: { [self] in await quitsAnyway(losing: $0) })
             if goes {
                 if VoiceScreenModel.hasWorkForQuit {
                     await VoiceScreenModel.closeForQuit(within: .seconds(macQuits ? 3 : 10))
@@ -386,10 +403,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return .terminateLater
     }
 
-    private func quitsAnyway(losing: [String]) -> Bool {
+    private func quitsAnyway(losing: [String]) async -> Bool {
         quitAsks = true
         defer { quitAsks = false }
-        return PageGuard.goesAnyway(String(localized: "Quit and lose what is not saved?"), stay: String(localized: "Don't Quit"),
+        return await PageGuard.goesAnyway(String(localized: "Quit and lose what is not saved?"), stay: String(localized: "Don't Quit"),
                                     go: String(localized: "Quit Anyway"), losing: losing) || macQuits
     }
 
