@@ -201,7 +201,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     #if DEBUG
     func devCancelCoworkTalk() -> String { coworkHotKeys.devCancelTalk() }
     #endif
-    private var finishingVoiceForQuit = false
     private var keyMonitor: Any?
     private var tabMouseMonitor: Any?
     private var paneMonitor: Any?
@@ -322,61 +321,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         #endif
     }
 
-    /// Every tab and window that held something has said it may go: set as the quit is asked again.
-    private var pagesLetGo = false
+    /// A quit is being got ready; the Mac asked for it, so nobody is asked and it is not held up; its question is shown.
+    private var quitting = false
+    private var macQuits = false
+    private var quitAsks = false
 
     private var holding: [PageGuard] {
         (state.store == nil ? [] : state.tabs.holding) + PageCloseDelegate.holding
     }
 
-    /// Asks every page that holds something, then quits. One that let go could be typed in while the next was asked: all
-    /// are closed to typing at the end, and asked again if one holds something new.
-    private func leavePages() {
-        let quit = { [self] in
-            _ = Task {
-                let pages = holding
-                for page in pages {
-                    guard await page.settle?() == false else { continue }
-                    pages.forEach { $0.reopen?() }
-                    return leavePages()
-                }
-                pagesLetGo = true                               // a page still in Edit holds, whatever it has said
-                NSApp.terminate(nil)
-                pagesLetGo = false
-                pages.forEach { $0.reopen?() }                  // still here: the quit was stopped elsewhere
-            }
-        }
-        if state.store == nil { return PageCloseDelegate.leaveAll(quit) }
-        state.tabs.leaveAll { PageCloseDelegate.leaveAll(quit) }
+    /// The Mac is shutting down, restarting or logging out: the quit event says so.
+    private static var askedByMac: Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent else { return false }
+        let key = AEKeyword(kAEQuitReason)
+        guard let why = event.attributeDescriptor(forKeyword: key) ?? event.paramDescriptor(forKeyword: key) else { return false }
+        return [kAEShutDown, kAERestart, kAEReallyLogOut].contains { OSType($0) == why.typeCodeValue || OSType($0) == why.enumCodeValue }
     }
 
-    /// Quitting while recording finishes the meeting's file first (review 2026-11-27: a quit left an .m4a without its
-    /// index, which no decoder opens); it is sent at the next launch. The window and the menu bar say a recording is
-    /// running; a Sparkle update relaunch also comes here.
+    /// Text typed is saved and talk finished first, then a recording's file (review 2026-11-27: a quit left an .m4a without
+    /// its index, which no decoder opens); it is sent at the next launch. The window and the menu bar say a recording is
+    /// running; a Sparkle update relaunch also comes here. Meanwhile the quit is put off, not refused: a refusal would
+    /// call off a restart or a logout.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         model.session?.store?.flushDrafts()
-        if finishingVoiceForQuit { return .terminateCancel }
-        if VoiceScreenModel.hasWorkForQuit {
-            finishingVoiceForQuit = true
-            Task {
-                await VoiceScreenModel.closeForQuit()
-                finishingVoiceForQuit = false
-                NSApp.terminate(nil)
+        if Self.askedByMac { macQuits = true }
+        if quitting {
+            guard macQuits else { return .terminateCancel }     // already on its way
+            if quitAsks { NSApp.abortModal() }
+            return .terminateLater
+        }
+        guard VoiceScreenModel.hasWorkForQuit || !holding.isEmpty else {
+            finishQuit()
+            return .terminateNow
+        }
+        quitting = true
+        Task {
+            let goes = await QuitReview.run(
+                { [self] in
+                    holding.map { page in
+                        QuitReview.Page(name: page.name, settle: { await page.settle?() }, reopen: { page.reopen?() })
+                    }
+                },
+                late: String(localized: "The last changes are not saved yet."),
+                attended: { [self] in !macQuits }, ask: { [self] in quitsAnyway(losing: $0) })
+            if goes {
+                if VoiceScreenModel.hasWorkForQuit { await VoiceScreenModel.closeForQuit() }
+                finishQuit()
             }
-            return .terminateCancel
+            quitting = false
+            macQuits = false
+            NSApp.reply(toApplicationShouldTerminate: goes)
         }
-        // Text not saved, suggestions not sent: their tabs and windows are asked first, and the quit goes on once they
-        // let go.
-        if !pagesLetGo, !holding.isEmpty {
-            leavePages()
-            return .terminateCancel
-        }
-        MainActor.assumeIsolated {
-            coworkHotKeys.stop()
-            cowork.shutdown()
-            meetings.finishForQuit()
-        }
-        return .terminateNow
+        return .terminateLater
+    }
+
+    private func quitsAnyway(losing: [String]) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = String(localized: "Quit and lose what is not saved?")
+        alert.informativeText = losing.joined(separator: "\n")
+        alert.addButton(withTitle: String(localized: "Don't Quit"))
+        alert.addButton(withTitle: String(localized: "Quit Anyway")).hasDestructiveAction = true
+        NSApp.activate()
+        quitAsks = true
+        defer { quitAsks = false }
+        return alert.runModal() == .alertSecondButtonReturn || macQuits
+    }
+
+    private func finishQuit() {
+        coworkHotKeys.stop()
+        cowork.shutdown()
+        meetings.finishForQuit()
     }
 
     /// A push still arrives, and the Dock icon still shows the badge, with the window closed.

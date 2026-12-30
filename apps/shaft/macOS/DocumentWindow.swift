@@ -116,20 +116,11 @@ final class PageCloseDelegate: NSObject, NSWindowDelegate {
     }
 
     /// The document windows that hold something.
-    private static var windows: [(window: NSWindow, asks: PageGuard)] {
+    static var holding: [PageGuard] {
         NSApp.windows.compactMap { window in
             guard let page = window.delegate as? PageCloseDelegate, !page.tabs, page.asks.holds() else { return nil }
-            return (window, page.asks)
+            return page.asks
         }
-    }
-    static var holding: [PageGuard] { windows.map(\.asks) }
-
-    /// Before a quit: asks each document window that holds something, one after the other, as `MacTabs.leaveAll` does the
-    /// tabs; `done` once all let go.
-    static func leaveAll(asked: Set<ObjectIdentifier> = [], _ done: @escaping () -> Void) {
-        guard let next = windows.first(where: { !asked.contains(ObjectIdentifier($0.window)) }) else { return done() }
-        next.window.makeKeyAndOrderFront(nil)
-        next.asks.ask { leaveAll(asked: asked.union([ObjectIdentifier(next.window)]), done) }
     }
 
     override nonisolated func responds(to selector: Selector!) -> Bool {

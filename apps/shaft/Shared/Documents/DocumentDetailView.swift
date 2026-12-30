@@ -53,8 +53,6 @@ struct DocumentDetailView: View {
     @State private var deleting = false
     /// The tab closing with suggestions not sent yet: what goes on once they are let go.
     @State private var leaving: PendingLeave?
-    /// "Close anyway" chosen: what could not be saved goes with the page.
-    @State private var givenUp = false
     @State private var showResolved = false
     @State private var history = false
     @State private var confirmAcceptAll = false
@@ -325,6 +323,7 @@ struct DocumentDetailView: View {
             pageGuard?.leave = leave
             pageGuard?.holds = { mode != .view || editing || composing != nil || bridge?.holdsTyping?() == true }
             pageGuard?.settle = settle
+            pageGuard?.name = docs.title(of: path)
             pageGuard?.reopen = { bridge?.reopenEdit?() }
         }
         .onDisappear {
@@ -340,7 +339,7 @@ struct DocumentDetailView: View {
             Button(leaving?.unsaved == nil ? "Discard suggestions" : "Close anyway", role: .destructive) {
                 let next = leaving
                 leaving = nil
-                if next?.unsaved == nil { bridge?.discard() } else { givenUp = true }
+                if next?.unsaved == nil { bridge?.discard() }
                 next?.action()
             }
         } message: {
@@ -626,8 +625,13 @@ struct DocumentDetailView: View {
     /// Asked by the page's tab before it goes: text typed in Edit is saved, suggestions not sent yet are asked about.
     private func leave(_ action: @escaping () -> Void) {
         // A comment or the Markdown being written in a sheet: the sheet is answered first.
-        guard composing == nil, !editing else { return NSSound.beep() }
-        givenUp = false
+        if let writing {
+            let alert = NSAlert()
+            alert.messageText = String(localized: "\(docs.title(of: path)) can't close yet")
+            alert.informativeText = writing
+            alert.runModal()
+            return
+        }
         Task {
             // What Edit left behind is on its way in, not suggestions, until the page opens in Suggest.
             if mode == .suggest, bridge?.holdsTyping?() != true, await bridge?.holdsSuggestions() == true {
@@ -641,12 +645,20 @@ struct DocumentDetailView: View {
         }
     }
 
-    /// Before a quit goes on: another page may have been asked for a while, and this one typed in meanwhile.
-    private func settle() async -> Bool {
-        if givenUp { return true }
-        guard composing == nil, !editing else { return false }
-        if mode == .suggest, bridge?.holdsTyping?() != true { return await bridge?.holdsSuggestions() != true }
-        return await bridge?.finishSaving?() == nil
+    /// What is being written in a sheet over the page, which nothing saves until the sheet is answered.
+    private var writing: String? {
+        if composing != nil { return String(localized: "You are writing a comment. Send it or cancel it first.") }
+        if editing { return String(localized: "Its Markdown is open for editing. Save it or cancel it first.") }
+        return nil
+    }
+
+    /// Before a quit: saves what was typed, and says what would be lost.
+    private func settle() async -> String? {
+        if let writing { return writing }
+        if mode == .suggest, bridge?.holdsTyping?() != true {
+            return await bridge?.holdsSuggestions() == true ? String(localized: "Your suggestions are not sent.") : nil
+        }
+        return await bridge?.finishSaving?()
     }
     #endif
 

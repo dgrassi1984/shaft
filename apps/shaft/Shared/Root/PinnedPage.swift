@@ -112,6 +112,8 @@ private struct PinnedArtifact: View {
         .onAppear {
             pageGuard?.leave = { [deck] in deck.leave($0) }
             pageGuard?.holds = { [artifacts] in artifacts.open?.kind == "deck" }
+            pageGuard?.settle = { [deck] in await deck.unsaved() }
+            pageGuard?.name = title
         }
         .pageActions(title: title) {
                 ArtifactPinButton(slug: slug, title: title, artifacts: artifacts)
@@ -153,6 +155,7 @@ private struct PinnedArtifact: View {
         .onDisappear {
             pageGuard?.leave = nil
             pageGuard?.holds = { false }
+            pageGuard?.settle = nil
             deck.finishLeaving(discard: false)
         }
     }

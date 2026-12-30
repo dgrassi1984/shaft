@@ -19,11 +19,13 @@ final class PageGuard {
     /// The page holds something that goes with it (text being edited, suggestions not sent, a deck): it stays in memory
     /// whatever else is opened, and quitting asks it first.
     var holds: () -> Bool = { false }
-    /// Asked once every page has let go, just before a quit: what was typed since is saved and the page takes no more.
-    /// False: it holds something new, to be asked about.
-    var settle: (() async -> Bool)?
-    /// The quit did not go on: the page takes typing again.
+    /// Before a quit (`QuitReview`): what the page holds is saved and it takes no more; why something would be lost, nil:
+    /// nothing would. nil itself: this page has nothing to say.
+    var settle: (() async -> String?)?
+    /// The app stays: the page takes typing again.
     var reopen: (() -> Void)?
+    /// What a quit calls the page.
+    var name = ""
 
     func ask(_ action: @escaping () -> Void) {
         if let leave { leave(action) } else { action() }
