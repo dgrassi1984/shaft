@@ -162,6 +162,51 @@ struct FootnotesTests {
         #expect(RenderedText.plain("A[^x]\n\n[^x]: N N") == "A\nN N")
     }
 
+    @Test func unnotedBracketCaretsStayLiteralAndLinksStayLinks() throws {
+        for source in ["use [^abc] here", "regex [^a-z]+", "[^1]"] {
+            #expect(Footnotes.drawn(source) == source)
+            #expect(AgentMarkdown.normalized(source) == source)
+            #expect(RenderedText.plain(source) == source)
+        }
+
+        let orphan = "[^1]: no reference"
+        #expect(Footnotes.drawn(orphan) == "\\[^1]: no reference")
+        #expect(AgentMarkdown.normalized(orphan) == "\\[^1]: no reference")
+        #expect(Footnotes.drawn(Footnotes.drawn(orphan)) == "\\[^1]: no reference")
+        #expect(RenderedText.plain(orphan) == orphan)
+
+        let link = "[^1](https://x.example)"
+        #expect(Footnotes.drawn(link) == link)
+        #expect(AgentMarkdown.normalized(link) == link)
+        #expect(RenderedText.plain(link) == "^1")
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .full,
+                                                              failurePolicy: .returnPartiallyParsedIfPossible)
+        let parsedLink = try AttributedString(markdown: AgentMarkdown.normalized(link), options: options)
+        let linkRuns = parsedLink.runs.map { (String(parsedLink[$0.range].characters), $0.link) }
+        #expect(linkRuns.count == 1)
+        #expect(linkRuns.first?.0 == "^1")
+        #expect(linkRuns.first?.1 == URL(string: "https://x.example"))
+
+        let mixed = "A[^1] b[^x].\n\n[^1]: Note."
+        let drawnMixed = "A[¹](shaft-footnote:1) b[^x].\n\n\(Footnotes.rule)\n\n1. Note."
+        #expect(Footnotes.drawn(mixed) == drawnMixed)
+        #expect(AgentMarkdown.normalized(mixed) == drawnMixed)
+        #expect(Footnotes.drawn(drawnMixed) == drawnMixed)
+        #expect(RenderedText.plain(mixed) == "A b[^x].\nNote.")
+
+        for (source, expectedPlain) in [
+            ("inline `[^abc]` code", "inline [^abc] code"),
+            ("```\n[^abc]\n```", "[^abc]\n"),
+            ("- item [^abc]", "item [^abc]"),
+            ("| col |\n| --- |\n| [^abc] |", "col\n[^abc]"),
+            ("# Heading [^abc]", "Heading [^abc]"),
+        ] {
+            #expect(Footnotes.drawn(source) == source)
+            #expect(AgentMarkdown.normalized(source) == source)
+            #expect(RenderedText.plain(source) == expectedPlain)
+        }
+    }
+
     @Test func unfinishedBodyFenceClosesBeforeTheFootnoteRule() {
         for fence in ["````swift", "~~~"] {
             let source = "A[^x]\n\n[^x]: Note\n\n\(fence)\ncode"

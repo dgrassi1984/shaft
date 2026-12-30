@@ -78,20 +78,42 @@ def merge3(base: str, theirs: str, mine: str) -> tuple[str, list[str]]:
         return mine, []
     if base == mine:
         return theirs, []
-    added = []
-    if "[^" in theirs and "[^" in mine:
+    added, noted, their_new = [], set(), set()
+    if any("[^" in text for text in (base, theirs, mine)):
         from .web_md import _merge_footnotes
-        theirs, mine, added = _merge_footnotes(base, theirs, mine)
+        theirs, mine, added, noted, their_new = _merge_footnotes(base, theirs, mine)
     dropped: list[str] = []
     merged = _merge_parts(base.splitlines(keepends=True), theirs.splitlines(keepends=True),
-                          mine.splitlines(keepends=True), dropped, by_line=True)
+                          mine.splitlines(keepends=True), dropped, by_line=True, noted=noted, their_new=their_new)
     if added:
         from .web_md import _append_footnotes
         merged = _append_footnotes(merged, added)
     return merged, dropped
 
 
-def _merge_parts(base: list[str], theirs: list[str], mine: list[str], dropped: list[str], *, by_line: bool) -> str:
+_TOKEN = re.compile(r"\s+|\w+|[^\w\s]")
+
+
+def _merge_tokens(text: str, noted: set[str]) -> list[str]:
+    if not noted or "[^" not in text:
+        return _TOKEN.findall(text)
+    from .web_md import _inline_footnotes
+    tokens = []
+    cursor = 0
+    for start, end, label in _inline_footnotes(text):
+        if label.casefold() in noted:
+            tokens.extend(_TOKEN.findall(text, cursor, start))
+            tokens.append(text[start:end])
+            cursor = end
+    tokens.extend(_TOKEN.findall(text, cursor))
+    return tokens
+
+
+def _merge_parts(base: list[str], theirs: list[str], mine: list[str], dropped: list[str], *,
+                 by_line: bool, noted: set[str], their_new: set[str]) -> str:
+    mine_refs = set()
+    if their_new and not by_line:
+        mine_refs = {token[2:-1].casefold() for token in mine if token.startswith("[^")}
     hunks = []
     for side, parts in enumerate((theirs, mine)):
         for tag, start, end, lo, hi in difflib.SequenceMatcher(None, base, parts, autojunk=False).get_opcodes():
@@ -132,12 +154,26 @@ def _merge_parts(base: list[str], theirs: list[str], mine: list[str], dropped: l
         elif current == original or current == operator:
             merged.extend(operator)
         elif by_line:
-            tokens = [re.findall(r"\s+|\w+|[^\w\s]", "".join(parts), re.UNICODE)
-                      for parts in (original, current, operator)]
-            merged.append(_merge_parts(*tokens, dropped, by_line=False))
-        else:
+            tokens = [_merge_tokens("".join(parts), noted) for parts in (original, current, operator)]
+            merged.append(_merge_parts(*tokens, dropped, by_line=False, noted=noted, their_new=their_new))
+        elif not their_new:
             merged.extend(operator)
             dropped.append("".join(current))
+        else:
+            merged.extend(operator)
+            remaining = []
+            kept = set()
+            for token in current:
+                label = token[2:-1].casefold() if token.startswith("[^") else ""
+                if label in their_new or label in mine_refs:
+                    if label not in mine_refs and label not in kept:
+                        merged.append(token)
+                    kept.add(label)
+                else:
+                    remaining.append(token)
+            operator_text = [token for token in operator if not token.startswith("[^")]
+            if not kept or remaining not in (original, operator_text):
+                dropped.append("".join(remaining))
         cursor, i = end, j
     merged.extend(base[cursor:])
     return "".join(merged)

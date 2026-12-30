@@ -528,6 +528,30 @@ class CommentsTest(unittest.TestCase):
 
 
 class AnchorTextTest(CommentsTest):
+    def test_legacy_footnote_anchors_are_repaired_only_when_read(self):
+        from supervisor import web_md
+
+        source = "Before[^1] Rome[^1] fell after[^1].\n\n`x[^1]` and x[^missing]."
+        self.doc(source)
+        legacy = {"exact": "Rome[^1] fell", "prefix": "Before[^1] ", "suffix": " after[^1].", "start": 10}
+        anchors = [legacy, {**legacy, "exact": "Before[^1] Rome"}]
+        literals = [{"exact": exact, "prefix": "", "suffix": "", "start": 0}
+                    for exact in ("x[^1]", "x[^missing]", " fell")]
+        for anchor in anchors + literals:
+            self.add(anchor=anchor, sent=False)
+        self.doc(source + "\n\n[^1]: Note.")
+        rendered = "\n".join(web_md.plain_lines(docs.read("wisp", "plan.md")[0]))
+        self.assertNotIn(legacy["exact"], rendered)
+        store = comments._path("wisp")
+        before = store.read_bytes()
+        with mock.patch.object(docs, "read", wraps=docs.read) as read:
+            items = comments.threads("wisp", "plan.md")
+        read.assert_called_once_with("wisp", "plan.md")
+        self.assertEqual(items[0]["anchor"], {**legacy, "exact": "Rome fell", "prefix": "Before ", "suffix": " after."})
+        self.assertIn(items[1]["anchor"]["exact"], rendered)
+        self.assertEqual([item["anchor"] for item in items[2:]], literals)
+        self.assertEqual(store.read_bytes(), before)
+
     def test_an_opened_comments_quote_drops_only_the_documents_footnotes(self):
         self.doc("Rome[^1] fell, [^a-z]+ stays.\n\n[^1]: Note.\n")
         comments.parse_answer("wisp", '### comment on notes/docs/plan.md: "Rome[^1] fell, [^a-z]+"\nWhy?', [])

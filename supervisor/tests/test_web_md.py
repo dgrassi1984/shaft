@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import random
 import re
 from pathlib import Path
 import unittest
@@ -16,6 +17,45 @@ def md(text: str) -> str:
 
 
 class FootnotesTest(unittest.TestCase):
+    def test_inline_link_with_a_footnote_shaped_label(self):
+        source = "[^1](https://x.example)"
+        self.assertEqual(md(source),
+                         '<p><a href="https://x.example" rel="noopener noreferrer" target="_blank">^1</a></p>')
+        self.assertEqual(md("[^1](relative)"), "<p>^1</p>")
+        self.assertEqual(web_md.plain_lines(source + "\n\n[^1]: N"), ["", "(https://x.example)", "", "N"])
+
+    def test_task_fence_keeps_footnote_syntax_literal(self):
+        for opener in ("```", "> ```"):
+            continuation = "  > " if opener.startswith(">") else "  "
+            source = f"- [ ] {opener}\n{continuation}x[^1]\n{continuation}```\n\nA[^1]\n\n[^1]: N"
+            with self.subTest(opener=opener):
+                out = md(source)
+                self.assertIn("<code>x[^1]</code>", out)
+                self.assertEqual(out.count('class="fnref"'), 1)
+
+    def test_footnote_markers_stay_out_of_rendered_html(self):
+        rng = random.Random(1729)
+        for _ in range(80):
+            fence = rng.choice(("```", "~~~~"))
+            block = [fence, "x[^1]", fence]
+            for _ in range(rng.randint(1, 5)):
+                prefix, continuation = rng.choice((
+                    ("- ", "  "), ("1. ", "   "), ("- [x] ", "  "), ("> ", "> "),
+                ))
+                block = [prefix + block[0], *(continuation + line for line in block[1:])]
+            source = "\n".join(block) + "\n\nA[^1]\n\n[^1]: N"
+            with self.subTest(source=source):
+                out = md(source)
+                self.assertIn("<code>x[^1]</code>", out)
+                self.assertNotRegex(out, f"[{web_md.OPEN}{web_md.CLOSE}]")
+
+    def test_task_content_keeps_heading_and_indented_text_rules(self):
+        source = "- [x] > # Heading[^1]\n  >\n  >     x[^1]\n\n[^1]: N"
+        out = md(source)
+        self.assertIn("<blockquote><h2>Heading<sup", out)
+        self.assertIn("x[^1]", out)
+        self.assertEqual(out.count('class="fnref"'), 1)
+
     def test_shared_vectors(self):
         cases = json.loads(Path(__file__).with_name("footnotes.json").read_text())["cases"]
         for case in cases:

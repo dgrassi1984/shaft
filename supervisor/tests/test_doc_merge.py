@@ -48,11 +48,27 @@ class DocMergeTest(unittest.TestCase):
         self.assertEqual(merge3(base, theirs, mine),
                          ("First[^a][^0].\n\n[^0]: Old.\n\n[^a]: Theirs.\n\n[^b]: Mine.\n\nLast[^b].\n", []))
 
-    def test_concurrent_label_collision_renames_only_mines_live_references(self):
+    def test_overlapping_references_to_different_new_notes_are_both_kept(self):
+        self.assertEqual(merge3("word.", "word[^1].\n\n[^1]: Theirs.", "word[^1].\n\n[^1]: Mine."),
+                         ("word[^1][^2].\n\n[^2]: Theirs.\n\n[^1]: Mine.\n", []))
+
+    def test_conflicting_words_keep_new_references_without_duplicating_shared_ones(self):
+        theirs = "their[^same][^other].\n\n[^same]: Shared.\n\n[^other]: Other."
+        mine = "mine[^same].\n\n[^same]: Shared."
+        self.assertEqual(merge3("word.", theirs, mine),
+                         ("mine[^same][^other].\n\n[^same]: Shared.\n\n[^other]: Other.\n", ["their"]))
+
+    def test_conflict_keeps_a_new_reference_when_only_theirs_added_a_note(self):
+        self.assertEqual(merge3("word.", "their[^a].\n\n[^a]: Other.", "mine."),
+                         ("mine[^a].\n\n[^a]: Other.\n", ["their"]))
+        self.assertEqual(merge3("word.", "word[^a].\n\n[^a]: Other.", "word!"),
+                         ("word![^a]\n\n[^a]: Other.\n", []))
+
+    def test_concurrent_label_collision_renames_only_theirs_live_references(self):
         ticks = chr(96) * 3
         base = f"First[^1].\n\nLast: {chr(96)}[^Same]{chr(96)} and \\[^Same].\n\n{ticks}\n[^Same]\n{ticks}\n"
-        theirs = base.replace("First", "First[^same]") + "\n[^same]: Theirs.\n"
-        mine = base.replace("Last:", "Last[^Same]:") + "\n[^Same]: Mine[^same].\n"
+        theirs = base.replace("First", "First[^same]") + "\n[^same]: Theirs[^same].\n"
+        mine = base.replace("Last:", "Last[^Same]:") + "\n[^Same]: Mine.\n"
         self.assertEqual(merge3(base, theirs, mine),
-                         (base.replace("First", "First[^same]").replace("Last:", "Last[^2]:") +
-                          "\n[^same]: Theirs.\n\n[^2]: Mine[^2].\n", []))
+                         (base.replace("First", "First[^2]").replace("Last:", "Last[^Same]:") +
+                          "\n[^2]: Theirs[^2].\n\n[^Same]: Mine.\n", []))

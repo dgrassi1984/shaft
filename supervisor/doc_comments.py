@@ -611,7 +611,31 @@ def threads(name: str, doc: str | None = None) -> list[dict]:
     with _store(name) as store:
         items = [{"id": tid, **{k: v for k, v in t.items() if k != "source"}}
                  for tid, t in store["threads"].items() if doc is None or t["doc"] == doc]
-        return sorted(items, key=lambda t: (t["state"] != "open", int(t["id"][1:])))
+    rendered = {}
+    for item in items:
+        target, anchor = item["doc"], item.get("anchor")
+        if not anchor or "[^" not in anchor["exact"] or is_artifact(target):
+            continue
+        from . import web_md
+        if target not in rendered:
+            try:
+                source = docs.read(name, target)[0] or ""
+            except (docs.Refused, OSError, SystemExit):
+                source = ""
+            noted = web_md._noted(source)
+            rendered[target] = ("\n".join(web_md.plain_lines(source)), noted) if noted else ("", noted)
+        text, noted = rendered[target]
+        if not noted or anchor["exact"] in text:
+            continue
+        repaired = {**anchor}
+        for key in ("exact", "prefix", "suffix"):
+            value = anchor[key]
+            repaired[key] = web_md._replace_spans(
+                value, ((start, end, "") for start, end, label in web_md._inline_footnotes(value)
+                        if label.casefold() in noted))
+        if repaired["exact"] and repaired["exact"] in text:
+            item["anchor"] = repaired
+    return sorted(items, key=lambda t: (t["state"] != "open", int(t["id"][1:])))
 
 
 def waiting(name: str, exclude: str = "") -> str:
