@@ -75,20 +75,31 @@ SENTENCES = re.compile("|".join(f"(?:{p})" for p in (
     rf"|A\s+message\s+to\s+the\s+operator\s+was\s+held\s+earlier\s+in\s+this\s+reply\s+with\s+my"
     rf"|Before\s+this\s+goes\s+to\s+the\s+operator,\s+my\s+corrections\s+closest\s+to\s+it\s+\(searched)",
 )))
-# The same, each to its end, to be taken out (`without`): a line of the runtime's whole where nothing says where it ends,
-# a held call with all it shows.
-ENDINGS = "|".join(map(_finished, ("Call it again to run it anyway, or change course.", "call it again in my next reply to run it.",
-                                   "then send in my next reply.", "saying in it what I found or that none applies.")))
-WHOLE = re.compile(rf"(?=\[runtime\]\s+Calls)(?={SENTENCES.pattern})[\s\S]{{1,1200}}?\.\s+File\s+writes:\s+"       # agent.call_ledger
-                   r"(?:none\.(?:\s+Envelope:[^\n]{1,200}?\sleft\.)?|[^\n]{0,4000}?\sEnvelope:[^\n]{1,200}?\sleft\.|[^\n]*)"
-                   rf"|(?=\[runtime\])(?:{SENTENCES.pattern})[^\n]*"
-                   rf"|(?=\(held)(?:{SENTENCES.pattern})(?:[\s\S]{{0,12000}}?(?:{ENDINGS})|[^\n]*)|{SENTENCES.pattern}")
+# To take one out (`without`): how each begins, and where one ends for certain. Of any other only the beginning goes: a
+# piece of a notice left behind does less harm than a sentence of mine lost with it.
+BEGINS = re.compile(r"\[runtime\](?:\s+In\s+focus:)?|\[supervisor\]|\[loop\s+guard\]|\[unexpected:|\[shrunk:|\(held,\s+not\s+run\s+yet\)"
+                    r"|\(stopped\)|\(not\s+run(?:\s+again)?\)|not\s+run:|\[…|\[\.\.\.")
+LEFT = r"\s+Envelope:\s+(?:\d+\s+of\s+\d+\s+supervisor\s+calls\s+left(?:;\s+about\s+\d+\s+minutes\s+left)?|about\s+\d+\s+minutes\s+left)\."
+HELD = r"\(held,\s+not\s+run\s+yet\)\s+"
+ENDS = re.compile("|".join(f"(?:{p})" for p in (
+    _finished(REPEATED, name=r"[^\s{}]{1,200}"), _finished(REPEATED_STOP), _finished(REPEATED_SKIPPED), _finished(OVERTAKEN),
+    _finished(TURNS_LEFT, remaining=r"\d+", minutes=r"(?:\s+\(about\s+\d+\s+minutes\))?"), _finished(LOOP_NOTE), _finished(LATE),
+    r"\[runtime\]\s+Calls\s+actually\s+made\s[^\n]{1,1200}?\.\s+File\s+writes:"
+    rf"(?:\s+none\.(?:{LEFT})?|[^\n]{{1,4000}}?{LEFT})?",
+    r'\[unexpected:\s[^\n]{1,600}?;\s+you\s+expected:\s+(?:nothing\s+stated\s+about\s+this|"[^\n]{0,400}?["…])\]',
+    r"\[shrunk:\s[\s\S]{1,600}?\s\(\d+\s+characters,\s[^\n\]]{1,300}\s+for\s+all\s+of\s+it\]",
+    HELD + r"Before\s+this\s+runs\s[^\n]{1,900}(?:\n- [^\n]{0,2000}){0,20}\n" + _finished("Call it again to run it anyway, or change course."),
+    HELD + r"The\s+same\s+kind\s[^\n]{1,900}?" + _finished("call it again in my next reply to run it."),
+    HELD + r"A\s+message\s+to\s+the\s+operator\s[^\n]{1,300}?" + _finished("then send in my next reply."),
+    HELD + r"Before\s+this\s+goes\s+to\s+the\s+operator,\s[\s\S]{1,12000}?" + _finished("saying in it what I found or that none applies."),
+)))
 # What stands for the rest of a cut result: my own (tools.run, read_file) and the supervisor's.
 CUTS = re.compile(
     r"^[ \t]*(?:\[… \d+ more characters; read_file\([^\n]+, offset=\d+\)\]"
     r"|\[\.\.\. truncated, \d+ chars total[;,][^\n]*\]"
     r"|\[\.\.\. \w+ was [\d,]+ characters: [\d,]+ cut here; [^\n]+ \.\.\.\]"
     r"|\[\.\.\. (?:cut here: )?\d+ (?:more chars|chars in all)\])[ \t\r]*$", re.M)
+CUT = re.compile(r"\[(?:…|\.\.\.) [^\n\[\]]*(?:\[[^\n\[\]]*\][^\n\[\]]*)?\]")          # one, and nothing after it
 # How each of them begins, or an escape that may hide it: a text without any is not looked at further.
 MAY_HOLD = re.compile(r"\[(?:runtime|supervisor|unexpected|shrunk|loop\s+guard|…|\.\.\.)|\((?:stopped\)|held|not\s+run)|not\s+run:|\\")
 # As a program writes them; the last two are an apostrophe in a shell's quoted text.
@@ -147,33 +158,48 @@ class _Pairs(list):
     """The keys and values of a JSON object, one given twice twice."""
 
 
+class _Number(str):
+    """A JSON number as it was written."""
+
+
+def _names(keys: list[str]) -> list[str]:
+    """The keys of an object without their notices: two that were notices stay two."""
+    names, taken = [], set(keys)
+    for key in keys:
+        name = first = without(key)
+        n = 1
+        while name != key and name in taken:
+            n += 1
+            name = f"{first} {n}"
+        taken.add(name)
+        names.append(name)
+    return names
+
+
 def _left_out(value) -> str:
     """The JSON of a value read with _Pairs, without the notices in its strings and keys."""
     if isinstance(value, _Pairs):
-        return "{" + ", ".join(f"{_left_out(k)}: {_left_out(v)}" for k, v in value) + "}"
+        names = _names([k for k, _ in value])
+        return "{" + ", ".join(f"{json.dumps(k, ensure_ascii=False)}: {_left_out(v)}" for k, (_, v) in zip(names, value)) + "}"
     if isinstance(value, list):
         return "[" + ", ".join(map(_left_out, value)) + "]"
+    if isinstance(value, _Number):
+        return str(value)
     return json.dumps(without(value), ensure_ascii=False)
 
 
 def without(value):
     """An argument with each notice in its strings replaced by LEFT_OUT; what holds none is given back as it is."""
     if isinstance(value, dict):
-        out = {}
-        for key, v in value.items():
-            name, n = without(key), 1
-            while name != key and (name in out or name in value):       # two keys that were notices stay two
-                n += 1
-                name = f"{without(key)} {n}"
-            out[name] = without(v)
-        return out
+        return dict(zip(_names(list(value)), map(without, value.values())))
     if isinstance(value, list):
         return [without(v) for v in value]
     if not isinstance(value, str) or not held_in(value):
         return value
     for sep, parts in (("", [value]), ("\n", value.splitlines())):       # JSON, or one value to a line: each string by itself
         try:
-            return sep.join(_left_out(json.loads(p, object_pairs_hook=_Pairs)) if p.strip() else p for p in parts)
+            return sep.join(_left_out(json.loads(p, object_pairs_hook=_Pairs, parse_int=_Number,
+                                                 parse_float=_Number)) if p.strip() else p for p in parts)
         except (ValueError, RecursionError):
             pass
     # Found in the text as it reads, taken out of the text as it is: a path's \\n elsewhere in it stays what it was.
@@ -190,11 +216,15 @@ def without(value):
         there, here = starts[bisect.bisect_right(starts, (place, len(value))) - 1]
         return here + place - there
 
-    out, at = [], 0
-    for m in WHOLE.finditer(text):
+    begins = [m.start() for m in BEGINS.finditer(text)]
+    out, at, place = [], 0, 0
+    while m := SENTENCES.search(text, place):
+        following = bisect.bisect_right(begins, m.start())
+        until = begins[following] if following < len(begins) else len(text)      # never past the start of another
+        place = (ENDS.match(text, m.start(), until) or BEGINS.match(text, m.start())).end()
         out += value[at:mine(m.start())], LEFT_OUT
-        at = mine(m.end())
-    return CUTS.sub(LEFT_OUT, "".join(out) + value[at:])
+        at = mine(place)
+    return CUTS.sub(lambda m: m[0].replace(m[0].strip(), LEFT_OUT) if CUT.fullmatch(m[0].strip()) else m[0], "".join(out) + value[at:])
 
 
 # A shell's words, as shlex.split gives them, which took 8 s for one argument of 0.9 MB.
@@ -205,6 +235,24 @@ SEARCHERS = {"grep", "egrep", "fgrep", "rg"}
 PASSED_TO = SEARCHERS | {"head", "tail", "wc"}      # programs that write no file, whatever they are given
 
 
+def _said(piece: str) -> str:
+    """A piece of a word as the shell reads it."""
+    return (piece[1:-1] if piece[0] == "'" else re.sub(r'\\(["\\])', r"\1", piece[1:-1]) if piece[0] == '"' else
+            piece[1:] if piece[0] == "\\" else piece)
+
+
+def _arguments(command: str) -> list[str]:
+    """The same words, with a redirect or a pipe written against one of them (…>file) taken off it."""
+    found = []
+    for m in WORD.finditer(command):
+        found.append("")
+        for piece in PIECES.findall(m[0]):
+            first, *more = [_said(piece)] if piece[0] in "'\"\\" else re.split(r"[<>|;&()]+", piece)
+            found[-1] += first
+            found += more
+    return found
+
+
 def _words(command: str) -> list[str]:
     """The command's words without their quotes; none when a quote is left open."""
     words, end = [], 0
@@ -213,9 +261,7 @@ def _words(command: str) -> list[str]:
             return []
         end = m.end()
         if m[0][0] not in " \t\r\n":
-            words.append("".join(
-                p[1:-1] if p[0] == "'" else re.sub(r'\\(["\\])', r"\1", p[1:-1]) if p[0] == '"' else
-                p[1:] if p[0] == "\\" else p for p in PIECES.findall(m[0])))
+            words.append("".join(map(_said, PIECES.findall(m[0]))))
     return words if end == len(command) else []
 
 
@@ -232,5 +278,5 @@ def only_searches(command: str) -> bool:
 def in_command(command: str) -> list[str]:
     """A shell command, and what its quoted arguments say once the shell has read them."""
     words = _words(command) if MAY_HOLD.search(command) else []
-    quoted = [p[1:-1] for p in PIECES.findall(command) if p[0] in "'\""] if words else []        # '…'>file is one word
-    return [command, *(w for w in words if "\n" in w or '"' in w or "\\" in w), *(p for p in quoted if CUTS.search(p))]
+    return [command, *(w for w in words if "\n" in w or '"' in w or "\\" in w),
+            *(w for w in (_arguments(command) if words else []) if CUTS.search(w))]

@@ -283,7 +283,7 @@ class SavedNoticesTest(unittest.TestCase):
             with self.subTest(ledger):
                 self.assertEqual(notices.without(f"Painted. {ledger} Then oiled."), f"Painted. {notices.LEFT_OUT} Then oiled.")
                 self.assertEqual(notices.without(f'So: {{"a": "{ledger}", "b": 1}}'), f'So: {{"a": "{notices.LEFT_OUT}", "b": 1}}')
-        self.assertEqual(notices.without(f"{agent.call_ledger(wrote, 1, 0, 'live')}\nThen oiled."), f"{notices.LEFT_OUT}\nThen oiled.")
+        self.assertEqual(notices.without(f"{agent.call_ledger(wrote, 1, 0, 'live')}\nThen oiled."), f"{notices.LEFT_OUT} write_file notes/shed.md → wrote 3 chars to notes/shed.md.\nThen oiled.")
         self.assertEqual(notices.without(json.dumps({notices.REPEATED_STOP: 1})), json.dumps({notices.LEFT_OUT: 1}))
         both = notices.without({notices.REPEATED_STOP: 1, notices.REPEATED_SKIPPED: 2, notices.LEFT_OUT: 3})
         self.assertEqual((sorted(both.values()), both[notices.LEFT_OUT], notices.held_in(json.dumps(both))), ([1, 2, 3], 3, []))
@@ -296,6 +296,44 @@ class SavedNoticesTest(unittest.TestCase):
                              [notices.without(json.loads(line)) for line in text.splitlines()])
             self.assertEqual(notices.held_in(left), [])
             self.assertIn("kept", left)
+
+    def test_no_word_of_mine_goes_with_a_notice(self):
+        """Bug guarded: where nothing said where a notice ended, my own words after it were taken out with it."""
+        card = f"{cards.HELD} Before this runs — my record of write_file in the last 14 days: 2 failed, 1 succeeded."
+        wrote = [{"tool": "write_file", "args": '{"path": "notes/shed.md"}', "result": "wrote 3 chars"}]
+        limits = {"envelope": {"calls_max": 9, "calls_used": 2}}
+        ledgers = [agent.call_ledger(log, 1, 0, "live", **more) for log in ([], wrote) for more in ({}, limits)]
+        focus = "[runtime] In focus:" + " file a: blue."
+        mine = "Then oiled."
+        held = {
+            "in focus": f"{focus} {mine}", "in focus, then another": f"{focus} {mine} {ledgers[0]}",
+            **{f"calls {i}": f"{ledger} {mine}" for i, ledger in enumerate(ledgers)},
+            **{f"calls {i}, then {j}": f"{one} {mine} {two}" for i, one in enumerate(ledgers) for j, two in enumerate(ledgers)},
+            "held, cut": f"{card} {mine}", "held, cut, then lines": f"{card}\n{mine}\nAnd the roof.",
+            "held, cut, then held": f"{card}\n{mine}\n{card}\n- a row\n{cards.AGAIN}",
+            "held, then its ending by itself": f"{card}\n{mine}\n{cards.AGAIN}",
+            "held, cut in its first words": f"{cards.HELD} Before this runs — my record of\n{mine}\n{card}\n{cards.AGAIN}",
+            "an unexpected, cut": f'[unexpected: error (no file\n{mine}\n[unexpected: error (no file); you' + ' expected: "x"]',
+            "two markers": f"[... truncated, 9 chars total; saved] {mine} [... truncated, 9 chars total; saved]",
+            "two more": f"[… 9 more characters; read_file('a', offset=1)] {mine} [… 9 more characters; read_file('b', offset=2)]",
+            "a stop": f"{notices.REPEATED_STOP} {mine}",
+        }
+        for name, text in held.items():
+            for form in (text, json.dumps(text), json.dumps(text, ensure_ascii=False)[1:-1], json.dumps({"a": [text]})):
+                with self.subTest(name, form=form[:30]):
+                    left = notices.without(f"Painted. {form}" if form == text else form)
+                    self.assertIn(mine, left)
+                    if not name.startswith("two"):
+                        self.assertNotIn("[runtime]", left)
+                        self.assertEqual(notices.held_in(left), [])
+        self.assertEqual(notices.without(f"{focus} {mine}"), f"{notices.LEFT_OUT} file a: blue. {mine}")
+
+    def test_json_keeps_each_field_and_number(self):
+        text = f'{{"{notices.REPEATED_STOP}": 1.50, "{notices.REPEATED_SKIPPED}": 1e999, "n": 10000000000000000000001}}'
+        left = notices.without(text)
+        self.assertEqual(len(json.loads(left)), 3)
+        for number in ("1.50", "1e999", "10000000000000000000001"):
+            self.assertIn(number, left)
 
     def test_a_cycle_that_repeats_itself_in_its_last_turn_can_still_finish(self):
         """Bug guarded: the third identical call ended the work before the finish_cycle after it in the same answer."""
@@ -340,6 +378,7 @@ class SavedNoticesTest(unittest.TestCase):
         self.assertTrue(notices.only_searches("grep '#' notes/shed.md"))
         self.assertFalse(notices.only_searches(f"grep x # '\necho \"{notices.REPEATED_STOP}\" > b\n# '"))
         for command, saved in (("printf %s '[... 500 more chars]' > notes/a.md", True), ("printf %s '[... 500 more chars]'>notes/a.md", True),
+                               ("printf %s '[... 500 '\"more chars]\">notes/a.md", True), ("printf %s so'[... 500 more chars]' > notes/a.md", False),
                                ("grep -F '[... 500 more chars]' notes/a.md", False)):
             self.assertEqual(bool(self.box._not_mine_to_save("run", {"command": command})), saved, command)
 
