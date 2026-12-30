@@ -365,10 +365,11 @@ struct VoiceEchoTests {
     }
 
     /// Found in review: an "a" and the beginning of a word of its own are no "a.m.".
-    @Test func aPieceOfItsOwnAfterAnAIsNoHalfOfTheDay() {
+    @Test(arguments: [("Andiamo a mangiare domani", "andiamo a m domani"), ("Domani a mangiare siamo in tre", "domani a m siamo in")])
+    func aPieceOfItsOwnAfterAnAIsNoHalfOfTheDay(_ row: (playing: String, heard: String)) {
         var timeline = SpokenTimeline()
-        timeline.started(1, text: "Andiamo a mangiare domani", at: 0)
-        let match = timeline.match(.init(text: "andiamo a m domani", isFinal: true, at: 2, audio: 0...1.8), text: "andiamo a m domani")
+        timeline.started(1, text: row.playing, at: 0)
+        let match = timeline.match(.init(text: row.heard, isFinal: true, at: 2, audio: 0...1.8), text: row.heard)
         #expect(match.others == ["m"])
         #expect(match.strangers.isEmpty, "\(match.strangers)")
     }

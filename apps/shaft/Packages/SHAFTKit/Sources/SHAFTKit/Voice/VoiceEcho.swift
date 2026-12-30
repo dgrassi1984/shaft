@@ -347,7 +347,9 @@ struct SpokenTimeline: Sendable {
     private static func halfOfDay(_ heard: [String], _ index: Int) -> String? {
         let first = heard[index] == "m" ? index - 1 : index
         guard first > 0, first + 1 < heard.count, ["a", "p"].contains(heard[first]), heard[first + 1] == "m",
-              SpokenValues.isValue(heard[first - 1]) else { return nil }       // not "andiamo a m…"
+              heard[first - 1].contains(where: \.isNumber) || SpokenValues.isNumber(heard[first - 1]) else {
+            return nil                                                       // not "andiamo a m…", nor "domani a m…"
+        }
         return heard[first] + "m"
     }
 
