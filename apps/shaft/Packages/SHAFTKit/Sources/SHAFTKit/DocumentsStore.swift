@@ -578,6 +578,54 @@ public enum Anchoring {
             return pre.hasSuffix(anchor.prefix) && post.hasPrefix(anchor.suffix)
         }
         if let exact = found.first(where: fits) { return exact }
-        return found.min { abs($0.location - anchor.start) < abs($1.location - anchor.start) }
+        let start = max(0, anchor.start)
+        return found.min { abs($0.location - start) < abs($1.location - start) }
+    }
+
+    public static func locate(_ thread: CommentThread, in rendered: String) -> (range: NSRange, loose: Bool)? {
+        switch thread.place {
+        case .absent:
+            return thread.anchor.flatMap { locate($0, in: rendered) }.map { ($0, false) }
+        case .missing:
+            return nil
+        case .found(let place):
+            guard let range = locate(place.anchor, in: rendered)
+                    ?? locateWithWhitespace(place, in: rendered)
+                    ?? locateLongestLine(place, in: rendered) else { return nil }
+            return (range, place.loose)
+        }
+    }
+
+    private static func locateWithWhitespace(_ place: CommentPlace, in rendered: String) -> NSRange? {
+        func pattern(_ text: String) -> String {
+            let words = text.split(whereSeparator: \.isWhitespace)
+            guard !words.isEmpty else { return text.isEmpty ? "" : #"\s+"# }
+            return (text.first?.isWhitespace == true ? #"\s+"# : "")
+                + words.map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: #"\s+"#)
+                + (text.last?.isWhitespace == true ? #"\s+"# : "")
+        }
+        guard !place.exact.isEmpty, let exact = try? NSRegularExpression(pattern: pattern(place.exact)),
+              let prefix = try? NSRegularExpression(pattern: pattern(place.prefix) + #"\z"#),
+              let suffix = try? NSRegularExpression(pattern: #"\A"# + pattern(place.suffix)) else { return nil }
+        let text = rendered as NSString
+        let matches = exact.matches(in: rendered, range: NSRange(location: 0, length: text.length)).map(\.range)
+        if let contextual = matches.first(where: { range in
+            let before = text.substring(to: range.location)
+            let after = text.substring(from: NSMaxRange(range))
+            return prefix.firstMatch(in: before, range: NSRange(location: 0, length: before.utf16.count)) != nil
+                && suffix.firstMatch(in: after, range: NSRange(location: 0, length: after.utf16.count)) != nil
+        }) { return contextual }
+        let start = max(0, place.start)
+        return matches.min { abs($0.location - start) < abs($1.location - start) }
+    }
+
+    private static func locateLongestLine(_ place: CommentPlace, in rendered: String) -> NSRange? {
+        guard let longest = place.exact.split(whereSeparator: \.isNewline).max(by: {
+            $0.utf16.count < $1.utf16.count
+        }) else { return nil }
+        let offset = place.exact[..<longest.startIndex].utf16.count
+        let start = min(max(0, place.start), Int.max - offset) + offset
+        return locate(CommentAnchor(exact: String(longest), prefix: place.prefix + String(place.exact[..<longest.startIndex]),
+                                    suffix: String(place.exact[longest.endIndex...]) + place.suffix, start: start), in: rendered)
     }
 }

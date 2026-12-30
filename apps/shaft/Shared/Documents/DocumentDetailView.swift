@@ -59,6 +59,7 @@ struct DocumentDetailView: View {
     @State private var accepting: [SuggestionItem] = []
     /// The threads of a passage tapped in the document.
     @State private var tapped: TappedThreads?
+    @State private var quoteAfterDismiss: String?
     /// The answer of a write made on this page, while it shows.
     @State private var said: String?
     @State private var rendered = ""
@@ -81,6 +82,7 @@ struct DocumentDetailView: View {
     @Environment(\.openWindow) private var openWindow
     #else
     @State private var poppedOut = false
+    @State private var popoutThread: String?
     @State private var popoutFinds = false
     @State private var popoutReply: String?
     @State private var popoutDeleted = false
@@ -127,7 +129,9 @@ struct DocumentDetailView: View {
 
     private func reveal(_ thread: String) {
         focusedThread = thread
-        revealing = DocumentReveal(thread: thread, count: (revealing?.count ?? 0) + 1)
+        if let target = doc?.threads.first(where: { $0.id == thread }) {
+            revealing = DocumentReveal(thread: target, count: (revealing?.count ?? 0) + 1)
+        }
         bridge?.reveal(thread)
     }
 
@@ -144,6 +148,7 @@ struct DocumentDetailView: View {
 
     private var popoutPage: some View {
         DocumentPopout(path: path, docs: docs, archived: actions.archived, startsFind: popoutFinds,
+                       openThread: $popoutThread,
                        hasQuotes: actions.hasQuotes, reply: { popoutReply = $0 }, deleted: {
             docs.close()
             popoutDeleted = true
@@ -152,6 +157,7 @@ struct DocumentDetailView: View {
 
     private func popoutDismissed() {
         popoutFinds = false
+        popoutThread = nil
         if let open = popoutOpen {
             popoutOpen = nil
             actions.openDocument(open)
@@ -268,23 +274,13 @@ struct DocumentDetailView: View {
             .background(Color.canvas)
             #endif
             .onChange(of: actions.openThread.wrappedValue) { _, thread in
-                guard let thread, doc != nil else { return }
-                if showsSidebar {
-                    reveal(thread)
-                    actions.openThread.wrappedValue = nil
-                    return
-                }
+                guard !popout, let thread, doc != nil else { return }
                 revealResolved(thread)
                 withAnimation(reduceMotion ? nil : Design.Motion.spring) { proxy.scrollTo(thread, anchor: .top) }
                 actions.openThread.wrappedValue = nil
             }
             .task(id: doc?.sha) {
-                if let thread = actions.openThread.wrappedValue, doc != nil {
-                    if showsSidebar {
-                        reveal(thread)
-                        actions.openThread.wrappedValue = nil
-                        return
-                    }
+                if !popout, let thread = actions.openThread.wrappedValue, doc != nil {
                     revealResolved(thread)
                     try? await Task.sleep(for: .milliseconds(200))
                     guard !Task.isCancelled, actions.openThread.wrappedValue == thread else { return }
@@ -340,17 +336,23 @@ struct DocumentDetailView: View {
         } message: {
             if let why = leaving?.unsaved { Text(why) }
         }
-        // A tab opened for a comment's thread, also one whose page already shows.
-        .onChange(of: ThreadAsked(thread: actions.openThread.wrappedValue, ready: bridge?.loaded == true), initial: true) {
-            guard popout, bridge?.loaded == true, let thread = actions.openThread.wrappedValue else { return }
-            actions.openThread.wrappedValue = nil
-            if showsSidebar { reveal(thread) } else { tapped = TappedThreads(ids: [thread]) }
-        }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
         .inspectorPage()
         #else
         .toolbar { toolbar }
         #endif
+        // A tab opened for a comment's thread, also one whose page already shows.
+        .onChange(of: ThreadAsked(thread: actions.openThread.wrappedValue, ready: bridge?.loaded == true), initial: true) {
+            guard popout, bridge?.loaded == true, let thread = actions.openThread.wrappedValue else { return }
+            actions.openThread.wrappedValue = nil
+            #if os(macOS)
+            if !showsSidebar {
+                tapped = TappedThreads(ids: [thread])
+                return
+            }
+            #endif
+            reveal(thread)
+        }
         .promptPageRename($renameTarget) { target, title in
             guard canRename, let path = target.path else { return }
             Task {
@@ -431,8 +433,16 @@ struct DocumentDetailView: View {
         .sheet(item: $composing) { draft in
             CommentComposer(draft: draft, docs: docs, target: path)
         }
-        .sheet(item: $tapped) { tapped in
-            CommentThreadsSheet(ids: tapped.ids, rendered: rendered, archived: actions.archived)
+        .sheet(item: $tapped, onDismiss: {
+            if let thread = quoteAfterDismiss {
+                quoteAfterDismiss = nil
+                showQuote(thread)
+            }
+        }) { tapped in
+            CommentThreadsSheet(ids: tapped.ids, rendered: rendered, archived: actions.archived, showQuote: {
+                quoteAfterDismiss = $0
+                self.tapped = nil
+            })
                 .environment(docs)
                 .environment(\.openCommentDocument, actions.openDocument)
         }
@@ -704,6 +714,17 @@ struct DocumentDetailView: View {
         withAnimation(reduceMotion ? nil : Design.Motion.spring) { proxy.scrollTo(item, anchor: .top) }
     }
 
+    private func showQuote(_ thread: String) {
+        #if os(iOS)
+        if !popout {
+            popoutThread = thread
+            poppedOut = true
+            return
+        }
+        #endif
+        reveal(thread)
+    }
+
     @ViewBuilder
     private func threads(_ doc: DocumentDetail) -> some View {
         let open = doc.threads.filter { $0.state == "open" }
@@ -718,11 +739,13 @@ struct DocumentDetailView: View {
                     .accessibilityAddTraits(.isHeader)
                 ForEach(pending) { OutgoingCommentView(item: $0, outbox: docs.outbox) }
                 ForEach(open) { thread in
+                    let show: (() -> Void)? = Anchoring.locate(thread, in: rendered) != nil
+                        ? { showQuote(thread.id) } : nil
                     CommentThreadView(thread: thread, rendered: rendered, docs: docs,
                                       reply: { composeReply(to: thread.id, dictate: false) },
                                       dictateReply: { composeReply(to: thread.id, dictate: true) },
                                       edit: { post in composing = CommentDraft(editing: post) },
-                                      documentArchived: actions.archived)
+                                      showAnchor: show, documentArchived: actions.archived)
                         .id(thread.id)
                 }
                 if !resolved.isEmpty {

@@ -218,6 +218,11 @@
 .shaft-editor-toolbar[hidden] { display: none; }
 .shaft-editor-mode { margin: .5em; font: inherit; font-size: .85em; }
 .shaft-thread { background: color-mix(in srgb, #f3b52c 30%, transparent); cursor: pointer; }
+.shaft-thread-loose {
+  cursor: pointer;
+  text-decoration: underline dotted color-mix(in srgb, currentColor 50%, transparent);
+  text-underline-offset: 0.18em;
+}
 .shaft-editor .shaft-deleted, .shaft-editor .shaft-original {
   color: light-dark(#a22630, #ff9a9f);
   text-decoration: line-through;

@@ -390,6 +390,8 @@ label.pick:focus-within { outline: 2px solid var(--accent); outline-offset: 2px;
 #comment-box .comment-result { margin: 0; white-space: pre-wrap; }
 ::highlight(comment-open) { background: color-mix(in srgb, var(--accent) 22%, transparent); }
 ::highlight(comment-active) { background: color-mix(in srgb, var(--accent) 45%, transparent); }
+::highlight(comment-loose) { text-decoration: underline dotted var(--dim); text-decoration-thickness: 2px; }
+::highlight(comment-loose-active) { text-decoration: underline dotted var(--accent); text-decoration-thickness: 2px; }
 @media (pointer: coarse) {
   #quote-reply, #comment-sel, #comment-dictate, #comment-box button, #comment-box .comment-send,
   #comment-box .comment-send label { min-width: 44px; min-height: 44px; }
@@ -781,6 +783,13 @@ article.thread.active { border-left-color: var(--accent); background: color-mix(
 article.thread.detached q, article.thread.ambiguous q { color: var(--dim); }
 details.threads q { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical;
                     overflow: hidden; margin: .15rem 0; font-style: italic; }
+details.threads button.thread-quote { display: block; width: 100%; margin: .15rem 0; padding: 0; border: 0;
+                                      border-radius: 4px; background: transparent; color: inherit; font: inherit;
+                                      text-align: start; cursor: pointer; }
+details.threads button.thread-quote q { margin: 0; }
+details.threads button.thread-quote:hover { background: var(--hover); }
+details.threads button.thread-quote:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+details.threads p.place-note { margin: .25rem 0 .1rem; font-size: .85rem; }
 details.threads .deck-thread-quote { display: block; max-width: 100%; margin: .2rem 0; text-align: start;
   overflow-wrap: anywhere; }
 .post { margin: .25rem 0; }                     /* not a grid: its Edit/Delete/Send buttons stay inline */
@@ -799,6 +808,7 @@ details.threads form.act { display: inline; margin: 0; }
 @media (pointer: coarse) {
   details.threads button, details.threads button.small {
     min-height: 44px; min-width: 44px; padding-top: .45rem; padding-bottom: .45rem; }
+  details.threads button.thread-quote { padding-top: .25rem; padding-bottom: .25rem; }
   .commentchip { min-height: 44px; display: inline-flex; align-items: center; }
 }
 

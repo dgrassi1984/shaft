@@ -47,7 +47,35 @@ struct CommentThreadView: View {
     /// The operator's own posts not delivered yet: only those can be edited, deleted or sent (§10.2).
     private var unsent: [CommentPost] { thread.posts.filter(\.mineUnsent) }
 
+    private var artifact: Bool { ArtifactTarget.slug(of: thread.doc) != nil }
+
+    private var placeNote: (label: LocalizedStringKey, quote: String)? {
+        guard !artifact, case .found(let place) = thread.place else { return nil }
+        switch place.how {
+        case "same": return nil
+        case "rewritten": return ("This text was rewritten. Now it reads:", place.exact)
+        case "removed": return ("This text was removed. It was here:", place.exact)
+        default: return ("This text is gone. Approximate place:", place.exact)
+        }
+    }
+
+    @ViewBuilder
+    private func quote(_ text: String, heading: String? = nil) -> some View {
+        if let showAnchor {
+            Button(action: showAnchor) {
+                QuotedPassage(text: text, heading: heading)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(artifact ? Text(String(localized: "Shows this slide", table: "Deck"))
+                                        : Text("Shows the place in the document"))
+            .help(artifact ? "" : String(localized: "Show in Document"))
+        } else {
+            QuotedPassage(text: text, heading: heading)
+        }
+    }
+
     var body: some View {
+        let missing = !artifact && thread.anchor != nil && Anchoring.locate(thread, in: rendered) == nil
         VStack(alignment: .leading, spacing: Design.Space.s12) {
             HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
                 Text(thread.state == "open" ? thread.id : "\(thread.id) · \(String(localized: "resolved"))")
@@ -60,30 +88,20 @@ struct CommentThreadView: View {
             }
             VStack(alignment: .leading, spacing: Design.Space.s4) {
                 if let anchor = thread.anchor {
-                    if let showAnchor {
-                        Button(action: showAnchor) {
-                            QuotedPassage(text: anchor.exact, heading: quoteHeading)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityHint(ArtifactTarget.slug(of: thread.doc) != nil
-                                           ? Text(String(localized: "Shows this slide", table: "Deck"))
-                                           : Text("Shows the passage in the document"))
-                        .help(ArtifactTarget.slug(of: thread.doc) != nil ? "" : String(localized: "Show in Document"))
-                    } else {
-                        QuotedPassage(text: anchor.exact, heading: quoteHeading)
-                    }
-                    // An artifact's text is in its page, which this view does not read: never "no longer there"
-                    if ArtifactTarget.slug(of: thread.doc) == nil, Anchoring.locate(anchor, in: rendered) == nil {
+                    quote(anchor.exact, heading: quoteHeading)
+                    if let note = placeNote {
+                        Text(note.label).font(.caption).foregroundStyle(Color.textSecondary)
+                        quote(note.quote)
+                    } else if missing {
                         Text("text no longer in the document").font(.caption).foregroundStyle(Color.warning)
                     }
-                } else if ArtifactTarget.slug(of: thread.doc) != nil {
+                } else if artifact {
                     Text("on the whole artifact").font(.caption).foregroundStyle(Color.textSecondary)
                 } else {
                     Text("on the whole document").font(.caption).foregroundStyle(Color.textSecondary)
                 }
-                if thread.docChanged {
-                    Text(ArtifactTarget.slug(of: thread.doc) != nil ? "the artifact changed since this comment"
-                         : "the document changed since this comment")
+                if thread.docChanged, placeNote == nil, !missing {
+                    Text(artifact ? "the artifact changed since this comment" : "the document changed since this comment")
                         .font(.caption).foregroundStyle(Color.textSecondary)
                 }
             }
@@ -416,6 +434,7 @@ struct CommentThreadsSheet: View {
     let ids: [String]
     let rendered: String
     let archived: Bool
+    var showQuote: (String) -> Void
     @Environment(DocumentsStore.self) private var docs
     @Environment(\.dismiss) private var dismiss
     @State private var composing: CommentDraft?
@@ -428,11 +447,13 @@ struct CommentThreadsSheet: View {
             ScrollView {
                 VStack(spacing: Design.Space.s12) {
                     ForEach(threads) { thread in
+                        let show: (() -> Void)? = thread.state == "open" && Anchoring.locate(thread, in: rendered) != nil
+                            ? { showQuote(thread.id) } : nil
                         CommentThreadView(thread: thread, rendered: rendered, docs: docs,
                                           reply: { reply(to: thread.id, dictate: false) },
                                           dictateReply: { reply(to: thread.id, dictate: true) },
                                           edit: { post in composing = CommentDraft(editing: post) },
-                                          documentArchived: archived)
+                                          showAnchor: show, documentArchived: archived)
                     }
                 }
                 .readingColumn()

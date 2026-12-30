@@ -3,12 +3,12 @@ import SwiftUI
 
 /// A thread whose passage the page scrolls to; `count` tells one ask from the next for the same thread.
 struct DocumentReveal: Equatable {
-    let thread: String
+    let thread: CommentThread
     let count: Int
 }
 
 /// A pop out's comments beside the document, as a word processor's margin: the open threads in the order of their
-/// passages, then those without one, the resolved in their fold. A card's quoted passage scrolls the page to it (Mac); a
+/// passages, then those without one, the resolved in their fold. A card's quoted passage scrolls the page to it; a
 /// passage clicked in the page brings its card forward here (`focused`). Shown or hidden from the toolbar, kept.
 struct CommentsSidebar: View {
     let doc: DocumentDetail
@@ -29,7 +29,7 @@ struct CommentsSidebar: View {
     /// after them, newest last.
     private var open: [CommentThread] {
         let placed = doc.threads.filter { $0.state == "open" }.map { thread in
-            (thread, thread.anchor.flatMap { Anchoring.locate($0, in: rendered)?.location })
+            (thread, Anchoring.locate(thread, in: rendered)?.range.location)
         }
         return placed.sorted { a, b in
             switch (a.1, b.1) {
@@ -90,7 +90,7 @@ struct CommentsSidebar: View {
                 }
                 .padding(Design.Space.s12)
             }
-            .onChange(of: focused) { _, thread in
+            .onChange(of: focused, initial: true) { _, thread in
                 guard let thread else { return }
                 if resolved.contains(where: { $0.id == thread }) { showResolved = true }
                 withAnimation(reduceMotion ? nil : Design.Motion.spring) { proxy.scrollTo(thread, anchor: .top) }
@@ -101,13 +101,8 @@ struct CommentsSidebar: View {
     }
 
     private func card(_ thread: CommentThread) -> some View {
-        let located = thread.state == "open" && thread.anchor.flatMap { Anchoring.locate($0, in: rendered) } != nil
-        // The quoted passage is the way to it in the page (Mac): the page scrolls there and bounces it.
-        #if os(macOS)
+        let located = thread.state == "open" && Anchoring.locate(thread, in: rendered) != nil
         let show: (() -> Void)? = located ? { reveal(thread.id) } : nil
-        #else
-        let show: (() -> Void)? = nil
-        #endif
         let dictate: (() -> Void)?
         if let dictateReply { dictate = { dictateReply(thread.id) } } else { dictate = nil }
         return CommentThreadView(thread: thread, rendered: rendered, docs: docs,

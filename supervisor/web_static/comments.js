@@ -79,6 +79,82 @@
     }
     return tied ? { ambiguous: true } : { start: best, end: best + exact.length };
   }
+  const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  function flexPattern(s) {
+    return s.split(/(\s+)/).filter(Boolean).map(p => (/^\s+$/.test(p) ? "\\s+" : escapeRe(p))).join("");
+  }
+  function locateFlex(text, target) {
+    const exact = (target.exact || "").trim();
+    if (!exact) return { detached: true };
+    const re = new RegExp(flexPattern(exact), "g");
+    const hits = [];
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      hits.push({ start: m.index, end: m.index + m[0].length });
+      re.lastIndex = m.index + 1;
+    }
+    if (!hits.length) return { detached: true };
+    if (hits.length === 1) return hits[0];
+    const rawPre = target.prefix || "", rawSuf = target.suffix || "";
+    const preStr = rawPre.trim() ? rawPre.trimStart() : rawPre;
+    const sufStr = rawSuf.trim() ? rawSuf.trimEnd() : rawSuf;
+    const preRe = preStr ? new RegExp(flexPattern(preStr) + "$") : null;
+    const sufRe = sufStr ? new RegExp("^" + flexPattern(sufStr)) : null;
+    const preWin = preStr.length * 4 + 64, sufWin = sufStr.length * 4 + 64;
+    const neighbours = hits.filter(hit =>
+      (!preRe || preRe.test(text.slice(Math.max(0, hit.start - preWin), hit.start))) &&
+      (!sufRe || sufRe.test(text.slice(hit.end, hit.end + sufWin))));
+    if (neighbours.length === 1) return neighbours[0];
+    const candidates = neighbours.length ? neighbours : hits;
+    if (!Number.isFinite(target.start)) return { ambiguous: true };
+    let best = null, distance = Infinity, tied = false;
+    for (const hit of candidates) {
+      const delta = Math.abs(hit.start - target.start);
+      if (delta < distance) { best = hit; distance = delta; tied = false; }
+      else if (delta === distance) tied = true;
+    }
+    return tied ? { ambiguous: true } : best;
+  }
+  function decodePlace(thread) {
+    if (!thread || !Object.prototype.hasOwnProperty.call(thread, "place")) return { kind: "absent" };
+    const p = thread.place;
+    if (p === null) return { kind: "null" };
+    if (p && typeof p === "object" && !Array.isArray(p) && typeof p.how === "string" && typeof p.exact === "string") {
+      const how = p.how === "same" || p.how === "rewritten" || p.how === "removed" || p.how === "near" ? p.how : "near";
+      return { kind: "place", place: p, how, loose: how === "removed" || how === "near" };
+    }
+    return { kind: "absent" };
+  }
+  function locatePlace(text, place) {
+    const lit = locate(text, place);
+    if (!lit.detached && !lit.ambiguous) return lit;
+    const flex = locateFlex(text, place);
+    if (!flex.detached && !flex.ambiguous) return flex;
+    const lines = place.exact.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    let longest = "";
+    for (const line of lines) if (line.length > longest.length) longest = line;
+    if (longest && longest !== place.exact.trim()) {
+      const offset = place.exact.indexOf(longest);
+      const start = Number.isFinite(place.start) && offset >= 0 ? place.start + offset : place.start;
+      const sub = { exact: longest, prefix: "", suffix: "", start };
+      const subLit = locate(text, sub);
+      if (!subLit.detached && !subLit.ambiguous) return subLit;
+      const subFlex = locateFlex(text, sub);
+      if (!subFlex.detached && !subFlex.ambiguous) return subFlex;
+    }
+    return { detached: true };
+  }
+  function locateThread(text, thread) {
+    if (!thread || !thread.anchor) return { detached: true };
+    const info = decodePlace(thread);
+    if (info.kind === "absent") {
+      const m = locate(text, thread.anchor);
+      return m.detached || m.ambiguous ? m : { start: m.start, end: m.end, loose: false };
+    }
+    if (info.kind === "null") return { detached: true };
+    const m = locatePlace(text, info.place);
+    return m.detached || m.ambiguous ? { detached: true } : { start: m.start, end: m.end, loose: info.loose, how: info.how };
+  }
   // An anchor on text[start, end): its exact text (at most 2000), and up to 32 around it. Offsets are UTF-16, so a
   // cut can fall inside a character an emoji is two of: half of one is not text — the anchor could not be stored
   // (W10, review 2026-10-24). Each cut moves to the character's edge, inward, within the limits.
@@ -96,7 +172,7 @@
     if (splits(text, to)) to -= 1;
     return { exact, prefix: text.slice(from, start), suffix: text.slice(start + exact.length, to), start };
   }
-  window.shaftComments = { walk, locate, anchorOf };
+  window.shaftComments = { walk, locate, locateThread, anchorOf };
   // The text helpers also load in Node without a browser DOM.
   if (typeof document === "undefined") return;
 
@@ -106,35 +182,66 @@
   function paintActive() {
     if (!hasHighlights()) return;
     const active = new window.Highlight();
+    const looseActive = new window.Highlight();
     for (const entry of highlighted) {
       for (const match of entry.matches) {
         if (match.article && match.article.classList.contains("active")) {
-          for (const range of match.ranges) active.add(range);
+          const target = match.loose ? looseActive : active;
+          for (const range of match.ranges) target.add(range);
         }
       }
     }
     // Reinsert last so the active thread paints over the other open threads.
     window.CSS.highlights.delete("comment-active");
     window.CSS.highlights.set("comment-active", active);
+    window.CSS.highlights.delete("comment-loose-active");
+    window.CSS.highlights.set("comment-loose-active", looseActive);
   }
-  function activate(article, view) {
+  function activate(article, view, { scrollCard = true } = {}) {
     view.querySelectorAll("article[data-thread]").forEach(a => a.classList.toggle("active", a === article));
     const panel = view.closest("#docs");
     lastActive = { id: article.dataset.thread, doc: view.dataset.doc, poll: panel && panel.dataset.poll };
     for (let p = article.parentElement; p && p !== panel; p = p.parentElement) {
       if (p.tagName === "DETAILS") p.open = true;
     }
-    article.scrollIntoView({ block: "nearest" });
+    if (scrollCard) article.scrollIntoView({ block: "nearest" });
     paintActive();
   }
+  function setQuoteButtons(article, enabled) {
+    if (!article || !article.querySelectorAll) return;
+    if (enabled) {
+      for (const q of [...article.querySelectorAll("q")]) {
+        if (q.closest?.(".post, button")) continue;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "thread-quote";
+        btn.dataset.quoteGo = article.dataset.thread;
+        btn.setAttribute?.("data-quote-go", article.dataset.thread);
+        btn.title = "Go to this passage in the document";
+        q.parentNode.insertBefore(btn, q);
+        btn.appendChild(q);
+      }
+    } else {
+      for (const btn of [...article.querySelectorAll("button[data-quote-go]")]) {
+        const q = btn.querySelector?.("q");
+        if (q && btn.parentNode) btn.parentNode.insertBefore(q, btn);
+        btn.remove();
+      }
+    }
+  }
   function rebuildHighlights() {
-    if (!hasHighlights()) return;
-    window.CSS.highlights.delete("comment-open");
-    window.CSS.highlights.delete("comment-active");
+    const canHighlight = hasHighlights();
+    if (canHighlight) {
+      window.CSS.highlights.delete("comment-open");
+      window.CSS.highlights.delete("comment-loose");
+      window.CSS.highlights.delete("comment-active");
+      window.CSS.highlights.delete("comment-loose-active");
+    }
     highlighted = [];
-    const all = new window.Highlight();
+    const all = canHighlight ? new window.Highlight() : null;
+    const loose = canHighlight ? new window.Highlight() : null;
     const panel = document.getElementById("docs");
-    for (const view of panel ? panel.querySelectorAll(".docview[data-threads]") : []) {
+    for (const view of panel && panel.querySelectorAll ? panel.querySelectorAll(".docview[data-threads]") : []) {
       const md = view.querySelector(".docmd");
       if (!md) continue;
       const { text, map } = walk(md);
@@ -147,12 +254,14 @@
         if (article) articles.forEach(a => a.classList.toggle("active", a === article));
       }
       const matches = [];
-      highlighted.push({ md, view, map, matches });
+      const byThread = new Map();
+      highlighted.push({ md, view, map, matches, byThread });
       for (const thread of JSON.parse(view.dataset.threads)) {
-        if (thread.state !== "open" || !thread.anchor) continue;
-        const match = locate(text, thread.anchor);
+        if (!thread.anchor) continue;
+        const info = decodePlace(thread);
+        const match = locateThread(text, thread);
         const article = articles.get(thread.id);
-        if (article) {
+        if (article && info.kind === "absent" && thread.state === "open") {
           article.classList.toggle("detached", !!match.detached);
           article.classList.toggle("ambiguous", !!match.ambiguous);
           const note = article.querySelector("p[data-detached-note]");
@@ -161,27 +270,45 @@
             note.textContent = match.ambiguous ? "text found more than once" : "text no longer in the document";
           }
         }
-        if (match.detached || match.ambiguous) continue;
+        if (match.detached || match.ambiguous) {
+          setQuoteButtons(article, false);
+          continue;
+        }
         const start = map.pointAt(match.start, "start"), end = map.pointAt(match.end, "end");
         const ranges = [];
-        if (start && end) {
+        if (start && end && document.createRange) {
           for (const span of map.spans) {
             if (span.synthetic || span.end <= match.start || span.start >= match.end || span.start === span.end) continue;
             const range = document.createRange();
             range.setStart(span.node, span.node === start.node ? start.offset : span.from);
             range.setEnd(span.node, span.node === end.node ? end.offset : span.to);
             ranges.push(range);
-            all.add(range);
           }
         }
-        matches.push({ ...match, article, ranges });
+        if (!ranges.length) {
+          setQuoteButtons(article, false);
+          continue;
+        }
+        const entryMatch = { ...match, article, ranges };
+        byThread.set(thread.id, entryMatch);
+        setQuoteButtons(article, true);
+        if (thread.state === "open") {
+          if (canHighlight) {
+            const bucket = match.loose ? loose : all;
+            for (const range of ranges) bucket.add(range);
+          }
+          matches.push(entryMatch);
+        }
       }
     }
-    window.CSS.highlights.set("comment-open", all);
-    paintActive();
+    if (canHighlight) {
+      window.CSS.highlights.set("comment-open", all);
+      window.CSS.highlights.set("comment-loose", loose);
+      paintActive();
+    }
   }
   document.addEventListener("click", ev => {
-    if (!hasHighlights() || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+    if (!highlighted.length || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
     const selection = window.getSelection();
     if (selection && !selection.isCollapsed) return;
     const entry = highlighted.find(item => item.md.contains(ev.target));
@@ -496,7 +623,7 @@
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initComments, { once: true });
   else initComments();
   document.addEventListener("click", ev => {
-    const target = ev.target.closest && ev.target.closest("[data-comment-doc], [data-reply-thread], [data-edit-post], [data-chat-turn], [data-open-doc], [data-open-artifact], [data-deck-go]");
+    const target = ev.target.closest && ev.target.closest("[data-comment-doc], [data-reply-thread], [data-edit-post], [data-chat-turn], [data-open-doc], [data-open-artifact], [data-deck-go], [data-quote-go]");
     if (!target || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
     if (target.matches("[data-open-doc], [data-open-artifact]")) {
       const doc = target.dataset.openDoc ?? `notes/artifacts/${target.dataset.openArtifact}/`;
@@ -518,7 +645,20 @@
     const view = target.closest(".docview");
     if (!view) return;
     ev.preventDefault();
-    if (target.matches("[data-deck-go]")) {
+    if (target.matches("[data-quote-go]")) {
+      const article = target.closest("article[data-thread]");
+      const entry = highlighted.find(item => item.view === view);
+      const located = article && entry && entry.byThread.get(article.dataset.thread);
+      if (article) activate(article, view, { scrollCard: false });
+      if (located && located.ranges.length && !entry.md.hidden) {
+        const node = located.ranges[0].startContainer;
+        const el = node.nodeType === 1 ? node : node.parentElement || node.parentNode;
+        if (el && el.scrollIntoView) el.scrollIntoView({ block: "center" });
+      }
+      if (article && !ev.target.closest?.("q")) {
+        view.querySelector("form.docedit")?._docEditor?.reveal?.(article.dataset.thread);
+      }
+    } else if (target.matches("[data-deck-go]")) {
       window.shaftWeb?.goDeck?.(view, JSON.parse(target.dataset.deckGo));
     } else if (target.matches("[data-reply-thread]")) open(view, "reply", { thread: target.dataset.replyThread });
     else if (target.matches("[data-edit-post]")) {

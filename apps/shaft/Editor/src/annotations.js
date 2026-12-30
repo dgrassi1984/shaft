@@ -56,6 +56,50 @@ function occurrence(text, { exact, prefix = '', suffix = '' }) {
   return best;
 }
 
+function escapeRegex(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function whitespacePattern(text) {
+  return escapeRegex(text).replace(/\s+/g, '\\s+');
+}
+
+function placedOccurrence(text, place) {
+  function locate(exact, prefix, suffix, start, tolerant = false) {
+    if (!exact) return null;
+    const pattern = tolerant ? whitespacePattern(exact) : escapeRegex(exact);
+    const before = tolerant ? new RegExp(whitespacePattern(prefix) + '(?![\\s\\S])') : null;
+    const after = tolerant ? new RegExp('^' + whitespacePattern(suffix)) : null;
+    let nearest;
+    for (const match of text.matchAll(new RegExp(pattern, 'g'))) {
+      const from = match.index, to = from + match[0].length;
+      const range = { from, to };
+      const pre = text.slice(0, from), post = text.slice(to);
+      if (tolerant ? before.test(pre) && after.test(post) : pre.endsWith(prefix) && post.startsWith(suffix)) {
+        return range;
+      }
+      if (!nearest || Math.abs(from - start) < Math.abs(nearest.from - start)) nearest = range;
+    }
+    return nearest;
+  }
+
+  const { exact, prefix = '', suffix = '', start } = place;
+  if (start == null) {
+    const from = occurrence(text, place);
+    return from < 0 ? null : { from, to: from + exact.length };
+  }
+
+  const found = locate(exact, prefix, suffix, start) ?? locate(exact, prefix, suffix, start, true);
+  if (found) return found;
+  let longest;
+  for (const line of exact.matchAll(/[^\r\n\v\f\u0085\u2028\u2029]+/g)) {
+    if (!longest || line[0].length > longest[0].length) longest = line;
+  }
+  if (!longest) return null;
+  const from = longest.index, to = from + longest[0].length;
+  return locate(longest[0], prefix + exact.slice(0, from), exact.slice(to) + suffix, start + from);
+}
+
 function decorateText(runs, from, to, attrs, out) {
   let end;
   for (const run of runs) {
@@ -290,15 +334,14 @@ export function decorations(doc, loaded, source, annotations, mode, parse, onDec
   const { text, runs } = plain(doc);
   const threadsAt = new Map();
   for (const thread of annotations.threads ?? []) {
-    const at = occurrence(text, thread);
-    if (at < 0) continue;
-    const end = at + thread.exact.length;
+    const range = placedOccurrence(text, thread);
+    if (!range) continue;
     for (const run of runs) {
-      const from = Math.max(at, run.offset), to = Math.min(end, run.offset + run.value.length);
+      const from = Math.max(range.from, run.offset), to = Math.min(range.to, run.offset + run.value.length);
       if (from >= to) continue;
       for (const [pos, add] of [[from, true], [to, false]]) {
         if (!threadsAt.has(pos)) threadsAt.set(pos, []);
-        threadsAt.get(pos).push([thread.id, add]);
+        threadsAt.get(pos).push([thread, add]);
       }
     }
   }
@@ -306,11 +349,12 @@ export function decorations(doc, loaded, source, annotations, mode, parse, onDec
   let last = 0;
   for (const at of [...threadsAt.keys()].sort((a, b) => a - b)) {
     if (active.size) decorateText(runs, last, at, {
-      class: 'shaft-thread', 'data-shaft-threads': JSON.stringify([...active]),
+      class: [...active].every(thread => thread.loose) ? 'shaft-thread-loose' : 'shaft-thread',
+      'data-shaft-threads': JSON.stringify([...active].map(thread => thread.id)),
     }, out);
-    for (const [id, add] of threadsAt.get(at)) {
-      if (add) active.add(id);
-      else active.delete(id);
+    for (const [thread, add] of threadsAt.get(at)) {
+      if (add) active.add(thread);
+      else active.delete(thread);
     }
     last = at;
   }

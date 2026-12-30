@@ -11,13 +11,23 @@ struct DocumentMarkdown: View {
     let actions: DocumentActions
     var comment: ((CommentAnchor, Bool) -> Void)?
     var opens: ([String]) -> Void
-    /// A passage to scroll to (the Mac's; on iOS the sidebar's cards open their threads instead).
+    /// A place to scroll to in the Mac page.
     var reveal: DocumentReveal?
     /// The instance whose document this is: a link to another instance's web page is not opened as this one's.
     var instance: String? = nil
     /// ⌘F in the document: the Mac searches this text (its MessageTextView).
     var find: PageFind? = nil
-    @State private var marked: (sha: String, source: String)?
+    private struct Marks: Equatable {
+        struct Thread: Equatable {
+            let id: String
+            let anchor: CommentAnchor?
+            let place: CommentThread.Placement
+        }
+
+        let sha: String
+        let threads: [Thread]
+    }
+    @State private var marked: (marks: Marks, source: String)?
     #if os(iOS)
     @Environment(InstancesStore.self) private var instances
     @Environment(FilePreview.self) private var preview
@@ -27,24 +37,26 @@ struct DocumentMarkdown: View {
     #endif
 
     private var source: String {
-        if let marked, marked.sha == doc.sha { return marked.source }
+        if let marked, marked.marks == marks { return marked.source }
         return AgentMarkdown.documentBody(doc.text)
     }
 
     /// What the marks depend on: the text, and which threads are open on what.
-    private var marks: [String] {
-        [doc.sha] + doc.threads.filter { $0.state == "open" }.map { "\($0.id) \($0.anchor?.exact ?? "")" }
+    private var marks: Marks {
+        Marks(sha: doc.sha, threads: doc.threads.filter { $0.state == "open" }.map {
+            Marks.Thread(id: $0.id, anchor: $0.anchor, place: $0.place)
+        })
     }
 
     var body: some View {
         page
             .task(id: marks) {
-                let (sha, text, threads) = (doc.sha, doc.text, doc.threads)
+                let (key, text, threads) = (marks, doc.text, doc.threads)
                 let source = await Task.detached(priority: .userInitiated) {
                     let body = AgentMarkdown.documentBody(text)
                     return CommentHighlight.marked(TableColumns.aligned(AgentMarkdown.normalized(body)), threads: threads)
                 }.value
-                if !Task.isCancelled { marked = (sha, source) }
+                if !Task.isCancelled { marked = (key, source) }
             }
     }
 
@@ -65,7 +77,7 @@ struct DocumentMarkdown: View {
                         }
                     }
                 },
-                opens: opens, reveal: reveal, path: doc.path, instance: instance, find: find))
+                opens: opens, reveal: marked?.marks == marks ? reveal : nil, path: doc.path, instance: instance, find: find))
             if let problem {
                 Text(problem).font(.footnote).foregroundStyle(Color.warning)
             }
@@ -115,8 +127,13 @@ private struct CommentMark: TextStyle {
         let marked = CommentHighlight.threads(in: attributes.link) != nil
         if !marked || keepsStyle { unmarked._collectAttributes(in: &attributes) }
         if marked {
-            attributes.backgroundColor = .passage
             attributes.foregroundColor = .textPrimary
+            if CommentHighlight.isLoose(attributes.link) {
+                attributes.backgroundColor = nil
+                attributes.underlineStyle = .init(pattern: .dot, color: .textSecondary)
+            } else {
+                attributes.backgroundColor = .passage
+            }
         }
     }
 }

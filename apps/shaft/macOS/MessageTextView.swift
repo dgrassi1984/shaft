@@ -505,21 +505,25 @@ final class MessageNSView: NSView {
         updateReplyButton()
     }
 
-    /// Scrolls the enclosing scroll view to a commented passage (its `shaft-comment` link) and bounces it as Find
-    /// does, so the eye finds it.
-    func reveal(thread: String) {
+    /// Scrolls to the comment link and shows a Find indicator for the passage itself.
+    func reveal(thread: CommentThread) {
         layoutSubtreeIfNeeded()
         var found: NSRange?
         storage.enumerateAttribute(.link, in: NSRange(location: 0, length: storage.length)) { value, range, stop in
             let url = (value as? URL) ?? (value as? String).flatMap { URL(string: $0) }
-            if CommentHighlight.threads(in: url)?.contains(thread) == true {
+            if CommentHighlight.threads(in: url)?.contains(thread.id) == true {
                 found = found.map { NSUnionRange($0, range) } ?? range
             } else if found != nil {
                 stop.pointee = true
             }
         }
-        guard let found else { return }
-        reveal(range: found)
+        if let found {
+            let loose: Bool
+            if case .found(let place) = thread.place { loose = place.loose } else { loose = false }
+            reveal(range: found, indicator: !loose)
+        } else if let place = Anchoring.locate(thread, in: storage.string) {
+            reveal(range: place.range, indicator: !place.loose)
+        }
     }
 
     /// Scrolls the enclosing scroll view to a footnote's item and bounces it as a commented passage does.
@@ -537,7 +541,7 @@ final class MessageNSView: NSView {
         reveal(range: found)
     }
 
-    private func reveal(range found: NSRange) {
+    private func reveal(range found: NSRange, indicator: Bool = true) {
         let glyphs = manager.glyphRange(forCharacterRange: found, actualCharacterRange: nil)
         var rect = NSRect.null
         var first: (text: MessageNSTextView, range: NSRange)?
@@ -552,6 +556,7 @@ final class MessageNSView: NSView {
         guard !rect.isNull else { return }
         // Leave a few lines above it, as a scroll to a heading does.
         scrollToVisible(rect.insetBy(dx: 0, dy: -80))
+        guard indicator else { return }
         // After the scroll has settled, or the indicator is drawn where the text was.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
             if let first { first.text.showFindIndicator(for: first.range) }
@@ -749,6 +754,7 @@ extension MessageNSView: FindEngine {
         let glyphs = manager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
         guard let part = parts.first(where: { NSIntersectionRange(glyphs, manager.glyphRange(for: $0.container)).length > 0 })
         else { return }
+        guard indicator else { return }
         // After the scroll has settled, or the indicator is drawn where the text was.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { part.text.showFindIndicator(for: range) }
     }
