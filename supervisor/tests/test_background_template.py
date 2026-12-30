@@ -2,6 +2,7 @@
 told or stopped from the conversation."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -14,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "template"))
-from shaft import agent, background, commitments, live, pausing, talk, tools   # noqa: E402
+from shaft import agent, background, commitments, config, live, pausing, talk, tools   # noqa: E402
 from shaft.state import State     # noqa: E402
 from shaft.llm import Client     # noqa: E402
 
@@ -290,6 +291,32 @@ class KeptPromptTest(unittest.TestCase):
                 first, second = [{Path(p).name: d for p, d in b.docs_seen.items()} for b in boxes]
                 self.assertEqual(first["facts.md"], "")                      # not there when the prompt was written
                 self.assertEqual(second, first)                              # nor has the model been shown it since
+
+    def test_what_only_a_lost_session_was_told_is_not_known_any_more(self):
+        """Bug guarded (review): the version told in a message outlived the model session that had read it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            for folder in ("self", "memory", "inbox"):
+                (root / folder).mkdir()
+            state, held, facts = State(root), {}, root / "memory/facts.md"
+            cfg = config.load(root, environ={"LLM_BASE_URL": "http://127.0.0.1:1/v1", "LLM_MODEL": "codex/x"})
+
+            def known() -> str:
+                box = tools.Toolbox(root)
+                talk._answer_prompt(cfg, state, box, {"voice": True}, held)
+                talk._turn_context(cfg, state, "t1", held)
+                return box.docs_seen[str(facts)]
+            with mock.patch.dict(os.environ, {"SHAFT_ROOT": str(root)}, clear=True), \
+                    mock.patch.object(background, "beside", return_value=1):
+                self.assertEqual(known(), "")
+                held["open"] = "s1"
+                facts.write_text("- [2026-12-30 10:00] The orchard has nine rows\n")
+                self.assertEqual(known(), hashlib.sha256(facts.read_bytes()).hexdigest())    # told in the message
+                held["open"] = None
+                held.pop("changed_said", None)
+                self.assertEqual(known(), "")
+                held["open"] = "s2"                   # a new session, on the same old prompt
+                self.assertEqual(known(), hashlib.sha256(facts.read_bytes()).hexdigest())    # and told again
 
     def test_a_reply_in_a_process_of_its_own_is_told_of_the_cycle_too(self):
         def working(cfg, state):

@@ -1252,6 +1252,8 @@ def _reconcile(name: str, root: Path, settle: bool = True, found: dict | None = 
         found.update(now)
     touched = gate.changed(base, now)
     if not touched:
+        if settle and _left_code(name):      # alone, and all is approved or held: a copy left by a settle that crashed
+            _keep_held_code(name)
         return now
     if not settle:
         # Another reply of the instance is running (run_lock shared): what differs may be its edit in progress. It is
@@ -1980,12 +1982,15 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
                                      regating is not None) and settled
         if left:                         # only now: a crash before it leaves them to the next settle, never to the operator
             alongside.config_settled(name)
-        from . import gate_held
-        waits = result == "held" or result != "candidate-failed" and regating is None \
-            and any(p in m["files"] for m in gate_held.pending(name) for p in part)
-        if part and not waits:           # still held: tested by itself if its re-gate fails
-            alongside.code_settled(name)
+        if part:                         # what is still held is tested by itself if its re-gate fails
+            _keep_held_code(name, regating["id"] if regating and result != "held" else "")
         return settled
+
+
+def _keep_held_code(name: str, settled_id: str = "") -> None:
+    """Forget the copy of what replies changed, but for the files of the changes still held (`settled_id`: just settled)."""
+    from . import gate_held
+    alongside.keep_code(name, {p for m in gate_held.pending(name) if m["id"] != settled_id for p in m["files"]})
 
 
 def _left_code(name: str) -> dict:
@@ -1993,7 +1998,7 @@ def _left_code(name: str) -> dict:
         return alongside.left_code(name)
     except (OSError, ValueError, TypeError) as e:
         log(f"{name}: the copy of the code changed beside the cycle cannot be read: {type(e).__name__}: {e}")
-        alongside.code_settled(name)
+        alongside.forget_code(name)
         return {}
 
 
@@ -2021,7 +2026,8 @@ def _replies_alone(name: str, root: Path, kind: str, part: dict, left: list[dict
                 if config_line(text, w["key"]) == w["old"]:      # not over a line changed since
                     text = config_with(text, w["key"], w["new"])
                     lines.append(w)
-            if lines:
+            if lines:                # said first: after a crash, exactly what is on it can be undone
+                alongside.only_config(name, lines)
                 safe_write(root, "config.env", text)
     what = ", ".join(sorted(part) + sorted({w["key"] for w in lines}))
     if not what:

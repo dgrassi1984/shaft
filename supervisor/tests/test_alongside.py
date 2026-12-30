@@ -456,6 +456,45 @@ class SettleBesideTest(unittest.TestCase):
             self.settle_cycle(before)
         self.assertIn("set-by-a-reply", (self.root / "config.env").read_text())
         self.assertEqual(alongside.left_config("kiln"), [write])
+        self.settle_cycle(runner._snapshot(self.root, before["code"]))             # the next run finds the code there too
+        self.assertIn("set-by-a-reply", snapshots.git(self.root, "show", "HEAD:config.env"))
+        self.assertEqual(alongside.left_config("kiln"), [])
+
+    def test_only_the_lines_put_on_again_are_undone_after_a_crash(self):
+        """Bug guarded (review): the cycle's own value, between two of a reply's, was committed as the operator's."""
+        a, b, c = (core.config_line(f'LLM_MODEL="{v}"\n', "LLM_MODEL") for v in ("operators", "set-by-a-reply", "cycles"))
+        first, second = ({"key": "LLM_MODEL", "old": o, "new": b, "sequence": n} for o, n in ((a, 1), (c, 3)))
+        before, real = self.both_change_code(lines=[first, second]), runner._settle_now
+
+        def dies_the_second_time(*args, **k):
+            if now.call_count == 2:
+                raise KeyboardInterrupt
+            return real(*args, **k)
+        with mock.patch.object(runner, "_settle_now", side_effect=dies_the_second_time) as now, \
+                mock.patch.object(gate, "run_tests", return_value=(False, "FAIL")), self.assertRaises(KeyboardInterrupt):
+            runner._settle("kiln", self.root, "live", before, [], [{"key": "LLM_MODEL", "old": b, "new": c, "sequence": 2}])
+        self.assertEqual(alongside.left_config("kiln"), [first])
+        self.assertEqual(gate.config_without((self.root / "config.env").read_text(), [first])[0].strip(), a)
+
+    def test_a_copy_nobody_holds_is_gone_at_the_next_start(self):
+        """Bug guarded (review): it could come back over a later change to the same file, once that failed."""
+        before = self.both_change_code()
+        for held, left in (({"id": "h1", "files": {self.REPLYS: {}}}, True), (None, False)):
+            (self.root / self.REPLYS).write_bytes(before["code"][self.REPLYS])
+            (self.root / self.CYCLES).unlink(missing_ok=True)
+            with self.subTest(held=bool(held)), mock.patch("supervisor.gate_held.pending", return_value=[held] if held else []), \
+                    mock.patch("supervisor.gate_held.held_on_code", return_value={}):
+                runner._reconcile("kiln", self.root)
+                self.assertEqual(bool(alongside.left_code("kiln")), left)
+
+    def test_another_held_change_keeps_its_copy(self):
+        self.both_change_code()
+        pending = [{"id": "h1", "files": {self.CYCLES: {}}}, {"id": "h2", "files": {self.REPLYS: {}}}]
+        with mock.patch("supervisor.gate_held.pending", return_value=pending):
+            runner._keep_held_code("kiln", "h1")
+            self.assertIn(self.REPLYS, alongside.left_code("kiln"))
+            runner._keep_held_code("kiln", "h2")
+            self.assertEqual(alongside.left_code("kiln"), {})
 
     def test_a_folder_replaced_by_a_link_is_never_taken_for_deleted_files(self):
         folder = (self.root / self.REPLYS).parent
@@ -480,7 +519,7 @@ class SettleBesideTest(unittest.TestCase):
     def test_a_copy_is_never_written_over_newer_code(self):
         before = self.both_change_code()
         left = alongside.left_code("kiln")
-        alongside.code_settled("kiln")
+        alongside.forget_code("kiln")
         alongside.leave_code("kiln", {self.REPLYS: b"an older approved version"}, {}, {self.REPLYS: left[self.REPLYS][1]})
         self.settle_cycle(before)
         self.assertEqual(self.trees, [{self.REPLYS, self.CYCLES}])

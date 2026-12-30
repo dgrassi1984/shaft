@@ -172,10 +172,15 @@ def leave_config(name: str, writes: list[dict]) -> None:
     """Config lines a reply set beside the cycle, kept for the settle that gates them. Replies settle one at a time
     (runner.settling), and that settle holds the instance alone."""
     if writes:
-        path = _config_path(name)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(left_config(name) + list(writes)))
-        os.replace(tmp, path)
+        only_config(name, left_config(name) + list(writes))
+
+
+def only_config(name: str, writes: list[dict]) -> None:
+    """Exactly these are left."""
+    path = _config_path(name)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(writes))
+    os.replace(tmp, path)
 
 
 def left_config(name: str) -> list[dict]:
@@ -203,6 +208,10 @@ def leave_code(name: str, base: dict, found: dict, after: dict) -> None:
     left = left_code(name)
     for p in paths:
         left[p] = (left[p][0] if p in left else base.get(p), after.get(p))
+    _write_code(name, left)
+
+
+def _write_code(name: str, left: dict) -> None:
     path = _code_path(name)
     tmp = path.with_suffix(".tmp")
     tmp.unlink(missing_ok=True)
@@ -224,8 +233,18 @@ def left_code(name: str) -> dict[str, tuple[bytes | None, bytes | None]]:
     return {p: tuple(None if b is None else base64.b64decode(b) for b in two) for p, two in left.items()}
 
 
-def code_settled(name: str) -> None:
+def forget_code(name: str) -> None:
     _code_path(name).unlink(missing_ok=True)
+
+
+def keep_code(name: str, paths) -> None:
+    """Only `paths` of the copy are still waiting for their tests; the rest is settled."""
+    left = left_code(name)
+    if kept := {p: two for p, two in left.items() if p in paths}:
+        if len(kept) < len(left):
+            _write_code(name, kept)
+    else:
+        forget_code(name)
 
 
 class Alongside:
