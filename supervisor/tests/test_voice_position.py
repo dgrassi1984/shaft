@@ -290,7 +290,7 @@ class PositionTest(AppTest):
         messages = web_chat._api_messages(chat)
         self.assertEqual([m["content"] for m in messages].count(web_chat.NOT_SPOKEN_NOTE), 1)
         self.assertEqual(messages[-1]["content"], "I had not spoken")
-        self.assertIn('Started by then: web_search {"query": "tides"} (done); send_message {"text": "Hi"} (no result seen). '
+        self.assertIn('Started by then: web_search (returned); send_message (no result seen). '
                       "Something more may have been.]", messages[-2]["content"])
 
     def test_an_answer_only_talked_over_says_nothing_of_stopped_work(self):
@@ -298,6 +298,11 @@ class PositionTest(AppTest):
         chat["turns"].append(turn("user", TS, "Go on", via="voice"))
         self.assertNotIn("Started by then", json.dumps(web_chat._api_messages(chat)))
         self.assertIn("nothing I know of", web_chat._work_stopped({}))
+
+    def test_of_two_calls_at_once_none_is_said_to_have_returned(self):
+        said = web_chat._work_stopped({"activity": ["⚙ remind {}", "⚙ remind {}", "✓ remind"]})
+        self.assertEqual(said.count("remind (no result seen)"), 2)
+        self.assertNotIn("returned", said)
 
     def test_the_note_on_false_interruptions_comes_only_with_one(self):
         chat = self.interrupted(why="stop")

@@ -1838,16 +1838,17 @@ NOT_SPOKEN_NOTE = (
 
 def _work_stopped(turn: dict) -> str:
     """Said to the instance under an answer talked over or stopped while it was still at work: what it had started, as far
-    as the stream told before it closed."""
+    as the stream told before it closed. Names only: the arguments may hold a secret. A call that returned may still have
+    failed or been held."""
     calls: list[list] = []
     for line in turn.get("activity") or []:
         mark, _, call = line.partition(" ")
         if mark == "⚙":
-            calls.append([" ".join(call.split()), "no result seen"])
+            calls.append([call.split(" ")[0], "no result seen"])
         elif mark in ("✓", "✗"):
-            started = next((c for c in calls if c[1] == "no result seen" and c[0].split(" ")[0] == call.strip()), None)
-            if started:
-                started[1] = "done" if mark == "✓" else "failed"
+            waiting = [c for c in calls if c[1] == "no result seen" and c[0] == call.strip()]
+            if len(waiting) == 1:              # of two at once it is not known which one returned
+                waiting[0][1] = "returned" if mark == "✓" else "failed"
     more = f"{len(calls) - 8} earlier ones, then " if len(calls) > 8 else ""
     began = more + "; ".join(f"{call} ({how})" for call, how in calls[-8:]) if calls else "nothing I know of"
     return f"[The work of this answer was stopped there too. Started by then: {began}. Something more may have been.]"
