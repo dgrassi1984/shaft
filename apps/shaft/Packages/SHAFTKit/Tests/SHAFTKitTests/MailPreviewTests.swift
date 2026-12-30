@@ -166,6 +166,19 @@ struct MailPreviewTests {
         }
     }
 
+    /// A subject with a colon was taken for an address, and a box that could not be read was titled only "Email".
+    @Test func aBoxKeepsANameWithAColon() throws {
+        let url = "https://mail.google.com/mail/?authuser=reader%40example.com#all/abcdef123456"
+        for name in ["Re: hello", "Invoice: March", "Invoice:March", "https rollout"] {
+            let box = try #require(MailLinks.split("- [\(name)](\(url))").boxes.first)
+            #expect(box.name == name)
+        }
+        for line in [url, "<\(url)>", "[\(url)](\(url))"] {
+            let box = try #require(MailLinks.split(line).boxes.first)
+            #expect(box.name == nil)
+        }
+    }
+
     /// Mail access removed: the boxes on screen are asked for again, whichever device removed it.
     @MainActor @Test func previewsAreForgottenWhenTheMailAccessChanges() {
         let cache = MailPreviewCache.shared

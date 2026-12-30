@@ -62,7 +62,7 @@ struct MailPreviewCard: View {
 
     /// What the reply called the email; a bare address says nothing to a reader.
     private var title: Text {
-        URL(string: box.label)?.scheme == nil ? Text(verbatim: box.label) : Text("Email", tableName: "MailPreview")
+        box.name.map { Text(verbatim: $0) } ?? Text("Email", tableName: "MailPreview")
     }
 
     /// Over the card's last row, which keeps its place for it: the message itself is always one tap away.

@@ -4,6 +4,12 @@ public enum MailLinks {
     public struct Box: Equatable, Sendable {
         public let url: URL
         public let label: String
+
+        /// What the reply called the email, or nil when it wrote only the address. Not any URL scheme: "Re: hello" and
+        /// "Invoice: March" read as one.
+        public var name: String? {
+            label.range(of: #"^https?://"#, options: [.regularExpression, .caseInsensitive]) == nil ? label : nil
+        }
     }
 
     /// The same grammar as the server's `mail_preview.parse_link`: what one takes, so does the other.
