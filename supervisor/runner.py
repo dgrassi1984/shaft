@@ -20,6 +20,7 @@ approved code; `shaft update` and `shaft delete` end a quiet one from their own 
 from __future__ import annotations
 
 import contextlib
+from contextvars import ContextVar
 import fcntl
 import json
 import os
@@ -1154,6 +1155,8 @@ class RunRefused(Exception):
 
 
 REFUSED = 75   # EX_TEMPFAIL: the run did not start; nothing was changed
+refusal_reason = ContextVar("refusal_reason", default="")
+REFUSAL_RETRY = timedelta(minutes=2)
 IN_PROGRESS = ("MERGE_HEAD", "rebase-apply", "rebase-merge", "CHERRY_PICK_HEAD", "REVERT_HEAD")
 
 
@@ -1257,6 +1260,7 @@ def _reconcile(name: str, root: Path, settle: bool = True) -> dict:
 
 def _refused(name: str, e: RunRefused) -> int:
     """Say it where the operator looks: the supervisor log (the panel shows its "refused" lines as alerts), stderr."""
+    refusal_reason.set(str(e))
     log(f"{name}: run refused — {e}")
     print(f"{name}: run refused — {e}", file=sys.stderr)
     return REFUSED
@@ -1276,6 +1280,10 @@ def _launch(name: str, root: Path, kind: str, agent_args: list[str], budget: int
             picked = chatmodel.env(name, model)
         except chatmodel.Refused as e:
             raise RunRefused(str(e)) from None
+    try:                                         # before the wait for a model; the broker reads them again after it
+        core.tool_access(name)
+    except core.ToolSettingsError as e:
+        raise RunRefused(str(e)) from None
     if localmodel.is_service(picked.get("LLM_BASE_URL") or instance_config(name).get("LLM_BASE_URL", "")):
         localmodel.ensure(f"{name}'s {kind}")   # it runs only while used (localmodel.py)
     try:
@@ -1283,6 +1291,7 @@ def _launch(name: str, root: Path, kind: str, agent_args: list[str], budget: int
     except OSError as e:
         raise RunRefused(f"the supervisor's credentials cannot be read: {err_text(e)}") from None
     broker = Broker(name, PROJECT, credentials, SUP_DIR / "broker.log", max_calls=BROKER_MAX_CALLS)
+    check_settings(broker)
     broker.talk_id = talk_id
     broker.run_kind = kind
     broker.run_started = datetime.now().isoformat(timespec="seconds")

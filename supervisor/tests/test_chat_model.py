@@ -173,7 +173,9 @@ class ChatModelTest(AppTest):
 
     def test_the_process_gets_the_pick_and_config_env_is_not_written(self):
         from supervisor import protected
-        with mock.patch.object(runner, "Broker"), mock.patch.object(runner, "rebuild_env"), \
+        with mock.patch.object(runner, "Broker", return_value=mock.Mock(unreadable="")), \
+                mock.patch.object(runner, "secrets_env", return_value={}), \
+                mock.patch.object(runner, "rebuild_env"), \
                 mock.patch.object(protected, "make", return_value="/tree"), \
                 mock.patch.object(runner.localmodel, "ensure") as local, \
                 mock.patch.object(runner, "instance_config", return_value={"LLM_BASE_URL": opconfig.LOCAL_URL}), \

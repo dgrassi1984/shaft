@@ -1,10 +1,14 @@
 """What a process kept between replies starts each one with (broker.Broker.new_reply)."""
+import contextlib
+import io
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from supervisor import battery, broker, core, jobs, runner
+from supervisor import __main__ as cli
+from supervisor import autonomy, battery, broker, core, jobs, runner, telegram, trial
 
 
 class NewReplyTest(unittest.TestCase):
@@ -105,8 +109,95 @@ class AccessTest(unittest.TestCase):
         b = self.started()
         self.assertEqual((b.disabled, b.unreadable), (set(), ""))
 
+    def test_bad_settings_cannot_be_replaced_by_a_grant_edit(self):
+        """Bug guarded: a grant edit replaced unreadable settings and lost existing grants and tool switches."""
+        core._update_tool_settings("wisp", off=["trial"], mail=[{"account": "example", "label": "work"}])
+        path = core.SUP_DIR / "tools" / "wisp.json"
+        grant = {"account": "example", "label": "notes"}
+        valid = path.read_bytes()
+        for broken in (b"{", b"[]", b"\xff", valid):
+            with self.subTest(broken=broken):
+                path.write_bytes(broken)
+                read = (mock.patch.object(Path, "read_text", side_effect=PermissionError("permission denied"))
+                        if broken == valid else contextlib.nullcontext())
+                with read, self.assertRaisesRegex(ValueError, "tool settings cannot be read"):
+                    core.set_mail_grants("wisp", core.mail_grants("wisp") + [grant])
+                self.assertEqual(path.read_bytes(), broken)
+
+    def test_false_off_values_are_bad_settings(self):
+        """Bug guarded: falsey values of the wrong type silently switched every tool on."""
+        core._update_tool_settings("wisp", off=["trial"])
+        path = core.SUP_DIR / "tools" / "wisp.json"
+        for value in ("false", "0", '""', "{}"):
+            with self.subTest(value=value):
+                path.write_text('{"off": ' + value + "}")
+                with self.assertRaisesRegex(ValueError, "off must be a list of strings"):
+                    core.tool_access("wisp")
+                with self.assertRaisesRegex(ValueError, "off must be a list of strings"):
+                    core.set_tool("wisp", "delegate_coding", False)      # it would forget what else was off
+                self.assertEqual(path.read_text(), '{"off": ' + value + "}")
+        for valid in ('{}', '{"off": null}', '{"off": []}'):
+            path.write_text(valid)
+            self.assertEqual(core.tool_access("wisp"), (set(), {}))
+
+    def test_operator_commands_say_why_settings_cannot_be_read(self):
+        """Bug guarded: CLI writes hid the read failure and Telegram reported that a refused wake had started."""
+        core._update_tool_settings("wisp", off=["trial"])
+        (core.SUP_DIR / "tools" / "wisp.json").write_text("{")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), mock.patch.object(cli, "instance_root", return_value=self.root):
+            self.assertEqual(cli.main(["tools", "wisp", "on", "trial"]), 1)
+            self.assertEqual(cli.main(["mail", "wisp", "revoke", "example", "work"]), 1)
+        self.assertEqual(err.getvalue().count("tool settings cannot be read"), 2)
+        with mock.patch.object(autonomy, "paused", return_value=False), \
+                mock.patch.object(autonomy, "_awake_for_cycle", return_value=""), \
+                mock.patch.object(autonomy.subprocess, "Popen") as start, mock.patch.object(telegram, "send") as send:
+            telegram.Chat("wisp", "example").handle({"chat": {"id": 1}, "message_id": 1, "text": "/wake"})
+        start.assert_not_called()
+        self.assertIn("tool settings cannot be read", send.call_args.args[2])
+
+    def test_launch_checks_settings_before_rebuilding_python(self):
+        """Bug guarded: the environment could be rebuilt before the launch refused unreadable settings."""
+        core._update_tool_settings("wisp", off=["trial"])
+        (core.SUP_DIR / "tools" / "wisp.json").write_text("{")
+        b = self.started()
+        with mock.patch.object(runner, "Broker", return_value=b), mock.patch.object(b, "start") as start, \
+                mock.patch.object(runner, "rebuild_env") as rebuild:
+            with self.assertRaisesRegex(runner.RunRefused, "tool settings cannot be read"):
+                runner._launch("wisp", self.root, "live", ["live"], None)
+        start.assert_not_called()
+        rebuild.assert_not_called()
+
+    def test_refused_trial_stays_pending_and_waits_to_retry(self):
+        """Bug guarded: each scheduler pass started a trial worker again for the same unreadable settings."""
+        core._update_tool_settings("wisp", off=["trial"])
+        path = core.SUP_DIR / "tools" / "wisp.json"
+        path.write_text("{")
+        now = datetime.now()
+        t = {"id": "t-example", "instance": "wisp", "status": "queued", "by": "operator", "created": now.isoformat(),
+             "states": [{"status": "pending"}]}
+        with mock.patch.object(trial, "SUP_DIR", core.SUP_DIR), \
+                mock.patch.object(trial, "_instances", return_value=["wisp"]), \
+                mock.patch.object(trial, "_pair_model", return_value="example"), \
+                mock.patch.object(trial, "datetime", wraps=datetime) as clock, \
+                mock.patch.object(core, "paused", return_value=False), \
+                mock.patch.object(trial, "_files") as files, mock.patch.object(runner, "log"):
+            clock.now.return_value = now
+            trial.save(t)
+            self.assertTrue(trial.has_work(self.root))
+            trial.run_pair(self.root, t, 0, "example")
+            files.assert_not_called()
+            t = trial.load("wisp", "t-example")
+            self.assertEqual(t["states"][0]["status"], "pending")
+            self.assertIn("tool settings cannot be read", t["states"][0]["why"])
+            clock.now.return_value = now + timedelta(seconds=30)
+            self.assertFalse(trial.has_work(self.root))
+            path.write_text("{}")
+            clock.now.return_value = now + runner.REFUSAL_RETRY
+            self.assertEqual(trial.runnable(self.root), [(t, 0, "example")])
+
     def test_a_job_on_settings_that_cannot_be_read_is_refused_and_keeps_its_place(self):
-        """Bug guarded (review): the job crashed, still marked as running, and a long one lost its count of restarts."""
+        """Bug guarded: a refused long job lost its checkpoint count or retried on every scheduler pass."""
         path = core.SUP_DIR / "tools" / "wisp.json"
         path.parent.mkdir(parents=True)
         path.write_text("{")
@@ -114,10 +205,15 @@ class AccessTest(unittest.TestCase):
         job = {"plugin": "brief", "long": True, "hash": "h", "args": {}}
         root = self.root / "instances" / "wisp"
         root.mkdir(parents=True)
-        with mock.patch.object(jobs, "SUP_DIR", self.root), mock.patch.object(jobs, "entry", return_value=dict(kept)), \
+        with mock.patch.object(jobs, "SUP_DIR", self.root), \
+                mock.patch.object(jobs, "entry", side_effect=lambda *a: dict(kept)), \
                 mock.patch.object(jobs, "_update", side_effect=lambda name, plugin, **new: kept.update(new)), \
                 mock.patch.object(jobs, "_log_row") as row, mock.patch.object(jobs, "log"), \
                 mock.patch.object(core, "secrets_env", return_value={}), mock.patch.object(runner, "log"):
             self.assertEqual(jobs._run("wisp", root, job), runner.REFUSED)
+            started = datetime.fromisoformat(kept["last_start"])
+            self.assertFalse(jobs.due("wisp", job, started + timedelta(seconds=30)))
+            path.write_text("{}")
+            self.assertTrue(jobs.due("wisp", job, started + runner.REFUSAL_RETRY))
         self.assertEqual((kept["resume"], kept["status"], kept["running"], kept["pid"]), (2, "refused", None, None))
         self.assertIn("tool settings", row.call_args.args[1]["refused"])

@@ -224,6 +224,17 @@ class SettingsTest(AppTest):
         self.assertNotIn("wake_on_messages", core._tool_settings("wisp"))
         app_api.log.assert_any_call("wisp: wake-on-messages set to on by the operator (app iphone-app)")
 
+    def test_unreadable_tool_settings_return_the_reason(self):
+        """Bug guarded: the app could replace unreadable tool settings while saving a switch."""
+        core._update_tool_settings("wisp", off=["trial"])
+        path = core.SUP_DIR / "tools" / "wisp.json"
+        path.write_text("{")
+        for expected in (True, False):
+            err = self.error(self.save("wake_on_messages", not expected, expected), 409, "refused")
+            self.assertIn("tool settings cannot be read", err["message"])
+            self.assertIn("JSONDecodeError", err["message"])
+        self.assertEqual(path.read_text(), "{")
+
     def test_cli_write_between_app_read_and_save_is_stale_not_lost(self):
         real = core._update_tool_settings
         for field, key, value, other, expect in (("channel", "channel", "web", "telegram", "auto"),

@@ -2325,7 +2325,9 @@ Cloud-cap null means the per-instance override is off, matching `shaft limits ..
 default cap still applies. It does not mean unlimited cloud spending.
 
 A stale `expect` gives `409 stale` with `settings` inside `error`, containing the fresh settings. A writer refusal
-gives `409 refused` with its message. Config saves retain the domain writer's compare-and-set. Tool writers compare and atomically replace under the tools-file lock, shared with CLI and web writes.
+gives `409 refused` with its message. Config saves retain the domain writer's compare-and-set. Tool writers compare
+and atomically replace under the tools-file lock, shared with CLI and web writes. If the tool settings file cannot
+be read, the update returns `409 refused` with the reason and leaves the file untouched.
 
 Pause and resume share the web action's command path. A pause applies now; a running cycle stops at its next turn.
 Their bodies may be empty.

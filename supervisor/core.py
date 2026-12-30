@@ -962,10 +962,29 @@ def _tool_settings(name: str) -> dict:
     folder — never in the instance's config.env, which the instance can change (set_config): it must not widen
     its own access."""
     try:
-        data = json.loads((SUP_DIR / "tools" / f"{name}.json").read_text())
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
+        return _read_tool_settings(name)
+    except ToolSettingsError:
         return {}
+
+
+class ToolSettingsError(ValueError):
+    """The operator's tool settings cannot be read."""
+
+
+def _read_tool_settings(name: str) -> dict:
+    path = SUP_DIR / "tools" / f"{name}.json"
+    try:
+        data = json.loads(path.read_text())
+    except FileNotFoundError:
+        if not path.is_symlink():
+            return {}
+        raise ToolSettingsError(f"the operator's tool settings cannot be read ({path}: missing link target)") from None
+    except (OSError, ValueError, RecursionError) as e:
+        reason = f"{path}: {type(e).__name__}: {e}"
+        raise ToolSettingsError(f"the operator's tool settings cannot be read ({reason})") from None
+    if not isinstance(data, dict):
+        raise ToolSettingsError(f"the operator's tool settings cannot be read ({path}: expected a JSON object)")
+    return data
 
 
 class StaleSetting(ValueError):
@@ -1001,7 +1020,7 @@ def _modify_tool_settings(name: str, change) -> None:
     import tempfile
     path = SUP_DIR / "tools" / f"{name}.json"
     with config_lock(path):
-        data = _tool_settings(name)
+        data = _read_tool_settings(name)
         change(data)
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{name}-")
@@ -1016,23 +1035,25 @@ def _modify_tool_settings(name: str, change) -> None:
 def tool_access(name: str) -> tuple[set[str], dict[str, Path]]:
     """(tools switched off, shared folders), read once and together for a process that keeps them while it runs. A file
     that is there and cannot be read raises: `_tool_settings` reads it as empty, which is every tool switched on."""
-    path = SUP_DIR / "tools" / f"{name}.json"
-    try:
-        data = json.loads(path.read_text())
-    except FileNotFoundError:
-        data = {}
-    except (OSError, ValueError) as e:
-        raise ValueError(f"the operator's tool settings cannot be read ({path}: {type(e).__name__}: {e})") from None
-    off = (data.get("off") or []) if isinstance(data, dict) else None
+    data = _read_tool_settings(name)
+    return _tools_off(name, data), {e["label"]: Path(e["path"]) for e in _shared_entries(data.get("shared"))}
+
+
+def _tools_off(name: str, data: dict) -> set[str]:
+    off = data.get("off")
+    if off is None:
+        return set()
     if not isinstance(off, list) or not all(isinstance(tool, str) for tool in off):
-        raise ValueError(f"the operator's tool settings are not as SHAFT writes them ({path})")
-    return set(off), {e["label"]: Path(e["path"]) for e in _shared_entries(data.get("shared"))}
+        raise ToolSettingsError(f"the operator's tool settings cannot be read ({SUP_DIR / 'tools' / f'{name}.json'}: "
+                                "off must be a list of strings)")
+    return set(off)
 
 
 def disabled_tools(name: str) -> set[str]:
     """Supervisor tools the operator switched off for this instance (`shaft tools <name> off <tool>`): an
     instance must not switch a tool that costs the operator money (delegate_coding) back on for itself."""
-    return set(_tool_settings(name).get("off", []))
+    off = _tool_settings(name).get("off")
+    return {tool for tool in off if isinstance(tool, str)} if isinstance(off, list) else set()
 
 
 # -- the operator's folders an instance may read ---------------------------------------------------------------
@@ -1869,8 +1890,17 @@ def _write_secrets(root: Path, store: dict) -> None:
 
 
 def set_tool(name: str, tool: str, on: bool) -> set[str]:
-    off = disabled_tools(name) - {tool} if on else disabled_tools(name) | {tool}
-    _update_tool_settings(name, off=sorted(off))
+    off: set[str] = set()
+
+    def change(data: dict) -> None:
+        off.update(_tools_off(name, data))
+        if on:
+            off.discard(tool)
+        else:
+            off.add(tool)
+        data["off"] = sorted(off)
+
+    _modify_tool_settings(name, change)
     return off
 
 

@@ -1486,6 +1486,11 @@ def start_wake(name: str) -> str:
         raise RuntimeError(f"{name} is paused (shaft resume {name})")
     if (why := _awake_for_cycle(name)):
         raise RuntimeError(f"{name} is already awake ({why})")
+    from .core import ToolSettingsError, tool_access
+    try:
+        tool_access(name)
+    except ToolSettingsError as e:
+        raise RuntimeError(str(e)) from None
     log(f"operator started a cycle for {name} (by hand: shaft top, the web UI or shaft cycle)")
     with (SUP_DIR / f"manual-wake-{name}.log").open("a") as out:
         subprocess.Popen([PYTHON, "-E", "-s", "-m", "supervisor", "wake", name], cwd=PROJECT,

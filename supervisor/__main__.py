@@ -1292,6 +1292,7 @@ def cmd_mail(target: str | None, action: str | None, alias: str | None, label: s
         print(f"unknown mail action {action!r}: grant, revoke, grant-draft, revoke-draft, watch, unwatch or off",
               file=sys.stderr)
         return 2
+    core._read_tool_settings(target)
     grants = mail_grants(target)
     if action == "off":
         set_mail_grants(target, [])
@@ -1484,6 +1485,7 @@ def cmd_gdrive(target: str | None, action: str | None, alias: str | None, all_re
                   "with drive.readonly ticked", file=sys.stderr)
             return 2
     with gdrive_lock(target):
+        core._read_tool_settings(target)
         grants = gdrive_grants(target)
         rest = [g for g in grants if g["account"] != alias]
         if action == "grant":
@@ -1848,6 +1850,7 @@ def cmd_printing(target: str | None, action: str | None = None, printer: str | N
         if action in ("on", "off") and wanted:
             raise SystemExit(f"shaft printing {target} {action} takes no printer name")
         with printing_lock(target):   # read and write the grants as one step: a concurrent deny is never undone
+            core._read_tool_settings(target)
             grants = printer_grants(target)
             if action == "off":
                 set_printer_grants(target, [])
@@ -1979,6 +1982,8 @@ def cmd_shortcuts(target: str | None, action: str | None, shortcut: str | None, 
     if action and action != "off" and not shortcut:
         raise SystemExit(f"shaft shortcuts {target} {action} <shortcut name or identifier>")
     with shortcuts_lock(target):   # read and write the grants as one step: a concurrent revoke is never undone
+        if action:
+            core._read_tool_settings(target)
         grants = shortcut_grants(target)
         if action == "off":
             set_shortcut_grants(target, [])
@@ -2122,6 +2127,7 @@ def cmd_gchat(target: str | None, action: str | None, alias: str | None) -> int:
             print(f"not granted: {e}", file=sys.stderr)
             return 2
     with gchat_lock(target):
+        core._read_tool_settings(target)
         grants = gchat_grants(target)
         rest = [g for g in grants if g["account"] != alias]
         old = next((g for g in grants if g["account"] == alias), None)
@@ -2234,6 +2240,7 @@ def cmd_messenger(target: str | None, action: str | None, app: str | None, chat:
                 return 2
             row = {"app": app, "chat": hits[0].key, "id": hits[0].id, "name": hits[0].name}
     with messenger_lock(target):
+        core._read_tool_settings(target)
         grants = messenger_grants(target)
         if action == "grant":
             set_messenger_grants(target, grants + [row])
@@ -2299,6 +2306,7 @@ def cmd_calendar(target: str | None, action: str | None, alias: str | None, whic
     if not action:
         show(target)
         return 0
+    core._read_tool_settings(target)
     grants = calendar_grants(target)
     if action == "off":
         set_calendar_grants(target, [])
@@ -2910,6 +2918,14 @@ def cmd_antigravity(action: str) -> int:
 
 
 def main(argv: list[str]) -> int:
+    try:
+        return _main(argv)
+    except core.ToolSettingsError as e:
+        print(e, file=sys.stderr)
+        return 1
+
+
+def _main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="shaft", description="SHAFT supervisor")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("talk", help="chat with an instance in the terminal")

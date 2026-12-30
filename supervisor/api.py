@@ -1375,17 +1375,22 @@ class Handler(BaseHTTPRequestHandler):
                     log_wait("left")
                     return
                 waits.mark("start-up")
-                code, err = Warm.CLOSED, None
-                if warm:
-                    code, err = self._warm_turn(model, talk_id, request, live, events, answered, errored, stops,
-                                                cancelled, started=has_it, pick=pick, timing=timing)
-                if code == Warm.CLOSED and not cancelled.is_set():
-                    code = run_agent(model, "api", ["answer"], interactive=True, driver=driver, talk_id=talk_id,
-                                     shared=True, **({"model": pick} if pick else {}))
-                    err = None
+                token = runner.refusal_reason.set("")
+                try:
+                    code, err = Warm.CLOSED, None
+                    if warm:
+                        code, err = self._warm_turn(model, talk_id, request, live, events, answered, errored, stops,
+                                                    cancelled, started=has_it, pick=pick, timing=timing)
+                    if code == Warm.CLOSED and not cancelled.is_set():
+                        code = run_agent(model, "api", ["answer"], interactive=True, driver=driver, talk_id=talk_id,
+                                         shared=True, **({"model": pick} if pick else {}))
+                        err = None
+                    reason = runner.refusal_reason.get()
+                finally:
+                    runner.refusal_reason.reset(token)
                 if code == REFUSED:
-                    events.put({"type": "error", "message": f"the supervisor refused to start {model}'s run: its "
-                                "code could not be checked (the reason is in the panel's alerts and supervisor.log)"})
+                    events.put({"type": "error", "message": f"the supervisor refused to start {model}'s run"
+                                + (f": {reason}" if reason else "")})
                 elif not answered.is_set() and not errored.is_set() and not cancelled.is_set():
                     # Text alone may be narration or an unfinished answer. Keep the agent's own error if it gave one.
                     if err is None:

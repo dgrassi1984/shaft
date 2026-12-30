@@ -829,6 +829,7 @@ A job's work reaches the instance whole:
   stopped by the timeout that wrote that checkpoint since it started is resumed at the scheduler's next tick, with
   `SHAFT_JOB_RESUME=1`, up to `SHAFT_JOB_LONG_RESUMES` (4) times; then it gives up, the instance gets one message,
   and the job starts afresh at its next interval. Each run's log row carries `resumed: n`.
+  A refused resume keeps its checkpoint and resume count. The scheduler retries it after a two-minute wait.
 
 A run still going when the next comes due means the next is skipped, and the skip is logged. After 3 failures in a
 row the instance gets one message and the job backs off (its interval doubles, up to a day). Every run is logged in

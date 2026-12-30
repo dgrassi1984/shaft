@@ -338,8 +338,9 @@ def access(name):
 
 def change_grant(name, action, wanted="", *, ids_only=False):
     """Save the operator's list grant and return a confirmation."""
-    from .core import apple_reminders_grants, apple_reminders_lock, set_apple_reminders_grants
+    from .core import _read_tool_settings, apple_reminders_grants, apple_reminders_lock, set_apple_reminders_grants
     with apple_reminders_lock(name):
+        _read_tool_settings(name)
         grants = apple_reminders_grants(name)
         every = allowed_ids(grants) is None
         if action in ("allow", "deny") and not wanted:
