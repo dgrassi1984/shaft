@@ -2076,6 +2076,7 @@ public struct PushEvent: Codable, Sendable, Equatable {
     public var reminderAt: String? = nil
     public var approval: String? = nil
     public var timeSensitive: Bool? = nil
+    public var event: String? = nil
 }
 
 // MARK: - Errors (§1.5)

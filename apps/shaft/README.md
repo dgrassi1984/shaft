@@ -703,8 +703,9 @@ paired to the same server. The pane shows which services need to restart after a
   with `bin/shaft settings set KEY=VALUE`, then restart the web service after active work finishes.
   Use the same team as `Signing.local.yml` and the app's expanded bundle identifier for the topic.
   These are settings in `supervisor/apns.py`; the server does not read the XcodeGen signing file.
-- A push carries the title only. The notification service extension fetches the body from `/app/v1/push/latest`
-  with the shared credential, within its time limit; on any failure the title shows alone.
+- The notification service extension uses the shared credential to fetch the body from `/app/v1/push/latest`.
+  When the push names an event, the extension asks for that event. If the event is unavailable or the fetch
+  fails, the title shows alone. Older servers without event IDs use the latest matching event.
 - The simulator receives remote pushes too (Xcode 14+ on Apple silicon), so the iOS extension can be tried there.
 
 ## Release a signed build
