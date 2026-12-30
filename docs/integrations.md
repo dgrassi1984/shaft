@@ -125,6 +125,7 @@ A display receipt alone does not count as reading.
 Questions arrive individually so the operator can answer them from their notifications. Other messages are grouped
 into one web summary or one Telegram summary per sender, sent by that sender's bot. Telegram has no silent copy.
 A single waiting message arrives there in full. A Telegram summary includes the first line of each message.
+A long text that fails after Telegram confirmed its first part is not sent again.
 The full messages are already in SHAFT's inbox.
 
 The instance sees its daily count in its operational envelope and after `send_message`. Counts include requests

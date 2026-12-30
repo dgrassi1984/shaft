@@ -277,9 +277,9 @@ def release_at_mac(channel, one, many, now=None, *, eligible=None) -> int:
             error = exc
         with lock_path.open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
+            _save_claims(path, _read_claims(path) - files)   # first: refused and still claimed, nobody would send it
             if isinstance(error, MacAlertRefused):
                 _save_claims(refused_path, _read_claims(refused_path) | files)
-            _save_claims(path, _read_claims(path) - files)
         reason = "no delivery reported" if error is None else f"{type(error).__name__}: {error}"
         core.log(f"{channel}: Mac wait notification failed for {', '.join(sorted(files))}: {reason}")
     return sent

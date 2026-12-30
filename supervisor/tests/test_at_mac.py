@@ -1,6 +1,7 @@
 """Presence and Mac-wait dispatch use only synthetic pairing and message records."""
 from collections import Counter
 from datetime import datetime, timedelta
+import http.client
 import json
 import os
 from pathlib import Path
@@ -47,6 +48,7 @@ class AtMacTest(unittest.TestCase):
         self.enterContext(mock.patch.object(telegram, "paired_id", return_value=123))
         self.enterContext(mock.patch.object(telegram, "load", return_value=self.tg_state))
         self.enterContext(mock.patch.object(telegram, "update", side_effect=lambda change: change(self.tg_state)))
+        self.real_send = telegram.send
         self.tg_send = self.enterContext(mock.patch.object(telegram, "send", return_value=[456]))
         web_alerts._write_cursor(0)
 
@@ -205,6 +207,86 @@ class AtMacTest(unittest.TestCase):
         self.assertEqual(texts[0], "report.md\nSecond line")
         self.assertEqual(len(texts), 2)
         self.assertIn("could not send the attachment gone.pdf", texts[1])
+
+    def test_an_upload_answer_cut_short_never_sends_the_text_again(self):
+        """IncompleteRead is no OSError: it escaped the attachment's handler, and the text went out every five seconds."""
+        from supervisor import presence
+        (self.project / "report.pdf").write_bytes(b"made up")
+        attached = [{"name": "report.pdf", "path": "report.pdf", "bytes": 7}]
+        self.row("waited.md", "telegram", when_at_mac=True, attachments=attached)
+        self.at = self.at.replace(hour=12)
+        self.row("ordinary.md", "telegram", attachments=attached)
+        answer = mock.MagicMock()
+        answer.__enter__.return_value.read.side_effect = http.client.IncompleteRead(b"{")
+        with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}), \
+                mock.patch.object(core, "PROJECT", self.project), \
+                mock.patch.object(telegram.urllib.request, "urlopen", return_value=answer):
+            self.assertEqual(telegram.forward_new({"example": "fake"}), 2)
+            self.assertEqual(telegram.forward_new({"example": "fake"}), 0)
+        texts = [call.args[2] for call in self.tg_send.call_args_list]
+        self.assertEqual(len(texts), 4)
+        self.assertEqual(sum("could not send the attachment report.pdf" in text for text in texts), 2)
+
+    def test_a_long_text_that_fails_partway_is_not_sent_again_on_any_channel(self):
+        """Part 1 had arrived when part 2 failed: the whole text went out again, on Telegram or on the web."""
+        from supervisor import presence
+        self.tg_send.side_effect = self.real_send
+        blocked, busy, markup = (telegram.TelegramError(text) for text in ("blocked", "try later", "can't parse entities"))
+        blocked.code, busy.code, markup.code = 403, 429, 400
+        for i, failures in enumerate(([blocked], [busy], [markup, blocked], [http.client.IncompleteRead(b"{")])):
+            with self.subTest(failures=failures):
+                self.row(f"long-{i}.md", "telegram", kind="question", when_at_mac=True)
+                self.can_alert.side_effect = None
+                with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}), \
+                        mock.patch.object(telegram, "split_markdown", return_value=["one", "two"]), \
+                        mock.patch.object(telegram, "call", side_effect=[{"message_id": 100 + i}, *failures]) as call:
+                    self.assertEqual(telegram.forward_new({"example": "fake"}), 1)
+                    self.assertEqual(telegram.forward_new({"example": "fake"}), 0)
+                    self.can_alert.side_effect = lambda name, ch: "unreachable" if ch == "telegram" else ""
+                    self.assertEqual(web_alerts.forward_new(), 0)
+                self.assertEqual(call.call_count, 1 + len(failures))
+                for key in ("replies", "questions"):
+                    self.assertEqual(self.tg_state[key][f"example:{100 + i}"], f"long-{i}.md")
+        self.notify.assert_not_called()
+
+    def test_a_reply_link_that_cannot_be_saved_never_sends_the_message_again(self):
+        from supervisor import presence
+        self.tg_send.side_effect = self.real_send
+        failed = telegram.TelegramError("part 2 failed")
+        def update(change):
+            if "sent_offset" not in change.__code__.co_consts:
+                raise PermissionError("state")
+            change(self.tg_state)
+        for i, second in enumerate(({"message_id": 2}, failed)):
+            self.row(f"{i}.md", "telegram", when_at_mac=True)
+            self.assertIn("mac_wait", self.rows()[-1])
+            with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}), \
+                    mock.patch.object(telegram, "split_markdown", return_value=["one", "two"]), \
+                    mock.patch.object(telegram, "call", side_effect=[{"message_id": 1}, second]) as call, \
+                    mock.patch.object(telegram, "update", side_effect=update):
+                self.assertEqual(telegram.forward_new({"example": "fake"}), 1)
+                self.assertEqual(telegram.forward_new({"example": "fake"}), 0)
+            self.assertEqual(call.call_count, 2)
+
+    def test_a_crash_while_a_refusal_is_recorded_leaves_the_message_waiting(self):
+        """Refused but still claimed, neither channel would ever have sent it."""
+        from supervisor import presence
+        self.row("refused.md", "telegram", when_at_mac=True)
+        refused = telegram.TelegramError("blocked")
+        refused.code = 403
+        self.tg_send.side_effect = refused
+        save, calls = pushes._save_claims, []
+
+        def crash_on_third(path, files):
+            calls.append(path.name)
+            if len(calls) == 3:
+                raise KeyboardInterrupt
+            save(path, files)
+        with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}):
+            with mock.patch.object(pushes, "_save_claims", crash_on_third), self.assertRaises(KeyboardInterrupt):
+                telegram.forward_new({"example": "fake"})
+            self.tg_send.side_effect = None
+            self.assertEqual(telegram.forward_new({"example": "fake"}), 1)
 
     def test_telegram_skips_removed_bot_when_tokens_refresh(self):
         from supervisor import presence
