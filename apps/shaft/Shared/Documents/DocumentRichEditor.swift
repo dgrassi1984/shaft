@@ -611,6 +611,10 @@ struct DocumentSurface: View {
                     show(doc.text, sha: doc.sha)
                 }
             }
+            .onChange(of: bridge.loaded) { _, loaded in
+                // A version that came before the page was up.
+                if loaded, let autosaver { Task { await autosaver.catchUp() } }
+            }
             .onChange(of: autosaver?.sha) { _, saved in if let saved { sha = saved } }
             .onDisappear {
                 // Closing the window keeps what was typed: the last text goes out on its own.

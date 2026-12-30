@@ -638,12 +638,13 @@ export async function create(container, {
   notify = () => onChange?.(isDirty());
   return {
     lossless, isDirty, getMarkdown, exec,
-    /// Whether the document is `text` and nothing else: no letter being composed, no new line just opened, which the
-    /// Markdown does not tell until something is on it.
+    /// Whether the document is `text` and nothing else: no letter being composed, no new line just opened in Edit, which
+    /// the Markdown does not tell until something is on it. Once Edit is left such a line is nothing to keep.
     holds(text) {
       const { doc, selection: { $head } } = view.state;
       if (loaded.eq(doc)) return markdown === text && !view.composing;
-      if (view.composing || (!$head.parent.content.size && $head.parent.type.name === 'paragraph')) return false;
+      const opened = !$head.parent.content.size && $head.parent.type.name === 'paragraph';
+      if (view.composing || (opened && mode === 'edit')) return false;
       const current = getMarkdown();
       return current.ok && current.markdown === text;
     },
