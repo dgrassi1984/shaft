@@ -1206,7 +1206,7 @@ def answer_question(n: str, login: str, data: dict) -> dict:
 
 def _answer_question(n: str, login: str, data: dict, *, client: str, source: str = "",
                      surface: dict | None = None) -> dict:
-    from . import action_ticket, docs_card, messages, outbox, questions, receipts, reply_links, web_chat
+    from . import action_ticket, docs_card, mail_card, messages, outbox, questions, receipts, reply_links, web_chat
     from .core import SUP_DIR
     import fcntl
     mid, cid, file = (data.get(k) for k in ("mid", "cid", "file"))
@@ -1238,9 +1238,13 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
                 and action_ticket.choice(draft, data.get("picked")) != "decline":
             label = question["choices"]["options"][data["picked"][0]]["label"]
             raise Refusal(400, "bad_answer", f"{label} cannot include extra text.")
-        if old := stored.get(file):
-            if old["mid"] == mid or draft and draft["app"] == "browser":
-                return {"said": old["said"], "answer": {**old["answer"], "ts": stamp(old["answer"]["ts"])}}
+        old = stored.get(file)
+        if old and (old["mid"] == mid or draft and draft["app"] == "browser"):
+            return {"said": old["said"], "answer": {**old["answer"], "ts": stamp(old["answer"]["ts"])}}
+        if draft and draft["app"] == "gmail" and draft["state"] == "gone" and draft.get("attempt") \
+                and data.get("picked") in ([0], [1]):
+            raise Refusal(409, "not_sent", f"This draft was {mail_card.ended(draft)}.")
+        if old:
             # An "answered" Send shows as sent: not when it carries changes that did not go out (another device's, or
             # made after an answer lost on its way back).
             if draft and draft["app"] == "gmail" and draft["state"] == "sent" and data.get("picked") == [0]:
@@ -1283,8 +1287,15 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
                 _, said = web_chat.send(n, login, text, [], mid=mid, cid=cid, quoted=False, surface=surface)
         except BaseException as e:
             if isinstance(e, Exception) and draft and draft["app"] == "gmail" and answer["picked"] in ([0], [1]):
-                sent = outbox.get(n, draft["id"])["state"] == "sent"
-                done = "The email was sent." if sent else "Nothing was sent from the card."
+                settled = outbox.get(n, draft["id"])
+                if settled["state"] == "sent":
+                    done = "The email was sent."
+                elif settled["state"] == "gone" and settled.get("attempt"):
+                    done = f"This draft was {mail_card.ended(settled)}."
+                elif settled.get("attempt"):
+                    done = "Nothing more was sent from the card."
+                else:
+                    done = "Nothing was sent from the card."
                 said = f"{done} {n} was not told: {e}"   # nothing is left to press: the card closes
             elif isinstance(e, Exception) and draft and draft["app"] == "gdoc" and answer["picked"] == [0]:
                 said = f"{docs_card.said(outbox.get(n, draft['id']))} {n} was not told: {e}"
@@ -1389,8 +1400,14 @@ def _mail_answered(n: str, draft: dict, answer: dict, value) -> str:
     if picked not in ([0], [1]):
         return ""
     sending = picked == [0]
+    if draft.get("attempt"):
+        no = "Nothing more was sent" if sending else "Could not complete Don't send"
+    else:
+        no = "Not sent" if sending else "Not saved"
     if sending and value is None:
-        raise Refusal(409, "not_sent", "Not sent: open this email in an updated SHAFT app, or send it from Gmail.")
+        advice = ("check Gmail's Sent folder and open this email in an updated SHAFT app."
+                  if draft.get("attempt") else "open this email in an updated SHAFT app, or send it from Gmail.")
+        raise Refusal(409, "not_sent", f"{no}: {advice}")
     try:
         wanted = None if value is None else mail_card.validate(value)
     except ValueError as e:
@@ -1399,7 +1416,6 @@ def _mail_answered(n: str, draft: dict, answer: dict, value) -> str:
         if mail_card.differs(draft, wanted):
             raise Refusal(409, "not_sent", "This email was already sent and these changes were not.")
         return "\n\n" + mail_card.sent_note(draft, draft["mail"]["text"])
-    no = "Not sent" if sending else "Not saved"
     try:
         settled, text = (mail_card.send(n, draft["id"], wanted) if sending
                          else mail_card.keep(n, draft["id"], wanted, answer["ts"]))
@@ -1410,22 +1426,25 @@ def _mail_answered(n: str, draft: dict, answer: dict, value) -> str:
     except google.ForbiddenWrite:
         raise
     except mail_card.Unknown as e:
-        retry = ("The email may have gone out. Press Send again: it checks first, and never sends it twice." if sending
+        retry = ("The email may have gone out. Press Send again to check Gmail first." if sending
                  else "Your changes may have been saved. Press Don't send again: it checks first.")
         raise Refusal(502, "not_sent", f"{e} {retry}") from None
     except ValueError as e:
         raise Refusal(400, "bad_answer", str(e)) from None
     except Exception as e:   # Google's refusal or a network failure: said as it is, so he can retry or log in again
         what = str(e) if isinstance(e, google.ApiError) else f"{type(e).__name__}: {e}"
+        if draft.get("attempt"):
+            what += f" {mail_card.CHECK_SENT_NOTE}"
         raise Refusal(502, "not_sent", f"{no}: {what}", **fix_of(e)) from None
     if sending:
         return "\n\n" + mail_card.sent_note(settled, text)
     state = settled["state"]
     if state == "discarded" and draft["state"] == "pending":
-        note = (mail_card.kept_note(settled, text) if mail_card.has_draft_grant(n, settled["account"])
-                else mail_card.KEPT_NOTE)
+        note = mail_card.STAYS_NOTE if settled.get("attempt") else mail_card.KEPT_NOTE
+        if mail_card.has_draft_grant(n, settled["account"]):
+            note = mail_card.kept_note(settled, text)
         return "\n\n" + note
-    return f"\n\n(This draft was {mail_card.STATES.get(state, state)}.)"
+    return f"\n\n(This draft was {mail_card.ended(settled)}.)"
 
 
 def _doc_answered(n: str, draft: dict, answer: dict) -> str:
@@ -1752,9 +1771,15 @@ def _voice_utf8(value: str) -> None:
         raise Refusal(400, "bad_request", "Voice strings must be valid UTF-8.") from None
 
 
-VOICE_LOG_KINDS = ("barge", "echo", "stop", "add", "resume")
+VOICE_LOG_KINDS = ("barge", "echo", "stop", "add", "resume", "audio")
 VOICE_LOG_FIELDS = ("kind", "state", "heard", "playing", "route", "words", "matched", "lag_s", "held_s", "confidence", "sound",
-                    "sound_sure", "decided", "level_db", "volume", "at_s")
+                    "sound_sure", "decided", "level_db", "volume", "at_s",
+                    # The audio's own state, on every row; the last line on "audio" rows only.
+                    "app", "cancelling", "agc", "mode", "mic_mode", "restarts", "repairs", "playing_s", "resumed_s",
+                    "echo_share", "echo_db", "echo_lag_s", "play_db",
+                    "why", "looks", "echo_max", "step", "of", "waited", "clicks")
+# The strings an "audio" row may hold: labels. It is about the sound alone, and keeps no words.
+VOICE_AUDIO_LABELS = ("kind", "why", "step", "route", "app", "mode", "mic_mode")
 
 
 def _voice_log(req: Request, n: str) -> Response:
@@ -1766,19 +1791,22 @@ def _voice_log(req: Request, n: str) -> Response:
         chat = web_chat.target(n, cid, writing=False)
     except web_chat.Refused:
         chat = None
-    if not chat:
+    if not chat and cid != web_chat.FROM:            # Main may not be written to yet: the log is the audio's, not the chat's
         raise Refusal(404, "not_found", "There is no such chat.")
     if not isinstance(rows, list) or len(rows) > 50:
         raise Refusal(400, "bad_request", "rows is a list of at most 50 audio observations.")
     kept = []
     for row in rows:
         if not isinstance(row, dict) or row.get("kind") not in VOICE_LOG_KINDS:
-            raise Refusal(400, "bad_request", "Each row needs a kind: barge, echo, stop, add or resume.")
+            raise Refusal(400, "bad_request", "Each row needs a kind: barge, echo, stop, add, resume or audio.")
         clean = {}
         for k in VOICE_LOG_FIELDS:
             if k not in row:
                 continue
             value = row[k]
+            if row["kind"] == "audio" and (k in ("heard", "playing")
+                                           or isinstance(value, str) and k not in VOICE_AUDIO_LABELS):
+                continue
             if isinstance(value, str):
                 _voice_utf8(value)
                 value = value[:300]
@@ -1788,7 +1816,7 @@ def _voice_log(req: Request, n: str) -> Response:
                 raise Refusal(400, "bad_request", "Audio observation fields must be scalar values.")
             clean[k] = value
         kept.append(clean)
-    web_chat.voice_log(n, chat["id"], kept)
+    web_chat.voice_log(n, chat["id"] if chat else web_chat.FROM, kept)
     return _json(200, {"kept": len(kept)})
 
 

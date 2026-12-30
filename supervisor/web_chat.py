@@ -43,6 +43,7 @@ from .core import SUP_DIR, UnsafePath, file_stamp, log
 from .web_md import first_line
 
 SAID_KEEP = 20                     # a running reply's working lines kept for the apps (reply_of `said`), newest
+ACTIVITY_KEPT = 200                # the last lines of a reply's activity that are saved
 SAVE_EVERY_S = 1.0                 # how often a streaming reply's activity is written for the page to read
 STREAM_KEEP_S = 30.0               # a reply's stream events are kept this long after it ends: a reconnect gets its end
 MAX_TEXT = 20000                   # a message, at most
@@ -1686,6 +1687,9 @@ def _api_messages(chat: dict, voiced: bool | None = None) -> list[dict]:
         items = _from_window(items)
         if any(it[3] for it in items):        # said only when something from outside its replies is in it
             prefix += [{"role": "system", "content": FROM_NOTE}]
+    since = clears[-1]["turn"] if (clears := chat.get("clears")) else 0
+    if any((_valid_spoken(t) or {}).get("why") == "speech" for t in chat["turns"][since:] if not t.get("retried")):
+        prefix += [{"role": "system", "content": NOT_SPOKEN_NOTE}]
     own = [k for k, it in enumerate(items) if not it[3]]          # the thread's own turns, not routed in
     if own and items[own[-1]][1] == "user":
         # The reply answers the operator's last message: what a cycle routed here at or after it (the same second, or
@@ -1843,6 +1847,40 @@ def _spoken_text(turn: dict, omit_remainder: bool) -> str:
     return result
 
 
+# The microphone may hear the instance's own voice, and that stops it like the operator's (apps, VoiceTurn). The stopped
+# work never goes on by itself: a call under way when the reply was stopped may have been carried out with no trace of it here,
+# so doing the work again could do it twice.
+NOT_SPOKEN_NOTE = (
+    "If the operator says they had not spoken when an answer of yours was interrupted aloud, what you were given as their "
+    "message after it was your own voice heard back, not their words: do not act on it. Say the rest of that answer from "
+    "where it stopped, without starting over (read_thread shows what was written). If work of that answer was stopped "
+    "too, do not go on with it or repeat any of it yet: say what you know had been started, and that something more may "
+    "have been, then ask whether to go on. Before you go on, check what was really done wherever you can.")
+
+
+def _work_stopped(turn: dict) -> str:
+    """Said to the instance under an answer talked over or stopped while it was still at work: what it had started, as far
+    as the stream told before it closed. Names only: the arguments may hold a secret. A call that returned may still have
+    failed or been held."""
+    calls: list[list] = []
+    activity = turn.get("activity") or []
+    whole = len(activity) < ACTIVITY_KEPT      # else an earlier call's end may look like that of a later one
+    for line in activity:
+        mark, _, call = line.partition(" ")
+        call = call.strip().split(" ")[0]
+        if not call:
+            continue
+        if mark == "⚙":
+            calls.append([call, "no result seen"])
+        elif mark in ("✓", "✗"):
+            waiting = [c for c in calls if c[1] == "no result seen" and c[0] == call]
+            if whole and len(waiting) == 1:    # of two at once it is not known which one returned
+                waiting[0][1] = "returned" if mark == "✓" else "failed"
+    more = f"{len(calls) - 8} earlier ones, then " if len(calls) > 8 else ""
+    began = more + "; ".join(f"{call} ({how})" for call, how in calls[-8:]) if calls else "nothing I know of"
+    return f"[The work of this answer was stopped there too. Started by then: {began}. Something more may have been.]"
+
+
 def _cut_off(turn: dict) -> str:
     """Said to the instance under an answer that was stopped or broke off: read as it is, half a sentence is its answer."""
     note = turn["note"]
@@ -1898,6 +1936,8 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
                                                                     and k <= u["after"] < len(turns)))]
                 omit_remainder = (bool(following) or voiced) and all(u.get("all_spoken", u.get("via") == "voice") for u in following)
             text = _spoken_text(t, omit_remainder)
+            if t.get("note_kind") == "stopped" and position["why"] in ("speech", "stop"):
+                text += "\n\n" + _work_stopped(t)
         elif text.strip() and t["role"] == "assistant" and t.get("note"):
             text += "\n\n" + _cut_off(t)
         who = _turn_sender(name, t)
@@ -2141,6 +2181,7 @@ def _run(relay: Relay) -> None:
     said: list[str] = []                         # its working lines (api.INTERIM_NOTE), shown while it runs
     writing = ""                                 # the step's text so far: shown as the answer until it proves a working line
     status, posted, exc, tools, error_kind = None, False, None, None, None
+    drafted = False                                 # some of it was sent to be said
     timing = None                                   # where the reply's time went, as the API measured it (Timing)
     complete = False
     with _lock(cid):
@@ -2159,10 +2200,10 @@ def _run(relay: Relay) -> None:
         relay.upto = len(chat["turns"])             # the turns its request carries (_finish)
         relay.watch_mids = _watch_mids(chat["turns"][k] for k in chat["reply"].get("asked", []))
 
-    def flush_draft():
-        text = drafts.finish()
+    def flush_draft(last=True, whole=""):
+        text = drafts.feed(whole) + drafts.finish()
         if tags is not None:
-            text = tags.feed(text) + tags.finish()
+            text = tags.feed(text) + tags.finish(last, whole=bool(whole))
         if text and not relay.stopped:           # a note held back is not said after Stop
             relay.emit("draft", text=text)
 
@@ -2243,11 +2284,12 @@ def _run(relay: Relay) -> None:
                 if isinstance(se, dict) and se.get("type") in STREAM_EVENTS and se.get("phase") != "started":
                     fields = {k: se.get(k) for k in STREAM_EVENTS[se["type"]]}
                     if voiced and se["type"] == "draft":
+                        drafted = True
                         fields["text"] = drafts.feed(str(fields["text"] or ""))
                         if tags is not None:
                             fields["text"] = tags.feed(fields["text"])
                     elif voiced and se["type"] == "step_end":
-                        flush_draft()
+                        flush_draft(last=bool(se.get("answer")))
                     if fields != {"text": ""}:           # a piece that was all mark says nothing
                         relay.emit(se["type"], **fields)
                 delta = (ev.get("choices") or [{}])[0].get("delta") or {}
@@ -2260,7 +2302,7 @@ def _run(relay: Relay) -> None:
                     last_save = time.monotonic()
                     with _lock(cid):
                         chat = load(cid)
-                        chat["reply"].update(activity=activity[-200:], answer=unmarked(answer), writing=writing,
+                        chat["reply"].update(activity=activity[-ACTIVITY_KEPT:], answer=unmarked(answer), writing=writing,
                                              said=said[-SAID_KEEP:])
                         sent = chat["reply"].get("interjections", 0)
                         save(chat)
@@ -2278,6 +2320,9 @@ def _run(relay: Relay) -> None:
             pass
     if voiced:
         flush_draft()
+        ended_well = complete and not error and exc is None and not _STREAM_ERROR.fullmatch(answer.strip())
+        if tags is not None and drafted and not tags.answered and ended_well and answer.strip():
+            flush_draft(whole=answer)        # the answer is only a note, or came as no draft: Talk says no other text now
     if not answer and (relay.stopped or exc is not None):
         answer = _so_far(chat, {"writing": writing})     # cut off while it wrote: what was on screen stays
     # Older APIs put an error in the answer. Keep partial content, but remove the whole-answer error wrapper.
@@ -2298,12 +2343,20 @@ def _run(relay: Relay) -> None:
         if cowork:
             parts = delivery_tags.split(answer)
             answer = parts.shown.strip()
-            if voiced and parts.aloud != answer:
-                relay.aloud = parts.aloud
+            if voiced:
+                relay.aloud = _aloud(parts, answer, failed=relay.stopped or bool(error))
         relay.close_stream(answer, "stopped by you" if relay.stopped else f"error: {error}" if error else None)
     _sync_copies(chat["instance"], docs_to_sync)
     if relay.answered_operator:                  # outside every lock: `shaft resume` may take a while
         _first_reply(chat["instance"])
+
+
+def _aloud(parts, shown: str, *, failed: bool) -> str | None:
+    """What a device says of a spoken Co-work reply where it differs from what it shows, else None. A reply that failed
+    or was stopped while it wrote only a note says nothing (""): what there is of the note is not its answer."""
+    if failed and parts.lead == "note":
+        return ""
+    return parts.aloud if parts.aloud != shown else None
 
 
 def _retry_request(turns: list[dict], reply: dict | None, upto: int) -> tuple[str, dict, list[int]]:
@@ -2473,10 +2526,11 @@ def _apply_voice_position(turn: dict, position: dict) -> None:
     current = position["heard"] + position["cut_heard"]
     text = "\n\n".join(part for part in (position["before"], current) if part)
     content = turn["content"]
-    source = turn.get("aloud", content)
+    speech = turn.get("aloud")          # "": nothing was to be said of it
+    source = speech or content
     heard = _spoken_chars(source, current)
     chars = heard
-    if heard is not None and "aloud" in turn:
+    if heard is not None and speech:
         chars = delivery_tags.shown_offset(turn["written"], heard)
     if not content and turn.get("note_kind") == "stopped":
         turn["content"] = text
@@ -2746,8 +2800,7 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
             if whole != tag + answer:
                 written = whole
             if voiced:
-                if parts.aloud != answer:
-                    relay.aloud = parts.aloud
+                relay.aloud = _aloud(parts, answer, failed=bool(note))
                 at_mac = in_cowork(chat, _reply_surface(chat)) if relay.in_cowork is None else relay.in_cowork
                 if not note and at_mac:             # elsewhere the whole answer is said, as in any Talk
                     how = _delivery_kind(parts)
@@ -2761,7 +2814,7 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
                               **({"written": written} if written else {}),
                               **({"tag": tag} if tag else {}), **({"marked": marked.strip()} if marked else {}),
                               **({"reaction_only": True} if quiet else {}),
-                              "activity": activity[-200:], "note": note, **cause,
+                              "activity": activity[-ACTIVITY_KEPT:], "note": note, **cause,
                               **({"model": {**reply["model"], **({"fallback": relay.fallback} if relay.fallback and answer.strip() else {})}}
                                  if reply.get("model") else {}),
                               **({"timing": spent} if spent else {}),

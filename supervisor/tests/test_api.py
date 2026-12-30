@@ -428,13 +428,14 @@ class ApiTest(unittest.TestCase):
 
     def test_what_was_said_before_a_refused_call_is_not_the_answer(self):
         """Bug guarded: a call that is not run starts no tool, so "I will look again" was kept as the answer."""
-        events = self.NARRATED[:7] + [{"type": "content", "text": "I will look again."},
-                                      {"type": "turn_end", "steps": 4, "ended_by": "repeating"}]
-        with mock.patch(f"{__name__}.EVENTS", events):
-            out = json.load(self.req("/chat/completions", {"model": "wisp",
-                                                           "messages": [{"role": "user", "content": "teal?"}]}))
-        self.assertEqual(out["choices"][0]["message"]["content"], api.no_answer({"ended_by": "repeating"}))
-        self.assertIn("I will look again.", out["choices"][0]["message"]["reasoning_content"])
+        for ended_by in ("repeating", "steps"):
+            events = self.NARRATED[:7] + [{"type": "content", "text": "I will look again."},
+                                          {"type": "turn_end", "steps": 4, "ended_by": ended_by}]
+            with self.subTest(ended_by), mock.patch(f"{__name__}.EVENTS", events):
+                out = json.load(self.req("/chat/completions", {"model": "wisp",
+                                                               "messages": [{"role": "user", "content": "teal?"}]}))
+                self.assertEqual(out["choices"][0]["message"]["content"], api.no_answer({"ended_by": ended_by}))
+                self.assertIn("I will look again.", out["choices"][0]["message"]["reasoning_content"])
 
     CUT_THEN_ASKED_AGAIN = [{"type": "ready", "name": "wisp"}, {"type": "content", "text": "Teal is a dark cy"},
                             {"type": "retry", "old": 16384, "new": 32768},

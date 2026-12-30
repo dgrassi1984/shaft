@@ -547,6 +547,21 @@ class QueuedUpdateTest(UpdateCase):
             self.assertIn("updated from template", out)
             self.assertIsNone(core.update_queued("x"))
 
+    def test_a_reply_that_came_as_the_update_started_goes_first(self):
+        """Bug guarded: the update took the instance under a reply that had just begun to wait for it."""
+        from unittest import mock
+        from supervisor import autonomy, core, runner
+        self.template_change("template: next")
+        with mock.patch.object(runner, "waiting_replies", return_value=["api-1"]), \
+                mock.patch.object(autonomy, "scheduler_installed", return_value=True):
+            code, out = self.update()
+        self.assertEqual(code, 0, out)
+        self.assertIn("update queued", out)
+        self.assertIsNotNone(core.update_queued("x"))
+        code, out = self.update()
+        self.assertIn("updated from template", out)
+        self.assertIsNone(core.update_queued("x"))
+
     def test_held_code_with_another_dirty_file_is_refused(self):
         from unittest import mock
         from supervisor import autonomy, core
