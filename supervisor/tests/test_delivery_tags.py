@@ -141,3 +141,17 @@ class DeliveryTagsTest(unittest.TestCase):
         self.assertEqual(stream.finish(), "")
         self.assertEqual(stream.feed("[note]"), "")
         self.assertEqual(stream.finish(), "[note] ")
+
+    def test_a_note_is_said_only_when_the_whole_reply_is_one(self):
+        """Bug guarded: a note written before a tool call was read aloud at the end of its step, and a note after words
+        already said in an earlier one."""
+        note, more, tag = "[note] Private.", "[note] Details.", "[note] "
+        for steps, said in (((note, "[voice] Yes."), [tag, "[voice] Yes."]), ((note, "Yes."), [tag, "Yes."]),
+                            (("[voice] Let me look.", more), ["[voice] Let me look.", tag]),
+                            (("Let me look.", note, "[done] Saved."), ["Let me look.", tag, "[done] Saved."]),
+                            ((note, more), [tag, more]), ((note, note, more), [tag, tag, more]), ((more,), [more]),
+                            ((note, ""), [tag, note])):            # nothing after it: Talk is never silent
+            with self.subTest(steps):
+                stream = delivery_tags.Stream()
+                self.assertEqual([stream.feed(text) + stream.finish(last=i == len(steps)) for i, text in enumerate(steps, 1)], said)
+                self.assertEqual(stream.finish(), "")          # the relay's last call, after every step

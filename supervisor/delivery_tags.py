@@ -218,10 +218,14 @@ def shown_offset(text: str, aloud_chars: int) -> int:
 
 
 class Stream:
-    """Keep the first tag of each step for the Mac and omit notes when the step has something to say. A note that
-    comes first waits: it is let through at the step's end, and only if nothing was to be said. The tag goes out in
-    the one spelling every app reads, "[voice] ", with a space so that no "(" after it makes a link."""
+    """Keep the first tag of each step for the Mac and omit notes when the reply has something to say. A note that
+    comes first waits: it is let through at the end of the reply's last step, and only if nothing of the whole reply was
+    said. Of any other only the tag goes out, so that the Mac knows the step was one. The words to be said never wait for
+    it. The tag goes out in the one spelling every app reads, "[voice] ", with a space so that no "(" after it makes a
+    link."""
     def __init__(self):
+        self._said = False            # an earlier step of this reply had something to say
+        self._unsaid = ""             # the last note let by without a word
         self._reset()
 
     def _reset(self):
@@ -258,9 +262,26 @@ class Stream:
     def feed(self, piece: str) -> str:
         return self._read(piece)
 
-    def finish(self) -> str:
+    def unanswered(self) -> bool:
+        """Only a note was written so far, before a tool call, and it was not said."""
+        return bool(self._unsaid) and not (self._said or self._speech or self._note)
+
+    def forget(self) -> None:
+        self._unsaid = ""
+
+    def finish(self, last: bool = True) -> str:
+        """The step is over; `last`: and the reply with it."""
         out = self._read("", final=True)
-        if not self._speech:
-            out += self._note or self._opening
+        note = self._note or self._unsaid
+        if self._speech:
+            self._said = True
+        elif last and note and not self._said:
+            out += note
+            self._said = True
+        elif self._note:
+            out += "[note] "
+            self._unsaid = self._note
+        else:
+            out += self._opening
         self._reset()
         return out

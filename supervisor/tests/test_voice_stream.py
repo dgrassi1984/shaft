@@ -986,6 +986,53 @@ class CoworkTest(VoiceTest):
             self.assertEqual(("".join(drafts), saved["delivery"]), (streamed, delivery))
             self.assertNotIn("[", saved["content"])
 
+    def test_a_note_before_a_tool_call_is_not_streamed(self):
+        """Bug guarded: Talk read it aloud, though the answer after it was the thing to say."""
+        stopped = "I stopped before I could answer: I ran out of steps. Ask me to go on."
+        for n, (first, last, streamed) in enumerate((
+                ("[note] Private.", "[voice] It is available.", ["[note] ", "[voice] It is available."]),
+                ("[note] Private.", stopped, ["[note] ", stopped]),
+                ("[voice] Let me look.", "[note] By appointment.", ["[voice] Let me look.", "[note] "]),
+                ("[note] Private.", "[note] By appointment.", ["[note] ", "[note] By appointment."]))):
+            cid = web_chat.new_thread("wisp", ME, "Other")["id"]
+            with web_chat._lock(cid):
+                chat = web_chat.load(cid)
+                chat["cowork"] = f"2026-11-1{n}"
+                web_chat.save(chat)
+            self.fake.script = [event("draft", text=first), event("step_end", answer=False), event("tool_start", name="look"),
+                                event("tool_end", name="look", ok=True), event("draft", text=last), event("step_end", answer=True),
+                                chunk({"content": last}), chunk({}, "stop"), DONE]
+            with self.subTest(first=first, last=last):
+                self.sent(self.send(text="Is it available?", mid=f"tool-{n}", voice="1", cid=cid))
+                saved = self.wait_idle(cid)["turns"][-1]
+                self.assertEqual([e["text"] for e in web_chat.stream_of(cid).events if e["type"] == "draft"], streamed)
+                self.assertEqual(saved["content"], last.partition("] ")[2] or last)            # on screen, all of it
+
+    def test_a_note_is_not_said_in_place_of_how_the_reply_ended(self):
+        """Bug guarded: a note before a tool call was read aloud at the end when nothing after it came as a draft."""
+        stopped = "I stopped before I could answer: I ran out of steps. Ask me to go on."
+        fails = b'data: {"reply_error": {"message": "the model did not answer"}}\n\n'
+        for n, (ending, streamed) in enumerate((
+                ([chunk({"content": stopped}), chunk({}, "stop"), DONE], ["[note] ", stopped]),
+                ([chunk({"content": "[note] By appointment."}), chunk({}, "stop"), DONE], ["[note] ", "[note] By appointment."]),
+                ([chunk({}, "stop"), DONE], ["[note] ", "[note] Private."]),            # the whole reply: Talk is never silent
+                ([fails, chunk({}, "stop"), DONE], ["[note] "]), ([], ["[note] "]))):          # it failed, it was cut
+            cid = web_chat.new_thread("wisp", ME, "Other")["id"]
+            with web_chat._lock(cid):
+                chat = web_chat.load(cid)
+                chat["cowork"] = f"2026-11-2{n}"
+                web_chat.save(chat)
+            self.fake.script = [event("draft", text="[note] Private."), event("step_end", answer=False),
+                                event("tool_start", name="look"), event("tool_end", name="look", ok=True), *ending]
+            with self.subTest(streamed=streamed, n=n):
+                self.sent(self.send(text="Is it available?", mid=f"end-{n}", voice="1", cid=cid))
+                self.wait_idle(cid)
+                self.assertEqual([e["text"] for e in web_chat.stream_of(cid).events if e["type"] == "draft"], streamed)
+        self.fake.script = [chunk({"content": "[voice] Yes."}), chunk({}, "stop"), DONE]
+        self.sent(self.send(text="And now?", mid="end-none", voice="1", cid=cid))
+        self.wait_idle(cid)                                       # no draft at all: the apps say the answer itself
+        self.assertEqual([e for e in web_chat.stream_of(cid).events if e["type"] == "draft"], [])
+
     def test_a_held_note_is_not_said_after_stop(self):
         """Bug guarded: a note held until the step's end went to the voice after Stop."""
         cid = self.get("/app/v1/chat/wisp/cowork", method="POST", data={})["chat"]["id"]

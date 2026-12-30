@@ -1472,8 +1472,8 @@ is open. Response 200: `{"chat": {"id", "title"},
 the operator is at his Mac, and the answer carries no `delivery`; tags it writes anyway are taken out, and a `[note]`
 section after speech stays unspoken. In Co-work the answer can
 begin with `[done]` for a short confirmation, `[voice]` for speech, or `[note]` for reading later. A later `[note]`
-starts a section for reading. A later `[voice]` or `[done]` resumes speech. An answer that is
-only a note is read in full in Talk and on the Watch, so that they are never silent.
+starts a section for reading. A later `[voice]` or `[done]` resumes speech. A reply that is
+only a note is read in full in Talk, in CarPlay and on the Watch, so that they are never silent.
 
 On Mac, Co-work plays a soft tick during quiet while waiting for the first reply sound, starting eight seconds
 after the last word. Turn it off with **Waiting sound** in Co-work settings.
@@ -1484,7 +1484,9 @@ is `voice` and other answers are `note`. A bare tag is `done`. A `[voice]` reply
 tags removed. Only completed spoken replies in Co-work carry `delivery`.
 
 The spoken `draft` events begin each step with its tag, spelled `[voice]`, `[done]` or `[note]`, and skip note sections,
-before or after speech. A step that is only a note is sent whole when the step ends.
+before or after speech. A note is sent only when the whole reply has nothing else to say, once and whole, when its last step
+ends. The step of any other note, one before a tool call or after words an earlier step said, sends the bare tag. When
+such a note was all that was drafted, the saved answer follows as a draft; after a failure nothing does.
 The assistant item and the stream's final `answer` include `aloud` when the speech text differs from the display text.
 Messages queued while a reply runs become one user turn whose item lists each message's id in `mids`.
 The warm conversation stays up `SHAFT_COWORK_SESSION_IDLE_S` (1800) between requests.
