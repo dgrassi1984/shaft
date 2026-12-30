@@ -70,6 +70,17 @@ struct QuestionAnswerTests {
         try SHAFTJSON.decoder().decode(MailDraft.self, from: Data(Self.mailJSON.utf8))
     }
 
+    @Test func mailDraftReplySignalsSaveSupport() throws {
+        let legacy = try mailDraft()
+        #expect(legacy.reply == nil && !legacy.savesEdits)
+        var object = try #require(JSONSerialization.jsonObject(with: Data(Self.mailJSON.utf8)) as? [String: Any])
+        for reply in [false, true] {
+            object["reply"] = reply
+            let draft = try SHAFTJSON.decoder().decode(MailDraft.self, from: JSONSerialization.data(withJSONObject: object))
+            #expect(draft.reply == reply && draft.savesEdits)
+        }
+    }
+
     @Test func mailDraftDecodesAndRefreshPostsFile() async throws {
         var object = try sentObject()
         object["mail_draft"] = try JSONSerialization.jsonObject(with: Data(Self.mailJSON.utf8))
@@ -183,6 +194,8 @@ struct QuestionAnswerTests {
         #expect(QuestionAnswers.validMail(edit, max: 0))
         edit.to = " \n"
         #expect(!QuestionAnswers.validMail(edit, max: 0))
+        edit.to = ", ;"
+        #expect(!QuestionAnswers.validMail(edit, max: 0))
         edit.cc = "copy@example.com"
         #expect(QuestionAnswers.validMail(edit, max: 0))
         edit.cc = ""
@@ -190,6 +203,74 @@ struct QuestionAnswerTests {
         edit.text = "🇮🇹"
         #expect(QuestionAnswers.validMail(edit, max: 2))
         #expect(!QuestionAnswers.validMail(edit, max: 1))
+    }
+
+    @Test func mailAddressesFollowTheServerParser() {
+        let valid = #"""
+             anna@example.com,, Bea Cole <bea@example.com>;
+            "Doe, Jane; \"JJ\"" <jane@example.com>
+            """#
+        #expect(QuestionAnswers.invalidMailAddress(valid) == nil)
+        #expect(QuestionAnswers.invalidMailAddress(" ,;\n ") == nil)
+        #expect(QuestionAnswers.invalidMailAddress("anna@example.com; <bad,inside@example.com>, last") == "<bad,inside@example.com>")
+        #expect(QuestionAnswers.invalidMailAddress("anna@example.com; anna\nlast") == "anna")
+    }
+
+    @Test(arguments: [
+        "anna", "anna@example", "anna@example.com bea@example.com", "<anna@example.com",
+        "Anna <anna@example.com> Bea", "è@example.com", "undisclosed-recipients:;", "anna..b@example.com",
+        "\"Anna\tB\" <anna@example.com>"
+    ])
+    func mailAddressesRejectTheFirstInvalidPiece(input: String) {
+        let expected = input == "undisclosed-recipients:;" ? "undisclosed-recipients:" : input
+        #expect(QuestionAnswers.invalidMailAddress(input) == expected)
+    }
+
+    @Test func mailAddressErrorsOnlyReportChangedRecipientFields() throws {
+        var draft = try mailDraft()
+        draft.to = "undisclosed-recipients:;"
+        var edit = MailEdit(from: draft)
+        edit.subject = "Updated subject"
+        edit.cc = "anna"
+        edit.bcc = "bea"
+        #expect(QuestionAnswers.mailAddressErrors(edit, draft: draft) == [\.cc: "anna", \.bcc: "bea"])
+        edit.cc = ""
+        edit.bcc = "bea@example.com"
+        #expect(QuestionAnswers.mailAddressErrors(edit, draft: draft).isEmpty)
+    }
+
+    /// Bug, 2026-12-30: Return after an address on the iPhone added nothing, and the next address joined the last one.
+    @Test func returnAfterAnAddressEndsItOnce() {
+        #expect(QuestionAnswers.endingAddress("a@example.com") == "a@example.com, ")
+        #expect(QuestionAnswers.endingAddress("a@example.com\n") == "a@example.com, ")
+        #expect(QuestionAnswers.endingAddress("a@example.com, ") == "a@example.com, ")
+        #expect(QuestionAnswers.endingAddress("a@example.com;") == "a@example.com;")
+        #expect(QuestionAnswers.endingAddress("") == "")
+    }
+
+    @Test func mailSubjectComparisonIgnoresCaseWhitespaceAndLeadingPrefixes() {
+        #expect(QuestionAnswers.mailSubjectsMatch(" \tRe: fWd: FW : Project\n  Update ", "project update"))
+        #expect(QuestionAnswers.mailSubjectsMatch("Fwd: Re:", "  "))
+        #expect(!QuestionAnswers.mailSubjectsMatch("Re: Project Status", "Project Update"))
+        #expect(!QuestionAnswers.mailSubjectsMatch("Project Re: Update", "Project Update"))
+    }
+
+    @Test @MainActor func dontSendWithMailEditsPostsTheWholeDraft() async throws {
+        let server = StubServer { _ in
+            .json(200, #"{"said":"answered","answer":{"picked":[1],"ts":"2026-11-03T14:02:11+01:00"}}"#)
+        }
+        let model = QuestionAnswers()
+        var edit = MailEdit(from: try mailDraft())
+        edit.to = ""
+        edit.subject = "New subject"
+        edit.text = "My edit"
+        await model.send(file: "q.md", cid: "from", picked: [1], other: nil, mail: edit, isDraft: true,
+                         instance: "example", client: server.client)
+        let body = try #require(server.requests.first?.json)
+        #expect(body["picked"] as? [Int] == [1])
+        let mail = try #require(body["mail"])
+        let sent = try SHAFTJSON.decoder().decode(MailEdit.self, from: JSONSerialization.data(withJSONObject: mail))
+        #expect(sent == edit)
     }
 
     @Test func answerPostsJSONToTheInstanceWithTheDisplayedCID() async throws {

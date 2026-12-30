@@ -747,12 +747,14 @@ and SHAFT made no write. `unknown` means SHAFT could not confirm the result afte
 ISO timestamp when applied, or null in other states. `said` is the outcome text, or null while pending.
 
 `mail_draft`: `{state, account, from, to, cc, bcc, subject, text, formatted, attachments: [{name, size}], version, max, url,
-sent, how}`. `state` is `pending` (editable while the item is `open`), `sent` (`sent`: ISO local time; `how`: `card`, or
+sent, how, reply}`. `state` is `pending` (editable while the item is `open`), `sent` (`sent`: ISO local time; `how`: `card`, or
 `gmail` when it was sent there), `gone` (no longer in Gmail's Drafts: sent or deleted there), `replaced` (the instance wrote it again: a newer card follows),
-`discarded` (Don't send: it stays in Gmail's Drafts) or `failed`. `from`, `to`, `cc` and `bcc` are one line each, as the
+`discarded` (Don't send: it stays in Gmail's Drafts, with any edits saved there) or `failed`. `reply` is true when the
+draft is a reply to a thread, false otherwise. Older servers omit `reply` and leave the original draft on Don't send.
+`from`, `to`, `cc` and `bcc` are one line each, as the
 operator edits them (`Anna <a@example.com>, "Doe, Jane" <j@example.com>`); `""` when empty. `formatted`: the email has
 formatting or images made in Gmail, lost only if its text is changed here. `version` names the version shown and goes back
-with Send. `max` is the text's limit in Unicode code points (50000). `url` opens the draft in Gmail, null once it is not
+with Send or Don't send. `max` is the text's limit in Unicode code points (50000). `url` opens the draft in Gmail, null once it is not
 there. Once settled, `text` is cut to 4000 characters.
 
 The span (`web_chat.sent_during`): from the chat's start, and after it ended too until the operator's next message
@@ -1026,15 +1028,29 @@ ignores text. Non-null text on other questions returns `400 bad_answer`. A send 
 A retry after a successful send accepts absent/null text or the text actually sent; different text returns
 `409 not_sent`. The draft's request ID stays the same across retries, even when the text changes.
 
-An email draft's card (`mail_draft`) takes `mail: {version, to, cc, bcc, subject, text}` with Send as me (`picked: [0]`):
-`version` and every field as the card shows them, edited or not. Without `mail` the send is refused (`409 not_sent`), so a
-client that cannot show the email never sends it. The email goes out as these fields say; what was not changed
-stays as it is in Gmail, formatting included, and attachments always stay. `400 bad_answer`: an address that is not valid, no
-recipient, or text over the limit. `409 changed`: Gmail holds another version; the feed's `mail_draft` now shows it, with
-its new `version`. `409 not_sent`: already sent (these changes did not go out) or deleted in Gmail, replaced, or no longer granted. `502 not_sent`: Google
-refused or could not be reached (when its answer was lost the message says the email may have gone out, and a second
-Send checks first), with `fix` (§1.5) when a login or a scope is missing. The card stays open after `400`,
-`changed` and `502`. Don't send (`picked: [1]`) leaves the draft in Gmail. `mail` on another question: `400 bad_answer`.
+An email draft's card (`mail_draft`) takes `mail: {version, to, cc, bcc, subject, text}` with Send as me (`picked: [0]`)
+and optionally with Don't send (`picked: [1]`):
+`version` and every field as the card shows them, edited or not. Without `mail`, Send is refused (`409 not_sent`), so a
+client that cannot show the email never sends it. With `mail`, what was not changed stays as it is in Gmail, formatting included,
+and attachments always stay. On Send: `400 bad_answer` for an address that is not valid, no recipient, or text over the
+limit; `409 changed` when Gmail holds another version (the feed's `mail_draft` now shows it, with its new `version`);
+`409 not_sent` when already sent (these changes did not go out), deleted in Gmail, replaced, or no longer granted;
+`502 not_sent` when Google refused or could not be reached (when its answer was lost the message says the email may have
+gone out, and a second Send checks first), with `fix` (§1.5) when a login or a scope is missing. Don't send with no
+`mail` or with matching version and fields settles without calling Gmail unless a send or save answer was lost. Then it
+checks Gmail first, reports if the draft already went out, returns `409 changed` for a newer version, and propagates
+any check error.
+
+Don't send with edits checks the grant and Gmail's version before saving. It allows empty recipients and updates the
+card's version and link. When Don't send closes the card, the instance is told what changed in the draft, including Bcc
+and any Gmail edits already shown on the card, while it has a draft grant on the account. With the grant revoked, the
+instance gets only the note that the draft stays in Gmail. The draft's own labels, star and importance are
+restored when Gmail allows it. A label failure leaves the save in place. The broker's draft register stays at the
+prior version so the instance reads the operator's edit before changing it again. A conflict returns `409 changed`
+with Gmail's version available in the feed. A lost save answer returns `502 not_sent` and says the changes may have
+been saved. Retrying with the same fields returns `409 changed` if Gmail saved them. Other errors use `400 bad_answer`,
+`409 not_sent` or `502 not_sent` with `fix` when applicable. The card stays open after `400`, `changed` and `502`.
+`mail` on another question returns `400 bad_answer`.
 
 For a Google Docs proposal (`doc_edit`), Apply is `picked: [0]` and Don't apply is `picked: [1]`.
 Apply with nonempty `other` returns `400 bad_answer`. Offer Apply only on the card that shows all changed

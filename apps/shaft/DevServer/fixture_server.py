@@ -46,9 +46,11 @@ account `google` signed in, as the app's local `shaft google login` would), `mes
 `question <instance> [text]` (the instance sends you one, with a push; `choice` and `choices` the same with
 single- and multiple-choice options), `chatdraft <instance> [text]` (a Google Chat draft's card with Send and Don't
 send; Send "posts" it to <dir>/chat-sent.jsonl, a text containing "fail" is refused as Google would),
-`maildraft <instance> [text]` (an email draft's card; its Gmail is <dir>/gmail.json, where a Send lands under `sent`;
-then `maildraft-gmail <instance> [html]` edits the last one "in Gmail", `maildraft-sent` sends it there, and
-`maildraft-fail` makes the next Send be refused), `whatsappdraft <instance> [text]` (a WhatsApp draft with its Open in WhatsApp link), `state <instance> <state>` (its state in the
+`maildraft <instance> [text]` (an email draft's card; its Gmail is <dir>/gmail.json, where a Send lands under `sent`),
+`maildraft-many <instance> [text]` (a draft with long recipient lists),
+`maildraft-reply <instance> [text]` (a threaded reply),
+`maildraft-gmail <instance> [html]` (edits the last draft in Gmail), `maildraft-sent` (sends it in Gmail),
+`maildraft-fail` (makes the next Send be refused), `whatsappdraft <instance> [text]` (a WhatsApp draft with its Open in WhatsApp link), `state <instance> <state>` (its state in the
 rail), `doc <instance> <path> [text]` (it writes a document), `long <instance> [turns]` (a chat past the 80-turn
 window), `rich <instance> [turns]` (Main grows by turns with answers the size of real ones, for timing the chat
 screen), `meeting ready|filed|failed [title]` (Listen finishes or fails a meeting, with its push),
@@ -2852,20 +2854,25 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
         with web_chat.chat_saved:
             web_chat.chat_saved.notify_all()
         print(f"draft {draft['id']} on card {file}")
-    elif what in ("maildraft", "maildraft-gmail", "maildraft-sent", "maildraft-fail"):
+    elif what in ("maildraft", "maildraft-many", "maildraft-reply", "maildraft-gmail", "maildraft-sent", "maildraft-fail"):
         # an email draft as the broker leaves it, in a pretend Gmail (tests/gmail_drafts.py); then, "in Gmail", an edit
         # with formatting or a send of the last one, and a Send that Gmail refuses once
         from supervisor import google as google_mod, core as core_mod, mail, mail_card, outbox, questions
         from supervisor.tests.gmail_drafts import GmailDrafts
         gmail = GmailDrafts(base / "gmail.json")
         last = max(gmail.box()["drafts"], key=lambda d: int(d[1:]), default="")
+        if what in ("maildraft-gmail", "maildraft-sent") and not last:
+            raise SystemExit("no draft in Gmail")
         if what == "maildraft-gmail":
-            from email.message import EmailMessage
-            m = EmailMessage()
-            m["From"], m["To"], m["Subject"] = "operator@example.com", "anna@example.com", "Edited in Gmail"
+            from email import policy
+            from email.parser import BytesParser
+
+            m = BytesParser(policy=policy.SMTP).parsebytes(gmail.raw(last))
+            m.replace_header("Subject", "Edited in Gmail")
+            m.clear_content()
             m.set_content("x")
             m.add_alternative(f"<div>{text or 'Changed <b>in Gmail</b>'}</div>", subtype="html")
-            print(gmail.put(m.as_bytes(), last))
+            print(gmail.put(m.as_bytes(), did=last))
             return
         if what == "maildraft-sent":
             print(gmail.send(last))
@@ -2877,11 +2884,23 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
                                             "scope": " ".join(google_mod.SCOPES)})
         core_mod.set_mail_grants(name, [g for g in core_mod.mail_grants(name) if g["account"] != "google"]
                                  + [{"account": "google", "label": "Assistant", "draft": True}])
-        raw = mail.build_message("operator@example.com", ["Anna Rossi <anna@example.com>"], ["luca@example.com"], [],
-                                 "Offerta per il sito", text or "Ciao Anna,\n\nin allegato trovi l'offerta aggiornata.\n"
-                                 "Se va bene, partiamo lunedì.\n\nGrazie,\nD.", [("offerta.pdf", b"%PDF-1.4 " * 9000)])
-        answer = gmail.put(raw)
-        m = {**mail.draft_fields(raw), "version": answer["message"]["id"], "gmail_id": answer["id"], "reply": False,
+        to, cc, bcc = ["Anna Rossi <anna@example.com>"], ["luca@example.com"], []
+        if what == "maildraft-many":
+            to += ['"Vale, Mira" <mira@example.com>', "Leo West <leo@example.com>",
+                   "Nora Reed <nora@example.com>", "eli@example.com", "sam@example.com"]
+            cc += ["Ivy Bell <ivy@example.com>", "Finn Lake <finn@example.com>", "jo@example.com", "kit@example.com"]
+            bcc = ["Ari Moss <ari@example.com>", "ren@example.com"]
+        reply = what == "maildraft-reply"
+        parent = "<site-offer@example.com>" if reply else ""
+        subject = "Re: Site offer" if reply else "Offerta per il sito"
+        raw = mail.build_message("operator@example.com", to, cc, bcc, subject,
+                                 text or "Ciao Anna,\n\nin allegato trovi l'offerta aggiornata.\n"
+                                 "Se va bene, partiamo lunedì.\n\nGrazie,\nD.", [("offerta.pdf", b"%PDF-1.4 " * 9000)],
+                                 in_reply_to=parent, references=parent)
+        answer = gmail.put(raw, thread="51e0ffe" if reply else None)
+        if reply:
+            gmail.label(answer["id"], "STARRED")
+        m = {**mail.draft_fields(raw), "version": answer["message"]["id"], "gmail_id": answer["id"], "reply": reply,
              "thread_id": answer["message"]["threadId"]}
         draft = outbox.new(name, "gmail", conversation="", label="google", text="", account="google", mail=m)
         body, choices = mail_card.card_text(m, "google"), questions.validate_choices(mail_card.CHOICES)

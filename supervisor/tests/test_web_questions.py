@@ -2,6 +2,7 @@
 import re
 import unittest
 import urllib.parse
+from html import escape, unescape
 from html.parser import HTMLParser
 from unittest import mock
 
@@ -107,7 +108,10 @@ class QuestionCardTest(unittest.TestCase):
                 "sent": None, "how": None, **extra}
 
     def test_mail_draft_pending_markup_and_escaping(self):
-        md = self.mail_draft()
+        unsafe = '''"</textarea><script>x</script>' '''
+        long_list = ", ".join(f"person-{i}@example.com" for i in range(60))
+        md = self.mail_draft(to=long_list + unsafe, cc=long_list + unsafe, bcc=long_list + unsafe,
+                             subject=unsafe, text=unsafe + "\nLine 2")
         item = self.item(mail_draft=md)
         html = self.render(item)
         fields = Fields(html).values
@@ -117,15 +121,18 @@ class QuestionCardTest(unittest.TestCase):
             ("subject", "mail_subject", "Subject"),
         ):
             self.assertIn(f'<label for="mail-{suffix}-q&quot;&lt;.md">{label}</label>', html)
-            self.assertIn(f'<input id="mail-{suffix}-q&quot;&lt;.md" type="text" name="{name}"', html)
+            opening = f'<textarea class="mail-header" id="mail-{suffix}-q&quot;&lt;.md" name="{name}" rows="1">\n'
+            field = html.split(opening)[1].split("</textarea>")[0]
+            self.assertEqual(field, escape(md[suffix]))
+            self.assertEqual(unescape(field), md[suffix])
         self.assertIn('<label for="mail-text-q&quot;&lt;.md">Body</label>', html)
         self.assertIn('<textarea id="mail-text-q&quot;&lt;.md" name="mail_text" maxlength="50000"', html)
-        self.assertIn('>\n&lt;/textarea&gt;&lt;script&gt;x&lt;/script&gt;\nLine 2</textarea>', html)
+        self.assertIn(f'>\n{escape(md["text"])}</textarea>', html)
+        self.assertIn('<p class="dim"><small>Don\'t send saves any changes you make here in Gmail\'s Drafts. '
+                      'wisp is told what you changed, Bcc included, whether you send or not.</small></p>', html)
         self.assertIn('From Operator &lt;op&quot;a@example.com&gt;', html)
         self.assertIn('&lt;a&amp;b&gt;.pdf <span class="dim">(1.5 KB)</span>', html)
         self.assertIn('note.txt <span class="dim">(512 B)</span>', html)
-        self.assertIn("This email has formatting made in Gmail. If you change its text here, it goes out as plain text.",
-                      html)
         self.assertIn('href="https://mail.google.com/mail/?authuser=op%40example.com&amp;x=&quot;1&quot;#drafts?compose=v1"'
                       ' target="_blank" rel="noopener">Open in Gmail</a>', html)
         self.assertNotIn("<script>", html)
@@ -135,6 +142,11 @@ class QuestionCardTest(unittest.TestCase):
         self.assertNotIn("formatting made in Gmail", plain)
         self.assertNotIn("Open in Gmail", plain)
         self.assertNotIn("Attachments", plain)
+
+    def test_mail_formatting_warning_applies_when_saving_edits(self):
+        html = self.render(self.item(mail_draft=self.mail_draft(formatted=True)))
+        self.assertIn("This email has formatting made in Gmail. Changing its text here replaces that formatting "
+                      "with plain text.", html)
 
     def test_mail_draft_settled_states(self):
         sent_card = self.render(self.item(
@@ -254,25 +266,26 @@ class QuestionRoutesTest(fixtures.AppTest):
         self.assertNotIn("choice.md", questions.answers())
         self.assertEqual(self.post(fields, {"x-csrf-token": self.csrf(self.cookie)}).status, 200)
 
-    def test_mail_draft_post_builds_mail_only_for_picked_zero(self):
+    def test_mail_draft_post_builds_mail_for_send_and_dont_send(self):
         token = {"x-csrf-token": self.csrf(self.cookie)}
         base = {"cid": "from", "file": "choice.md", "mid": "web-mail-1",
                 "mail_version": "v1", "mail_to": "a@example.com", "mail_cc": "c@example.com",
                 "mail_bcc": "", "mail_subject": "Hello", "mail_text": "Line 1\r\nLine 2"}
+        expected = {"version": "v1", "to": "a@example.com", "cc": "c@example.com",
+                    "bcc": "", "subject": "Hello", "text": "Line 1\r\nLine 2"}
         with mock.patch.object(app_api, "_answer_question", return_value={"said": "Sent."}) as answer_q:
             r = self.post({**base, "picked": "0"}, token)
             self.assertEqual(r.status, 200, r.body)
             data = answer_q.call_args.args[2]
             self.assertEqual(data["picked"], [0])
-            self.assertEqual(data["mail"], {"version": "v1", "to": "a@example.com", "cc": "c@example.com",
-                                            "bcc": "", "subject": "Hello", "text": "Line 1\r\nLine 2"})
+            self.assertEqual(data["mail"], expected)
 
             answer_q.reset_mock()
             r = self.post({**base, "picked": "1"}, token)
             self.assertEqual(r.status, 200, r.body)
             data = answer_q.call_args.args[2]
             self.assertEqual(data["picked"], [1])
-            self.assertNotIn("mail", data)
+            self.assertEqual(data["mail"], expected)
 
             answer_q.reset_mock()
             r = self.post({**base, "picked": "", "other": "Wait"}, token)
