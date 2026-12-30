@@ -113,6 +113,17 @@ class ReplyFirstTest(InstanceFixture, unittest.TestCase):
                                                 broker.APPLE_REMINDERS_WRITE_TOOLS) for t in group}
         self.assertEqual(loopguard.READS & acts, set())
 
+    def test_what_the_supervisor_adds_to_a_result_is_known_as_no_file_words(self):
+        """The template refuses to save these (shaft/notices.py): a marker reworded here would be saved again unseen."""
+        import inspect
+        from shaft import notices
+        from supervisor import broker, codexcli
+        self.assertTrue(notices.added(broker._marked("a long page " * 9, 20)))
+        for made in ('f"\\n[... {len(text) - max_chars} more chars]"', 'f"\\n[... {len(text)} chars in all]"'):
+            self.assertIn(made, inspect.getsource(broker))
+        self.assertTrue(notices.added("page\n[... 12 more chars]") and notices.added("log\n[... 12 chars in all]"))
+        self.assertIn(f'"{notices.LATE}"', inspect.getsource(codexcli))
+
     def test_a_running_answer_is_never_cut_at_the_time_budget(self):
         text = "An answer that finishes after the budget. " * 200
         seen = self.respond([Reply(text)], advance=[90])
