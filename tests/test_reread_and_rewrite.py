@@ -1,0 +1,259 @@
+"""A rewrite chosen before the newest read came back never overwrites what another run of mine wrote in between."""
+import importlib
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+
+def setUpModule():
+    # Another test of an instance may leave a stand-in for the package in sys.modules.
+    global agent, background, talk, LLMError, Reply, Toolbox
+    modules = mock.patch.dict(sys.modules)
+    modules.start()
+    unittest.addModuleCleanup(modules.stop)
+    for name in list(sys.modules):
+        if name == "shaft" or name.startswith("shaft."):
+            del sys.modules[name]
+    agent, background, talk, llm = (importlib.import_module(f"shaft.{n}") for n in ("agent", "background", "talk", "llm"))
+    LLMError, Reply = llm.LLMError, llm.Reply
+    Toolbox = importlib.import_module("shaft.tools").Toolbox
+
+
+OLD = "- paint the door\n"
+EDITED = OLD + "- oil the lock\n"            # a reply added the lock
+STALE = "- paint the door: done\n"
+MERGED = STALE + "- oil the lock\n"
+NOTES = ("notes/shed.md", "notes/docs/shed.md")
+
+
+class RereadAndRewriteTest(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(mock.patch.object(background, "overlapped", return_value=True))   # another run was at work
+
+    def work(self, path, *answers):
+        """Run a cycle whose model gives these answers: lists of calls, each (tool, arguments), or "edit" where a
+        reply edits the file. A tuple of lists is one answer handed over call by call, as a script's calls are."""
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.file = root / path
+        self.file.parent.mkdir(parents=True)
+        self.file.write_text(OLD)
+        self.box = Toolbox(root)
+        steps = []
+        for answer in answers:
+            parts = answer if isinstance(answer, tuple) else (answer,)
+            steps += [(part, part != "edit" and i > 0) for i, part in enumerate(parts)]
+
+        def call(messages, tools=None):
+            while steps and steps[0][0] == "edit":
+                steps.pop(0)
+                self.file.write_text(EDITED)
+            if not steps:
+                return Reply("done")
+            calls, goes_on = steps.pop(0)
+            return Reply("", same_turn=goes_on, tool_calls=[
+                {"id": f"{len(steps)}-{i}", "name": name, "arguments": json.dumps(args)} for i, (name, args) in enumerate(calls)])
+        agent.run(None, [{"role": "user", "content": "go"}], self.box, max_tokens=9, purpose="live", max_steps=0, call=call)
+        return [e["result"] for e in self.box.log]
+
+    def calls(self, path):
+        return (("read_file", {"path": path}), ("list_files", {"path": "notes"}),
+                lambda text: ("write_file", {"path": path, "content": text, "replace": True}))
+
+    def test_read_and_rewrite_in_one_answer(self):
+        for path in NOTES:
+            read, other, write = self.calls(path)
+            for between in ([], [[other]]):
+                with self.subTest(path, between=bool(between)):
+                    results = self.work(path, [read], *between, "edit", [read, write(STALE)])
+                    self.assertTrue(results[-1].startswith("ERROR: not written. "), results[-1])
+                    self.assertIn("in your next step", results[-1])
+                    self.assertEqual(self.file.read_text(), EDITED)
+
+    def test_the_next_answer_can_write(self):
+        for path in NOTES:
+            read, other, write = self.calls(path)
+            for again in ([write(MERGED)], [read, write(MERGED)], ([read], [write(MERGED)])):
+                with self.subTest(path, again=again):
+                    results = self.work(path, [read], [other], "edit", [read, write(STALE)], again)
+                    self.assertTrue(results[-1].startswith("wrote"), results[-1])
+                    self.assertEqual(self.file.read_text(), MERGED)
+
+    def test_a_script_whose_calls_come_one_by_one(self):
+        for path in NOTES:
+            read, other, write = self.calls(path)
+            with self.subTest(path):
+                results = self.work(path, [read], [other], "edit", ([read], [other], [write(STALE)]))
+                self.assertTrue(results[-1].startswith("ERROR: not written. "), results[-1])
+                self.assertEqual(self.file.read_text(), EDITED)
+                results = self.work(path, [read], [other], "edit", ([read], [write(STALE)]), ([read], [write(MERGED)]))
+                self.assertEqual(self.file.read_text(), MERGED)
+
+    def test_a_long_script_does_not_wear_the_check_out(self):
+        for path in NOTES:
+            read, other, write = self.calls(path)
+            many = [[other], [("list_files", {"path": "."})]] * 8
+            with self.subTest(path):
+                results = self.work(path, [read], [other], "edit", ([read], *many, [write(STALE)]))
+                self.assertTrue(results[-1].startswith("ERROR: not written. "), results[-1])
+                self.assertEqual(self.file.read_text(), EDITED)
+                # a channel that never says an answer is over does not refuse it for good
+                self.work(path, [read], [other], "edit", ([read], [write(STALE)], *many, [write(MERGED)]))
+                self.assertEqual(self.file.read_text(), MERGED)
+
+    def test_the_same_write_runs_once_its_read_was_seen(self):
+        """A script merged the edit rightly; its write is refused, and the next answer sends the very same one."""
+        for path in NOTES:
+            read, other, write = self.calls(path)
+            with self.subTest(path):
+                results = self.work(path, [read], [other], "edit", ([read], [write(MERGED)], [write(MERGED)]), [write(MERGED)])
+                self.assertTrue(results[-3].startswith("ERROR: not written. "), results[-3])
+                self.assertNotIn("wrote", results[-2])          # the same call again in the same answer is still not run
+                self.assertTrue(results[-1].startswith("wrote"), results[-1])
+                self.assertEqual(self.file.read_text(), MERGED)
+
+    def test_a_first_read_beside_its_rewrite(self):
+        """I may know the file from my prompt: with another run at work, what I chose may be older than what I read."""
+        read, _, write = self.calls(NOTES[0])
+        self.assertTrue(self.work(NOTES[0], [read, write(STALE)])[-1].startswith("ERROR: not written. "))
+        with mock.patch.object(background, "overlapped", return_value=False):       # alone: nobody else can have written
+            self.assertTrue(self.work(NOTES[0], [read, write(STALE)])[-1].startswith("wrote"))
+
+    def test_a_conversation_i_waited_for_may_have_written(self):
+        read, other, write = self.calls(NOTES[0])
+        pauses = iter([False] * 4 + [True])
+        with mock.patch.object(background, "overlapped", return_value=False), \
+                mock.patch.object(agent.pausing, "requested", lambda: next(pauses, False)), \
+                mock.patch.object(agent.pausing, "wait_while_paused", lambda: None):
+            results = self.work(NOTES[0], [read], [other], "edit", [read, write(STALE)])
+        self.assertTrue(results[-1].startswith("ERROR: not written. "), results[-1])
+        self.assertEqual(self.file.read_text(), EDITED)
+
+    def test_a_file_changed_again_after_the_read_is_read_again(self):
+        read, _, write = self.calls(NOTES[0])
+        self.work(NOTES[0], [read])
+        self.file.write_text(EDITED)
+        self.box.begin_step(2)
+        self.box.run("read_file", json.dumps(read[1]))
+        self.file.write_text(EDITED + "- sweep\n")
+        result = self.box.run("write_file", json.dumps(write(STALE)[1]))
+        self.assertIn("Read it with read_file", result)
+
+    def test_a_newer_edit_is_refused_anew(self):
+        """The count that ends a refusal is of one version: a second edit, read just before it ran out, starts another."""
+        read, _, write = self.calls(NOTES[0])
+        self.work(NOTES[0], [read])
+        step = lambda call: (self.box.begin_step(1, goes_on=True), self.box.run(call[0], json.dumps(call[1])))[1]   # noqa: E731
+        self.file.write_text(EDITED)
+        step(read)
+        self.assertTrue(step(write(STALE)).startswith("ERROR"))
+        for _ in range(8):
+            step(("list_files", {}))
+        self.file.write_text(EDITED + "- sweep\n")
+        step(read)
+        for _ in range(3):
+            self.assertTrue(step(write(MERGED)).startswith("ERROR: not written. "))
+
+    def test_reading_and_writing_by_turns_is_not_refused_for_good(self):
+        read, _, write = self.calls(NOTES[0])
+        self.work(NOTES[0], [read])
+        self.file.write_text(EDITED)
+        for _ in range(8):
+            for call in (read, write(MERGED)):
+                self.box.begin_step(1, goes_on=True)
+                result = self.box.run(call[0], json.dumps(call[1]))
+        self.assertEqual(self.file.read_text(), MERGED, result)
+
+    def test_the_same_write_of_a_deleted_document_runs_when_asked_again(self):
+        path = NOTES[1]
+        read, _, write = self.calls(path)
+        delete = mock.Mock(side_effect=lambda **_: self.file.unlink() or "ok")
+        with mock.patch.object(Toolbox, "_t_list_files", lambda box, **a: delete()):
+            results = self.work(path, [read], [("list_files", {})], [write(STALE)], [write(STALE)])
+        self.assertIn("is gone", results[-2])
+        self.assertTrue(results[-1].startswith("wrote"), results[-1])
+
+    def test_what_a_dropped_reply_read_is_not_seen(self):
+        """The model failed after the read: the conversation goes on without that turn, and does not know the edit."""
+        read, _, write = self.calls(NOTES[0])
+        self.work(NOTES[0], [read])
+        self.file.write_text(EDITED)
+        call = {"id": "1", "name": read[0], "arguments": json.dumps(read[1])}
+        client = mock.Mock()
+        client.stream.side_effect = [Reply("", tool_calls=[call]), Reply("", tool_calls=[{**call, "id": "2", "name": "list_files",
+                                     "arguments": "{}"}]), LLMError("no answer")]
+        cfg = mock.Mock(MAX_TOKENS_TALK=9, MAX_STEPS_TALK=0, TALK_REPLY_CALLS=0, TALK_REPLY_S=0, LOOP_GUARD="off",
+                        LOOP_EFFECT_ROUNDS=9, RESULTS_KEEP_TURNS=0)
+        self.assertIsNone(talk._respond(client, cfg, self.box, [{"role": "user", "content": "go"}], mock.Mock()))
+        self.assertEqual(client.stream.call_count, 3)
+        self.box.begin_step(1)
+        self.assertTrue(self.box.run("write_file", json.dumps(write(STALE)[1])).startswith("ERROR: not written. "))
+
+    def test_a_deleted_document_is_said_once(self):
+        read, _, write = self.calls(NOTES[1])
+        self.work(NOTES[1])
+        self.box.begin_step(2)
+        self.box.run("read_file", json.dumps(read[1]))
+        self.file.unlink()
+        self.assertIn("is gone", self.box.run("write_file", json.dumps(write(STALE)[1])))
+        self.box.begin_step(1)
+        self.assertTrue(self.box.run("write_file", json.dumps(write(STALE)[1])).startswith("wrote"))
+
+    def test_an_edit_made_while_i_append_is_not_seen(self):
+        read, _, write = self.calls(NOTES[1])
+        self.work(NOTES[1], [read])
+        real = Path.open
+
+        def beside(path, mode="r", *a, **k):
+            if mode == "a":
+                path.write_text(EDITED)
+            return real(path, mode, *a, **k)
+        with mock.patch.object(Path, "open", beside):
+            self.box.run("append_file", json.dumps({"path": NOTES[1], "content": "- sweep"}))
+        self.assertTrue(self.box.run("write_file", json.dumps(write(STALE)[1])).startswith("ERROR: not written. "))
+
+    def test_a_script_that_reads_a_file_for_the_first_time_may_rewrite_it(self):
+        for path in NOTES:
+            read, _, write = self.calls(path)
+            with self.subTest(path):
+                self.work(path, ([read], [write(STALE)], [read], [write(MERGED)]))
+                self.assertEqual(self.file.read_text(), MERGED)
+
+    def test_a_document_never_read_before_is_not_rewritten_unseen(self):
+        read, _, write = self.calls(NOTES[1])
+        self.assertTrue(self.work(NOTES[1], [read, write(STALE)])[-1].startswith("ERROR: not written. "))
+        self.assertEqual(self.file.read_text(), OLD)
+
+    def test_my_own_changes_in_one_answer_are_not_another_runs(self):
+        for path in NOTES:
+            read, _, write = self.calls(path)
+            add = ("append_file", {"path": path, "content": "- sweep"})
+            for step in ([read, add], [add, read], [write(MERGED), read]):
+                with self.subTest(path, step=[c[0] for c in step]):
+                    results = self.work(path, [read], step, [write(STALE)])
+                    self.assertTrue(results[-1].startswith("wrote"), results[-1])
+
+    def test_an_addition_keeps_the_edit(self):
+        read, other, _ = self.calls(NOTES[0])
+        self.work(NOTES[0], [read], [other], "edit", [read, ("append_file", {"path": NOTES[0], "content": "- sweep"})])
+        self.assertEqual(self.file.read_text(), EDITED + "- sweep\n")
+
+    def test_the_pages_of_a_long_document_read_in_one_answer(self):
+        read, other, _ = self.calls(NOTES[1])
+        page = ("read_file", {"path": NOTES[1], "offset": 5})
+        results = self.work(NOTES[1], [read], [other], "edit", [read, page])
+        self.assertEqual(results[-1], EDITED[5:])
+
+    def test_my_personality(self):
+        path = "self/personality.md"
+        read, other, _ = self.calls(path)
+        change = ("update_personality", {"layer": "tone", "text": "- plain words"})
+        results = self.work(path, [read], [other], "edit", [read, change], [read])
+        self.assertTrue(results[-2].startswith("ERROR: not written. "), results[-2])
+        self.assertEqual(self.file.read_text(), EDITED)
+
+
+if __name__ == "__main__":
+    unittest.main()

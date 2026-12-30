@@ -298,6 +298,7 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
         if pausing.requested():   # the operator opened a conversation: wait, then go on where I was
             pausing.activity(keep=True, phase="paused")
             pausing.wait_while_paused()
+            toolbox.paused_at = time.time_ns()
             last_call, repeats = None, 0   # what the same call returns may have changed
             if on_resume:
                 on_resume()
@@ -353,6 +354,7 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
             step -= 1
             pausing.activity(keep=True, phase="paused")
             pausing.wait_while_paused()
+            toolbox.paused_at = time.time_ns()
             last_call, repeats = None, 0   # what the same call returns may have changed
             if on_resume:
                 on_resume()
@@ -391,10 +393,13 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
             return ended("answer")
         stop = False
         overtaken = False
+        if toolbox.begin_step(len(reply.tool_calls), goes_on=reply.same_turn):
+            last_call, repeats = None, 0      # a write refused until I had seen the file: the same one may be right now
         for c in reply.tool_calls:
             if pausing.requested():   # 2026-12-18: seven calls of one step ran on for six minutes, the operator waiting
                 pausing.activity(keep=True, phase="paused")
                 pausing.wait_while_paused()
+                toolbox.paused_at = time.time_ns()
                 last_call, repeats = None, 0   # what the same call returns may have changed
                 overtaken = not last  # the last turn's calls (finish_cycle) have no later step to be asked again in
             if stuck and (not last or answer_on_repeat):    # every call needs an answer before the closing turn

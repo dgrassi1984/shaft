@@ -1160,6 +1160,7 @@ def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, 
             view.tool_end(name, args, not result.startswith("ERROR"), result)
         view.status("waiting for the model")
 
+    seen = dict(toolbox.docs_seen), dict(toolbox.read_at)
     if watch:
         view.writes_tracked()
     view.status("waiting for the model")
@@ -1179,4 +1180,6 @@ def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, 
         view.error(str(e))
     finally:
         plan.update(used_calls=used_calls(), used_s=round(time.monotonic() - began, 2))
+    toolbox.docs_seen, toolbox.read_at = seen      # this turn is dropped from the conversation, and what it read with it
+    toolbox.just_read, toolbox.told = {}, {}
     return None
