@@ -1277,6 +1277,11 @@ class Handler(BaseHTTPRequestHandler):
                 has_it()
                 events.put({"type": "status", "phase": "started"})
             procs.append(proc)
+            if cancelled.is_set():       # Stop came while it was launched, when there was nothing to signal yet
+                with contextlib.suppress(OSError):
+                    os.killpg(proc.pid, signal.SIGINT)
+                proc.stdin.close()
+                return
             proc.stdin.write(json.dumps(request))
             proc.stdin.close()
             try:

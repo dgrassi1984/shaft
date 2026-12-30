@@ -5,6 +5,7 @@ deleted, or with the API. The agent here is a real process speaking `answer --lo
 from __future__ import annotations
 
 import http.client
+import contextlib
 import json
 import os
 import shutil
@@ -1017,10 +1018,10 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
         self.assertTrue(wait_for(lambda: not runner.replying(self.name)))
         with runner.run_lock(self.name, wait=False, kind="live"):
             self.assertTrue(writing.alive())
-        writing.broker.calls = 42
+        writing.broker.new_reply.reset_mock()
         self.assertEqual(self.content(self.turn([{"role": "user", "content": "again"}], voice=False)),
                          f"pid {writing.proc.pid} turn 2: again")
-        self.assertEqual(writing.broker.calls, 0)
+        writing.broker.new_reply.assert_called_once_with(retry_plan=True)
         self.assertEqual(self.content(self.turn([{"role": "user", "content": "back to voice"}])),
                          f"pid {voice.proc.pid} turn 2: back to voice")
         rows = [json.loads(line) for line in (self.sup / api.REPLY_TIMINGS).read_text().splitlines()]
@@ -1043,6 +1044,35 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
         s.last -= api.TYPED_SESSION_IDLE_S + 1
         api.Handler.voice.sweep()
         self.assertFalse(s.alive())
+
+    def test_stop_while_a_typed_reply_is_launched_never_asks_it(self):
+        """Bug guarded: Stop pressed before the agent's process existed had nothing to signal, and the agent then
+        read the message and did the work."""
+        launching, gone, over, asked = threading.Event(), threading.Event(), threading.Event(), []
+
+        def left(handler):
+            if launching.is_set():
+                gone.set()
+            return gone.is_set()
+
+        def launch(name, kind, args, interactive, driver, **kw):
+            launching.set()
+            gone.wait(5)
+            time.sleep(0.3)                      # the handler has set `cancelled` by now
+            proc = base.FakeProc()
+            proc.pid = 4242
+            driver(proc)
+            asked.append(proc.stdin.kept)
+            over.set()
+            return 130
+
+        with mock.patch.object(api, "TYPED_SESSION_IDLE_S", 0), mock.patch.object(api, "run_agent", launch), \
+                mock.patch.object(api.Handler, "_client_gone", left), mock.patch.object(api.os, "killpg") as kill:
+            with contextlib.suppress(OSError, http.client.HTTPException, ValueError, IndexError):
+                self.turn([{"role": "user", "content": "hi"}], voice=False)
+            self.assertTrue(over.wait(10))
+        self.assertEqual(asked, [""])
+        kill.assert_called_once_with(4242, signal.SIGINT)
 
     def test_typed_reply_restarts_after_changes_and_pause(self):
         messages = [{"role": "user", "content": "hi"}]

@@ -2989,9 +2989,9 @@ class Warm:
                     self._end_process("it is stale" if self.alive() else "it had ended")
                 if self.proc is None:
                     self._start()
-                self.broker.calls = 0               # a reply's budget is a run's (BROKER_MAX_CALLS)
-                self.broker.threads_opened = 0
-                self.broker.turn = os.urandom(8).hex()   # a new operator turn: a draft of an earlier one may be sent
+                self.broker.new_reply(retry_plan=self.typed)      # a reply's limits are a run's
+                if self.typed and self.model:
+                    self.model.pop("fallback", None)              # an earlier reply's: this one asks the plan again
                 with self._sig:
                     self.current, self.stopped_at, self.sent_at = token, None, None
                     self.taken = self.signalled = False
