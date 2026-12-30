@@ -1593,13 +1593,16 @@ def _autosaved_path(name: str) -> Path:
 
 
 def _autosaved(name: str) -> dict[str, list]:
-    """The last autosaves written into each document: [`save_id`, what it dropped], the newest last. On disk, as the
-    answer that never arrived may be the one a restart cut off."""
+    """The last autosaves in each document: [`save_id`, what it dropped], the newest last. On disk, as the answer that
+    never arrived may be the one a restart cut off. A row that is not one is skipped: it must not stop a save."""
     try:
         kept = json.loads(_autosaved_path(name).read_text())
     except (OSError, ValueError):
         return {}
-    return kept if isinstance(kept, dict) else {}
+    if not isinstance(kept, dict):
+        return {}
+    return {path: [r for r in rows if isinstance(r, list) and len(r) == 2 and isinstance(r[1], list)]
+            for path, rows in kept.items() if isinstance(rows, list)}
 
 
 def _note_autosaved(name: str, path: str, save_id: str, dropped: list[str]) -> None:
@@ -1635,6 +1638,8 @@ def _autosave_doc(name: str, login: str, form: dict, path: str, written) -> tupl
         merged, dropped = docs.merge3(base, old.replace("\r\n", "\n"), mine)
         merged = merged.replace("\r", "\n")     # The CLI reads its input with universal newlines.
         if merged == old:
+            if save_id and mine != base:       # in already, and still known if the document is put back meanwhile
+                _note_autosaved(name, path, save_id, dropped)
             return "saved", path, old_sha, old, dropped
         ok, last = _set_doc(name, path, merged, old_sha)
         if ok:

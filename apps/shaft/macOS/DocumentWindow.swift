@@ -99,10 +99,13 @@ final class PageCloseDelegate: NSObject, NSWindowDelegate {
     // AppKit runs window delegate dispatch on the main thread, including Objective-C forwarding.
     nonisolated(unsafe) private weak var previous: (any NSWindowDelegate)?
     private let asks: PageGuard
+    /// The main window, whose tabs a quit asks on their own.
+    private let tabs: Bool
 
-    init(previous: (any NSWindowDelegate)?, asks: PageGuard) {
+    init(previous: (any NSWindowDelegate)?, asks: PageGuard, tabs: Bool = false) {
         self.previous = previous
         self.asks = asks
+        self.tabs = tabs
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -112,21 +115,19 @@ final class PageCloseDelegate: NSObject, NSWindowDelegate {
         return false
     }
 
-    /// The first document window that holds something.
-    private static func holding(but asked: Set<ObjectIdentifier> = []) -> (window: NSWindow, asks: PageGuard)? {
-        for window in NSApp.windows {
-            guard let page = window.delegate as? PageCloseDelegate, !asked.contains(ObjectIdentifier(window)),
-                  page.asks.holds() else { continue }
+    /// The document windows that hold something.
+    private static var windows: [(window: NSWindow, asks: PageGuard)] {
+        NSApp.windows.compactMap { window in
+            guard let page = window.delegate as? PageCloseDelegate, !page.tabs, page.asks.holds() else { return nil }
             return (window, page.asks)
         }
-        return nil
     }
-    static var holds: Bool { holding() != nil }
+    static var holding: [PageGuard] { windows.map(\.asks) }
 
     /// Before a quit: asks each document window that holds something, one after the other, as `MacTabs.leaveAll` does the
     /// tabs; `done` once all let go.
     static func leaveAll(asked: Set<ObjectIdentifier> = [], _ done: @escaping () -> Void) {
-        guard let next = holding(but: asked) else { return done() }
+        guard let next = windows.first(where: { !asked.contains(ObjectIdentifier($0.window)) }) else { return done() }
         next.window.makeKeyAndOrderFront(nil)
         next.asks.ask { leaveAll(asked: asked.union([ObjectIdentifier(next.window)]), done) }
     }

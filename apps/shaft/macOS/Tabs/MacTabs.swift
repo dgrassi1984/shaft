@@ -103,6 +103,7 @@ final class TabWorkspace {
     /// Every page that holds something has said it may go: set while `leaveAll` finishes.
     @ObservationIgnored private var letGo = false
     var holds: Bool { !letGo && guards.values.contains { $0.holds() } }
+    var holding: [PageGuard] { guards.values.filter { $0.holds() } }
 
     func shell(_ id: String, like home: ChatShell) -> ChatShell {
         if let known = shells[id] { return known }

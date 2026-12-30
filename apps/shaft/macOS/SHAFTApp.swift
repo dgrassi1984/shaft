@@ -325,6 +325,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// Every tab and window that held something has said it may go: set as the quit is asked again.
     private var pagesLetGo = false
 
+    private var holding: [PageGuard] {
+        (state.store == nil ? [] : state.tabs.holding) + PageCloseDelegate.holding
+    }
+
+    /// Asks every page that holds something, then quits. One that let go could be typed in while the next was asked: all
+    /// are closed to typing at the end, and asked again if one holds something new.
+    private func leavePages() {
+        let quit = { [self] in
+            _ = Task {
+                let pages = holding
+                for page in pages {
+                    guard await page.settle?() == false else { continue }
+                    pages.forEach { $0.reopen?() }
+                    return leavePages()
+                }
+                pagesLetGo = true                               // a page still in Edit holds, whatever it has said
+                NSApp.terminate(nil)
+                pagesLetGo = false
+                pages.forEach { $0.reopen?() }                  // still here: the quit was stopped elsewhere
+            }
+        }
+        if state.store == nil { return PageCloseDelegate.leaveAll(quit) }
+        state.tabs.leaveAll { PageCloseDelegate.leaveAll(quit) }
+    }
+
     /// Quitting while recording finishes the meeting's file first (review 2026-11-27: a quit left an .m4a without its
     /// index, which no decoder opens); it is sent at the next launch. The window and the menu bar say a recording is
     /// running; a Sparkle update relaunch also comes here.
@@ -342,14 +367,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         // Text not saved, suggestions not sent: their tabs and windows are asked first, and the quit goes on once they
         // let go.
-        if !pagesLetGo, state.tabs.holds || PageCloseDelegate.holds, state.store != nil {
-            state.tabs.leaveAll {
-                PageCloseDelegate.leaveAll { [self] in
-                    pagesLetGo = true                           // a page still in Edit holds, whatever it has said
-                    NSApp.terminate(nil)
-                    pagesLetGo = false                          // still here: the quit was stopped elsewhere
-                }
-            }
+        if !pagesLetGo, !holding.isEmpty {
+            leavePages()
             return .terminateCancel
         }
         MainActor.assumeIsolated {

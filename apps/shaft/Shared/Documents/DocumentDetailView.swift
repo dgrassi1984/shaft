@@ -53,6 +53,8 @@ struct DocumentDetailView: View {
     @State private var deleting = false
     /// The tab closing with suggestions not sent yet: what goes on once they are let go.
     @State private var leaving: PendingLeave?
+    /// "Close anyway" chosen: what could not be saved goes with the page.
+    @State private var givenUp = false
     @State private var showResolved = false
     @State private var history = false
     @State private var confirmAcceptAll = false
@@ -322,10 +324,14 @@ struct DocumentDetailView: View {
         .onAppear {
             pageGuard?.leave = leave
             pageGuard?.holds = { mode != .view || editing || composing != nil || bridge?.holdsTyping?() == true }
+            pageGuard?.settle = settle
+            pageGuard?.reopen = { bridge?.reopenEdit?() }
         }
         .onDisappear {
             pageGuard?.leave = nil
             pageGuard?.holds = { false }
+            pageGuard?.settle = nil
+            pageGuard?.reopen = nil
         }
         .confirmationDialog(leaving?.unsaved == nil ? "Drop your suggestions on \(path)?"
                                                     : "Close \(path) before your last changes are saved?",
@@ -334,7 +340,7 @@ struct DocumentDetailView: View {
             Button(leaving?.unsaved == nil ? "Discard suggestions" : "Close anyway", role: .destructive) {
                 let next = leaving
                 leaving = nil
-                if next?.unsaved == nil { bridge?.discard() }
+                if next?.unsaved == nil { bridge?.discard() } else { givenUp = true }
                 next?.action()
             }
         } message: {
@@ -621,6 +627,7 @@ struct DocumentDetailView: View {
     private func leave(_ action: @escaping () -> Void) {
         // A comment or the Markdown being written in a sheet: the sheet is answered first.
         guard composing == nil, !editing else { return NSSound.beep() }
+        givenUp = false
         Task {
             // What Edit left behind is on its way in, not suggestions, until the page opens in Suggest.
             if mode == .suggest, bridge?.holdsTyping?() != true, await bridge?.holdsSuggestions() == true {
@@ -632,6 +639,14 @@ struct DocumentDetailView: View {
                 bridge?.reopenEdit?()                           // still here: the quit it was asked for did not go on
             }
         }
+    }
+
+    /// Before a quit goes on: another page may have been asked for a while, and this one typed in meanwhile.
+    private func settle() async -> Bool {
+        if givenUp { return true }
+        guard composing == nil, !editing else { return false }
+        if mode == .suggest, bridge?.holdsTyping?() != true { return await bridge?.holdsSuggestions() != true }
+        return await bridge?.finishSaving?() == nil
     }
     #endif
 

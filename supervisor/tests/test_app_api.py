@@ -2368,6 +2368,15 @@ class DocsTest(AppTest):
         # Another save since, or a restart (nothing is kept in memory), and it is still known.
         self.assertEqual(self.get(url, method="POST", data=form)["text"], mine)
         self.assertEqual(len(self.ran), 2)
+        # One that found its text there already is known too, once the document is put back.
+        same = {**form, "save_id": "three"}
+        self.get(url, method="POST", data=same)
+        self.doc("plan.md", base)
+        self.assertEqual(self.get(url, method="POST", data=same)["text"], base)
+        # A broken record stops no save.
+        from supervisor import web
+        web._autosaved_path("wisp").write_text('{"plan.md": [["one"], null, ["two", 3]]}')
+        self.assertEqual(self.get(url, method="POST", data={**form, "save_id": "four"})["text"], mine)
 
     def test_autosave_reports_conflicts_and_refuses_to_create(self):
         url = "/app/v1/docs/wisp/save"
