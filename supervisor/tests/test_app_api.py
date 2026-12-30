@@ -2378,6 +2378,23 @@ class DocsTest(AppTest):
         web._autosaved_path("wisp").write_text('{"plan.md": [["one"], null, ["two", 3]]}')
         self.assertEqual(self.get(url, method="POST", data={**form, "save_id": "four"})["text"], mine)
 
+    def test_a_save_asked_about_is_in_or_never_goes_in(self):
+        """The bug: a change undone before its lost save was sent again still went in, over what the instance wrote."""
+        url = "/app/v1/docs/wisp/save"
+        self.doc("plan.md", "red\n")
+        form = {"path": "plan.md", "base": "red\n", "text": "blue\n", "save_id": "one"}
+        asks = {**form, "text": "red\n"}
+        self.doc("plan.md", "green\n")
+        for _ in range(2):                          # its own answer may be lost too
+            got = self.get(url, method="POST", data=asks)
+            self.assertEqual((got["known"], got["text"]), (False, "green\n"))
+        self.assertEqual(self.get(url, method="POST", data=form)["text"], "green\n")   # late, after all
+        self.assertEqual(self.ran, [])
+        self.doc("plan.md", "red\n")
+        self.assertNotIn("known", self.get(url, method="POST", data={**form, "save_id": "two"}))
+        got = self.get(url, method="POST", data={**asks, "save_id": "two"})
+        self.assertEqual((got["known"], got["text"]), (True, "blue\n"))
+
     def test_autosave_reports_conflicts_and_refuses_to_create(self):
         url = "/app/v1/docs/wisp/save"
         form = {"path": "plan.md", "base": "red\n", "text": "green\n"}

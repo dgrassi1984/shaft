@@ -52,8 +52,9 @@ public final class DocumentAutosaver {
     @ObservationIgnored private var known: Set<String>
     /// The last version told (`remote`) that is taken in.
     @ObservationIgnored private var settled: String
-    /// The text of a save with no answer: it may be in. It is sent again as it was, before anything typed since: that,
-    /// told from the old base, would bring its words in twice.
+    /// The text of a save with no answer: it may be in, and what was typed since, told from the old base, would then bring
+    /// its words in twice. Sent again as it was; with something else to save by then, the server is first asked whether it
+    /// is in (its id, with nothing changed), and one that is not no longer counts.
     @ObservationIgnored private var unanswered: (text: String, id: String)?
     @ObservationIgnored private var dropping = false
     /// A newer version is being put into the editor, and the one that came meanwhile.
@@ -187,8 +188,9 @@ public final class DocumentAutosaver {
             let behind = missed.flatMap { knows($0) ? nil : $0 }
             missed = behind
             // With nothing typed, the text it was made from: the server changes nothing, and says what it holds.
-            guard let text = unanswered?.text ?? typed ?? (behind == nil ? nil : base) else { return }
-            let id = unanswered?.id ?? UUID().uuidString
+            let asks = unanswered.map { $0.text != (pending ?? saved) } ?? false
+            guard let text = asks ? base : unanswered?.text ?? typed ?? (behind == nil ? nil : base) else { return }
+            let id = unanswered?.id ?? (text == base ? "" : UUID().uuidString)
             status = .saving
             let answer: DocAutosaveResponse
             do {
@@ -200,6 +202,7 @@ public final class DocumentAutosaver {
                 // tried again on its own.
                 if let status = failure?.status, (400..<500).contains(status) {
                     unanswered = nil
+                    if hasUnsaved, pending != text, !asks { continue }
                     return
                 }
                 if text != base { unanswered = (text, id) }
@@ -208,6 +211,20 @@ public final class DocumentAutosaver {
                 continue
             }
             if dropping { return }
+            if asks, let sent = unanswered {
+                unanswered = nil
+                let mine = pending ?? saved
+                if answer.known { base = sent.text }            // it is in: what was typed since is told from it
+                saved = answer.text
+                sha = answer.sha
+                known.insert(answer.sha)
+                conflicts += answer.conflicts
+                dropped += answer.dropped
+                pending = mine == saved ? nil : mine
+                if mine == saved { base = mine }
+                status = .saved(merged: false)
+                continue
+            }
             unanswered = nil
             if let behind {                                     // it was there before this was asked: it is in the answer
                 known.insert(behind)

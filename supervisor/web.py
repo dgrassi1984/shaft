@@ -1593,7 +1593,8 @@ def _autosaved_path(name: str) -> Path:
 
 
 def _autosaved(name: str) -> dict[str, list]:
-    """The last autosaves in each document: [`save_id`, what it dropped], the newest last. On disk, as the answer that
+    """The last autosaves in each document: [`save_id`, what it dropped], the newest last; null for one that was asked
+    about before it came, and is not to go in any more. On disk, as the answer that
     never arrived may be the one a restart cut off. A row that is not one is skipped: it must not stop a save."""
     try:
         kept = json.loads(_autosaved_path(name).read_text())
@@ -1601,11 +1602,11 @@ def _autosaved(name: str) -> dict[str, list]:
         return {}
     if not isinstance(kept, dict):
         return {}
-    return {path: [r for r in rows if isinstance(r, list) and len(r) == 2 and isinstance(r[1], list)]
+    return {path: [r for r in rows if isinstance(r, list) and len(r) == 2 and isinstance(r[1], list | None)]
             for path, rows in kept.items() if isinstance(rows, list)}
 
 
-def _note_autosaved(name: str, path: str, save_id: str, dropped: list[str]) -> None:
+def _note_autosaved(name: str, path: str, save_id: str, dropped: list[str] | None) -> None:
     from . import order
     kept = _autosaved(name)
     kept[path] = [*kept.get(path, []), [save_id, dropped]][-_AUTOSAVED_KEPT:]
@@ -1617,7 +1618,8 @@ def _note_autosaved(name: str, path: str, save_id: str, dropped: list[str]) -> N
 
 def autosave_doc(name: str, login: str, form: dict, written=None) -> tuple[str, str, str, str, list[str]]:
     """Merge into an existing document, retrying the compare-and-set if the instance writes first. One sent again with
-    its `save_id`, as its answer never arrived, is in already: merged twice, its words could be there twice."""
+    its `save_id`, as its answer never arrived, is in already: merged twice, its words could be there twice. A `save_id` with `text` as
+    `base` only asks whether that save is in (`form["known"]` says); one that is not never goes in, should it still come."""
     from . import core, docs
     path = docs._rel(_doc_save_path(form))
     with core.config_lock(_autosaved_path(name)):
@@ -1633,12 +1635,18 @@ def _autosave_doc(name: str, login: str, form: dict, path: str, written) -> tupl
         old, old_sha = docs.read(name, path)
         if old is None:
             raise _doc_save_refused(name, path, mine, old_sha, f"notes/docs/{path} is not there (any more)")
-        if save_id and (was := next((d for i, d in _autosaved(name).get(path, []) if i == save_id), None)) is not None:
-            return "saved", path, old_sha, old, was
+        if save_id:
+            was = [dropped for i, dropped in _autosaved(name).get(path, []) if i == save_id]
+            if mine == base:
+                form["known"] = bool(was) and was[0] is not None
+                if not was:
+                    _note_autosaved(name, path, save_id, None)
+            if was or mine == base:
+                return "saved", path, old_sha, old, (was and was[0]) or []
         merged, dropped = docs.merge3(base, old.replace("\r\n", "\n"), mine)
         merged = merged.replace("\r", "\n")     # The CLI reads its input with universal newlines.
         if merged == old:
-            if save_id and mine != base:       # in already, and still known if the document is put back meanwhile
+            if save_id:                        # in already, and still known if the document is put back meanwhile
                 _note_autosaved(name, path, save_id, dropped)
             return "saved", path, old_sha, old, dropped
         ok, last = _set_doc(name, path, merged, old_sha)
