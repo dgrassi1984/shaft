@@ -350,6 +350,18 @@ class SpeechToneTest(test_speech.SpeechTest):
         self.fake.release.set()
         self.assertEqual([b["text"] for b in self.fake.bodies], ["Va bene,"])
 
+    def test_a_tone_change_does_not_wait_for_the_first_loud_sound(self):
+        """Bug guarded: the quiet start of a sentence in a new tone was held back, and its first sound came later."""
+        voices.assign("example", "it", GIOVANNI, "operator")
+        self.fake.release.clear()                   # only the first, silent bytes have arrived
+        self.fake.rates, self.fake.audios = [1000], [bytes(400) + struct.pack("<f", .5)]
+        text = tones.Reader("example").feed("Va bene. [tone: happy] Che bello.")
+        response = self.post(text.split(". ")[1], GIOVANNI)
+        self.assertEqual(set(next(response.stream)), {0})
+        self.assertFalse(self.fake.release.is_set())
+        self.fake.release.set()
+        self.assertIn(struct.pack("<h", 16383), b"".join(response.stream))
+
     def test_a_stretch_said_in_silence_is_asked_for_again(self):
         """Bug guarded: ZONOS gave only silence for "Aspetta" one time in eight, and the word was never heard."""
         voices.assign("example", "it", GIOVANNI, "operator")

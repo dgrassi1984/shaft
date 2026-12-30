@@ -974,7 +974,8 @@ later has no tone. The latest reply that has a sentence decides: said happily on
 
 ZONOS says each sentence on its own, and two in a row can differ by 10 dB. `supervisor/loudness.py` brings each one near
 the same volume while it streams, with or without emotion. The first sentence of a
-reply is never held back for it. A later one, asked for while another plays, is listened to for up to 0.3 seconds first.
+reply is never held back for it. A later one, asked for while another plays, is listened to for up to 0.3 seconds first,
+and so are the words after a pause, while the pause lasts.
 
 The voice stays the one chosen in the instance's voice settings, where the voices that can do this are marked. With any
 other voice the instance is not told about tones and every sentence is neutral. **Emotion in the voice**, in the same

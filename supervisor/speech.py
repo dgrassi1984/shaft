@@ -915,7 +915,7 @@ class Zonos(Manager):
                         previous_rate = rate
                         level = Leveler(rate, after_pause or bool(said and said.later))
                         pause = SegmentPause(rate, i == 0, i == len(stretches) - 1)
-                        pause.marked(rate, after_pause, kind, bool(lead))
+                        pause.marked(rate, after_pause, kind, bool(lead and said.before))
                         tail = b""
                         while raw := response.read1(65536):
                             if done.is_set():   # closing the connection stops this generation
