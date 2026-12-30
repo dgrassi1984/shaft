@@ -62,6 +62,16 @@ class LateWritersTest(unittest.TestCase):
         t.start()
         return t
 
+    def stopping(self) -> None:
+        self.addCleanup(setattr, broker, "closing", False)
+        broker.closing = True
+
+    def settles(self) -> list:
+        """A reply that ends now: what is appended when it goes on to its settle."""
+        done: list = []
+        threading.Thread(target=lambda: done.append(runner._end_calls("kiln", self.root, self.b)), daemon=True).start()
+        return done
+
     @unittest.skipUnless(sys.platform == "darwin" and Path(sandbox.SANDBOX_EXEC).exists(), "macOS sandbox-exec")
     def test_a_command_still_running_ends_with_the_reply_and_the_instance_is_told(self):
         """Bug guarded: the command wrote for up to 300 s after the reply that asked for it."""
@@ -245,6 +255,8 @@ class LateWritersTest(unittest.TestCase):
         self.assertTrue(wait_for(lambda: (self.root / "notes/started").exists()))
         proc = next(iter(self.b._going))
         at = time.monotonic()
+        self.stopping()
+        settled = self.settles()
         runner.end_all_runs()                        # what the API does on SIGTERM (_trap_runs)
         self.assertLess(time.monotonic() - at, 4.5)  # launchd waits 5 s, and it ignored SIGTERM
         self.assertIsNotNone(proc.wait(10))
@@ -255,6 +267,22 @@ class LateWritersTest(unittest.TestCase):
         self.asked(lambda: self.b._run("echo > notes/late")).join(20)      # its agent has a moment left to ask for more
         self.assertIsInstance(self.answers[-1], broker.Late)
         self.assertFalse((self.root / "notes/late").exists())
+        self.assertEqual(settled, [])                # its reply's thread waits for the end of the process
+        broker.closing = False
+        self.assertTrue(wait_for(lambda: settled))
+        self.assertEqual((self.root / "memory/journal.md").read_text(), journal)     # said once
+
+    def test_an_agent_that_starts_as_the_service_stops_does_not_go_on(self):
+        """Bug guarded (review): launched after the stop had looked at what there was, it outlived the service."""
+        self.stopping()
+        with mock.patch.object(runner.subprocess, "Popen") as popen:
+            t = threading.Thread(target=runner._popen, args=(["/bin/sleep", "60"], self.root, {}), daemon=True)
+            t.start()
+            t.join(0.3)
+            popen.assert_not_called()
+            broker.closing = False
+            t.join(10)
+            popen.assert_called_once()
 
     def test_commands_that_cannot_be_killed_share_one_limit(self):
         """Bug guarded: each one stuck in the kernel added 10 s to the end of the reply."""

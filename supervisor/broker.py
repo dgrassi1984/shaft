@@ -739,14 +739,27 @@ class Late(RuntimeError):
 
 
 _late = threading.RLock()       # held to start a command or write what is gated, and to end them all (Broker.end_calls)
+closing = False                 # this process is being stopped (runner._trap_runs)
 _open: weakref.WeakSet = weakref.WeakSet()      # the brokers at work in this process (close_all)
 _asked_in: contextvars.ContextVar[int | None] = contextvars.ContextVar("asked_in", default=None)   # Broker.era of a call
 
 
 def close_all() -> list[tuple]:
-    """Broker.close_calls for every broker at work in this process: (broker, what it had going) for each that had."""
-    with _late:
-        return [(b, going) for b in list(_open) if (going := b.close_calls())]
+    """For a process that is being stopped (`closing` is set: no broker starts or writes anything more): (broker, what it
+    had going) for each that had. The caller ends that and says it. The lock is not waited for long: launchd is not."""
+    held = _late.acquire(timeout=1)
+    try:
+        found = []
+        for b in list(_open):
+            going = {**b.__dict__.get("_going", {}), **b.__dict__.get("_ending", {})}
+            for k in ("_going", "_ending"):
+                b.__dict__.get(k, {}).clear()
+            if going:
+                found.append((b, going))
+        return found
+    finally:
+        if held:
+            _late.release()
 
 
 def _gchat_capped(result: dict) -> dict:
@@ -2217,11 +2230,10 @@ class Broker:
         return self.server.server_address[1] if self.server else 0
 
     era = 0                     # one more at each end of a reply or run (end_calls)
-    closing = False             # the process is being stopped (close_calls)
 
     def _over(self) -> bool:
         """Whether the reply or run this call is for has ended, or this process is ending."""
-        return self.closing or (era := _asked_in.get()) is not None and era != self.era
+        return closing or (era := _asked_in.get()) is not None and era != self.era
 
     @contextlib.contextmanager
     def _still_asked(self, done=None):
@@ -2239,32 +2251,31 @@ class Broker:
         up to 300 s, and it is this process's child, not the agent's: it wrote the instance's code while the next run's
         gate tested it, and that newer version was put back (runner._check_kept, _put_back). A command is stopped, never
         waited for: the operator's next message is waiting. A coding handoff goes on, and applies nothing."""
+        self._stop_going()
+        with _late:
+            ending = self.__dict__.setdefault("_ending", {})
+            left = list(ending.values())
+            ending.clear()
+        return left
+
+    def _stop_going(self) -> None:
+        """What was going on is in `_ending` until somebody says it: end_calls, or close_all as the process ends."""
         from . import gate
         with _late:
             self.era += 1
-            going = self.__dict__.setdefault("_going", {})
-            ended = self.__dict__.setdefault("_ended", [])
-            commands = {p: what for p, what in going.items() if isinstance(p, subprocess.Popen)}
-            for key in [k for k in going if k not in commands]:
-                ended.append(going.pop(key))
-        # One limit for all of them. Each is known until it is gone: interrupted here, `stop` ends the rest.
-        if commands and (left := gate.stop_groups(commands)):
+            going, ending = (self.__dict__.setdefault(k, {}) for k in ("_going", "_ending"))
+            ending.update(going)
+            going.clear()
+            commands = [p for p in ending if isinstance(p, subprocess.Popen)]
+        if not commands:
+            return
+        left = gate.stop_groups(commands)            # one limit for all; interrupted here, the next call ends the rest
+        if left:
             core.log(f"{self.name}: {len(left)} command(s) killed, but not gone yet")
         with _late:
-            for p, what in commands.items():
-                going.pop(p, None)
-                ended.append(what)
-            self._ended = []
-        return ended
-
-    def close_calls(self) -> dict:
-        """The process is being stopped: nothing more starts here or is written. What was going on, for its caller to end
-        and to say (runner._end_all)."""
-        with _late:
-            self.closing = True
-            going = dict(self.__dict__.get("_going", {}))
-            self.__dict__.get("_going", {}).clear()
-        return going
+            for p in commands:                       # never signalled again: its number may be another process's by then
+                if p in ending:
+                    ending[object()] = ending.pop(p)
 
     @contextlib.contextmanager
     def _goes_on(self, key, what: str):
@@ -2279,7 +2290,7 @@ class Broker:
                 going.pop(key, None)
 
     def stop(self) -> None:
-        self._ended = self.end_calls()               # said by the settle that follows
+        self._stop_going()                           # said by the settle that follows
         if (stop := getattr(self, "_ledger_stop", None)) is not None:
             stop.set()
             self._ledger_stop = None
@@ -3948,7 +3959,7 @@ class Broker:
             resource.setrlimit(resource.RLIMIT_CPU, (timeout_s + 5, timeout_s + 5))
             resource.setrlimit(resource.RLIMIT_FSIZE, (RUN_MAX_FILE_BYTES, RUN_MAX_FILE_BYTES))
 
-        shown = redact.scrub(" ".join(command.split()), self._log_values())[0]     # whole, as half a secret is not known as one
+        shown = " ".join(redact.scrub(command, self._log_values())[0].split())     # as it was: half a secret is not known as one
         started = time.monotonic()
         going = contextlib.ExitStack()
         try:
