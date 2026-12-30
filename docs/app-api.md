@@ -748,7 +748,7 @@ ISO timestamp when applied, or null in other states. `said` is the outcome text,
 
 `mail_draft`: `{state, account, from, to, cc, bcc, subject, text, formatted, attachments: [{name, size}], version, max, url,
 sent, how, reply}`. `state` is `pending` (editable while the item is `open`), `sent` (`sent`: ISO local time; `how`: `card`, or
-`gmail` when it was sent there), `gone` (no longer in Gmail's Drafts: sent or deleted there), `replaced` (the instance wrote it again: a newer card follows),
+`gmail` when it was sent there), `gone` (absent from Gmail's Drafts, with no confirmed send), `replaced` (the instance wrote it again: a newer card follows),
 `discarded` (Don't send: it stays in Gmail's Drafts, with any edits saved there) or `failed`. `reply` is true when the
 draft is a reply to a thread, false otherwise. Older servers omit `reply` and leave the original draft on Don't send.
 `from`, `to`, `cc` and `bcc` are one line each, as the
@@ -1040,6 +1040,11 @@ gone out, and a second Send checks first), with `fix` (§1.5) when a login or a 
 `mail` or with matching version and fields settles without calling Gmail unless a send or save answer was lost. Then it
 checks Gmail first, reports if the draft already went out, returns `409 changed` for a newer version, and propagates
 any check error.
+
+After a lost Send answer, if the draft is gone, SHAFT checks Gmail's Sent for matching To, Cc, Bcc, subject, text,
+links and remote image addresses, and attachment names and contents, including inline images. Without a match,
+including when Gmail's copy lacks a Bcc, the outcome is unconfirmed. The card closes as `gone`, and Send returns
+`409 not_sent` with that explanation.
 
 Don't send with edits checks the grant and Gmail's version before saving. It allows empty recipients and updates the
 card's version and link. When Don't send closes the card, the instance is told what changed in the draft, including Bcc
