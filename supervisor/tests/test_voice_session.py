@@ -796,6 +796,7 @@ class TypedPreparationTest(WarmFixture, unittest.TestCase):
         for target, attr, value in ((api, "TALKS", self.sup / "api_talks.json"), (core, "SUP_DIR", self.sup),
                                     (api, "SUP_DIR", self.sup), (api, "paused", lambda n: False),
                                     (api, "instance_names", lambda: [self.name]), (api, "log", self.logged.append),
+                                    (runner, "instance_config", lambda n: {}),
                                     (api, "instance_root", lambda n: self.root)):
             self.enterContext(mock.patch.object(target, attr, value))
         self.handler = h = object.__new__(api.Handler)
@@ -904,6 +905,33 @@ class TypedPreparationTest(WarmFixture, unittest.TestCase):
             autonomy.wake(self.name)                             # it ended meanwhile: the wake was lost (review)
             self.assertEqual([call.kwargs["wait_lock"] for call in run.call_args_list], [False, False])
 
+    def test_a_preparation_never_waits_for_the_local_model(self):
+        """Bug guarded (review): it loaded the local model, up to 300 s with the instance held and no way to stop it."""
+        self.code["shaft/talk.py"] += runner.TYPED_PREPARE
+        service = f"http://127.0.0.1:{api.localmodel.PORT}/v1"
+        with mock.patch.object(runner, "instance_config", return_value={"LLM_BASE_URL": service}):
+            self.assertIn("local model", self.typed_prepare()["why"])
+        with mock.patch("supervisor.chatmodel.env", return_value={"LLM_BASE_URL": service}):
+            self.assertTrue(api.Handler._on_local_model(self.name, {"model": "example"}))
+        with mock.patch.object(runner, "instance_config", return_value={"LLM_BASE_URL": service}), \
+                mock.patch("supervisor.chatmodel.env", return_value={"LLM_BASE_URL": "broker"}):
+            self.assertFalse(api.Handler._on_local_model(self.name, {"model": "example"}))      # this chat's own model
+        self.assertFalse(self.launched)
+
+    def test_a_preparation_is_no_reply_and_does_not_refuse_a_wake(self):
+        """Bug guarded (review): a message's wake was refused, and a restart put off, for a reply nobody had asked for."""
+        from supervisor import autonomy
+        with runner.run_lock(self.name, wait=False, kind=f"{runner.PREPARING_TYPED}api-test"):
+            self.assertFalse(runner.reply_running(self.name))
+            with mock.patch.object(autonomy.subprocess, "Popen") as start, mock.patch.object(autonomy, "log"), \
+                    mock.patch.object(autonomy, "SUP_DIR", self.sup), mock.patch.object(autonomy, "paused", return_value=False):
+                self.assertIn("started", autonomy.start_wake(self.name))
+            start.assert_called_once()
+        with runner.run_lock(self.name, wait=False, kind="api"):
+            self.assertTrue(runner.reply_running(self.name))
+            with mock.patch.object(autonomy, "paused", return_value=False), self.assertRaises(RuntimeError):
+                autonomy.start_wake(self.name)
+
     def hung_preparation(self) -> threading.Thread:
         self.code["shaft/talk.py"] += runner.TYPED_PREPARE
         hold = self.root / ".tmp/hold-warm"
@@ -926,8 +954,9 @@ class TypedPreparationTest(WarmFixture, unittest.TestCase):
 
     def test_a_preparation_that_hangs_lets_the_instance_go(self):
         """Bug guarded (review): it held the run lock for a whole cycle's budget, 40 minutes, with nobody waiting."""
-        with mock.patch.object(runner, "WARM_PREPARE_MAX_S", 1):
+        with mock.patch.object(runner, "WARM_PREPARE_MAX_S", 1), mock.patch.object(runner, "journal_note") as note:
             self.hung_preparation().join(15)
+            note.assert_not_called()                             # no run of the instance's own was stopped
             self.assertIsNone(runner.busy_with(self.name))
         self.assertTrue(all(s.prepared_at is None for s in api.Handler.voice.sessions.values()))
 

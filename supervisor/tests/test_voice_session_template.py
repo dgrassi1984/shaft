@@ -42,7 +42,8 @@ def cycle_in_the_pause(root: Path, state: State) -> None:
 
 
 def two_turns(held: dict | None, pause=cycle_in_the_pause, orders: list[str] | None = None,
-              again: list[dict] | None = None, first: str = "Sunny.", spoken: bool = True) -> tuple[list[dict], list[dict]]:
+              again: list[dict] | None = None, first: str = "Sunny.", spoken: bool = True,
+              before=None) -> tuple[list[dict], list[dict]]:
     """Two spoken turns of one conversation, with `pause` changing the instance between them (by default a cycle's
     journal entry and an inbox message). Returns (the model request bodies, the talk episodes). held=None: two one-reply
     processes, as cold. `orders`: the standing orders the supervisor's record_order tool shows (a fake broker)."""
@@ -65,6 +66,8 @@ def two_turns(held: dict | None, pause=cycle_in_the_pause, orders: list[str] | N
         fake = FakeLLM([{"content": first}, {"content": "Cloudy."}])
         stack.callback(fake.close)
         client = Client(fake.url, "m", "", 30, root / "usage.jsonl")
+        if before is not None:
+            before(cfg, state)
         talk.answer(cfg, state, client, {**request(ASKED), "voice": spoken}, held)
         pause(root, state)                         # the instance is free between turns: a cycle, the operator
         talk.answer(cfg, state, client, {**request(again or AGAIN), "voice": spoken}, held)
@@ -98,6 +101,21 @@ class WarmPromptTest(unittest.TestCase):
         self.assertEqual([(e["role"], e["content"]) for e in episodes if e["role"] == "user"],
                          [("user", "Weather in Rome?"), ("user", "And tomorrow?")])   # the operator's words only
         self.assertTrue(all(e.get("voice") is True for e in episodes))
+
+    def test_the_first_reply_after_a_preparation_hears_what_a_cycle_wrote_in_between(self):
+        """Bug guarded (review): the prepared prompt had the old journal, and the first reply told only the new titles."""
+        for spoken in (True, False):
+            held = {}
+
+            def prepared_then_a_cycle(cfg, state):
+                held.update(talk.prepare(cfg, state, {**request([]), "voice": spoken}, held))
+                cycle_in_the_pause(state.root, state)
+            bodies, _ = two_turns(held, before=prepared_then_a_cycle, spoken=spoken)
+            first, second = (b["messages"][-1]["content"] for b in bodies)
+            self.assertNotIn("ORCHARD-NOTE", bodies[0]["messages"][0]["content"])
+            self.assertIn("ORCHARD-NOTE", first)
+            self.assertIn("20261109-101500-from-wisp.md", first)
+            self.assertEqual(second.count("ORCHARD-NOTE"), 1)    # the second cycle's own entry
 
     def test_one_reply_per_process_still_builds_its_prompt_each_time(self):
         """Control for the test above, and bug guarded: the warm mode leaking into the one-reply path (typed turns,
