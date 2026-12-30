@@ -42,7 +42,7 @@ def cycle_in_the_pause(root: Path, state: State) -> None:
 
 
 def two_turns(held: dict | None, pause=cycle_in_the_pause, orders: list[str] | None = None,
-              again: list[dict] | None = None, first: str = "Sunny.") -> tuple[list[dict], list[dict]]:
+              again: list[dict] | None = None, first: str = "Sunny.", spoken: bool = True) -> tuple[list[dict], list[dict]]:
     """Two spoken turns of one conversation, with `pause` changing the instance between them (by default a cycle's
     journal entry and an inbox message). Returns (the model request bodies, the talk episodes). held=None: two one-reply
     processes, as cold. `orders`: the standing orders the supervisor's record_order tool shows (a fake broker)."""
@@ -65,9 +65,9 @@ def two_turns(held: dict | None, pause=cycle_in_the_pause, orders: list[str] | N
         fake = FakeLLM([{"content": first}, {"content": "Cloudy."}])
         stack.callback(fake.close)
         client = Client(fake.url, "m", "", 30, root / "usage.jsonl")
-        talk.answer(cfg, state, client, request(ASKED), held)
+        talk.answer(cfg, state, client, {**request(ASKED), "voice": spoken}, held)
         pause(root, state)                         # the instance is free between turns: a cycle, the operator
-        talk.answer(cfg, state, client, request(again or AGAIN), held)
+        talk.answer(cfg, state, client, {**request(again or AGAIN), "voice": spoken}, held)
         episodes = [json.loads(line) for p in sorted(state.episodes_dir.glob("*.jsonl"))
                     for line in p.read_text().splitlines()]
         return fake.requests, [e for e in episodes if e.get("kind") == "talk"]
