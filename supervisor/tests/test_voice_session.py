@@ -398,6 +398,22 @@ class WarmRunTest(WarmFixture, unittest.TestCase):
         self.assertTrue(wait_for(lambda: not alive(old)))
         self.assertEqual(keeper.sessions, {})
 
+    def test_a_change_during_the_launch_undone_later_is_seen(self):
+        """Bug guarded (review): a launch can wait minutes for the local model. A folder shared in that wait and taken
+        back later was in the process, while what was compared had been read before the wait."""
+        folder = [{"label": "work", "path": str(self.tmp)}]
+        launch = runner._launch
+
+        def slow(*args, **kw):
+            runner.core._update_tool_settings(self.name, shared=folder)
+            return launch(*args, **kw)
+        s = self.warm()
+        with mock.patch.object(runner, "_launch", slow):
+            self.ask(s, "hello")
+        self.assertFalse(s.access_changed())
+        self.assert_next_reply_starts_a_new_process(
+            s, lambda: runner.core._update_tool_settings(self.name, shared=None))
+
     def test_settings_that_cannot_be_read_are_not_taken_for_none(self):
         """Bug guarded: an unreadable settings file read as empty, which is every tool switched on, for the process
         started in place of the kept one."""

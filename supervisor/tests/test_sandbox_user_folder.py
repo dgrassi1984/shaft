@@ -20,7 +20,7 @@ class UserFolderLookupTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / ".git").mkdir()
-            broker = mock.Mock(port=1234, shared=None, env_root=None, token="test")
+            broker = mock.Mock(port=1234, shared=None, unreadable="", env_root=None, token="test")
             broker.gdrive_env.return_value = ""
             broker.mail_env.return_value = ""
             broker.calendar_env.return_value = ""

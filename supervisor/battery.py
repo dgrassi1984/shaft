@@ -399,8 +399,9 @@ def _exam(label: str, root: Path, broker: Broker, task: dict, until: float | Non
     if localmodel.is_service(config_values(safe_read(root, "config.env", "")).get("LLM_BASE_URL", "")):
         localmodel.ensure(f"{label}'s exam")   # it runs only while used (localmodel.py)
     prof = base() / f"{label}.sb"
-    from .runner import RunRefused, _refused
+    from .runner import RunRefused, _refused, check_settings
     try:
+        check_settings(broker)
         prof.write_text(sandbox.profile(root, HOME, LLM_PORTS + [EMBED_PORT, broker.port, broker.egress.port],
                                         env_root=broker.env_root))   # its own Python environment, read-only
     except RunRefused as e:

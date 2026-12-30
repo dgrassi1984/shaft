@@ -417,8 +417,9 @@ def _run(name: str, root: Path, job: dict) -> int:
     safe_mkdir(root, ".tmp")
     home = safe_mkdir(root, f".jobs/{plugin}/.home")
     prof = state_dir / ".job.sb"
-    from .runner import RunRefused, _refused
+    from .runner import RunRefused, _refused, check_settings
     try:
+        check_settings(broker)
         prof.write_text(sandbox.job_profile(root, HOME, state_dir, broker.shared, egress_port=broker.egress.port,
                                             broker_port=broker.port, env_root=broker.env_root))
         try:

@@ -1279,9 +1279,10 @@ def _launch(name: str, root: Path, kind: str, agent_args: list[str], budget: int
     if localmodel.is_service(picked.get("LLM_BASE_URL") or instance_config(name).get("LLM_BASE_URL", "")):
         localmodel.ensure(f"{name}'s {kind}")   # it runs only while used (localmodel.py)
     try:
-        broker = Broker(name, PROJECT, secrets_env(), SUP_DIR / "broker.log", max_calls=BROKER_MAX_CALLS)
-    except ValueError as e:                      # core.tool_access: never started with every tool switched on instead
-        raise RunRefused(str(e)) from None
+        credentials = secrets_env()
+    except OSError as e:
+        raise RunRefused(f"the supervisor's credentials cannot be read: {err_text(e)}") from None
+    broker = Broker(name, PROJECT, credentials, SUP_DIR / "broker.log", max_calls=BROKER_MAX_CALLS)
     broker.talk_id = talk_id
     broker.run_kind = kind
     broker.run_started = datetime.now().isoformat(timespec="seconds")
@@ -1346,6 +1347,13 @@ def rebuild_env(name: str, root: Path, broker: Broker) -> None:
                      f"```\n{out[-2000:]}\n```\n\nRepair it with `run` (uv), or fix .python-version / requirements.txt.")
 
 
+def check_settings(broker: Broker) -> None:
+    """Asked before anything starts with this broker: settings that cannot be read are never taken for none, which is
+    every tool switched on."""
+    if broker.unreadable:
+        raise RunRefused(broker.unreadable)
+
+
 def agent_command(root: Path, broker: Broker, agent_args: list[str], profile: Path, llm_ports: list[int],
                   extra: dict[str, str]) -> tuple[list[str], dict[str, str]]:
     """The sandboxed command and environment for the agent in `root`, talking to `broker` (already started):
@@ -1356,6 +1364,7 @@ def agent_command(root: Path, broker: Broker, agent_args: list[str], profile: Pa
     WhatsApp conversations: SHAFT_MESSENGER, shaft messenger), whether its model sees images (SHAFT_VISION),
     and the instance's Python environment when `root` is a copy (trial replay). SHAFT_CODE_ROOT in `extra`
     redirects live launches to their protected code; replay callers already own a copy and leave it unset."""
+    check_settings(broker)
     ports = list(llm_ports) + [EMBED_PORT, broker.port, broker.egress.port]
     profile.write_text(sandbox.profile(root, HOME, ports, shared=broker.shared, env_root=broker.env_root))
     safe_mkdir(root, ".tmp")

@@ -71,7 +71,7 @@ class ProfileRefusalPathsTest(unittest.TestCase):
                  mock.patch.object(jobs, 'entry', return_value={}), \
                  mock.patch.object(jobs, '_update') as update, mock.patch.object(jobs, '_log_row') as row, \
                  mock.patch.object(jobs, 'log') as log, mock.patch.object(core, 'secrets_env', return_value={}), \
-                 mock.patch.object(broker, 'Broker') as factory, \
+                 mock.patch.object(broker, 'Broker', return_value=mock.MagicMock(unreadable='')) as factory, \
                  mock.patch.object(sandbox, 'user_folder', side_effect=runner.RunRefused(MESSAGE)), \
                  mock.patch.object(jobs.subprocess, 'Popen') as launch:
                 instance = factory.return_value
@@ -134,7 +134,7 @@ class EntryPointRefusalTest(unittest.TestCase):
 
     def test_battery_exam_returns_refusal_without_launching(self):
         from supervisor import battery
-        b = mock.Mock(port=1234, env_root=None)
+        b = mock.Mock(port=1234, env_root=None, unreadable="")
         b.egress.port = 5678
         with mock.patch.object(battery, 'base', return_value=self.root), \
              mock.patch.object(battery.subprocess, 'Popen') as launch:

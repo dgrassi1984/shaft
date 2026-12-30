@@ -31,7 +31,7 @@ class ProtectedSnapshotTest(RunTransactionCase):
         return stack
 
     def fake_broker(self):
-        b = mock.Mock(port=1234, token="test", shared=None, env_root=None, handoffs=[], config_writes=[], counts={})
+        b = mock.Mock(port=1234, token="test", shared=None, unreadable="", env_root=None, handoffs=[], config_writes=[], counts={})
         b.egress.port = 1235
         b.mail_env.return_value = b.calendar_env.return_value = b.gdrive_env.return_value = b.gchat_env.return_value = ""
         b.messenger_env.return_value = ""
