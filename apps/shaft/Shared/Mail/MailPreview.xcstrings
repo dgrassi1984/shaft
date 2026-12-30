@@ -121,16 +121,6 @@
         }
       }
     },
-    "Couldn’t read: %@": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Impossibile leggere: %@"
-          }
-        }
-      }
-    },
     "Done": {
       "localizations": {
         "it": {

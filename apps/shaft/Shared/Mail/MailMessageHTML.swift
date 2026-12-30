@@ -40,9 +40,9 @@ struct MailMessageHTML: View {
     private static let ownHeight = "height: auto !important; min-height: 0 !important; max-height: none !important"
 
     private var document: String {
-        let color = styled ? "#202128" : Color.textPrimary.mailCSS(in: colorScheme)
-        let background = styled ? "#fff" : Color.elevated.mailCSS(in: colorScheme)
-        let accent = styled ? "#1656aa" : Color.brand.mailCSS(in: colorScheme)
+        let color = styled ? MailPaper.ink : Color.textPrimary.mailCSS(in: colorScheme)
+        let background = styled ? MailPaper.background : Color.elevated.mailCSS(in: colorScheme)
+        let accent = styled ? MailPaper.link : Color.brand.mailCSS(in: colorScheme)
         return """
         <!doctype html>
         <html style="\(Self.scrollable)"><head><meta charset="utf-8">
@@ -53,7 +53,7 @@ struct MailMessageHTML: View {
         html, body { margin: 0; padding: 0; background: \(background); -webkit-text-size-adjust: 100%; }
         body { color: \(color); font: \(textSize)px -apple-system, system-ui, sans-serif; overflow-wrap: anywhere; }
         a { color: \(accent); }
-        #shaft-mail { display: flow-root; position: relative; box-sizing: border-box; padding: 8px; }
+        #shaft-mail { display: flow-root; position: relative; box-sizing: border-box; padding: 8px \(styled ? "8px" : "0"); }
         </style></head>
         <body style="\(Self.scrollable)"><div id="shaft-mail" style="\(Self.ownHeight)">\(html)</div></body></html>
         """

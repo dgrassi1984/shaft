@@ -582,6 +582,13 @@ struct SidebarMoveAvailability {
     }
 }
 
+/// The page of an email that brings its own colours: always light, as its sender drew it, in CSS.
+enum MailPaper {
+    static let ink = "#202128"
+    static let link = "#1656aa"
+    static let background = "#fff"
+}
+
 extension Color {
     /// A colour the data names as "#RRGGBB" (a calendar's own colour), or nil when it is not one.
     init?(hexRGB hex: String) {

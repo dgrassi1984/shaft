@@ -3,6 +3,11 @@ import SwiftUI
 import Testing
 import WebKit
 
+private final class WheelWindow: NSWindow {
+    var wheels = 0
+    override func scrollWheel(with event: NSEvent) { wheels += 1 }
+}
+
 /// An email is drawn in a view as tall as its page, off screen.
 @MainActor
 @Suite(.serialized)
@@ -89,6 +94,30 @@ struct MailMessageHTMLTests {
         let web = try #require(webView(in: host))
         let x = try #require(try await web.evaluateJavaScript("window.scrollTo(100000, 0); window.scrollX") as? Double)
         #expect(scrolls ? x > 500 : x <= 1, "\(x)")
+    }
+
+    /// Over a wide email a sideways gesture is the email's, and any other still scrolls the chat or the sheet.
+    @Test func onlyASidewaysWheelIsTheWideEmails() async throws {
+        let window = WheelWindow(contentRect: NSRect(x: -10000, y: -10000, width: 600, height: 400),
+                                 styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: AnyView(message("<div style=\"width: 3000px\">Wide</div>").frame(width: 600)))
+        window.contentView = host
+        defer { window.contentView = nil }
+        for _ in 0..<20 {
+            host.layoutSubtreeIfNeeded()
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        let web = try #require(webView(in: host))
+        func wheel(dx: Int32, dy: Int32) throws {
+            let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                             wheel1: dy, wheel2: dx, wheel3: 0))
+            web.scrollWheel(with: try #require(NSEvent(cgEvent: event)))
+        }
+        try wheel(dx: 0, dy: -40)
+        #expect(window.wheels == 1, "the chat did not get the vertical wheel")
+        try wheel(dx: -40, dy: -3)
+        #expect(window.wheels == 1, "the sideways wheel left the email")
     }
 
     @Test func aHugeEmailScrollsInsideItsOwnView() async throws {

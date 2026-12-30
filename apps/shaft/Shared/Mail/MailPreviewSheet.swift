@@ -97,18 +97,9 @@ struct MailPreviewSheet: View {
                 .padding(Design.Space.s16)
             }
         } else if let failure {
-            Group {
-                switch failure.code {
-                case "not_found":
-                    Text("This email is no longer available.", tableName: "MailPreview")
-                case "refused":
-                    Text("The instance can’t read this email.", tableName: "MailPreview")
-                default:
-                    Text("Couldn’t load this email.", tableName: "MailPreview")
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding()
+            MailPreviewFailure(error: failure)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding()
         } else {
             ProgressView { Text("Loading email…", tableName: "MailPreview") }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -125,6 +116,7 @@ struct MailPreviewSheet: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text(verbatim: message.from.name.isEmpty ? message.from.address : message.from.name)
                         .font(.headline)
+                        .foregroundStyle(Color.textPrimary)
                         .lineLimit(1)
                     Spacer(minLength: Design.Space.s8)
                     Text(message.date, format: .dateTime.day().month().year().hour().minute())
@@ -155,6 +147,9 @@ struct MailPreviewSheet: View {
                 } label: {
                     Text("Show images", tableName: "MailPreview")
                 }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tint(Color.brand)
                 Text("The sender may learn that you opened this email.", tableName: "MailPreview")
             }
             if let html = message.html {

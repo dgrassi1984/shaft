@@ -46,7 +46,8 @@ account `google` signed in, as the app's local `shaft google login` would), `mes
 `question <instance> [text]` (the instance sends you one, with a push; `choice` and `choices` the same with
 single- and multiple-choice options), `chatdraft <instance> [text]` (a Google Chat draft's card with Send and Don't
 send; Send "posts" it to <dir>/chat-sent.jsonl, a text containing "fail" is refused as Google would),
-`mailpreview <instance>` adds replies with inline email links and trailing email cards,
+`mailpreview <instance>` adds replies with inline email links and trailing email cards, and lets the instance read
+mail; `mailpreview-off <instance>` takes that access away,
 `maildraft <instance> [text]` (an email draft's card; its Gmail is <dir>/gmail.json, where a Send lands under `sent`),
 `maildraft-many <instance> [text]` (a draft with long recipient lists),
 `maildraft-reply <instance> [text]` (a threaded reply),
@@ -1201,6 +1202,8 @@ def setup(base: Path, port: int):
               if pattern != r"/heartbeat" and pattern not in overridden_patterns]
     def mail_preview(req, n):
         body = app_api._body(req)
+        if not core.mail_grants(n):                    # `mailpreview-off`, or its access switched off in the app
+            return app_api.error(409, "refused", "This account is no longer shared with the instance.")
         status, payload = _mail_preview_fixture(body.get("url"), body.get("brief", False))
         if status != 200:
             return app_api.error(status, payload["code"], payload["message"])
@@ -2592,6 +2595,11 @@ def _mail_preview_fixture(url, brief):
                 '</td></tr></table>')
         messages = [message(thread, "Garden Letter", "letter@garden.example", 27, "Seed swaps start in January.",
                             html=html, styled=True, remote=True)]
+    elif message_id == "e00006":
+        subject, thread = "Stall prices", "e00006"
+        row = "".join(f'<td style="width:240px">Week {week}: {week * 3}.50</td>' for week in range(1, 13))
+        messages = [message(thread, "Market Example", "market@example.com", 28, "Prices for the next twelve weeks.",
+                            html=f'<p>Prices for the next twelve weeks.</p><table style="width:2900px"><tr>{row}</tr></table>')]
     elif message_id in {"e00003", "e00031", "e00032"}:
         subject, thread = "Meet at the library", "e00003"
         messages = [
@@ -3009,16 +3017,23 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
         chat = web_chat.from_chat(name, ME, create=True)     # Main, which the chat list opens first
         web_chat.save({**chat, "turns": chat["turns"] + turns})
     elif what == "mailpreview":
+        from supervisor import core
         chat = web_chat.from_chat(name, ME, create=True)
         plain, newsletter, thread, missing, refused = (_preview_gmail_link(f"e0000{i}") for i in range(1, 6))
+        if not core.mail_grants(name):
+            core.set_mail_grants(name, [{"account": "example", "label": "Example"}])
         web_chat.save({**chat, "turns": chat["turns"] + [
             {"role": "assistant", "ts": now,
-             "content": f"The [ceramics class]({plain}) sent a materials list. See the [library thread]({thread}). "
+             "content": f"The [ceramics class]({plain}) sent a materials list. See the [library thread]({thread}) "
+                        f"and the [stall prices]({_preview_gmail_link('e00006')}). "
                         f"Try a [missing email]({missing}) or an [unshared account]({refused})."},
             {"role": "assistant", "ts": (datetime.fromisoformat(now) + timedelta(seconds=1)).isoformat(),
              "content": f"Here are the emails.\n\n- [Ceramics class]({plain})\n<{newsletter}>\n"
                         f"{thread}\n- [Missing email]({missing})\n- [Unshared account]({refused})"},
         ]})
+    elif what == "mailpreview-off":
+        from supervisor import core
+        core.set_mail_grants(name, [])
     elif what in ("map", "mapstops"):
         _act_map(base, web_chat, name, what == "mapstops")
     elif what == "docpin":                             # a document pinned to the sidebar, as its Pin does (§10.5.2)
@@ -3076,7 +3091,7 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
         print(f"approval {row['id']} is pending")
     else:
         raise SystemExit(f"unknown act {what!r}: google, messenger, message, question, state, doc, card, long, rich, "
-                         "meeting, reminder, approval, contact, contact-ended, crowd, docedit, mailpreview, map, mapstops, work")
+                         "meeting, reminder, approval, contact, contact-ended, crowd, docedit, mailpreview, mailpreview-off, map, mapstops, work")
 
 
 def _act_crowd(name: str, web_chat) -> None:
