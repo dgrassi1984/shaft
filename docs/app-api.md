@@ -1194,7 +1194,7 @@ Every event:
 
 | `type` | Other fields | When |
 |---|---|---|
-| `draft` | `text`: str, a piece | the model wrote text in the current step. It comes before the step is known to be the answer: speak it as tentative |
+| `draft` | `text`: str, a piece | the model wrote text in the current step. It comes before the step is known to be the answer: speak it as tentative. In a Co-work thread one more can come after the last `step_end`, with none after it: the whole answer, when it is only a note (7.7a) |
 | `step_end` | `answer`: bool | the step ended. `true`: it was the final answer. `false`: it went on to call tools, so its text was narration |
 | `status` | `phase`: str, `detail`: str | what the reply waits on, as the activity says it ("pausing its cycle for you") |
 | `tool_start` | `name`: str | a tool call started: start the working sound |
