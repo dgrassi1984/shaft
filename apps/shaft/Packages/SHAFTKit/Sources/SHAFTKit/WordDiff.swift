@@ -143,7 +143,8 @@ public enum WordDiff {
     ]
 
     /// The offsets removed from `old` and added in `new`. Nil when what is left between their common start and end is
-    /// longer than `limit` on either side: CollectionDifference's work grows with the square of the difference.
+    /// longer than `limit` on either side, for the work grows with its square. Of several ways to pair the same tokens
+    /// it takes the one the editor and the server take, so that the same words are marked: CollectionDifference does not.
     static func steps<Token: Hashable>(from old: [Token], to new: [Token],
                                        limit: Int) -> (removed: Set<Int>, added: Set<Int>)? {
         var start = 0
@@ -154,12 +155,38 @@ public enum WordDiff {
         let left = Array(old[start..<(old.count - end)])
         let right = Array(new[start..<(new.count - end)])
         guard left.count <= limit, right.count <= limit else { return nil }
+        var numbers: [Token: Int32] = [:]
+        func number(_ token: Token) -> Int32 {
+            if let known = numbers[token] { return known }
+            numbers[token] = Int32(numbers.count)
+            return Int32(numbers.count - 1)
+        }
+        let a = left.map(number), b = right.map(number)
+        // How many tokens the rest of each side has in common, from every pair of places.
+        let width = b.count + 1
+        let common = [Int32](unsafeUninitializedCapacity: (a.count + 1) * width) { table, count in
+            table.initialize(repeating: 0)
+            count = table.count
+            for i in stride(from: a.count - 1, through: 0, by: -1) {
+                for j in stride(from: b.count - 1, through: 0, by: -1) {
+                    table[i * width + j] = a[i] == b[j] ? table[(i + 1) * width + j + 1] + 1
+                        : max(table[(i + 1) * width + j], table[i * width + j + 1])
+                }
+            }
+        }
         var removed: Set<Int> = []
         var added: Set<Int> = []
-        for change in right.difference(from: left) {
-            switch change {
-            case .remove(let offset, _, _): removed.insert(start + offset)
-            case .insert(let offset, _, _): added.insert(start + offset)
+        var i = 0, j = 0
+        while i < a.count || j < b.count {
+            if i < a.count, j < b.count, a[i] == b[j] {
+                i += 1
+                j += 1
+            } else if j == b.count || i < a.count && common[(i + 1) * width + j] >= common[i * width + j + 1] {
+                removed.insert(start + i)
+                i += 1
+            } else {
+                added.insert(start + j)
+                j += 1
             }
         }
         return (removed, added)
