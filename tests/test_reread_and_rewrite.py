@@ -293,6 +293,55 @@ class RereadAndRewriteTest(unittest.TestCase):
         result = self.box.run("write_file", json.dumps(write(STALE)[1]))            # beside another run: still my version
         self.assertTrue(result.startswith("wrote"), result)
 
+    def test_a_part_of_an_older_version_is_remembered(self):
+        """Bug guarded: a script that read the new version to its end could write at once what was chosen from the old one."""
+        for path in NOTES:
+            _, _, write = self.calls(path)
+            parts = self.parts(path)
+            tail = ("read_file", {"path": path, "offset": -10})
+            for before in ([parts[0]], [tail]):
+                with self.subTest(path, before=before[0][1]):
+                    results = self.work(path, before, "edit", (*([p] for p in parts), [write(STALE)]), first=self.LONG, then=self.LONGER)
+                    self.assertTrue(results[-1].startswith("ERROR: not written. "), results[-1])
+                    self.assertEqual(self.file.read_text(), self.LONGER)
+                    results = self.work(path, before, "edit", *([p] for p in parts), [write(MERGED)], first=self.LONG, then=self.LONGER)
+                    self.assertTrue(results[-1].startswith("wrote"), results[-1])
+
+    def test_a_file_i_only_added_to_or_saw_the_end_of(self):
+        """Bug guarded: neither left a trace, and an edit made after it was overwritten."""
+        for path in NOTES:
+            read, _, write = self.calls(path)
+            for first in (("append_file", {"path": path, "content": "- a nail"}), ("read_file", {"path": path, "offset": -10})):
+                with self.subTest(path, first=first[0]):
+                    results = self.work(path, [first], "edit", [write(STALE)])
+                    self.assertTrue(results[-1].startswith("ERROR: not written. "), results[-1])
+                    self.assertEqual(self.file.read_text(), EDITED)
+                    results = self.work(path, [first], "edit", [write(STALE)], [read], [write(MERGED)])
+                    self.assertTrue(results[-1].startswith("wrote"), results[-1])
+
+    def test_a_deleted_document_does_not_come_back_in_the_same_answer(self):
+        """Bug guarded: a second write with other words, sent before the refusal was read, made it again."""
+        path = next(p for p in NOTES if p.startswith("notes/docs/"))
+        _, _, write = self.calls(path)
+        for script in (False, True):
+            with self.subTest(script=script):
+                self.work(path, [("read_file", {"path": path})])
+                self.file.unlink()
+                for i, text in enumerate((STALE, MERGED)):
+                    if script or not i:
+                        self.box.begin_step(1 if script else 2, goes_on=bool(i))
+                    result = self.box.run(*[f(x) for f, x in zip((str, json.dumps), write(text))])
+                    self.assertTrue(result.startswith("ERROR: not written. "), result)
+                    self.assertFalse(self.file.exists())
+                self.assertTrue(self.box.begin_step(1))
+                self.assertTrue(self.box.run("write_file", json.dumps(write(MERGED)[1])).startswith("wrote"))
+        self.file.unlink()                      # an answer that is never said to be over does not refuse it for good
+        self.box.begin_step(1)
+        for _ in range(12):
+            self.box.run("write_file", json.dumps(write(STALE)[1]))
+            self.box.begin_step(1, goes_on=True)
+        self.assertTrue(self.file.exists())
+
     def test_an_addition_starts_the_count_anew(self):
         read, _, write = self.calls(NOTES[0])
         self.work(NOTES[0], [read])

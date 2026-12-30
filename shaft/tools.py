@@ -247,7 +247,7 @@ class Toolbox:
         self.just_read: dict[str, tuple[str, int | None]] = {}    # file -> digest, when: read in this answer (_saw)
         self.parts: dict[str, tuple[str, int]] = {}      # a long file read in parts -> its digest, how far I have read
         self.told: dict[str, int] = {}        # such a file, a write of this version refused -> calls of this answer since
-        self.gone = False                     # a write refused because the document was deleted: right if asked again
+        self.gone: dict[str, int] = {}        # a deleted document, a write of it refused -> calls of this answer since
         self.began, self.paused_at = time.time_ns(), 0        # when I last waited for a conversation: it may have written
         self.log: list[dict] = []
         self.read_at: dict[str, int] = {}     # such a file outside notes/docs/ -> when I read it (background.overlapped)
@@ -474,8 +474,9 @@ class Toolbox:
             seen = [key for key, n in self.told.items() if n > GOES_ON_LIMIT]
         else:
             seen = list(self.just_read)
-        told = any(key in self.told for key in seen) or (self.gone and not goes_on)
-        self.gone = self.gone and goes_on
+        gone = {key: n + 1 for key, n in self.gone.items() if goes_on and n < GOES_ON_LIMIT}
+        told = any(key in self.told for key in seen) or len(gone) < len(self.gone)     # deleted: right if asked again
+        self.gone = gone
         for key in seen:
             self.docs_seen[key], at = self.just_read.pop(key)
             self.told.pop(key, None)
@@ -488,7 +489,10 @@ class Toolbox:
         """I read this version from `start` to `end`. It counts as read once I have all of it, from its start on: a long
         file's first part counted as the whole, and an edit further down was overwritten unseen."""
         if digest not in (self.docs_seen.get(key), (self.just_read.get(key) or ("",))[0]):
-            had, to = self.parts.get(key, (digest, 0))
+            had, to = self.parts.setdefault(key, (digest, 0))      # a look at its end leaves a trace too
+            if had != digest and start == 0:            # an older one, never read whole, is still what I may write from
+                self.docs_seen.setdefault(key, "")
+                self.read_at.setdefault(key, self.began)
             to = max(to, end) if had == digest and start <= to else end if start == 0 else None
             if to is None:             # a look further on: what I have of its start stays as it was
                 return
@@ -518,7 +522,7 @@ class Toolbox:
 
     def _read_too_late(self, target: Path) -> str:
         key, now = str(target), hashlib.sha256(target.read_bytes()).hexdigest()
-        if key in self.parts and self.parts[key][0] == now:
+        if key in self.parts and self.parts[key][0] == now and self.parts[key][1]:
             return (f"I have read only its first {self.parts[key][1]} characters: read on with read_file, offset={self.parts[key][1]}, "
                     "to its end, put your change into the text as it is now, and write it again.")
         if key in self.just_read and self.just_read[key][0] == now:
@@ -581,8 +585,9 @@ class Toolbox:
         if not self._is_doc(target):
             return self._moved_beside(target, path)
         if not target.is_file():
-            if any([had.pop(key, None) for had in (self.docs_seen, self.just_read, self.parts)]):
-                self.gone = True
+            if any([had.pop(key, None) for had in (self.docs_seen, self.just_read, self.parts)]) or key in self.gone:
+                if self.stepping:          # for all of this answer: its next write was chosen before I was told
+                    self.gone.setdefault(key, 0)
                 return (f"ERROR: not written. {path} is gone since you read it: the operator may have deleted it. Write it "
                         "again only if it should be there.")
             return None
@@ -590,8 +595,8 @@ class Toolbox:
         if seen == hashlib.sha256(target.read_bytes()).hexdigest():
             return None
         now, part = hashlib.sha256(target.read_bytes()).hexdigest(), self.parts.get(key)
-        why = ("changed since you last read it (the operator edits it too)" if seen or (part and part[0] != now) else
-               f"may hold the operator's edits, and you have not read {'all of it' if part else 'it in this run'}")
+        why = ("changed since you last read it (the operator edits it too)" if seen is not None or (part and part[0] != now) else
+               f"may hold the operator's edits, and you have not read {'all of it' if part and part[1] else 'it in this run'}")
         return f"ERROR: not written. {path} {why}. " + self._read_too_late(target)
 
     def _t_write_file(self, path: str, content: str, replace: bool = False, quote: bool = False) -> str:
@@ -639,6 +644,8 @@ class Toolbox:
         now = hashlib.sha256(before_bytes + addition.encode()).hexdigest()     # not the file: another may have written too
         if known:
             self.docs_seen[key], self.read_at[key] = now, at
+        elif not (read or part):          # I know this version is there, and nothing of what it says
+            self.parts[key] = (now, 0)
         if part and part[0] == digest:
             self.parts[key] = (now, part[1])
         if read and read[0] == digest:
