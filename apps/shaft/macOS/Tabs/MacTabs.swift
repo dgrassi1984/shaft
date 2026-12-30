@@ -88,24 +88,25 @@ final class TabWorkspace {
         UserDefaults.standard.set(url, forKey: "workspace.server")
     }
 
-    /// Asks each page that holds something, one after the other, showing it; `done` once all let go.
-    func leaveAll(asked: Set<String> = [], _ done: @escaping () -> Void) {
-        guard let next = model.tabs.first(where: { !asked.contains($0.id) && guards[$0.id]?.holds() == true }) else {
+    /// The main window closes as a quit does: every page is saved at once, and one question at most says what would be
+    /// lost. `done` once all let go.
+    func leaveAll(_ done: @escaping () -> Void) {
+        guard !leaving else { return }                          // already on its way
+        leaving = true
+        Task {
+            let goes = await QuitReview.run({ [self] in holding.map(\.review) },
+                                            late: String(localized: "The last changes are not saved yet."), attended: { true },
+                                            ask: { PageGuard.goesAnyway(String(localized: "Close and lose what is not saved?"),
+                                                                        go: String(localized: "Close Anyway"), losing: $0) })
+            leaving = false
+            guard goes else { return }
             let held = holding
-            guard !held.isEmpty else { return go(done) }
-            // A page asked first may have been written in while another was: each is saved once more, asking nothing.
-            Task {
-                _ = await QuitReview.run({ held.map { page in
-                    QuitReview.Page(name: page.name, settle: { await page.settle?() }, reopen: {})
-                } }, limit: .seconds(3), late: "", attended: { false }, ask: { _ in true })
-                go(done)
-                held.forEach { $0.reopen?() }               // still here: the close did not go on
-            }
-            return
+            go(done)
+            held.forEach { $0.reopen?() }                       // still here: the close did not go on
         }
-        model.select(next.id)
-        pageGuard(next.id).ask { [self] in leaveAll(asked: asked.union([next.id]), done) }
     }
+
+    @ObservationIgnored private var leaving = false
 
     private func go(_ done: () -> Void) {
         letGo = true

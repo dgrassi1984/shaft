@@ -93,6 +93,23 @@ struct DocumentWindow: View {
     }
 }
 
+extension PageGuard {
+    var review: QuitReview.Page {
+        QuitReview.Page(name: name, settle: { [self] in await settle?() }, reopen: { [self] in reopen?() })
+    }
+
+    /// The one question before what cannot be saved is lost; Return keeps it.
+    static func goesAnyway(_ title: String, stay: String = String(localized: "Cancel"), go: String, losing: [String]) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = losing.joined(separator: "\n")
+        alert.addButton(withTitle: stay)
+        alert.addButton(withTitle: go).hasDestructiveAction = true
+        NSApp.activate()
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+}
+
 /// Asks the page before its window closes, and leaves the rest to SwiftUI's own delegate.
 @MainActor
 final class PageCloseDelegate: NSObject, NSWindowDelegate {

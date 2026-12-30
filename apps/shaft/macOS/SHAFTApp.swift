@@ -261,10 +261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         leavingNow = true
         let end = ContinuousClock.now + .seconds(5)
         while quitting, !quitAsks, .now < end { RunLoop.main.run(mode: .default, before: .now + 0.05) }
-        if quitting {
-            if VoiceScreenModel.hasWorkForQuit { VoiceScreenModel.keepForQuit() }
-            finishQuit()
-        }
+        if quitting { leaveNow() }
         model.session?.store?.flushDrafts()
         UXApp.presence(false)
         UXLog.shared.flush()
@@ -335,6 +332,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var macQuits = false
     private var quitAsks = false
     private var leavingNow = false
+    /// The task that saves has begun; `heldChecks`: how often it was looked for; `quits`: which quit it is of.
+    private var quitRuns = false
+    private var quits = 0
+    private var heldChecks = 0
 
     private var holding: [PageGuard] {
         (state.store == nil ? [] : state.tabs.holding) + PageCloseDelegate.holding
@@ -361,13 +362,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             return .terminateNow
         }
         quitting = true
+        quitRuns = false
+        quits += 1
+        let quit = quits
+        answerIfHeld()
         Task {
+            guard quitting, quits == quit else { return }       // answered without it
+            quitRuns = true
             let goes = await QuitReview.run(
-                { [self] in
-                    holding.map { page in
-                        QuitReview.Page(name: page.name, settle: { await page.settle?() }, reopen: { page.reopen?() })
-                    }
-                },
+                { [self] in holding.map(\.review) },
                 late: String(localized: "The last changes are not saved yet."),
                 attended: { [self] in !macQuits && !leavingNow }, ask: { [self] in quitsAnyway(losing: $0) })
             if goes {
@@ -384,15 +387,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func quitsAnyway(losing: [String]) -> Bool {
-        let alert = NSAlert()
-        alert.messageText = String(localized: "Quit and lose what is not saved?")
-        alert.informativeText = losing.joined(separator: "\n")
-        alert.addButton(withTitle: String(localized: "Don't Quit"))
-        alert.addButton(withTitle: String(localized: "Quit Anyway")).hasDestructiveAction = true
-        NSApp.activate()
         quitAsks = true
         defer { quitAsks = false }
-        return alert.runModal() == .alertSecondButtonReturn || macQuits
+        return PageGuard.goesAnyway(String(localized: "Quit and lose what is not saved?"), stay: String(localized: "Don't Quit"),
+                                    go: String(localized: "Quit Anyway"), losing: losing) || macQuits
+    }
+
+    /// A task cannot run while another shows an alert, and a quit put off would wait for it without end. Not begun after a
+    /// second and a half, it is answered here: the Mac's goes on, any other leaves the alert to be answered first.
+    private func answerIfHeld() {
+        heldChecks = 0
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] timer in
+            nonisolated(unsafe) let timer = timer
+            MainActor.assumeIsolated { self?.checkHeld(timer) ?? timer.invalidate() }
+        }
+        for mode in [RunLoop.Mode.common, .modalPanel] { RunLoop.main.add(timer, forMode: mode) }
+    }
+
+    private func checkHeld(_ timer: Timer) {
+        heldChecks += 1
+        guard quitting, !quitRuns else { return timer.invalidate() }
+        guard heldChecks >= 6 else { return }
+        timer.invalidate()
+        let goes = macQuits
+        quitting = false
+        macQuits = false
+        if goes { leaveNow() }
+        NSApp.reply(toApplicationShouldTerminate: goes)
+    }
+
+    /// No time left for what is still being saved or said: kept where it can be.
+    private func leaveNow() {
+        if VoiceScreenModel.hasWorkForQuit { VoiceScreenModel.keepForQuit() }
+        finishQuit()
     }
 
     private func finishQuit() {
