@@ -45,14 +45,13 @@ final class AttachmentZipper {
                 }
                 guard let self, self.job?.token == token else { return }
                 let warning = archive.missing.isEmpty ? nil : String(
-                    localized: "The zip contains the other files. These could not be downloaded:\n\(Self.details(archive.missing))",
+                    localized: "The zip contains the other files. These could not be downloaded:\n\(AttachmentArchive.details(archive.missing))",
                     table: "Attachments"
                 )
                 saver.save(archive.data, name: archive.name, warning: warning)
             } catch {
                 guard let self, self.job?.token == token, let failure = APIError.from(error) else { return }
-                let message = (error as? AttachmentArchive.AllRefused).map { Self.details($0.missing) } ?? failure.message
-                saver.problem = String(localized: "Could not download the attachments: \(message)", table: "Attachments")
+                saver.problem = String(localized: "Could not download the attachments: \(failure.message)", table: "Attachments")
             }
         }
         self.task = task
@@ -63,12 +62,6 @@ final class AttachmentZipper {
         job = nil
         task?.cancel()
         task = nil
-    }
-
-    private static func details(_ missing: [AttachmentArchive.Missing]) -> String {
-        missing.map {
-            String(localized: "\($0.name): \($0.message)", table: "Attachments")
-        }.joined(separator: "\n")
     }
 }
 

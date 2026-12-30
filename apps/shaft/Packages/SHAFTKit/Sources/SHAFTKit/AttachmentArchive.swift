@@ -1,5 +1,6 @@
 import Foundation
 
+/// A message's files as one zip, made on this device from the same downloads that open them one by one.
 public enum AttachmentArchive {
     public struct Archive: Sendable {
         public let data: Data
@@ -15,10 +16,16 @@ public enum AttachmentArchive {
     public struct AllRefused: LocalizedError {
         public let missing: [Missing]
         public var errorDescription: String? {
-            missing.map { "\($0.name): \($0.message)" }.joined(separator: "\n")
+            AttachmentArchive.details(missing)
         }
     }
 
+    /// Each missing file with why, one per line.
+    public static func details(_ missing: [Missing]) -> String {
+        missing.map { "\($0.name): \($0.message)" }.joined(separator: "\n")
+    }
+
+    /// The files' names inside the zip: each a plain file name, no two the same on a Mac's disk.
     public static func names(_ names: [String]) -> [String] {
         let cleaned = names.map(clean)
         let natural = Set(cleaned.map { comparisonKey(fit($0)) })

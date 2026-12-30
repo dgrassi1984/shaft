@@ -51,7 +51,8 @@ struct AttachmentArchiveTests {
         #expect(archive.missing.isEmpty)
         #expect(progress.withLock { $0 } == [1, 2])
         #expect(server.requests.map(\.path) == ["/file/0", "/file/1"])
-        #expect(try extract(archive) == ["tundra.txt": Data("/file/0".utf8), "tundra 2.txt": Data("/file/1".utf8)])
+        #expect(try extract(archive) == [title + "/tundra.txt": Data("/file/0".utf8),
+                                      title + "/tundra 2.txt": Data("/file/1".utf8)])
     }
     #endif
 
@@ -67,7 +68,8 @@ struct AttachmentArchiveTests {
         #expect(archive.missing.map(\.message) == ["Gone."])
         #expect(server.requests.map(\.path) == ["/file/0", "/file/1", "/file/2"])
         #if os(macOS)
-        #expect(try extract(archive) == ["tundra.txt": Data("/file/0".utf8), "tundra 2.txt": Data("/file/2".utf8)])
+        #expect(try extract(archive) == [title + "/tundra.txt": Data("/file/0".utf8),
+                                      title + "/tundra 2.txt": Data("/file/2".utf8)])
         #endif
     }
 
@@ -166,11 +168,11 @@ struct AttachmentArchiveTests {
         try ditto.run()
         ditto.waitUntilExit()
         try #require(ditto.terminationStatus == 0)
-        let entries = try #require(files.enumerator(at: extracted, includingPropertiesForKeys: [.isRegularFileKey]))
+        // Whole paths: an entry outside the zip's one folder must not pass for the file it is named after.
+        #expect(try files.contentsOfDirectory(atPath: root.path).sorted() == ["extracted", archive.name].sorted())
         var contents: [String: Data] = [:]
-        for case let entry as URL in entries where try entry.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true {
-            try #require(contents[entry.lastPathComponent] == nil)
-            contents[entry.lastPathComponent] = try Data(contentsOf: entry)
+        for path in try files.subpathsOfDirectory(atPath: extracted.path) where path != title {
+            contents[path] = try Data(contentsOf: extracted.appending(path: path))
         }
         return contents
     }
