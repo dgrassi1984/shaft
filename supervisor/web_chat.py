@@ -1665,6 +1665,9 @@ def _api_messages(chat: dict, voiced: bool | None = None) -> list[dict]:
         items = _from_window(items)
         if any(it[3] for it in items):        # said only when something from outside its replies is in it
             prefix += [{"role": "system", "content": FROM_NOTE}]
+    since = clears[-1]["turn"] if (clears := chat.get("clears")) else 0
+    if any((_valid_spoken(t) or {}).get("why") == "speech" for t in chat["turns"][since:] if not t.get("retried")):
+        prefix += [{"role": "system", "content": NOT_SPOKEN_NOTE}]
     own = [k for k, it in enumerate(items) if not it[3]]          # the thread's own turns, not routed in
     if own and items[own[-1]][1] == "user":
         # The reply answers the operator's last message: what a cycle routed here at or after it (the same second, or
@@ -1822,6 +1825,34 @@ def _spoken_text(turn: dict, omit_remainder: bool) -> str:
     return result
 
 
+# The microphone may hear the instance's own voice, and that stops it like the operator's (apps, VoiceTurn). Nothing goes
+# on by itself after that: a call under way when the reply was stopped may have been carried out with no trace of it here,
+# so doing the work again could do it twice.
+NOT_SPOKEN_NOTE = (
+    "If the operator says they had not spoken when an answer of yours was interrupted aloud, what you were given as their "
+    "message after it was your own voice heard back, not their words: do not act on it. Say the rest of that answer from "
+    "where it stopped, without starting over (read_thread shows what was written). If work of that answer was stopped "
+    "too, do not go on with it or repeat any of it yet: say what you know had been started, and that something more may "
+    "have been, then ask whether to go on. Before you go on, check what was really done wherever you can.")
+
+
+def _work_stopped(turn: dict) -> str:
+    """Said to the instance under an answer talked over or stopped while it was still at work: what it had started, as far
+    as the stream told before it closed."""
+    calls: list[list] = []
+    for line in turn.get("activity") or []:
+        mark, _, call = line.partition(" ")
+        if mark == "⚙":
+            calls.append([" ".join(call.split()), "no result seen"])
+        elif mark in ("✓", "✗"):
+            started = next((c for c in calls if c[1] == "no result seen" and c[0].split(" ")[0] == call.strip()), None)
+            if started:
+                started[1] = "done" if mark == "✓" else "failed"
+    more = f"{len(calls) - 8} earlier ones, then " if len(calls) > 8 else ""
+    began = more + "; ".join(f"{call} ({how})" for call, how in calls[-8:]) if calls else "nothing I know of"
+    return f"[The work of this answer was stopped there too. Started by then: {began}. Something more may have been.]"
+
+
 def _cut_off(turn: dict) -> str:
     """Said to the instance under an answer that was stopped or broke off: read as it is, half a sentence is its answer."""
     note = turn["note"]
@@ -1877,6 +1908,8 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
                                                                     and k <= u["after"] < len(turns)))]
                 omit_remainder = (bool(following) or voiced) and all(u.get("all_spoken", u.get("via") == "voice") for u in following)
             text = _spoken_text(t, omit_remainder)
+            if t.get("note_kind") == "stopped" and position["why"] in ("speech", "stop"):
+                text += "\n\n" + _work_stopped(t)
         elif text.strip() and t["role"] == "assistant" and t.get("note"):
             text += "\n\n" + _cut_off(t)
         who = _turn_sender(name, t)
