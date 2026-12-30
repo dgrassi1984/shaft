@@ -401,12 +401,53 @@ struct DocumentAutosaverTests {
         while server.sent.isEmpty { await Task.yield() }
         editor.text = "one\n"                                       // undone: nothing looks unsaved
         autosaver.edited(editor.text)
-        server.fail = .server(status: 429, error: ServerError(code: "busy", message: "later"))
+        server.fail = .server(status: 409, error: ServerError(code: "refused", message: "gone"))
         await autosaver.flush()
-        #expect(server.text == "one a\n")
+        #expect(server.text == "one a\n" && autosaver.hasUnsaved)      // not to be closed as if all were in
         server.fail = nil
         await autosaver.flush()
         #expect(server.text == "one\n" && server.sent.last?.base == "one a\n")
+    }
+
+    /// The bug: a poll told of that very save, and it was shown over the undo.
+    @Test func aPollOfASaveWithNoAnswerDoesNotUndoTheUndo() async {
+        let server = Server("one\n")
+        let editor = Editor("one\n")
+        let autosaver = saver(server, editor: editor)
+        server.losesAnswer = true
+        editor.text = "one a\n"
+        autosaver.edited(editor.text)
+        while server.sent.isEmpty { await Task.yield() }
+        editor.text = "one\n"
+        autosaver.edited(editor.text)
+        server.fail = .server(status: 409, error: ServerError(code: "refused", message: "no"))
+        await autosaver.flush()
+        server.fail = nil
+        await autosaver.remote(text: "one a\n", sha: "s1")
+        await autosaver.flush()
+        #expect(editor.text == "one\n" && server.text == "one\n" && !autosaver.hasUnsaved)
+    }
+
+    /// The bug: the same save, refused when sent again, was sent again for ever, and whether it was in never asked.
+    @Test func aSaveRefusedWhenSentAgainIsAskedAbout() async {
+        let server = Server("one\n")
+        let editor = Editor("one\n")
+        var autosaver: DocumentAutosaver!
+        var tries = 0
+        autosaver = DocumentAutosaver(text: "one\n", sha: "s0", retryDelay: .milliseconds(10)) { mine, base, id in
+            tries += mine == "one a\n" ? 1 : 0
+            if mine == "one a\n", tries == 2 {
+                throw APIError.server(status: 409, error: ServerError(code: "refused", message: "no"))
+            }
+            return try server.save(mine, base, id)
+        }
+        autosaver.current = { editor.text }
+        server.losesAnswer = true
+        editor.text = "one a\n"
+        autosaver.edited(editor.text)
+        await autosaver.flush()
+        #expect(tries == 2 && server.sent.map(\.text) == ["one a\n", "one\n"])
+        #expect(server.text == "one a\n" && !autosaver.hasUnsaved)
     }
 
     /// The bug: a text refused by the server kept the shorter one typed since from being sent.

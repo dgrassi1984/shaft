@@ -36,7 +36,9 @@ public final class DocumentAutosaver {
     public private(set) var saved: String
     /// The editor's newest text not yet confirmed saved (nil: none).
     public private(set) var pending: String?
-    public var hasUnsaved: Bool { pending.map { $0 != saved } ?? false }
+    /// Also with a save that got no answer: until it is settled, what the server holds is not known.
+    public var hasUnsaved: Bool { unanswered != nil || typed != nil }
+    private var typed: String? { pending == saved ? nil : pending }
 
     /// `id`: the save's own, the same when it is sent again.
     public typealias Save = @MainActor (_ text: String, _ base: String, _ id: String) async throws -> DocAutosaveResponse
@@ -88,7 +90,7 @@ public final class DocumentAutosaver {
     /// Wait until everything handed over is saved (or a save failed).
     public func flush() async {
         if let text = await current?() { pending = text }
-        if hasUnsaved || unanswered != nil { start() }
+        if hasUnsaved { start() }
         await running?.value
     }
 
@@ -116,6 +118,11 @@ public final class DocumentAutosaver {
         }
         if showing, !known.contains(sha) { next = (text, sha) }
         guard running == nil else { missed = sha; return }
+        guard unanswered == nil else {                          // it may be that very save: settled first
+            missed = sha
+            start()
+            return
+        }
         let now = await current?() ?? pending ?? saved
         guard !knows(sha) else { return }
         guard running == nil else { missed = sha; return }
@@ -173,7 +180,6 @@ public final class DocumentAutosaver {
 
     private func loop() async {
         while true {
-            let typed = hasUnsaved ? pending : nil
             if missed == sha { settled = sha }
             let behind = missed.flatMap { knows($0) ? nil : $0 }
             missed = behind
@@ -191,12 +197,14 @@ public final class DocumentAutosaver {
                 status = .failed(failure?.message ?? error.localizedDescription)
                 // A refusal (the document is gone, the path is refused) waits for the next change; the network is
                 // tried again on its own.
-                if let status = failure?.status, (400..<500).contains(status) {
-                    // One sent before may be in all the same: it stays to be asked about.
-                    if hasUnsaved, pending != text, !asks { continue }
+                if let status = failure?.status, (400..<500).contains(status), status != 408, status != 429 {
+                    if asks { return }
+                    // One sent before may be in all the same: asked about, not sent again.
+                    if unanswered != nil { unanswered?.asked = true; continue }
+                    if typed != nil, pending != text { continue }
                     return
                 }
-                if text != base { unanswered = (text, id, false) }
+                if text != base, unanswered == nil { unanswered = (text, id, false) }
                 try? await Task.sleep(for: retryDelay)
                 if Task.isCancelled { return }
                 continue
