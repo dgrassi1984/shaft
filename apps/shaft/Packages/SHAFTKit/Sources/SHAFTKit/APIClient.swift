@@ -970,10 +970,11 @@ public final class APIClient: Sendable {
     }
 
     /// Autosave (§10.4 with `base`): `text` is merged into what the document holds now, `base` being the version the
-    /// operator's text was made from; never refused for being stale.
-    public func autosaveDoc(_ instance: String, path: String, text: String, base: String,
+    /// operator's text was made from; never refused for being stale. `id`: the same when the same save is sent again, so
+    /// that one whose answer was lost is not merged twice.
+    public func autosaveDoc(_ instance: String, path: String, text: String, base: String, id: String,
                             cid: String?) async throws -> DocAutosaveResponse {
-        var body = ["path": path, "text": text, "base": base]
+        var body = ["path": path, "text": text, "base": base, "save_id": id]
         body["cid"] = cid
         return try await post("/app/v1/docs/\(instance)/save", json: body)
     }

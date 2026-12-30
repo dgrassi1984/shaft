@@ -629,6 +629,7 @@ struct DocumentDetailView: View {
                 leaving = PendingLeave(action: action, unsaved: why)
             } else {
                 action()
+                bridge?.reopenEdit?()                           // still here: the quit it was asked for did not go on
             }
         }
     }
@@ -813,8 +814,8 @@ struct DocumentEditor: View {
         self.path = path
         self.docs = docs
         _text = State(initialValue: text)
-        _autosaver = State(initialValue: DocumentAutosaver(text: text, sha: sha) { text, base in
-            try await docs.autosave(path: path, text: text, base: base)
+        _autosaver = State(initialValue: DocumentAutosaver(text: text, sha: sha) { text, base, id in
+            try await docs.autosave(path: path, text: text, base: base, id: id)
         })
     }
 

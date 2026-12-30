@@ -2404,7 +2404,7 @@ def doc_export_route(req: Request, n: str, action: str) -> Response:
 def _save(req: Request, n: str) -> Response:
     data = _body(req)
     autosave = isinstance(data.get("base"), str)
-    keys = ("path", "text", "dir", "cid") if autosave else ("path", "text", "sha", "dir", "cid")
+    keys = ("path", "text", "dir", "cid", "save_id") if autosave else ("path", "text", "sha", "dir", "cid")
     form = {k: _str(data, k, "") for k in keys}
     if autosave:
         form["base"] = data["base"]

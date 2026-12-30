@@ -2347,6 +2347,21 @@ class DocsTest(AppTest):
         self.assertEqual(got, {"said": "saved", "path": "plan.md", "sha": sha, "text": "instance update\n",
                                "conflicts": 0, "dropped": []})
 
+    def test_an_autosave_sent_again_is_not_merged_twice(self):
+        """Its answer was lost. Sent again it is in already, also once the instance has written on; the same words typed
+        again, after the instance took them out, are a save of their own."""
+        url = "/app/v1/docs/wisp/save"
+        self.doc("plan.md", "x b c\n")
+        form = {"path": "plan.md", "base": "a b c\n", "text": "b c a\n", "save_id": "one"}
+        first = self.get(url, method="POST", data=form)
+        again = self.get(url, method="POST", data=form)
+        self.assertEqual({**again, "said": ""}, {**first, "said": ""})
+        self.assertEqual(len(self.ran), 1)
+        self.doc("plan.md", first["text"] + "instance\n")
+        self.assertEqual(self.get(url, method="POST", data=form)["text"], first["text"] + "instance\n")
+        self.doc("plan.md", "a b c\n")
+        self.assertEqual(self.get(url, method="POST", data={**form, "save_id": "two"})["text"], "b c a\n")
+
     def test_autosave_reports_conflicts_and_refuses_to_create(self):
         url = "/app/v1/docs/wisp/save"
         form = {"path": "plan.md", "base": "red\n", "text": "green\n"}

@@ -337,9 +337,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             }
             return .terminateCancel
         }
-        // Text not saved, suggestions not sent: their tabs are asked first, and the quit goes on once they let go.
-        if state.tabs.holds, state.store != nil {
-            state.tabs.leaveAll { NSApp.terminate(nil) }
+        // Text not saved, suggestions not sent: their tabs and windows are asked first, and the quit goes on once they
+        // let go.
+        if state.tabs.holds || PageCloseDelegate.holds, state.store != nil {
+            state.tabs.leaveAll { PageCloseDelegate.leaveAll { NSApp.terminate(nil) } }
             return .terminateCancel
         }
         MainActor.assumeIsolated {

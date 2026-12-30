@@ -24,9 +24,9 @@ public final class DocumentAutosaver {
     }
 
     public private(set) var status: Status = .idle
-    /// Places the last save found changed differently by both: the operator's text was kept there.
+    /// Places the saves found changed differently by both: the operator's text was kept there.
     public private(set) var conflicts = 0
-    /// The instance's text the last conflicting save replaced with the operator's.
+    /// The instance's text they replaced with the operator's.
     public private(set) var dropped: [String] = []
     /// The sha of the version the server holds as far as this editor knows.
     public private(set) var sha: String
@@ -38,7 +38,8 @@ public final class DocumentAutosaver {
     public private(set) var pending: String?
     public var hasUnsaved: Bool { pending.map { $0 != saved } ?? false }
 
-    public typealias Save = @MainActor (_ text: String, _ base: String) async throws -> DocAutosaveResponse
+    /// `id`: the save's own, the same when it is sent again.
+    public typealias Save = @MainActor (_ text: String, _ base: String, _ id: String) async throws -> DocAutosaveResponse
     /// Put this text into the editor (the instance's changes merged in) if it still holds `read`, checked in one step with
     /// the change. False: it was typed over since, and is as it was.
     public var apply: (@MainActor (_ text: String, _ read: String) async -> Bool)?
@@ -47,7 +48,13 @@ public final class DocumentAutosaver {
 
     @ObservationIgnored private let save: Save
     @ObservationIgnored private var running: Task<Void, Never>?
+    /// Every version seen here. One that comes again is an old read, or the same text put back.
     @ObservationIgnored private var known: Set<String>
+    /// The last version told (`remote`) that is taken in.
+    @ObservationIgnored private var settled: String
+    /// The text of a save with no answer: it may be in. It is sent again as it was, before anything typed since: that,
+    /// told from the old base, would bring its words in twice.
+    @ObservationIgnored private var unanswered: (text: String, id: String)?
     @ObservationIgnored private var dropping = false
     /// A newer version is being put into the editor, and the one that came meanwhile.
     @ObservationIgnored private var showing = false
@@ -62,6 +69,7 @@ public final class DocumentAutosaver {
         self.saved = text
         self.sha = sha
         self.known = [sha]
+        self.settled = sha
         self.retryDelay = retryDelay
         self.save = save
     }
@@ -96,8 +104,8 @@ public final class DocumentAutosaver {
         await running?.value
     }
 
-    /// Whether this version was already taken in.
-    public func knows(_ sha: String) -> Bool { known.contains(sha) }
+    /// Whether this version, the last one told, is taken in.
+    public func knows(_ sha: String) -> Bool { sha == self.sha || sha == settled }
 
     /// The operator drops what is not saved: nothing more is sent, nor read from the editor.
     public func drop() {
@@ -111,15 +119,18 @@ public final class DocumentAutosaver {
     /// The server's version as a poll read it. One this editor already knows (its own save, an older read) changes
     /// nothing; a new one (the instance wrote) is shown at once when the editor holds nothing unsaved, else merged.
     public func remote(text: String, sha: String) async {
-        guard !dropping, !known.contains(sha) else { return }
-        if showing { next = (text, sha) }
+        guard !dropping, !knows(sha) else {
+            if sha == self.sha { settled = sha }
+            return
+        }
+        if showing, !known.contains(sha) { next = (text, sha) }
         guard running == nil else { missed = sha; return }
         let now = await current?() ?? pending ?? saved
-        guard !dropping, !known.contains(sha) else { return }
+        guard !dropping, !knows(sha) else { return }
         guard running == nil else { missed = sha; return }
-        known.insert(sha)
-        guard now == saved else {
-            pending = now
+        guard now == saved, !known.contains(sha) else {
+            if now != saved { pending = now }
+            missed = sha                                        // taken in once the server has answered, not before
             start()
             return
         }
@@ -138,6 +149,7 @@ public final class DocumentAutosaver {
             let read = saved
             next = nil
             known.insert(sha)
+            settled = sha
             self.sha = sha
             saved = text
             let shown = await apply?(text, read) ?? true
@@ -171,36 +183,42 @@ public final class DocumentAutosaver {
     private func loop() async {
         while !dropping {
             let typed = hasUnsaved ? pending : nil
-            let behind = missed.flatMap { known.contains($0) ? nil : $0 }
+            if missed == sha { settled = sha }
+            let behind = missed.flatMap { knows($0) ? nil : $0 }
             missed = behind
             // With nothing typed, the text it was made from: the server changes nothing, and says what it holds.
-            guard let text = typed ?? (behind == nil ? nil : base) else { return }
+            guard let text = unanswered?.text ?? typed ?? (behind == nil ? nil : base) else { return }
+            let id = unanswered?.id ?? UUID().uuidString
             status = .saving
             let answer: DocAutosaveResponse
             do {
-                answer = try await save(text, base)
+                answer = try await save(text, base, id)
             } catch {
                 let failure = APIError.from(error)
                 status = .failed(failure?.message ?? error.localizedDescription)
                 // A refusal (the document is gone, the path is refused) waits for the next change; the network is
                 // tried again on its own.
                 if let status = failure?.status, (400..<500).contains(status) {
-                    if typed == nil, let behind { known.insert(behind) }
+                    unanswered = nil
                     return
                 }
+                if text != base { unanswered = (text, id) }
                 try? await Task.sleep(for: retryDelay)
                 if Task.isCancelled { return }
                 continue
             }
             if dropping { return }
-            if let behind { known.insert(behind) }              // it was there before this was asked: it is in the answer
+            unanswered = nil
+            if let behind {                                     // it was there before this was asked: it is in the answer
+                known.insert(behind)
+                settled = behind
+                if missed == behind { missed = nil }
+            }
             sha = answer.sha
             known.insert(answer.sha)
             saved = answer.text
-            if typed != nil {                                   // else what the last save said still holds
-                conflicts = answer.conflicts
-                dropped = answer.dropped
-            }
+            conflicts += answer.conflicts                       // each is told until Edit is left, whatever is saved next
+            dropped += answer.dropped
             let merged = answer.text != text
             if merged {
                 // The instance's changes came back with it: shown only if the operator has not typed since.

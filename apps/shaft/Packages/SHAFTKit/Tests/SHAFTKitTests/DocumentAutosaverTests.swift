@@ -13,6 +13,9 @@ struct DocumentAutosaverTests {
         var sha: Int = 0
         var sent: [(text: String, base: String)] = []
         var instanceTail = ""
+        var ids: [String] = []
+        /// The next save is written, and its answer lost on the way.
+        var losesAnswer = false
         var fail: APIError?
 
         init(_ text: String) { self.text = text }
@@ -23,19 +26,21 @@ struct DocumentAutosaverTests {
             sha += 1
         }
 
-        func save(_ mine: String, _ base: String) throws -> DocAutosaveResponse {
+        func save(_ mine: String, _ base: String, _ id: String) throws -> DocAutosaveResponse {
             sent.append((mine, base))
+            ids.append(id)
             if let fail { throw fail }
             if mine == base { return DocAutosaveResponse(path: "a.md", sha: "s\(sha)", text: text) }
             let merged = text == base ? mine : (mine.hasSuffix(instanceTail) ? mine : mine + instanceTail)
             if merged != text { text = merged; sha += 1 }
+            if losesAnswer { losesAnswer = false; throw URLError(.networkConnectionLost) }
             return DocAutosaveResponse(path: "a.md", sha: "s\(sha)", text: merged)
         }
     }
 
     private func saver(_ server: Server, editor: Editor) -> DocumentAutosaver {
-        let saver = DocumentAutosaver(text: server.text, sha: "s0", retryDelay: .milliseconds(10)) { mine, base in
-            try server.save(mine, base)
+        let saver = DocumentAutosaver(text: server.text, sha: "s0", retryDelay: .milliseconds(10)) { mine, base, id in
+            try server.save(mine, base, id)
         }
         saver.apply = { text, read in
             if let typed = editor.typedBeforeSwap { editor.text = typed; editor.typedBeforeSwap = nil }
@@ -255,8 +260,8 @@ struct DocumentAutosaverTests {
         let server = Server("one\n")
         let editor = Editor("one\n")
         var autosaver: DocumentAutosaver!
-        autosaver = DocumentAutosaver(text: "one\n", sha: "s0", retryDelay: .milliseconds(10)) { mine, base in
-            let answer = try server.save(mine, base)
+        autosaver = DocumentAutosaver(text: "one\n", sha: "s0", retryDelay: .milliseconds(10)) { mine, base, id in
+            let answer = try server.save(mine, base, id)
             if server.sent.count == 1 {                            // written, and read by a poll, before our answer is in
                 server.instanceWrites("instance\n")
                 await autosaver.remote(text: server.text, sha: "s\(server.sha)")
@@ -285,8 +290,8 @@ struct DocumentAutosaverTests {
         server.instanceWrites("instance\n")
         let older = server.text
         var autosaver: DocumentAutosaver!
-        autosaver = DocumentAutosaver(text: "one\n", sha: "s0", retryDelay: .milliseconds(10)) { mine, base in
-            let answer = try server.save(mine, base)
+        autosaver = DocumentAutosaver(text: "one\n", sha: "s0", retryDelay: .milliseconds(10)) { mine, base, id in
+            let answer = try server.save(mine, base, id)
             await autosaver.remote(text: older, sha: "s1")
             return answer
         }
@@ -303,6 +308,62 @@ struct DocumentAutosaverTests {
         #expect(!editor.applied.contains(older))
         #expect(editor.text == "ONE\ninstance\n" && server.text == editor.text)
         #expect(autosaver.knows("s1"))
+    }
+
+    /// The bug: a save was written and its answer lost; what was typed since then went out as made from the old base, and
+    /// the merge put the same words in twice. The same save goes first, as it was.
+    @Test func aSaveWithNoAnswerIsSentAgainAsItWas() async {
+        let server = Server("one\n")
+        let editor = Editor("one\n")
+        let autosaver = saver(server, editor: editor)
+        server.losesAnswer = true
+        editor.text = "one a\n"
+        autosaver.edited(editor.text)
+        while server.sent.isEmpty { await Task.yield() }
+        editor.text = "one ab\n"
+        autosaver.edited(editor.text)
+        await autosaver.flush()
+        #expect(server.sent.map(\.text) == ["one a\n", "one a\n", "one ab\n"])
+        #expect(server.sent.map(\.base) == ["one\n", "one\n", "one a\n"])
+        #expect(server.ids[0] == server.ids[1] && server.ids[1] != server.ids[2])
+        #expect(server.text == "one ab\n" && !autosaver.hasUnsaved)
+    }
+
+    /// The bug: a version told while there was something unsaved counted as taken in before any save had brought it, and
+    /// the change undone meanwhile left it out for good.
+    @Test func aVersionIsTakenInThoughTheChangeIsUndone() async {
+        let server = Server("one\n")
+        let editor = Editor("one\n")
+        let autosaver = saver(server, editor: editor)
+        server.instanceWrites("instance\n")
+        server.fail = .server(status: 409, error: ServerError(code: "refused", message: "no"))
+        editor.text = "ONE\n"
+        await autosaver.remote(text: server.text, sha: "s1")
+        while autosaver.busy { await Task.yield() }
+        #expect(!autosaver.knows("s1"))
+        server.fail = nil
+        editor.text = "one\n"
+        autosaver.edited(editor.text)
+        await autosaver.remote(text: server.text, sha: "s1")
+        await autosaver.flush()
+        #expect(editor.text == "one\ninstance\n" && autosaver.knows("s1"))
+    }
+
+    /// The bug: the instance put an earlier text back, whose sha the editor had seen, and it was ignored as an old read.
+    @Test func anEarlierTextPutBackIsShown() async {
+        let server = Server("one\n")
+        let editor = Editor("one\n")
+        let autosaver = saver(server, editor: editor)
+        editor.text = "two\n"
+        autosaver.edited(editor.text)
+        await autosaver.flush()
+        await autosaver.remote(text: "two\n", sha: "s1")
+        server.text = "one\n"
+        server.sha = 0
+        await autosaver.remote(text: "one\n", sha: "s0")
+        await autosaver.flush()
+        #expect(editor.text == "one\n" && autosaver.base == "one\n")
+        #expect(server.text == "one\n")
     }
 
     @Test func nothingIsSentOnceDropped() async {

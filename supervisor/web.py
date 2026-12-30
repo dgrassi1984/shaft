@@ -1582,22 +1582,38 @@ def save_doc(name: str, login: str, form: dict, written=None) -> tuple[str, str,
     return _tell_doc_saved(name, login, path, old, text, form, written)
 
 
+# The last autosave written into each document, by (instance, path): its `save_id` and what it dropped.
+_AUTOSAVED: dict[tuple[str, str], tuple[str, list[str]]] = {}
+_AUTOSAVING: dict[tuple[str, str], threading.Lock] = {}
+
+
 def autosave_doc(name: str, login: str, form: dict, written=None) -> tuple[str, str, str, str, list[str]]:
-    """Merge into an existing document, retrying the compare-and-set if the instance writes first."""
+    """Merge into an existing document, retrying the compare-and-set if the instance writes first. One sent again with
+    its `save_id`, as its answer never arrived, is in already: merged twice, its words could be there twice."""
     from . import docs
     path = docs._rel(_doc_save_path(form))
+    with _AUTOSAVING.setdefault((name, path), threading.Lock()):
+        return _autosave_doc(name, login, form, path, written)
+
+
+def _autosave_doc(name: str, login: str, form: dict, path: str, written) -> tuple[str, str, str, str, list[str]]:
+    from . import docs
     base = form["base"].replace("\r\n", "\n")
     mine = form.get("text", "").replace("\r\n", "\n")
+    save_id = form.get("save_id", "")
     for attempt in range(3):
         old, old_sha = docs.read(name, path)
         if old is None:
             raise _doc_save_refused(name, path, mine, old_sha, f"notes/docs/{path} is not there (any more)")
+        if save_id and (written_last := _AUTOSAVED.get((name, path))) and written_last[0] == save_id:
+            return "saved", path, old_sha, old, written_last[1]
         merged, dropped = docs.merge3(base, old.replace("\r\n", "\n"), mine)
         merged = merged.replace("\r", "\n")     # The CLI reads its input with universal newlines.
         if merged == old:
             return "saved", path, old_sha, old, dropped
         ok, last = _set_doc(name, path, merged, old_sha)
         if ok:
+            _AUTOSAVED[name, path] = (save_id, dropped)
             said, rel, new_sha = _tell_doc_saved(name, login, path, old, merged, form, written, autosave=True)
             return said, rel, new_sha, merged, dropped
         if attempt == 2 or last != f"refused: notes/docs/{path} changed since you looked":
