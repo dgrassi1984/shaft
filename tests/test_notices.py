@@ -313,6 +313,7 @@ class SavedNoticesTest(unittest.TestCase):
             "held, then its ending by itself": f"{card}\n{mine}\n{cards.AGAIN}",
             "held, cut in its first words": f"{cards.HELD} Before this runs — my record of\n{mine}\n{card}\n{cards.AGAIN}",
             "an unexpected, cut": f'[unexpected: error (no file\n{mine}\n[unexpected: error (no file); you' + ' expected: "x"]',
+            "an unexpected, cut, on its line": f'[unexpected: error (no file {mine} [unexpected: error (no file); you' + ' expected: "x"]',
             "two markers": f"[... truncated, 9 chars total; saved] {mine} [... truncated, 9 chars total; saved]",
             "two more": f"[… 9 more characters; read_file('a', offset=1)] {mine} [… 9 more characters; read_file('b', offset=2)]",
             "a stop": f"{notices.REPEATED_STOP} {mine}",
