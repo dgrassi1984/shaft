@@ -1961,8 +1961,8 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
                               outcome)
         if left:
             alongside.config_settled(name)
-        if kind == "live" and not regating and outcome.get("result") == "candidate-failed":
-            _tell_undone(name, root, before.get("started"), left, outcome)
+        if not regating and outcome.get("result") == "candidate-failed":
+            _tell_undone(name, root, kind, before.get("started"), left, outcome)
         if not regating and outcome.get("result") == "held" and outcome.get("held"):
             _note_replies_part(name, root, kind, before.get("started"), outcome)
         return settled
@@ -2017,24 +2017,32 @@ def _replies_wrote(root: Path, since: datetime | None) -> tuple[set[str], bool]:
     return files, any_file or bool(open_replies)
 
 
-def _replies_part(name: str, root: Path, since: datetime | None, left: list[dict], outcome: dict) -> tuple[list, list]:
-    """Of a cycle's settled files and lines, those its replies changed since `since`, and those they may have changed.
-    `left`: the replies' config lines."""
-    files = set(outcome.get("files") or [])
-    try:
-        wrote, any_file = _replies_wrote(root, since)
-    except Exception as e:                           # what they wrote is the instance's file: never the settle's end
-        log(f"{name}: what its replies wrote could not be read ({type(e).__name__}: {e})")
-        wrote, any_file = set(), True
+def _replies_part(name: str, root: Path, kind: str, since: datetime | None, left: list[dict],
+                  outcome: dict) -> tuple[list, list]:
+    """Of what a settle held or undid, what replies had changed, and what they may have changed: those beside a cycle since
+    `since`, and earlier ones whose change was held unchecked and is judged with this one (outcome "joined"). The run just
+    settled is itself a reply: its change counts only if held, as it tells the operator of its own failure's cause.
+    `left`: the config lines of the replies beside the cycle."""
+    files, wrote, maybe = set(outcome.get("files") or []), set(), set()
+    if kind == "live":
+        try:
+            wrote, any_file = _replies_wrote(root, since)
+        except Exception as e:                       # what they wrote is the instance's file: never the settle's end
+            log(f"{name}: what its replies wrote could not be read ({type(e).__name__}: {e})")
+            any_file = True
+        maybe = set(files) if any_file else maybe
+    elif kind.startswith(("talk", "api")) and outcome.get("result") == "held":
+        wrote = set(files)
+    for mine, unsure in outcome.get("joined") or []:
+        wrote, maybe = wrote | set(mine), maybe | set(unsure)
     return (sorted(wrote & files) + sorted({w["key"] for w in left} & set(outcome.get("lines") or [])),
-            sorted(files - wrote) if any_file else [])
+            sorted(maybe & files - wrote))
 
 
 def _note_replies_part(name: str, root: Path, kind: str, since: datetime | None, outcome: dict) -> None:
     """With a change just held: what of it was made in replies, to tell the operator if its next gate undoes it."""
     from . import gate_held
-    mine, unsure = _replies_part(name, root, since, [], outcome) if kind == "live" else \
-        (sorted(outcome.get("files") or []), []) if kind.startswith(("talk", "api")) else ([], [])
+    mine, unsure = _replies_part(name, root, kind, since, [], outcome)
     if mine or unsure:
         try:
             gate_held.note(name, outcome["held"], replies=[mine, unsure])
@@ -2046,10 +2054,10 @@ ASK_AGAIN = ("If I told the operator it was done, it no longer is. I look at wha
              "without what failed, and tell the operator how it went.")
 
 
-def _tell_undone(name: str, root: Path, since: datetime | None, left: list[dict], outcome: dict) -> None:
+def _tell_undone(name: str, root: Path, kind: str, since: datetime | None, left: list[dict], outcome: dict) -> None:
     """A cycle's changes and those of the replies beside it failed the tests together and all are off. A reply may have
     told the operator that its change was done: both are told that it is not. `left`: the replies' config lines."""
-    mine, unsure = _replies_part(name, root, since, left, outcome)
+    mine, unsure = _replies_part(name, root, kind, since, left, outcome)
     if not mine and not unsure:
         return
     if outcome.get("secret"):                        # it held a secret, which may be in a file's name
@@ -2061,30 +2069,37 @@ def _tell_undone(name: str, root: Path, since: datetime | None, left: list[dict]
              if unsure else "")
           + ASK_AGAIN
           + (f" A copy of what was put back is in {outcome['mine']}." if outcome.get("mine") else ""))
-    _push_undone(name, mine, unsure, outcome.get("secret"))
+    _push_undone(name, root, mine, unsure, outcome.get("secret"))
 
 
-def _push_undone(name: str, mine: list[str], unsure: list[str], secret=False) -> None:
+def _push_undone(name: str, root: Path, mine: list[str], unsure: list[str], secret=False,
+                 because: str = "The tests failed, so") -> None:
     """Tell the operator that what replies changed (`mine`), or may have changed (`unsure`), is off the code."""
-    from . import webpush
+    from . import redact, webpush
     which = " and ".join(filter(None, (", ".join(mine), "perhaps " + ", ".join(unsure) if unsure else "")))
+    try:                                             # a file's name can hold a secret itself
+        secret = secret or redact.scrub(which, redact.secret_values(root))[1] > 0
+    except Exception as e:
+        secret = True
+        log(f"{name}: the secrets to keep out of a notification could not be read ({type(e).__name__}: {e})")
     which = "" if secret else f" ({which})"
     log(f"{name}: undone, though a reply may have said it was done{which}")
     try:
         webpush.notify({"title": f"{name}: a change was put back", "url": "/overview", "tag": f"undone-{name}",
-                        "body": f"The tests failed, so what it {'' if mine else 'may have '}changed while answering you was "
+                        "body": f"{because} what it {'' if mine else 'may have '}changed while answering you was "
                                 f"put back. It was asked to do it again.{which}"[:300]})
     except Exception as e:
         log(f"{name}: push to the operator failed ({type(e).__name__}: {e})")
 
 
-def _held_undone(name: str, root: Path, subject: str, text: str, meta: dict, outcome: dict | None = None) -> None:
+def _held_undone(name: str, root: Path, subject: str, text: str, meta: dict, outcome: dict | None = None,
+                 **push) -> None:
     """Tell the instance that a change it held is off its code for good, and the operator too when replies had made it."""
     mine, unsure = meta.get("replies") or ([], [])
     _tell(name, root, subject, text + (f"\n\nI made it, or part of it, while answering the operator. {ASK_AGAIN}"
                                        if mine or unsure else ""))
     if mine or unsure:
-        _push_undone(name, mine, unsure, (outcome or {}).get("secret"))
+        _push_undone(name, root, mine, unsure, (outcome or {}).get("secret"), **push)
 
 
 def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[dict],
@@ -2121,6 +2136,8 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
     unchecked: list[dict] = []
     if (touched or config_writes) and after is not None and not defer_code and regating is None:
         base, unchecked = _with_unchecked(name, before["code"])
+        if outcome is not None:
+            outcome["joined"] = [m["replies"] for m in unchecked if m.get("replies")]
         before = {**before, "code": base}
         touched = gate.changed(base, after)
     linked = gate.refused(after) if after is not None else []
@@ -2221,7 +2238,7 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
                                   held_result if regating else "", gave_way=gave_way)
             _drop_unchecked(name, unchecked)
             if outcome is not None:
-                outcome.update(result=held_result, why=why, failing=[], mine="", gave_way=gave_way, held=held_on,
+                outcome.update(result=held_result, why=why, failing=[], mine="", gave_way=gave_way, held=held_on, on_code=True,
                                files=list(touched))
             if gave_way and not regating:         # no message: it would wake me before the checks can run again
                 journal_note(root, "Supervisor: code change not checked yet",
@@ -2559,8 +2576,7 @@ def _regate_held(name: str) -> bool:
                     if result in ("kept", "candidate-failed", "dropped") or not result:
                         gate_held.drop(name, meta["id"])
                     subject = f"held code change re-gated: {result or 'nothing to do'}"
-                    if result == "candidate-failed" or result == "dropped" and not out.get("why", "").startswith(
-                            "the shared supervisor tests ran out"):      # (then it is still on the code: _regate_text)
+                    if result == "candidate-failed" or result == "dropped" and not out.get("on_code"):
                         _held_undone(name, root, subject, held_text, meta, out)
                     else:
                         _tell(name, root, subject, held_text)
@@ -2577,7 +2593,10 @@ def _regate_held(name: str) -> bool:
                           f"re-gate: dropped — my change to {', '.join(files)}, held at {when} because the gate's "
                           f"baseline was red, no longer applies: {', '.join(moved)} changed since. Nothing of it was "
                           f"put back. What it changed is in the patch below, if I still want it.\n\n```diff\n"
-                          + patch + "```", meta)
+                          + patch + "```",
+                          # the code came to hold the same by another way: nothing of it is missing
+                          {**meta, "replies": None} if gate_held.on_code({**meta, "on_code": True}, approved) else meta,
+                          because="It no longer fits its code, so")
                     continue
                 before = _snapshot(root, approved)
                 gate_held.apply(name, root, meta)
@@ -2653,13 +2672,13 @@ def _regate_text(meta: dict, files: list[str], when: str, out: dict) -> str:
                             "and is no longer held." + (f" What I wrote is in {out['mine']}." if out.get("mine") else "")
                             + (f"\n\nFailing:{failing}" if failing else ""),
         "held": f"re-gated: still held — {out.get('why')}; my change to {', '.join(files)} "
-                + ("stays on my code" if out.get("why", "").startswith("the shared supervisor tests ran out")
+                + ("stays on my code" if out.get("on_code")
                    else "was taken off my code and stays held") + " and is tried again after the next green warm-up."
                 + (f"\n\nFailing:{failing}" if failing else ""),
         "dropped": f"re-gated: no longer held — my change to {', '.join(files)}, held at {when}, found the gate's "
                    f"baseline red {gate_held.TRIES} times ({out.get('why')})"
                    + ("; it is still on my code, and my next run gates it like any change."
-                      if out.get("why", "").startswith("the shared supervisor tests ran out") else "; it is off my code.")
+                      if out.get("on_code") else "; it is off my code.")
                    + (f"\n\nFailing:{failing}" if failing else ""),
     }.get(out.get("result", ""), f"re-gated: nothing to do — my change to {', '.join(files)}, held at {when}, is "
                                  "already in my code; it is no longer held.")

@@ -59,6 +59,8 @@ class GateTest(unittest.TestCase):
         gate.restore(self.root, before, gate.changed(before, gate.snapshot(self.root)))
         self.assertEqual(gate.snapshot(self.root), before)
         self.assertTrue(code.is_file())
+        self.assertEqual(gate.unrestored(self.root, before, ["shaft/a.py", "shaft/a.py/deep/x.py"]), [])
+        self.assertEqual(gate.unrestored(self.root, {"shaft/a.py/x": b"y"}, ["shaft/a.py/x"]), ["shaft/a.py/x"])
         shutil.rmtree(self.root / "shaft")
         (self.root / "shaft").write_text("a file")
         gate.restore(self.root, before, gate.changed(before, gate.snapshot(self.root)))

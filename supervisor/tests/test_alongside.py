@@ -482,7 +482,7 @@ class SettleBesideTest(unittest.TestCase):
         with mock.patch.object(runner, "_tell") as tell, mock.patch("supervisor.webpush.notify") as sent, \
                 mock.patch.object(runner, "log") as log:
             root = self.wrote({"tool": "run", "result": "ok"})
-            runner._tell_undone("kiln", root, datetime.now() - timedelta(minutes=1), [],
+            runner._tell_undone("kiln", root, "live", datetime.now() - timedelta(minutes=1), [],
                                 {"files": ["plugins/sk-hidden/main.py"], "secret": True})
         tell.assert_called_once()
         for call in (tell, sent, log):

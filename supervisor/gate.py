@@ -241,7 +241,7 @@ def restore(instance_root: Path, before: dict, paths: list[str]) -> None:
     """Each path back as it was, written or removed through descriptors, no link followed: a link standing where an
     approved folder or file belongs is removed (the link, never its target) and the folder made again. RestoreFailed
     when a path cannot be put back — it was left as it was, silently, until Codex's final review."""
-    from .core import UnsafePath, unlink_beneath
+    from .core import TreeTooBig, UnsafePath, unlink_beneath
     # What goes, first: a file that became a folder is put back only once nothing of the folder is left. Of each kind, a
     # linked folder goes before what was below it.
     for rel in sorted(paths, key=lambda r: (r in before, r.count("/"), r)):
@@ -256,11 +256,31 @@ def restore(instance_root: Path, before: dict, paths: list[str]) -> None:
             _write_fresh(instance_root, rel, before[rel])
         except RestoreFailed:
             raise
-        except (OSError, UnsafePath) as e:
+        except (OSError, UnsafePath, TreeTooBig) as e:
             raise RestoreFailed(f"{instance_root}/{rel} could not be put back: {type(e).__name__}: {e}") from None
 
 
 _UNREADABLE = object()
+
+
+def _below_a_file(instance_root: Path, parts: tuple[str, ...]) -> bool:
+    """Whether a plain file, never a link, stands where a folder above root/parts would be: nothing can be below it."""
+    import stat
+    from .core import UnsafePath, dir_beneath
+    for i in range(1, len(parts)):
+        try:
+            fd = dir_beneath(instance_root, parts[:i - 1])
+        except (OSError, UnsafePath):
+            return False
+        try:
+            mode = os.stat(parts[i - 1], dir_fd=fd, follow_symlinks=False).st_mode
+        except OSError:
+            return False
+        finally:
+            os.close(fd)
+        if not stat.S_ISDIR(mode):
+            return stat.S_ISREG(mode)
+    return False
 
 
 def _entry(instance_root: Path, rel: str):
@@ -274,7 +294,7 @@ def _entry(instance_root: Path, rel: str):
     except FileNotFoundError:
         return None
     except (OSError, UnsafePath):
-        return _UNREADABLE
+        return None if _below_a_file(instance_root, parts) else _UNREADABLE
     try:
         st = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
         mode = st.st_mode
