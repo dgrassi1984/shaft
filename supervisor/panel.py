@@ -228,7 +228,7 @@ def template_merges(name: str) -> list[str]:
 def journal_heading(entry: str) -> str:
     """A journal entry's first line, as text: its heading without the #, **, ` of its Markdown."""
     from .web_md import plain
-    return plain(entry.splitlines()[0]) if entry.strip() else ""
+    return plain(entry.splitlines()[0], source=entry) if entry.strip() else ""
 
 
 def instance_detail(name: str) -> dict:

@@ -40,3 +40,19 @@ class DocMergeTest(unittest.TestCase):
         self.assertEqual(merge3("one\n", "ONE\n", "one"), ("ONE", []))
         self.assertEqual(merge3("one", "one", "one\n"), ("one\n", []))
         self.assertEqual(merge3("one\n", "one", "one\n"), ("one", []))
+
+    def test_concurrent_new_notes_are_kept_after_existing_definitions(self):
+        base = "First[^0].\n\n[^0]: Old.\n\nLast.\n"
+        theirs = base.replace("First", "First[^a]") + "\n[^a]: Theirs.\n"
+        mine = base.replace("Last", "Last[^b]") + "\n[^b]: Mine.\n"
+        self.assertEqual(merge3(base, theirs, mine),
+                         ("First[^a][^0].\n\n[^0]: Old.\n\n[^a]: Theirs.\n\n[^b]: Mine.\n\nLast[^b].\n", []))
+
+    def test_concurrent_label_collision_renames_only_mines_live_references(self):
+        ticks = chr(96) * 3
+        base = f"First[^1].\n\nLast: {chr(96)}[^Same]{chr(96)} and \\[^Same].\n\n{ticks}\n[^Same]\n{ticks}\n"
+        theirs = base.replace("First", "First[^same]") + "\n[^same]: Theirs.\n"
+        mine = base.replace("Last:", "Last[^Same]:") + "\n[^Same]: Mine[^same].\n"
+        self.assertEqual(merge3(base, theirs, mine),
+                         (base.replace("First", "First[^same]").replace("Last:", "Last[^2]:") +
+                          "\n[^same]: Theirs.\n\n[^2]: Mine[^2].\n", []))

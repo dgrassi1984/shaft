@@ -735,6 +735,12 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   before the table, `<!-- columns: 30% 50% 20% -->` and a blank line, each a share of the text width. Other
   Markdown readers ignore the comment. The web view and the Word export use the widths too. A comment whose number of widths
   differs from the table's columns, or whose widths add up to more than 100%, does not apply and shows as text.
+  The editor's toolbar stays in sight while the document scrolls. Its footnote button (x¹, or ⌥⌘F) puts a number at the
+  caret and opens its note at the end of the document. Click the number to go to the note, and the note's number to
+  come back. Notes are numbered by their place in the text. Deleting the number deletes its note. Cutting and
+  pasting it takes the note along. In the file a footnote is `[^1]` in the text and `[^1]: The note.` below; the label
+  need not match the number shown. A bracketed number such as `[3]` is ordinary text. The Word and Google Docs exports
+  make real footnotes; print and PDF put the notes at the end of the document.
   **History** lists saved versions newest first, with their author, time and the number of lines added and removed.
   Select a version to read its Markdown. **Changes** shows its diff against the previous version. **Restore this
   version** asks before saving an older version as the current document. If the file changed since you opened the

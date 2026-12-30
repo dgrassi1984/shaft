@@ -16,6 +16,12 @@ public enum AgentMarkdown {
         pattern: #"\A---[ \t]*\r?\n(?![ \t]*\r?\n)(?:[^\n]*\n)*?---[ \t]*(?:\r?\n|\z)"#)
 
     public static func normalized(_ source: String) -> String {
+        let drawn = Footnotes.drawn(source)
+        guard let (body, tail) = Footnotes.splitDrawn(drawn) else { return normalizedBody(drawn) }
+        return normalizedBody(String(body)) + tail
+    }
+
+    static func normalizedBody(_ source: String) -> String {
         guard source.contains("•") || source.contains("·") || match(numberedLinePattern, source) != nil else {
             return source
         }

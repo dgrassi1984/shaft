@@ -1721,6 +1721,7 @@ view. Exceeding the raw-read limit currently returns `500 internal`, not `409 to
 Convert the document to Word on the server. Returns `200` with DOCX bytes
 (`application/vnd.openxmlformats-officedocument.wordprocessingml.document`) and an attachment
 filename formed from the file stem and `.docx`.
+Footnotes (`[^1]`) become Word footnotes.
 
 #### `GET /app/v1/docs/<n>/google` and `POST /app/v1/docs/<n>/google`
 

@@ -189,6 +189,14 @@ class _Word:
         parser.feed(markdown(source))
         parser.close()
         self.root = parser.root
+        self.notes = []
+        if main := next((node for node in self.root.children if isinstance(node, _Element) and node.tag == "div"), None):
+            if main.children and isinstance(section := main.children[-1], _Element) and section.tag == "section":
+                self.notes = section.children[-1].children
+                main.children.pop()
+        self.note_refs = set()
+        self.note_owner = None
+        self.embedded_notes = {}
         self.links = {}
         self.lists = []
 
@@ -224,6 +232,17 @@ class _Word:
                 tag = node.tag
                 if tag == "br":
                     yield "<w:r><w:br/></w:r>"
+                elif tag == "sup" and node.attrs.get("class") == "fnref":
+                    n = int(node.text())
+                    if self.note_owner is None and n not in self.note_refs:
+                        self.note_refs.add(n)
+                        yield _note_run(f'<w:footnoteReference w:id="{n}"/>')
+                    else:
+                        if self.note_owner is not None and n not in self.note_refs:
+                            self.embedded_notes.setdefault(n, self.note_owner)
+                        yield _note_run(f"<w:t>{n}</w:t>")
+                elif tag == "a" and node.attrs.get("class") == "fnback":
+                    continue
                 elif tag == "img":
                     yield run(f'[{node.attrs.get("alt", "")}]', formats)
                 elif tag == "a" and node.text().startswith("🖼 " + self.image_start):
@@ -255,8 +274,8 @@ class _Word:
             if quote and not indent:
                 indent = f'<w:ind w:left="{360 * quote}"/>'
             listed = bool(num or indent) and not quote
-            out.append(_paragraph(runs, style or ("Quote" if quote else "ListParagraph" if listed else "Normal"),
-                                  num, border, indent))
+            default = "FootnoteText" if self.note_owner is not None else "ListParagraph" if listed else "Normal"
+            out.append(_paragraph(runs, style or ("Quote" if quote else default), num, border, indent))
 
         for node in nodes:
             if isinstance(node, str) or node.tag not in _BLOCK_TAGS:
@@ -360,6 +379,32 @@ class _Word:
         # Word needs a paragraph between two adjacent tables, and Google Docs keeps the same gap after each table.
         return "".join(out) + "</w:tbl>" + _paragraph(style="TableGap")
 
+    def footnotes(self):
+        parts = {n: [] for n in sorted(self.note_refs)}
+        for n, note in enumerate(self.notes, 1):
+            owner = n if n in parts else self.embedded_notes.get(n)
+            if owner is None:
+                continue
+            self.note_owner = owner
+            children = note.children
+            if children and isinstance(last := children[-1], _Element) and last.attrs.get("class") == "fnback":
+                children = children[:-1]
+            body = self.blocks(children)
+            mark = "<w:footnoteRef/>" if n == owner else f"<w:t>{n}</w:t>"
+            prefix = _note_run(mark) + _run(" ")
+            if body.startswith("<w:p>"):
+                body = body.replace("</w:pPr>", "</w:pPr>" + prefix, 1)
+            else:
+                body = _paragraph(prefix, "FootnoteText") + body
+            parts[owner].append(body)
+        self.note_owner = None
+        return (f'<w:footnotes xmlns:w="{_W}" xmlns:r="{_R}">'
+                '<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>'
+                '<w:footnote w:type="continuationSeparator" w:id="0">'
+                '<w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>'
+                + "".join(f'<w:footnote w:id="{n}">{"".join(parts[n])}</w:footnote>' for n in parts)
+                + "</w:footnotes>")
+
     def numbering(self):
         out = [f'<w:numbering xmlns:w="{_W}">']
         for abstract_id, fmt in enumerate(("bullet", "decimal")):
@@ -381,7 +426,11 @@ class _Word:
         return "".join(out) + "</w:numbering>"
 
 
-def _styles():
+def _note_run(content):
+    return '<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr>' + content + "</w:r>"
+
+
+def _styles(footnotes=False):
     fonts = f'<w:rFonts w:ascii="{_FONT}" w:hAnsi="{_FONT}" w:eastAsia="{_FONT}" w:cs="{_FONT}"/>'
     out = [f'<w:styles xmlns:w="{_W}">'
            f'<w:docDefaults><w:rPrDefault><w:rPr>{fonts}<w:color w:val="{_INK}"/>'
@@ -414,8 +463,14 @@ def _styles():
         '<w:style w:type="character" w:styleId="Code"><w:name w:val="Code"/>'
         f'<w:rPr>{_MONOSPACE}<w:shd w:val="clear" w:fill="F2F2F2"/></w:rPr></w:style>'
         '<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/>'
-        '<w:rPr><w:color w:val="1155CC"/><w:u w:val="single"/></w:rPr></w:style></w:styles>')
-    return "".join(out)
+        '<w:rPr><w:color w:val="1155CC"/><w:u w:val="single"/></w:rPr></w:style>')
+    if footnotes:
+        out.append(
+            '<w:style w:type="paragraph" w:styleId="FootnoteText"><w:name w:val="footnote text"/>'
+            '<w:basedOn w:val="Normal"/><w:rPr><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr></w:style>'
+            '<w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/>'
+            '<w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>')
+    return "".join(out) + "</w:styles>"
 
 
 def _relationships(entries):
@@ -424,7 +479,7 @@ def _relationships(entries):
         for rel_id, rel_type, target, mode in entries) + "</Relationships>")
 
 
-def _content_types():
+def _content_types(footnotes=False):
     types = {
         "word/document.xml": f"{_WORD_TYPE}.document.main+xml",
         "word/styles.xml": f"{_WORD_TYPE}.styles+xml",
@@ -432,6 +487,8 @@ def _content_types():
         "docProps/core.xml": "application/vnd.openxmlformats-package.core-properties+xml",
         "docProps/app.xml": "application/vnd.openxmlformats-officedocument.extended-properties+xml",
     }
+    if footnotes:
+        types["word/footnotes.xml"] = f"{_WORD_TYPE}.footnotes+xml"
     return (f'<Types xmlns="{_PACKAGE}/content-types">'
             '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
             '<Default Extension="xml" ContentType="application/xml"/>' + "".join(
@@ -441,8 +498,11 @@ def _content_types():
 def docx(markdown_text: str, title: str) -> bytes:
     word = _Word(markdown_text)
     body = word.blocks(word.root.children) or _paragraph()
+    document_links = word.links
+    word.links = {}
+    notes = word.footnotes() if word.note_refs else ""
     parts = {
-        "[Content_Types].xml": _content_types(),
+        "[Content_Types].xml": _content_types(bool(notes)),
         "_rels/.rels": _relationships([
             ("rId1", f"{_R}/officeDocument", "word/document.xml", ""),
             ("rId2", f"{_PACKAGE}/metadata/core-properties", "docProps/core.xml", ""),
@@ -453,12 +513,13 @@ def docx(markdown_text: str, title: str) -> bytes:
             '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/>'
             '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" '
             'w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>'),
-        "word/styles.xml": _styles(),
+        "word/styles.xml": _styles(bool(notes)),
         "word/numbering.xml": word.numbering(),
         "word/_rels/document.xml.rels": _relationships([
             ("rId1", f"{_R}/styles", "styles.xml", ""),
             ("rId2", f"{_R}/numbering", "numbering.xml", ""),
-            *((rel_id, f"{_R}/hyperlink", url, ' TargetMode="External"') for url, rel_id in word.links.items()),
+            *((rel_id, f"{_R}/hyperlink", url, ' TargetMode="External"') for url, rel_id in document_links.items()),
+            *([("rIdFootnotes", f"{_R}/footnotes", "footnotes.xml", "")] if notes else []),
         ]),
         "docProps/core.xml": (
             f'<cp:coreProperties xmlns:cp="{_PACKAGE}/metadata/core-properties" '
@@ -466,6 +527,11 @@ def docx(markdown_text: str, title: str) -> bytes:
         "docProps/app.xml": (
             f'<Properties xmlns="{_OFFICE}/extended-properties"><Application>SHAFT</Application></Properties>'),
     }
+    if notes:
+        parts["word/footnotes.xml"] = notes
+        if word.links:
+            parts["word/_rels/footnotes.xml.rels"] = _relationships(
+                (rel_id, f"{_R}/hyperlink", url, ' TargetMode="External"') for url, rel_id in word.links.items())
     output = io.BytesIO()
     try:
         with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, allowZip64=False) as archive:

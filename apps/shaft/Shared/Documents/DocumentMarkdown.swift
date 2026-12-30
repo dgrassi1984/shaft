@@ -84,6 +84,9 @@ struct DocumentMarkdown: View {
                     opens(threads)
                     return .handled
                 }
+                if Footnotes.number(in: url) != nil {
+                    return .handled
+                }
                 let followed = ChatLink.follow(url, instance: instance, from: doc.path, client: instances.client,
                                                preview: preview, open: actions.openDocument)
                 return followed ? .handled : .discarded

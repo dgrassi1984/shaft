@@ -598,6 +598,10 @@ form.docedit textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monosp
 .md span.task.done { color: var(--good); }
 
 .md hr { border: 0; border-top: 1px solid var(--line); margin: .8rem 0; }
+.md sup.fnref { font-size: .75em; line-height: 0; vertical-align: baseline; position: relative; top: -.45em; }
+.md .footnotes { font-size: .9em; }
+.md .fnback { margin-inline-start: .4em; }
+.md .footnotes li:target, .md .fnref a:target { background: color-mix(in srgb, currentColor 9%, transparent); }
 .md s { color: var(--dim); }
 .md a { overflow-wrap: anywhere; }
 .md pre.code, .turn.me pre.code { background: var(--bg); border: 1px solid var(--line); border-radius: 6px;

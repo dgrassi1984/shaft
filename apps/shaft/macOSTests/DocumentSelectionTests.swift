@@ -128,6 +128,55 @@ struct DocumentSelectionTests {
         let message = MarkdownAttributed.render(marked).text
         #expect(message.attributes(at: string.range(of: "daily").location, effectiveRange: nil)[.link] == nil)
     }
+
+    @Test func aSelectionAcrossAFootnoteDropsItsNumberAndKeepsRealSuperscripts() throws {
+        let doc = "Rome fell[^1] in 476 over 12 m².\n\n[^1]: Western Empire.\n"
+        let text = MarkdownAttributed.render(doc, comments: true).text
+        let raw = text.string as NSString
+        let rendered = RenderedText.plain(doc)
+
+        let span = raw.range(of: "Rome fell¹ in 476 over 12 m²")
+        try #require(span.location != NSNotFound)
+        let across = try #require(DocumentSelection.anchor(selecting: span, in: text, rendered: rendered))
+        #expect(across.exact == "Rome fell in 476 over 12 m²")
+        #expect(Anchoring.locate(across, in: rendered) != nil)
+
+        let after = raw.range(of: "in 476 over 12 m²")
+        let afterAnchor = try #require(DocumentSelection.anchor(selecting: after, in: text, rendered: rendered))
+        #expect(afterAnchor.exact == "in 476 over 12 m²")
+
+        let onlyRef = raw.range(of: "¹")
+        #expect(DocumentSelection.anchor(selecting: onlyRef, in: text, rendered: rendered) == nil)
+
+        let inNote = raw.range(of: "Western Empire")
+        let noteAnchor = try #require(DocumentSelection.anchor(selecting: inNote, in: text, rendered: rendered))
+        #expect(noteAnchor.exact == "Western Empire")
+    }
+
+    @Test func selectingTheSecondWordInAFootnoteFindsItsSecondOccurrence() throws {
+        let source = "A[^x]\n\n[^x]: N N"
+        let shown = MarkdownAttributed.render(source).text
+        let range = (shown.string as NSString).range(of: "N", options: .backwards)
+        let (stripped, mapped) = DocumentSelection.withoutFootnotes(shown, selecting: range)
+        #expect(stripped == "A\n1.\tN N")
+        #expect((stripped as NSString).substring(with: mapped) == "N")
+        let rendered = RenderedText.plain(source)
+        let anchor = try #require(DocumentSelection.anchor(selecting: range, in: shown, rendered: rendered))
+        #expect(Anchoring.locate(anchor, in: rendered) == (rendered as NSString).range(of: "N", options: .backwards))
+    }
+
+    @Test func selectingAHandWrittenFootnoteLinkKeepsItsText() throws {
+        for target in ["abc", "1"] {
+            let source = "[important](shaft-footnote:\(target))[^x][^x]\n\n[^x]: Note"
+            let shown = MarkdownAttributed.render(source).text
+            let range = (shown.string as NSString).range(of: "important")
+            let anchor = try #require(DocumentSelection.anchor(
+                selecting: range, in: shown, rendered: RenderedText.plain(source)))
+            #expect(anchor.exact == "important")
+            let (stripped, _) = DocumentSelection.withoutFootnotes(shown, selecting: range)
+            #expect(stripped == "important\n1.\tNote")
+        }
+    }
 }
 
 /// An inspector page's title in the toolbar (InspectorHeader): it gives way to the page's actions. A long document name
