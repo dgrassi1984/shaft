@@ -354,7 +354,8 @@ class CommentsTest(unittest.TestCase):
         self.assertIn('between "end.\\nNext" and "x\\ny".]', comments.block("wisp", tid2, pid2))
         self.assertNotIn("```", comments.block("wisp", tid2, pid2).split("[Answer it")[0])
         self.doc("**a**a")
-        self.assertIn("text as shown on screen", comments.block("wisp", tid, pid))
+        tid3, pid3 = self.add(anchor={"exact": "aa", "prefix": "", "suffix": "", "start": 0})
+        self.assertIn("text as shown on screen", comments.block("wisp", tid3, pid3))
 
     def test_parser_one_two_none_unknown_and_unsent(self):
         self.add()

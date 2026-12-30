@@ -1,0 +1,192 @@
+"""A comment stays at its place when the words it was made on are rewritten, moved or removed (comment_place)."""
+from __future__ import annotations
+
+from unittest import mock
+
+from supervisor import app_api, comment_place as place, doc_comments as comments, doc_history as history, docs
+from supervisor.tests.test_doc_history import Base
+
+INTRO = "# Orchard notes\n\nThe trees were planted in rows along the north wall last spring.\n\n"
+WATER = "Water the young trees twice a week. Check the soil before each round. Never water at noon."
+TAIL = "\n\nThe harvest starts in September and lasts for about three weeks.\n"
+DOC = INTRO + WATER + TAIL
+
+
+def anchor(text, exact, nth=0):
+    rendered = place.page(text).text
+    at = -1
+    for _ in range(nth + 1):
+        at = rendered.index(exact, at + 1)
+    return {"exact": exact, "prefix": rendered[max(0, at - 32):at],
+            "suffix": rendered[at + len(exact):at + len(exact) + 32], "start": at}
+
+
+def follow(exact, *versions, nth=0):
+    """The place shown in the last version, None when it is not known."""
+    pages = [place.page(v) for v in versions]
+    a = anchor(versions[0], exact, nth)
+    at = place.follow(place.find(pages[0], a), pages, a)
+    return at and place.shown(pages[-1], at)
+
+
+class FollowTest(Base):
+    def test_a_rewritten_sentence_is_found_by_what_stayed_around_it(self):
+        got = follow("Check the soil before each round.", DOC,
+                     DOC.replace("Check the soil before each round.", "Feel the earth with a finger first."))
+        self.assertEqual((got["how"], got["exact"]), ("rewritten", "Feel the earth with a finger first."))
+
+    def test_a_paragraph_rewritten_whole(self):
+        got = follow(WATER, DOC, DOC.replace(WATER, "Irrigation follows the weather station.\n\nSee the table."))
+        self.assertEqual((got["how"], got["exact"]),
+                         ("rewritten", "Irrigation follows the weather station.\nSee the table."))
+
+    def test_removed_leaves_the_point_between_its_neighbours(self):
+        got = follow("Check the soil before each round.", DOC, DOC.replace("Check the soil before each round. ", ""))
+        self.assertEqual(got["how"], "removed")
+        self.assertEqual((got["before"], got["after"]), ("Water the young trees twice a week.", "Never water at noon."))
+        self.assertIn("Never water at noon.", got["exact"])
+
+    def test_moved_whole_is_still_the_same_passage(self):
+        got = follow(WATER, DOC, INTRO + TAIL.strip() + "\n\nSomething new.\n\n" + WATER + "\n")
+        self.assertEqual((got["how"], got["exact"]), ("same", WATER))
+
+    def test_moved_and_edited_is_only_near(self):
+        edited = WATER.replace("twice", "three times").replace("noon", "midday")
+        got = follow(WATER, DOC, INTRO + TAIL.strip() + "\n\n" + edited + "\n")
+        self.assertEqual((got["how"], got["exact"]), ("near", edited))
+
+    def test_a_removed_word_never_jumps_to_an_equal_one(self):
+        """The bug behind a comment shown with certainty on the wrong passage: "water" is still elsewhere."""
+        text = "Bring the ladder.\n\nLift the ladder with two people.\n\nStore everything dry.\n"
+        got = follow("the ladder", text, text.replace("Lift the ladder with", "Work with"), nth=1)
+        self.assertNotEqual(got["how"], "same")
+        self.assertIn("Work", got["prefix"] + got["exact"])
+        kept = follow("the ladder", text, "One line more.\n\n" + text, nth=1)
+        self.assertEqual((kept["how"], kept["prefix"][-5:]), ("same", "Lift "))
+
+    def test_a_passage_rewritten_with_its_surroundings_is_only_near(self):
+        got = follow("Check the soil before each round.", DOC,
+                     DOC.replace(WATER, "Irrigation follows the weather station and nothing else."))
+        self.assertEqual(got["how"], "near")
+
+    def test_nothing_left_of_the_document_is_not_a_place(self):
+        self.assertIsNone(follow(WATER, DOC, "Entirely other words about a different subject.\n"))
+
+    def test_its_words_in_a_document_written_anew_are_only_near(self):
+        got = follow("the soil", DOC, "Entirely other words, once about the soil.\n")
+        self.assertEqual((got["how"], got["exact"]), ("near", "the soil"))
+
+    def test_rewritten_again_and_again_then_restored(self):
+        one = DOC.replace("Check the soil before each round.", "Feel the earth first.")
+        two = one.replace("Feel the earth first.", "Use the probe in bed four.")
+        self.assertEqual(follow("Check the soil before each round.", DOC, one, two)["exact"],
+                         "Use the probe in bed four.")
+        self.assertEqual(follow("Check the soil before each round.", DOC, one, two, DOC)["how"], "same")
+
+    def test_deleted_then_written_anew_is_seen_across_both_saves(self):
+        gone = DOC.replace("Check the soil before each round. ", "")
+        new = DOC.replace("Check the soil before each round.", "Feel the earth with a finger first.")
+        got = follow("Check the soil before each round.", DOC, gone, new)
+        self.assertEqual((got["how"], got["exact"]), ("rewritten", "Feel the earth with a finger first."))
+
+    def test_lists_tables_and_offsets_in_utf16(self):
+        text = "Intro 🌳 line stays.\n\n- prune the pears\n- mulch the beds\n\n| Bed | Crop |\n|---|---|\n| 1 | leeks |\n| 2 | beans |\n"
+        got = follow("mulch the beds", text, text.replace("mulch the beds", "cover the soil with straw"))
+        self.assertEqual((got["how"], got["exact"]), ("rewritten", "cover the soil with straw"))
+        self.assertEqual(got["start"], len("Intro 🌳 line stays.\nprune the pears\n") + 1)
+        got = follow("beans", text, text.replace("beans", "peas"))
+        self.assertEqual((got["how"], got["exact"]), ("rewritten", "peas"))
+
+
+class StoredTest(Base):
+    EXACT = "Check the soil before each round."
+    NEW = "Feel the earth with a finger first."
+
+    def save(self, text):
+        docs.write("wisp", "plan.md", text, docs.read("wisp", "plan.md")[1])
+
+    def comment(self, text=DOC, exact=EXACT, n=1):
+        self.doc(text)
+        history.observe("wisp", docs.snapshot("wisp"))
+        return comments.add_thread("wisp", f"p-{n:016x}", "plan.md", anchor(text, exact),
+                                   docs.read("wisp", "plan.md")[1], "Clearer?")
+
+    def shown(self):
+        sha = docs.read("wisp", "plan.md")[1]
+        return comments.shown_threads("wisp", "plan.md", sha)[0]
+
+    def test_an_edit_by_the_instance_keeps_the_place_for_every_client(self):
+        self.comment()
+        self.doc(DOC.replace(self.EXACT, self.NEW))
+        thread = self.shown()
+        self.assertEqual((thread["place"]["how"], thread["place"]["exact"]), ("rewritten", self.NEW))
+        self.assertEqual(set(thread["place"]), {"how", "exact", "prefix", "suffix", "start"})
+        self.assertEqual(thread["anchor"]["exact"], self.EXACT)
+        sha = docs.read("wisp", "plan.md")[1]
+        self.assertEqual(app_api._thread(comments.threads("wisp", "plan.md")[0], sha)["place"], thread["place"])
+        self.assertNotIn("place", app_api._thread(comments.threads("wisp", "plan.md")[0], "another version"))
+
+    def test_a_comment_made_before_places_were_kept(self):
+        self.comment()
+        with mock.patch.object(comments, "follow"):        # the release before this one
+            self.save(DOC.replace(self.EXACT, self.NEW))
+            self.save(DOC.replace(self.EXACT, self.NEW) + "\nMore.\n")
+        self.assertNotIn("place", comments.threads("wisp", "plan.md")[0])
+        self.assertEqual(self.shown()["place"]["exact"], self.NEW)
+
+    def test_its_version_no_longer_kept(self):
+        self.comment()
+        with mock.patch.object(comments, "follow"), mock.patch.object(history, "MAX_VERSIONS", 2):
+            self.save(DOC + "\nMore.\n")
+            self.save(DOC.replace(self.EXACT, self.NEW) + "\nMore.\n")
+        self.assertEqual(self.shown()["place"]["exact"], self.NEW)
+        with mock.patch.object(comments, "follow"), mock.patch.object(history, "MAX_VERSIONS", 1):
+            self.comment(exact="Never water at noon.", n=2)
+            self.save(DOC.replace("Never water at noon.", "Mornings only."))
+        # In no version kept: the clients search for the words themselves, as before
+        self.assertNotIn("place", comments.shown_threads("wisp", "plan.md", docs.read("wisp", "plan.md")[1])[1])
+
+    def test_a_document_written_anew_has_no_place(self):
+        tid = self.comment()
+        self.save("Entirely other words about a different subject.\n")
+        self.assertIsNone(self.shown()["place"])
+        self.assertIn("do not tell where it was", comments.block("wisp", tid, "p-" + "1".zfill(16)))
+        self.save(DOC)
+        self.assertEqual(self.shown()["place"]["how"], "same")
+
+    def test_places_outlive_the_versions_that_made_them(self):
+        self.comment()
+        with mock.patch.object(history, "MAX_VERSIONS", 2):
+            for n in range(5):
+                self.save(DOC.replace(self.EXACT, self.NEW) + f"\nLine {n}.\n")
+        self.assertEqual(self.shown()["place"]["exact"], self.NEW)
+
+    def test_the_instance_is_told_the_place(self):
+        tid = self.comment()
+        self.save(DOC.replace(self.EXACT, self.NEW))
+        copy = (self.root / "notes/comments/plan.md").read_text()
+        self.assertIn(f'In its place there is now "{self.NEW}"', copy)
+        block = comments.block("wisp", tid, "p-" + "1".zfill(16))
+        self.assertIn(self.EXACT, block)
+        self.assertIn(f'In its place there is now "{self.NEW}"', block)
+        comments.reply("wisp", "p-" + "2".zfill(16), tid, "And now?", "operator")
+        self.assertIn(self.NEW, comments.block("wisp", tid, "p-" + "2".zfill(16)))
+        self.save(DOC.replace(self.EXACT + " ", ""))
+        said = comments.block("wisp", tid, "p-" + "2".zfill(16))
+        self.assertIn('It was after "Water the young trees twice a week." and before "Never water at noon."', said)
+        self.save(DOC.replace(WATER, "Irrigation follows the weather station and nothing else."))
+        self.assertIn("only approximate", comments.block("wisp", tid, "p-" + "2".zfill(16)))
+
+    def test_words_still_there_say_nothing(self):
+        tid = self.comment()
+        self.save("New first line.\n\n" + DOC)
+        self.assertEqual(self.shown()["place"]["how"], "same")
+        self.assertNotIn("since", comments.block("wisp", tid, "p-" + "1".zfill(16)))
+
+    def test_a_failure_to_follow_never_costs_the_save_or_the_page(self):
+        self.comment()
+        with mock.patch.object(comments.comment_place, "page", side_effect=ValueError("no")):
+            self.save(DOC + "\nMore.\n")
+            self.assertNotIn("place", self.shown())
+        self.assertEqual(len(history.versions("wisp", "plan.md")), 2)
+        self.assertEqual(self.shown()["place"]["how"], "same")

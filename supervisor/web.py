@@ -1852,7 +1852,7 @@ def _docs_panel(name: str, chat: dict | None, doc: str, thread: str = "", listin
         except docs.Refused as e:
             problem = str(e)
     try:
-        threads = doc_comments.threads(name, doc) if doc and text is not None else []
+        threads = doc_comments.shown_threads(name, doc, sha) if doc and text is not None else []
         counts = doc_comments.open_counts(name)
     except (Exception, SystemExit) as e:          # comments never take the documents down with them
         log(f"web: {name}'s comments: {type(e).__name__}: {e}")
@@ -1987,7 +1987,7 @@ def _document(name: str, qs: dict, csrf: str = "", *, fragment: bool = False) ->
     threads = []
     if text is not None and not archived:
         try:
-            threads = doc_comments.threads(name, rel)
+            threads = doc_comments.shown_threads(name, rel, sha)
         except (Exception, SystemExit) as e:
             log(f"web: {name}'s comments: {type(e).__name__}: {e}")
     title = docs.shown_title(name, rel)

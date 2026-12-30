@@ -81,14 +81,34 @@ def record(name: str, rel: str, text: str | None, sha: str, by: str) -> None:
     rows.append({"id": rows[-1]["id"] + 1 if rows else 1, "sha": sha, "path": rel, "by": by,
                  "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                  "bytes": len(text.encode()) if text is not None else 0, "added": added, "removed": removed})
+    known = rows
     rows = rows[-MAX_VERSIONS:]
     while len(rows) > 1 and sum({r["sha"]: r["bytes"] for r in rows}.values()) > MAX_BYTES:
         rows.pop(0)
     _write(folder / "index.jsonl", b"".join(json.dumps(r, ensure_ascii=False).encode() + b"\n" for r in rows))
+    if text is not None:
+        _follow_comments(name, rel, known)            # while the texts of the versions just dropped are still there
     kept = {r["sha"] for r in rows}
     for blob in (folder / "blobs").glob("*"):
         if blob.name not in kept:
             blob.unlink(missing_ok=True)
+
+
+def _follow_comments(name: str, rel: str, known: list[dict]) -> None:
+    from . import doc_comments
+    try:
+        doc_comments.follow(name, rel, known)
+    except (Exception, SystemExit) as e:              # noqa: BLE001: a comment's place never costs the version
+        _log(f"{name}: could not follow the comments on {docs.DIR}/{rel}: {type(e).__name__}: {e}")
+
+
+def rows(name: str, rel: str) -> list[dict]:
+    """The versions kept, the oldest first. No lock: the index is replaced whole."""
+    return _index(_folder(name, rel))
+
+
+def text(name: str, rel: str, sha: str) -> str:
+    return (_folder(name, rel) / "blobs" / sha).read_bytes().decode(errors="replace")
 
 
 def record_best_effort(name: str, rel: str, text: str | None, sha: str, by: str) -> None:

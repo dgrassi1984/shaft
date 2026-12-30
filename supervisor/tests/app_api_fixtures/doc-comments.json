@@ -25,6 +25,13 @@
         "start": 30
       },
       "doc_changed": true,
+      "place": {
+        "how": "same",
+        "exact": "rounded once, at the end",
+        "prefix": "Ledger\nNet daily totals are ",
+        "suffix": ".",
+        "start": 28
+      },
       "unsectioned": [],
       "posts": [
         {
