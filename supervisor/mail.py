@@ -470,7 +470,7 @@ def build_message(address: str, to: list[str], cc: list[str], bcc: list[str], su
     return msg.as_bytes()
 
 
-_FIELD = re.compile(rb"[^\s:]+[ \t]*:[^\n]*\n(?:[ \t][^\n]*\n)*")
+_FIELD = re.compile(rb"([!-9;-~]+):[^\n]*\n(?:[ \t][^\n]*\n)*")
 
 
 def _mime_last(raw: bytes) -> bytes:
@@ -478,12 +478,15 @@ def _mime_last(raw: bytes) -> bytes:
     reported to deliver nothing to a Cc or Bcc written after them, though its Sent copy shows it. A changed header is
     added at the end (edit_draft), and Gmail may still hold drafts written that way."""
     end = re.search(rb"\n\r?\n", raw)
-    head = raw[:end.start() + 1] if end else b""
-    fields = _FIELD.findall(head)
-    if b"".join(fields) != head:   # not a header block as we know it: left alone
-        return raw
-    fields.sort(key=lambda f: f.lower().startswith((b"mime-version", b"content-")))
-    return b"".join(fields) + raw[len(head):]
+    size = end.start() + 1 if end else len(raw)
+    first, mime, at = [], [], 0
+    while at < size:
+        field = _FIELD.match(raw, at, size)
+        if not field:   # not a header as we know it: the message is left alone
+            return raw
+        name, at = field[1].lower(), field.end()
+        (mime if name == b"mime-version" or name.startswith(b"content-") else first).append(field[0])
+    return b"".join(first + mime) + raw[size:]
 
 
 def _multipart(metadata: dict, raw: bytes) -> tuple[bytes, str]:

@@ -699,7 +699,9 @@ class HeaderOrderTest(MailCardCase):
         self.assertEqual(mime, sorted(mime), names)
 
     def assert_only_order_changed(self, before, after):
-        self.assertEqual(sorted(self.split(before)[0]), sorted(self.split(after)[0]))
+        def mime(f):
+            return f.lower().startswith((b"mime-version:", b"content-"))
+        self.assertEqual(sorted(self.split(before)[0], key=mime), self.split(after)[0])
         self.assertEqual(self.split(before)[1], self.split(after)[1])
 
     def sent_raw(self):
@@ -765,8 +767,12 @@ class HeaderOrderTest(MailCardCase):
                              b"\r\n", nl)
                 self.assertEqual(mail._mime_last(raw), right)
                 self.assertEqual(mail._mime_last(right), right)
-        for odd in (b"", b"no headers at all", b"Content-Type: text/plain\r\nnot a field\r\nTo: a@example.com\r\n\r\nx"):
+        for odd in (b"", b"no headers at all", b"Content-Type: text/plain\r\nnot a field\r\nTo: a@example.com\r\n\r\nx",
+                    b"Content-Type: text/html\r\nX : y\r\nCc: c@example.com\r\n\r\n<b>body</b>",
+                    b"Content-Type: text/plain\n" + b"a" * 1_000_000 + b"\n\nbody"):   # a slow scan would hang here
             self.assertEqual(mail._mime_last(odd), odd)
+        self.assertEqual(mail._mime_last(b"MIME-Version-Info: x\nContent-Type: text/plain\nCc: c@example.com\n"),
+                         b"MIME-Version-Info: x\nCc: c@example.com\nContent-Type: text/plain\n", "and with no body")
 
 
 class OrdersBypassTest(MailCardCase):
