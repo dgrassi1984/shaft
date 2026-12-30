@@ -16,69 +16,77 @@ enum ComposerKey {
     case queue
 }
 
+/// A reply's field outside the composer (Unread, a question's Other…), with the main field's keys: on a hardware
+/// keyboard Return sends, Shift- or Option-Return is a new line at the caret, and an input method's Return only confirms.
+struct ReplyField: View {
+    let placeholder: LocalizedStringResource
+    @Binding var text: String
+    /// Its place among the fields the keyboard can go to.
+    var focused: FocusState<Int?>.Binding?
+    var index = 0
+    var send: () -> Void
+    #if os(iOS)
+    @State private var height: CGFloat = 40
+    #endif
+
+    var body: some View {
+        if let focused { field.focused(focused, equals: index) } else { field }
+    }
+
+    private var field: some View {
+        #if os(iOS)
+        // Not a TextField: a hardware Return ends its editing even when it is handled, and what is typed next is lost.
+        ComposerTextView(text: $text, height: $height, placeholder: String(localized: placeholder), maxHeight: 180,
+                         focusRequest: 0, onKey: { _ in send() })
+            .frame(height: height)
+            .padding(.horizontal, -Design.Composer.horizontalInset)       // its text starts where a TextField's does
+            .padding(.vertical, -Design.Composer.textInset)
+        #else
+        TextField(text: $text, axis: .vertical) { Text(placeholder) }
+            .textFieldStyle(.plain)
+            .lineLimit(1...8)
+            .returnSends(send)
+        #endif
+    }
+}
+
+#if os(macOS)
 enum FieldReturnAction: Equatable {
     case send, newLine, queue, pass
 
     static func resolve(modifiers: EventModifiers, composing: Bool) -> Self {
         if composing { return .pass }
-        if modifiers.contains(.command) { return .queue }
-        #if os(iOS)
-        if modifiers.contains(.control) { return .queue }
-        #endif
         if modifiers.contains(.shift) || modifiers.contains(.option) { return .newLine }
-        return .send
+        return modifiers.contains(.command) ? .queue : .send
     }
 }
 
 extension View {
-    /// The on-screen keyboard still inserts a new line.
-    @MainActor
+    /// Return in a focused text field, by the composer's rules. With no `queue`, Cmd-Return passes to the shortcuts.
     func returnSends(_ send: @escaping () -> Void, queue: (() -> Void)? = nil) -> some View {
         // Keypad Enter arrives as U+0003.
-        onKeyPress(keys: [.return, "\u{3}"], phases: .down) { press in
-            #if os(macOS)
+        onKeyPress(keys: [.return, "\u{3}"], phases: [.down, .repeat]) { press in
             let editor = (NSApp.currentEvent?.window ?? NSApp.keyWindow)?.firstResponder as? NSTextView
-            let composing = editor?.hasMarkedText() ?? false
-            #elseif os(iOS)
-            let probe = ReturnFieldResponderProbe()
-            UIApplication.shared.sendAction(#selector(UIResponder.captureReturnFieldResponder(_:)),
-                                            to: nil, from: probe, for: nil)
-            let editor = probe.editor
-            let composing = editor?.markedTextRange != nil
-            #endif
-
-            switch FieldReturnAction.resolve(modifiers: press.modifiers, composing: composing) {
+            switch FieldReturnAction.resolve(modifiers: press.modifiers, composing: editor?.hasMarkedText() ?? false) {
             case .pass:
                 return .ignored
             case .queue:
                 guard let queue else { return .ignored }
-                queue()
+                if press.phase == .down { queue() }
             case .send:
-                send()
+                // A held Return is swallowed: its repeats would edit the text while Send waits for dictation.
+                if press.phase == .down { send() }
             case .newLine:
                 guard let editor else { return .ignored }
-                #if os(macOS)
                 editor.insertNewlineIgnoringFieldEditor(nil)
-                #elseif os(iOS)
-                editor.insertText("\n")
-                #endif
             }
             return .handled
         }
     }
 }
+#endif
 
 #if os(iOS)
-
-private final class ReturnFieldResponderProbe: NSObject {
-    var editor: (any UITextInput)?
-}
-
-extension UIResponder {
-    @objc fileprivate func captureReturnFieldResponder(_ probe: ReturnFieldResponderProbe) {
-        probe.editor = self as? any UITextInput
-    }
-}
 
 /// The composer's main field. The keyboard rules of the PWA: on the on-screen keyboard Return is a new line and the
 /// Send arrow sends; on a hardware keyboard Return sends (after its autocorrection), Shift- or Option-Return is a new
@@ -92,7 +100,8 @@ struct ComposerTextView: UIViewRepresentable {
     var maxHeight: CGFloat
     var focusRequest: Int
     var onKey: (ComposerKey) -> Void
-    var onPaste: ([NSItemProvider]) -> Void
+    /// nil: the field takes no attachments, and every paste is plain text.
+    var onPaste: (([NSItemProvider]) -> Void)?
 
     func makeUIView(context: Context) -> ComposerUITextView {
         let view = ComposerUITextView()
@@ -172,7 +181,8 @@ struct ComposerTextView: UIViewRepresentable {
         }
 
         func key(_ key: ComposerKey) { parent.onKey(key) }
-        func paste(_ providers: [NSItemProvider]) { parent.onPaste(providers) }
+        func paste(_ providers: [NSItemProvider]) { parent.onPaste?(providers) }
+        var takesFiles: Bool { parent.onPaste != nil }
     }
 }
 
@@ -270,6 +280,7 @@ final class ComposerUITextView: UITextView {
 
     // Pictures, files and long text pastes become attachments; short text stays inline.
     private var pasteHasFiles: Bool {
+        guard coordinator?.takesFiles == true else { return false }
         let board = UIPasteboard.general
         return board.hasImages || (!board.hasStrings && !board.hasURLs && board.numberOfItems > 0)
     }
@@ -282,7 +293,7 @@ final class ComposerUITextView: UITextView {
     override func paste(_ sender: Any?) {
         if pasteHasFiles {
             coordinator?.paste(UIPasteboard.general.itemProviders)
-        } else if let text = UIPasteboard.general.string, PastedText.belongsInFile(text) {
+        } else if coordinator?.takesFiles == true, let text = UIPasteboard.general.string, PastedText.belongsInFile(text) {
             coordinator?.paste([ItemImport.textFile(text)])
         } else {
             super.paste(sender)

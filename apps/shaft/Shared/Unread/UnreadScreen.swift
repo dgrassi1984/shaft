@@ -472,11 +472,7 @@ private struct UnreadReplyBox: View {
             }
             if chat.draft.quotes.isEmpty || !chat.draft.text.isEmpty {
                 HStack(alignment: .bottom, spacing: Design.Space.s4) {
-                    TextField("Message", text: mainText, axis: .vertical)
-                        .textFieldStyle(.plain)
-                        .lineLimit(1...8)
-                        .focused($focused, equals: Self.mainField)
-                        .returnSends(send)
+                    ReplyField(placeholder: "Message", text: mainText, focused: $focused, index: Self.mainField, send: send)
                         .padding(Design.Space.s8)
                     DictateButton(FieldDictation.of(chat), text: mainText, instance: instance)
                         .id(ObjectIdentifier(FieldDictation.of(chat)))
@@ -593,11 +589,7 @@ private struct UnreadQuoteRow: View {
                 .accessibilityLabel("Remove this quote")
             }
             HStack(alignment: .bottom, spacing: Design.Space.s4) {
-                TextField("Your answer to this", text: answer, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .lineLimit(1...8)
-                    .focused(focused, equals: index)
-                    .returnSends(send)
+                ReplyField(placeholder: "Your answer to this", text: answer, focused: focused, index: index, send: send)
                     .padding(Design.Space.s8)
                 DictateButton(dictation, text: answer, instance: instance, startsAtOnce: dictates)
                     .id(ObjectIdentifier(dictation))

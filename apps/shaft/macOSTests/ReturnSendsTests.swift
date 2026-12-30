@@ -12,7 +12,7 @@ struct ReturnSendsTests {
             (.option, .newLine),
             ([.shift, .option], .newLine),
             (.command, .queue),
-            ([.command, .shift, .option], .queue),
+            ([.command, .shift], .newLine),
             (.control, .send),
             ([.control, .shift], .newLine),
         ]
@@ -50,11 +50,12 @@ struct ReturnSendsTests {
         let editor = try #require(window.firstResponder as? NSTextView)
         try #require(editor.string == "abcd")
 
-        func pressReturn(_ modifiers: NSEvent.ModifierFlags = []) throws {
+        func pressReturn(_ modifiers: NSEvent.ModifierFlags = [], held: Bool = false, keypad: Bool = false) throws {
+            let key = keypad ? "\u{3}" : "\r"
             let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
                                                     timestamp: 0, windowNumber: window.windowNumber, context: nil,
-                                                    characters: "\r", charactersIgnoringModifiers: "\r",
-                                                    isARepeat: false, keyCode: 36))
+                                                    characters: key, charactersIgnoringModifiers: key,
+                                                    isARepeat: held, keyCode: keypad ? 76 : 36))
             // Pull this event through AppKit so the handler can find its window without a key window.
             app.postEvent(event, atStart: true)
             let next = try #require(app.nextEvent(matching: .keyDown, until: .distantPast,
@@ -66,17 +67,27 @@ struct ReturnSendsTests {
         try pressReturn()
         #expect(sends == 1)
         #expect(editor.string == "abcd")
+        try pressReturn(held: true)
+        #expect(sends == 1)
+        #expect(editor.string == "abcd")
+        try pressReturn(keypad: true)
+        #expect(sends == 2)
+        #expect(editor.string == "abcd")
 
         editor.setSelectedRange(NSRange(location: 2, length: 0))
         try pressReturn(.shift)
-        #expect(sends == 1)
+        #expect(sends == 2)
         #expect(editor.string == "ab\ncd")
+        #expect(text == "ab\ncd")
+        try pressReturn(.option)
+        #expect(sends == 2)
+        #expect(text == "ab\n\ncd")
 
         editor.setMarkedText("字", selectedRange: NSRange(location: 1, length: 0),
                              replacementRange: NSRange(location: NSNotFound, length: 0))
         try #require(editor.hasMarkedText())
         try pressReturn()
-        #expect(sends == 1)
+        #expect(sends == 2)
     }
 
     private func editableView(in view: NSView) -> NSView? {

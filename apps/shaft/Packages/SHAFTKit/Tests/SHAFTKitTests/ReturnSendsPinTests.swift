@@ -17,9 +17,19 @@ struct ReturnSendsPinTests {
         let unread = try source("Unread/UnreadScreen.swift")
         let question = try source("Feed/QuestionCard.swift")
         for (label, source) in [("Message", unread), ("Your answer to this", unread), ("Your answer", question)] {
-            let field = #"TextField\("\#(label)",[^\n]*axis: \.vertical\)(?:\n[ \t]+\.[^\n]*)*?\n[ \t]+\.returnSends\("#
-            #expect(source.range(of: field, options: .regularExpression) != nil, "\(label)")
+            #expect(source.contains("ReplyField(placeholder: \"\(label)\", text: "), "\(label)")
         }
+        #expect(!unread.contains("TextField("))
+        #expect(!question.contains("TextField("))
+    }
+
+    /// Seen on a simulator with a hardware keyboard: Shift-Return in a TextField wrote its line, then the field lost the
+    /// keyboard and the next letters.
+    @Test func onIOSAReplyFieldIsTheComposersTextView() throws {
+        let field = try source("Platform/TextViews.swift")
+        let body = field[try #require(field.range(of: "struct ReplyField: View {")).upperBound...]
+        let ios = body[try #require(body.range(of: "private var field: some View {\n        #if os(iOS)")).upperBound...]
+        #expect(ios.prefix(400).contains("ComposerTextView("))
     }
 
     @Test func composerLetsTheEditorInsertTheNewline() throws {

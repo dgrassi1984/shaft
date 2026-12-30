@@ -72,9 +72,7 @@ struct QuestionCard: View {
                 }
                 if usesOther {
                     HStack(alignment: .bottom, spacing: Design.Space.s4) {
-                        TextField("Your answer", text: $other, axis: .vertical)
-                            .textFieldStyle(.plain)
-                            .returnSends(submit)
+                        ReplyField(placeholder: "Your answer", text: $other, send: submit)
                             .font(.body)
                             .frame(minHeight: DictateButton.compactSide)      // one line centred on 🎙
                             .accessibilityLabel("Other answer")
