@@ -209,6 +209,21 @@ class GoesOnTest(RunningCycleCase):
         self.assertFalse((self.root / ".tmp" / "beside").exists())
         held.release()
 
+    def test_a_cycle_whose_first_note_fails_is_still_stopped(self):
+        """Bug guarded (review): an error right after its launch left its agent running with nobody to settle it."""
+        started, start = [], runner._start
+
+        def begin(*args, **kwargs):
+            started.append(start(*args, **kwargs))
+            return started[-1]
+        with runner.Reply("kiln", alongside.TALKING), mock.patch.object(runner, "_start", side_effect=begin), \
+                mock.patch.object(alongside.Alongside, "show", side_effect=RuntimeError("not said")), \
+                self.assertRaisesRegex(RuntimeError, "not said"):
+            runner.run_agent("kiln", "live", ["live"], False)
+        self.addCleanup(started[0].kill)
+        self.assertIsNotNone(started[0].poll())
+        self.assertFalse(alongside.active("kiln"))
+
     def test_a_cycle_that_cannot_say_it_works_beside_a_reply_pauses(self):
         """Bug guarded (review): with the disk full the reply ran beside it unwarned, or a half said note outlived it."""
         for fails in (".tmp/beside", ".tmp/overlap"):
@@ -227,7 +242,8 @@ class GoesOnTest(RunningCycleCase):
             return write(root, path, *args, **kwargs)
         try:
             with runner.Reply("kiln", alongside.TALKING):
-                with mock.patch.object(core, "safe_write", full):
+                with mock.patch.object(core, "safe_write", full), \
+                        mock.patch.object(alongside, "log", side_effect=OSError("No space left on device")):
                     self.assertFalse(held.along.enter(self.root, os.getpid()))
                 self.assertIsNotNone(held.stack)                                   # it still holds the instance
                 self.assertFalse(held.along.on)

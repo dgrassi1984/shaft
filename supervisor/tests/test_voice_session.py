@@ -1215,11 +1215,13 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
 
     def test_a_reply_that_never_starts_leaves_nothing_registered(self):
         """Bug guarded (review): when tidying up failed too, its registrations stayed and the next cycle ran beside nobody."""
-        with mock.patch.object(api.Handler.reply_queue, "join", side_effect=RuntimeError("no queue")), \
-                mock.patch.object(api.Handler.live, "end", side_effect=PermissionError("not removed")), \
+        with mock.patch.object(api.Handler.reply_queue, "join", side_effect=RuntimeError("no queue")) as join, \
+                mock.patch.object(api.Live, "_drop", side_effect=[None, PermissionError("not removed")]) as drop, \
                 mock.patch.object(api, "CYCLES_BESIDE_TYPED", True), \
                 mock.patch("sys.stderr", new_callable=io.StringIO), self.assertRaises((OSError, http.client.HTTPException)):
             self.turn([{"role": "user", "content": "hello"}], voice=False)
+        join.assert_called_once()
+        self.assertEqual(drop.call_count, 2)                     # as the talk begins, and tidying up
         self.assertTrue(wait_for(lambda: not runner.replying(self.name), 5))
         self.assertFalse(runner._replies_here.get(self.name))
 

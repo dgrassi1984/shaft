@@ -267,7 +267,8 @@ class Alongside:
             except (OSError, UnsafePath) as e:
                 with contextlib.suppress(OSError, UnsafePath):
                     unlink_beneath(root, ".tmp/beside")
-                log(f"{self.name}: .tmp/beside not written: {e}")
+                with contextlib.suppress(OSError):       # the same full disk
+                    log(f"{self.name}: .tmp/beside not written: {e}")
                 return False
         return True
 
