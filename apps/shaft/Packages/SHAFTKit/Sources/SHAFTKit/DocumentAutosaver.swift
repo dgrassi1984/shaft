@@ -48,6 +48,7 @@ public final class DocumentAutosaver {
     @ObservationIgnored private let save: Save
     @ObservationIgnored private var running: Task<Void, Never>?
     @ObservationIgnored private var known: Set<String>
+    @ObservationIgnored private var dropping = false
     /// A newer version is being put into the editor, and the one that came meanwhile.
     @ObservationIgnored private var showing = false
     @ObservationIgnored private var next: (text: String, sha: String)?
@@ -64,6 +65,7 @@ public final class DocumentAutosaver {
 
     /// The editor's text changed: it is saved as soon as no other save is on its way.
     public func edited(_ text: String) {
+        guard !dropping else { return }
         pending = text
         guard text != saved else { return }
         start()
@@ -74,6 +76,30 @@ public final class DocumentAutosaver {
         if let text = await current?() { pending = text }
         if hasUnsaved { start() }
         await running?.value
+    }
+
+    /// The instance's changes that the editor refused when they came, put in now that nothing is being typed.
+    public func catchUp() async {
+        guard running == nil, !hasUnsaved, base != saved else { return }
+        start { saver in
+            let text = saver.saved
+            guard await saver.apply?(text, saver.base) ?? true else { return }
+            saver.base = text
+            await saver.reread()
+        }
+        await running?.value
+    }
+
+    /// Whether this version was already taken in.
+    public func knows(_ sha: String) -> Bool { known.contains(sha) }
+
+    /// The operator drops what is not saved: nothing more is sent, nor read from the editor.
+    public func drop() {
+        dropping = true
+        pending = nil
+        apply = nil
+        current = nil
+        running?.cancel()
     }
 
     /// The server's version as a poll read it. One this editor already knows (its own save, an older read) changes
@@ -135,7 +161,7 @@ public final class DocumentAutosaver {
     }
 
     private func loop() async {
-        while let text = pending, text != saved {
+        while !dropping, let text = pending, text != saved {
             status = .saving
             let answer: DocAutosaveResponse
             do {

@@ -744,7 +744,8 @@ function nativeBridge(container) {
           if (container !== scroller) container.scrollTop = kept.containerScroll;
         }
         post({ type: 'loaded', lossless: editor.lossless });
-        if (guarded) await previous.destroy();
+        // Not waited for: what is typed from here on is this version's, and is not to be told before it is said to be in.
+        if (guarded) Promise.resolve(previous.destroy()).catch(report);
       } catch (error) {
         if (loading === generation) report(error);
       }
@@ -756,6 +757,13 @@ function nativeBridge(container) {
       pendingMode = mode;
       if (mode !== 'edit') cancelSnapshot();
       editor?.setMode(mode);
+    },
+    /// The text as Edit leaves it, and from the same moment the page takes no more of it. Where it has none to give, it
+    /// stays in Edit as it is.
+    leaveEdit() {
+      const result = editor?.getMarkdown() ?? refused;
+      if (result.ok) window.ShaftEditorHost.setMode('view');
+      return result;
     },
     setAnnotations(base64Json) {
       try {

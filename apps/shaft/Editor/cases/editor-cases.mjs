@@ -932,6 +932,47 @@ test('a version that is in is said to be, whatever fails after', async () => {
   });
 });
 
+test('leaving Edit reads the text and takes no more of it', async () => {
+  await hosted(async ({ window, bridge, encode, tick }) => {
+    const editable = () => window.document.querySelector('.ProseMirror').getAttribute('contenteditable');
+    await bridge.load(encode('- [ ] Water the beds\n'), 1, 'edit');
+    tick();
+    const left = bridge.leaveEdit();
+    assert.equal(left.markdown, '- [x] Water the beds\n');
+    assert.equal(editable(), 'false');
+    // Loaded again as saved: that is where suggestions start from, and what Discard goes back to.
+    assert.equal(await bridge.load(encode(left.markdown), 1, 'view', true, encode(left.markdown)), true);
+    bridge.setMode('suggest');
+    tick();
+    bridge.discard();
+    assert.equal(bridge.read().markdown, left.markdown);
+  });
+});
+
+test('Edit left while a version is being put in stays left', async () => {
+  await hosted(async ({ window, bridge, encode, held }) => {
+    await bridge.load(encode('Sage.\n'), 1, 'edit');
+    const putting = bridge.load(encode('Sage.\n\nMint.\n'), 1, 'edit', true, encode('Sage.\n'));
+    assert.equal(bridge.leaveEdit().ok, true);
+    assert.equal(await putting, true);
+    assert.equal(held(), 'Sage.\n\nMint.\n');
+    assert.equal(window.document.querySelector('.ProseMirror').getAttribute('contenteditable'), 'false');
+  });
+});
+
+test('Edit is not left with a change that has no Markdown', async () => {
+  await hosted(async ({ window, bridge, encode }) => {
+    await bridge.load(encode('[Target][ref]\n\n[ref]: /keep-me\n'), 1, 'edit');
+    const link = window.document.querySelector('.ProseMirror a').firstChild;
+    link.data = 'Else';                                           // typed over: the only use of the definition may go
+    link.parentNode.replaceWith(link);
+    await new Promise(resolve => setTimeout(resolve, 60));
+    const left = bridge.leaveEdit();
+    assert.equal(left.ok, false);
+    assert.equal(window.document.querySelector('.ProseMirror').getAttribute('contenteditable'), 'true');
+  });
+});
+
 test('a change taken back since the text was read keeps the page as it is too', async () => {
   await hosted(async ({ bridge, encode, tick, held, count }) => {
     await bridge.load(encode('- [ ] Water the beds\n'), 1, 'edit');

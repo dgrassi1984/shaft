@@ -227,6 +227,40 @@ struct DocumentAutosaverTests {
         #expect(editor.text == "unreadable")
     }
 
+    /// Refused while a letter was being composed: put in as Edit is left, and never taken back out of the document.
+    @Test func whatTheEditorRefusedIsPutInWhenAskedAgain() async {
+        let server = Server("one\n")
+        let editor = Editor("one\n")
+        let autosaver = saver(server, editor: editor)
+        server.instanceWrites("instance\n")
+        let swap = autosaver.apply
+        autosaver.apply = { _, _ in false }
+        editor.text = "ONE\n"
+        autosaver.edited(editor.text)
+        await autosaver.flush()
+        #expect(editor.text == "ONE\n")
+        autosaver.apply = swap
+        await autosaver.catchUp()
+        #expect(editor.text == "ONE\ninstance\n")
+        await autosaver.flush()
+        #expect(server.text == "ONE\ninstance\n")
+        #expect(autosaver.base == autosaver.saved)
+        #expect(server.sent.count == 1)
+    }
+
+    @Test func nothingIsSentOnceDropped() async {
+        let server = Server("one\n")
+        let editor = Editor("one\n")
+        let autosaver = saver(server, editor: editor)
+        editor.text = "dropped\n"
+        autosaver.edited(editor.text)
+        autosaver.drop()
+        autosaver.edited("later\n")
+        await autosaver.flush()
+        #expect(!autosaver.hasUnsaved)
+        #expect(server.text == "one\n")
+    }
+
     @Test func anOlderReadOfOurOwnSaveChangesNothing() async {
         let server = Server("one\n")
         let editor = Editor("one\n")
