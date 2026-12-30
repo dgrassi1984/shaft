@@ -14,8 +14,9 @@ private func heard(_ text: String, _ audio: ClosedRange<TimeInterval>, final: Bo
 struct VoiceAlikeTests {
     /// Speaking since 3; the reply is still under way.
     private func speaking(_ text: String = "Domani hai la riunione con il gruppo alle nove, poi il pranzo con i colleghi.",
-                          autoSend: Bool = true) -> VoiceTurn {
+                          autoSend: Bool = true, endpointS: TimeInterval? = nil) -> VoiceTurn {
         var tuning = testTuning
+        if let endpointS { tuning.endpointS = endpointS }
         tuning.autoSend = autoSend
         var turn = VoiceTurn(tuning: tuning, language: .it, instanceName: "Tundra", chunker: { SpeechChunker(language: .it) })
         _ = turn.run(.start(at: 0), heard("Cosa ho domani", 0.1...0.8, final: true), .submit(at: 1),
@@ -76,6 +77,54 @@ struct VoiceAlikeTests {
         #expect(ticks(&turn, 6.2, 9).contains(.send(text: "visione")))
     }
 
+    /// Bug found in review: with the voice still going on and no new words yet, they were sent half a second later.
+    @Test func thePauseCountsFromTheVoiceThatProvedIt() {
+        var turn = speaking(endpointS: 1.5)
+        _ = turn.handle(heard("hai la visione", 3.4...4.8, final: true))
+        var actions = turn.handle(.voiced(until: 6.1))
+        #expect(actions.contains(.stopSpeaking))
+        actions = ticks(&turn, 6.2, 7.5)
+        #expect(!actions.contains(.send(text: "visione")))
+        #expect(ticks(&turn, 7.6, 9.5).filter { $0 == .send(text: "visione") }.count == 1)
+    }
+
+    /// The end-of-turn pause is the usual one.
+    @Test func theWordsWaitForThePause() {
+        var turn = speaking(endpointS: 1.5)
+        _ = turn.handle(heard("hai la visione", 3.4...4.8, final: true))
+        #expect(!ticks(&turn, 5.3, 6.2).contains(.holdSpeaking(false)))
+        #expect(ticks(&turn, 6.3, 9).filter { $0 == .sendAddition(text: "visione") }.count == 1)
+    }
+
+    /// Bug found in review: its own words, left out before yours, made the late final look like new words, sent again.
+    @Test func aLateFinalWithItsOwnWordsFirstSendsNothingAgain() {
+        var turn = speaking()
+        _ = turn.handle(heard("domani hai la visione kon", 3...5))
+        #expect(ticks(&turn, 5.5, 8).filter { $0 == .sendAddition(text: "visione kon") }.count == 1)
+        var actions = turn.handle(.transcript(TranscriptEvent(text: "domani hai la visione kon", isFinal: true, at: 8.1, audio: 3...5)))
+        actions += ticks(&turn, 8.2, 13)
+        #expect(!actions.contains { if case .sendAddition = $0 { true } else if case .send = $0 { true } else { false } })
+        #expect(!actions.contains(.stopSpeaking) && !actions.contains(.stopReply))
+    }
+
+    /// Bug found in review: a word of yours it was not sure of was added with them, and the speech went on over you.
+    @Test func aWordOfYoursBeforeThemStopsIt() {
+        var turn = speaking()
+        var actions = turn.handle(.transcript(TranscriptEvent(text: "piove", isFinal: true, at: 4, audio: 3.2...3.6, confidence: 0.2)))
+        actions += turn.handle(heard("hai la visione", 3.7...4.8, final: true))
+        #expect(actions.contains(.stopSpeaking) && !actions.contains { if case .sendAddition = $0 { true } else { false } })
+    }
+
+    /// Bug found in review: taken back by the transcriber and then no microphone: it stayed your turn for ever.
+    @Test func wordsTakenBackBeforeTheMicrophoneIsLostEndTheWait() {
+        var turn = speaking()
+        _ = turn.handle(heard("la visione con il grippo", 3.6...5.6))
+        _ = turn.handle(heard("", 3.6...5.8))
+        let actions = turn.handle(.captureUnavailable)
+        #expect(actions.filter { $0 == .holdSpeaking(false) }.count == 1)
+        #expect(turn.state == .speaking)
+    }
+
     @Test func sendMakesThemYourTurn() {
         var turn = speaking()
         _ = turn.handle(heard("hai la visione", 3.4...4.8, final: true))
@@ -101,13 +150,14 @@ struct VoiceAlikeTests {
     }
 
     /// Bug found in review: a "stop" whose final result the reset took away was sent as a message.
-    @Test func aStopBeforeACaptureResetStopsIt() {
+    @Test(arguments: [false, true]) func aStopBeforeACaptureResetStopsIt(voiced: Bool) {
         var turn = speaking()
         _ = turn.handle(heard("hai la visione kon", 3.4...5))
         _ = turn.handle(heard("stop", 3.4...5.4))
-        var actions = turn.handle(.captureReset)
+        var actions = voiced ? turn.handle(.voiced(until: 6.3)) : []
+        actions += turn.handle(.captureReset)
         #expect(actions.contains(.stopSpeaking) && actions.contains(.stopReply))
-        actions += ticks(&turn, 5.9, 10)
+        actions += ticks(&turn, 6.4, 11)
         #expect(!actions.contains { if case .sendAddition = $0 { true } else if case .send = $0 { true } else { false } })
     }
 

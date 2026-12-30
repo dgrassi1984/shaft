@@ -262,14 +262,15 @@ public struct VoiceTurn: Sendable {
             break
         case .captureReset, .captureUnavailable:
             if case .captureUnavailable = input {
-                if unsureSince != nil { submit(at: lastAt) }        // nothing more will tell
+                // Nothing more will tell.
+                if unsureSince != nil { if heard.isEmpty { abandonTurn(at: lastAt) } else { submit(at: lastAt) } }
                 muted = true
                 if adding {
                     timeline.hold(false, at: lastAt)
                     out.append(.holdSpeaking(false))
                 }
             }
-            if unsureSince != nil, Self.isStopWord(heard.live) { stop(at: lastAt) }
+            if heard.interrupting, doubt == nil, Self.isStopWord(heard.live) { stop(at: lastAt) }    // no final will say it
             if doubt != nil {                             // no more of it will be heard: a word is yours, a noise is not
                 if Self.isStopWord(heard.live) { itWasStop(at: lastAt) }
                 else if isTakenForNoise { goOn(at: lastAt) }
@@ -285,7 +286,10 @@ public struct VoiceTurn: Sendable {
         case .voiced(let until):
             if doubt != nil { doubt?.voiced(until: until) }
             else if state != .speaking { voicedUntil = until } // while it speaks, its own voice may be what was heard
-            if let since = unsureSince, until > since + SpokenTimeline.latest { itWasYouAfterAll(at: lastAt) }
+            if let since = unsureSince, until > since + SpokenTimeline.latest {
+                heard.lastSpeechAt = max(heard.lastSpeechAt, until)      // still talking: the pause counts from here
+                itWasYouAfterAll(at: lastAt)
+            }
         case .sound(let sound):
             sounds.append(sound)
             sounds.removeAll { $0.during.upperBound < sound.during.upperBound - HeardSound.keptS }
@@ -399,6 +403,8 @@ public struct VoiceTurn: Sendable {
         var volatile = ""
         /// Where the audio of `volatile` ends.
         var volatileUntil: TimeInterval?
+        /// The words before `volatile` in the same result that are not yours: its own voice, a hum.
+        var volatileLeftOut = ""
         /// The audio range of the last result, volatile or final.
         var audio: ClosedRange<TimeInterval>?
         var until: TimeInterval? { audio?.upperBound }
@@ -421,6 +427,8 @@ public struct VoiceTurn: Sendable {
         var volatileOthers: [String] = []
         /// How sure the transcriber was of its surest word; nil until a final result says.
         var confidence: Double?
+        /// One of `finals` was nothing like what was playing.
+        var hasWordOfYours = false
         /// A hum before its first word was left out, and is again in each later result for it.
         var hummed = false
 
@@ -471,6 +479,7 @@ public struct VoiceTurn: Sendable {
                 }
             }
         }
+        let whole = Self.normalized(text)
         // "Ehm, basta": the hum is no part of what you say over it, so "basta" is a command and "ehm" is not sent.
         if heard.hummed && heard.finals.isEmpty || !heard.visible && (state == .thinking || state == .speaking) {
             let words = Self.normalized(text).split(separator: " ").map(String.init)
@@ -493,7 +502,7 @@ public struct VoiceTurn: Sendable {
             log(.echo, text, match, at: event.at)
             heard.volatile = ""
             heard.volatileOthers = []
-            if heard.finals.isEmpty { abandonTurn(at: event.at) }
+            if heard.finals.isEmpty { abandonTurn(at: event.at) } else { show(heard.live) }
             return
         }
         if !heard.visible, match.isEcho {
@@ -539,6 +548,7 @@ public struct VoiceTurn: Sendable {
             if let sure = event.confidence { heard.confidence = max(heard.confidence ?? 0, sure) }
             if !text.isEmpty {
                 heard.finals.append(text)
+                if !match.isAlike, !match.isEcho, !Self.isOnlyNoise(text) { heard.hasWordOfYours = true }
                 heard.finalOthers += event.confidence ?? 0 >= Self.surelyHeard ? match.others : match.strangers
                 heard.pieces.append(SaidTurn.Piece(text: text, audio: event.audio))
                 // The last word's own time when known: a correction ("nove", now "9") is no sign of you talking.
@@ -547,6 +557,8 @@ public struct VoiceTurn: Sendable {
             }
         } else if text != heard.volatile {
             heard.volatile = text
+            let kept = Self.normalized(text)
+            heard.volatileLeftOut = whole.hasSuffix(kept) ? String(whole.dropLast(kept.count)).trimmingCharacters(in: .whitespaces) : ""
             heard.volatileUntil = event.audio?.upperBound
             if !text.isEmpty && newWords { heard.lastSpeechAt = event.at }
         }
@@ -602,7 +614,7 @@ public struct VoiceTurn: Sendable {
 
     /// Nearly the words played then, and no voice since the speech is held (`isAlike`).
     private func mayBeItsOwn(_ match: SpokenTimeline.Match) -> Bool {
-        guard autoSend, !silent, match.isAlike else { return false }
+        guard autoSend, !silent, match.isAlike, !heard.hasWordOfYours else { return false }
         return doubt.map { ($0.voicedUntil ?? $0.heldAt) <= $0.heldAt + SpokenTimeline.latest } ?? true
     }
 
@@ -929,7 +941,9 @@ public struct VoiceTurn: Sendable {
             dismissedSaid = nil
             sentBefore = nil
         }
-        promoted = [promoted, Self.normalized(heard.volatile)].compactMap { $0 }.joined(separator: " ")
+        // With the words left out of it: the late final has them too, and is compared from its beginning.
+        promoted = [promoted, heard.volatileLeftOut, Self.normalized(heard.volatile)].compactMap { $0 }
+            .filter { !$0.isEmpty }.joined(separator: " ")
         promotedUntil = heard.volatileUntil
         heard.finals.append(heard.volatile)
         heard.finalOthers += heard.volatileOthers

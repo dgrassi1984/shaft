@@ -246,7 +246,9 @@ struct SpokenTimeline: Sendable {
         match.others.reverse()
         match.otherIndices.reverse()
         let names = SpokenValues.names(in: text)
-        let isYours = heard.indices.map { names[$0] || Self.isYoursAlways(heard[$0]) }
+        let isYours = heard.indices.map {
+            names[$0] || Self.isYoursAlways(heard[$0]) || Self.halfOfDay(heard, $0) != nil
+        }
         // Not where the words around it are also played one right after the other: it may have been added between them.
         if match.otherIndices.count == 1, let word = match.otherIndices.first, !isYours[word], word > 0, word < heard.count - 1,
            !played.indices.dropLast().contains(where: { canBe(word - 1, played[$0]) && canBe(word + 1, played[$0 + 1]) }) {
