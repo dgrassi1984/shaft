@@ -393,8 +393,10 @@ class Toolbox:
         """What the files of mine that a command, run in the folder `cwd`, names hold now."""
         held = []
         quoted = [a or b for a, b in re.findall(r"""'([^'\n]{1,300})'|"([^"\n]{1,300})\"""", command)]       # a name with a space
-        words = dict.fromkeys(w for w in (*quoted, *(w.rstrip(".") for w in re.findall(r"[\w./~-]+", command))) if w)
-        for word in sorted(words, key=lambda w: 0 if "/" in w else 1 if "." in w else 2)[:looks]:      # likeliest first
+        written = [a or b or c for a, b, c in re.findall(r""">[ \t]{0,9}(?:'([^'\n]{1,300})'|"([^"\n]{1,300})\"|([\w./~-]+))""", command)]
+        bare = sorted((w.rstrip(".") for w in re.findall(r"[\w./~-]+", command)), key=lambda w: 0 if "/" in w else 1 if "." in w else 2)
+        words = list(dict.fromkeys(w for w in (*written[:looks // 4], *quoted[:looks // 4], *bare) if w))      # likeliest first
+        for word in words[:looks]:
             try:
                 path = self._path(str(Path(cwd) / word))
                 if path.is_file() and path.stat().st_size <= 1_000_000:

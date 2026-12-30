@@ -135,7 +135,7 @@ class SavedNoticesTest(unittest.TestCase):
                 self.assertTrue(notices.added(text), text)
             save = "printf %s " + shlex.quote(f"the start\n{cut}") + " > notes/copy.md"
             self.refused(self.box.run("run", json.dumps({"command": save})))
-            self.assertEqual([t for t in notices.in_command(f"grep -c '{cut}' notes/a.md") if notices.added(t)], [])
+            self.assertEqual(self.box._not_mine_to_save("run", {"command": f"grep -c '{cut}' notes/a.md"}), "")
             self.assertEqual(notices.added(f"{cut}'s meaning is unclear."), "")
             # A program that names the marker in a string of its own.
             self.assertEqual(notices.added(f"assert cut(page) == 'the start\\n{cut}\\nthe end'\n"), "")
@@ -277,6 +277,17 @@ class SavedNoticesTest(unittest.TestCase):
                     self.assertEqual(notices.without(before + notice + after), before + notices.LEFT_OUT + after)
                     escaped = notice.replace("\n", "\\n").replace('"', '\\"').replace("—", "\\u2014")
                     self.assertEqual(notices.without(before + escaped + after), before + notices.LEFT_OUT + after)
+        wrote = [{"tool": "write_file", "args": '{"path": "notes/shed.md"}', "result": "wrote 3 chars to notes/shed.md"}]
+        for log, envelope in (([], None), ([], {"calls_max": 9, "calls_used": 2}), (wrote, {"calls_max": 9, "calls_used": 2})):
+            ledger = agent.call_ledger(log, 1, 0, "live", envelope=envelope, left_s=300 if envelope else None)
+            with self.subTest(ledger):
+                self.assertEqual(notices.without(f"Painted. {ledger} Then oiled."), f"Painted. {notices.LEFT_OUT} Then oiled.")
+                self.assertEqual(notices.without(f'So: {{"a": "{ledger}", "b": 1}}'), f'So: {{"a": "{notices.LEFT_OUT}", "b": 1}}')
+        self.assertEqual(notices.without(f"{agent.call_ledger(wrote, 1, 0, 'live')}\nThen oiled."), f"{notices.LEFT_OUT}\nThen oiled.")
+        self.assertEqual(notices.without(json.dumps({notices.REPEATED_STOP: 1})), json.dumps({notices.LEFT_OUT: 1}))
+        self.assertEqual(notices.without({notices.REPEATED_STOP: 1}), {notices.LEFT_OUT: 1})
+        self.assertEqual(notices.without(f'{{"a": 1, "a": 2, "note": ["{notices.REPEATED_STOP}"]}}'),
+                         f'{{"a": 1, "a": 2, "note": ["{notices.LEFT_OUT}"]}}')
         ledger = agent.call_ledger([], 1, 0, "live")
         for text in (json.dumps({"a": ledger, "b": ["kept", 3]}), json.dumps({"a": ledger, "b": 1}) + "\n" + json.dumps(["kept"])):
             left = notices.without(text)
@@ -305,10 +316,30 @@ class SavedNoticesTest(unittest.TestCase):
             self.assertNotIn("append_file", ran)
             self.assertEqual(len([m for m in messages if m["role"] == "tool"]), 5)        # every call has its answer
 
+    def test_the_last_turn_ends_once_and_answers_every_call(self):
+        """Bugs guarded: a second finish_cycle after the one that closed the cycle ran too; without one, the calls after the
+        third identical one had no answer."""
+        spec = {"type": "function", "function": {"name": "finish_cycle", "parameters": {"type": "object", "properties": {}}}}
+        same = {"name": "append_file", "arguments": json.dumps({"path": "notes/shed.md", "content": "more"})}
+        other = {"name": "append_file", "arguments": json.dumps({"path": "notes/shed.md", "content": "else"})}
+        finish = [{"name": "finish_cycle", "arguments": json.dumps({"n": n})} for n in (1, 2)]
+        for calls, ended, kept in (([same] * 3 + [finish[0], other, finish[1]], "control", [{"n": 1}]), ([same] * 3 + [other], "repeating", [])):
+            got, messages = [], [{"role": "user", "content": "go"}]
+            out = agent.run(None, messages, self.box, max_tokens=9, purpose="live", max_steps=1,
+                            controls={"finish_cycle": agent.Control(spec, lambda a: got.append(a) or "kept", stops=True)},
+                            call=lambda *_: Reply("", tool_calls=[dict(c, id=str(i)) for i, c in enumerate(calls)]))
+            self.assertEqual((out.ended_by, got), (ended, kept))
+            self.assertEqual([m["tool_call_id"] for m in messages if m["role"] == "tool"], [str(i) for i in range(len(calls))])
+        self.assertNotIn("else", self.note.read_text())
+
     def test_a_search_that_runs_another_program_is_no_search(self):
         for option in ("--pre", '"--pre"', '--"pre"', r"--\pre", "--p're'", "--pre=sh", "'--hostname-bin'"):
             self.assertFalse(notices.only_searches(f"rg {option} 'echo x' notes"), option)
         self.assertTrue(notices.only_searches("rg 'not run again' notes | head -3"))
+        self.assertTrue(notices.only_searches("grep '#' notes/shed.md"))
+        self.assertFalse(notices.only_searches(f"grep x # '\necho \"{notices.REPEATED_STOP}\" > b\n# '"))
+        for command, saved in (("printf %s '[... 500 more chars]' > notes/a.md", True), ("grep -F '[... 500 more chars]' notes/a.md", False)):
+            self.assertEqual(bool(self.box._not_mine_to_save("run", {"command": command})), saved, command)
 
     def test_files_a_command_names(self):
         held = f"{NOTE}{notices.REPEATED_STOP}\n"
@@ -320,6 +351,13 @@ class SavedNoticesTest(unittest.TestCase):
                 self.assertEqual(self.box._not_mine_to_save("run", {"command": command, "cwd": cwd}), "")
                 (self.root / cwd / name).unlink()
                 self.refused(self.box._not_mine_to_save("run", {"command": command, "cwd": cwd}))
+        (self.root / "my shed.md").write_text(held)           # named, and written by a program
+        command = f"python3 - 'my shed.md' <<'END'\nprint({held!r})\nEND"
+        self.assertEqual(self.box._not_mine_to_save("run", {"command": command}), "")
+        for name, target in (("my file.md", "'my file.md'"), ("list", "list")):          # the target before what is written
+            (self.root / name).write_text(held)
+            many = " ".join(f"a/{i} 'b {i}'" for i in range(600))
+            self.assertEqual(self.box._not_mine_to_save("run", {"command": f"cat <<'END' > {target}\n{many}\n{held}END"}), "", name)
         for text in ("a" * 1_000_000, "a." * 500_000, " ".join(f"a/{i}" for i in range(100_000)), "'" * 300_000, '"a' * 300_000):
             began = time.monotonic()
             with mock.patch.object(Toolbox, "_path", side_effect=ValueError) as looked:

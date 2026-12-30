@@ -75,10 +75,13 @@ SENTENCES = re.compile("|".join(f"(?:{p})" for p in (
     rf"|A\s+message\s+to\s+the\s+operator\s+was\s+held\s+earlier\s+in\s+this\s+reply\s+with\s+my"
     rf"|Before\s+this\s+goes\s+to\s+the\s+operator,\s+my\s+corrections\s+closest\s+to\s+it\s+\(searched)",
 )))
-# The same, each to its end, to be taken out (`without`): the runtime's own line whole, a held call with all it shows.
+# The same, each to its end, to be taken out (`without`): a line of the runtime's whole where nothing says where it ends,
+# a held call with all it shows.
 ENDINGS = "|".join(map(_finished, ("Call it again to run it anyway, or change course.", "call it again in my next reply to run it.",
                                    "then send in my next reply.", "saying in it what I found or that none applies.")))
-WHOLE = re.compile(rf"(?=\[runtime\])(?:{SENTENCES.pattern})[^\n]*"
+WHOLE = re.compile(rf"(?=\[runtime\]\s+Calls)(?={SENTENCES.pattern})[\s\S]{{1,1200}}?\.\s+File\s+writes:\s+"       # agent.call_ledger
+                   r"(?:none\.(?:\s+Envelope:[^\n]{1,200}?\sleft\.)?|[^\n]{0,4000}?\sEnvelope:[^\n]{1,200}?\sleft\.|[^\n]*)"
+                   rf"|(?=\[runtime\])(?:{SENTENCES.pattern})[^\n]*"
                    rf"|(?=\(held)(?:{SENTENCES.pattern})(?:[\s\S]{{0,12000}}?(?:{ENDINGS})|[^\n]*)|{SENTENCES.pattern}")
 # What stands for the rest of a cut result: my own (tools.run, read_file) and the supervisor's.
 CUTS = re.compile(
@@ -140,17 +143,30 @@ def added(text: str, before: str = "") -> str:
     return ""
 
 
+class _Pairs(list):
+    """The keys and values of a JSON object, one given twice twice."""
+
+
+def _left_out(value) -> str:
+    """The JSON of a value read with _Pairs, without the notices in its strings and keys."""
+    if isinstance(value, _Pairs):
+        return "{" + ", ".join(f"{_left_out(k)}: {_left_out(v)}" for k, v in value) + "}"
+    if isinstance(value, list):
+        return "[" + ", ".join(map(_left_out, value)) + "]"
+    return json.dumps(without(value), ensure_ascii=False)
+
+
 def without(value):
     """An argument with each notice in its strings replaced by LEFT_OUT; what holds none is given back as it is."""
     if isinstance(value, dict):
-        return {k: without(v) for k, v in value.items()}
+        return {without(k): without(v) for k, v in value.items()}
     if isinstance(value, list):
         return [without(v) for v in value]
     if not isinstance(value, str) or not held_in(value):
         return value
     for sep, parts in (("", [value]), ("\n", value.splitlines())):       # JSON, or one value to a line: each string by itself
         try:
-            return sep.join(json.dumps(without(json.loads(p)), ensure_ascii=False) if p.strip() else p for p in parts)
+            return sep.join(_left_out(json.loads(p, object_pairs_hook=_Pairs)) if p.strip() else p for p in parts)
         except (ValueError, RecursionError):
             pass
     # Found in the text as it reads, taken out of the text as it is: a path's \\n elsewhere in it stays what it was.
@@ -199,7 +215,7 @@ def _words(command: str) -> list[str]:
 def only_searches(command: str) -> bool:
     """A grep, or greps piped into one another: a notice in it is what I look for, and nothing is written."""
     bare = re.sub(r"""'[^']*'|"[^"$`\\]*"|\\[^\n]""", "Q", command.strip())
-    if re.search(r"""[<>;&`$\n'"(){}\\]""", bare):
+    if re.search(r"""[<>;&`$\n'"(){}\\#]""", bare):         # a comment may hide a quote, and so the lines after it
         return False
     first, *rest = [(part.split() or [""])[0] for part in bare.split("|")]
     return (first in SEARCHERS and all(p in PASSED_TO for p in rest)       # rg runs another program for these two
@@ -207,7 +223,6 @@ def only_searches(command: str) -> bool:
 
 
 def in_command(command: str) -> list[str]:
-    """A shell command, and what its quoted arguments say once the shell has read them. A marker that is a whole
-    argument is only looked for (grep)."""
+    """A shell command, and what its quoted arguments say once the shell has read them."""
     words = _words(command) if MAY_HOLD.search(command) else []
-    return [command, *(w for w in words if "\n" in w or '"' in w or "\\" in w)]
+    return [command, *(w for w in words if "\n" in w or '"' in w or "\\" in w or CUTS.search(w))]
