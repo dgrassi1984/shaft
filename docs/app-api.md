@@ -667,7 +667,7 @@ Native apps normalize this only for drawing; Copy and Reply keep the source.
 | `ts` | timestamp | |
 | `content` | str | the answer, Markdown (GFM). `""` with no answer: with `failure` null the app shows "(no answer)" |
 | `delivery` | str | optional for a completed spoken Co-work reply (§7.7a): `"done"`, `"voice"` or `"note"` |
-| `aloud` | str | optional for a spoken Co-work reply. When present, use this text for speech and `content` for display |
+| `aloud` | str | optional for a spoken Co-work reply. When present, use this text for speech and `content` for display. `""`: say nothing (the reply failed or was stopped while it wrote only a note) |
 | `activity` | list of str | what it did during the reply ("what it did (n)"), oldest first, at most 200 |
 | `model` | object | optional: `{model, name, effort, once?, fallback?}` when this reply ran on a picked model (`chatmodel.shown`). `name` is the display name, `effort` is the chosen effort or null, `once` is `true` for a one-message pick, and `fallback` is the display name of the model that answered when the picked plan channel was unavailable. Absent when the instance answered on its own model |
 | `timing` | object | where the reply's time went, when the API measured it (absent on older answers): `whole` ("2m 01s", from the send to the saved answer) and `lines`, its phases longest first ("1m 10s model, 9 calls, first token 3.2s"), shown as they are under "⏱ <whole>", collapsed; also the numbers they come from (`total_s`, `waited_s`, `waited`, `startup_s`, `prompt_s`, `memory_s`, `model_s`, `model_calls`, `first_token_s`, `first_token_median_s`, `tools_s`, `tools`, `finish_s`, `other_s`, `web_s`) |
@@ -1204,7 +1204,7 @@ Every event:
 | `status` | `phase`: str, `detail`: str | what the reply waits on, as the activity says it ("pausing its cycle for you") |
 | `tool_start` | `name`: str | a tool call started: start the working sound |
 | `tool_end` | `name`: str, `ok`: bool | it finished |
-| `answer` | `text`: str, optional `aloud`: str | the reply ended. `text` is the `assistant` item's `content`, empty when none and partial when it failed. Use `aloud` for speech when present |
+| `answer` | `text`: str, optional `aloud`: str | the reply ended. `text` is the `assistant` item's `content`, empty when none and partial when it failed. Use `aloud` for speech when present; `""` means say nothing |
 | `end` | `failure`: str or null | the last event. null: the reply ended normally. Else the reply's note: `"stopped by you"`, or `"error: …"` |
 
 A typed reply can carry `status` as well as `answer` and `end`. The relay handles `started` internally.
@@ -1509,6 +1509,7 @@ before or after speech. A step that is only a note sends its bare tag. When the 
 step) is only a note, or came without a draft after other drafts, it follows whole as one more `draft`, before `answer`: a
 note is said only then. One before a tool call never is, nor any after a failure or a cut.
 The assistant item and the stream's final `answer` include `aloud` when the speech text differs from the display text.
+A reply that failed or was stopped while it wrote only a note is shown and not read: its `aloud` is `""`.
 Messages queued while a reply runs become one user turn whose item lists each message's id in `mids`.
 The warm conversation stays up `SHAFT_COWORK_SESSION_IDLE_S` (1800) between requests.
 

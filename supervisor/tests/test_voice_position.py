@@ -191,6 +191,14 @@ class PositionTest(AppTest):
         self.assertNotIn("SECRET REMAINDER", json.dumps(body))
         self.assertIn("One.\\n\\n[Interrupted here:", json.dumps(body))
 
+    def test_a_reply_with_nothing_to_say_keeps_the_position_reported(self):
+        """Bug guarded: an empty `aloud` was read as speech heard to its end, or broke the report."""
+        for heard, chars in (("", 0), ("One.", 4)):
+            with self.subTest(heard=heard):
+                self.saved("One. Two", aloud="", note="stopped by you", note_kind="stopped")
+                spoken = self.position(heard=heard, cut="", cut_heard="", why="stop")["spoken"]
+                self.assertEqual((spoken["text"], spoken["chars"]), (heard, chars))
+
     def test_end_does_not_prepare_another_reply(self):
         self.saved("One. Two.")
         with mock.patch.object(web_chat.threading, "Thread") as thread:
