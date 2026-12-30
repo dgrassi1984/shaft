@@ -43,7 +43,7 @@ struct SpokenTimeline: Sendable {
         var times: [ClosedRange<TimeInterval>]
         /// How closely that is known, holds left out.
         var spread: TimeInterval
-        /// A number, a day, a name…: another in its place is a correction (`SpokenValues`).
+        /// A number, a day, a name, a command…: another word in its place is a correction (`isYoursAlways`).
         var isValue: Bool
 
         /// Said when this was playing, with the time a leak takes to be heard.
@@ -124,7 +124,7 @@ struct SpokenTimeline: Sendable {
         let names = SpokenValues.names(in: text)
         for token in text.split(whereSeparator: \.isWhitespace) {
             for word in VoiceTurn.normalized(String(token)).split(separator: " ").map(String.init) {
-                words.append((word, said, names[words.count] || SpokenValues.isValue(word)))
+                words.append((word, said, names[words.count] || Self.isYoursAlways(word)))
             }
             said += Double(token.count + 1)
         }
@@ -259,7 +259,7 @@ struct SpokenTimeline: Sendable {
             let word = heard[index], said = moment(index)
             let then = played.filter { $0.isHeard(in: said) }
             if then.contains(where: { $0.text == word }) { match.doubtful.insert(word) }
-            if VoiceTurn.interrupting.contains(word) || SpokenValues.isValue(word) || !then.contains(where: {
+            if isYours[index] || !then.contains(where: {
                 $0.text.count > word.count && ($0.text.hasPrefix(word) || $0.text.hasSuffix(word))
             }) { match.strangers.append(Self.whole(heard, index)) }
         }
@@ -283,7 +283,7 @@ struct SpokenTimeline: Sendable {
     /// and more than half of the letters are the same ("la visione con" while it says "la riunione con"). With nothing of
     /// its own after them they are yours: a correction comes last. So is a word that changes what was said, in either's words
     /// ("martedì" over "mercoledì"), a command, and one with nothing of its own left out there.
-    /// `yours`: one of those not misheard is surely no leak (`Match.hasYours`).
+    /// Three or more together are not one leak misheard. `yours`: one of those not misheard is surely no leak (`Match.hasYours`).
     private static func misheard(_ heard: [String], isYours: [Bool], as played: [Played], pairs: [Int: Int],
                                  inTime: (_ word: Int, _ played: Int) -> Bool) -> (garbled: Set<Int>, yours: Bool) {
         var garbled: Set<Int> = [], yours = false, first = 0
@@ -292,7 +292,7 @@ struct SpokenTimeline: Sendable {
             var end = first + 1                                    // heard[first..<end]: none of them matched
             while end < heard.count, pairs[end] == nil { end += 1 }
             defer { first = end }
-            guard let before = pairs[first - 1], let after = pairs[end], !isYours[first..<end].contains(true),
+            guard let before = pairs[first - 1], let after = pairs[end], end - first <= 2, !isYours[first..<end].contains(true),
                   !played[before + 1..<after].contains(where: \.isValue) else { yours = true; continue }
             let due = before + 1..<after, letters = Self.letters(heard[first..<end])
             func isAlike(_ words: Range<Int>) -> Bool {

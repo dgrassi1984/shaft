@@ -192,7 +192,7 @@ public struct CoworkSpeechInterruption {
         if match.matched > 0 {
             guard timed else { return match.longestOther >= Self.mixedInterruptionWords && audio.upperBound - start >= 1 }
             var run = 0, last = -2
-            for (index, _) in others where !match.garbled.contains(index) {
+            for (index, _) in others {
                 run = index == last + 1 ? run + 1 : 1
                 last = index
                 if run >= Self.mixedInterruptionWords { return true }

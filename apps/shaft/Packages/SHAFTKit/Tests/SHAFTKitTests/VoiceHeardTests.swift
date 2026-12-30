@@ -374,25 +374,30 @@ struct VoiceEchoTests {
     /// Bug: a correction that sounds like what it corrects was taken for a leak misheard, and never sent.
     @Test(arguments: [
         // Last, after words of its own.
-        ("Il pranzo è mercoledì con tutti i colleghi del gruppo.", "il pranzo è martedì"),
-        ("La riunione con Marta comincia tra poco in sala grande.", "la riunione con Marco"),
-        ("Allora apro la porta grande del garage qui sotto.", "apro la posta"),
+        ("Il pranzo è mercoledì con tutti i colleghi del gruppo.", "il pranzo è martedì", "martedì"),
+        ("La riunione con Marta comincia tra poco in sala grande.", "la riunione con Marco", "Marco"),
+        ("Allora apro la porta grande del garage qui sotto.", "apro la posta", "posta"),
         // Between two of them: numbers, days, months, names, "not".
-        ("Allora è mercoledì mattina che viene il tecnico.", "è martedì mattina"),
-        ("Ci vogliono quindici minuti per arrivare in centro.", "vogliono quattordici minuti"),
-        ("Ci vogliono sessanta minuti per arrivare in centro.", "vogliono settanta minuti"),
-        ("Ci vogliono ventitré minuti per arrivare in centro.", "vogliono ventisei minuti"),
-        ("Parti il tre settembre con il treno delle nove.", "tre dicembre con"),
-        ("Il treno per Milano parte tra dieci minuti.", "per Merano parte"),
-        ("La porta era sempre aperta quando sono passato.", "porta era mai aperta quando sono"),
-        ("It takes fifteen minutes to get to the station.", "takes fifty minutes"),
-        ("Dinner is on Sunday evening with the whole family.", "on Monday evening"),
-        ("You can come tomorrow with the whole family.", "you can't come tomorrow with the"),
+        ("Allora è mercoledì mattina che viene il tecnico.", "è martedì mattina", "è martedì mattina"),
+        ("Ci vogliono quindici minuti per arrivare in centro.", "vogliono quattordici minuti", "vogliono quattordici minuti"),
+        ("Ci vogliono sessanta minuti per arrivare in centro.", "vogliono settanta minuti", "vogliono settanta minuti"),
+        ("Ci vogliono ventitré minuti per arrivare in centro.", "vogliono ventisei minuti", "vogliono ventisei minuti"),
+        ("Parti il tre settembre con il treno delle nove.", "tre dicembre con", "tre dicembre con"),
+        ("Il treno per Milano parte tra dieci minuti.", "per Merano parte", "per Merano parte"),
+        ("La porta era sempre aperta quando sono passato.", "porta era mai aperta quando sono", "mai aperta quando sono"),
+        ("It takes fifteen minutes to get to the station.", "takes fifty minutes", "takes fifty minutes"),
+        ("Dinner is on Sunday evening with the whole family.", "on Monday evening", "on Monday evening"),
+        ("You can come tomorrow with the whole family.", "you can't come tomorrow with the", "can't come tomorrow with the"),
+        ("Then please stop here for a moment, all of you.", "please shop here", "please shop here"),
+        ("We can work together now and see how it goes.", "work to get paid now", "work to get paid now"),
+        ("Go up to the eleventh floor and ring the bell.", "the twelfth floor", "the twelfth floor"),
+        ("You can call Anna now if you still want to.", "call Ann now", "call Ann now"),
+        ("Vengo oggi alle 19:30 con tutti i colleghi del gruppo.", "oggi alle 19:45", "19:45"),
         // One wrong word in four or more.
-        ("Vengo oggi alle 19:30 con tutti i colleghi del gruppo.", "oggi alle 18:30"),
-        ("Vengo oggi alle nove e mezza con tutti i colleghi.", "oggi alle otto e mezza con"),
-        ("Allora oggi preparo la cena per tutti i colleghi.", "oggi preparo la cena domani")])
-    func aCorrectionIsSent(playing: String, said: String) {
+        ("Vengo oggi alle 19:30 con tutti i colleghi del gruppo.", "oggi alle 18:30", "18:30"),
+        ("Vengo oggi alle nove e mezza con tutti i colleghi.", "oggi alle otto e mezza con", "otto e mezza con"),
+        ("Allora oggi preparo la cena per tutti i colleghi.", "oggi preparo la cena domani", "domani")])
+    func aCorrectionIsSent(playing: String, said: String, sent: String) {
         for words in [false, true] {
             var turn = asked()
             _ = turn.run(draft(playing, 2), stepEnd(2.1), .speechStarted(id: 1, at: 3))
@@ -408,19 +413,20 @@ struct VoiceEchoTests {
             var actions = turn.run(heard(said, audio, final: true, late: 0.5, words: words ? each : []))
             for at in stride(from: audio.upperBound + 0.6, through: audio.upperBound + 6, by: 0.1) { actions += turn.run(.tick(at: at)) }
             #expect(actions.contains(.stopSpeaking), "\(said), words \(words)")
-            #expect(actions.contains(.send(text: said)), "\(said), words \(words)")
+            #expect(actions.contains(.send(text: sent)), "\(said), words \(words)")
         }
     }
 
     @Test func wordsThatChangeWhatWasSaid() {
-        for word in ["18", "nove", "ventitré", "trentuno", "duecentotrenta", "tremila", "fifty", "sei", "martedì", "May", "mai", "not"] {
+        for word in ["18", "nove", "ventitré", "ventunesimo", "fourteenth", "trentuno", "duecentotrenta", "tremila", "fifty", "sei", "martedì", "May", "mai", "not"] {
             #expect(SpokenValues.isValue(word), "\(word)")
         }
-        for word in ["una", "un", "visione", "riunione", "ottone", "treno", "settore", "often", "tent", "once"] {
+        for word in ["una", "un", "visione", "riunione", "ottone", "treno", "settore", "often", "tent", "once", "vista"] {
             #expect(!SpokenValues.isValue(word), "\(word)")
         }
         #expect(SpokenValues.names(in: "Il treno per Milano. Parte ora, dice Anna: I go") ==
             [false, false, false, true, false, false, false, true, false, false])
+        #expect(SpokenValues.names(in: "L'Aquila è la città d'Anna") == [false, true, false, false, false, false, true])
     }
 
     @Test func anotherNumberIsNotAMisheardOne() {
