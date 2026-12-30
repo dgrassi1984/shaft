@@ -165,6 +165,11 @@ On the Mac, the Share extension is off by default. Turn on **Show SHAFT in the S
 **Settings → General**, or in the setup wizard's **Permissions and voice** step. The switch reflects the Mac's current
 setting, including changes made in System Settings.
 
+## Message attachments
+
+On Mac, iPhone and iPad, choose **Download All** below a message with several attachments to save them as one zip.
+Press the button again during the download to cancel it.
+
 ## Artifacts
 
 On servers that support artifact deletion, choose **Delete…** from an artifact row's context menu or the

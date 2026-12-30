@@ -153,6 +153,7 @@ final class AttachmentLoader {
 @MainActor
 @Observable
 final class FilePreview {
+    let zipper = AttachmentZipper()
     var url: URL?
     var page: MarkdownPage?
     var loading: String?

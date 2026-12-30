@@ -371,6 +371,7 @@ targets:
       - path: macOS/Setup/TelegramSetup.swift
       - path: Shared/Settings/GoogleFixViews.swift
       - path: Shared/Attachments/AttachmentViews.swift
+      - path: Shared/Attachments/AttachmentZip.swift
       - path: macOS/FileDragSource.swift
     dependencies:
       - package: SHAFTKit

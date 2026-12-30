@@ -249,6 +249,7 @@ struct ChatScreen: View {
         }
         #endif
         .filePreview(preview, wordClient: store.client)
+        .attachmentZips(preview.zipper)
         .alert(screen.confirmRetry?.confirm ?? "", isPresented: Binding(
             get: { screen.confirmRetry != nil }, set: { if !$0 { screen.confirmRetry = nil } })) {
             Button("Send it again") {

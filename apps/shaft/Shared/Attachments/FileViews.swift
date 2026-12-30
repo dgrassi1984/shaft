@@ -6,6 +6,9 @@ import UniformTypeIdentifiers
 /// artifacts in a chat; other files open as Markdown pages or in the file preview.
 struct AttachmentsView: View {
     let attachments: [Attachment]
+    let instance: String
+    let ts: Date?
+    let message: String
     @Environment(InstancesStore.self) private var store
     @Environment(FilePreview.self) private var preview
     @Environment(ChatScreenModel.self) private var screen: ChatScreenModel?
@@ -39,8 +42,52 @@ struct AttachmentsView: View {
                         .attachmentDrag(attachment, client: store.client, preview: preview, open: open)
                     }
                 }
+                if attachments.count > 1 { downloadAll }
             }
         }
+    }
+
+    private var downloadAll: some View {
+        let zipper = preview.zipper
+        let job = zipper.job.flatMap { $0.message == message ? $0 : nil }
+        let actionLabel = job == nil
+            ? String(localized: "Download all \(attachments.count) attachments as a zip", table: "Attachments")
+            : String(localized: "Cancel attachment download", table: "Attachments")
+        return Button {
+            if zipper.job?.message == message {
+                zipper.cancel()
+            } else {
+                let title = AttachmentArchive.title(instance: instance, at: ts ?? .now, timeZone: .current)
+                zipper.start(message: message, attachments: attachments, title: title, client: store.client)
+            }
+        } label: {
+            HStack(spacing: Design.Space.s8) {
+                if let job {
+                    ProgressView().controlSize(.small)
+                    if job.done < job.total {
+                        Text("Downloading \(job.done + 1) of \(job.total)…", tableName: "Attachments")
+                    } else {
+                        Text("Making the zip…", tableName: "Attachments")
+                    }
+                } else {
+                    Image(systemName: "arrow.down.circle")
+                    Text("Download All", tableName: "Attachments")
+                }
+            }
+            .font(Design.Text.pill)
+            .foregroundStyle(Color.brand)
+            .lineLimit(1)
+            #if os(iOS)
+            .frame(minHeight: 44)
+            #endif
+            .quietHitArea()
+        }
+        .buttonStyle(.plain)
+        .disabled(zipper.job != nil && job == nil)
+        .accessibilityLabel(Text(verbatim: actionLabel))
+        #if os(macOS)
+        .help(Text(verbatim: actionLabel))
+        #endif
     }
 }
 
