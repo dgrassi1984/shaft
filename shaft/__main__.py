@@ -25,7 +25,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("config", help="print the resolved configuration")
     sub.add_parser("recover", help="write journal entries for conversations that have none yet")
     a = sub.add_parser("answer", help="one reply for an API client: a JSON request on stdin, JSON events out")
-    a.add_argument("--loop", action="store_true", help="a voice session: one JSON request per line, each answered "
+    a.add_argument("--loop", action="store_true", help="a chat session: one JSON request per line, each answered "
                    "in turn and closed by request_done, until EOF (the API keeps this process between replies)")
     pr = sub.add_parser("probe", help="answer one question in my own voice, without tools (used by evals)")
     pr.add_argument("question")

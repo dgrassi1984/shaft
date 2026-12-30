@@ -11,7 +11,7 @@ Two front ends share one conversation loop:
        tool_end{name,ok,brief}, retry{old,new}, turn_end{steps,ended_by}, interrupted, error{message}, bye,
        heard{text} (`answer` only: a message the operator sent while I was replying, now in my reply — PLAN-interject.md)
 
-`answer` replies once for the supervisor's API; `answer --loop` (answer_loop) is a voice session's process, kept for
+`answer` replies once for the supervisor's API; `answer --loop` (answer_loop) is a chat session's process, kept for
 the whole conversation: one request per stdin line, each warming the session or answering a turn and closed by
 request_done.
 """
@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import time
 import re
 import sys
@@ -424,7 +425,7 @@ SOURCE_LABELS = ("self_model", "personality", "skills", "facts", "digests", "goa
 
 
 def _lost(held: dict, reason: str, **details) -> None:
-    """Note why the open model session, or its prompt, is given up: the next spoken reply reports it with its timings
+    """Note why the open model session, or its prompt, is given up: the next reply reports it with its timings
     (view.prepared), so a slow first word can be explained. Fixed labels, roles and lengths, never words."""
     pending = held.setdefault("lost", [])
     if len(pending) < 8:
@@ -476,7 +477,7 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
     asked = json.dumps([voice, cowork, tones, app, app_rules, specs], default=str)
     if held is not None:
         prepared, held["asked"] = held.pop("prepared", None), asked
-        if prepared and prepared[0] == asked and time.monotonic() - prepared[1] < FRESH_S:
+        if voice and prepared and prepared[0] == asked and time.monotonic() - prepared[1] < FRESH_S:
             return held["system"]     # prepared for this very reply: not read all over again after the last word
     if held is not None and "at" in held:
         was, now = held["kept"], made_of(held["at"])
@@ -533,8 +534,8 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
     The mode gains prompts.VOICE_NOTE, this reply's model calls use VOICE_REASONING_EFFORT when it is set, and both
     episodes of the turn say `voice`. Anything else is a typed turn, unchanged.
 
-    `held`: what one process keeps between the replies of a voice session (answer_loop, PLAN-voice §7). Its system
-    prompt is built during warm-up or at the first reply and kept as it is, so the model's session is kept too (the Codex
+    `held`: what one process keeps between replies (answer_loop), spoken or typed. Its system prompt is built
+    during warm-up or at the first reply and kept as it is, so the model's session is kept too (the Codex
     channel keys it on the system prompt and the tools). It is written again whenever the app, its rules, spoken or
     typed, or the tools and their descriptions (the standing orders are in record_order's) changed. A change in a file
     it shows (prompts.sources: goals, facts, self-model, projects, corrections, surprises, commitments, drive…), whoever
@@ -590,7 +591,7 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
             # already ranked stale. Recorded whatever they met: the operator said it.
             state.append_episode({"kind": "talk", "talk_id": talk_id, "role": "user", "content": asked,
                                   "via": app, **spoken, **surface, **({"manner": manner} if manner else {})})
-        lost = held.get("lost") if voice and held is not None else None
+        lost = held.get("lost") if held is not None else None
         view.prepared(**{name: round(b - a, 2) for name, a, b in zip(("context_s", "recall_s", "corrections_s"),
                                                                      laps, laps[1:])},
                       **({"lost": lost} if lost else {}))
@@ -947,7 +948,7 @@ REQUEST_DONE = "request_done"   # answer_loop: one request's reply is over (answ
 
 
 def answer_loop(cfg, state: State, client: Client, inp=None, held: dict | None = None) -> None:
-    """The replies of one voice session of the supervisor's API (`answer --loop`, PLAN-voice §7): one process for the
+    """The replies of one session of the supervisor's API (`answer --loop`): one process for the
     whole conversation, so its model session, its memory index and its broker stay up between replies. Each stdin
     line prepares the next reply (`prepare`) or answers as `answer` does, then emits `request_done`.
     EOF or {"type": "end"} ends it. The supervisor holds the instance during each request. A cycle may run in a
@@ -979,6 +980,8 @@ def answer_loop(cfg, state: State, client: Client, inp=None, held: dict | None =
             if request.get("request") is not None:
                 view._emit(type=REQUEST_TAKEN, request=request["request"])
             if not warming:
+                if "deadline" in request:
+                    os.environ["SHAFT_DEADLINE"] = request["deadline"]
                 answer(cfg, state, client, request, held)
             else:
                 held = prepare(cfg, state, request, held, client)
