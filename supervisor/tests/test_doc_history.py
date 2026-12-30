@@ -1,6 +1,7 @@
 """Document versions (doc_history) and the suggestions the operator accepts or rejects (doc_comments)."""
 from __future__ import annotations
 
+import json
 import shutil
 import tempfile
 import time
@@ -216,6 +217,27 @@ class SuggestionsTest(Base):
         with mock.patch("builtins.print") as out:                 # a thread with no words of its own
             self.assertEqual(docs.command("wisp", "comments", "plan.md", None, None), 0)
         self.assertIn("1 suggestion", out.call_args[0][0])
+
+    def test_a_suggestion_is_drawn_by_the_cases_the_editor_and_the_apps_are_held_to(self):
+        cases = json.loads((Path(__file__).parents[2] / "apps/shaft/Editor/cases/word-diff.json").read_text())
+        self.assertGreater(len(cases), 30)
+        for case in cases:
+            with self.subTest(case["name"]):
+                diff = comments.word_diff(case["old"], case["new"])
+                self.assertEqual([list(part) for part in diff], case["shown"])
+                self.assertEqual("".join(t for op, t in diff if op != "+"), case["old"])
+                self.assertEqual("".join(t for op, t in diff if op != "-"), case["new"])
+
+    def test_a_rewritten_sentence_is_one_suggestion_and_accepts_to_its_exact_text(self):
+        old = "The bakery sells rye bread and oat cakes to the village."
+        new = "The bakery now offers fresh loaves with seeds for every guest."
+        self.doc(f"Alpha. {old} Omega.")
+        self.answer(FENCE.format(old, new))
+        post = self.post()
+        self.assertEqual(len(post["suggestions"]), 1)
+        self.assertEqual(comments.shown_suggestions(post, f"Alpha. {old} Omega.")[0]["diff"], (("-", old), ("+", new)))
+        text = comments.accepted_text("wisp", "plan.md", [{"pid": post["pid"], "n": 0}], f"Alpha. {old} Omega.")
+        self.assertEqual(text, f"Alpha. {new} Omega.")
 
     def test_a_long_diff_is_quick(self):
         started = time.monotonic()

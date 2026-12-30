@@ -348,7 +348,10 @@ private struct SuggestionCard: View {
     let writable: Bool
 
     private var diff: AttributedString {
-        suggestion.diff.reduce(into: AttributedString()) { result, part in
+        var before = ""
+        return suggestion.diff.reduce(into: AttributedString()) { result, part in
+            if before == "-", part.op == "+" { result += AttributedString("\u{2009}") }
+            before = part.op
             var text = AttributedString(part.text)
             switch part.op {
             case "-":
