@@ -358,35 +358,43 @@ def execute(name: str, grant: dict, command: str, stdin: bytes = b"", timeout: f
                threading.Thread(target=read, args=(proc.stderr, err), daemon=True),
                threading.Thread(target=write, daemon=True)]
     stopped, looked = "", started
-    try:
-        with going(proc):
-            for t in threads:
-                t.start()
-            while True:
-                try:
-                    proc.wait(timeout=0.2)
-                    break
-                except subprocess.TimeoutExpired:
-                    now = time.monotonic()
-                    if over.is_set():
-                        stopped = "output"
-                    elif now - started > timeout:
-                        stopped = "timeout"
-                    elif now - looked > 1:
-                        looked = now
-                        stopped = "" if _held(name, grant) else "revoked"
-                    if stopped:
-                        break
-    finally:
+
+    def end() -> None:
         if proc.poll() is None:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
+
+    try:
+        with going(proc):
+            try:
+                for t in threads:
+                    t.start()
+                while True:
+                    try:
+                        proc.wait(timeout=0.2)
+                        break
+                    except subprocess.TimeoutExpired:
+                        now = time.monotonic()
+                        if over.is_set():
+                            stopped = "output"
+                        elif now - started > timeout:
+                            stopped = "timeout"
+                        elif now - looked > 1:
+                            looked = now
+                            stopped = "" if _held(name, grant) else "revoked"
+                        if stopped:
+                            break
+            finally:
+                end()                            # before `going` ends: that may wait for another call
+    finally:
+        end()                                    # `going` itself failed
         for t in threads:
             if t.ident:                          # started
                 t.join(timeout=5)
-        for stream in (proc.stdout, proc.stderr):
-            stream.close()
+        for stream in (proc.stdout, proc.stderr, proc.stdin):
+            with contextlib.suppress(OSError, ValueError):
+                stream.close()
     if over.is_set():
         stopped = stopped or "output"
     if proc.returncode < 0:                      # ssh itself was ended, not by the above: a service stop
