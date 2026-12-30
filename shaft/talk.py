@@ -943,6 +943,7 @@ def prepare(cfg, state: State, request: dict, held: dict, client: Client | None 
     return ready
 
 
+PREPARES_TYPED = "prepares_typed"   # read in this file by the supervisor: `prepare` makes no model call for a typed reply
 REQUEST_TAKEN = "request_taken"   # answer_loop: the request is read, and a Stop from here on is its own
 REQUEST_DONE = "request_done"   # answer_loop: one request's reply is over (answered, interrupted or failed)
 
