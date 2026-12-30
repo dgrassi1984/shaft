@@ -1196,8 +1196,13 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
 
     def test_a_cycle_goes_on_beside_a_typed_reply_in_the_apps_only(self):
         """Bug guarded: a typed reply waited for the running cycle to pause and settle, up to 273 s (2026-12-30)."""
-        for channel, on, beside in (("web", True, True), ("web", False, False), ("telegram", True, False)):
-            with self.subTest(channel=channel, on=on):
+        for channel, on, knows, beside in (("web", True, True, True), ("web", False, True, False),
+                                           ("telegram", True, True, False), ("web", True, False, False)):
+            # its code from before it knew (review of #623): none of what keeps two runs apart, until it is updated
+            code = b'BESIDE_TYPED = "beside_typed"\n' if knows else b"# older\n"
+            (self.root / "shaft").mkdir(exist_ok=True)
+            (self.root / "shaft/background.py").write_bytes(code)
+            with self.subTest(channel=channel, on=on, knows=knows):
                 seen, enter = [], runner.Presence.__enter__
 
                 def entered(reply):
@@ -1206,6 +1211,7 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
                         seen.append({r.split("-")[0] for r in runner.replying(self.name)})
                     return out
                 with mock.patch.object(runner.Presence, "__enter__", entered), \
+                        mock.patch("supervisor.baseline.approved_file", return_value=code), \
                         mock.patch.object(api, "CYCLES_BESIDE_TYPED", on):
                     self.content(self.turn([{"role": "user", "content": "hello"}], voice=False, channel=channel))
                 self.assertIn("api", seen[-1])

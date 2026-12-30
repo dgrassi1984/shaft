@@ -924,7 +924,7 @@ def _pause(name: str, root: Path, kind: str, proc, held: _Held, run: dict, broke
         while replying(name):
             if held.along is not None and alongside.between_turns(name):   # he began to talk aloud meanwhile (#419), and
                 held.along.floor = _floor(root)                            # no reply is left with changes to settle
-                if held.along.enter(root, proc.pid):
+                if held.along.enter(root):
                     beside = True
                     break
             time.sleep(1)
@@ -1711,6 +1711,8 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
     out_all: list[str] = []
     deck_before = None
     try:
+        if along is not None and along.on and not along.show(root):      # before anything counts it as a cycle
+            raise RunRefused("it cannot be said that it works beside a conversation (.tmp/beside): not started")
         if kind == "live":
             from . import autonomy
             message_since = autonomy.message_cutoff(autonomy._state(), name)
@@ -1742,8 +1744,6 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
             proc = _start(cmd, root, env, output is not None, interactive)
             take_back, readers = None, []
             try:
-                if along is not None and along.on:
-                    along.show(root, proc.pid)
                 take_back = _give_terminal(proc) if interactive else None
                 readers.append(_tee(proc.stderr, sys.stderr, err_tail))   # shown live; the tail explains a failure
                 if output is not None:
@@ -1759,12 +1759,12 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
                     if ends is not None and time.monotonic() > ends:
                         raise subprocess.TimeoutExpired(cmd, budget)
                     if along is not None and along.on:
-                        along.show(root, proc.pid)
+                        along.show(root)
                         if not along.come_back():     # a conversation still going on: it goes on beside it
                             along.hold_ledger()
                         continue
                     if pausable and replying(name):
-                        if along is not None and along.enter(root, proc.pid):
+                        if along is not None and along.enter(root):
                             along.hold_ledger()
                             continue
                         preparing = _unbegun(proc, via_broker, broker)
@@ -1956,11 +1956,95 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
         if defer_code:
             return _settle_now(name, root, kind, before, handoffs, config_writes, rejected_to, regating, outcome, True)
         left = alongside.left_config(name)
+        outcome = {} if outcome is None else outcome
         settled = _settle_now(name, root, kind, before, handoffs, left + list(config_writes), rejected_to, regating,
                               outcome)
         if left:
             alongside.config_settled(name)
+        if kind == "live" and not regating and outcome.get("result") == "candidate-failed":
+            _tell_undone(name, root, before.get("started"), left, outcome)
         return settled
+
+
+REPLIES_READ_MAX = 64 * 1024 ** 2       # a day's episodes past this are not read while the operator may be waiting
+
+
+def _replies_wrote(root: Path, since: datetime | None) -> tuple[set[str], bool]:
+    """The files my replies since `since` wrote with a file tool, and whether one may have written any other: it ran a
+    command, or was stopped and left no log of its tools (their episodes)."""
+    files, any_file, open_replies = set(), False, set()
+    for rel in list_beneath(root, "memory/episodes"):
+        if since is None or not rel.endswith(".jsonl") or rel[:10] < since.strftime("%Y-%m-%d"):
+            continue
+        if os.lstat(root / "memory/episodes" / rel).st_size > REPLIES_READ_MAX:
+            any_file = True
+            continue
+        for line in safe_read(root, f"memory/episodes/{rel}", "", errors="replace").splitlines():
+            if '"talk"' not in line:
+                continue
+            try:
+                row = json.loads(line)
+                at = datetime.fromisoformat(row["ts"]).astimezone()
+                if row.get("kind") != "talk" or at < since.replace(microsecond=0).astimezone():
+                    continue
+                if row.get("role") == "user":
+                    any_file = any_file or row.get("talk_id") in open_replies      # the turn before was stopped
+                    open_replies.add(row.get("talk_id"))
+                    continue
+                open_replies.discard(row.get("talk_id"))
+                for call in row.get("tools") or []:
+                    result = str(call.get("result") or "")
+                    if result.startswith(("(not run)", "(repeat: not run)")):
+                        continue
+                    if call["tool"] in ("run", "delegate_coding"):            # one that failed may have written too
+                        any_file = True
+                    elif call["tool"] in ("write_file", "append_file") and not result.startswith("ERROR"):    # its arguments may be cut in the log
+                        path = re.search(r'"path":\s*("(?:[^"\\]|\\.)*")', str(call.get("args") or ""))
+                        # as the gate names it: from the folder's top, whichever way it was written
+                        rel_path = os.path.relpath(os.path.join(root.resolve(), json.loads(path[1])), root.resolve()) if path else ".."
+                        if rel_path.startswith(".."):
+                            any_file = True
+                        else:
+                            files.add(rel_path)
+            except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+                continue
+    return files, any_file or bool(open_replies)
+
+
+def _tell_undone(name: str, root: Path, since: datetime | None, left: list[dict], outcome: dict) -> None:
+    """A cycle's changes and those of the replies beside it failed the tests together and all are off. A reply may have
+    told the operator that its change was done: both are told that it is not. `left`: the replies' config lines."""
+    undone = set(outcome.get("files") or [])
+    try:
+        files, any_file = _replies_wrote(root, since)
+    except Exception as e:                           # what they wrote is the instance's file: never the settle's end
+        log(f"{name}: what its replies wrote could not be read ({type(e).__name__}: {e})")
+        files, any_file = set(), True
+    mine = sorted(files & undone) + sorted({w["key"] for w in left} & set(outcome.get("lines") or []))
+    unsure = sorted(undone - files) if any_file else []
+    if not mine and not unsure:
+        return
+    if outcome.get("secret"):                        # it held a secret, which may be in a file's name
+        mine, unsure = (["part of my code"], []) if mine else ([], ["part of my code"])
+    log(f"{name}: undone with its cycle's changes, though a reply may have said it was done: "
+        f"{', '.join(mine)}{'; perhaps ' + ', '.join(unsure) if unsure else ''}")
+    _tell(name, root, "what I changed while answering the operator was put back",
+          "The tests failed on what my cycle and my replies to the operator changed together, so all of it was put back. "
+          + (f"My replies had changed {', '.join(mine)}. " if mine else "")
+          + (f"A command I ran in a reply, or a reply that was stopped, may also have changed {', '.join(unsure)}. "
+             if unsure else "")
+          + "If I told the operator it was done, it no longer is. I look at what was asked in that conversation, do it "
+            "again without what failed, and tell the operator how it went."
+          + (f" A copy of what was put back is in {outcome['mine']}." if outcome.get("mine") else ""))
+    from . import webpush
+    which = " and ".join(filter(None, (", ".join(mine), "perhaps " + ", ".join(unsure) if unsure else "")))
+    which = "" if outcome.get("secret") else f" ({which})"
+    try:
+        webpush.notify({"title": f"{name}: a change was put back", "url": "/overview", "tag": f"undone-{name}",
+                        "body": f"The tests failed, so what it {'' if mine else 'may have '}changed while answering you was "
+                                f"put back with its own work. It was asked to do it again.{which}"[:300]})
+    except Exception as e:
+        log(f"{name}: push to the operator failed ({type(e).__name__}: {e})")
 
 
 def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[dict],
@@ -2145,7 +2229,8 @@ def _settle_now(name: str, root: Path, kind: str, before: dict, handoffs: list[d
             gate_held.log_run(name, "re-gated" if regating else result, files, why, failing, test_log, held,
                               result if regating else "")
             if outcome is not None:
-                outcome.update(result=result, why=why, failing=failing, mine=mine)
+                outcome.update(result=result, why=why, failing=failing, mine=mine, files=list(touched), lines=list(back),
+                               secret=getattr(test_log, "secret_leak", False))
             if held and not regating:
                 text = (f"held: the gate's baseline is red — {why}. My change to {', '.join(touched)} did not fail "
                         "it; it was taken off my code and held, not lost, and it will be re-gated automatically "
@@ -2907,6 +2992,9 @@ WARM_DONE = "request_done"   # the agent's end of one reply in `answer --loop` (
 # The word an agent's code has when it prepares a typed reply without a model call (template talk.PREPARES_TYPED). An
 # older one opens a model session at every preparation: it gets none for typing.
 TYPED_PREPARE = b"prepares_typed"
+# The word of an agent's code that knows a cycle may be at work beside a typed reply (template background.BESIDE_TYPED):
+# it leaves the cycle its messages and never writes over what the other run wrote. An older one's cycle pauses.
+BESIDE_TYPED = b"beside_typed"
 WARM_TAKEN = "request_taken"  # the agent has read the request: from here on a Stop reaches the reply
 WARM_STOP_GRACE_S = 15       # a stopped reply must say it is done within this, or its process is ended
 WARM_POLL_S = 0.2            # how often a preparation looks whether the instance is free
@@ -2914,6 +3002,20 @@ WARM_TAKEN_S = 3             # an agent whose code has no such word: a Stop goes
 WARM_PREPARE_GRACE_S = 3     # how long a reply waits for the preparation made for it, before it is stopped
 WARM_PREPARE_MAX_S = 60      # a typed preparation holds the instance: past this it is stopped, whoever waits
 WARM_END_S = 5               # how long a quiet process has to leave on its own (EOF on stdin) before its group is ended
+
+
+def knows_beside(name: str) -> bool:
+    """Whether the instance's code is made for a typed reply and a cycle at once. Its template is merged while it is idle,
+    so a running cycle has it too. Both the approved code and what is on disk must say so: a run may start from either (a
+    held change waits on the code), and an edit not tested yet is not enough."""
+    from . import baseline
+    try:
+        root, path = instance_root(name), "shaft/background.py"
+        return (BESIDE_TYPED.decode() in safe_read(root, path, "", errors="replace")
+                and BESIDE_TYPED in (baseline.approved_file(name, root, path) or b""))
+    except (Exception, SystemExit) as e:      # instance_root ends for a name it does not know; its cycle then pauses
+        log(f"{name}: its approved code could not be read, so its cycle pauses for this reply: {type(e).__name__}: {e}")
+        return False
 
 
 class Warm:

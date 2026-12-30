@@ -91,10 +91,8 @@ TYPED_SESSION_IDLE_S, _ = knob(
 PREPARE_TYPED, _ = knob(
     "SHAFT_PREPARE_TYPED", "on", core.on_off, "prepare a typed session while the operator writes in the apps",
     group="Runs and conversations", services=("api",))
-# Off: beside a cycle, a code change a reply made is tested with the cycle's at its end, and one failure undoes both. On by
-# default only once the reply's own part is then tested by itself.
 CYCLES_BESIDE_TYPED, _ = knob(
-    "SHAFT_CYCLES_WHILE_TYPING", "off", core.on_off, "an instance's cycle also goes on beside a typed reply in the apps and "
+    "SHAFT_CYCLES_WHILE_TYPING", "on", core.on_off, "an instance's cycle also goes on beside a typed reply in the apps and "
     "web chat, where SHAFT_CYCLES_WHILE_TALKING lets it; off: it pauses for the reply, unless the operator also talks with "
     "the instance", group="Runs and conversations",
     services=("api",))
@@ -1376,7 +1374,8 @@ class Handler(BaseHTTPRequestHandler):
         # beside it. Co-work let go of it as the request was sent, and its replies waited up to 133 s for the cycle's
         # settle (2026-12-23, #419). A registration of its own: the holds are the conversation's, not one turn's.
         # A typed reply in the apps too: 34 of 237 waited 10 s or more for a cycle to pause, up to 273 s (2026-12-30).
-        beside = voice or stream and channel == "web" and CYCLES_BESIDE_TYPED
+        # Only where its own code knows of it: until its template is updated (while it is idle), its cycle pauses.
+        beside = voice or stream and channel == "web" and CYCLES_BESIDE_TYPED and runner.knows_beside(model)
         aloud = Reply(model, alongside.TALKING) if beside else contextlib.nullcontext()
 
         def let_go():
