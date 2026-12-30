@@ -1,4 +1,4 @@
-"""Effect-loop shadow guard and read-only episode replay report (#103)."""
+"""Effect-loop shadow guard and read-only episode replay report (#103); which repeated calls run again."""
 from __future__ import annotations
 
 import argparse
@@ -7,9 +7,10 @@ import json
 import posixpath
 import re
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from . import surprises
+from .notices import LOOP_NOTE
 from .tools import STATE_CHANGING
 
 # Target table, in priority order. Pagination arguments never define a new family.
@@ -24,8 +25,94 @@ VOLATILE = re.compile(
     r'|\b[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\b'
     r'|\b(?:request_id|trace_id|id)\s*[:=]\s*[\w-]+')
 VOLATILE_KEYS = {"id", "request_id", "trace_id", "timestamp", "ts", "created_at", "updated_at"}
-NOTE = ("[loop guard] These calls added no new evidence. Try a different hypothesis, a different source, "
-        "or an honest stop: finish with what is known.")
+NOTE = LOOP_NOTE
+
+# Tools that only read. The same call straight after itself runs again and returns the real result: a plan's model
+# writes scripts that call my tools, and one that read a note to edit it was handed "(not run again)…" instead. It
+# gave up and the reply ended without an answer, or it saved that sentence over the note. A status asked for again
+# may also have changed. Any tool not named here may act or cost money (a search is paid, remarkable_read files what
+# it read), and a repeat of it is never run.
+READS = frozenset({
+    "read_file", "list_files", "search_memory", "search_corrections", "history", "fetch_page",
+    "http_request", "record", "read_thread", "mail_search", "mail_read", "mail_drafts", "drive_search", "drive_read",
+    "gdoc_list", "gdoc_read", "gchat_search", "gchat_read", "messenger_search", "messenger_read", "calendar_events",
+    "calendar_event", "meeting_search", "meeting_read", "browser_tabs", "browser_read", "browser_look", "contacts",
+    "contact_read", "cloud_read", "apple_reminders_read", "reminder_list", "remarkable_list",
+    "card_list", "secret_list", "ssh_hosts", "shortcut_list", "printer_list", "list_instances",
+})
+SPILLED = re.compile(r"\.tmp/outputs/output-\w+\.txt")   # a long result is saved under a new name each time
+
+
+# A request that carries a key may be paid for, and an address that carries one may act when it is called (a hook, an
+# unsubscribe link). A key travels in auth, in a header, or in the address: its user part, a parameter, a part of the
+# path. No rule knows every key; when in doubt it is one, and the repeat is not run.
+PLAIN_HEADERS = {"accept", "accept-language", "user-agent", "cache-control", "range", "if-none-match", "if-modified-since"}
+KEY_WORDS = {"key", "keys", "auth", "oauth", "authorization", "authorisation", "bearer", "jwt", "token", "secret", "signature",
+             "sig", "password", "passwd", "passphrase", "pass", "pwd", "credential", "credentials", "access", "session", "sid",
+             "code", "hash", "ticket", "otp"}
+KEY_GLUED = re.compile(r"(?:token|secret|password|(?:api|app|auth|access|session|private|client|subscription|license)(?:key|id))$")
+WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
+
+
+def _names_key(text: str) -> bool:
+    words = [w.lower() for w in WORD.findall(text)]
+    return any(w in KEY_WORDS or KEY_GLUED.search(w) for w in words)
+
+
+def _random(text: str) -> bool:
+    """Whether a part of the text looks generated: letters and digits mixed, long, or in several pieces (a UUID). The
+    words and the year of a page's title are not."""
+    for token in re.findall(r"[\w-]{20,}", text):
+        mixed = [p for p in re.split(r"[-_]", token) if re.search(r"\d", p) and re.search(r"[A-Za-z]", p) and len(p) > 3]
+        if len(mixed) > 1 or any(len(p) >= 16 for p in mixed):
+            return True
+    return False
+
+
+def _keyless(url) -> bool:
+    if not isinstance(url, str):
+        return False
+    try:
+        parts = urlsplit(url)
+        parts.port                            # a bad one raises
+        params = parse_qsl(parts.query + "&" + parts.fragment, keep_blank_values=True)
+    except ValueError:
+        return False
+    path = unquote(parts.path)
+    return not ("@" in parts.netloc or any(_names_key(name) or _random(value) for name, value in params)
+                or _random(path) or any(p in KEY_WORDS or KEY_GLUED.search(re.sub(r"[-_]", "", p)) for p in path.lower().split("/")))
+
+
+def _plain_headers(headers) -> bool:
+    return not headers or isinstance(headers, dict) and all(
+        k.lower() in PLAIN_HEADERS and isinstance(v, str) and not _names_key(v) and not _random(v)
+        and not re.search(r"\bbasic\s", v, re.I) for k, v in headers.items())
+
+
+def only_reads(tool: str, arguments: str) -> bool:
+    """Whether a call may run again straight after itself: it changes nothing and costs nothing."""
+    if tool not in READS:
+        return False
+    try:
+        args = json.loads(arguments or "{}")
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(args, dict):
+        return False
+    if tool == "http_request":
+        return (str(args.get("method") or "GET").upper() in ("GET", "HEAD") and _keyless(args.get("url", ""))
+                and args.get("body") in (None, "") and not any(args.get(k) for k in ("auth", "body_file", "save_to"))
+                and _plain_headers(args.get("headers")))
+    if tool == "fetch_page":
+        return _keyless(args.get("url", ""))
+    return not (tool == "history" and args.get("save_as"))
+
+
+def same_result(before: str | None, now: str) -> bool:
+    """Whether a call that ran again returned what it had returned, apart from times and ids."""
+    def plain(text: str) -> str:
+        return " ".join(VOLATILE.sub("<volatile>", SPILLED.sub("", text)).split())
+    return before is not None and plain(before) == plain(now)
 
 
 def target(tool: str, args: dict) -> str:

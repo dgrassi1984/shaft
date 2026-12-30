@@ -1,4 +1,4 @@
-"""A live cycle that makes the same call three times in a row still gets a turn to finish."""
+"""A live cycle that makes the kept making the same call in a row still gets a turn to finish."""
 import importlib
 import json
 import sys
@@ -22,7 +22,7 @@ def setUpModule():
     Toolbox = importlib.import_module("shaft.tools").Toolbox
 
 
-LIST = ("list_files", {"path": "."})
+ADD = ("append_file", {"path": "notes/a.md", "content": "x\n"})   # it acts: a repeat is never run
 FINISH = ("finish_cycle", {})
 
 
@@ -47,34 +47,34 @@ class RepeatCloseTest(unittest.TestCase):
                          max_steps=20, controls={"finish_cycle": control}, call=call, wrap_up="Finish now.", **args)
 
     def test_the_third_identical_call_leaves_one_turn_to_finish(self):
-        out = self.cycle([LIST], [LIST], [LIST, ("read_file", {"path": "a"})], [FINISH], close_on_repeat=True)
+        out = self.cycle([ADD], [ADD], [ADD, ("read_file", {"path": "a"})], [FINISH], close_on_repeat=True)
         self.assertEqual((out.ended_by, out.wrapped_up), ("control", "repeating"))
         self.assertEqual(len(self.finished), 1)
         self.assertEqual(self.offered[-1], {"finish_cycle"})   # nothing else can be called
-        self.assertIn("same call three times", self.told[-1][-1]["content"])
+        self.assertIn("kept making the same call", self.told[-1][-1]["content"])
         self.assertEqual([e["result"] for e in self.box.log if e["tool"] == "read_file"], [])
         asked = {c["id"] for m in self.told[-1] for c in m.get("tool_calls", [])}
         answered = [m["tool_call_id"] for m in self.told[-1] if m["role"] == "tool"]
         self.assertEqual(sorted(asked), sorted(answered))      # every call has one answer, or a provider refuses
 
     def test_repeating_again_in_that_turn_ends_as_repeating(self):
-        for last in ([LIST], []):
+        for last in ([ADD], []):
             with self.subTest(last=last):
-                out = self.cycle([LIST], [LIST], [LIST], last, [FINISH], close_on_repeat=True)
+                out = self.cycle([ADD], [ADD], [ADD], last, [FINISH], close_on_repeat=True)
                 self.assertEqual(len(self.offered), 4)
                 self.assertEqual(self.finished, [])
                 self.assertEqual(out.ended_by, "repeating" if last else "answer")
 
     def test_a_finish_before_the_repeat_still_counts(self):
-        out = self.cycle([LIST], [LIST], [LIST], [FINISH, LIST], close_on_repeat=True)
+        out = self.cycle([ADD], [ADD], [ADD], [FINISH, ADD], close_on_repeat=True)
         self.assertEqual(out.ended_by, "control")
 
     def test_after_an_unfinished_plan_turn_the_closing_turn_is_a_new_one(self):
-        out = self.cycle([LIST], [LIST], [LIST], [FINISH], same_turns=3, close_on_repeat=True)
+        out = self.cycle([ADD], [ADD], [ADD], [FINISH], same_turns=3, close_on_repeat=True)
         self.assertEqual((out.ended_by, out.steps), ("control", 2))
 
     def test_without_it_the_third_call_ends_the_run(self):   # a sleep: the supervisor runs it again
-        out = self.cycle([LIST], [LIST], [LIST], [FINISH])
+        out = self.cycle([ADD], [ADD], [ADD], [FINISH])
         self.assertEqual((out.ended_by, len(self.offered)), ("repeating", 3))
 
 
