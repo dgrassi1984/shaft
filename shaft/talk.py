@@ -62,9 +62,9 @@ def archive_read_inbox(state: State, entries: list[dict]) -> None:
     the next cycle showed them again as new (REVIEW-autonomy A6). Archived on reading, not by a tool I must
     remember to call; a reply that was discarded handled nothing, and a message read only in part (read_file shows
     MAX_RESULT_CHARS from its offset) is not handled either (live.read_whole)."""
-    names, others = [], background.in_hand(state.root)      # my cycle's to archive, once it has acted on them
+    names = []
     for name in read_whole(state, entries):
-        if name in others:
+        if name in background.in_hand(state.root):       # my cycle's to archive, once it has acted on it
             continue
         try:
             text = (state.root / "inbox" / name).read_text(errors="replace")
@@ -478,8 +478,9 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
 
     asked = json.dumps([voice, cowork, tones, app, app_rules, specs], default=str)
     mind = time.time_ns(), toolbox.mind_now()       # before it is read: what is written meanwhile counts as not seen
-    if held is not None and "mind" in held:
-        toolbox.saw_mind(held["mind"][1], held["mind"][0])           # of the kept prompt, until it is written again
+    if held is not None and "mind" in held:           # of the kept prompt, or of the message that told its open session
+        shown = held.get("mind_told") if _session_open(cfg, held) and held.get("changed_said") else None
+        toolbox.saw_mind(*reversed(shown or held["mind"]))
     if held is not None:
         prepared, held["asked"] = held.pop("prepared", None), asked
         if voice and prepared and prepared[0] == asked and time.monotonic() - prepared[1] < FRESH_S:
@@ -500,8 +501,10 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
             # is lost anyway. Without one, kept only in speech, while my cycle beside this conversation writes.
             held["changed"] = changed
             if _session_open(cfg, held):      # the message shows them as they are now
-                held["mind"] = mind
+                held["mind_told"] = mind
                 toolbox.saw_mind(mind[1], mind[0])
+            else:
+                held.pop("mind_told", None)
             return held["system"]
         held.pop("changed", None)
         _prompt_lost(held, was, now)
@@ -536,6 +539,7 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
             held["journal"] = held["seen"][0]
         held.update(at=at, kept=kept, system=system, mind=mind)
         held.pop("changed_said", None)
+        held.pop("mind_told", None)
     return system
 
 
