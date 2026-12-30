@@ -354,12 +354,8 @@ private struct SuggestionCard: View {
             before = part.op
             var text = AttributedString(part.text)
             switch part.op {
-            case "-":
-                text.foregroundColor = .danger
-                text.strikethroughStyle = .single
-            case "+":
-                text.foregroundColor = .codeString
-                text.underlineStyle = .single
+            case "-": text.mergeAttributes(ChangeLook.removed)
+            case "+": text.mergeAttributes(ChangeLook.added)
             default:
                 break
             }

@@ -11,12 +11,19 @@ struct DocumentHistory: View {
     @State private var versions: [DocumentVersion]?
     @State private var selected: Int?
     @State private var detail: DocumentVersionDetail?
+    /// The version's text as drawn, with its changes from the one before.
+    @State private var drawn: DocumentVersionText?
     @State private var preview = Preview.document
+    @State private var showsChanges = true
     @State private var confirming = false
     @State private var restoring = false
     @State private var versionsRead = ReadState()
     @State private var restoreProblem: String?
     @State private var previewProblem: String?
+    /// The version before could not be read: the text is shown without its changes.
+    @State private var beforeProblem: String?
+    /// A retry is the selection asked for again: one task at a time reads it, and a new one ends the last.
+    @State private var attempt = 0
 
     var body: some View {
         NavigationStack {
@@ -38,18 +45,20 @@ struct DocumentHistory: View {
                 }
                 LoadWarnings(versionsRead.failure) { await loadVersions() }
                     .padding(.horizontal, Design.Space.s16)
-                if let detail, detail.version.id == selected {
+                if let detail, let drawn, detail.version.id == selected {
                     Picker("Preview", selection: $preview) {
                         Text("Document").tag(Preview.document)
                         Text("Changes").tag(Preview.changes)
                     }
                     .pickerStyle(.segmented)
                     .padding(.horizontal, Design.Space.s16)
+                    if preview == .document { changesBar(detail, drawn) }
                     ScrollView {
                         Group {
                             switch preview {
                             case .document:
-                                MarkdownText(source: detail.text)
+                                let marked = showsChanges ? drawn.marked : nil
+                                DocumentVersionView(pages: marked ?? drawn.clean, marked: marked != nil)
                                     .environment(\.openURL, ChatLink.action(instance: nil, open: nil))
                                     .textSelection(.enabled)
                             case .changes:
@@ -74,7 +83,7 @@ struct DocumentHistory: View {
                 } else if selected != nil && previewProblem == nil {
                     LoadPending("Loading document version…")
                 }
-                LoadWarnings(previewProblem) { await loadSelection() }
+                LoadWarnings(previewProblem) { attempt += 1 }
                     .padding(.horizontal, Design.Space.s16)
                 if let restoreProblem {
                     Text(restoreProblem).foregroundStyle(Color.danger).padding(.horizontal, Design.Space.s16)
@@ -103,7 +112,38 @@ struct DocumentHistory: View {
             Button("Restore this version", role: .destructive) { restore() }
         }
         .task { await loadVersions() }
-        .task(id: selected) { await loadSelection() }
+        .task(id: [selected ?? -1, attempt]) { await loadSelection() }
+    }
+
+    /// The switch between the text with its changes and the clean one, and what the text cannot show.
+    @ViewBuilder
+    private func changesBar(_ detail: DocumentVersionDetail, _ drawn: DocumentVersionText) -> some View {
+        VStack(alignment: .leading, spacing: Design.Space.s4) {
+            if detail.first {
+                Text("No earlier version.").foregroundStyle(Color.textSecondary)
+            } else if let beforeProblem {
+                LoadWarnings(beforeProblem) { attempt += 1 }
+            } else if detail.changes.isEmpty {
+                Text("Only line endings or the last line break changed.").foregroundStyle(Color.textSecondary)
+            } else if drawn.marked == nil {
+                Text("The changes cannot be shown in the text of this version. See Changes.")
+                    .foregroundStyle(Color.textSecondary)
+            } else {
+                Toggle(isOn: $showsChanges) {
+                    Text(drawn.count == 1 ? "Show 1 change" : "Show \(drawn.count) changes")
+                }
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .accessibilityHint("Added text is underlined, removed text is struck through")
+                if drawn.unseen, showsChanges {
+                    Text("Some edits do not show in the text, such as spacing or Markdown syntax. See Changes.")
+                        .foregroundStyle(Color.textSecondary)
+                }
+            }
+        }
+        .font(.footnote)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Design.Space.s16)
     }
 
     private func row(_ version: DocumentVersion) -> some View {
@@ -141,14 +181,44 @@ struct DocumentHistory: View {
 
     private func loadSelection() async {
         detail = nil
+        drawn = nil
         previewProblem = nil
+        beforeProblem = nil
         guard let selected else { return }
         do {
             let version = try await docs.version(path: path, id: selected)
             guard !Task.isCancelled, self.selected == selected else { return }
+            let before = version.first ? nil : await textBefore(selected)
+            guard !Task.isCancelled, self.selected == selected else { return }
+            let labels = DocumentChanges.Labels(
+                imageAdded: String(localized: "Image added"), imageRemoved: String(localized: "Image removed"),
+                lineAdded: String(localized: "Line added"), lineRemoved: String(localized: "Line removed"),
+                restyled: String(localized: "Format changed"))
+            let text = version.text
+            let work = Task.detached(priority: .userInitiated) {
+                DocumentVersionText.of(text, before: before, labels: labels)
+            }
+            let drawn = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            guard !Task.isCancelled, self.selected == selected else { return }
+            self.drawn = drawn
             detail = version
         } catch {
             if !Task.isCancelled, self.selected == selected { previewProblem = APIError.from(error)?.message }
+        }
+    }
+
+    /// The text of the version before, the one `changes` compares with: the next in the list, which
+    /// leaves out only deletions, and the server calls a version after one of those the first.
+    private func textBefore(_ id: Int) async -> String? {
+        guard let versions, let at = versions.firstIndex(where: { $0.id == id }), at + 1 < versions.count else {
+            beforeProblem = String(localized: "The version before this one is no longer kept.")
+            return nil
+        }
+        do {
+            return try await docs.version(path: path, id: versions[at + 1].id).text
+        } catch {
+            if !Task.isCancelled, selected == id { beforeProblem = APIError.from(error)?.message }
+            return nil
         }
     }
 
@@ -166,6 +236,7 @@ struct DocumentHistory: View {
                 if error.code == "stale" {
                     self.selected = nil
                     detail = nil
+                    drawn = nil
                     versionsRead.reset()
                     await loadVersions()
                 }

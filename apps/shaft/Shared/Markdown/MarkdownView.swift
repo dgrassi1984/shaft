@@ -12,6 +12,8 @@ import UIKit
 struct MarkdownText: View {
     let source: String
     var theme: Theme = .shaft
+    /// The source is already what is drawn (`AgentMarkdown`, `TableColumns`): a mark in it must stay where it is.
+    var prepared = false
     private var style = ReadingStyle()
     /// A reply still arriving: nothing here may cost a frame per token, so its code stays plain and its tables as sent.
     @Environment(\.markdownStreaming) private var streaming
@@ -26,8 +28,19 @@ struct MarkdownText: View {
         #endif
     }
 
+    private var drawn: String {
+        if prepared { return source }
+        return streaming ? AgentMarkdown.normalized(source) : TableColumns.aligned(AgentMarkdown.normalized(source))
+    }
+
+    init(source: String, theme: Theme = .shaft, prepared: Bool = false) {
+        self.source = source
+        self.theme = theme
+        self.prepared = prepared
+    }
+
     var body: some View {
-        Markdown(streaming ? AgentMarkdown.normalized(source) : TableColumns.aligned(AgentMarkdown.normalized(source)))
+        Markdown(drawn)
             .markdownTheme(theme)
             .markdownCodeSyntaxHighlighter(CodeColours(plain: streaming))
             .markdownTextStyle {
