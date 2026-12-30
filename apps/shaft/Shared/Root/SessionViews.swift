@@ -254,7 +254,6 @@ enum SidebarMetrics {
     /// A Mac sidebar's table keeps 4 pt between rows whatever the insets: a thread's rail reaches half of it each way,
     /// so the rails of consecutive threads join into one line.
     static let railBleed: CGFloat = 2
-    static let pinTrailing: CGFloat = compose + chevron + 8
     #else
     static let state: CGFloat = 14
     static let chevron: CGFloat = 44
@@ -265,7 +264,6 @@ enum SidebarMetrics {
     static let rowInsets = EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16)
     /// An iOS sidebar list keeps 8 pt between rows whatever the insets: a thread's rail reaches half of it each way.
     static let railBleed: CGFloat = 4
-    static let pinTrailing: CGFloat = 8
     /// The list's own margin around its cells, set on it (InstancesList) rather than left to the system, so the footer
     /// under the list (HeartbeatFooter, WhatsNewFooter) lines its marks and names up with the rows' columns. iOS 26
     /// kept 16 pt there, which the footer did not count: its rings sat 16 pt left of every other mark (2026-12-17).
@@ -276,8 +274,8 @@ enum SidebarMetrics {
     static let fillInset: CGFloat = 8
     #endif
     static let threadInsets = EdgeInsets(top: 0, leading: rowInsets.leading, bottom: 0, trailing: rowInsets.trailing)
-    /// A thread's time sits at the row's end on every platform (on iOS before its unread dot's slot). Reserving the instance buttons cost the title
-    /// 34 pt on Mac and once left four letters on iPad (2026-11-15).
+    /// A thread's time or a pinned row's instance name sits at the row's end (on iOS before the unread dot's slot).
+    /// Reserving the instance buttons cost the title 34 pt on Mac and once left four letters on iPad (2026-11-15).
     static let threadTrailing: CGFloat = 8
 }
 
@@ -1511,18 +1509,21 @@ struct PinnedRowView: View {
             Text(pin.title).font(.subheadline).fontWeight(changed ? .bold : .medium).lineLimit(1)
                 .layoutPriority(1)
             Spacer(minLength: 4)
+            // Give the instance name more room so a long title truncates first.
             #if os(iOS)
             Text(pin.instance).font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
                 .lineLimit(1)
+                .layoutPriority(2)
             UnreadDotSlot(unread: changed)          // as a thread's: the instance names in one column, dot or not
             #else
             if changed { Circle().fill(Color.brand).frame(width: 6, height: 6) }
             Text(pin.instance).font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
                 .lineLimit(1)
+                .layoutPriority(2)
             #endif
         }
         .foregroundStyle(Color.textPrimary)
-        .padding(.trailing, SidebarMetrics.pinTrailing)
+        .padding(.trailing, SidebarMetrics.threadTrailing)
         .contentShape(Rectangle())
         #if os(macOS)
         .frame(minHeight: 24)

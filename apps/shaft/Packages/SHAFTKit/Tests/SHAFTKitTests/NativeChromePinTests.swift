@@ -140,6 +140,33 @@ struct NativeChromePinTests {
         #expect(source.contains(".padding(.trailing, SidebarMetrics.threadTrailing)"))
     }
 
+    /// Bug (2026-12-30): on the Mac, Pinned rows kept 34 pt free for buttons they don't have, and on every platform a
+    /// long title cut the instance name to two letters.
+    @Test func pinnedRowsGiveInstanceNamesRoom() throws {
+        let source = try shared("Shared/Root/SessionViews.swift")
+        #expect(!source.contains("pinTrailing"))
+        let viewStart = try #require(source.range(of: "struct PinnedRowView: View"))
+        let view = source[viewStart.upperBound...]
+        let viewEnd = try #require(view.range(of: "\n}\n"))
+        let body = view[..<viewEnd.lowerBound]
+        #expect(body.contains(".padding(.trailing, SidebarMetrics.threadTrailing)"))
+        #expect(!body.contains("compose"))
+        #expect(!body.contains("chevron"))
+
+        let names = body.components(separatedBy: "Text(pin.instance)").dropFirst()
+        #expect(names.count == 2)
+        for name in names {
+            #expect(name.hasPrefix(
+                ".font(Design.Text.metadata).foregroundStyle(Color.textSecondary)\n"
+                    + "                .lineLimit(1)\n                .layoutPriority(2)"
+            ))
+        }
+        #expect(body.contains(
+            "Text(pin.title).font(.subheadline).fontWeight(changed ? .bold : .medium).lineLimit(1)\n"
+                + "                .layoutPriority(1)"
+        ))
+    }
+
     /// Bug 2026-12-02: thread rows were indented one state column under the instance, wasting sidebar width.
     @Test func threadRowsAreNotIndented() throws {
         let source = try shared("Shared/Root/SessionViews.swift")
