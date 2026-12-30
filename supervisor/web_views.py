@@ -2190,11 +2190,11 @@ def _seen_attrs(name: str, key: str | None, attr: str, ts: str) -> Html:
              k=h(' data-seen-key="{k}"', k=key) if key else Html(""))
 
 
-def _mail_editor(file: str, md: dict) -> Html:
+def _mail_editor(name: str, file: str, md: dict) -> Html:
     sender = md.get("from") or md.get("account") or ""
     from_line = h('<p class="dim mail-from">From {sender}</p>', sender=sender) if sender else Html("")
     formatted = (h('<p class="warn mail-formatted">This email has formatting made in Gmail. '
-                   'If you change its text here, it goes out as plain text.</p>')
+                   'Changing its text here replaces that formatting with plain text.</p>')
                  if md.get("formatted") else Html(""))
     atts = join(h('<li>{name} <span class="dim">({size})</span></li>',
                   name=a["name"], size=size_label(int(a["size"]))) for a in md.get("attachments") or [])
@@ -2209,18 +2209,19 @@ def _mail_editor(file: str, md: dict) -> Html:
         '<input type="hidden" name="mail_version" value="{version}">'
         '{from_line}'
         '<label for="mail-to-{file}">To</label>'
-        '<input id="mail-to-{file}" type="text" name="mail_to" value="{to}">'
+        '<textarea class="mail-header" id="mail-to-{file}" name="mail_to" rows="1">\n{to}</textarea>'
         '<label for="mail-cc-{file}">Cc</label>'
-        '<input id="mail-cc-{file}" type="text" name="mail_cc" value="{cc}">'
+        '<textarea class="mail-header" id="mail-cc-{file}" name="mail_cc" rows="1">\n{cc}</textarea>'
         '<label for="mail-bcc-{file}">Bcc</label>'
-        '<input id="mail-bcc-{file}" type="text" name="mail_bcc" value="{bcc}">'
+        '<textarea class="mail-header" id="mail-bcc-{file}" name="mail_bcc" rows="1">\n{bcc}</textarea>'
         '<label for="mail-subject-{file}">Subject</label>'
-        '<input id="mail-subject-{file}" type="text" name="mail_subject" value="{subject}">'
+        '<textarea class="mail-header" id="mail-subject-{file}" name="mail_subject" rows="1">\n{subject}</textarea>'
         '{formatted}'
         '<label for="mail-text-{file}">Body</label>'
         '<textarea id="mail-text-{file}" name="mail_text" maxlength="{max}" rows="8">\n{text}</textarea>'
-        '{att_block}{gmail_link}</div>',
-        file=file, version=md.get("version") or "", from_line=from_line,
+        '{att_block}{gmail_link}<p class="dim"><small>Don\'t send saves any changes you make here in Gmail\'s Drafts. '
+        '{name} is told what you changed, Bcc included, whether you send or not.</small></p></div>',
+        name=name, file=file, version=md.get("version") or "", from_line=from_line,
         to=md.get("to") or "", cc=md.get("cc") or "", bcc=md.get("bcc") or "",
         subject=md.get("subject") or "", formatted=formatted,
         max=md.get("max") or 50000, text=md.get("text") or "",
@@ -2326,7 +2327,7 @@ def _question_card(name: str, cid: str, it: dict) -> Html:
                    for i, option in enumerate(choices["options"]))
     editor = Html("")
     if mail_draft:
-        editor = _mail_editor(it["file"], mail_draft)
+        editor = _mail_editor(name, it["file"], mail_draft)
     elif draft := it.get("draft"):
         signature = h('<div class="draft-signature">{text}</div>', text=draft["signature"] or "")
         editor = h('<div class="question-draft"><label for="draft-{file}">Message to send</label>{signature}'

@@ -404,7 +404,7 @@ struct MacChats: View {
                 }
                 if case .recording(let started, let online) = recorder.phase, !state.onScreen(.meetings) {
                     RecordingPill(title: online ? "Recording the call" : "Recording in person", since: started,
-                                  open: { state.show(.meetings) }, stop: { Task { await recorder.stop() } })
+                                  paused: recorder.isPaused, open: { state.show(.meetings) }, stop: { Task { await recorder.stop() } })
                 } else if let dictation = DictationUnderWay.shared.dictation, !dictation.onShow, let chat = dictation.chat {
                     DictationPill(chat: chat.ref.isFrom ? chat.instance : "\(chat.instance) · \(chat.title ?? "")",
                                   failed: dictation.problem != nil,

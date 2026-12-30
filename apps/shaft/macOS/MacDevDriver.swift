@@ -88,6 +88,7 @@ import WebKit
 ///                                   Access step, with that row ticked), then log where it is
 ///     deleteinstance <name>         Settings → Instances → Delete… once the name is typed (the loopback call)
 ///     statusitem <name>             the menu bar extra (Meeting) as drawn, to <name>.png
+///     micalert switched|paused|silent|off   the floating word about the recording's microphone (after pretendrecording)
 ///     pretendrecording online|inperson|off [<seconds>]  the recorder's state as while recording, no capture, begun that
 ///                                   many seconds ago (0 if none: 3590 crosses the hour 10 s later): for drawing checks
 ///     suggestion calendar|calendarjoin|call|off [| <name>]  the meeting suggestion panel with a made-up meeting (calendarjoin: with a Meet link) or call (kept up
@@ -508,6 +509,15 @@ enum MacDevDriver {
             delegate.meetings.pretendRecording(online: mode == "off" ? nil : mode == "online",
                                                elapsed: min(max(words.dropFirst().first.flatMap { TimeInterval($0) } ?? 0, 0), 86_400))
             log("recording=\(delegate.meetings.isRecording) since=\(delegate.meetings.recordingStarted.map { "\($0)" } ?? "-")")
+        case "micalert":
+            let alert: MeetingMicrophoneAlert? = switch rest {
+            case "switched": .switched(to: "MacBook Pro Microphone", why: "AirPods disconnected.")
+            case "paused": .paused("Nothing is being recorded: no microphone is connected. Connect or choose another microphone; the missing time becomes a gap.")
+            case "silent": .silent("AirPods")
+            default: nil
+            }
+            delegate.meetings.pinMicrophoneAlert(alert)
+            log("micalert=\(delegate.meetings.microphoneAlert.map { "\($0)" } ?? "-")")
         case "fakecall":
             // `<app> in out`, `<app> out`, `other`, `none` (no app uses audio) or `off` (Core Audio again).
             let words = rest.split(separator: " ").map(String.init)

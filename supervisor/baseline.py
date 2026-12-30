@@ -170,6 +170,20 @@ def unapproved(name: str, root: Path, now: dict[str, bytes]) -> dict[str, bytes 
     return out
 
 
+def approved_file(name: str, root: Path, path: str) -> bytes | None:
+    """The approved bytes of one code path, as `unapproved` would put it back (None: no such file is approved), without
+    reading the rest of the code."""
+    _own_folder(name, root)
+    entry = committed(root).get(path)
+    mine = ((read(name, root) or {}).get("approved") or {}).get(path)
+    if mine is not None and mine.get("committed") == (entry[1] if entry else None):
+        want = mine.get("sha256")
+        return (_files(name) / want).read_bytes() if want else None
+    if entry is None or entry[0] not in ("100644", "100755"):
+        return None
+    return core.git_wt(root, "cat-file", "blob", entry[1], text=False).stdout
+
+
 def update(name: str, root: Path, code: dict, paths: list[str]) -> None:
     """After the supervisor committed `paths` with the bytes in `code` (the probation's restore, a bred child): they
     are approved as committed, so the record keeps no older approval for them — and one for a path whose bytes git

@@ -3,6 +3,7 @@ time. A live cycle now goes on beside the conversation, and the conversation nev
 from __future__ import annotations
 
 import fcntl
+import io
 import json
 import os
 import shutil
@@ -57,7 +58,7 @@ class RunningCycleCase(unittest.TestCase):
         self.root.mkdir(parents=True)
         (self.root / "config.env").write_text('LLM_BASE_URL="broker"\n')
         self.settles, self.result = [], {}
-        broker = mock.Mock(handoffs=[], config_writes=[], counts={}, begun=True)
+        broker = mock.Mock(handoffs=[], **{"end_calls.return_value": []}, config_writes=[], counts={}, begun=True)
 
         def settle(*a, defer_code=False, **k):
             self.settles.append(defer_code)
@@ -203,7 +204,7 @@ class GoesOnTest(RunningCycleCase):
         said, release = [], held.release
         with runner.Reply("kiln", alongside.TALKING), mock.patch.object(held, "release", side_effect=lambda: (
                 said.append([(self.root / ".tmp" / n).exists() for n in ("beside", "overlap")]), release())):
-            self.assertTrue(held.along.enter(self.root, os.getpid()))
+            self.assertTrue(held.along.enter(self.root))
         self.assertEqual(said, [[True, True]])
         self.assertTrue(held.along.come_back())
         self.assertFalse((self.root / ".tmp" / "beside").exists())
@@ -217,12 +218,22 @@ class GoesOnTest(RunningCycleCase):
             started.append(start(*args, **kwargs))
             return started[-1]
         with runner.Reply("kiln", alongside.TALKING), mock.patch.object(runner, "_start", side_effect=begin), \
-                mock.patch.object(alongside.Alongside, "show", side_effect=RuntimeError("not said")), \
+                mock.patch.object(alongside.Alongside, "show", side_effect=[True, RuntimeError("not said")]), \
                 self.assertRaisesRegex(RuntimeError, "not said"):
             runner.run_agent("kiln", "live", ["live"], False)
         self.addCleanup(started[0].kill)
         self.assertIsNotNone(started[0].poll())
         self.assertFalse(alongside.active("kiln"))
+
+    def test_a_cycle_that_starts_beside_him_and_cannot_say_so_does_not_run(self):
+        """Bug guarded (review): with the disk full it went on, and nothing warned the replies of it."""
+        with runner.Reply("kiln", alongside.TALKING), mock.patch.object(runner, "_start") as start, \
+                mock.patch.object(alongside.Alongside, "show", return_value=False), \
+                mock.patch("sys.stderr", new_callable=io.StringIO):
+            self.assertEqual(runner.run_agent("kiln", "live", ["live"], False), runner.REFUSED)
+            start.assert_not_called()
+            runner._record_cycle.assert_not_called()             # or the message it was to answer woke it no more
+        self.assertEqual(self.settles, [])
 
     def test_a_cycle_that_cannot_say_it_works_beside_a_reply_pauses(self):
         """Bug guarded (review): with the disk full the reply ran beside it unwarned, or a half said note outlived it."""
@@ -244,11 +255,11 @@ class GoesOnTest(RunningCycleCase):
             with runner.Reply("kiln", alongside.TALKING):
                 with mock.patch.object(core, "safe_write", full), \
                         mock.patch.object(alongside, "log", side_effect=OSError("No space left on device")):
-                    self.assertFalse(held.along.enter(self.root, os.getpid()))
+                    self.assertFalse(held.along.enter(self.root))
                 self.assertIsNotNone(held.stack)                                   # it still holds the instance
                 self.assertFalse(held.along.on)
                 self.assertFalse((self.root / ".tmp" / "beside").exists())
-                self.assertTrue(held.along.enter(self.root, os.getpid()))          # nothing left locked
+                self.assertTrue(held.along.enter(self.root))          # nothing left locked
             self.assertTrue(held.along.come_back())
         finally:
             held.along.leave()
@@ -353,6 +364,148 @@ class SettleBesideTest(unittest.TestCase):
             self.assertTrue(runner._settle("kiln", self.root, "live", before, [], []))      # the cycle's own
         self.assertIn("set-by-a-reply", snapshots.git(self.root, "show", "HEAD:config.env"))
         self.assertEqual(alongside.left_config("kiln"), [])
+
+    REPLYS, CYCLES = "plugins/text_stats/main.py", "plugins/other/main.py"
+
+    def both_change_code(self, tools, lines=(), broken: bool = True) -> list[dict]:
+        """A cycle breaks a plugin, a reply beside it fixes another (its log: `tools`); the cycle's settle finds both.
+        Returns what the operator was sent."""
+        from supervisor import webpush
+        (self.root / "config.env").write_text('LLM_MODEL="operators"\n')
+        snapshots.git(self.root, "add", "config.env")
+        snapshots.git(self.root, "commit", "-qm", "config")
+        before = runner._snapshot(self.root)
+        self.before = before
+        other = self.root / self.CYCLES
+        other.parent.mkdir(parents=True, exist_ok=True)
+        other.write_text("broken")
+        (self.root / self.REPLYS).write_text("fixed")
+        if lines:
+            (self.root / "config.env").write_text('LLM_MODEL="set-by-a-reply"\n')
+            alongside.leave_config("kiln", list(lines))
+        now = datetime.now()
+        episodes = self.root / "memory/episodes"
+        episodes.mkdir(parents=True, exist_ok=True)
+        old = {"ts": "2026-01-01T10:00:00", "kind": "talk", "tools": [{"tool": "run", "args": "{}"}]}
+        asked, at = {"kind": "talk", "talk_id": "t1", "role": "user"}, now.isoformat(timespec="seconds")
+        answered = [] if tools is None else [{"ts": at, "kind": "talk", "talk_id": "t1", "role": "assistant", "tools": tools}]
+        rows = [old, {"ts": at, **asked}, *answered]
+        (episodes / f"{now:%Y-%m-%d}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        with mock.patch.object(gate, "run_tests", return_value=(not broken, "FAIL: test_x\n" if broken else "ok")) as tests, \
+                mock.patch.object(webpush, "notify") as sent:
+            self.assertTrue(runner._settle("kiln", self.root, "live", before, [], []))
+        self.assertEqual(sum(1 for c in tests.call_args_list), 1)          # tested together, once
+        return [c.args[0] for c in sent.call_args_list]
+
+    def told(self) -> str:
+        return "\n".join(p.read_text() for p in sorted((self.root / "inbox").glob("*-from-supervisor-gate.md")))
+
+    def test_a_replys_change_undone_with_the_cycles_is_told_to_both(self):
+        """Bug guarded (review of #617): the cycle's failure undid, in silence, a fix the operator had been told of."""
+        # as the log keeps a long one: cut, no longer JSON
+        sent = self.both_change_code([{"tool": "write_file", "args": '{"path": "' + self.REPLYS + '", "content": "fix'}])
+        self.assertEqual(gate.changed(self.before["code"], gate.snapshot(self.root)), [])      # never half of it kept
+        self.assertIn(f"My replies had changed {self.REPLYS}.", self.told())
+        self.assertNotIn(self.CYCLES, self.told())
+        self.assertEqual(len(sent), 1)
+        self.assertIn(self.REPLYS, sent[0]["body"])
+
+    def test_a_replys_config_line_undone_with_the_cycles_code_is_told_too(self):
+        write = {"key": "LLM_MODEL", "sequence": 1, **{k: core.config_line(f'LLM_MODEL="{v}"\n', "LLM_MODEL")
+                                                      for k, v in (("old", "operators"), ("new", "set-by-a-reply"))}}
+        sent = self.both_change_code([], lines=[write])
+        self.assertIn("operators", (self.root / "config.env").read_text())
+        self.assertIn("LLM_MODEL", self.told())
+        self.assertEqual(len(sent), 1)
+
+    def test_what_a_replys_command_may_have_changed_is_said_as_that(self):
+        sent = self.both_change_code([{"tool": "run", "args": '{"command": "sed -i s/a/b/ x"}'}])
+        self.assertIn("may also have changed", self.told())
+        self.assertIn("perhaps", sent[0]["body"])
+
+    def test_nobody_is_told_of_a_failure_that_was_the_cycles_alone_or_of_none(self):
+        self.assertEqual(self.both_change_code([{"tool": "read_file", "args": '{"path": "' + self.REPLYS + '"}'}]), [])
+        self.assertEqual(self.told(), "")
+
+    def test_a_write_that_was_refused_is_not_said_to_be_the_replys(self):
+        for result in ("ERROR: not written", "(repeat: not run)"):
+            call = {"tool": "write_file", "args": json.dumps({"path": self.REPLYS}), "result": result}
+            with self.subTest(result=result):
+                self.assertEqual(runner._replies_wrote(self.wrote(call), datetime.now() - timedelta(minutes=1)), (set(), False))
+        self.assertEqual(runner._replies_wrote(self.wrote({"tool": "run", "result": "ERROR: timed out"}),
+                                               datetime.now() - timedelta(minutes=1)), (set(), True))
+
+    def wrote(self, call) -> Path:
+        folder = self.root / "memory/episodes"
+        folder.mkdir(parents=True, exist_ok=True)
+        now = datetime.now()
+        (folder / f"{now:%Y-%m-%d}.jsonl").write_text("[" * 200000 + '"talk"\n' + json.dumps(         # one no parser takes
+            {"ts": now.isoformat(timespec="seconds"), "kind": "talk", "role": "assistant", "tools": [call]}) + "\n")
+        return self.root
+
+    def test_a_stopped_reply_leaves_no_log_and_is_said_as_perhaps(self):
+        """Bug guarded (review): a reply stopped after it wrote has no assistant row, and nobody was told."""
+        self.assertIn("may have changed", self.both_change_code(None)[0]["body"])
+        self.assertIn("a reply that was stopped", self.told())
+
+    def test_a_stopped_turn_is_not_forgotten_for_the_one_after_it(self):
+        folder, now = self.wrote({"tool": "read_file"}) / "memory/episodes", datetime.now()
+        at = now.isoformat(timespec="seconds")
+        rows = [{"ts": at, "kind": "talk", "talk_id": "t1", "role": role} for role in ("user", "user", "assistant")]
+        (folder / f"{now:%Y-%m-%d}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        self.assertEqual(runner._replies_wrote(self.root, now - timedelta(minutes=1)), (set(), True))
+
+    def test_a_file_is_known_whichever_way_its_path_was_written(self):
+        since = datetime.now() - timedelta(minutes=1)
+        for path in (str(self.root / self.REPLYS), f"plugins/../{self.REPLYS}", f"./{self.REPLYS}"):
+            call = {"tool": "append_file", "args": json.dumps({"path": path}), "result": "appended"}
+            with self.subTest(path=path):
+                self.assertEqual(runner._replies_wrote(self.wrote(call), since), ({self.REPLYS}, False))
+
+    def test_a_file_brought_back_or_downloaded_in_a_reply_is_the_replys(self):
+        """Bug guarded: an old code file a reply restored with `history` was undone and nobody was told."""
+        since = datetime.now() - timedelta(minutes=1)
+        for tool, args, wrote in (("history", {"commit": "abc", "path": "x", "save_as": self.REPLYS}, {self.REPLYS}),
+                                  ("http_request", {"url": "https://example.com", "save_to": self.REPLYS}, {self.REPLYS}),
+                                  ("history", {"commit": "abc", "path": self.REPLYS}, set())):
+            call = {"tool": tool, "args": json.dumps(args), "result": "saved"}
+            with self.subTest(tool=tool, wrote=wrote):
+                self.assertEqual(runner._replies_wrote(self.wrote(call), since), (wrote, False))
+
+    def test_an_instance_that_is_not_there_does_not_end_the_request(self):
+        """Bug guarded: instance_root ends the process for a name it does not know (SystemExit, no Exception)."""
+        with mock.patch.object(runner, "instance_root", side_effect=SystemExit("no instance named 'nobody'")):
+            self.assertFalse(runner.knows_beside("nobody"))
+
+    def test_a_secret_that_failed_the_tests_is_not_in_what_is_said(self):
+        """Bug guarded (review): a file's name can hold the secret itself."""
+        with mock.patch.object(runner, "_tell") as tell, mock.patch("supervisor.webpush.notify") as sent, \
+                mock.patch.object(runner, "log") as log:
+            root = self.wrote({"tool": "run", "result": "ok"})
+            runner._tell_undone("kiln", root, "live", datetime.now() - timedelta(minutes=1), [],
+                                {"files": ["plugins/sk-hidden/main.py"], "secret": True})
+        tell.assert_called_once()
+        for call in (tell, sent, log):
+            self.assertNotIn("sk-hidden", str(call.call_args_list))
+
+    def test_only_approved_code_says_it_knows_of_a_cycle_beside(self):
+        """Bug guarded (review of #623): a cycle's own untested edit let another go on beside code that did not know."""
+        path = self.root / "shaft/background.py"
+        path.parent.mkdir(exist_ok=True)
+        with mock.patch.object(runner, "instance_root", return_value=self.root):
+            path.write_text("# older\n")
+            snapshots.git(self.root, "add", "-f", "shaft/background.py")
+            snapshots.git(self.root, "commit", "-qm", "older")
+            path.write_text('BESIDE_TYPED = "beside_typed"\n')
+            self.assertFalse(runner.knows_beside("kiln"))
+            snapshots.git(self.root, "commit", "-qam", "newer")
+            self.assertTrue(runner.knows_beside("kiln"))
+            path.write_text("# without it again, held on the code\n")
+            self.assertFalse(runner.knows_beside("kiln"))
+
+    def test_nobody_is_told_when_all_of_it_is_kept(self):
+        self.assertEqual(self.both_change_code([{"tool": "run", "args": "{}"}], broken=False), [])
+        self.assertEqual(self.told(), "")
 
     def test_a_reply_never_waits_for_the_cycles_commit(self):
         self.cycle_beside()

@@ -15,6 +15,7 @@ Budgets: per run and per day.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import shutil
@@ -368,7 +369,8 @@ def test_in_scratch(root: Path, files: list[dict]) -> tuple[bool, str]:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def delegate(root: Path, instance: str, task: str) -> dict:
+def delegate(root: Path, instance: str, task: str, applying=contextlib.nullcontext) -> dict:
+    """`applying`: held while the tested files are written; it raises once the run that asked is over."""
     files, summary, usage = write(root, instance, task)
     result = {"model": CODER_MODEL, "summary": summary, "files": [f["path"] for f in files],
               "usd": usage["usd"], "applied": False}
@@ -388,8 +390,9 @@ def delegate(root: Path, instance: str, task: str) -> dict:
     try:
         for f in files:
             contained(root, *Path(f["path"]).parts)       # check every target before writing any
-        for f in files:
-            safe_write(root, f["path"], f["content"])
+        with applying():
+            for f in files:
+                safe_write(root, f["path"], f["content"])
     except UnsafePath as e:
         result["error"] = f"refused: {e}; nothing applied"
         return result

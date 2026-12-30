@@ -223,9 +223,12 @@ final class MeetingPromptPanel {
     static var underDesktop = false
     #endif
     private let content: () -> NSView
+    /// Room left above, for a panel that can be up with another.
+    private let drop: CGFloat
     private var panel: NSPanel?
 
-    init(content: @escaping () -> NSView) {
+    init(drop: CGFloat = 0, content: @escaping () -> NSView) {
+        self.drop = drop
         self.content = content
     }
 
@@ -236,7 +239,7 @@ final class MeetingPromptPanel {
         let size = panel.contentView?.fittingSize ?? NSSize(width: 360, height: 120)
         if let screen = NSScreen.main ?? NSScreen.screens.first {
             let frame = screen.visibleFrame
-            panel.setFrame(NSRect(x: frame.maxX - size.width - 16, y: frame.maxY - size.height - 16,
+            panel.setFrame(NSRect(x: frame.maxX - size.width - 16, y: frame.maxY - size.height - 16 - drop,
                                   width: size.width, height: size.height), display: true)
         }
         #if DEBUG

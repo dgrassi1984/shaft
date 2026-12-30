@@ -13,19 +13,11 @@ struct MeetingMicrophone: Identifiable, Hashable, Sendable {
 /// launches by UID, or the system default input when none is chosen. A chosen microphone that is not connected when
 /// recording starts is never swapped silently: the recording uses the system default and says so.
 enum MeetingMicrophones {
-    /// What to record from: the device UID (nil = the system default input) and, when the choice could not be
-    /// honoured, the line the operator is shown.
-    struct Resolution: Equatable, Sendable {
-        var uid: String?
-        var warning: String?
-    }
-
-    /// Resolve the saved choice against the inputs connected now.
-    static func resolve(saved uid: String?, savedName: String?, available: [MeetingMicrophone]) -> Resolution {
-        guard let uid else { return Resolution(uid: nil, warning: nil) }
-        if available.contains(where: { $0.uid == uid }) { return Resolution(uid: uid, warning: nil) }
+    /// Why a recording did not start from the saved choice, naming what it does record from; nil when it did.
+    static func notice(saved uid: String?, savedName: String?, connected: Bool, recordingFrom used: MeetingMicrophone) -> String? {
+        guard let uid, uid != used.uid else { return nil }
         let name = savedName.map { "“\($0)”" } ?? "The chosen microphone"
-        return Resolution(uid: nil, warning: "\(name) is not connected: recording from the system default microphone.")
+        return "\(name) \(connected ? "could not be started" : "is not connected"): recording from “\(used.name)”."
     }
 
     /// The Meeting menu's entries after System Default: every connected input, and the saved choice marked not
@@ -45,6 +37,31 @@ enum MeetingMicrophones {
             return MeetingMicrophone(uid: uid, name: string(device, kAudioObjectPropertyName) ?? uid)
         }
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// The inputs connected now, with the default and this Mac's own microphone.
+    static func inputs() -> MeetingInputs {
+        var devices: [String: AudioDeviceID] = [:]
+        var builtIn: String?
+        let microphones = connected()
+        for microphone in microphones {
+            guard let device = device(uid: microphone.uid) else { continue }
+            devices[microphone.uid] = device
+            // The earphone jack is built in too: its microphone comes and goes with the plug.
+            if transport(device) == kAudioDeviceTransportTypeBuiltIn, microphone.uid != headphoneJackUID { builtIn = microphone.uid }
+        }
+        let standard = (try? defaultInput()).flatMap { string($0, kAudioDevicePropertyDeviceUID) }
+        return MeetingInputs(microphones: microphones, devices: devices, defaultUID: standard, builtInUID: builtIn)
+    }
+
+    private static let headphoneJackUID = "BuiltInHeadphoneInputDevice"
+
+    private static func transport(_ device: AudioDeviceID) -> UInt32 {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyTransportType,
+                                              mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var value: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &value) == noErr ? value : 0
     }
 
     /// The system default input's name, for the menu's System Default line.
@@ -84,13 +101,16 @@ enum MeetingMicrophones {
         return device
     }
 
-    /// Call `handler` on the main queue whenever a device is plugged in or out or the default input changes. Kept for
-    /// the app's lifetime (the recorder that asks lives as long as the app).
-    static func observe(_ handler: @escaping @Sendable () -> Void) {
-        for selector in [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultInputDevice] {
+    /// Call `handler` on the main queue whenever a device is plugged in or out or a default changes, saying whether it was
+    /// the default output. Kept for the app's lifetime (the recorder that asks lives as long as the app).
+    static func observe(_ handler: @escaping @Sendable (_ output: Bool) -> Void) {
+        for selector in [kAudioHardwarePropertyDevices, kAudioHardwarePropertyDefaultInputDevice,
+                         kAudioHardwarePropertyDefaultOutputDevice] {
             var addr = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
                                                   mElement: kAudioObjectPropertyElementMain)
-            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, .main) { _, _ in handler() }
+            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, .main) { _, _ in
+                handler(selector == kAudioHardwarePropertyDefaultOutputDevice)
+            }
         }
     }
 

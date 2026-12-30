@@ -180,6 +180,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     lazy var meetingPrompts = MeetingPrompter(recorder: meetings, client: { [weak self] in self?.model.session?.store?.client })
     /// Asks, and stops, when the meeting being recorded seems over.
     lazy var meetingEnd = MeetingEndPrompter(recorder: meetings)
+    /// Says over the call that the recording's microphone changed, went silent or is gone.
+    lazy var meetingMicrophone = MeetingMicrophonePrompter(recorder: meetings)
     /// This Mac's share of the operator's location (Settings → Location), on while it is paired with a real server.
     lazy var locationSharing = LocationSharing { [weak self] in
         guard let session = self?.model.session, session.isPaired, !session.isDemo else { return nil }
@@ -272,6 +274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         HitchMonitor.start()
         meetingPrompts.start()
         meetingEnd.start()
+        meetingMicrophone.start()
         #if DEBUG
         FrameMeter.startIfAsked()
         #endif

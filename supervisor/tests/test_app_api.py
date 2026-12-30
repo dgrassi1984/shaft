@@ -2729,6 +2729,17 @@ class PushTest(AppTest):
         webpush._save_queue({})
         self.assertEqual(self.get("/app/v1/push/latest")["events"], [{**webpush.NOTHING, "instance": None}])
 
+    def test_latest_by_event_takes_only_that_pushs_message(self):
+        event = {"title": "wisp says", "url": "/i/wisp/chat", "tag": "t", "at": time.time()}
+        webpush._save_queue({self.device: {"pending": [{**event, "body": "one", "event": "a" * 16},
+                                                       {**event, "body": "two", "event": "b" * 16}]}})
+        path = "/app/v1/push/latest?instance=wisp&event="
+        for ident, body in (("b", "two"), ("a", "one"), ("b", "two")):
+            events = self.get(path + ident * 16)["events"]
+            self.assertEqual([(e["body"], e["event"], e["instance"]) for e in events], [(body, ident * 16, "wisp")])
+        self.assertEqual(self.get(path + "c" * 16)["events"], [])
+        self.error(self.api(path + "../x"), 400, "bad_request")
+
     def approval(self, instance="wisp", hours=24, action=False):
         request = {"body": {"summary": "Example event", "attendees": [{"email": "guest@example.com"}]}}
         if action:
