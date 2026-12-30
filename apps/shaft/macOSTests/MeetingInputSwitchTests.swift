@@ -443,6 +443,78 @@ final class MeetingInputSwitchTests: XCTestCase {
         XCTAssertTrue(warnings["switch"]?.contains("the microphone you chose") == true)
     }
 
+    private func leave(_ uid: String) {
+        audio.set {
+            $0.microphones.removeAll { $0.uid == uid }
+            $0.devices[uid] = nil
+        }
+    }
+
+    /// Review 2026-12-30: choosing a microphone that had just disconnected moved the recording to the default, unsaid.
+    func testChoosingAMissingMicrophoneKeepsTheOneInUse() throws {
+        try record(chosen: "usb")
+        let first = live
+        hear(first, mic: 0.1, system: 0.1)
+        capture.choose("gone", name: "Desk Microphone")
+        XCTAssertNil(pending)
+        XCTAssertEqual(live.generation, first.generation)
+        XCTAssertFalse(audio.closed.contains(first.generation))
+        XCTAssertTrue(warnings["switch"]?.contains("Desk Microphone") == true)
+        XCTAssertTrue(warnings["switch"]?.contains("goes on from \"USB Microphone\"") == true)
+        XCTAssertEqual(changes.last?.chosenUID, "usb", "the menu does not show the one in use")
+        XCTAssertEqual(changes.last?.cause, .refreshed)
+    }
+
+    func testAChoiceThatLeavesWhileItComesUpKeepsTheOneInUse() throws {
+        try record(chosen: "usb")
+        let first = live
+        hear(first, mic: 0.1, system: 0.1)
+        capture.choose(builtIn.uid, name: builtIn.name)
+        let next = try XCTUnwrap(pending)
+        leave(builtIn.uid)
+        capture.lastCallback.store(mach_absolute_time(), ordering: .relaxed)
+        onControl { capture.reconsider(cause: nil) }
+        XCTAssertNil(pending)
+        XCTAssertTrue(audio.closed.contains(next.generation))
+        XCTAssertEqual(live.generation, first.generation)
+        XCTAssertTrue(warnings["switch"]?.contains(builtIn.name) == true)
+        XCTAssertEqual(changes.last?.chosenUID, "usb")
+    }
+
+    func testChoosingAMissingMicrophoneWhenTheOneInUseIsGoneTooNamesTheOneRecording() throws {
+        try record(chosen: "usb")
+        hear(live, mic: 0.1, system: 0.1)
+        leave("usb")
+        capture.choose("gone", name: "Desk Microphone")
+        XCTAssertEqual(live.microphone, airPods)
+        XCTAssertTrue(warnings["switch"]?.contains("Desk Microphone") == true)
+        XCTAssertTrue(warnings["switch"]?.contains("goes on from \"AirPods\"") == true)
+        XCTAssertTrue(changes.contains { $0.cause == .disconnected("USB Microphone") })
+    }
+
+    func testChoosingAMissingMicrophoneWhenNoneCanStartDoesNotSayItGoesOn() throws {
+        try record(chosen: "usb")
+        audio.broken = ["airpods", "usb", builtIn.uid]
+        onControl { capture.rebuild(reason: "no-callbacks 2 s") }
+        capture.choose("gone", name: "Desk Microphone")
+        onControl {}
+        XCTAssertNotNil(warnings["device"])
+        XCTAssertTrue(warnings["switch"]?.contains("Desk Microphone") == true)
+        XCTAssertFalse(warnings["switch"]?.contains("goes on") == true)
+    }
+
+    /// The "(not connected)" entry: the choice stands for when it comes back, and is answered now.
+    func testChoosingAgainTheMissingChoiceIsAnswered() throws {
+        try record(chosen: "gone")
+        let first = live
+        hear(first, mic: 0.1, system: 0.1)
+        capture.choose("gone", name: "Desk Microphone")
+        XCTAssertNil(pending)
+        XCTAssertEqual(live.generation, first.generation)
+        XCTAssertTrue(warnings["switch"]?.contains("Desk Microphone") == true)
+        XCTAssertEqual(changes.last?.chosenUID, "gone")
+    }
+
     func testFramesLeftToTrimDoNotOutliveTheirInput() throws {
         try record()
         hear(live, mic: 0.1, system: 0.1)

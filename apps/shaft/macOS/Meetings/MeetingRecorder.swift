@@ -53,6 +53,7 @@ final class MeetingRecorder {
     /// change is for this recording only, so a meeting moved to the speakers does not move the next one.
     private(set) var recordingChoice: String?
     @ObservationIgnored private var recordingChoiceName: String?
+    @ObservationIgnored private var seenNames: [String: String] = [:]
     /// Nothing is being recorded now, though the recording is under way.
     var isPaused: Bool { isRecording && liveWarnings["device"] != nil }
     /// What the operator must know about the microphone now, during a call: `MeetingMicrophonePrompter` shows it.
@@ -164,16 +165,19 @@ final class MeetingRecorder {
     func selectMicrophone(_ uid: String?) {
         guard isRecording else { return chooseMicrophone(uid) }
         nameChoice(uid)
-        capture?.choose(uid)
+        capture?.choose(uid, name: uid.flatMap(name(of:)))
         #if DEBUG
         if capture == nil { recordingFrom = microphones.first { $0.uid == uid }?.name ?? defaultMicrophoneName }
         #endif
     }
 
     private func nameChoice(_ uid: String?) {
-        if uid != recordingChoice || uid == nil { recordingChoiceName = microphones.first { $0.uid == uid }?.name }
+        recordingChoiceName = uid.flatMap(name(of:))
         recordingChoice = uid
     }
+
+    /// Also of a microphone no longer connected, when it was seen since the launch or is the saved one.
+    private func name(of uid: String) -> String? { seenNames[uid] ?? (uid == microphoneUID ? microphoneName : nil) }
 
     /// OK in the window. A recording still paused says so again after a minute; a microphone muted on purpose does not.
     func dismissMicrophoneAlert() {
@@ -230,6 +234,7 @@ final class MeetingRecorder {
 
     func refreshMicrophones() {
         microphones = MeetingMicrophones.connected()
+        for microphone in microphones { seenNames[microphone.uid] = microphone.name }
         defaultMicrophoneName = MeetingMicrophones.defaultName()
         // A renamed input keeps its UID: keep the saved name current for when it is unplugged.
         if let uid = microphoneUID, let mic = microphones.first(where: { $0.uid == uid }), mic.name != microphoneName {

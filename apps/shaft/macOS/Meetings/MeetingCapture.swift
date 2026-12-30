@@ -193,6 +193,7 @@ final class MeetingCapture: @unchecked Sendable {
     private var recordedEnd = 0.0                // host seconds, by the input's own time stamps, where its audio ends
     private let pendingRate = Atomic<UInt64>(0)  // bits of the rate the pending input runs at now (control writes)
     private var tapRestarts = 0                  // restarts beside itself refused since the output changed (control)
+    private var choiceName: String?              // of the last choice, for one that is not connected (control)
     private var choiceWaits = false              // a choice made while no input could start (control)
     private var joinAt = 0.0                     // after a takeover: where the old input's audio ended, until joined
     private var trimLeft = 0                     // frames of the new input still to leave out
@@ -830,9 +831,10 @@ final class MeetingCapture: @unchecked Sendable {
             rebuilds.append(["at": iso(Date()), "reason": reason])
             choiceWaits = false
             onWarning?("switch", nil)
-            if cause == .chosen, let chosenUID, chosenUID != started.microphone.uid,
-               let wanted = candidates.first(where: { $0.uid == chosenUID }) {
-                sayRefused(wanted, failure?.localizedDescription ?? "it did not start")
+            if cause == .chosen, let chosenUID, chosenUID != started.microphone.uid {
+                let wanted = candidates.first { $0.uid == chosenUID }
+                sayRefused(wanted?.name ?? choiceName, wanted == nil ? "it is not connected"
+                           : failure?.localizedDescription ?? "it did not start")
             } else { committedUID = chosenUID }
             if let previous, previous.microphone.uid != started.microphone.uid {
                 used(started, at: frame,
@@ -847,8 +849,8 @@ final class MeetingCapture: @unchecked Sendable {
             // first, and is refused as any other when only another microphone starts.
             if cause == .chosen { choiceWaits = true }
             if asked {
-                let name = candidates.first { $0.uid == chosenUID }.map { "\"\($0.name)\"" } ?? "the microphone you chose"
-                onWarning?("switch", "Could not record from \(name) (\(error.localizedDescription)).")
+                let name = candidates.first { $0.uid == chosenUID }?.name ?? choiceName
+                onWarning?("switch", "Could not record from \(quoted(name)) (\(error.localizedDescription)).")
             }
         }
     }
@@ -859,12 +861,16 @@ final class MeetingCapture: @unchecked Sendable {
     static let switchSeconds = 10.0
 
     /// Record from this microphone from now on (nil: follow the system default), for this recording.
-    func choose(_ uid: String?) {
+    /// `name` says it when it is not connected.
+    func choose(_ uid: String?, name: String? = nil) {
         control.async { [self] in
             guard !stopped else { return }
             settleSwitch()                          // what has taken over already belongs to the choice before
             chosenUID = uid
-            refused = []
+            choiceName = name
+            choiceWaits = false
+            // A missing one changes nothing: those that would not start are not tried again for it.
+            if uid == nil || uid.flatMap(system.inputs().device) != nil { refused = [] }
             onWarning?("switch", nil)
             reconsider(cause: .chosen)
         }
@@ -902,6 +908,7 @@ final class MeetingCapture: @unchecked Sendable {
         settleSwitch()
         let inputs = system.inputs()
         let changed = noteInputs(inputs)
+        if let uid = chosenUID, inputs.device(uid) == nil, cause == .chosen || uid != committedUID { return refuseMissing(inputs) }
         guard running else {
             // Nothing to run beside. SHAFT's own aggregates send device changes too: those are no reason to try again.
             if changed || cause != nil { rebuild(reason: "the microphones changed", cause: cause) }
@@ -1011,13 +1018,34 @@ final class MeetingCapture: @unchecked Sendable {
             return
         }
         refused.insert(microphone.uid)
-        if cause == .chosen { sayRefused(microphone, why) }
+        if cause == .chosen { sayRefused(microphone.name, why) }
         reconsider(cause: nil)
     }
 
-    private func sayRefused(_ microphone: MeetingMicrophone, _ why: String) {
+    /// The microphone just chosen is not connected, or left before it took over: the one in use goes on (review
+    /// 2026-12-30: the recording moved to the default, and nobody was told). When that one does not work either, the
+    /// next that does.
+    private func refuseMissing(_ inputs: MeetingInputs) {
+        let name = choiceName
+        cancelPending()
+        settleSwitch()
         chosenUID = committedUID
-        onWarning?("switch", "Could not record from \"\(microphone.name)\" (\(why))."
+        choiceWaits = false
+        let sinceCallback = hostSeconds(mach_absolute_time()) - hostSeconds(lastCallback.load(ordering: .relaxed))
+        if running, let live, inputs.device(live.microphone.uid) == live.device, sinceCallback < max(2, noCallbackGrace) {
+            sayRefused(name, "it is not connected")
+            return reconsider(cause: nil)
+        }
+        rebuild(reason: "the microphone in use does not answer")
+        sayRefused(name, "it is not connected")     // after the change, so it names the one recording now
+        tell(.refreshed)
+    }
+
+    private func quoted(_ name: String?) -> String { name.map { "\"\($0)\"" } ?? "the microphone you chose" }
+
+    private func sayRefused(_ name: String?, _ why: String) {
+        chosenUID = committedUID
+        onWarning?("switch", "Could not record from \(quoted(name)) (\(why))."
                    + (warnedPaused ? "" : " The recording goes on from \"\(inputName)\"."))
     }
 
