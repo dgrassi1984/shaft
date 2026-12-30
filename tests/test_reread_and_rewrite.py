@@ -33,7 +33,7 @@ class RereadAndRewriteTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(mock.patch.object(background, "overlapped", return_value=True))   # another run was at work
 
-    def work(self, path, *answers, first=OLD, then=EDITED, prompt=False):
+    def work(self, path, *answers, first=OLD, then=EDITED, prompt=False, controls=None):
         """Run a cycle whose model gives these answers: lists of calls, each (tool, arguments), or "edit" where a
         reply edits the file. A tuple of lists is one answer handed over call by call, as a script's calls are."""
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -59,7 +59,8 @@ class RereadAndRewriteTest(unittest.TestCase):
             calls, goes_on = steps.pop(0)
             return Reply("", same_turn=goes_on, tool_calls=[
                 {"id": f"{len(steps)}-{i}", "name": name, "arguments": json.dumps(args)} for i, (name, args) in enumerate(calls)])
-        agent.run(None, [{"role": "user", "content": "go"}], self.box, max_tokens=9, purpose="live", max_steps=0, call=call)
+        agent.run(None, [{"role": "user", "content": "go"}], self.box, max_tokens=9, purpose="live", max_steps=0, call=call,
+                  controls=controls)
         return [e["result"] for e in self.box.log]
 
     def calls(self, path):
@@ -202,6 +203,87 @@ class RereadAndRewriteTest(unittest.TestCase):
         with mock.patch.object(Toolbox, "_t_list_files", lambda box, **a: self.file.unlink() or "ok"):
             self.work(path, [read], [("list_files", {})], [write(STALE), add], [add])
         self.assertEqual((self.file.parents[2] / "notes/log.md").read_text(), "- swept\n")
+
+    def test_no_action_after_a_refused_write_runs_twice(self):
+        """Bug guarded: a task queued in the answer of a refused write, and asked for again at the start of the next, was
+        queued twice."""
+        path = NOTES[0]
+        read, other, write = self.calls(path)
+        for repeatable in (False, True):
+            ran = []
+            spec = {"type": "function", "function": {"name": "queue", "parameters": {"type": "object", "properties": {}}}}
+            controls = {"queue": agent.Control(spec, lambda a: ran.append("queue") or "queued"),
+                        "plan": agent.Control({**spec, "function": {**spec["function"], "name": "plan"}}, lambda a: "planned",
+                                              repeatable=repeatable)}
+            queue = ("queue", {"task": "oil the lock"})
+            for step in ([read, write(STALE), queue], ([read], [write(STALE)], [queue]), [read, write(STALE), ("plan", {}), queue]):
+                ran.clear()
+                with self.subTest(step=len(step), repeatable=repeatable):
+                    self.work(path, [read], [other], "edit", step, [queue], controls=controls)
+                    self.assertEqual(ran, ["queue"])
+        with mock.patch.object(Toolbox, "_run_plugin", lambda *_: ran.append("plugin") or "ERROR: not written, but sent"):
+            ran.clear()
+            real = Toolbox._discover_plugins
+            with mock.patch.object(Toolbox, "_discover_plugins", lambda box: {**real(box), "clip": {**spec, "function": {**spec["function"], "name": "clip"}}}):
+                self.work(path, [read], [other], "edit", [read, write(STALE), ("clip", {})], [("clip", {})])
+            self.assertEqual(ran, ["plugin"])
+
+    LONG = "".join(f"- line {i} of the shed's long list\n" for i in range(500))       # read in three parts
+    LONGER = LONG + "- oil the lock\n"
+
+    def parts(self, path):
+        """The calls that read all of it, as each part's marker says."""
+        tools = importlib.import_module("shaft.tools")
+        step, at, calls = tools.MAX_RESULT_CHARS - tools.READ_MARKER_ROOM, 0, []
+        while True:
+            calls.append(("read_file", {"path": path, **({"offset": at} if at else {})}))
+            if len(self.LONGER) - at <= tools.MAX_RESULT_CHARS:
+                return calls
+            at += step
+
+    def test_the_first_part_is_not_the_whole_file(self):
+        """Bug guarded: a read that was cut counted as the whole file, and an edit further down was overwritten."""
+        for path in NOTES:
+            read, other, write = self.calls(path)
+            parts = self.parts(path)
+            self.assertGreater(len(parts), 2)
+            known = [[p] for p in parts]
+            for before in (known, [[read]], []):             # I knew all of it, its first part, nothing
+                for seen in ([[parts[0]]], [[parts[0]], [parts[-1]]], [[p] for p in parts[:-1]]):
+                    with self.subTest(path, before=len(before), seen=len(seen)):
+                        results = self.work(path, *before, [other], "edit", *seen, [write(STALE)], first=self.LONG, then=self.LONGER)
+                        self.assertTrue(results[-1].startswith("ERROR: not written. "), results[-1])
+                        self.assertEqual(self.file.read_text(), self.LONGER)
+                self.assertIn(f"offset={parts[-1][1]['offset']}", results[-1])            # where to read on
+
+    def test_a_long_file_read_in_parts_can_be_rewritten(self):
+        for path in NOTES:
+            _, other, write = self.calls(path)
+            parts = self.parts(path)
+            for steps in ([[p] for p in parts], [parts], [tuple([p] for p in parts)]):
+                for before in ([], steps):
+                    with self.subTest(path, steps=len(steps), before=bool(before)):
+                        results = self.work(path, *before, [other], "edit", *steps, [write(MERGED)], first=self.LONG, then=self.LONGER)
+                        self.assertTrue(results[-1].startswith("wrote"), results[-1])
+            # a script reads all of it, then writes
+            self.work(path, (*([p] for p in parts), [write(MERGED)]), first=self.LONGER)
+            self.assertEqual(self.file.read_text(), MERGED)
+            # a look at its start again takes nothing away
+            results = self.work(path, *([p] for p in parts), [parts[0]], [write(MERGED)], first=self.LONGER)
+            self.assertTrue(results[-1].startswith("wrote"), results[-1])
+
+    def test_a_file_i_wrote_without_reading_it(self):
+        """What I wrote is the version I know: a reply's edit after it is not overwritten."""
+        for path in NOTES[:1]:
+            _, _, write = self.calls(path)
+            new = "notes/new.md"
+            for first in (("write_file", {"path": new, "content": OLD}), ("append_file", {"path": new, "content": OLD})):
+                with self.subTest(first[0]):
+                    self.work(path, [first])
+                    (self.box.root / new).write_text(EDITED)
+                    self.box.begin_step(1)
+                    result = self.box.run("write_file", json.dumps({"path": new, "content": STALE}))
+                    self.assertTrue(result.startswith("ERROR: not written. "), result)
 
     def test_an_addition_starts_the_count_anew(self):
         read, _, write = self.calls(NOTES[0])
