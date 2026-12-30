@@ -74,6 +74,8 @@ CUTS = re.compile(
     r"|\[\.\.\. truncated, \d+ chars total[;,][^\n]*\]"
     r"|\[\.\.\. \w+ was [\d,]+ characters: [\d,]+ cut here; [^\n]+ \.\.\.\]"
     r"|\[\.\.\. (?:cut here: )?\d+ (?:more chars|chars in all)\])[ \t\r]*$", re.M)
+# How each of them begins, or an escape that may hide it: a text without any is not looked at further.
+MAY_HOLD = re.compile(r"\[(?:runtime|supervisor|unexpected|shrunk|loop\s+guard|…|\.\.\.)|\((?:stopped\)|held|not\s+run)|not\s+run:|\\")
 # As a program writes them; the last two are an apostrophe in a shell's quoted text.
 ESCAPES = {r"\n": "\n", r"\"": '"', r"\u2014": "—", r"\u2026": "…", "'\"'\"'": "'", r"'\''": "'"}
 ESCAPED = re.compile("|".join(map(re.escape, ESCAPES)))
@@ -106,6 +108,8 @@ def _json(text: str) -> list[str] | None:
 
 def held_in(text: str, depth: int = 3) -> list[str]:
     """The finished sentences and cut markers in a text, each as often as it is there."""
+    if not MAY_HOLD.search(text):
+        return []
     inside = _json(text) if depth else None
     if inside is not None:       # each string by itself: two of them never make one sentence
         return [said for part in inside for said in held_in(part, depth - 1)]
@@ -128,7 +132,7 @@ def in_command(command: str) -> list[str]:
     """A shell command, and what its quoted arguments say once the shell has read them. A marker that is a whole
     argument is only looked for (grep)."""
     try:
-        words = shlex.split(command)
+        words = shlex.split(command) if MAY_HOLD.search(command) else []
     except ValueError:
         words = []
     return [command, *(w for w in words if "\n" in w or '"' in w or "\\" in w)]

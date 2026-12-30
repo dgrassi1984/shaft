@@ -50,7 +50,7 @@ PLAIN_HEADERS = {"accept", "accept-language", "user-agent", "cache-control", "ra
 KEY_WORDS = {"key", "keys", "auth", "oauth", "authorization", "authorisation", "bearer", "jwt", "token", "secret", "signature",
              "sig", "password", "passwd", "passphrase", "pass", "pwd", "credential", "credentials", "access", "session", "sid",
              "code", "hash", "ticket", "otp"}
-KEY_GLUED = re.compile(r"(?:token|secret|password|(?:api|app|auth|access|session|private|client)(?:key|id))$")
+KEY_GLUED = re.compile(r"(?:token|secret|password|(?:api|app|auth|access|session|private|client|subscription|license)(?:key|id))$")
 WORD = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
 
 
@@ -80,7 +80,7 @@ def _keyless(url) -> bool:
         return False
     path = unquote(parts.path)
     return not ("@" in parts.netloc or any(_names_key(name) or _random(value) for name, value in params)
-                or _random(path) or any(p == "key" or KEY_GLUED.search(re.sub(r"[-_]", "", p)) for p in path.lower().split("/")))
+                or _random(path) or any(p in KEY_WORDS or KEY_GLUED.search(re.sub(r"[-_]", "", p)) for p in path.lower().split("/")))
 
 
 def _plain_headers(headers) -> bool:

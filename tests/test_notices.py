@@ -155,6 +155,8 @@ class SavedNoticesTest(unittest.TestCase):
         rows = [f"[... {n} more chars]\n" for n in range(20_000)]
         self.assertEqual(notices.added("".join(rows), "".join(reversed(rows))), "")
         notices.held_in("[" * 900 + ",".join(['""'] * 200_000) + "]" * 900)
+        notices.held_in('"x"\n' * 250_000)
+        self.assertEqual(len(notices.in_command('echo "' + "x" * 999_000 + '"')), 1)
         for text in ("g", "aB3-", "key"):
             loopguard.only_reads("fetch_page", json.dumps({"url": "https://example.com/" + text * 30_000}))
         self.assertLess(time.monotonic() - started, 20)      # seconds; about 2 here
@@ -235,7 +237,8 @@ class KeyedRequestTest(unittest.TestCase):
         page = "https://example.com/plants"
         for args in ({"auth": "seeds"}, {"body": "x"}, {"body": {"q": 1}}, {"body": {}}, {"body": []}, {"body": 0},
                      {"headers": {"User-Agent": "app api_key=foo"}}, {"url": page + "?authorization=a"}, {"url": page + "?jwt=x"},
-                     {"url": page + "?refreshtoken=a"}, {"url": page + "/access_token/abc"}, {"url": None}, {"url": "https://x:bad"},
+                     {"url": page + "?refreshtoken=a"}, {"url": page + "/access_token/abc"}, {"url": page + "/signature/abc"},
+                     {"url": page + "/jwt/abc"}, {"url": page + "?subscriptionkey=a"}, {"url": None}, {"url": "https://x:bad"},
                      {"headers": {"User-Agent": "app Basic dXNl"}}, {"headers": {"Accept": [1]}},
                      {"url": page + "?accessToken=1"}, {"url": page + "?apikey=1"}, {"url": page + "/key/abc"},
                      {"url": page + "?q=abc123def456ghi789jkl012"}, {"url": page + "/1b4e28ba-2fa1-11d2-883f-0016d3cca427"}, {"body_file": "notes/a"},
