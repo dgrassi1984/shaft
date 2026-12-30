@@ -131,6 +131,8 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     var refusesToResume = false
     /// Tests: stands in for the input node of a silent graph, whose echo cancellation is on or off.
     var cancellationForTests: (isOn: @Sendable () -> Bool, turnOn: @Sendable () -> Void)?
+    /// Tests: runs right before a piece of speech is queued.
+    var beforeQueueingForTests: (@Sendable () -> Void)?
     /// The system stopped the engine and the players were stopped for it, and the restart handlers have not run since:
     /// kept across a start that failed, so the start that succeeds still runs them.
     private var drops = 0
@@ -287,11 +289,6 @@ public final class VoiceAudioGraph: @unchecked Sendable {
             }
             #endif
         }
-    }
-
-    /// Speech was queued while a call holds the graph paused: it plays once the graph runs again.
-    func resumeSpeechLater() {
-        lock.withLock { if !speechHeld { speechToResume = true } }
     }
 
     /// Where the sound goes and comes from now ("Speaker < MicrophoneBuiltIn"), for the voice log; nil on the Mac.
@@ -559,6 +556,25 @@ public final class VoiceAudioGraph: @unchecked Sendable {
               Self.repairLimit)
     }
 
+    /// Queue a piece of speech, the `count`th on the player: seen running, counted and queued in one step, or a repair that
+    /// waits for the speech to end could stop the engine in between. During a call it plays afterwards; `held`: when let go.
+    /// The drops so far, or nil with nothing to play it on. `completion` comes on a thread of the system's, never in here.
+    func queueSpeech(_ buffer: AVAudioPCMBuffer, count: Int, held: Bool,
+                     completion: @escaping @Sendable () -> Void) -> Int? {
+        beforeQueueingForTests?()
+        return lock.withLock {
+            guard running, interrupted || engine.isRunning else { return nil }
+            speechQueued = count
+            speechPlayer.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in completion() }
+            if !engine.isRunning {
+                if !speechHeld { speechToResume = true }
+            } else if !held && !speechPlayer.isPlaying {
+                speechPlayer.play()
+            }
+            return drops
+        }
+    }
+
     /// The speech output has this many buffers on the player. At none, a repair that waited for them runs.
     func speechQueued(_ count: Int) {
         let due = lock.withLock {
@@ -568,7 +584,7 @@ public final class VoiceAudioGraph: @unchecked Sendable {
         if due { changes.addOperation { [weak self] in self?.repairWhatWaited() } }
     }
 
-    private func repairWhatWaited() {
+    func repairWhatWaited() {
         let repaired = repairs
         do {
             let dropped = try lock.withLock {
@@ -717,7 +733,8 @@ extension VoiceAudioGraph {
         return state
     }
 
-    /// The echo over all that was said since the last call; nil when nothing was measured.
+    /// The echo over one reply: from here to `takeEchoSpan`, nil when nothing was measured.
+    func beginEchoSpan() { echo?.beginSpan(at: VoiceClock.now()) }
     func takeEchoSpan() -> EchoMeter.Span? { echo?.takeSpan() }
 
     /// The one-minute try (`EchoTrial`) only: the system's automatic gain (nil: leave it), and how loud this graph plays.

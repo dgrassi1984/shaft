@@ -532,6 +532,7 @@ public final class VoiceSession {
             switch action {
             case .state(let s):
                 if state == .speaking, s != .speaking { keepSpokenRow() }
+                if state != .speaking, s == .speaking { graph?.beginEchoSpan() }
                 state = s
                 if s == .listening || s == .ended { speaking = nil }
                 sounds.earcon(s)

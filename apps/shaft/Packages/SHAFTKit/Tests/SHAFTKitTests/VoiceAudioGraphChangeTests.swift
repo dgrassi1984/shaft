@@ -204,6 +204,50 @@ final class VoiceAudioGraphChangeTests: XCTestCase {
         XCTAssertTrue(graph.isInterrupted)
     }
 
+    /// Found in review: a waiting repair could run between the look at the engine and the piece of speech being queued, which
+    /// was then marked lost, or played on a stopped engine.
+    func testARepairRightAsAPieceOfSpeechIsQueuedLosesNothing() async throws {
+        let cancellation = Cancellation(on: true), graph = graph(cancellation), told = Events()
+        defer { graph.stop() }
+        try graph.start()
+        graph.speechQueued(1)
+        cancellation.lose()
+        graph.interruptionBegan()
+        graph.interruptionEnded(shouldResume: true)
+        XCTAssertEqual(cancellation.turnedOn, 0, "it waits")
+        // The last piece ended, and the repair comes at the worst moment: as the next one is queued.
+        graph.beforeQueueingForTests = { [weak graph] in
+            guard let graph, graph.repairs == 0 else { return }
+            graph.speechQueued(0)
+            graph.repairWhatWaited()
+        }
+        let speech = EngineSpeechOutput(graph: graph)
+        speech.speak(id: 1, text: "One short sentence.", onStart: { _ in told.add("start") }, onFinish: { _ in told.add("finish") })
+        let said = await eventually { told.values == ["start", "finish"] }
+        XCTAssertTrue(said)
+        XCTAssertEqual(graph.repairs, 1)
+        XCTAssertEqual(speech.position?.lost, [])
+        XCTAssertEqual(speech.position?.fraction, 1)
+    }
+
+    /// The other order: once a piece is queued, the repair waits for it.
+    func testARepairRightAfterAPieceIsQueuedWaits() throws {
+        let cancellation = Cancellation(on: true), graph = graph(cancellation)
+        defer { graph.stop() }
+        try graph.start()
+        graph.speechQueued(1)
+        cancellation.lose()
+        graph.interruptionBegan()
+        graph.interruptionEnded(shouldResume: true)
+        let piece = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: VoiceAudioGraph.playerFormat, frameCapacity: 48_000))
+        piece.frameLength = 48_000
+        let drops = graph.queueSpeech(piece, count: 1, held: false) {}
+        graph.repairWhatWaited()
+        XCTAssertEqual(drops, graph.dropCount)
+        XCTAssertEqual(cancellation.turnedOn, 0)
+        XCTAssertTrue(graph.speechPlayer.isPlaying)
+    }
+
     /// Found in review: a start that had worked failed because the second one, for the repair, did.
     func testARepairThatCannotStartLeavesTheEngineRunning() throws {
         let cancellation = Cancellation(on: false, takes: false), graph = graph(cancellation)

@@ -1356,12 +1356,14 @@ except for `why: "end"`, cleared or retried turns, or if Talk has since closed.
   session's), `mic_mode` (Control Center's), `restarts` of the engine, `repairs` (echo cancellation found off and turned
   on again), `playing_s` and `resumed_s` (since the speech began, and since it last went on after being held). `echo_share`
   is how much of the microphone's movement the playback explains, 0 to 1: near 0 for another voice, high for the app's
-  own. `echo_db` is that echo's loudness against the playback, given from a share of 0.25; `echo_lag_s` its delay;
+  own. `echo_db` is that echo's loudness against the playback, and `echo_lag_s` its delay, both given from a share of 0.25;
   `play_db` the playback's level. The last three are of the last two seconds.
 - **`"audio"` rows** add `why`: `start`, `restart`, `route`, `repair` (the engine started or ran again), `interruption` (began, or ended),
   `spoken` (the app stopped speaking: `echo_share` is then the mean of `looks` readings and `echo_max` the highest) or
   `trial` (the Echo check in an iPhone's voice settings: also `step`, the `words` heard, how many of them it had said
-  itself (`matched`) `of` how many, and whether "wait" was heard, `waited`). They hold no words. The app sends them in a
+  itself (`matched`) `of` how many, whether "wait" was heard, `waited`, and in a row of its own, step
+  `clicks`, whether the operator heard clicks). They hold no words: the server drops `heard`, `playing` and any string that
+  is not one of its labels. The app sends them in a
   request of their own, which a server from before them refuses.
 - **Response 200:** `{"kept": n}` with the number of rows saved. The server periodically trims to the latest 5000 rows in
   `voice_audio.jsonl` under the supervisor's state directory, with `ts`, `instance` and `chat` on each row.

@@ -70,6 +70,7 @@ public final class EchoTrial {
     public func run(prepare: @escaping @MainActor () async throws -> Void) {
         guard !isRunning else { return }
         results = []
+        clicks = nil
         phase = .preparing
         task = Task {
             do {
@@ -86,6 +87,22 @@ public final class EchoTrial {
 
     /// Stop now: nothing of this try is kept here, nor sent unless it is being sent already.
     public func stop() { task?.cancel() }
+
+    /// Whether the voice clicked or broke while it was measured: only your ears tell. Nil until you say.
+    public private(set) var clicks: Bool?
+
+    public func answer(clicks: Bool) {
+        guard case .done = phase, self.clicks == nil else { return }
+        self.clicks = clicks
+        var row = VoiceAudioRow(why: .trial)
+        row.step = "clicks"
+        row.clicks = clicks
+        let sent = VoiceLogRow(.audio(row), state: nil)
+        Task { [client, instance] in
+            let saved = (try? await client.voiceLog(instance, cid: "from", rows: [sent])) != nil
+            if !saved, case .done = phase { self.clicks = nil }          // asked again
+        }
+    }
 
     private struct Stopped: LocalizedError {
         let errorDescription: String?
@@ -121,7 +138,8 @@ public final class EchoTrial {
                 switch why {
                 case .restart, .repair: heard.lose()
                 case .interruption: heard.fail()
-                case .start, .route, .spoken, .trial: break
+                case .route: if !Self.isOnSpeaker { heard.fail() }        // headphones, in the middle of a sentence too
+                case .start, .spoken, .trial: break
                 }
             }
             try graph.start()
@@ -140,7 +158,7 @@ public final class EchoTrial {
             for (index, step) in Step.allCases.enumerated() {
                 phase = .running(step)
                 graph.setTrial(automaticGain: step == .noGain ? false : usual, level: step == .quieter ? 0.5 : 1)
-                _ = graph.takeEchoSpan()
+                graph.beginEchoSpan()
                 let from = VoiceClock.now()
                 try await say(Self.sentence(language), id: index, on: speech, heard: heard)
                 try Self.checkRoute()
@@ -189,13 +207,17 @@ public final class EchoTrial {
 
     /// Only the loudspeaker of the device can be heard by its own microphone.
     private static func checkRoute() throws {
+        guard isOnSpeaker else { throw Stopped("Disconnect headphones, the car or other speakers, then try again.") }
+    }
+
+    private nonisolated static var isOnSpeaker: Bool {
         #if os(iOS)
         let route = AVAudioSession.sharedInstance().currentRoute
-        guard !route.outputs.isEmpty, !route.inputs.isEmpty,
-              route.outputs.allSatisfy({ $0.portType == .builtInSpeaker }),
-              route.inputs.allSatisfy({ $0.portType == .builtInMic }) else {
-            throw Stopped("Disconnect headphones, the car or other speakers, then try again.")
-        }
+        return !route.outputs.isEmpty && !route.inputs.isEmpty
+            && route.outputs.allSatisfy { $0.portType == .builtInSpeaker }
+            && route.inputs.allSatisfy { $0.portType == .builtInMic }
+        #else
+        return true
         #endif
     }
 
@@ -206,7 +228,10 @@ public final class EchoTrial {
         let began = VoiceClock.now()
         while !done.lost {
             try await Task.sleep(for: .milliseconds(50))
-            if heard.lost { throw Self.interrupted }
+            if heard.lost {
+                try Self.checkRoute()
+                throw Self.interrupted
+            }
             if VoiceClock.now() - began > 45 { throw Stopped("The voice did not play to its end. Try again.") }
         }
         if speech.position?.lost.isEmpty == false { throw Self.interrupted }

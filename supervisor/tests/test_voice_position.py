@@ -485,6 +485,16 @@ class PositionTest(AppTest):
         self.assertEqual(web_chat.load(CID)["turns"], [])
         self.assertNotIn("9.9.9", json.dumps(web_chat._api_messages(web_chat.load(CID))))
 
+    def test_an_audio_row_keeps_no_words(self):
+        self.chat([], kind="from")
+        row = {"kind": "audio", "why": "spoken", "heard": "a made-up phrase", "playing": "another one", "sound": "cough",
+               "words": "three made-up words", "clicks": False, "route": "Speaker"}
+        self.get(AUDIO_LOG, method="POST", data={"cid": "from", "rows": [row, {**row, "kind": "echo"}]})
+        audio, echo = [json.loads(line) for line in (self.sup / web_chat.VOICE_AUDIO).read_text().splitlines()]
+        self.assertEqual({k: v for k, v in audio.items() if k not in ("ts", "instance", "chat")},
+                         {"kind": "audio", "why": "spoken", "clicks": False, "route": "Speaker"})
+        self.assertEqual(echo["heard"], "a made-up phrase")
+
     def test_the_echo_check_of_an_instance_never_written_to_is_kept_and_makes_no_chat(self):
         rows = [{"kind": "audio", "why": "trial", "words": 3}]
         self.assertEqual(self.get(AUDIO_LOG, method="POST", data={"cid": "from", "rows": rows}), {"kept": 1})

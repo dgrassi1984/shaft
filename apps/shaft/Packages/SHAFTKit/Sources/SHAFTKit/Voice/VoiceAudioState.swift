@@ -49,6 +49,8 @@ public struct VoiceAudioRow: Sendable, Equatable, Encodable {
     public var matched: Int?
     public var of: Int?
     public var waited: Bool?
+    /// `trial`, step "clicks": whether you heard clicks or gaps in the voice.
+    public var clicks: Bool?
 
     public init(why: Why, at: TimeInterval = VoiceClock.now()) {
         self.why = why

@@ -53,6 +53,7 @@ struct EchoMeterTests {
     /// Feed both side by side, a tenth of a second at a time; the meter and the time after it.
     private func measured(playing: [Float], hearing: [Float], from start: TimeInterval = 100) throws -> (EchoMeter, TimeInterval) {
         let meter = EchoMeter(), piece = Int(Self.rate / 10)
+        meter.beginSpan(at: start)
         var noise = SystemRandomNumberGenerator(), at = 0
         while at + piece <= min(playing.count, hearing.count) {
             let time = start + Double(at) / Self.rate
@@ -84,9 +85,43 @@ struct EchoMeterTests {
         let own = try Self.voice("Samantha", Self.own)
         let (meter, end) = try measured(playing: own, hearing: echo(own, gain: 0.1, delay: 0.12))
         let reading = try #require(meter.latest(at: end))
-        #expect(abs(reading.lag - 0.12) < 0.05, "\(reading)")
+        #expect(abs(try #require(reading.lag) - 0.12) < 0.05, "\(reading)")
         #expect(abs(try #require(reading.gain) + 22) < 6, "\(reading)")
         #expect(meter.latest(at: end + 5) == nil, "an old reading is not about now")
+    }
+
+    /// Found in review: a silent microphone was given the first delay tried, -0.1 s.
+    @Test func aSilentMicrophoneHasNoDelay() throws {
+        let own = try Self.voice("Samantha", Self.own), meter = EchoMeter(), piece = 1600
+        let silence = [Float](repeating: 0, count: piece)
+        for at in stride(from: 0, to: 40 * piece, by: piece) {
+            try meter.playing(buffer(own[at..<at + piece]), at: 100 + Double(at) / Self.rate)
+            try meter.hearing(buffer(silence[...]), at: 100 + Double(at) / Self.rate)
+        }
+        let reading = try #require(meter.latest(at: 104))
+        #expect(reading.share == 0)
+        #expect(reading.lag == nil)
+        #expect(reading.gain == nil)
+    }
+
+    /// Found in review: what was still measured after a reply ended was counted with the next one.
+    @Test func aReadingAfterTheReplyIsNotTheNextOnes() throws {
+        let own = try Self.voice("Samantha", Self.own), heard = echo(own, gain: 0.1)
+        let meter = EchoMeter(), piece = 1600
+        func feed(_ pieces: Range<Int>) throws {
+            for at in pieces.map({ $0 * piece }) {
+                try meter.playing(buffer(own[at..<at + piece]), at: 100 + Double(at) / Self.rate)
+                try meter.hearing(buffer(heard[at..<at + piece]), at: 100 + Double(at) / Self.rate)
+            }
+        }
+        meter.beginSpan(at: 100)
+        try feed(0..<25)
+        #expect(meter.takeSpan() != nil)
+        try feed(25..<35)
+        #expect(meter.takeSpan() == nil)
+        meter.beginSpan(at: 103.5)
+        try feed(35..<40)
+        #expect(meter.takeSpan() == nil, "half a second is too short, and what came before is not its own")
     }
 
     @Test func nothingIsMeasuredWhileNothingPlays() throws {
