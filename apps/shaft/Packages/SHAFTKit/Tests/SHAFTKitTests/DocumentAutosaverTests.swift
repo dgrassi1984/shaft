@@ -26,6 +26,7 @@ struct DocumentAutosaverTests {
         func save(_ mine: String, _ base: String) throws -> DocAutosaveResponse {
             sent.append((mine, base))
             if let fail { throw fail }
+            if mine == base { return DocAutosaveResponse(path: "a.md", sha: "s\(sha)", text: text) }
             let merged = text == base ? mine : (mine.hasSuffix(instanceTail) ? mine : mine + instanceTail)
             if merged != text { text = merged; sha += 1 }
             return DocAutosaveResponse(path: "a.md", sha: "s\(sha)", text: merged)
@@ -246,6 +247,62 @@ struct DocumentAutosaverTests {
         #expect(server.text == "ONE\ninstance\n")
         #expect(autosaver.base == autosaver.saved)
         #expect(server.sent.count == 1)
+    }
+
+    /// The bug: a version the instance wrote as a save ended was ignored for good, and suggestions were then told from the
+    /// text without it.
+    @Test func aVersionThatComesDuringASaveIsAskedForAgain() async {
+        let server = Server("one\n")
+        let editor = Editor("one\n")
+        var autosaver: DocumentAutosaver!
+        autosaver = DocumentAutosaver(text: "one\n", sha: "s0", retryDelay: .milliseconds(10)) { mine, base in
+            let answer = try server.save(mine, base)
+            if server.sent.count == 1 {                            // written, and read by a poll, before our answer is in
+                server.instanceWrites("instance\n")
+                await autosaver.remote(text: server.text, sha: "s\(server.sha)")
+            }
+            return answer
+        }
+        autosaver.apply = { text, read in
+            guard editor.text == read else { return false }
+            editor.text = text
+            return true
+        }
+        autosaver.current = { editor.text }
+        editor.text = "ONE\n"
+        autosaver.edited(editor.text)
+        await autosaver.flush()
+        #expect(server.text == "ONE\ninstance\n")
+        #expect(editor.text == server.text && autosaver.base == server.text)
+        #expect(autosaver.knows("s2") && !autosaver.busy)
+        #expect(server.sent.count == 2)
+    }
+
+    /// A version read before our save went in, and told after: the older text never takes the place of the newer.
+    @Test func anOlderVersionToldDuringASaveIsNotShown() async {
+        let server = Server("one\n")
+        let editor = Editor("one\n")
+        server.instanceWrites("instance\n")
+        let older = server.text
+        var autosaver: DocumentAutosaver!
+        autosaver = DocumentAutosaver(text: "one\n", sha: "s0", retryDelay: .milliseconds(10)) { mine, base in
+            let answer = try server.save(mine, base)
+            await autosaver.remote(text: older, sha: "s1")
+            return answer
+        }
+        autosaver.apply = { text, read in
+            guard editor.text == read else { return false }
+            editor.text = text
+            editor.applied.append(text)
+            return true
+        }
+        autosaver.current = { editor.text }
+        editor.text = "ONE\n"
+        autosaver.edited(editor.text)
+        await autosaver.flush()
+        #expect(!editor.applied.contains(older))
+        #expect(editor.text == "ONE\ninstance\n" && server.text == editor.text)
+        #expect(autosaver.knows("s1"))
     }
 
     @Test func nothingIsSentOnceDropped() async {

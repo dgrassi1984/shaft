@@ -49,6 +49,8 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
 
     /// The page is up and holds the document.
     private(set) var loaded = false
+    /// The page has shown the document: while a newer version is put in, the last one stays in sight.
+    private(set) var shown = false
     /// The editor could map every block of the document to its source: in-place saving keeps what was not touched.
     private(set) var lossless = true
     private(set) var dirty = false
@@ -61,6 +63,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     var onShortcutSave: (() -> Void)?
     /// Waits for what is typed in Edit to be saved, a few seconds at most; the reason when it is not.
     var finishSaving: (() async -> String?)?
+    /// Whether what was typed in Edit is still on its way in, also once Edit is left: the page is not to be let go of
+    /// without asking (`finishSaving`).
+    var holdsTyping: (() -> Bool)?
     /// The text as it reads after a change in Edit, a moment after the typing stops (the page's `snapshot`): what
     /// autosave sends.
     var onSnapshot: ((Answer) -> Void)?
@@ -79,6 +84,10 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     let find = PageFind()
 
     fileprivate weak var webView: WKWebView?
+    /// The last version asked for: the page may still say that the one before it is in.
+    private var loads = 0
+    /// The page's script runs, and takes a document.
+    private var ready = false
     private var markdown: String
     private var zoom: Double
     private var mode: DocumentMode
@@ -95,13 +104,13 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
 
     func setZoom(_ zoom: Double) {
         self.zoom = zoom
-        guard loaded else { return }
+        guard ready else { return }
         webView?.evaluateJavaScript("ShaftEditorHost.setZoom(\(zoom))")
     }
 
     func setMode(_ mode: DocumentMode) {
         self.mode = mode
-        guard loaded else { return }
+        guard ready else { return }             // while a version is being put in, it takes the mode too
         webView?.evaluateJavaScript("ShaftEditorHost.setMode('\(mode.rawValue)')")
     }
 
@@ -150,10 +159,12 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     /// Whether the page was loaded with this very text: what suggestions are told from, and Discard goes back to.
     func startsFrom(_ text: String) -> Bool { markdown == text }
 
-    /// The document as it now reads, after the page was reloaded with a newer version.
+    /// The document as it now reads: a suggestion accepted, the instance's changes. In every mode the passage being read
+    /// stays where it is on screen, and the caret after the same words.
     func reload(markdown: String) {
         self.markdown = markdown
-        guard loaded else { return }
+        // Not `loaded`: a version that comes while another is being put in takes its place.
+        guard ready else { return }
         loaded = false
         // The new version's text replaces the page: a selection in the old one is not in it any more.
         selection = nil
@@ -167,10 +178,10 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         guard loaded, let webView else { return false }
         let arguments: [String: Any] = [
             "text": Data(markdown.utf8).base64EncodedString(), "read": Data(read.utf8).base64EncodedString(),
-            "zoom": zoom, "mode": mode.rawValue,
+            "zoom": zoom, "mode": mode.rawValue, "load": loads,
         ]
         let answer = try? await webView.callAsyncJavaScript(
-            "return await ShaftEditorHost.load(text, zoom, mode, true, read)", arguments: arguments, contentWorld: .page)
+            "return await ShaftEditorHost.load(text, zoom, mode, true, load, read)", arguments: arguments, contentWorld: .page)
         guard answer as? Bool == true else { return false }
         self.markdown = markdown
         return true
@@ -183,11 +194,12 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         return Self.answer(try? await webView.callAsyncJavaScript("return ShaftEditorHost.read()", contentWorld: .page))
     }
 
-    /// Out of Edit: its last text, taken in one step with the page being closed to typing. Refused: still in Edit.
-    func leaveEdit() async -> Answer {
+    /// Out of Edit: its last text, taken in one step with the page being closed to typing. Refused: still in Edit. nil: no
+    /// page is up to be read, so nothing is being typed in it.
+    func leaveEdit() async -> Answer? {
         guard loaded, let webView else {
-            setMode(.view)                                      // no page up, so nothing typed in it
-            return .markdown(markdown)
+            setMode(.view)
+            return nil
         }
         let answer = Self.answer(
             try? await webView.callAsyncJavaScript("return ShaftEditorHost.leaveEdit()", contentWorld: .page))
@@ -229,7 +241,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
 
     fileprivate func pageReady() {
         let encoded = Data(markdown.utf8).base64EncodedString()
-        webView?.evaluateJavaScript("ShaftEditorHost.load('\(encoded)', \(zoom), '\(mode.rawValue)', false)")
+        loads += 1
+        // `true`: what is on the page already is this same document, so its place is kept.
+        webView?.evaluateJavaScript("ShaftEditorHost.load('\(encoded)', \(zoom), '\(mode.rawValue)', true, \(loads))")
     }
 
     nonisolated func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -239,6 +253,7 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         let error = (body["error"] as? String) ?? (body["message"] as? String)
         let flag = (body["lossless"] as? Bool) ?? (body["dirty"] as? Bool) ?? false
         let requested = body["requested"] as? String
+        let load = body["load"] as? Int
         let ids = body["ids"] as? [String] ?? []
         let id = body["id"] as? String
         let action = body["action"] as? String
@@ -265,7 +280,12 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         MainActor.assumeIsolated {
             let end = PageSelection.end(rect, zoom: message.webView?.pageZoom ?? 1)
             switch type {
-            case "ready": pageReady()
+            case "ready":
+                // Again after the page was restarted: it holds nothing yet.
+                ready = true
+                loaded = false
+                shown = false
+                pageReady()
             case "link":
                 if let href {
                     #if os(macOS)
@@ -276,11 +296,10 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
                     #endif
                     onLink?(href)
                 }
+            case "loaded" where load != loads: break
             case "loaded":
                 loaded = true
-                // A selection in the version that is gone is not in this one.
-                selection = nil
-                selectionEnd = nil
+                shown = true
                 lossless = flag
                 dirty = false
                 sendAnnotations()
@@ -487,6 +506,10 @@ struct DocumentSurface: View {
     @State private var autosaver: DocumentAutosaver?
     /// The one of the Edit just left, until what was typed there is in.
     @State private var finishing: DocumentAutosaver?
+    /// Which departure from Edit is the last: an earlier one, still waiting, has nothing more to do.
+    @State private var departures = 0
+    /// The document as last read from the server: a task that waits sees the newest, where `doc` is the one it began with.
+    @State private var latest: DocumentDetail
     /// The page is being asked for its last text, on the way out of Edit.
     @State private var closing = false
     /// Why the editor's latest change cannot be saved in place (Edit Markdown can).
@@ -506,6 +529,7 @@ struct DocumentSurface: View {
         self.openDocument = openDocument
         _sha = State(initialValue: doc.sha)
         _loadedText = State(initialValue: doc.text)
+        _latest = State(initialValue: doc)
     }
 
     var body: some View {
@@ -516,7 +540,7 @@ struct DocumentSurface: View {
                                     dictate: { commentOnSelection(dictate: true) })
             .background(Color.canvas)
             .overlay {
-                if !bridge.loaded && bridge.failure == nil { ProgressView() }
+                if !bridge.shown && bridge.failure == nil { ProgressView() }
             }
             .pageFind(bridge.find)
             .safeAreaBar(edge: .top) {
@@ -567,6 +591,7 @@ struct DocumentSurface: View {
                 if new == .edit, autosaver == nil { startAutosave() }
             }
             .onChange(of: doc, initial: true) { _, doc in
+                latest = doc
                 bridge.annotate(doc)
                 if let saver = autosaver ?? finishing {
                     // The instance wrote: shown at once when nothing is unsaved, else merged with what was typed.
@@ -579,11 +604,12 @@ struct DocumentSurface: View {
             .onChange(of: autosaver?.sha) { _, saved in if let saved { sha = saved } }
             .onDisappear {
                 // Closing the window keeps what was typed: the last text goes out on its own.
-                if let autosaver { Task { await autosaver.flush() } }
+                if let saver = autosaver ?? finishing { Task { await saver.flush() } }
             }
             .onAppear {
                 bridge.onShortcutSave = { if mode == .edit, let autosaver { Task { await autosaver.flush() } } }
                 bridge.finishSaving = finishSaving
+                bridge.holdsTyping = { autosaver != nil || finishing != nil }
                 bridge.onSnapshot = { answer in
                     guard let autosaver else { return }
                     switch answer {
@@ -647,6 +673,9 @@ struct DocumentSurface: View {
             return nil
         }
         autosaver = saver
+        // A version that came while suggestions kept it from being shown.
+        let latest = latest
+        if latest.sha != sha { Task { await saver.remote(text: latest.text, sha: latest.sha) } }
     }
 
     private func finishSaving() async -> String? {
@@ -672,9 +701,11 @@ struct DocumentSurface: View {
         Task {
             let answer = await bridge.leaveEdit()
             closing = false
+            // The saver's from here, whatever comes next: the page tells of no change made before it was closed.
+            if case .markdown(let text)? = answer { saver.edited(text) }
             guard autosaver === saver else { return }
             guard mode != .edit else { return bridge.setMode(.edit) }           // back before it had left
-            if case .refused(let why) = answer {
+            if case .refused(let why)? = answer {
                 unsavable = why
                 return stayInEdit()
             }
@@ -686,28 +717,35 @@ struct DocumentSurface: View {
     }
 
     private func finish(_ saver: DocumentAutosaver) async {
-        await saver.flush()
-        await saver.catchUp()
-        guard finishing === saver else { return }               // back in Edit: the same saving goes on
-        guard !saver.hasUnsaved else {
-            finishing = nil
-            autosaver = saver
-            return stayInEdit()
-        }
-        // Suggestions are told from the document as it is saved, not as Edit found it.
-        if !bridge.startsFrom(saver.saved),
-           await !bridge.replace(markdown: saver.saved, read: saver.saved) {
-            guard finishing === saver else { return }
-            bridge.setMode(mode)                                // before: a page being loaded is not told of it
-            bridge.reload(markdown: saver.saved)
-        }
-        guard finishing === saver else { return }
+        departures += 1
+        let departure = departures
+        // Not once back in Edit, where the same saving goes on, nor for one that left again since.
+        func leaving() -> Bool { finishing === saver && departures == departure }
+        repeat {
+            await Task.yield()
+            if !saver.knows(latest.sha) { await saver.remote(text: latest.text, sha: latest.sha) }
+            await saver.flush()
+            await saver.catchUp()
+            guard leaving() else { return }
+            guard !saver.hasUnsaved else {
+                finishing = nil
+                autosaver = saver
+                return stayInEdit()
+            }
+            // Suggestions are told from the document as it is saved, not as Edit found it.
+            if !bridge.startsFrom(saver.saved),
+               await !bridge.replace(markdown: saver.saved, read: saver.saved) {
+                guard leaving() else { return }
+                bridge.reload(markdown: saver.saved)
+            }
+            guard leaving() else { return }
+            // Another version may have come at each wait: the page opens only on the last one.
+        } while saver.busy || !saver.knows(latest.sha) || !bridge.startsFrom(saver.saved)
         finishing = nil
         sha = saver.sha
         loadedText = saver.saved
+        saver.drop()                                            // nothing is left in it, and the page is not its any more
         bridge.setMode(mode)
-        // One that came as this ended.
-        if doc.sha != sha, !saver.knows(doc.sha) { show(doc.text, sha: doc.sha) }
     }
 
     private func stayInEdit() {
@@ -722,9 +760,11 @@ struct DocumentSurface: View {
         unsavable = nil
         saver.drop()
         bridge.setMode(next)
-        sha = saver.sha
-        loadedText = saver.saved
-        bridge.reload(markdown: saver.saved)
+        if saver.knows(latest.sha) {
+            show(saver.saved, sha: saver.sha)
+        } else {
+            show(latest.text, sha: latest.sha)                  // it came while the change could not be saved
+        }
     }
 
     private func followLink(_ href: String, background: Bool = false, archived: Bool? = nil) {

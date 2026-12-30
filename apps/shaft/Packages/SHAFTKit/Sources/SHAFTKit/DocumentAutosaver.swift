@@ -52,6 +52,9 @@ public final class DocumentAutosaver {
     /// A newer version is being put into the editor, and the one that came meanwhile.
     @ObservationIgnored private var showing = false
     @ObservationIgnored private var next: (text: String, sha: String)?
+    /// A version read while the saver was at work. Which of the two is newer cannot be told from here (it may have been
+    /// read before our save went in), so its text is not shown: the server is asked again.
+    @ObservationIgnored private var missed: String?
     @ObservationIgnored private let retryDelay: Duration
 
     public init(text: String, sha: String, retryDelay: Duration = .seconds(3), save: @escaping Save) {
@@ -62,6 +65,9 @@ public final class DocumentAutosaver {
         self.retryDelay = retryDelay
         self.save = save
     }
+
+    /// Something is on its way to the server or into the editor.
+    public var busy: Bool { running != nil }
 
     /// The editor's text changed: it is saved as soon as no other save is on its way.
     public func edited(_ text: String) {
@@ -105,10 +111,12 @@ public final class DocumentAutosaver {
     /// The server's version as a poll read it. One this editor already knows (its own save, an older read) changes
     /// nothing; a new one (the instance wrote) is shown at once when the editor holds nothing unsaved, else merged.
     public func remote(text: String, sha: String) async {
-        if showing, !known.contains(sha) { next = (text, sha) }
-        guard !known.contains(sha), running == nil else { return }
+        guard !dropping, !known.contains(sha) else { return }
+        if showing { next = (text, sha) }
+        guard running == nil else { missed = sha; return }
         let now = await current?() ?? pending ?? saved
-        guard !known.contains(sha), running == nil else { return }
+        guard !dropping, !known.contains(sha) else { return }
+        guard running == nil else { missed = sha; return }
         known.insert(sha)
         guard now == saved else {
             pending = now
@@ -161,7 +169,12 @@ public final class DocumentAutosaver {
     }
 
     private func loop() async {
-        while !dropping, let text = pending, text != saved {
+        while !dropping {
+            let typed = hasUnsaved ? pending : nil
+            let behind = missed.flatMap { known.contains($0) ? nil : $0 }
+            missed = behind
+            // With nothing typed, the text it was made from: the server changes nothing, and says what it holds.
+            guard let text = typed ?? (behind == nil ? nil : base) else { return }
             status = .saving
             let answer: DocAutosaveResponse
             do {
@@ -171,16 +184,23 @@ public final class DocumentAutosaver {
                 status = .failed(failure?.message ?? error.localizedDescription)
                 // A refusal (the document is gone, the path is refused) waits for the next change; the network is
                 // tried again on its own.
-                if let status = failure?.status, (400..<500).contains(status) { return }
+                if let status = failure?.status, (400..<500).contains(status) {
+                    if typed == nil, let behind { known.insert(behind) }
+                    return
+                }
                 try? await Task.sleep(for: retryDelay)
                 if Task.isCancelled { return }
                 continue
             }
+            if dropping { return }
+            if let behind { known.insert(behind) }              // it was there before this was asked: it is in the answer
             sha = answer.sha
             known.insert(answer.sha)
             saved = answer.text
-            conflicts = answer.conflicts
-            dropped = answer.dropped
+            if typed != nil {                                   // else what the last save said still holds
+                conflicts = answer.conflicts
+                dropped = answer.dropped
+            }
             let merged = answer.text != text
             if merged {
                 // The instance's changes came back with it: shown only if the operator has not typed since.

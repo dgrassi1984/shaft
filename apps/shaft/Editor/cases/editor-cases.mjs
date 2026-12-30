@@ -479,6 +479,39 @@ test('separated changes share one pair of controls at the last change', () => {
   });
 });
 
+test('a suggestion is drawn by the cases the server and the apps are held to', async () => {
+  const { wordDiff } = await import('../src/word-diff.js');
+  const cases = JSON.parse(await readFile(new URL('./word-diff.json', import.meta.url), 'utf8'));
+  assert.ok(cases.length > 30);
+  const op = { equal: '=', delete: '-', insert: '+' };
+  for (const { name, old, new: replacement, shown } of cases) {
+    assert.deepEqual(wordDiff(old, replacement).map(({ type, text }) => [op[type], text]), shown, name);
+  }
+  const long = word => `Start. ${`${word} `.repeat(6000)}`;
+  assert.deepEqual(wordDiff(long('rye'), long('oats')).map(({ type }) => type), ['equal', 'delete', 'insert', 'equal']);
+});
+
+test('bug: a sentence mostly rewritten was drawn word by word; it is one suggestion still', () => {
+  const kept = 'The garden is quiet.', old = 'The **bakery** sells rye bread and oat cakes to the village.';
+  const markdown = `${kept} ${old} The gate is red.`;
+  const decided = [];
+  return edit(markdown, editor => {
+    editor.setAnnotations({ suggestions: [{
+      id: 'one', old: markdown, applies: true,
+      new: `${kept} The bakery now offers fresh loaves with seeds for every guest. The gate is blue.`,
+    }] });
+    assert.equal([...container.querySelectorAll('.shaft-deleted')].map(node => node.textContent).join('|'),
+      'The |bakery| sells rye bread and oat cakes to the village.|red');
+    assert.deepEqual([...container.querySelectorAll('.shaft-suggestion ins')].map(node => node.textContent),
+      ['The bakery now offers fresh loaves with seeds for every guest.', 'blue']);
+    const buttons = [...container.querySelectorAll('.shaft-suggestion button')];
+    assert.deepEqual(buttons.map(node => node.textContent), ['✓', '✗']);
+    for (const button of buttons) button.click();
+    assert.deepEqual(decided, [['one', 'accept'], ['one', 'reject']]);
+    assert.equal(output(editor), markdown);
+  }, { onDecide: (...said) => decided.push(said) });
+});
+
 test('a suggestion located by blocks keeps the whole-range preview', () => {
   const markdown = 'The quiet cat.\n\nIt sleeps.';
   return edit(markdown, editor => {
@@ -784,6 +817,248 @@ test('caret() and placeCaret() restore caret across insertions above, after-cont
   });
 });
 
+// jsdom lays nothing out: each passage gets a height by its length, one under the other, so a scroll can be checked.
+async function reading(run) {
+  const native = new JSDOM('<!doctype html><main data-shaft-native-editor></main>', {
+    runScripts: 'outside-only', pretendToBeVisual: true,
+  });
+  const messages = [];
+  const { window } = native;
+  const { document } = window;
+  const page = document.documentElement;
+  Object.defineProperty(document, 'scrollingElement', { configurable: true, value: page });
+  window.TextDecoder = TextDecoder;
+  window.Range.prototype.getBoundingClientRect = () => new window.DOMRect();
+  window.Range.prototype.getClientRects = () => [];
+  const passages = () => [...document.querySelectorAll('.ProseMirror :is(p, h1, h2, pre)')];
+  const height = element => 20 * Math.max(1, Math.ceil(element.textContent.length / 40));
+  window.Element.prototype.getBoundingClientRect = function () {
+    const all = passages(), at = all.indexOf(this);
+    if (at < 0) return new window.DOMRect();
+    const top = all.slice(0, at).reduce((sum, element) => sum + height(element), 0) - page.scrollTop;
+    return new window.DOMRect(0, top, 300, height(this));
+  };
+  Object.defineProperty(window, 'innerHeight', { configurable: true, value: 100 });
+  window.webkit = { messageHandlers: { shaftEditor: { postMessage: m => messages.push(JSON.parse(JSON.stringify(m))) } } };
+  runInContext(bundle, native.getInternalVMContext());
+  const bridge = window.ShaftEditorHost;
+  const encode = text => Buffer.from(text).toString('base64');
+  try {
+    await run({
+      window, document, page, messages, bridge, encode,
+      load: (text, mode = 'view') => bridge.load(encode(text), 1, mode, true),
+      annotate: suggestions => bridge.setAnnotations(encode(JSON.stringify({ threads: [], suggestions }))),
+      top: text => passages().find(element => element.textContent.startsWith(text)).getBoundingClientRect().top,
+    });
+  } finally { window.close(); }
+}
+
+const garden = Array.from({ length: 20 }, (_, i) => `Bed ${i + 1} holds sage.`);
+const longer = 'Bed 2 holds sage, and thyme, and mint, and rye, and oats, and all that the bakery asks for.';
+const text = lines => lines.join('\n\n') + '\n';
+const having = (at, ...lines) => garden.toSpliced(at, 1, ...lines);
+
+test('bug: accepting a suggestion sent the reader to the top of the document', async () => {
+  for (const mode of ['view', 'suggest', 'edit']) {
+    await reading(async ({ load, page, top }) => {
+      await load(text(garden), mode);
+      page.scrollTop = 205;
+      const before = top('Bed 11 ');
+      await load(text(having(1, longer)), mode);
+      assert.equal(top('Bed 11 '), before);
+      assert.equal(page.scrollTop, 245);
+    });
+  }
+});
+
+test('the apps ask for the place to be kept at every load', async () => {
+  const swift = await readFile(new URL('../../Shared/Documents/DocumentRichEditor.swift', import.meta.url), 'utf8');
+  assert.deepEqual(swift.match(/ShaftEditorHost\.load\(.*?\)"\)/g)?.map(call => call.slice(-19)), [', true, \\(loads))")']);
+});
+
+test('what is read stays in place whatever changed: above, below, removed, all suggestions at once', async () => {
+  for (const lines of [having(1), having(1, 'New.', garden[1]), having(15, longer), having(1, longer).toSpliced(14, 1, longer)]) {
+    await reading(async ({ load, page, top }) => {
+      await load(text(garden));
+      page.scrollTop = 205;
+      const before = top('Bed 11 ');
+      await load(text(lines));
+      assert.equal(top('Bed 11 '), before);
+    });
+  }
+});
+
+test('a passage changed at the top of the screen leaves the next one in place, and one that fills it stays', async () => {
+  await reading(async ({ load, page, top }) => {
+    await load(text(garden));
+    page.scrollTop = 205;
+    const next = top('Bed 12 ');
+    await load(text(having(10, longer)));
+    assert.equal(top('Bed 12 '), next);
+  });
+  await reading(async ({ load, page, top }) => {
+    const long = 'Bed 11 holds sage. '.repeat(20);
+    await load(text(having(10, long)));
+    page.scrollTop = 220;
+    const before = top('Bed 11 ');
+    await load(text(having(10, long.replace('sage', 'rye'))).replace(garden[1], longer));
+    assert.equal(top('Bed 11 '), before);
+  });
+});
+
+test('of passages that read the same, the reader stays at theirs', async () => {
+  await reading(async ({ load, page, document }) => {
+    const beds = Array.from({ length: 20 }, () => 'Empty bed.');
+    beds[12] = 'Bakery.';
+    await load(text(beds));
+    page.scrollTop = 205;
+    const place = () => document.querySelectorAll('.ProseMirror p')[page.scrollTop > 205 ? 11 : 10].getBoundingClientRect().top;
+    const before = place();
+    await load(text(['New bed.', ...beds]));
+    assert.equal(page.scrollTop, 225);
+    assert.equal(place(), before);
+  });
+});
+
+test('a suggestion rejected or drawn above does not move what is read', async () => {
+  await reading(async ({ load, page, top, annotate }) => {
+    await load(text(garden));
+    page.scrollTop = 205;
+    const before = top('Bed 11 ');
+    annotate([{ id: 'p:0', old: garden[1], new: longer, applies: true }]);
+    assert.ok(page.scrollTop > 205);
+    assert.equal(top('Bed 11 '), before);
+    annotate([]);
+    assert.equal(page.scrollTop, 205);
+    assert.equal(top('Bed 11 '), before);
+  });
+});
+
+test('at the very top of the document what is added there is seen', async () => {
+  await reading(async ({ load, page }) => {
+    await load(text(garden));
+    await load(text(['New bed.', ...garden]));
+    assert.equal(page.scrollTop, 0);
+  });
+});
+
+test('the page is never emptied while a newer version is made ready, nor the place lost when two come at once', async () => {
+  await reading(async ({ load, page, top, document, messages }) => {
+    await load(text(garden));
+    page.scrollTop = 205;
+    const before = top('Bed 11 ');
+    const first = load(text(having(1)));
+    assert.equal(document.querySelectorAll('.ProseMirror p').length, 20);
+    const second = load(text(having(1, longer)));
+    assert.equal(document.querySelectorAll('.ProseMirror p').length, 20);
+    await Promise.all([first, second]);
+    assert.equal(document.querySelectorAll('.ProseMirror').length, 1);
+    assert.equal(top('Bed 11 '), before);
+    assert.equal(messages.filter(m => m.type === 'loaded').length, 2);
+    assert.deepEqual(messages.filter(m => m.type === 'error'), []);
+    assert.equal(document.querySelectorAll('.ProseMirror p')[1].textContent, longer);
+  });
+});
+
+test('text selected to read or comment stays selected while its words are there', async () => {
+  await reading(async ({ window, document, load, messages }) => {
+    const wait = () => new Promise(resolve => setTimeout(resolve, 30));
+    await load(text(garden));
+    const words = [...document.querySelectorAll('.ProseMirror p')][10].firstChild;
+    window.getSelection().setBaseAndExtent(words, 0, words, 6);
+    document.dispatchEvent(new window.Event('selectionchange'));
+    await wait();
+    assert.equal(messages.at(-1).anchor.exact, 'Bed 11');
+    await load(text(having(1, longer)));
+    assert.equal(window.getSelection().toString(), 'Bed 11');
+    assert.equal(messages.findLast(m => m.type === 'selection').anchor.exact, 'Bed 11');
+    await load(text(having(10, 'The bakery.')));
+    assert.equal(window.getSelection().toString(), '');
+    assert.equal(messages.findLast(m => m.type === 'selection').anchor, null);
+  });
+});
+
+test('a twin far below is not taken for the passage in sight that was rewritten', async () => {
+  await reading(async ({ load, page, top }) => {
+    const beds = [...garden];
+    beds[10] = beds[60] = 'Status';
+    beds[9] = beds[59] = 'Gate';
+    await load(text(beds));
+    page.scrollTop = 205;
+    const next = [...beds];
+    next[10] = 'Now in leaf';
+    next[9] = 'Door';
+    next[59] = 'Wall';
+    next[61] = 'Rye';
+    next[1] = longer;
+    const before = top('Bed 12 ');
+    await load(text(next));
+    assert.equal(top('Bed 12 '), before);
+  });
+});
+
+test('a selection stays when words are added right before it', async () => {
+  await reading(async ({ window, load, document, messages }) => {
+    await load('Alpha Beta Gamma\n');
+    const node = document.querySelector('.ProseMirror p').firstChild;
+    window.getSelection().setBaseAndExtent(node, 10, node, 6);
+    document.dispatchEvent(new window.Event('selectionchange'));
+    await new Promise(resolve => setTimeout(resolve, 60));
+    await load('Alpha New Beta Gamma\n');
+    assert.equal(window.getSelection().toString(), 'Beta');
+  });
+});
+
+test('a selection whose words are gone is not moved to the same words elsewhere', async () => {
+  await reading(async ({ window, load, document, messages }) => {
+    await load('Alpha Beta Gamma\n\nZeta Beta Omega\n');
+    const node = document.querySelector('.ProseMirror p').firstChild;
+    window.getSelection().setBaseAndExtent(node, 6, node, 10);
+    document.dispatchEvent(new window.Event('selectionchange'));
+    await new Promise(resolve => setTimeout(resolve, 60));
+    await load('Alpha Kappa Gamma\n\nZeta Beta Omega\n');
+    assert.equal(window.getSelection().toString(), '');
+  });
+});
+
+test('the app is told which version is in', async () => {
+  await reading(async ({ window, messages }) => {
+    await window.ShaftEditorHost.load(window.btoa('Sage'), 1, 'view', true, 7);
+    assert.equal(messages.findLast(m => m.type === 'loaded').load, 7);
+  });
+});
+
+test('nothing is typed into a version that is going away', async () => {
+  await reading(async ({ load, document, messages }) => {
+    await load('- [ ] Sage\n', 'edit');
+    const loading = load('- [ ] Sage\n- [ ] Mint\n', 'edit');
+    const told = messages.length;
+    document.querySelector('.milkdown-task-checkbox').click();
+    assert.deepEqual(messages.slice(told).filter(m => m.type === 'changed'), []);
+    await loading;
+    document.querySelector('.milkdown-task-checkbox').click();
+    assert.equal(messages.at(-1).dirty, true);
+  });
+});
+
+test('a passage above that is laid out a frame later does not move what is read', async () => {
+  await reading(async ({ window, load, page, top }) => {
+    await load(text(garden));
+    page.scrollTop = 205;
+    const before = top('Bed 11 ');
+    const measure = window.Element.prototype.getBoundingClientRect;
+    let later = 0;
+    window.requestAnimationFrame(() => { later = 30; });
+    window.Element.prototype.getBoundingClientRect = function () {
+      const box = measure.call(this);
+      return box.height ? new window.DOMRect(box.x, box.y + later, box.width, box.height) : box;
+    };
+    await load(text(having(1, longer)));
+    await new Promise(resolve => setTimeout(resolve, 80));
+    assert.equal(top('Bed 11 '), before);
+  });
+});
+
 test('bridge load with keep restores scroll, focus, and caret when text is inserted above', async () => {
   const native = new JSDOM('<!doctype html><html><body><main data-shaft-native-editor></main></body></html>', {
     runScripts: 'outside-only', pretendToBeVisual: true,
@@ -878,7 +1153,7 @@ test('a version made from an older text does not replace what was typed since', 
     const read = '- [ ] Water the beds\n';
     await bridge.load(encode(read), 1, 'edit');
     tick();                                                       // after the app read the text, before the swap
-    assert.equal(await bridge.load(encode(read + '\nSow the peas.\n'), 1, 'edit', true, encode(read)), false);
+    assert.equal(await bridge.load(encode(read + '\nSow the peas.\n'), 1, 'edit', true, 0, encode(read)), false);
     assert.equal(held(), '- [x] Water the beds\n');
     assert.equal(count('loaded'), 1);
     await wait(450);
@@ -890,7 +1165,7 @@ test('what is typed while a version is being put in stays, and the version waits
   await hosted(async ({ bridge, encode, tick, held, count, wait }) => {
     const read = '- [ ] Water the beds\n';
     await bridge.load(encode(read), 1, 'edit');
-    const loading = bridge.load(encode(read + '\nSow the peas.\n'), 1, 'edit', true, encode(read));
+    const loading = bridge.load(encode(read + '\nSow the peas.\n'), 1, 'edit', true, 0, encode(read));
     tick();
     assert.equal(await loading, false);
     assert.equal(held(), '- [x] Water the beds\n');
@@ -898,7 +1173,7 @@ test('what is typed while a version is being put in stays, and the version waits
     assert.equal(count('snapshot'), 1);
     // Merged again from what was typed, it goes in.
     const merged = '- [x] Water the beds\n\nSow the peas.\n';
-    assert.equal(await bridge.load(encode(merged), 1, 'edit', true, encode(held())), true);
+    assert.equal(await bridge.load(encode(merged), 1, 'edit', true, 0, encode(held())), true);
     assert.equal(held(), merged);
     assert.equal(count('loaded'), 2);
   });
@@ -916,7 +1191,7 @@ test('a line just opened is not taken away by a version put in', async () => {
     view.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
     assert.equal(view.querySelectorAll('p').length, 2);
     assert.equal(bridge.read().markdown, 'Sage.\n');             // the Markdown does not tell it yet
-    assert.equal(await bridge.load(encode('Sage.\n\nMint.\n'), 1, 'edit', true, encode('Sage.\n')), false);
+    assert.equal(await bridge.load(encode('Sage.\n\nMint.\n'), 1, 'edit', true, 0, encode('Sage.\n')), false);
     assert.equal(window.document.querySelectorAll('.ProseMirror p').length, 2);
   });
 });
@@ -926,9 +1201,21 @@ test('a version that is in is said to be, whatever fails after', async () => {
     await bridge.load(encode('Sage.\n'), 1, 'edit');
     const root = window.document.querySelector('main').firstChild.firstChild;
     root.remove = () => { throw new Error('gone already'); };
-    assert.equal(await bridge.load(encode('Mint.\n'), 1, 'edit', true, encode('Sage.\n')), true);
+    assert.equal(await bridge.load(encode('Mint.\n'), 1, 'edit', true, 0, encode('Sage.\n')), true);
     assert.equal(held(), 'Mint.\n');
     assert.equal(count('error'), 1);
+  });
+});
+
+test('a version put in says which load it was, and one reloaded takes the mode chosen meanwhile', async () => {
+  await hosted(async ({ window, bridge, messages, encode }) => {
+    await bridge.load(encode('Sage.\n'), 1, 'edit', true, 1);
+    assert.equal(await bridge.load(encode('Mint.\n'), 1, 'edit', true, 1, encode('Sage.\n')), true);
+    const loading = bridge.load(encode('Thyme.\n'), 1, 'view', true, 2);
+    bridge.setMode('suggest');
+    await loading;
+    assert.deepEqual(messages.filter(m => m.type === 'loaded').map(m => m.load), [1, 1, 2]);
+    assert.equal(window.document.querySelector('.ProseMirror').getAttribute('contenteditable'), 'true');
   });
 });
 
@@ -941,7 +1228,7 @@ test('leaving Edit reads the text and takes no more of it', async () => {
     assert.equal(left.markdown, '- [x] Water the beds\n');
     assert.equal(editable(), 'false');
     // Loaded again as saved: that is where suggestions start from, and what Discard goes back to.
-    assert.equal(await bridge.load(encode(left.markdown), 1, 'view', true, encode(left.markdown)), true);
+    assert.equal(await bridge.load(encode(left.markdown), 1, 'view', true, 0, encode(left.markdown)), true);
     bridge.setMode('suggest');
     tick();
     bridge.discard();
@@ -952,7 +1239,7 @@ test('leaving Edit reads the text and takes no more of it', async () => {
 test('Edit left while a version is being put in stays left', async () => {
   await hosted(async ({ window, bridge, encode, held }) => {
     await bridge.load(encode('Sage.\n'), 1, 'edit');
-    const putting = bridge.load(encode('Sage.\n\nMint.\n'), 1, 'edit', true, encode('Sage.\n'));
+    const putting = bridge.load(encode('Sage.\n\nMint.\n'), 1, 'edit', true, 0, encode('Sage.\n'));
     assert.equal(bridge.leaveEdit().ok, true);
     assert.equal(await putting, true);
     assert.equal(held(), 'Sage.\n\nMint.\n');
@@ -979,7 +1266,7 @@ test('a change taken back since the text was read keeps the page as it is too', 
     tick();
     const read = held();
     tick();
-    assert.equal(await bridge.load(encode(read + '\nSow the peas.\n'), 1, 'edit', true, encode(read)), false);
+    assert.equal(await bridge.load(encode(read + '\nSow the peas.\n'), 1, 'edit', true, 0, encode(read)), false);
     assert.equal(held(), '- [ ] Water the beds\n');
     assert.equal(count('loaded'), 1);
   });

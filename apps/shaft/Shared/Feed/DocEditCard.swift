@@ -63,12 +63,8 @@ struct DocEditCard: View {
                                         : run.text.replacingOccurrences(of: "\n", with: "¶\n"))
             switch run.kind {
             case .same: break
-            case .removed:
-                text.foregroundColor = .danger
-                text.strikethroughStyle = .single
-            case .added:
-                text.foregroundColor = .codeString
-                text.underlineStyle = .single
+            case .removed: text.mergeAttributes(ChangeLook.removed)
+            case .added: text.mergeAttributes(ChangeLook.added)
             }
             diff += text
         }

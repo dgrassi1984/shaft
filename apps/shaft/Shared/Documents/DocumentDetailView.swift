@@ -321,7 +321,7 @@ struct DocumentDetailView: View {
                                   toolbar: { toolbar }))
         .onAppear {
             pageGuard?.leave = leave
-            pageGuard?.holds = { mode != .view || editing || composing != nil }
+            pageGuard?.holds = { mode != .view || editing || composing != nil || bridge?.holdsTyping?() == true }
         }
         .onDisappear {
             pageGuard?.leave = nil
@@ -622,7 +622,8 @@ struct DocumentDetailView: View {
         // A comment or the Markdown being written in a sheet: the sheet is answered first.
         guard composing == nil, !editing else { return NSSound.beep() }
         Task {
-            if mode == .suggest, await bridge?.holdsSuggestions() == true {
+            // What Edit left behind is on its way in, not suggestions, until the page opens in Suggest.
+            if mode == .suggest, bridge?.holdsTyping?() != true, await bridge?.holdsSuggestions() == true {
                 leaving = PendingLeave(action: action)
             } else if let why = await bridge?.finishSaving?() {
                 leaving = PendingLeave(action: action, unsaved: why)

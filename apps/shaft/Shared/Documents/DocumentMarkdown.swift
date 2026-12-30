@@ -65,7 +65,7 @@ struct DocumentMarkdown: View {
                         }
                     }
                 },
-                opens: opens, reveal: reveal, path: doc.path, instance: instance, find: find))
+                opens: opens, reveal: reveal, path: doc.path, instance: instance, find: find, version: doc))
             if let problem {
                 Text(problem).font(.footnote).foregroundStyle(Color.warning)
             }
@@ -78,6 +78,7 @@ struct DocumentMarkdown: View {
         }
         #else
         MarkdownText(source: source, theme: .document)
+            .background(HeldComments(version: doc))
             .environment(\.fitDocumentTables, true)
             .environment(\.openURL, OpenURLAction { url in
                 if let threads = CommentHighlight.threads(in: url) {
@@ -94,6 +95,62 @@ struct DocumentMarkdown: View {
         #endif
     }
 }
+
+#if os(iOS)
+/// Keeps the comments below a document's text where they are when the text changes length: a suggestion accepted there
+/// would move the card just touched. Reading the text itself, the page keeps its offset.
+private struct HeldComments: UIViewRepresentable {
+    let version: DocumentDetail
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        let before = context.coordinator.version
+        context.coordinator.version = version
+        guard let before, before != version, !context.coordinator.holding, let scroll = view.enclosingScroll,
+              scroll.contentOffset.y + scroll.adjustedContentInset.top > 1 else { return }
+        let bottom = view.convert(view.bounds, to: scroll).maxY - scroll.contentOffset.y
+        // With the text as it was, only what is above it came or went: all of it is held. With another text, the comments
+        // in sight are.
+        guard before.text == version.text || bottom < scroll.bounds.height - scroll.adjustedContentInset.bottom else { return }
+        context.coordinator.holding = true
+        // After this update's layout, with whatever came or went above the text.
+        DispatchQueue.main.async { [coordinator = context.coordinator] in
+            coordinator.holding = false
+            guard view.window != nil else { return }
+            scroll.layoutIfNeeded()
+            let moved = view.convert(view.bounds, to: scroll).maxY - scroll.contentOffset.y - bottom
+            guard abs(moved) >= 1 else { return }
+            let least = -scroll.adjustedContentInset.top
+            let most = max(least, scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.height)
+            scroll.contentOffset.y = min(max(scroll.contentOffset.y + moved, least), most)
+        }
+    }
+
+    @MainActor
+    final class Coordinator {
+        var version: DocumentDetail?
+        var holding = false
+    }
+}
+
+extension UIView {
+    fileprivate var enclosingScroll: UIScrollView? {
+        var view = superview
+        while let current = view {
+            if let scroll = current as? UIScrollView { return scroll }
+            view = current.superview
+        }
+        return nil
+    }
+}
+#endif
 
 extension Theme {
     /// The chat's theme, reading a document's marks. `CommentHighlight` marks a passage as a strikethrough in a link of
