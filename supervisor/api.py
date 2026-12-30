@@ -1472,6 +1472,7 @@ class Handler(BaseHTTPRequestHandler):
         spoken = stream and voice
         shown = stream and not voice and channel == "web" and LIVE_TEXT      # its text is sent as it comes
         interim = None                                   # Telegram's working lines (telegram.Interim), once one came
+        called = False                                   # the model call that wrote `step` is over
         working = ""                                     # a working line not yet sent as its `said` event
 
         def event(**shaft_event) -> None:
@@ -1480,12 +1481,29 @@ class Handler(BaseHTTPRequestHandler):
             `step_end` then says whether it was the answer (its whole text also comes as `content`) or narration
             before a tool call (only reasoning). A typed stream gets none of them, except the web chat's, which gets
             the status events (waiting for another thread, started), `writing`, a step's text as it comes (`again`: what
-            came is discarded, SHAFT_LIVE_TEXT), `said`, a working line confirmed as narration (INTERIM_NOTE), whole, and `writes_tracked` and `wrote`, what each tool call wrote (its
+            came was not the answer, SHAFT_LIVE_TEXT), `said`, a working line confirmed as narration (INTERIM_NOTE), whole, and `writes_tracked` and `wrote`, what each tool call wrote (its
             cards): every other client's successful typed stream is byte for byte what it was before voice and threads
             (test_voice_api, test_voice_session)."""
             if spoken or (stream and channel == "web"
                           and shaft_event.get("type") in ("status", "writing", "said", "writes_tracked", "wrote")):
                 self.wfile.write(_chunk(cid, model, {}, shaft_event=shaft_event))
+
+        def narrated() -> None:
+            """The step's text was a working line, not the answer."""
+            nonlocal step, working, interim
+            event(type="step_end", answer=False)
+            if shown:                            # before its lines below: cut off among them, it is not kept as an answer
+                event(type="writing", text="", again=True)
+            said, step = "".join(step).strip(), []
+            if said:
+                notes.append(f"{said}\n")
+                working = said                   # its `said` event goes after the tool's own line, below
+                if channel == "telegram" and not voice:
+                    from . import telegram
+                    interim = interim or telegram.Interim(model)
+                    interim.add(said)
+                if stream:
+                    self.wfile.write(_chunk(cid, model, {"reasoning_content": f"{said}\n"}))
 
         try:
             if stream:
@@ -1516,7 +1534,15 @@ class Handler(BaseHTTPRequestHandler):
                     telegram._planned(model, ev.get("detail", ""))
                 if t == "done":
                     break
+                if t == "usage":                 # a model call is over: more text after it is another step's
+                    called = True
                 if t == "content":
+                    if called and step:          # a repeated call is skipped and starts no tool: "I will look again" came
+                        narrated()               # joined to the next step's answer (2026-12-30)
+                        if working:
+                            event(type="said", text=working)
+                            working = ""
+                    called = False
                     step.append(ev["text"])
                     if spoken:
                         event(type="draft", text=ev["text"])
@@ -1533,18 +1559,7 @@ class Handler(BaseHTTPRequestHandler):
                         event(type="writing", text="", again=True)
                     step = []
                 if t == "tool_start" and step:           # that step called tools: its text was narration
-                    event(type="step_end", answer=False)
-                    said = "".join(step).strip()
-                    step = []
-                    if said:
-                        notes.append(f"{said}\n")
-                        working = said               # its `said` event goes after the tool's own line, below
-                        if channel == "telegram" and not voice:
-                            from . import telegram
-                            interim = interim or telegram.Interim(model)
-                            interim.add(said)
-                        if stream:
-                            self.wfile.write(_chunk(cid, model, {"reasoning_content": f"{said}\n"}))
+                    narrated()
                 if t == "turn_end":
                     ended = ev
                     if step:
