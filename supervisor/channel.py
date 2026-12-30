@@ -2,9 +2,8 @@
 instance's own bot). Stdlib only.
 
 Every message to the operator is written to the operator inbox, which the web UI shows, whatever is chosen here; this
-decides only which channel alerts them, so that they pick the conversation up there. One decision, made when the
-message is delivered (broker._deliver) and recorded with it in the message log (`alert`, `alert_why`); the web
-service and the Telegram service each send the rows that name them.
+chooses where to alert them when the message is delivered (broker._deliver). The message log records the choice
+(`alert`, `alert_why`). A notification that waits for a Mac can change channels at release (pushes.release_at_mac).
 
 The order (route):
   1. a conversation still open on the web or Telegram: the most recent one's channel — the operator is there now;

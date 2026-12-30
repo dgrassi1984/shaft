@@ -1,6 +1,7 @@
 """Presence and Mac-wait dispatch use only synthetic pairing and message records."""
 from collections import Counter
 from datetime import datetime, timedelta
+import http.client
 import json
 import os
 from pathlib import Path
@@ -29,6 +30,7 @@ class AtMacTest(unittest.TestCase):
         self.enterContext(mock.patch.object(pushes, "DIGEST_AT", 435))
         self.enterContext(mock.patch("supervisor.runner.open_conversations", return_value={}))
         self.route = self.enterContext(mock.patch("supervisor.channel.route", return_value=("web", "test")))
+        self.can_alert = self.enterContext(mock.patch("supervisor.channel.can_alert", return_value=""))
         self.desktop = self.enterContext(mock.patch.object(broker, "notify"))
         self.fallback = self.enterContext(mock.patch.object(broker, "_needs_desktop_notification", return_value=False))
         self.wake = self.enterContext(mock.patch.object(webpush, "can_wake", return_value=True))
@@ -46,6 +48,7 @@ class AtMacTest(unittest.TestCase):
         self.enterContext(mock.patch.object(telegram, "paired_id", return_value=123))
         self.enterContext(mock.patch.object(telegram, "load", return_value=self.tg_state))
         self.enterContext(mock.patch.object(telegram, "update", side_effect=lambda change: change(self.tg_state)))
+        self.real_send = telegram.send
         self.tg_send = self.enterContext(mock.patch.object(telegram, "send", return_value=[456]))
         web_alerts._write_cursor(0)
 
@@ -57,8 +60,8 @@ class AtMacTest(unittest.TestCase):
     def rows(self):
         return pushes.records(self.sup)
 
-    def row(self, file, channel="web", sender="example", **kwargs):
-        messages.record(self.sup, self.sup / file, sender, "operator", "note", self.at,
+    def row(self, file, channel="web", sender="example", kind="note", **kwargs):
+        messages.record(self.sup, self.sup / file, sender, "operator", kind, self.at,
                         file + "\nSecond line", alert=(channel, "test"), **kwargs)
 
     def test_default_and_explicit_false_keep_identical_rows_and_results(self):
@@ -81,6 +84,7 @@ class AtMacTest(unittest.TestCase):
         self.assertIn("2026-10-29 23:00", result)
         self.assertIn("At a Mac: unknown", result)
         self.assertEqual(web_alerts.forward_new(), 0)
+        self.can_alert.assert_not_called()
         self.desktop.assert_not_called()
         self.notify.assert_not_called()
         with mock.patch.object(presence, "state", return_value={"at_mac": "yes", "last_used": None, "quiet": 0}):
@@ -92,10 +96,11 @@ class AtMacTest(unittest.TestCase):
     def test_active_quiet_hours_urgent_and_desktop_fallback(self):
         from supervisor import presence
         with mock.patch.object(presence, "state", return_value={"at_mac": "yes", "last_used": None, "quiet": 0}):
-            self.assertIn("; its notification went out at once", self.send(when_at_mac=True))
+            self.assertIn("; its notification does not wait", self.send(when_at_mac=True))
         self.assertNotIn("push_due", self.rows()[0])
         self.assertNotIn("mac_wait", self.rows()[0])
-        self.assertIn("because it is urgent", self.send(when_at_mac=True, urgent=True))
+        self.assertIn("; its notification does not wait because it is urgent",
+                      self.send(when_at_mac=True, urgent=True))
         self.assertEqual(web_alerts.forward_new(), 2)
         self.fallback.return_value = True
         self.at = self.at.replace(hour=12)
@@ -119,8 +124,8 @@ class AtMacTest(unittest.TestCase):
         self.notify.return_value = []
         self.assertEqual(web_alerts.forward_new(), 0)
         self.notify.side_effect = OSError("send failed")
-        with self.assertRaisesRegex(OSError, "send failed"):
-            web_alerts.forward_new()
+        self.assertEqual(web_alerts.forward_new(), 0)
+        self.assertIn("send failed", (self.sup / "supervisor.log").read_text())
         self.notify.side_effect = None
         self.notify.return_value = ["phone"]
         self.assertEqual(web_alerts.forward_new(), 1)
@@ -161,16 +166,19 @@ class AtMacTest(unittest.TestCase):
         web_sent = []
 
         def slow(*args):
+            self.can_alert.side_effect = lambda name, ch: "unreachable" if ch == "telegram" else ""
             thread = threading.Thread(target=lambda: web_sent.append(web_alerts.forward_new()), daemon=True)
             thread.start()
             thread.join(5)
-            self.assertEqual(web_sent, [1])
-            raise telegram.TelegramError("send failed")   # its rollback must leave the web's claim alone
+            self.can_alert.side_effect = None
+            raise telegram.TelegramError("send failed")
         self.tg_send.side_effect = slow
         with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}):
-            with self.assertRaises(telegram.TelegramError):
-                telegram.forward_new({"example": "fake"})
+            self.assertEqual(telegram.forward_new({"example": "fake"}), 0)
+            self.assertEqual(web_sent, [1])
             self.assertEqual(web_alerts.forward_new(), 0)
+        self.notify.assert_called_once()
+        self.assertEqual(self.notify.call_args.args[0]["body"], "web.md")
 
     def test_telegram_waiting_question_retries_and_keeps_reply_mapping(self):
         from supervisor import presence
@@ -179,8 +187,7 @@ class AtMacTest(unittest.TestCase):
         row, = self.rows()
         with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}):
             self.tg_send.side_effect = telegram.TelegramError("send failed")
-            with self.assertRaises(telegram.TelegramError):
-                telegram.forward_new({"example": "fake"})
+            self.assertEqual(telegram.forward_new({"example": "fake"}), 0)
             self.tg_send.side_effect = None
             self.assertEqual(telegram.forward_new({"example": "fake"}), 1)
         self.tg_send.assert_called_with("fake", 123, "❓ **Question**\n\nReview this?")
@@ -201,25 +208,237 @@ class AtMacTest(unittest.TestCase):
         self.assertEqual(len(texts), 2)
         self.assertIn("could not send the attachment gone.pdf", texts[1])
 
-    def test_telegram_summary_uses_first_sender_and_does_not_claim_removed_bot(self):
+    def test_an_upload_answer_cut_short_never_sends_the_text_again(self):
+        """IncompleteRead is no OSError: it escaped the attachment's handler, and the text went out every five seconds."""
         from supervisor import presence
-        self.row("first.md", "telegram", when_at_mac=True)
-        self.row("removed.md", "telegram", sender="removed", when_at_mac=True)
-        self.row("second.md", "telegram", sender="other", when_at_mac=True)
-        tokens = {"other": "second", "example": "first"}
-        loaded = tokens | {"removed": "stale"}
+        (self.project / "report.pdf").write_bytes(b"made up")
+        attached = [{"name": "report.pdf", "path": "report.pdf", "bytes": 7}]
+        self.row("waited.md", "telegram", when_at_mac=True, attachments=attached)
+        self.at = self.at.replace(hour=12)
+        self.row("ordinary.md", "telegram", attachments=attached)
+        answer = mock.MagicMock()
+        answer.__enter__.return_value.read.side_effect = http.client.IncompleteRead(b"{")
+        with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}), \
+                mock.patch.object(core, "PROJECT", self.project), \
+                mock.patch.object(telegram.urllib.request, "urlopen", return_value=answer):
+            self.assertEqual(telegram.forward_new({"example": "fake"}), 2)
+            self.assertEqual(telegram.forward_new({"example": "fake"}), 0)
+        texts = [call.args[2] for call in self.tg_send.call_args_list]
+        self.assertEqual(len(texts), 4)
+        self.assertEqual(sum("could not send the attachment report.pdf" in text for text in texts), 2)
+
+    def test_a_long_text_that_fails_partway_is_not_sent_again_on_any_channel(self):
+        """Part 1 had arrived when part 2 failed: the whole text went out again, on Telegram or on the web."""
+        from supervisor import presence
+        self.tg_send.side_effect = self.real_send
+        blocked, busy, markup = (telegram.TelegramError(text) for text in ("blocked", "try later", "can't parse entities"))
+        blocked.code, busy.code, markup.code = 403, 429, 400
+        for i, failures in enumerate(([blocked], [busy], [markup, blocked], [http.client.IncompleteRead(b"{")])):
+            with self.subTest(failures=failures):
+                self.row(f"long-{i}.md", "telegram", kind="question", when_at_mac=True)
+                self.can_alert.side_effect = None
+                with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}), \
+                        mock.patch.object(telegram, "split_markdown", return_value=["one", "two"]), \
+                        mock.patch.object(telegram, "call", side_effect=[{"message_id": 100 + i}, *failures]) as call:
+                    self.assertEqual(telegram.forward_new({"example": "fake"}), 1)
+                    self.assertEqual(telegram.forward_new({"example": "fake"}), 0)
+                    self.can_alert.side_effect = lambda name, ch: "unreachable" if ch == "telegram" else ""
+                    self.assertEqual(web_alerts.forward_new(), 0)
+                self.assertEqual(call.call_count, 1 + len(failures))
+                for key in ("replies", "questions"):
+                    self.assertEqual(self.tg_state[key][f"example:{100 + i}"], f"long-{i}.md")
+        self.notify.assert_not_called()
+
+    def test_a_reply_link_that_cannot_be_saved_never_sends_the_message_again(self):
+        from supervisor import presence
+        self.tg_send.side_effect = self.real_send
+        failed = telegram.TelegramError("part 2 failed")
+        def update(change):
+            if "sent_offset" not in change.__code__.co_consts:
+                raise PermissionError("state")
+            change(self.tg_state)
+        for i, second in enumerate(({"message_id": 2}, failed)):
+            self.row(f"{i}.md", "telegram", when_at_mac=True)
+            self.assertIn("mac_wait", self.rows()[-1])
+            with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}), \
+                    mock.patch.object(telegram, "split_markdown", return_value=["one", "two"]), \
+                    mock.patch.object(telegram, "call", side_effect=[{"message_id": 1}, second]) as call, \
+                    mock.patch.object(telegram, "update", side_effect=update):
+                self.assertEqual(telegram.forward_new({"example": "fake"}), 1)
+                self.assertEqual(telegram.forward_new({"example": "fake"}), 0)
+            self.assertEqual(call.call_count, 2)
+
+    def test_a_crash_while_a_refusal_is_recorded_leaves_the_message_waiting(self):
+        """Refused but still claimed, neither channel would ever have sent it."""
+        from supervisor import presence
+        self.row("refused.md", "telegram", when_at_mac=True)
+        refused = telegram.TelegramError("blocked")
+        refused.code = 403
+        self.tg_send.side_effect = refused
+        save, calls = pushes._save_claims, []
+
+        def crash_on_third(path, files):
+            calls.append(path.name)
+            if len(calls) == 3:
+                raise KeyboardInterrupt
+            save(path, files)
+        with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}):
+            with mock.patch.object(pushes, "_save_claims", crash_on_third), self.assertRaises(KeyboardInterrupt):
+                telegram.forward_new({"example": "fake"})
+            self.tg_send.side_effect = None
+            self.assertEqual(telegram.forward_new({"example": "fake"}), 1)
+
+    def test_telegram_skips_removed_bot_when_tokens_refresh(self):
+        from supervisor import presence
+        self.row("removed.md", "telegram", sender="other", when_at_mac=True)
+        self.row("kept.md", "telegram", when_at_mac=True)
+        tokens = {"example": "first"}
+        loaded = tokens | {"other": "stale"}
+        self.can_alert.side_effect = lambda name, ch: "no bot" if (name, ch) == ("other", "telegram") else ""
         with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}), \
                 mock.patch.object(telegram, "tokens", return_value=tokens):
             self.assertEqual(telegram._forward_new(loaded, refresh_mac_tokens=True), 1)
             self.assertEqual(telegram._forward_new(loaded, refresh_mac_tokens=True), 0)
-        self.tg_send.assert_called_once_with("first", 123,
-                                             "SHAFT: 2 messages waited for you\n\nexample: first.md\nother: second.md")
-        self.assertEqual(json.loads((self.sup / "push-mac-telegram.json").read_text()), ["first.md", "second.md"])
+            self.assertEqual(web_alerts.forward_new(), 1)
+        self.tg_send.assert_called_once_with("first", 123, "kept.md\nSecond line")
+        self.assertEqual(self.notify.call_args.args[0]["body"], "removed.md")
+
+    def test_closed_question_is_claimed_and_a_missing_file_still_notifies(self):
+        from supervisor import presence
+        inbox = self.sup / "operator-inbox"
+        inbox.mkdir()
+        closed = inbox / "closed.md"
+        closed.write_text("Closed question")
+        self.row(closed.name, kind="question", when_at_mac=True)
+        self.row("missing.md", when_at_mac=True)
+        with mock.patch.object(messages, "OPERATOR_INBOX", inbox):
+            messages._archive(closed, action="reply")
+        with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}):
+            self.assertEqual(web_alerts.forward_new(), 1)
+            self.assertEqual(web_alerts.forward_new(), 0)
+        self.notify.assert_called_once()
+        self.assertEqual(self.notify.call_args.args[0]["body"], "missing.md")
+        self.assertEqual(json.loads((self.sup / "push-mac-web.json").read_text()), ["closed.md", "missing.md"])
+
+    def test_wait_follows_available_channel_once_in_either_direction(self):
+        from supervisor import presence
+        forwards = {"telegram": lambda: telegram.forward_new({"example": "fake"}), "web": web_alerts.forward_new}
+        with mock.patch.object(presence, "state") as state:
+            for own, other in (("telegram", "web"), ("web", "telegram")):
+                with self.subTest(own=own):
+                    state.return_value = {"at_mac": "no"}
+                    self.row(f"{own}.md", own, when_at_mac=True)
+                    state.return_value = {"at_mac": "yes"}
+                    self.can_alert.side_effect = lambda name, ch: "unreachable" if ch == own else ""
+                    self.assertEqual(forwards[own](), 0)
+                    self.assertEqual(forwards[other](), 1)
+                    self.can_alert.side_effect = None
+                    self.assertEqual(forwards[own](), 0)
+                    self.assertEqual(forwards[other](), 0)
+        self.notify.assert_called_once()
+        self.tg_send.assert_called_once_with("fake", 123, "web.md\nSecond line")
+
+    def test_neither_channel_available_keeps_waiting(self):
+        from supervisor import presence
+        self.row("waiting.md", when_at_mac=True)
+        self.can_alert.return_value = "unreachable"
+        with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}):
+            self.assertEqual(web_alerts.forward_new(), 0)
+            self.assertEqual(telegram.forward_new({"example": "fake"}), 0)
+            self.notify.assert_not_called()
+            self.tg_send.assert_not_called()
+            self.can_alert.return_value = ""
+            self.assertEqual(web_alerts.forward_new(), 1)
+
+    def test_permanent_telegram_refusal_hands_group_to_web(self):
+        from supervisor import presence
+        self.row("first.md", "telegram", when_at_mac=True)
+        self.row("second.md", "telegram", when_at_mac=True)
+        self.row("other.md", "telegram", sender="other", when_at_mac=True)
+        refused = telegram.TelegramError("bot blocked")
+        refused.code = 403
+        self.tg_send.side_effect = [refused, [456]]
+        tokens = {"example": "first", "other": "second"}
+        with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}):
+            self.assertEqual(telegram.forward_new(tokens), 1)
+            self.assertEqual(telegram.forward_new(tokens), 0)
+            self.assertEqual(web_alerts.forward_new(), 1)
+            self.assertEqual(web_alerts.forward_new(), 0)
+            self.assertEqual(telegram.forward_new(tokens), 0)
+        self.assertEqual(self.tg_send.call_args_list, [
+            mock.call("first", 123, "example: 2 messages waited for you\n\nexample: first.md\nexample: second.md"),
+            mock.call("second", 123, "other.md\nSecond line"),
+        ])
+        self.assertEqual(json.loads((self.sup / "push-mac-refused.json").read_text()), ["first.md", "second.md"])
+        self.assertEqual(self.notify.call_args.args[0]["body"], "example: first.md\nexample: second.md")
+
+    def test_transient_telegram_failure_retries_only_the_failed_sender(self):
+        from supervisor import presence
+        self.row("first.md", "telegram", when_at_mac=True)
+        self.row("second.md", "telegram", sender="other", when_at_mac=True)
+        self.tg_send.side_effect = [telegram.TelegramError("try again"), [456], [789]]
+        tokens = {"example": "first", "other": "second"}
+        with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}):
+            self.assertEqual(telegram.forward_new(tokens), 1)
+            self.assertEqual(web_alerts.forward_new(), 0)
+            self.assertEqual(telegram.forward_new(tokens), 1)
+            self.assertEqual(telegram.forward_new(tokens), 0)
+        self.assertEqual([call.args[0] for call in self.tg_send.call_args_list], ["first", "second", "first"])
+
+    def test_web_questions_keep_buttons_and_notes_share_one_summary(self):
+        from supervisor import presence
+        choices = {"options": [{"label": "Yes", "detail": None}, {"label": "No", "detail": None}], "multiple": False}
+        self.row("first.md", kind="question", choices=choices, thread="web-example", when_at_mac=True)
+        self.row("second.md", kind="question", choices=choices, when_at_mac=True)
+        self.row("note.md", when_at_mac=True)
+        self.row("other.md", sender="other", when_at_mac=True)
+        with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}):
+            self.assertEqual(web_alerts.forward_new(), 3)
+            self.assertEqual(web_alerts.forward_new(), 0)
+        first, second, summary = [call.args[0] for call in self.notify.call_args_list]
+        self.assertEqual(first["question"], {"file": "first.md", "cid": "web-example", "choices": choices})
+        self.assertEqual(second["question"], {"file": "second.md", "cid": "from", "choices": choices})
+        self.assertEqual(summary["body"], "example: note.md\nother: other.md")
+
+    def test_telegram_questions_keep_reply_mappings_and_notes_share_one_summary(self):
+        from supervisor import presence
+        self.row("first.md", "telegram", kind="question", when_at_mac=True)
+        self.row("second.md", "telegram", sender="other", kind="question", when_at_mac=True)
+        self.row("note.md", "telegram", sender="other", when_at_mac=True)
+        self.row("another.md", "telegram", sender="other", when_at_mac=True)
+        self.tg_send.side_effect = [[456], [789], [987]]
+        tokens = {"example": "first", "other": "second"}
+        with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}):
+            self.assertEqual(telegram.forward_new(tokens), 3)
+            self.assertEqual(telegram.forward_new(tokens), 0)
+        for key in ("replies", "questions"):
+            self.assertEqual(self.tg_state[key], {"example:456": "first.md", "other:789": "second.md"})
+        self.assertEqual(self.tg_send.call_args_list, [
+            mock.call("first", 123, "❓ **Question**\n\nfirst.md\nSecond line"),
+            mock.call("second", 123, "❓ **Question**\n\nsecond.md\nSecond line"),
+            mock.call("second", 123, "other: 2 messages waited for you\n\nother: note.md\nother: another.md"),
+        ])
+
+    def test_both_channels_honor_old_claim_files(self):
+        from supervisor import presence
+        self.row("web.md", when_at_mac=True)
+        self.row("telegram.md", "telegram", when_at_mac=True)
+        (self.sup / "push-mac-web.json").write_text(json.dumps(["web.md"]))
+        (self.sup / "push-mac-telegram.json").write_text(json.dumps(["telegram.md"]))
+        with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}):
+            for unavailable in ("web", "telegram"):
+                self.can_alert.side_effect = lambda name, ch: "unreachable" if ch == unavailable else ""
+                self.assertEqual(web_alerts.forward_new(), 0)
+                self.assertEqual(telegram.forward_new({"example": "fake"}), 0)
+        self.notify.assert_not_called()
+        self.tg_send.assert_not_called()
+        self.can_alert.assert_not_called()
 
     def test_receipts_and_cancellation_leave_one_grouped_thread_summary(self):
         from supervisor import presence
         evidence = [("shown", "iphone"), ("shown", "watch"), ("read", "web"),
-                    ("shown", "mac"), ("shown", "web"), ("shown", "android"), ("delivered", "iphone")]
+                    ("shown", "mac"), ("shown", "web"), ("shown", "android"), ("delivered", "iphone"),
+                    ("read", "iphone"), ("read", "watch")]
         for i, (state, source) in enumerate(evidence):
             self.row(f"{i}.md", when_at_mac=True, topic="report", thread="web-example")
             receipts.note("example", {"file": f"{i}.md"}, source, "test", state=state)
@@ -235,8 +454,8 @@ class AtMacTest(unittest.TestCase):
             self.assertEqual(web_alerts.forward_new(), 1)
         event = self.notify.call_args.args[0]
         self.assertEqual((event["title"], event["url"], event["cid"]),
-                         ("example: 4 messages waited for you", "/i/example/chat?id=web-example", "web-example"))
-        self.assertEqual(event["body"], "example [report]:\n- 3.md\n- 4.md\n- 5.md\n- 6.md")
+                         ("example: 6 messages waited for you", "/i/example/chat?id=web-example", "web-example"))
+        self.assertEqual(event["body"], "example [report]:\n- 0.md\n- 1.md\n- 3.md\n- 4.md\n- 5.md\n- 6.md")
 
     def test_record_and_replay_never_access_live_presence_in_replay(self):
         from supervisor import presence
@@ -264,6 +483,7 @@ class PresenceTest(unittest.TestCase):
     def setUp(self):
         from supervisor import presence
         self.presence = presence
+        self.enterContext(mock.patch("supervisor.channel.can_alert", return_value=""))
         self.sup = Path(self.enterContext(tempfile.TemporaryDirectory()))
         for module in (core, web):
             self.enterContext(mock.patch.object(module, "SUP_DIR", self.sup))

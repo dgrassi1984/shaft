@@ -2935,7 +2935,7 @@ class Broker:
             delivery = f"delivered to the operator ({kind}){with_files}{where}"
             notice = ""
             if when_at_mac and not held:
-                notice = "; its notification went out at once" + (" because it is urgent" if urgent else "")
+                notice = "; its notification does not wait" + (" because it is urgent" if urgent else "")
             if held:
                 due, reason = held
                 due = due[:16].replace("T", " ")
