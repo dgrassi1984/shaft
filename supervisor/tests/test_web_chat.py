@@ -48,6 +48,7 @@ class FakeApi:
         self.heard, self.interject_status, self.end_status, self.end_type = 0, 202, 202, "not_found"
         self.pause = time.sleep                      # between a held reply's keep-alives
         self.said = None                             # a working line (api INTERIM_NOTE) sent before the reasoning
+        self.events = []                             # shaft_events sent first (the text as it is written)
         fake = self
 
         class H(BaseHTTPRequestHandler):
@@ -70,6 +71,8 @@ class FakeApi:
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
                 try:
+                    for ev in fake.events:
+                        self.wfile.write(chunk({}, shaft_event=ev))
                     if fake.said:
                         self.wfile.write(chunk({}, shaft_event={"type": "said", "text": fake.said}))
                     self.wfile.write(chunk({"reasoning_content": "🔧 read_file notes.md\n"}))
@@ -193,6 +196,99 @@ class RelayTest(ChatTest):
         c = self.wait_idle(chat["id"], 15)
         self.assertIsNone(web_chat.reply_of(c))
         self.assertNotIn("said", c["turns"][-1])
+
+    def running(self, events: list, shown) -> dict:
+        """A chat whose reply sent `events` and is held, once `shown(reply)` is true."""
+        self.api.events = events
+        self.api.hold.set()
+        chat, _ = say("che tempo fa?", [])
+        end = time.monotonic() + 10
+        while time.monotonic() < end:
+            c = web_chat.load(chat["id"])
+            if (reply := web_chat.reply_of(c)) and shown(reply):
+                return c
+            time.sleep(0.05)
+        self.fail(f"never shown: {web_chat.reply_of(web_chat.load(chat['id']))}")
+
+    @staticmethod
+    def writing(*pieces):
+        return [{"type": "writing", "text": p} for p in pieces]
+
+    def test_the_answer_shows_while_it_is_written_and_is_saved_once(self):
+        """Bug guarded: the apps showed the dots until the last word was written, then the whole answer at once."""
+        c = self.running(self.writing("È ", "**sereno"), lambda r: r["answer"].startswith("È"))
+        self.assertEqual(web_chat.reply_of(c)["said"], [])
+        self.api.hold.clear()
+        c = self.wait_idle(c["id"], 15)
+        self.assertEqual(c["turns"][-1]["content"], "Answer 1.")          # what it ended with, the pieces not added
+
+    AGAIN = {"type": "writing", "text": "", "again": True}
+
+    def test_text_that_proves_a_working_line_leaves_the_answer(self):
+        """Bug guarded: "I will check the mail" left standing as the answer, or shown twice, once its tool ran."""
+        line = "Controllo il meteo."
+        c = self.running([*self.writing(line), self.AGAIN, {"type": "said", "text": line}], lambda r: r["said"])
+        reply = web_chat.reply_of(c)
+        self.assertEqual((reply["said"], reply["answer"]), ([line], ""))
+
+    def test_text_asked_again_leaves_the_screen_and_the_file_at_once(self):
+        """Bug guarded (review): it stayed until the next event, and a restart then kept it as the answer."""
+        events = [*self.writing("Metà"), self.AGAIN]
+        with mock.patch.object(web_chat, "SAVE_EVERY_S", 3600):      # only what is saved at once
+            self.api.events = events
+            self.api.hold.set()
+            chat, _ = say("che tempo fa?", [])
+            seen = []
+            save = web_chat.save
+
+            def saved(c, *a, **k):
+                seen.append((c.get("reply") or {}).get("writing"))
+                return save(c, *a, **k)
+            with mock.patch.object(web_chat, "save", saved):
+                end = time.monotonic() + 10
+                while seen[-1:] != [""] and time.monotonic() < end:
+                    time.sleep(0.05)
+        self.assertEqual(web_chat.reply_of(web_chat.load(chat["id"]))["answer"], "")
+
+    def test_blank_text_is_no_answer_and_costs_no_writes(self):
+        reply = {"writing": " \n", "answer": ""}
+        self.assertEqual(web_chat._so_far({}, reply), "")
+        self.assertEqual(web_chat._so_far({"cowork": True}, {"writing": "[voice] Ecco.\n[no"}), "Ecco.\n")
+
+    def test_a_reply_cut_off_while_it_writes_keeps_what_was_on_screen(self):
+        """Bug guarded: Stop, or a restart of the web server, made the text he was reading disappear."""
+        c = self.running(self.writing("È sereno, "), lambda r: r["answer"])
+        path = web_chat._dir() / f"{c['id']}.json"
+        kept = path.read_text()
+        web_chat.stop(c["id"])
+        self.assertEqual(self.wait_idle(c["id"], 15)["turns"][-1]["content"].strip(), "È sereno,")
+        path.write_text(kept)                                              # as a dead web server leaves it
+        web_chat.reap()
+        self.assertEqual(web_chat.load(c["id"])["turns"][-1]["content"].strip(), "È sereno,")
+
+    def test_the_instance_is_told_that_an_answer_was_cut_off_and_why(self):
+        """Bug guarded (review): it read the half sentence on screen at Stop as its own complete answer."""
+        c = self.running(self.writing("È sereno, "), lambda r: r["answer"])
+        path = web_chat._dir() / f"{c['id']}.json"
+        kept = path.read_text()
+
+        def read():
+            chat = web_chat.load(c["id"])
+            self.assertNotIn("Cut off", chat["turns"][-1]["content"])      # what the operator sees stays as it was
+            chat["turns"].append({"role": "user", "content": "E domani?", "ts": web_chat._now()})
+            sent = web_chat._api_messages(chat)[-2]
+            self.assertEqual(sent["role"], "assistant")
+            self.assertEqual(sent["content"], web_chat.dialogue(chat)[-2][2])      # read_thread says the same
+            return sent["content"]
+        web_chat.stop(c["id"])
+        self.wait_idle(c["id"], 15)
+        self.assertRegex(read(), r"^È sereno,\s+\[Cut off here: the operator stopped this reply\.")
+        path.write_text(kept)
+        web_chat.reap()
+        self.assertRegex(read(), r"^È sereno,\s+\[Cut off here: the web service restarted\.")
+        for kind, why in (("connection", "the connection was lost"), ("interrupted", "the reply was interrupted"),
+                          ("model", "the reply failed")):
+            self.assertIn(f"[Cut off here: {why}.", web_chat._cut_off({"note": "error: x", "note_kind": kind}))
 
     def test_the_next_message_carries_the_conversation_so_far(self):
         chat, _ = say("one", [])

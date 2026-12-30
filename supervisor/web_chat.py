@@ -663,6 +663,7 @@ FAILURE_WHY = {"connection": "The connection to the instance failed.",
                "service": "The service could not finish the reply.",
                "model": "The model could not finish the reply.",
                "interrupted": "The reply was interrupted before it finished."}
+RESTARTED = "interrupted: the web service restarted while it replied"
 RETRY_CONFIRM = "Actions may already have run. Send it again anyway?"
 
 
@@ -881,6 +882,13 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
     return items
 
 
+def _so_far(chat: dict, reply: dict) -> str:
+    """The answer of a running reply as far as it is written, as it is shown: `writing` may still prove a working line."""
+    text = reply.get("answer") or reply.get("writing") or ""
+    text = text if text.strip() else ""
+    return delivery_tags.split(text, partial=True).shown if chat.get("cowork") else text
+
+
 def reply_of(chat: dict | None) -> dict | None:
     """The reply running now in `chat`: when it began, what it has done so far, the answer as it streams. None when
     none runs."""
@@ -890,10 +898,7 @@ def reply_of(chat: dict | None) -> dict | None:
     relay = _relays.get(chat.get("id", ""))
     watch = ({"stream_id": relay.id, "watch_mids": relay.watch_mids}
              if relay and relay.watch_mids and relay.ended is None else {})
-    answer = r.get("answer") or ""
-    if chat.get("cowork"):
-        answer = delivery_tags.split(answer, partial=True).shown
-    return {"started": r.get("started") or "", "activity": list(r.get("activity") or []), "answer": answer,
+    return {"started": r.get("started") or "", "activity": list(r.get("activity") or []), "answer": _so_far(chat, r),
             "said": list(r.get("said") or []), **watch}
 
 
@@ -1465,10 +1470,10 @@ def reap() -> None:
             r = c.get("reply") or {}
             # The request may have reached the API and run tools, so this is not a safe retry: Retry asks first.
             request, _, asked = _retry_request(c["turns"], r, len(c["turns"]))
-            c["turns"].append({"role": "assistant", "content": r.get("answer") or "", "ts": _now(),
+            c["turns"].append({"role": "assistant", "content": _so_far(c, r), "ts": _now(),
                                **({"model": r["model"]} if r.get("model") else {}),
                                "activity": r.get("activity", []),
-                               "note": "interrupted: the web service restarted while it replied",
+                               "note": RESTARTED,
                                "note_kind": "interrupted", "note_retry": False,
                                "retry_text": "" if r.get("interjections") else request,
                                **({"asked": asked} if asked else {})})
@@ -1817,6 +1822,17 @@ def _spoken_text(turn: dict, omit_remainder: bool) -> str:
     return result
 
 
+def _cut_off(turn: dict) -> str:
+    """Said to the instance under an answer that was stopped or broke off: read as it is, half a sentence is its answer."""
+    note = turn["note"]
+    kind = turn.get("note_kind", "stopped" if note == "stopped by you" else "unknown")
+    why = ("the web service restarted" if note == RESTARTED else
+           {"stopped": "the operator stopped this reply", "connection": "the connection was lost",
+            "interrupted": "the reply was interrupted"}.get(kind, "the reply failed"))
+    return (f"[Cut off here: {why}. This is only what was on screen by then, maybe just a working line, "
+            "not a finished answer.]")
+
+
 def _dialogue(chat: dict, history: list[dict] | None = None, *,
               fresh: bool = False, voiced: bool = False,
               identities: bool = False) -> list[tuple[str, str, str, bool, dict]]:
@@ -1861,6 +1877,8 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
                                                                     and k <= u["after"] < len(turns)))]
                 omit_remainder = (bool(following) or voiced) and all(u.get("all_spoken", u.get("via") == "voice") for u in following)
             text = _spoken_text(t, omit_remainder)
+        elif text.strip() and t["role"] == "assistant" and t.get("note"):
+            text += "\n\n" + _cut_off(t)
         who = _turn_sender(name, t)
         if identities and receipts.written_reply(t):
             who["id"] = f"turn {k}"
@@ -2100,6 +2118,7 @@ def _run(relay: Relay) -> None:
     cid = relay.cid
     answer, activity, error, heard, last_save = "", [], None, None, 0.0   # heard: None until the API says
     said: list[str] = []                         # its working lines (api.INTERIM_NOTE), shown while it runs
+    writing = ""                                 # the step's text so far: shown as the answer until it proves a working line
     status, posted, exc, tools, error_kind = None, False, None, None, None
     timing = None                                   # where the reply's time went, as the API measured it (Timing)
     complete = False
@@ -2191,6 +2210,11 @@ def _run(relay: Relay) -> None:
                             save(chat)
                 if isinstance(se, dict) and se.get("type") in ("writes_tracked", "wrote"):
                     relay.note_writes(se)
+                if isinstance(se, dict) and se.get("type") == "writing":
+                    before = bool(writing.strip())
+                    writing = "" if se.get("again") else writing + str(se.get("text") or "")
+                    if bool(writing.strip()) != before:
+                        last_save = 0.0                  # its first words, and that it was no answer, are shown at once
                 if isinstance(se, dict) and se.get("type") == "said" and str(se.get("text") or "").strip():
                     said.append(" ".join(untagged(str(se["text"])).split()))
                     last_save = 0.0                      # shown at once, not up to SAVE_EVERY_S later
@@ -2210,11 +2234,13 @@ def _run(relay: Relay) -> None:
                     activity.append(untagged(delta["reasoning_content"]).strip())
                 if delta.get("content"):
                     answer += delta["content"]
+                    writing = ""
                 if time.monotonic() - last_save >= SAVE_EVERY_S:
                     last_save = time.monotonic()
                     with _lock(cid):
                         chat = load(cid)
-                        chat["reply"].update(activity=activity[-200:], answer=unmarked(answer), said=said[-SAID_KEEP:])
+                        chat["reply"].update(activity=activity[-200:], answer=unmarked(answer), writing=writing,
+                                             said=said[-SAID_KEEP:])
                         sent = chat["reply"].get("interjections", 0)
                         save(chat)
             if not complete and not error and not relay.stopped:
@@ -2231,6 +2257,8 @@ def _run(relay: Relay) -> None:
             pass
     if voiced:
         flush_draft()
+    if not answer and (relay.stopped or exc is not None):
+        answer = _so_far(chat, {"writing": writing})     # cut off while it wrote: what was on screen stays
     # Older APIs put an error in the answer. Keep partial content, but remove the whole-answer error wrapper.
     if not relay.stopped:
         wrapped = _STREAM_ERROR.fullmatch(answer.strip())

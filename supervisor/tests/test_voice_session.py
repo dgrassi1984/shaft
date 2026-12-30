@@ -1335,7 +1335,7 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
         script.write_text(json.dumps(voice_api.WEATHER))
         typed = self.turn([{"role": "user", "content": "weather in Rome?"}], voice=False)
         script.unlink()
-        self.assertEqual(voice_api.untimed(typed), voice_api.TYPED_STATUS)
+        self.assertEqual(voice_api.untimed(typed), voice_api.TYPED_LIVE)
         writing = api.Handler.voice.typed(self.name, voice.talk_id)
         self.assertIs(writing.broker.live_voice, False)
         self.assertEqual(set(runner.warm_pids(self.name).values()), {voice.proc.pid, writing.proc.pid})

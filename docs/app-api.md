@@ -841,7 +841,7 @@ before its cutoff.
 |---|---|---|---|
 | `started` | timestamp | version | "replying since 14:05", and the clock |
 | `activity` | list of str | live | what it has done so far, oldest first; the last line is what it is doing now |
-| `answer` | str | live | the answer so far, Markdown, as it streams; `""` before the first word (show the typing dots) |
+| `answer` | str | live | the answer so far, Markdown, as it streams; `""` before the first word (show the typing dots). It can become empty again: text before a tool call was a working line and moves to `said` |
 | `said` | list of str | live | its working lines, oldest first, at most 20: what it said it is about to check or do before its tools ran, in its own words. Shown above the status line while it runs; the finished reply keeps them among its `activity` |
 
 The reply's Stop is `POST /app/v1/chat/<n>/stop` (§7.2), offered when `can_stop`. When the reply ends, the answer

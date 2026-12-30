@@ -384,7 +384,14 @@ Only the reply's last step is its `content`: text written before a tool call is 
 call cut off at its token limit is dropped when the call is asked again (`retry`), as the instance drops it. A `voice`
 request's stream is the same stream with extra chunks in between: each has an empty delta and a top-level
 `shaft_event`. Typed streams with `X-Shaft-Channel: web` also carry `status` events, including `started` once the reply holds the instance,
-and `said` events.
+`writing` and `said` events.
+
+**Text while it is written.** Each piece of text the model writes in a typed `web` reply is sent at once as `writing`.
+The chat shows it as the answer so far (`reply.answer`). It may still be a working line: when a tool call follows, a
+`writing` event with `again` takes it out of the answer, and `said` shows it above the status line. A reply stopped or cut off while it was
+writing keeps the text that was on screen. The instance reads it with a line under it saying that it was cut off, and why.
+`SHAFT_LIVE_TEXT=off` holds the text until the step ends. It does not change what counts as the answer: the text before a
+tool call that is skipped as a repeat is a working line either way.
 
 **Working lines.** On a typed turn from the web UI or Telegram (`X-Shaft-Channel: web|telegram`), the system message
 the API adds tells the instance that its narration is shown while it works: before its tools run it writes one short
@@ -403,6 +410,7 @@ announcement, and says plainly when it corrects it. The chat keeps only that mes
 | `shaft_event.type` | Fields | Sent |
 |---|---|---|
 | `draft` | `text` | each piece of text the model writes, as it arrives, before the step is known to be the answer |
+| `writing` | `text`, `again` | typed `web` streams, with `SHAFT_LIVE_TEXT`: each piece of text as it arrives, before the step is known to be the answer. `again: true`: the text of this step was not the answer (a tool call follows, or the model is asked again) |
 | `said` | `text` | a step's whole text, once it went on to call a tool (narration): `voice` and typed `web` streams |
 | `step_end` | `answer` (bool) | after a step's drafts: `true` when that text is the answer (its whole text then comes as `content`), `false` when the step went on to call a tool (narration) or the model call was cut off at its token limit and asked again (that text is discarded) |
 | `status` | `phase`, `detail` | each status of the reply, the wait for a running cycle included |
