@@ -1057,11 +1057,24 @@ returns. Any other call is never run twice in a row, and the third ends the work
 What the runtime adds to a result, or returns in its place, is never saved as a file's words. A script cannot be made to
 stop by what a tool returns: a plan's code host hands it a failed call's text as an ordinary value. So
 `Toolbox._not_mine_to_save` looks at the write instead, before `write_file`, `append_file`, the tools for facts, digests,
-promises, self-model and personality, a `run` command and a plugin's arguments. It refuses a text that holds a finished
+promises, self-model and personality, `set_config`, a `run` command, a plugin's arguments, and what a cycle or a sleep keeps
+of goals, projects, promises, corrections, surprises and improvements (`notices.KEPT`). It refuses a text that holds a finished
 sentence of `shaft/notices.py` (a refusal, a held call, the list of calls, the turns left, an unexpected result, the
 advice), the marker of a cut result alone on its line, or nothing but the error a call returned. One the file already held does
-not count, and `quote=true` lets a quotation through `write_file` and `append_file`. The sentences the loop uses and their patterns
+not count, for a command in any file of the instance that it names, and `quote=true` lets a quotation through `write_file`,
+`append_file`, `write_digest` and a plugin whose manifest declares a boolean `quote`. A `grep` that writes nothing may look for
+one. `declare_intent`, `finish_cycle` and `queue_for_next_cycle` are never refused, so that a cycle can always finish: the notice is left out of what
+they keep. The sentences the loop uses and their patterns
 are in that one module; a new notice goes there too.
+
+A write is checked against what the instance had read when it chose it. A version of a file that `read_file` returns
+counts as seen from the model's next answer on (`Toolbox.begin_step`, `_saw`): a rewrite asked for in the same answer was
+chosen before the read came back, and would undo what another run or the operator wrote in between. It is refused, and the same
+write runs in the next answer. A script's calls belong to one answer (`Reply.same_turn`), so the same holds there, except that a
+file it reads for the first time may be rewritten from what it read. A pause for a conversation counts as a time when files may have changed.
+
+A reply that stops without an answer is recorded with the words the operator was told (`talk.no_answer`, the same as
+`supervisor/api.py`'s), also for a cycle at work beside it; what the model said beside its last calls is in the episode's `reply_plan.unanswered`.
 
 The loop also has an effect guard,
 configured by `LOOP_GUARD` and `LOOP_EFFECT_ROUNDS`. Its target table lives in `shaft/loopguard.py`:
