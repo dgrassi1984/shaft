@@ -575,7 +575,7 @@ The current chat is the one the instance's own page shows (`web_chat.shown`): Ma
 |---|---|---|
 | `instance` | str | `<n>` |
 | `partial` | bool | true: only `live` moved since the app's `since`/`live`. The fields marked † are then **absent**: keep the ones you have |
-| `version` | str | 16 hex: the revision of everything but the running reply's activity and answer (§4.3) |
+| `version` | str | 16 hex, then `.` and `mail_access` when there is one: the revision of everything but the running reply's activity and answer (§4.3). Opaque to a client; `seen` (§7.5) compares the first part alone |
 | `live` | str | 16 hex, or `""` with no reply running: the revision of that activity and answer |
 | `reply` | object or null | the reply running now (§4.6); null when none |
 | `chat` † | object or null | `{id, title, state, created, ended, cleared, forked, model?, model_once?}` below; null when no chat is shown |
@@ -592,6 +592,7 @@ The current chat is the one the instance's own page shows (`web_chat.shown`): Ma
 | `can_end` † | bool | a topic is open, idle and has turns. Always false for Main |
 | `can_reopen` † | bool | the chat is an archived topic (`state` `"ended"`, not Main); reopen with §7.3a |
 | `can_clear` † | bool | the chat (Main or an open thread) is idle and has an active card or something was said since its last clear (§7.4) |
+| `mail_access` † | str, or absent | changes when the mail the instance may read changes; absent when it reads none. A client then drops every email preview it holds for the instance and asks again |
 
 `chat`:
 
@@ -3863,6 +3864,7 @@ The top-level `replies` is the total number of unread replies, including those o
 | `last` | timestamp | Newest unread reply's timestamp. |
 | `replies` | array | The newest 20 unread replies at most, oldest first. Empty when only a failed answer's placeholder made the conversation unread: the conversation is still listed, as `/instances` counts it. |
 | `more` | int | Number of older unread replies omitted from this conversation. |
+| `mail_access` | str, or absent | As the feed's (§4.1): changes when the mail the instance may read changes. |
 
 | Reply field | Type | Meaning |
 |---|---|---|

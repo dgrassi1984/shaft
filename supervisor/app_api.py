@@ -435,6 +435,7 @@ def _unread(req: Request) -> Response:
                 "instance": name, "cid": cid, "title": web_chat.title(chat) if chat else None,
                 "kind": _thread_kind(cid, bool(chat.get("event")), reminder_ids) if chat else "main",
                 "last": stamp(items[-1]["ts"] if items else feeds[cid]["last"]),
+                **({"mail_access": access} if (access := web_chat.mail_access(name)) else {}),
                 "replies": [{"key": i["key"], "ts": stamp(i["ts"]), "text": _unread_text(i),
                              "attachments": [_attachment_json(a) for a in i.get("attachments", [])],
                              **({"maps": i["maps"]} if i.get("maps") else {})}
@@ -704,7 +705,7 @@ def _poll(req: Request, n: str, build, watch_cid, cid: str | None = None) -> Res
         raise Refusal(400, "bad_request", "Send since and live together, from the same answer, or neither.")
     whole, at = qs.get("all") == "1", web._page_ms(qs.get("at"))
     inputs, built = web_chat.inputs(n, cid), time.monotonic()       # before the build: what moves meanwhile is seen
-    model = build(whole)
+    model = web_chat.with_mail_access(n, build(whole))
     if model is None:
         raise Refusal(404, "not_found", f"{n} has no chat {cid}.")
     watch = not model["archived"] and qs.get("watch") != "0"
@@ -730,7 +731,7 @@ def _poll(req: Request, n: str, build, watch_cid, cid: str | None = None) -> Res
         if now == inputs and moment - built < REBUILD_S and moment < end:
             continue
         inputs, built = now, moment
-        model = build(whole)
+        model = web_chat.with_mail_access(n, build(whole))
         if model is None:                         # cannot happen to a chat that existed: chats are never deleted
             raise Refusal(404, "not_found", f"{n} has no chat {cid}.")
 
@@ -1547,9 +1548,9 @@ def _action(req: Request, n: str, act: str) -> Response:
             if cid and cid != "from":
                 _chat_of(n, cid)
         if act == "seen":
-            version = _str(data, "version")
+            version = web_chat.feed_version(_str(data, "version"))
             if not web_seen.seen(req.device, n, version, cid):
-                now = web_chat.from_feed(n) if cid == "from" else web_chat.feed(n, cid)
+                now = web_chat.with_mail_access(n, web_chat.from_feed(n) if cid == "from" else web_chat.feed(n, cid))
                 raise Refusal(409, "stale_version", "The chat moved since it was drawn: mark it seen once the new "
                                                     "version is on screen.", version=now["version"])
             return _json(200, {"unread": False, "badge": web_seen.badge(req.device)})

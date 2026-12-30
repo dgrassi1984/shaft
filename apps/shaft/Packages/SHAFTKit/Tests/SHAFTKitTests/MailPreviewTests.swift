@@ -165,4 +165,19 @@ struct MailPreviewTests {
             #expect(!error.lacksMailPreview)
         }
     }
+
+    /// Mail access removed: the boxes on screen are asked for again, whichever device removed it.
+    @MainActor @Test func previewsAreForgottenWhenTheMailAccessChanges() {
+        let cache = MailPreviewCache.shared
+        let instance = "access-\(UUID().uuidString)"
+        let start = cache.generation(instance)
+        cache.access(instance, "a")
+        #expect(cache.generation(instance) == start, "the first word is no change")
+        cache.access(instance, "a")
+        #expect(cache.generation(instance) == start)
+        cache.access(instance, nil)
+        #expect(cache.generation(instance) != start)
+        let other = "access-\(UUID().uuidString)"
+        #expect(cache.generation(other) == [start[0], 0], "another instance keeps its own")
+    }
 }

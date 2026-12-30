@@ -40,7 +40,11 @@ struct MailPreviewSheet: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.canvas)
         .environment(\.openURL, OpenURLAction { _ in .discarded })
-        .task { await load() }
+        .task(id: MailPreviewCache.shared.generation(request.instance)) {
+            preview = nil                        // the mail the instance may read changed: nothing stays from before
+            failure = nil
+            await load()
+        }
         .onChange(of: store?.client.credential) { dismiss() }
         .alert(linkTitle, isPresented: Binding(get: { pendingLink != nil }, set: { if !$0 { pendingLink = nil } }),
                presenting: pendingLink) { url in
@@ -231,30 +235,5 @@ struct MailPreviewSheet: View {
         #else
         UIPasteboard.general.string = url.absoluteString
         #endif
-    }
-}
-
-enum MailExternalLink {
-    /// Not an address that reads as another one: a user name before the host, or a line break in a mailto.
-    static func allows(_ url: URL) -> Bool {
-        switch url.scheme?.lowercased() {
-        case "http", "https": url.host()?.isEmpty == false && url.user() == nil && url.password() == nil
-        case "mailto", "tel": url.absoluteString.range(of: "%0[ad]", options: [.regularExpression, .caseInsensitive]) == nil
-        default: false
-        }
-    }
-
-    static func attributed(_ text: String) -> AttributedString {
-        var attributed = TextLinks.attributed(text, allowed: allows)
-        for match in text.matches(of: /(?i)(?:^|[^\w\/@])((?:mailto|tel):[^\s<>"']+)/) {
-            let raw = match.1
-            let address = raw.trimmingCharacters(in: CharacterSet(charactersIn: ".,;!?)]"))
-            let end = text.index(raw.startIndex, offsetBy: address.count)
-            guard let url = URL(string: address), allows(url),
-                  let range = Range(raw.startIndex..<end, in: attributed),
-                  attributed[range].runs.allSatisfy({ $0.link == nil }) else { continue }
-            attributed[range].link = url
-        }
-        return attributed
     }
 }

@@ -236,6 +236,48 @@ class MailPreviewTest(test_app_api.AppTest):
                 self.assertEqual(message[field], want)
                 self.assertEqual([a["name"] for a in message["attachments"]], ["plans.pdf"])
 
+    def test_inline_images_are_limited_in_number(self):
+        """One request each: an email with hundreds of tiny ones held the preview and spent the quota."""
+        images = [{"mimeType": "image/png", "filename": f"{i}.png", "headers": [{"name": "Content-ID", "value": f"<i{i}>"}],
+                   "body": {"attachmentId": f"image{i}", "size": 3}} for i in range(80)]
+        source = "<p>hello</p>" + "".join(f'<img src="cid:i{i}" alt="pic{i}">' for i in range(80))
+        self.gmail.threads[THREAD][1]["payload"].update(mimeType="multipart/related", body={}, parts=[
+            {"mimeType": "text/html", "headers": [],
+             "body": {"data": base64.urlsafe_b64encode(source.encode()).decode()}}, *images])
+        with mock.patch.object(mail, "_part_bytes", wraps=lambda acct, msg, part: (
+                mail._b64(part["body"]["data"]) if part["body"].get("data") else b"png")) as read:
+            message = next(m for m in self.shown()["messages"] if m["id"] == NEW)
+        fetched = [c for c in read.call_args_list if c.args[2]["body"].get("attachmentId")]
+        self.assertEqual(len(fetched), mail_preview.FETCHES)
+        self.assertEqual(message["html"].count("data:image/png"), mail_preview.FETCHES)
+        self.assertIn("pic79", message["html"])
+        self.assertTrue(message["cut"])
+
+    def test_the_feed_says_when_the_mail_access_changes(self):
+        def feed():
+            return self.api("/app/v1/chat/wisp", "GET")
+        first = json.loads(feed().body)
+        self.assertTrue(first["mail_access"])
+        self.assertEqual(json.loads(feed().body)["version"], first["version"])
+        core.set_mail_grants("wisp", [{"account": "work", "label": "Other"}])
+        second = json.loads(feed().body)
+        self.assertNotEqual(second["mail_access"], first["mail_access"])
+        self.assertNotEqual(second["version"], first["version"])
+        core.set_mail_grants("wisp", [])
+        self.assertNotIn("mail_access", json.loads(feed().body))
+
+    def test_a_chat_of_an_instance_that_reads_mail_can_be_marked_seen(self):
+        """`seen` compared the version with one that lacked the mail access: such a chat stayed unread for good."""
+        shown = json.loads(self.api("/app/v1/chat/wisp", "GET").body)
+        self.assertTrue(shown["mail_access"])
+        self.assertEqual(self.api(f"/app/v1/chat/wisp?since={shown['version']}&live={shown['live']}&wait=0",
+                                  "GET").status, 304)
+        core.set_mail_grants("wisp", [{"account": "work", "label": "Other"}])   # what was drawn is still the same
+        seen = self.api("/app/v1/chat/wisp/seen", "POST", {"version": shown["version"]})
+        self.assertEqual(seen.status, 200, seen.body)
+        stale = self.api("/app/v1/chat/wisp/seen", "POST", {"version": "0" * 16})
+        self.assertEqual(stale.status, 409)
+
     def test_html_that_shows_nothing_falls_back_to_the_text(self):
         message = self.gmail.threads[THREAD][1]
         broken = test_mail.msg(NEW, THREAD, ["INBOX"], 10, "Morgan Vale <morgan@example.com>", "Re: Garden plans",

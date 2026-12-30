@@ -15,9 +15,16 @@ struct MailMessageHTML: View {
     @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .body) private var textSize = 17.0
     @State private var height: CGFloat = 44
+    @State private var scrolls = false
+
+    /// A longer email scrolls inside its own view: a page can ask for any height.
+    static let maxHeight: CGFloat = 12_000
 
     var body: some View {
-        MailWebView(document: document, onHeight: { height = $0 }, onLink: onLink)
+        MailWebView(document: document, scrolls: scrolls, onHeight: {
+            height = min($0, Self.maxHeight)
+            scrolls = $0 > Self.maxHeight
+        }, onLink: onLink)
             .frame(height: height)
             .frame(maxWidth: .infinity)
             .background(styled ? .white : Color.elevated)
@@ -57,6 +64,7 @@ private extension Color {
 @MainActor
 private struct MailWebView {
     let document: String
+    let scrolls: Bool
     let onHeight: (CGFloat) -> Void
     let onLink: (URL) -> Void
 
@@ -91,16 +99,19 @@ private struct MailWebView {
         return view
     }
 
+    /// The view takes its height from the page, so the page is measured only when something of its own changed: its
+    /// load, an image, the quoted history opened, another width. Never because the view grew: an email sized from the
+    /// view (100vh, height: 100%) would grow it again, without end.
     private static let measure = """
     const content = document.getElementById('shaft-mail');
-    let scheduled = false;
     let lastHeight = 0;
+    let lastWidth = 0;
     function fit() {
-        scheduled = false;
         const width = document.documentElement.clientWidth;
         if (width <= 0) return;
+        lastWidth = width;
         content.style.zoom = '1';
-        const scale = Math.min(1, width / Math.max(1, content.scrollWidth));
+        const scale = Math.max(0.4, Math.min(1, width / Math.max(1, content.scrollWidth)));
         content.style.zoom = String(scale);
         const height = Math.ceil(Math.max(content.getBoundingClientRect().height, content.scrollHeight * scale));
         if (height > 0 && height !== lastHeight) {
@@ -108,20 +119,16 @@ private struct MailWebView {
             window.webkit.messageHandlers.mailHeight.postMessage(height);
         }
     }
-    function schedule() {
-        if (scheduled) return;
-        scheduled = true;
-        requestAnimationFrame(fit);
-    }
-    const observer = new ResizeObserver(schedule);
-    observer.observe(content);
-    window.addEventListener('resize', schedule);
-    document.addEventListener('toggle', schedule, true);
-    document.addEventListener('load', schedule, true);
-    document.addEventListener('error', schedule, true);
+    window.addEventListener('resize', () => {
+        if (document.documentElement.clientWidth !== lastWidth) fit();
+    });
+    window.addEventListener('load', fit);
+    document.addEventListener('toggle', fit, true);
+    document.addEventListener('load', fit, true);
+    document.addEventListener('error', fit, true);
     document.addEventListener('contextmenu', event => event.preventDefault(), true);
     document.addEventListener('dragstart', event => event.preventDefault(), true);
-    schedule();
+    fit();
     """
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
@@ -133,6 +140,11 @@ private struct MailWebView {
         func update(_ host: MailWebView, in view: WKWebView) {
             onHeight = host.onHeight
             onLink = host.onLink
+            #if os(iOS)
+            view.scrollView.isScrollEnabled = host.scrolls
+            #else
+            (view as? MailWheelWebView)?.scrolls = host.scrolls
+            #endif
             guard document != host.document else { return }
             document = host.document
             initialLoad = true
@@ -173,8 +185,11 @@ private struct MailWebView {
 
 #if os(macOS)
 private final class MailWheelWebView: WKWebView {
+    /// Whether the email is longer than its view: then the wheel is its own.
+    var scrolls = false
+
     override func scrollWheel(with event: NSEvent) {
-        nextResponder?.scrollWheel(with: event)
+        if scrolls { super.scrollWheel(with: event) } else { nextResponder?.scrollWheel(with: event) }
     }
 
     override func menu(for event: NSEvent) -> NSMenu? { nil }

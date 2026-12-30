@@ -28,7 +28,8 @@ title valign width
 _QUOTES = {"gmail_quote", "gmail_quote_container"}
 _UNSAFE_CSS = re.compile(
     r"\b(?:url|expression|(?:-webkit-)?image-set|image|src)\s*\(|"
-    r"\bposition\s*:\s*(?:fixed|(?:-webkit-)?sticky)\b", re.I)
+    r"\bposition\s*:\s*(?:fixed|(?:-webkit-)?sticky)\b|"
+    r"\d\s*(?:[sld]?v(?:h|b|min|max))\b", re.I)          # sized from the view, whose height comes from the page
 _COLOURS = re.compile(r"(?:^|[;{])\s*(?:color|background(?:-[a-z-]+)?)\s*:", re.I)
 _SMALL = re.compile(r"\s*(?:[012](?:\.0*)?|[01]?\.\d+)\s*(?:px)?\s*(?:!important\s*)?", re.I)
 _NUMERIC_REF = re.compile(r"&#(?:(?P<hex>[xX][0-9a-fA-F]+)|(?P<decimal>[0-9]+));?")

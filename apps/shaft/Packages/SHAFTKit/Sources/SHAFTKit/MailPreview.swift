@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 public struct MailPreview: Decodable, Sendable {
     public let account: String
@@ -46,6 +47,7 @@ extension APIError {
 
 /// Brief previews live only here. Opening the sheet always makes a fresh request.
 @MainActor
+@Observable
 public final class MailPreviewCache {
     public static let shared = MailPreviewCache()
 
@@ -59,18 +61,34 @@ public final class MailPreviewCache {
         let expires: ContinuousClock.Instant
     }
 
-    private var entries: [Key: Entry] = [:]
-    private var credential: ServerCredential?
-    private var generation = UUID()
+    @ObservationIgnored private var entries: [Key: Entry] = [:]
+    @ObservationIgnored private var credential: ServerCredential?
+    @ObservationIgnored private var known: [String: String] = [:]
+    private var generations: [String: Int] = [:]
+    private var pairing = 0
 
     private init() {}
 
     public func updatePairing(_ credential: ServerCredential?) {
         guard self.credential != credential else { return }
         entries.removeAll()
+        known.removeAll()
         self.credential = credential
-        generation = UUID()
+        pairing += 1
     }
+
+    /// What the server last said of the mail `instance` may read. When it changes, what was read under the earlier
+    /// access is forgotten, and the boxes and the open email ask again (`generation`).
+    public func access(_ instance: String, _ access: String?) {
+        let now = access ?? ""
+        let before = known.updateValue(now, forKey: instance)
+        guard let before, before != now else { return }
+        entries = entries.filter { $0.key.instance != instance }
+        generations[instance, default: 0] += 1
+    }
+
+    /// Changes when previews of `instance` on screen must be asked for again.
+    public func generation(_ instance: String) -> [Int] { [pairing, generations[instance] ?? 0] }
 
     public func brief(_ instance: String, url: URL, client: APIClient) async throws -> MailPreview {
         try Task.checkCancellation()
@@ -80,10 +98,10 @@ public final class MailPreviewCache {
         entries = entries.filter { $0.value.expires > now }
         if let entry = entries[key] { return entry.preview }
 
-        let generation = generation
+        let generation = generation(instance)
         let preview = try await client.mailPreview(instance, url: url, brief: true)
         try Task.checkCancellation()
-        guard self.generation == generation else { throw CancellationError() }
+        guard self.generation(instance) == generation else { throw CancellationError() }
         if entries.count >= 128, let oldest = entries.min(by: { $0.value.expires < $1.value.expires }) {
             entries.removeValue(forKey: oldest.key)
         }

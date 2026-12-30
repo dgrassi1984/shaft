@@ -5,6 +5,7 @@ import base64
 import binascii
 import html
 import re
+from dataclasses import dataclass
 from email.utils import getaddresses
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -13,6 +14,7 @@ from . import core, google, mail, mail_html
 URL_CHARS = 2048
 ANSWER_BYTES = 2 * 1024 ** 2
 MESSAGE_COUNT = 30
+FETCHES = 50                                     # inline images and body parts Gmail keeps apart: one request each
 _GOOGLE_FAILURES = (google.AccountError, google.ApiError, ValueError, *core.NETWORK_ERRORS)
 
 
@@ -95,7 +97,23 @@ def _inline_parts(parts: list[dict]) -> dict[str, dict]:
     return out
 
 
-def _body(acct: google.Account, msg: dict, limit: int, inline_left: int) -> tuple[dict, int]:
+@dataclass
+class _Budget:
+    """What one answer may still take for the parts inside its messages."""
+    bytes: int = ANSWER_BYTES
+    fetches: int = FETCHES
+
+    def read(self, acct: google.Account, msg: dict, part: dict) -> bytes | None:
+        """The part's bytes; None once the requests are spent."""
+        body = part.get("body") or {}
+        if body.get("attachmentId") and not body.get("data"):
+            if self.fetches <= 0:
+                return None
+            self.fetches -= 1
+        return mail._part_bytes(acct, msg, part)
+
+
+def _body(acct: google.Account, msg: dict, limit: int, budget: _Budget) -> dict:
     parts = list(mail._parts(msg.get("payload") or {}))
     candidates = [p for p in parts if not p.get("filename")]
     bodies = [p for p in candidates if p.get("mimeType") == "text/html" and mail._has_part_data(p)]
@@ -109,7 +127,10 @@ def _body(acct: google.Account, msg: dict, limit: int, inline_left: int) -> tupl
                           and int(body.get("size") or 0) > mail_html.MESSAGE_BYTES):
             cut = True
             break
-        data = mail._part_bytes(acct, msg, part)
+        data = budget.read(acct, msg, part)
+        if data is None:
+            cut = True
+            break
         try:
             texts.append(data.decode(mail._charset(part), errors="replace"))
         except (LookupError, UnicodeError):
@@ -122,18 +143,20 @@ def _body(acct: google.Account, msg: dict, limit: int, inline_left: int) -> tupl
         cache: dict[str, tuple[str, int] | None] = {}
 
         def resolve(cid: str) -> str | None:
-            nonlocal inline_left, cut
+            nonlocal cut
             image = images.get(cid)
             if image is None:
                 return None
             # A data URL needs four bytes per three image bytes, before the surrounding HTML.
-            cap = min(inline_left, limit * 3 // 4)
+            cap = min(budget.bytes, limit * 3 // 4)
             if cap <= 0 or int((image.get("body") or {}).get("size") or 0) > cap:
                 cut = True
                 return None
             if cid not in cache:
                 try:
-                    data = mail._part_bytes(acct, msg, image)
+                    data = budget.read(acct, msg, image)
+                    if data is None:
+                        cut, data = True, b""
                 except google.ApiError as e:
                     if e.status != 404:
                         raise
@@ -153,7 +176,7 @@ def _body(acct: google.Account, msg: dict, limit: int, inline_left: int) -> tupl
             if size > cap:
                 cut = True
                 return None
-            inline_left -= size
+            budget.bytes -= size
             return f"data:{image['mimeType']};base64,{encoded}"
 
         text, styled, remote, html_cut = mail_html.sanitize(text, resolve, limit=limit)
@@ -164,14 +187,14 @@ def _body(acct: google.Account, msg: dict, limit: int, inline_left: int) -> tupl
                 if not any(mail._has_part_data(p) for p in plain["payload"]["parts"]):
                     summary = html.unescape(msg["snippet"]).encode()[:limit].decode(errors="ignore")
                     return {"html": None, "text": summary, "styled": False, "remote_images": False,
-                            "cut": True}, inline_left
-                return _body(acct, plain, limit, inline_left)
+                            "cut": True}
+                return _body(acct, plain, limit, budget)
     else:
         raw = text[:limit].encode("utf-8", errors="replace")
         cut |= len(text) > limit or len(raw) > limit
         text = raw[:limit].decode("utf-8", errors="ignore")
     return {"html": text if is_html else None, "text": None if is_html else text,
-            "styled": styled, "remote_images": remote, "cut": cut}, inline_left
+            "styled": styled, "remote_images": remote, "cut": cut}
 
 
 def _preview(acct: google.Account, address: str, tid: str, msgs: list[dict], key: str, brief: bool) -> dict:
@@ -190,13 +213,13 @@ def _preview(acct: google.Account, address: str, tid: str, msgs: list[dict], key
         selected = [msg for msg in selected if msg["id"] == target]
 
     result = {}
-    left = inline_left = ANSWER_BYTES
+    left, budget = ANSWER_BYTES, _Budget()
     # Allocate body space to the target first, then to the newest messages. Return them oldest first.
     for msg in sorted(reversed(selected), key=lambda msg: msg["id"] != target):
         mid = msg["id"]
         fields = {"html": None, "text": None, "styled": False, "remote_images": False, "cut": False}
         if not brief:
-            fields, inline_left = _body(acct, msg, min(left, mail_html.MESSAGE_BYTES), inline_left)
+            fields = _body(acct, msg, min(left, mail_html.MESSAGE_BYTES), budget)
             left -= len((fields["html"] or fields["text"] or "").encode("utf-8"))
         result[mid] = {"id": mid, "from": senders[mid], "to": mail.header(msg, "To"), "cc": mail.header(msg, "Cc"),
                        "date": mail._date(msg).astimezone().isoformat(timespec="seconds"), "mine": mid in mine,

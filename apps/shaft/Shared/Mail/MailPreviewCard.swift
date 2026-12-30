@@ -9,6 +9,8 @@ struct MailPreviewCard: View {
     @Environment(FilePreview.self) private var preview: FilePreview?
     @Environment(\.openURL) private var openURL
     @State private var state: LoadState = .loading
+    /// The access what is shown was read under.
+    @State private var loaded: [Int] = []
 
     private enum LoadState {
         case loading
@@ -47,7 +49,10 @@ struct MailPreviewCard: View {
             }
         }
         .environment(\.openURL, OpenURLAction { _ in .systemAction })
-        .task(id: ObjectIdentifier(client)) { await load() }
+        .task(id: MailPreviewCache.shared.generation(instance)) {
+            if loaded != MailPreviewCache.shared.generation(instance) { state = .loading }
+            await load()
+        }
     }
 
     /// As tall as the card it stands for: the feed must not move when the email arrives, or does not.
@@ -100,6 +105,7 @@ struct MailPreviewCard: View {
 
     private func load() async {
         if case .ready = state {} else { state = .loading }
+        loaded = MailPreviewCache.shared.generation(instance)
         do {
             let mail = try await MailPreviewCache.shared.brief(instance, url: box.url, client: client)
             guard !Task.isCancelled else { return }

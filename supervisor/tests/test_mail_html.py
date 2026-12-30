@@ -55,6 +55,16 @@ class MailHTMLTest(unittest.TestCase):
         self.assertNotIn("rl(", self.clean("<style>p{background:u/**/rl(https://e.example/x)}</style>")[0].replace("u rl(", ""))
         self.assertTrue(styled)
 
+    def test_nothing_is_sized_from_the_height_of_the_view(self):
+        """The app's view takes its height from the page: 100vh made both grow without end."""
+        for unit in ("vh", "svh", "lvh", "dvh", "vmin", "vmax", "vb"):
+            clean, *_ = self.clean(f'<style>p{{min-height:100{unit};margin:1px}}</style>'
+                                   f'<p style="height:calc(100{unit} - 1px);padding:2px">x</p>')
+            self.assertNotIn(unit, clean)
+            self.assertIn("margin:1px", clean)
+            self.assertIn("padding:2px", clean)
+        self.assertIn("max-width:100vw", self.clean('<p style="max-width:100vw">x</p>')[0])
+
     def test_css_and_style_breakout(self):
         clean, styled, remote, _ = self.clean('''
             <style>@import "https://example.com/import";

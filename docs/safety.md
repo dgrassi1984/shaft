@@ -166,7 +166,9 @@ out of the run (and logged), and battery exams never get any.
 the supervisor, which enforces the label on every call (see [integrations](integrations.md)).
 Chat email previews check the same mail grants and thread visibility on every request. The server reads from Gmail
 without marking mail read and keeps preview content in memory. It sanitizes email HTML before returning it to the app.
-The app blocks remote images until the operator asks to show them.
+The app blocks remote images until the operator asks to show them. When the mail an instance may read changes, on any
+device, the server says so in the chat it sends (`mail_access`): within seconds the apps connected to it drop the
+previews they hold in memory, and the boxes and the open email are asked for again under the new access.
 
 `shaft mail <name> grant-draft <alias> <label>` adds `mail_draft`, `mail_drafts` and `mail_draft_update`. It also lets the
 instance find and read unsent drafts in its reach, including drafts written by the operator. A draft grant on
