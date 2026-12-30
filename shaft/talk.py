@@ -405,10 +405,17 @@ def _app_rules(request: dict, held: dict | None) -> tuple[str, str]:
 FRESH_S = 20    # a kept prompt that `prepare` checked this recently is taken as it is by the one reply after it
 
 
-TONE_MARK = re.compile(r"\[[ \t]*ton[eo][ \t]*:[^\]\n]{0,30}\] ?", re.IGNORECASE)   # prompts.TONE_NOTE: how, not what I said
+# prompts.TONE_NOTE: how I said it, not what I said. Taken out as supervisor/tones.py does for the app, the space after a mark
+# with it; capture 1 is a mark with no space on either side.
+_MARK = (r"\[[ \t]*(?:ton[eo][ \t]*:[^\]\n]{0,30}|paus[ea](?:[ \t]*:[^\]\n]{0,30}|[ \t]+(?:short|long|corta|breve|lunga))?[ \t]*)\]")
+TONE_MARK = re.compile(rf"(?<!\S)(?:{_MARK}[ \t]*)+|(?<=[^\W_])((?:{_MARK})+)(?=[^\W_])|{_MARK}", re.IGNORECASE)
 # Nor the word I leant on, between asterisks outside code (as supervisor/tones.py); capture 1 is what stays.
 LEANT = re.compile(r"((`{3,}|~{3,}).*?(?:\2|\Z)|(`{1,2})(?!`)[^\n]*?(?<!`)\3(?!`))|"
                    r"(?<![^\s(\[\"“«'’])\*([^\W\d_](?:[^*\n`]{0,38}[^\W_])?)\*(?![\w*])", re.DOTALL)
+
+
+def unmarked(text: str) -> str:
+    return TONE_MARK.sub(lambda m: " " if m[1] else "", text)
 
 
 OPERATORS = {"drive", "corrections"}   # of prompts.sources: what the operator wants of me, never left out of a prompt
@@ -627,7 +634,7 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
             _lost(held, "reopened_after_changes")
     if reply is not None:
         archive_read_inbox(state, toolbox.log[log_start:])
-        said = TONE_MARK.sub("", reply.content or "") if voice else reply.content
+        said = unmarked(reply.content or "") if voice else reply.content
         if voice and request.get("tones") is True:
             said = LEANT.sub(lambda m: m[1] or m[4], said)
         state.append_episode({"kind": "talk", "talk_id": talk_id, "role": "assistant", "content": said,
