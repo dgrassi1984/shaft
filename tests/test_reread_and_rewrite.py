@@ -33,14 +33,18 @@ class RereadAndRewriteTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(mock.patch.object(background, "overlapped", return_value=True))   # another run was at work
 
-    def work(self, path, *answers):
+    def work(self, path, *answers, first=OLD, then=EDITED, prompt=False):
         """Run a cycle whose model gives these answers: lists of calls, each (tool, arguments), or "edit" where a
         reply edits the file. A tuple of lists is one answer handed over call by call, as a script's calls are."""
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.file = root / path
         self.file.parent.mkdir(parents=True)
-        self.file.write_text(OLD)
+        self.file.write_text(first)
+        (root / "memory").mkdir(exist_ok=True)
+        (root / "memory" / "journal.md").write_text("## 2026-01-02 10:00 — Live cycle\n\nPainted.\n")
         self.box = Toolbox(root)
+        if prompt:                # my prompt shows the file as it is now
+            self.box.saw_mind()
         steps = []
         for answer in answers:
             parts = answer if isinstance(answer, tuple) else (answer,)
@@ -49,7 +53,7 @@ class RereadAndRewriteTest(unittest.TestCase):
         def call(messages, tools=None):
             while steps and steps[0][0] == "edit":
                 steps.pop(0)
-                self.file.write_text(EDITED)
+                self.file.write_text(then)
             if not steps:
                 return Reply("done")
             calls, goes_on = steps.pop(0)
@@ -276,13 +280,81 @@ class RereadAndRewriteTest(unittest.TestCase):
         results = self.work(NOTES[1], [read], [other], "edit", [read, page])
         self.assertEqual(results[-1], EDITED[5:])
 
-    def test_my_personality(self):
-        path = "self/personality.md"
-        read, other, _ = self.calls(path)
-        change = ("update_personality", {"layer": "tone", "text": "- plain words"})
-        results = self.work(path, [read], [other], "edit", [read, change], [read])
-        self.assertTrue(results[-2].startswith("ERROR: not written. "), results[-2])
-        self.assertEqual(self.file.read_text(), EDITED)
+    MIND = (   # a file my prompt shows, what a reply adds to it, the tool that rewrites it: from the old text, from the new
+        ("memory/facts.md", "# Facts I have learned\n\n- [2026-01-02 10:00] the shed is red\n", "- [2026-01-02 10:05] the lock sticks\n",
+         ("rewrite_facts", {"facts": "- [2026-01-02 10:00] the shed is dark red"}),
+         ("rewrite_facts", {"facts": "- [2026-01-02 10:00] the shed is dark red\n- [2026-01-02 10:05] the lock sticks"})),
+        ("self/self.md", "# Me\n\n" + "I look after a shed and what is in it. " * 12 + "\n", "The lock sticks.\n",
+         ("update_self_model", {"text": "# Me\n\n" + "I look after a red shed and what is in it. " * 12}),
+         ("update_self_model", {"text": "# Me\n\n" + "I look after a red shed and what is in it. " * 12 + "\nThe lock sticks."})),
+        ("self/personality.md", "# Personality\n\n## Core\n\n- calm [2026-01-02 10:00]\n", "- the lock sticks [2026-01-02 10:00]\n",
+         ("update_personality", {"layer": "core", "text": "- calm, and tidy [2026-01-02 10:00]"}),
+         ("update_personality", {"layer": "core", "text": "- calm, and tidy [2026-01-02 10:00]\n- the lock sticks [2026-01-02 10:00]"})),
+    )
+
+    def test_what_my_prompt_shows_is_not_rewritten_from_an_older_version(self):
+        for path, first, added, stale, merged in self.MIND:
+            read = ("read_file", {"path": path})
+            for step in ([stale], [read, stale], ([read], [stale])):          # without a read, with one at once, in a script
+                with self.subTest(path, step=step):
+                    results = self.work(path, "edit", step, first=first, then=first + added, prompt=True)
+                    self.assertTrue(results[-1].startswith("ERROR: not written. "), results[-1])
+                    self.assertEqual(self.file.read_text(), first + added)
+            for steps in ([[read, stale], [merged]], [[merged], [read], [merged]]):
+                with self.subTest(path, then=len(steps)):
+                    results = self.work(path, "edit", *steps, first=first, then=first + added, prompt=True)
+                    self.assertFalse(results[-1].startswith("ERROR"), results[-1])
+                    self.assertIn("lock sticks", self.file.read_text())
+
+    def test_my_own_change_of_what_my_prompt_shows_is_no_other_runs(self):
+        for path, first, _, stale, merged in self.MIND:
+            read = ("read_file", {"path": path})
+            for steps in ([[merged], [stale]], [[read, merged], [stale]], [[merged, stale]]):
+                with self.subTest(path, steps=len(steps)):
+                    results = self.work(path, *steps, first=first, prompt=True)
+                    self.assertFalse(results[-1].startswith("ERROR"), results[-1])
+
+    def test_what_i_add_to_a_version_just_read_is_mine(self):
+        path, first, added, _, merged = self.MIND[0]
+        fact = ("remember", {"fact": "the roof leaks", "source": "inferred"})
+        results = self.work(path, "edit", [("read_file", {"path": path}), fact], [merged], first=first, then=first + added, prompt=True)
+        self.assertFalse(results[-1].startswith("ERROR"), results[-1])
+
+    def test_a_personality_kept_elsewhere(self):
+        """self/personality.md may be a link: read_file and the check know the file it leads to."""
+        path, first, added, stale, _ = self.MIND[2]
+        self.work(path, first=first)
+        real = self.file.with_name("kept.md")
+        self.file.rename(real)
+        self.file.symlink_to(real)
+        self.box.saw_mind()
+        real.write_text(first + added)
+        self.assertTrue(self.box.run(stale[0], json.dumps(stale[1])).startswith("ERROR: not written. "))
+
+    def test_a_sleep_that_waited_for_a_conversation(self):
+        """It goes on with the prompt it had: what the conversation wrote meanwhile is not in it."""
+        path, first, added, stale, merged = self.MIND[0]
+        for retire in (False, True):
+            with self.subTest(retire=retire):
+                self.work(path, first=first + added if retire else first)
+                sleep, state = importlib.import_module("shaft.sleep"), importlib.import_module("shaft.state")
+                boxes = []
+
+                def run(client, messages, box, **_):
+                    boxes.append(box)
+                    box.paused_at = agent.time.time_ns()
+                    if retire:         # a change of its own
+                        self.retired = box.run("retire_fact", json.dumps({"fact": "2026-01-02 10:00", "evidence": "operator"}))
+                        self.assertNotIn("the shed is red", self.file.read_text(), self.retired)
+                    else:
+                        self.file.write_text(first + added)
+                    self.result = box.run(stale[0], json.dumps(stale[1]))
+                    raise RuntimeError("far enough")
+                config = importlib.import_module("shaft.config")
+                with mock.patch.object(background, "overlapped", return_value=False), mock.patch.object(sleep.agent, "run", run), \
+                        self.assertRaisesRegex(RuntimeError, "far enough"):
+                    sleep.run(config.load(self.box.root, {"LLM_BASE_URL": "http://127.0.0.1:1/v1", "LLM_MODEL": "none"}), state.State(self.box.root), mock.Mock())
+                self.assertEqual(self.result.startswith("ERROR: not written. "), not retire, self.result)
 
 
 if __name__ == "__main__":

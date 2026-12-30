@@ -5,6 +5,7 @@ Every tool takes JSON arguments and returns text. A failing tool returns
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -193,7 +194,7 @@ MIND_WRITES = frozenset({"write_file", "append_file", "remember", "retire_fact",
                          "update_self_model", "update_personality", "commit_to"})
 
 
-WHOLE_IN_PROMPT = ("memory/facts.md", "self/self.md")
+WHOLE_IN_PROMPT = ("memory/facts.md", "self/self.md", "self/personality.md")
 
 
 def completed(entries: list[dict], plugins: dict) -> list[str]:
@@ -384,13 +385,8 @@ class Toolbox:
         builtin = getattr(self, f"_t_{name}", None)
         if builtin and name in {t["function"]["name"] for t in self._builtins()}:
             if name in MIND_WRITES:     # in line with my other replies' writes (state.mind_lock)
-                from .state import mind_lock
-                with mind_lock(self.root):
-                    seen = {p: d for p, d in self.mind_now().items() if self.docs_seen.get(p) == d}
-                    try:
-                        return builtin(**args)
-                    finally:                       # a change of my own is no other run's
-                        self.docs_seen.update({p: d for p, d in self.mind_now().items() if p in seen})
+                with self.my_change():
+                    return builtin(**args)
             return builtin(**args)
         if name in self.plugins:
             return self._run_plugin(name, args)
@@ -514,9 +510,24 @@ class Toolbox:
         """A document the operator may edit too (notes/docs/)."""
         return target.is_relative_to(self.root) and target.relative_to(self.root).parts[:2] == DOCS_DIR
 
+    @contextlib.contextmanager
+    def my_change(self):
+        """Around a write of mine to them: a version I knew, or read in this answer, becomes the one I leave."""
+        from .state import mind_lock
+        with mind_lock(self.root):
+            before = self.mind_now()
+            try:
+                yield
+            finally:
+                for path, digest in self.mind_now().items():
+                    if self.docs_seen.get(path) == before[path]:
+                        self.docs_seen[path] = digest
+                    if path in self.just_read and self.just_read[path][0] == before[path]:
+                        self.just_read[path] = (digest, self.just_read[path][1])
+
     def mind_now(self) -> dict[str, str]:
         """The digests of the files my prompt shows and a tool of mine rewrites whole ("": no such file)."""
-        paths = [self.root / rel for rel in WHOLE_IN_PROMPT]
+        paths = [(self.root / rel).resolve() for rel in WHOLE_IN_PROMPT]      # as read_file knows them
         return {str(p): hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else "" for p in paths}
 
     def saw_mind(self, digests: dict[str, str] | None = None, at: int | None = None) -> None:
@@ -525,15 +536,17 @@ class Toolbox:
         at = time.time_ns() if at is None else at
         for path, digest in (self.mind_now() if digests is None else digests).items():
             self.docs_seen[path], self.read_at[path] = digest, at
+            self.just_read.pop(path, None)
 
     def _moved_beside(self, target: Path, path: str) -> str | None:
         """Why this file, not a document, may not be rewritten now: I read it, and another run of mine changed it since."""
+        target = target.resolve()
         key = str(target)
         seen = self.docs_seen.get(key)
         if (seen is None and key not in self.just_read) or not target.is_file() \
                 or seen == hashlib.sha256(target.read_bytes()).hexdigest():
             return None
-        since = self.read_at.get(key, 0) if seen else self.began     # first read beside this write: chosen from my prompt
+        since = self.read_at.get(key, 0) if seen is not None else self.began     # first read beside this write: chosen from my prompt
         if self.paused_at < since and not background.overlapped(self.root, since):
             return None
         return (f"ERROR: not written. {path} changed since I last read it, by another run of mine. "
@@ -885,14 +898,8 @@ class Toolbox:
                                self.commit_source, clock.now())
 
     def _t_update_personality(self, layer: str, text: str) -> str:
-        path = (self.root / "self" / "personality.md").resolve()      # as read_file knows it
-        if moved := self._moved_beside(path, "self/personality.md"):
-            return moved
-        result = personality.update(self.root, layer, text)
-        if not result.startswith("ERROR") and (str(path) in self.docs_seen or str(path) in self.just_read):
-            self.docs_seen[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()      # my own change is no other run's
-            self.just_read.pop(str(path), None)
-        return result
+        return (self._moved_beside(self.root / "self" / "personality.md", "self/personality.md")
+                or personality.update(self.root, layer, text))
 
     def _run_plugin(self, name: str, args: dict) -> str:
         # SHAFT_PYTHON: my own environment's interpreter (.venv/), set by the supervisor; I run on the system one.
