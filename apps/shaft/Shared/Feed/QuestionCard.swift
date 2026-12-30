@@ -18,6 +18,11 @@ struct QuestionCard: View {
 
     private var otherText: String { usesOther ? other.trimmingCharacters(in: .whitespacesAndNewlines) : "" }
 
+    private var canSend: Bool {
+        !finishing && (dictation.hasPendingAudio ||
+            QuestionAnswers.valid(picked: picked.sorted(), other: otherText, choices: choices))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s8) {
             if let answer = message.answer ?? pending?.answer {
@@ -69,6 +74,7 @@ struct QuestionCard: View {
                     HStack(alignment: .bottom, spacing: Design.Space.s4) {
                         TextField("Your answer", text: $other, axis: .vertical)
                             .textFieldStyle(.plain)
+                            .returnSends(submit)
                             .font(.body)
                             .frame(minHeight: DictateButton.compactSide)      // one line centred on 🎙
                             .accessibilityLabel("Other answer")
@@ -77,26 +83,27 @@ struct QuestionCard: View {
                     .padding(Design.Space.s8)
                     .background(Color.canvas, in: RoundedRectangle(cornerRadius: Design.Radius.card))
                 }
-                Button("Send") {
-                    guard let file = message.file else { return }
-                    guard !finishing else { return }
-                    finishing = true
-                    Task {
-                        defer { finishing = false }
-                        guard await dictation.finishForSend(timeout: .seconds(4)),
-                              QuestionAnswers.valid(picked: picked.sorted(), other: otherText, choices: choices)
-                        else { return }
-                        await screen.chat.answerQuestion(file: file, picked: picked.sorted(),
-                                                         other: otherText.isEmpty ? nil : otherText)
-                    }
-                }
-                .buttonStyle(CompactAccentButton())
-                .disabled(finishing || (!dictation.hasPendingAudio && !QuestionAnswers.valid(picked: picked.sorted(), other: otherText, choices: choices)))
+                Button("Send", action: submit)
+                    .buttonStyle(CompactAccentButton())
+                    .disabled(!canSend)
             } else {
                 Text("No longer waiting for an answer.").font(.callout).foregroundStyle(Color.textSecondary)
             }
         }
         .disabled(finishing)
+    }
+
+    private func submit() {
+        guard let file = message.file, canSend else { return }
+        finishing = true
+        Task {
+            defer { finishing = false }
+            guard await dictation.finishForSend(timeout: .seconds(4)),
+                  QuestionAnswers.valid(picked: picked.sorted(), other: otherText, choices: choices)
+            else { return }
+            await screen.chat.answerQuestion(file: file, picked: picked.sorted(),
+                                             other: otherText.isEmpty ? nil : otherText)
+        }
     }
 
     private func option(_ label: String, detail: String?, selected: Bool, action: @escaping () -> Void) -> some View {

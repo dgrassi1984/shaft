@@ -1,6 +1,8 @@
 import SHAFTKit
 import SwiftUI
-#if canImport(UIKit)
+#if os(macOS)
+import AppKit
+#elseif os(iOS)
 import UIKit
 #endif
 
@@ -14,7 +16,69 @@ enum ComposerKey {
     case queue
 }
 
+enum FieldReturnAction: Equatable {
+    case send, newLine, queue, pass
+
+    static func resolve(modifiers: EventModifiers, composing: Bool) -> Self {
+        if composing { return .pass }
+        if modifiers.contains(.command) { return .queue }
+        #if os(iOS)
+        if modifiers.contains(.control) { return .queue }
+        #endif
+        if modifiers.contains(.shift) || modifiers.contains(.option) { return .newLine }
+        return .send
+    }
+}
+
+extension View {
+    /// The on-screen keyboard still inserts a new line.
+    @MainActor
+    func returnSends(_ send: @escaping () -> Void, queue: (() -> Void)? = nil) -> some View {
+        // Keypad Enter arrives as U+0003.
+        onKeyPress(keys: [.return, "\u{3}"], phases: .down) { press in
+            #if os(macOS)
+            let editor = (NSApp.currentEvent?.window ?? NSApp.keyWindow)?.firstResponder as? NSTextView
+            let composing = editor?.hasMarkedText() ?? false
+            #elseif os(iOS)
+            let probe = ReturnFieldResponderProbe()
+            UIApplication.shared.sendAction(#selector(UIResponder.captureReturnFieldResponder(_:)),
+                                            to: nil, from: probe, for: nil)
+            let editor = probe.editor
+            let composing = editor?.markedTextRange != nil
+            #endif
+
+            switch FieldReturnAction.resolve(modifiers: press.modifiers, composing: composing) {
+            case .pass:
+                return .ignored
+            case .queue:
+                guard let queue else { return .ignored }
+                queue()
+            case .send:
+                send()
+            case .newLine:
+                guard let editor else { return .ignored }
+                #if os(macOS)
+                editor.insertNewlineIgnoringFieldEditor(nil)
+                #elseif os(iOS)
+                editor.insertText("\n")
+                #endif
+            }
+            return .handled
+        }
+    }
+}
+
 #if os(iOS)
+
+private final class ReturnFieldResponderProbe: NSObject {
+    var editor: (any UITextInput)?
+}
+
+extension UIResponder {
+    @objc fileprivate func captureReturnFieldResponder(_ probe: ReturnFieldResponderProbe) {
+        probe.editor = self as? any UITextInput
+    }
+}
 
 /// The composer's main field. The keyboard rules of the PWA: on the on-screen keyboard Return is a new line and the
 /// Send arrow sends; on a hardware keyboard Return sends (after its autocorrection), Shift- or Option-Return is a new
