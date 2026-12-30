@@ -1293,6 +1293,18 @@ test('deleting a reference deletes its note and renumbers the rest; undo brings 
   assert.equal(output(editor), noted);
 }));
 
+test('a note shared by two references goes only with the last one', () => {
+  const shared = 'One[^a] two[^a] three[^b].\n\n[^a]: Alpha.\n\n[^b]: Beta.\n';
+  return edit(shared, (editor, view) => {
+    removeReference(view, 0);
+    assert.equal(output(editor), shared.replace('One[^a]', 'One'));
+    assert.deepEqual(shownNotes(view), ['1.Alpha.', '2.Beta.']);
+    removeReference(view, 0);
+    assert.equal(output(editor), 'One two three[^b].\n\n[^b]: Beta.\n');
+    assert.deepEqual(shownNotes(view), ['1.Beta.']);
+  });
+});
+
 test('a reference cut and pasted elsewhere keeps its note, in its new order', () => edit(noted, (editor, view) => {
   const { node } = footnotes(view.state.doc).references[0];
   removeReference(view, 0);

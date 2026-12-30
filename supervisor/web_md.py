@@ -269,12 +269,13 @@ def _points(text: str, references: dict[str, str]) -> tuple[str, list[str]] | No
     return (lead, items) if lead[:-1].strip() and all(items) else None
 
 
-def plain(text: str, page: bool = False) -> str:
+def plain(text: str, page: bool = False, source: str = "") -> str:
     """One line of Markdown as the page shows its text: what an anchor quoting the rendered document must match. The
     line's block syntax goes as the page drops it (a quote's >, a heading's #, a list marker; a task box is its ☐ or
     ☑; a table row's cells are tab-separated, as comments.js walks a table), then its inline Markdown. `page`: a line
     of points (points()) as the page lays it out too, its lead and each point on a line of its own, as comments.js
-    walks a list; without it the line stays one line of text (a rail entry, the terminal panel)."""
+    walks a list; without it the line stays one line of text (a rail entry, the terminal panel). `source`: the text
+    the line is from. Only a footnote with a note there is dropped; any other [^x] is text."""
     line = clean(str(text)).replace(OPEN, "").replace(CLOSE, "")
     indented = line.startswith(("    ", "\t"))
     line = line.strip()
@@ -287,12 +288,13 @@ def plain(text: str, page: bool = False) -> str:
         if t := _TASK.match(line):
             line = ("☑ " if t[1] != " " else "☐ ") + line[t.end():]
     elif line.startswith("|") or line.endswith("|"):
-        return "\t".join(plain(cell) for cell in _cells(line))
-    if "[^" in line and not indented:
+        return "\t".join(plain(cell, source=source) for cell in _cells(line))
+    if "[^" in line and not indented and (noted := _noted(source)):
         marker = _FN_DEF.match(line)
-        if marker:
+        if marker and marker[1].casefold() in noted:
             line = line[marker.end():].lstrip(" \t")
-        line = _replace_spans(line, ((start, end, "") for start, end, _ in _inline_footnotes(line)))
+        line = _replace_spans(line, ((start, end, "") for start, end, label in _inline_footnotes(line)
+                                     if label.casefold() in noted))
     if page and (dotted := points(line)):
         return "\n".join(plain(part) for part in [dotted[0], *dotted[1]])
     return html.unescape(re.sub(r"<[^>]*>", "", inline(line)))
@@ -301,8 +303,19 @@ def plain(text: str, page: bool = False) -> str:
 def first_line(text: str, quotes: bool = True) -> str:
     """The first line of a text as the page shows it (plain): a line of a list, a rail entry, a push. A fence's
     marker, a rule and a table's separator row are not text; `quotes=False` skips quoted lines too (the operator's
-    quote of what they answer is not their message)."""
-    for line in _text_lines(str(text).splitlines()):
+    quote of what they answer is not their message). A footnote's number is not text either; where there is nothing
+    else, its note is."""
+    text = str(text)
+    if "[^" in text:
+        body, notes = footnotes(_source(text))
+        for part in (body, *notes) if notes else ():
+            if shown := _first_line(_FN_MARK.sub("", part), quotes):
+                return shown
+    return _first_line(text, quotes)
+
+
+def _first_line(text: str, quotes: bool) -> str:
+    for line in _text_lines(text.splitlines()):
         if not line.strip() or _FENCE.match(line) or _HR.match(line) or _TABLE_SEP.match(line) and "-" in line:
             continue
         if not quotes and _QUOTE.match(line):
@@ -587,6 +600,13 @@ def _scan_footnotes(lines: list[tuple[int, str, int]], definitions: bool = True
         i += 1
     flush()
     return notes, refs
+
+
+def _noted(text: str) -> set[str]:
+    """The labels that have a note in this text."""
+    if "[^" not in text:
+        return set()
+    return {note.label.casefold() for note in _scan_footnotes(_footnote_lines(_source(text)))[0]}
 
 
 def footnotes(text: str) -> tuple[str, list[str]]:
