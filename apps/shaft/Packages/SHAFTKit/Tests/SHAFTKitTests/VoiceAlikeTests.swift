@@ -92,6 +92,25 @@ struct VoiceAlikeTests {
         #expect(turn.state == .speaking)
     }
 
+    /// Bug found in review: with nothing to end the wait, the speech stayed held for ever.
+    @Test func autoSendSwitchedOffDoesNotLeaveItHeld() {
+        var turn = speaking()
+        _ = turn.handle(heard("hai la visione", 3.4...4.8, final: true))
+        #expect(turn.handle(.autoSend(false, at: 5.3)).contains(.stopSpeaking))
+        #expect(turn.handle(.submit(at: 7)).contains(.send(text: "visione")))
+    }
+
+    /// Bug found in review: a "stop" whose final result the reset took away was sent as a message.
+    @Test func aStopBeforeACaptureResetStopsIt() {
+        var turn = speaking()
+        _ = turn.handle(heard("hai la visione kon", 3.4...5))
+        _ = turn.handle(heard("stop", 3.4...5.4))
+        var actions = turn.handle(.captureReset)
+        #expect(actions.contains(.stopSpeaking) && actions.contains(.stopReply))
+        actions += ticks(&turn, 5.9, 10)
+        #expect(!actions.contains { if case .sendAddition = $0 { true } else if case .send = $0 { true } else { false } })
+    }
+
     /// A day, a number, a word people interrupt with, or a word that sounds like none of its own: yours, as before.
     @Test(arguments: ["gruppo alle otto", "hai la riunione martedì", "hai la riunione aspetta", "hai la spostala"])
     func whatSaysSomethingElseStopsIt(text: String) {

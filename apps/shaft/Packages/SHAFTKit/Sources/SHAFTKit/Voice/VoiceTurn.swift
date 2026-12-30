@@ -269,6 +269,7 @@ public struct VoiceTurn: Sendable {
                     out.append(.holdSpeaking(false))
                 }
             }
+            if unsureSince != nil, Self.isStopWord(heard.live) { stop(at: lastAt) }
             if doubt != nil {                             // no more of it will be heard: a word is yours, a noise is not
                 if Self.isStopWord(heard.live) { itWasStop(at: lastAt) }
                 else if isTakenForNoise { goOn(at: lastAt) }
@@ -378,8 +379,9 @@ public struct VoiceTurn: Sendable {
             heard.interrupting = true
             heard.lastSpeechAt = at
             startAdding(at: at)
-        case .autoSend(let on, _):
+        case .autoSend(let on, let at):
             autoSend = on              // the next tick ends a turn already paused long enough
+            if !on { itWasYouAfterAll(at: at) }       // no pause would end the wait
         case .replyStopped(let id, let at):
             doneReplies.insert(id)
             if reply.id == id, reply.running {
