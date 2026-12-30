@@ -441,6 +441,21 @@ class AtMacTest(unittest.TestCase):
         for file in files:
             self.assertEqual(sum(file in text for text in texts), 1, file)
 
+    def test_a_message_alone_in_the_last_part_of_a_summary_arrives_in_full_with_its_reply_link(self):
+        from supervisor import presence
+        files = [f"{i:02d}-{'x' * 180}.md" for i in range(15)]
+        for file in [*files, "last.md"]:
+            self.row(file, "telegram", when_at_mac=True)
+        with mock.patch.object(presence, "state", return_value={"at_mac": "yes"}), \
+                mock.patch.object(telegram, "split_markdown",
+                                  side_effect=lambda text: ["one"] if text.count("\n") <= 16 else ["one", "two"]):
+            self.assertEqual(telegram.forward_new({"example": "fake"}), 2)
+            self.assertEqual(telegram.forward_new({"example": "fake"}), 0)
+        summary, single = (call.args[2] for call in self.tg_send.call_args_list)
+        self.assertIn("15 messages waited for you", summary)
+        self.assertEqual(single, "last.md\nSecond line")
+        self.assertEqual(self.tg_state["replies"], {"example:456": "last.md"})
+
     def test_transient_telegram_failure_retries_only_the_failed_sender(self):
         from supervisor import presence
         self.row("first.md", "telegram", when_at_mac=True)

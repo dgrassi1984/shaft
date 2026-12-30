@@ -243,7 +243,7 @@ def _fitting(channel: str, rows: list[dict], fits) -> list[list[dict]]:
 
 def release_at_mac(channel, one, many, now=None, *, eligible=None, fits=None) -> int:
     """Claim each due group before sending, as in digest. A callback can raise MacAlertRefused. With `fits(event)`,
-    a summary too long for one message goes out as several, each claimed alone."""
+    a summary too long for one message goes out as several, each claimed alone; a row alone in its part goes in full."""
     from . import messages, presence, receipts
 
     now = now or datetime.now()

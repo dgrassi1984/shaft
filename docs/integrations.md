@@ -129,6 +129,7 @@ the question's text and not its choices. Other messages are grouped
 into one web summary or one Telegram summary per sender, sent by that sender's bot. Telegram has no silent copy.
 A single waiting message arrives there in full. A Telegram summary includes the first line of each message,
 and one too long for a single Telegram message is split into several that are sent and retried separately.
+A message left alone in its part arrives in full, like a single waiting message.
 A long text that fails after Telegram confirmed its first part is not sent again.
 The full messages are already in SHAFT's inbox.
 
