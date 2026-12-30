@@ -1278,7 +1278,10 @@ def _launch(name: str, root: Path, kind: str, agent_args: list[str], budget: int
             raise RunRefused(str(e)) from None
     if localmodel.is_service(picked.get("LLM_BASE_URL") or instance_config(name).get("LLM_BASE_URL", "")):
         localmodel.ensure(f"{name}'s {kind}")   # it runs only while used (localmodel.py)
-    broker = Broker(name, PROJECT, secrets_env(), SUP_DIR / "broker.log", max_calls=BROKER_MAX_CALLS)
+    try:
+        broker = Broker(name, PROJECT, secrets_env(), SUP_DIR / "broker.log", max_calls=BROKER_MAX_CALLS)
+    except ValueError as e:                      # core.tool_access: never started with every tool switched on instead
+        raise RunRefused(str(e)) from None
     broker.talk_id = talk_id
     broker.run_kind = kind
     broker.run_started = datetime.now().isoformat(timespec="seconds")
@@ -2685,11 +2688,14 @@ def _commit_outside_drive(name: str, root: Path) -> None:
     log(f"{name}: committed drive.md changed by the operator")
 
 
-def _access(name: str) -> tuple:
-    """What the operator lets the instance use, as a launch takes it: his settings for it (tools off, shared folders,
-    grants) and the supervisor's credentials. The broker and the sandbox profile read them once, when the process
-    starts. The settings are compared whole: one that needs no new process costs a start, a missed one is access."""
-    return core._tool_settings(name), secrets_env()
+def _access(name: str) -> tuple | None:
+    """What a process started now would keep of what the operator lets the instance use: the supervisor's credentials,
+    the tools switched off, the shared folders (Broker.access). None when that cannot be read: never equal, so a kept
+    process ends, and the launch of the next one says why."""
+    try:
+        return secrets_env(), *core.tool_access(name)
+    except (OSError, ValueError):
+        return None
 
 
 class Turn:
@@ -2703,7 +2709,6 @@ class Turn:
         self.unsettled = False                   # a shared turn begun and not settled yet (_unsettled)
         self.broker: Broker | None = None
         self.held: ExitStack | None = None
-        self.access: tuple | None = None         # a terminal talk's (_conversation): what its process started with
 
     def begin(self, on_wait=None) -> None:
         if self.held:
@@ -2746,8 +2751,8 @@ class Turn:
 
     def _begin_held(self, stack: ExitStack) -> None:
         try:
-            if self.access is not None:          # its process is the whole talk: it cannot be replaced under it, as Warm's
-                if self.access != _access(self.name):
+            if self.broker and not self.shared:  # a terminal talk's next reply: its process is the whole talk, never replaced
+                if self.broker.access != _access(self.name):
                     raise RunRefused("what it may use changed since this talk began: start the talk again")
                 self.broker.new_reply()
             with settling(self.name) if self.shared else nullcontext():   # as _run: never beside another's settle
@@ -2840,13 +2845,12 @@ def _conversation(name: str, root: Path, kind: str, agent_args: list[str], talk_
     turn = Turn(name, root, kind)
     turn.begin()
     log(f"{name}: start {kind} {talk_id} {describe_knobs()}")
-    access = _access(name)
     try:
         broker, cmd, env = _launch(name, root, kind, agent_args, None, turn.before.get("code"))
     except BaseException:
         turn.held.close()
         raise
-    turn.broker, turn.access = broker, access
+    turn.broker = broker
     broker.talk_id = talk_id   # record_order: an order heard in this conversation names it as its source
     try:
         proc = _popen(cmd, root, env)
@@ -2910,7 +2914,7 @@ class Warm:
         self.lock = threading.Lock()          # one reply at a time; ending waits for none
         self._sig = threading.Lock()          # a Stop reaches only the reply it was meant for
         self.proc = self.broker = self.env = self.presence = None
-        self.code = self.config = self.access = None    # what the running process started from
+        self.code = self.config = None        # what the running process started from
         self.events: queue.Queue | None = None
         self.err: list[str] = []
         self.current = None                   # the reply running now (its token)
@@ -3082,12 +3086,12 @@ class Warm:
     def access_changed(self) -> bool:
         """The operator changed what the instance may use since this process started. A process kept with a folder no
         longer shared, or a tool switched off, went on using it for as long as the conversation did."""
-        return self.access is not None and self.access != _access(self.name)
+        broker = self.broker                        # the sweep asks while another thread may end the process
+        return broker is not None and broker.access != _access(self.name)
 
     def _start(self) -> None:
         code = self.turn.before.get("code")
         config = safe_read_bytes(self.root, "config.env", b"")
-        access = _access(self.name)     # before the launch reads it: a change meanwhile is seen at the next reply
         if self.model:
             self.model.pop("fallback", None)        # the last broker's: this one tries the plan again
         with settling(self.name):       # one launch at a time, with a sandbox profile of its own (as _run)
@@ -3106,7 +3110,6 @@ class Warm:
                     protected.remove(Path(env["SHAFT_CODE_ROOT"]))
             raise
         self.proc, self.broker, self.env, self.code, self.config = proc, broker, env, code, config
-        self.access = access
         talk = (code or {}).get("shaft/talk.py")
         self.says_taken = isinstance(talk, bytes) and WARM_TAKEN.encode() in talk
         self.turn.broker, self.turn.handoffs_seen, self.turn.config_seen = broker, 0, 0   # this reply's, from here
@@ -3232,7 +3235,7 @@ class Warm:
         if proc is None:
             return
         self.proc = self.broker = self.env = self.presence = None
-        self.code = self.config = self.access = None
+        self.code = self.config = None
         try:
             try:
                 proc.stdin.close()                  # EOF: answer_loop ends on its own

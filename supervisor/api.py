@@ -695,7 +695,7 @@ class VoiceSessions:
     the Codex session opened. A session holds the instance only while a turn runs (runner.Warm), and it ends:
     - after SHAFT_VOICE_SESSION_IDLE_S without a turn;
     - when its conversation ends (/v1/chat/end, or written up after SHAFT_IDLE_MINUTES);
-    - when the operator changes what its instance may use (tools, shared folders, grants);
+    - when the operator changes what its instance may use (tools switched off, shared folders);
     - when its instance is paused (a kill pauses it first) or no longer exists, or its process ended (killed);
     - with the API (its agent is one of the runs end_all_runs ends).
     `shaft update` and `shaft delete` end it from their own process (runner.end_warm). A typed request never comes

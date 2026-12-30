@@ -1700,8 +1700,11 @@ class Broker:
         # its cloud spending is counted under (battery and trial runs are not charged to the instance's daily cap).
         self.root = Path(root).resolve() if root else (project / "instances" / name).resolve()
         self.usage_name = usage_name or name
-        from .core import disabled_tools
-        self.disabled = disabled_tools(name)   # switched off by the operator: not offered, and refused
+        from .core import tool_access
+        self.disabled, granted = tool_access(name)   # switched off by the operator: not offered, and refused
+        # What this broker, and the sandbox profile made from it, keep for as long as they live (runner._access). The
+        # grants are not here: each is read again on every call.
+        self.access = dict(secrets_env), set(self.disabled), dict(granted)
         self.unavailable: dict[str, str] = {}   # tool -> why it is refused in this kind of run (a scheduled job's)
         self.run_kind = None
         self.run_started = None
@@ -1717,7 +1720,7 @@ class Broker:
         # The operator's folders this run may read (shaft share), label -> folder: the instance's own runs and its
         # trial replays, never a battery exam (its control arm has no such folder). Checked again here: a folder
         # deleted or moved since it was granted is logged and left out, not handed to the sandbox.
-        self.shared: dict[str, Path] = self._shared_folders(name) if (root is None if share is None else share) else {}
+        self.shared: dict[str, Path] = self._shared_folders(name, granted) if (root is None if share is None else share) else {}
         # The operator's mail, calendars, Drive and Google Chat, by the same rule: its own runs and trial
         # replays, never a battery exam. A grant is read again on every call, so a revoke holds from the next call.
         self.grants_allowed = root is None if share is None else bool(share)
@@ -1785,11 +1788,11 @@ class Broker:
         return Egress(self.name, log_path(self.name))
 
     @staticmethod
-    def _shared_folders(name: str) -> dict[str, Path]:
+    def _shared_folders(name: str, shared: dict[str, Path]) -> dict[str, Path]:
         """label -> folder, each checked again. A folder left out keeps its label: the others' do not shift."""
-        from .core import check_shared_folder, log, shared_folders
+        from .core import check_shared_folder, log
         out = {}
-        for label, granted in shared_folders(name).items():
+        for label, granted in shared.items():
             try:
                 out[label] = check_shared_folder(granted)
             except ValueError as e:

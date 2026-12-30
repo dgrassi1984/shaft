@@ -148,7 +148,8 @@ The instance writes its profile under `.browser/`, hidden from coder and trial c
 `shaft share <name> <folder>…` grants read-only folders in the sandbox and in `run`, as many as you like.
 The apps grant them too, in Settings → Access and from the composer's + (Folder…), through the same Access API.
 `shaft share <name> off <folder>` removes one (by its path or its label), `shaft share <name> off` all of them. A reply
-or cycle already running keeps the folders it started with; the next one does not have it, in an open conversation too. File
+or cycle already running keeps the folders it started with; the next one does not have it, in an open conversation too. Nothing starts while these
+settings cannot be read. File
 tools show each folder as `shared/<label>/`, the label being the folder's name (`-2`, `-3`… when two share a name);
 `run` reads them at their real paths. The grants are kept in `.supervisor/tools/<name>.json`, not in its
 `config.env`; a folder overlapping SHAFT's own state is refused, a folder deleted or moved since it was granted is left
