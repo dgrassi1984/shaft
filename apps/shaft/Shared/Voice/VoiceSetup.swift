@@ -194,6 +194,12 @@ enum VoiceSetup {
         if hooks.files != nil || !hooks.silent { try await checkModel(language) }
     }
 
+    /// The echo try: the same permissions and speech model as voice mode, and no session. Throws `VoiceStartProblem`.
+    static func prepareTrial(language: VoiceLanguage) async throws {
+        try await askPermissions()
+        try await checkModel(language)
+    }
+
     // MARK: - Permissions
 
     /// The microphone and speech recognition: asked when not yet asked (unless `mayPrompt` is false: then not yet

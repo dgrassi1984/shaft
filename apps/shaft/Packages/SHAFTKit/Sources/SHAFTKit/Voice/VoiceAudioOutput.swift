@@ -168,7 +168,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
             serverTask?.cancel()
             serverTask = nil
             synthesizer.stopSpeaking(at: .immediate)
-            graph.speechPlayer.stop()
+            graph.dropSpeech()
             for item in dropped { callbacks.async { item.onFinish(item.id) } }
         }
     }
@@ -321,26 +321,19 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     private func enqueue(_ pcm: AVAudioPCMBuffer, index: Int, generation: Int) {
         items[index].scheduled += 1
         items[index].framesScheduled += Double(pcm.frameLength)
-        let running = graph.isRunning
-        guard running || graph.isInterrupted else {
+        let drops = graph.queueSpeech(pcm, count: onPlayer.count + 1, held: held) { [weak self] in
+            guard let self else { return }
+            self.queue.async { self.played(generation: generation) }
+        }
+        guard let drops else {
             items[index].played += 1
             items[index].lost = true
             return
         }
-        onPlayer.append((items[index].id, pcm.frameLength, graph.dropCount))
-        let player = graph.speechPlayer
-        player.scheduleBuffer(pcm, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-            guard let self else { return }
-            self.queue.async { self.played(generation: generation) }
-        }
+        onPlayer.append((items[index].id, pcm.frameLength, drops))
         if let onFirstBuffer {
             self.onFirstBuffer = nil
             callbacks.async { onFirstBuffer() }
-        }
-        if !running {
-            graph.resumeSpeechLater()                 // a call: the sentence goes on after it
-        } else if !held && !player.isPlaying {
-            player.play()
         }
     }
 
@@ -371,6 +364,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
                 items[index].lost = true
             }
         }
+        graph.speechQueued(onPlayer.count)             // told last: a repair that waited may stop the player now
         if let onPlayed { callbacks.async { onPlayed() } }
         if let onPlayedFrames { callbacks.async { onPlayedFrames(buffer.id, buffer.frames) } }
         settle()

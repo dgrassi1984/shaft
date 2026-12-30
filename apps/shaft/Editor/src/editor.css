@@ -231,4 +231,5 @@
   color: light-dark(#17613c, #91e2ae);
   text-decoration: underline;
 }
+.shaft-deleted + .shaft-suggestion ins { margin-inline-start: .2em; }
 .shaft-suggestion button { font: inherit; font-size: .8em; margin-inline-start: .25em; }

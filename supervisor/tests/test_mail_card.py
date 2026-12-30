@@ -1,6 +1,8 @@
 """An email draft on its card (mail_card.py): the operator edits it and sends it from the chat. No real Google call."""
 import base64
 import json
+import re
+from datetime import datetime
 from email.message import EmailMessage
 from pathlib import Path
 from unittest import mock
@@ -545,7 +547,254 @@ class MailCardTest(MailCardCase):
         self.gmail.fail_send = None
         self.assertEqual(self.press(mid="a2", mail=self.fields(text="mio"))[0], 200)
         self.assertEqual(len(self.gmail.sent()), 1)
+        self.assertEqual((self.draft()["state"], self.draft()["how"]), ("sent", "card"))
         self.assertIn("> mio", self.delivered())
+
+    def assert_unconfirmed(self, message):
+        self.assertIn("could not confirm whether the email went out", message)
+        self.assertIn("Check Gmail's Sent folder", message)
+        self.assertNotIn("Not sent", message)
+        self.assertNotIn("already sent", message)
+
+    def test_a_lost_send_checks_recipients_links_and_files_in_the_sent_copy(self):
+        def rewrite(raw):
+            m = mail._parse(raw)
+            part = m.get_payload()[1]
+            if change == "different Cc":
+                m.replace_header("Cc", "other@example.com")
+            elif change == "different Bcc":
+                m.replace_header("Bcc", "other@example.com")
+            elif change == "missing Bcc":
+                del m["Bcc"]
+            elif change == "extra Bcc":
+                m.replace_header("Bcc", "blind@example.com, extra@example.com")
+            elif change == "same size, different file contents":
+                part.set_payload("JVBERw==")   # %PDG instead of %PDF
+            elif change == "renamed file":
+                part.set_param("filename", "other.pdf", header="Content-Disposition")
+            elif change == "removed file":
+                m.get_payload().pop(1)
+            elif change == "duplicate file":
+                m.attach(part)
+            elif change in ("different href", "different src"):
+                rich = m.get_body(("html",))
+                address = "offer" if change == "different href" else "image"
+                rich.set_content(rich.get_content().replace(f"/{address}", "/other"), subtype="html")
+            else:
+                related = m.get_payload()[0].get_payload()[1]
+                related.get_payload()[1].set_payload("bmV3")   # new instead of old
+            return m.as_bytes()
+
+        for change in ("different Cc", "different Bcc", "missing Bcc", "extra Bcc",
+                       "same size, different file contents", "renamed file", "removed file", "duplicate file",
+                       "inline image", "different href", "different src"):
+            for picked in (0, 1):
+                with self.subTest(change=change, picked=picked):
+                    d = self.write(subject=f"Offer {change} {picked}")
+                    m = mail._parse(html_draft('<a href="https://example.com/offer">Offer</a>'
+                                               '<img src="https://example.com/image">', Subject=d["mail"]["subject"],
+                                               Cc="copy@example.com", Bcc="blind@example.com"))
+                    if change == "inline image":
+                        m.get_body(("html",)).add_related(b"old", maintype="image", subtype="png", cid="<pic@example.com>")
+                    self.gmail.put(m.as_bytes(), d["mail"]["gmail_id"])
+                    self.assertEqual(self.refresh()[0], 200)
+                    fields = self.fields()
+                    self.gmail.rewrite_sent = rewrite
+                    self.gmail.fail_send = TimeoutError("timed out")
+                    self.assertEqual(self.press(mid=f"send-{len(self.cards)}", mail=fields)[0], 502)
+                    writes, count = list(self.gmail.writes), len(self.gmail.sent())
+                    status, body = self.press(picked, mid=f"check-{len(self.cards)}", mail=fields)
+                    if picked == 0:
+                        self.assertEqual((status, body["error"]["code"]), (409, "not_sent"))
+                        self.assert_unconfirmed(body["error"]["message"])
+                    else:
+                        self.assertEqual(status, 200)
+                        self.assert_unconfirmed(self.delivered())
+                    status, body = self.press(mid=f"late-{len(self.cards)}", mail=fields)
+                    self.assertEqual((status, body["error"]["code"]), (409, "not_sent"))
+                    self.assert_unconfirmed(body["error"]["message"])
+                    self.assertEqual((self.item()["open"], self.draft()["state"]), (False, "gone"))
+                    self.assertEqual((self.gmail.writes, len(self.gmail.sent())), (writes, count))
+
+    def test_a_lost_send_matches_reencoded_mail_and_skips_a_newer_mismatch(self):
+        def rewrite(raw):
+            m = mail._parse(raw)
+            for header, addresses in (
+                ("To", "Bob <BOB@example.com>, Another Anna <ANNA@EXAMPLE.COM>"),
+                ("Cc", "B <COPY2@example.com>, A <COPY1@example.com>"),
+                ("Bcc", "D <BLIND2@example.com>, C <BLIND1@example.com>"),
+            ):
+                m.replace_header(header, addresses)
+            m.replace_header("Subject", "=?utf-8?b?Q2FmZcyB?=")   # decomposed Café
+            m.get_body(("plain",)).set_content("Cafe\u0301\n   a tutti", cte="base64")
+            file = m.get_payload()[1]
+            file.set_content("note", cte="base64")
+            file.add_header("Content-Disposition", "attachment", filename="cafe\u0301.txt")
+            m.set_boundary("sent-copy")
+            return m.as_bytes()
+
+        self.write()
+        m = mail._parse(self.gmail.raw("r1"))
+        m.replace_header("Subject", "Café")
+        m.replace_header("To", "Anna <anna@example.com>, bob@example.com, anna@example.com")
+        m["Cc"] = "copy1@example.com, copy2@example.com"
+        m["Bcc"] = "blind1@example.com, blind2@example.com"
+        m.set_content("Café a tutti", cte="quoted-printable")
+        m.add_attachment("note", filename="café.txt", cte="quoted-printable")
+        original = m.as_bytes().replace(b"note\r\n", b"note\n")
+        self.gmail.put(original, "r1")
+        self.assertEqual(self.refresh()[0], 200)
+        fields = self.fields()
+        self.gmail.rewrite_sent = rewrite
+        self.gmail.fail_send = TimeoutError("timed out")
+        self.assertEqual(self.press(mail=fields)[0], 502)
+        self.gmail.rewrite_sent = None
+        other = mail._parse(original)
+        other.replace_header("Bcc", "different@example.com")
+        self.gmail.send(self.gmail.put(other.as_bytes())["id"])
+        box = self.gmail.box()
+        box["sent"][1]["at"] = box["sent"][0]["at"] + 10
+        self.gmail.save(box)
+        self.assertEqual(self.press(mid="a2", mail=fields)[0], 200)
+        self.assertEqual((self.draft()["state"], self.draft()["how"]), ("sent", "card"))
+        self.assertEqual(self.draft()["sent"], datetime.fromtimestamp(box["sent"][0]["at"]).isoformat(timespec="seconds"))
+        self.assertEqual(self.gmail.writes.count("POST drafts/send"), 1)
+
+    def test_a_lost_send_matches_reencoded_html_with_links(self):
+        def rewrite(raw):
+            m = mail._parse(raw)
+            rich = m.get_body(("html",))
+            markup = rich.get_content().replace("  https://", "https://").replace("b=2  ", "b=2")
+            rich.set_content(markup.replace("&amp;", "&#38;"), subtype="html", cte="base64")
+            m.get_body(("plain",)).set_content("Regenerated plain text")
+            m.set_boundary("sent-copy")
+            return m.as_bytes()
+
+        d = self.write()
+        self.gmail.put(html_draft('<a href="  https://example.com/offer?a=1&amp;b=2  ">Offer</a>'
+                                  '<img src="https://example.com/image">'), d["mail"]["gmail_id"])
+        self.assertEqual(self.refresh()[0], 200)
+        fields = self.fields()
+        self.gmail.rewrite_sent = rewrite
+        self.gmail.fail_send = TimeoutError("timed out")
+        self.assertEqual(self.press(mail=fields)[0], 502)
+        self.assertEqual(self.press(mid="a2", mail=fields)[0], 200)
+        self.assertEqual((self.draft()["state"], self.draft()["how"]), ("sent", "card"))
+        self.assertEqual(self.gmail.writes.count("POST drafts/send"), 1)
+
+    def test_the_plain_text_counts_when_the_html_part_is_empty(self):
+        def draft(text):
+            m = EmailMessage()
+            m["To"], m["Subject"] = "anna@example.com", "Offer"
+            m.set_content(text)
+            m.add_alternative("\n", subtype="html")
+            return m.as_bytes()
+        self.assertNotEqual(mail.fingerprint(draft("yes")), mail.fingerprint(draft("no")))
+        self.assertEqual(mail.fingerprint(draft("yes")), mail.fingerprint(draft("yes")))
+
+    def test_a_lost_send_without_stored_proof_stays_unconfirmed(self):
+        d = self.write()
+        fields = self.fields()
+        self.gmail.fail_send = TimeoutError("timed out")
+        self.assertEqual(self.press(mail=fields)[0], 502)
+        outbox.update("wisp", d["id"], proof=None)
+        with mock.patch.object(mail, "find_sent", side_effect=AssertionError("no proof to check")):
+            self.assertEqual(self.press(1, mid="a2", mail=fields)[0], 200)
+        self.assertEqual(self.draft()["state"], "gone")
+        self.assert_unconfirmed(self.delivered())
+        status, body = self.press(mid="a3", mail=fields)
+        self.assertEqual((status, body["error"]["code"]), (409, "not_sent"))
+        self.assert_unconfirmed(body["error"]["message"])
+        self.assertEqual(self.gmail.writes.count("POST drafts/send"), 1)
+
+    def test_a_refused_retry_restores_the_earlier_attempt(self):
+        self.write()
+        first = self.fields(text="First try")
+        with mock.patch.object(mail, "send_draft", side_effect=TimeoutError("timed out")), \
+                mock.patch.object(mail_card, "_now", return_value="2026-12-22T09:00:00"):
+            self.assertEqual(self.press(mail=first)[0], 502)
+        previous = {k: self.draft()[k] for k in ("attempt", "trying", "proof")}
+        self.gmail.fail_send = 400
+        status, body = self.press(mid="a2", mail=self.fields(text="Second try"))
+        self.assertEqual((status, body["error"]["code"]), (502, "not_sent"))
+        self.assertTrue(body["error"]["message"].startswith("Nothing more was sent"))
+        self.assertEqual({k: self.draft()[k] for k in previous}, previous)
+        self.assertEqual(self.gmail.sent(), [])
+        with mock.patch.object(mail, "send_draft", side_effect=TimeoutError("timed out")), \
+                mock.patch.object(mail_card, "_now", return_value="2026-12-22T09:10:00"):
+            self.assertEqual(self.press(mid="a3", mail=self.fields(text="Third try"))[0], 502)
+        self.assertEqual(self.draft()["attempt"], previous["attempt"])
+
+    def test_a_second_send_that_gets_404_reports_the_first_may_have_gone_out(self):
+        self.write()
+        fields = self.fields(text="First try")
+        first = {}
+        real = mail.send_draft
+
+        def delayed(acct, did, raw, thread):
+            first.update(did=did, raw=raw, thread=thread)
+            raise TimeoutError("timed out")
+
+        def retry(*args):
+            self.gmail.send(**first)
+            return real(*args)
+
+        with mock.patch.object(mail, "send_draft", side_effect=delayed):
+            self.assertEqual(self.press(mail=fields)[0], 502)
+        with mock.patch.object(mail, "send_draft", side_effect=retry):
+            status, body = self.press(mid="a2", mail=self.fields(text="Second try"))
+        self.assertEqual((status, body["error"]["code"]), (502, "not_sent"))
+        self.assertIn("no longer in Gmail's Drafts", body["error"]["message"])
+        self.assertIn("may have gone out", body["error"]["message"])
+        self.assertNotIn("Not sent", body["error"]["message"])
+        self.assertEqual(self.press(mid="a3", mail=fields)[0], 200)
+        self.assertEqual((self.draft()["state"], len(self.gmail.sent())), ("sent", 1))
+
+    def test_a_check_error_and_revoked_grant_leave_a_lost_send_unresolved(self):
+        advice = "The earlier Send may have gone out. Check Gmail's Sent folder."
+        self.write()
+        fields = self.fields()
+        self.gmail.fail_send = TimeoutError("timed out")
+        self.assertEqual(self.press(mail=fields)[0], 502)
+        with mock.patch.object(mail, "find_sent", side_effect=google.ApiError(503, "Unavailable")):
+            for picked in (0, 1):
+                with self.subTest(picked=picked):
+                    status, body = self.press(picked, mid=f"check-{picked}", mail=fields)
+                    self.assertEqual((status, body["error"]["code"]), (502, "not_sent"))
+                    self.assertNotIn("Not sent", body["error"]["message"])
+                    self.assertNotIn("Not saved", body["error"]["message"])
+                    self.assertIn("Unavailable", body["error"]["message"])
+                    self.assertIn(advice, body["error"]["message"])
+        core.set_mail_grants("wisp", [])
+        status, body = self.press(mid="revoked", mail=fields)
+        self.assertEqual((status, body["error"]["code"]), (409, "not_sent"))
+        self.assertTrue(body["error"]["message"].startswith("Nothing more was sent"))
+        self.assertNotIn("still in Gmail", body["error"]["message"])
+        self.assertIn(advice, body["error"]["message"])
+        self.assertEqual((self.draft()["state"], self.gmail.writes.count("POST drafts/send")), ("pending", 1))
+
+    def test_dont_send_reports_unconfirmed_if_delivery_fails(self):
+        self.write(bcc=["blind@example.com"])
+        self.gmail.rewrite_sent = lambda raw: mail.edit_draft(raw, {"bcc": []})
+        self.gmail.fail_send = TimeoutError("timed out")
+        self.assertEqual(self.press(mail=self.fields())[0], 502)
+        with mock.patch.object(web_chat, "background", side_effect=web_chat.Refused("inbox full")):
+            status, body = self.press(1, mid="a2")
+        self.assertEqual((status, self.draft()["state"], len(self.gmail.sent())), (200, "gone", 1))
+        self.assert_unconfirmed(body["said"])
+        self.assertNotIn("Nothing was sent from the card.", body["said"])
+        self.assertIn("was not told", body["said"])
+
+    def test_dont_send_can_keep_a_draft_without_a_claim_about_the_earlier_send(self):
+        self.write()
+        fields = self.fields()
+        with mock.patch.object(mail, "send_draft", side_effect=TimeoutError("timed out")):
+            self.assertEqual(self.press(mail=fields)[0], 502)
+        self.assertEqual(self.press(1, mid="a2", mail=fields)[0], 200)
+        self.assertEqual(self.draft()["state"], "discarded")
+        self.assertIn("The draft stays in the operator's Gmail", self.delivered())
+        self.assertNotIn("Not sent", self.delivered())
+        self.assertEqual(self.gmail.writes, ["POST drafts"])
 
     def test_a_second_device_is_told_its_changes_did_not_go_out(self):
         self.write()
@@ -604,6 +853,7 @@ class MailCardTest(MailCardCase):
         self.assertEqual(status, 502)
         self.assertIn("Invalid To header", body["error"]["message"])
         self.assertTrue(self.item()["open"])
+        self.assertEqual([self.draft()[k] for k in ("attempt", "trying", "proof")], [None, None, None])
         self.gmail.fail_send = None
         self.assertEqual(self.press(mid="a2", mail=self.fields(text="mio"))[0], 200)
         self.assertEqual(self.gmail.sent()[0].get_content().strip(), "mio")
@@ -676,6 +926,102 @@ class MailCardTest(MailCardCase):
         self.assertFalse(self.b.call("gchat_send", {"id": d["id"]})["ok"])
         self.assertFalse(self.b.call("mail_send", {"id": d["id"]})["ok"])
         self.assertEqual(self.gmail.sent(), [])
+
+
+class HeaderOrderTest(MailCardCase):
+    """Bug, 2026-12-30: a changed To, Cc, Bcc or Subject was written after Content-Type. A public report says Gmail's API
+    then delivers nothing to those recipients, though its Sent copy shows them (googleworkspace/cli issue 569)."""
+
+    @staticmethod
+    def split(raw):
+        """(its header fields in order, as written; everything after them)"""
+        head, blank, body = re.fullmatch(rb"(.*?\n)(\r?\n)(.*)", raw, re.S).groups()
+        return re.findall(rb"[^\n]*\n(?:[ \t][^\n]*\n)*", head), blank + body
+
+    def names(self, raw):
+        return [f.split(b":")[0].decode().lower() for f in self.split(raw)[0]]
+
+    def assert_mime_last(self, raw):
+        names = self.names(raw)
+        mime = [n == "mime-version" or n.startswith("content-") for n in names]
+        self.assertIn(True, mime)
+        self.assertEqual(mime, sorted(mime), names)
+
+    def assert_only_order_changed(self, before, after):
+        def mime(f):
+            return f.lower().startswith((b"mime-version:", b"content-"))
+        self.assertEqual(sorted(self.split(before)[0], key=mime), self.split(after)[0])
+        self.assertEqual(self.split(before)[1], self.split(after)[1])
+
+    def sent_raw(self):
+        return base64.b64decode(self.gmail.box()["sent"][-1]["raw"])
+
+    def test_recipients_changed_on_the_card_go_before_the_mime_headers(self):
+        drafts = {"plain": self.write,
+                  "with a file": lambda: (self.write(subject="With a file"), self.gmail.put(
+                      html_draft("x").replace(b"\n", b"\r\n"), self.draft()["mail"]["gmail_id"]), self.refresh()),
+                  "reply": self.reply_draft}
+        for n, (kind, write) in enumerate(drafts.items()):
+            with self.subTest(kind=kind):
+                write()
+                before = self.gmail.raw(self.draft()["mail"]["gmail_id"])
+                wanted = self.fields(to="z@example.com", cc="c@example.com", bcc="b@example.com", subject="Re: other")
+                self.assertEqual(self.press(mid=f"s{n}", mail=wanted)[0], 200)
+                raw = self.sent_raw()
+                self.assert_mime_last(raw)
+                self.assertEqual({k: mail.draft_fields(raw)[k] for k in ("to", "cc", "bcc", "subject")},
+                                 {k: wanted[k] for k in ("to", "cc", "bcc", "subject")})
+                changed = {"to", "cc", "bcc", "subject"}
+                kept = [[f for f in self.split(r)[0] if f.split(b":")[0].decode().lower() not in changed]
+                        for r in (before, raw)]
+                self.assertEqual(kept[0], kept[1], "every other header as it was")
+                self.assertEqual(self.split(before)[1], self.split(raw)[1], "and the body")
+                if kind == "reply":
+                    self.assertLess(self.names(raw).index("in-reply-to"), self.names(raw).index("content-type"))
+                    self.assertLess(self.names(raw).index("references"), self.names(raw).index("content-type"))
+
+    def test_a_draft_saved_in_the_old_order_is_put_right_when_sent_without_edits(self):
+        self.write()
+        old = mail.edit_draft(self.gmail.raw("r1"), {"cc": mail.parse_addresses("c@example.com"),
+                                                     "bcc": mail.parse_addresses("b@example.com")})
+        self.assertGreater(self.names(old).index("bcc"), self.names(old).index("content-type"), "as the old code saved it")
+        self.gmail.put(old, "r1")
+        self.assertEqual(self.refresh()[0], 200)
+        self.assertEqual(self.press(mail=self.fields())[0], 200)
+        self.assert_mime_last(self.sent_raw())
+        self.assert_only_order_changed(old, self.sent_raw())
+
+    def test_a_draft_saved_from_the_card_or_by_the_instance_has_the_right_order(self):
+        self.write()
+        self.assertEqual(self.press(1, mail=self.fields(cc="c@example.com", bcc="b@example.com"))[0], 200)
+        self.assert_mime_last(self.gmail.raw("r1"))
+        for new in (self.write, self.reply_draft):
+            new(cc=["c@example.com"], bcc=["b@example.com"], subject="New")
+            self.assert_mime_last(self.gmail.raw(self.draft()["mail"]["gmail_id"]))
+        self.write()
+        did = self.draft()["mail"]["gmail_id"]
+        out = self.b._mail_draft_update(f"work/draft/{did}", cc=["c@example.com"])
+        self.assertIn("c@example.com", mail.draft_fields(self.gmail.raw(did))["cc"], out)
+        self.assert_mime_last(self.gmail.raw(did))
+
+    def test_only_the_order_of_the_headers_changes(self):
+        body = b"\r\nCc: not a header\r\n\r\nBcc: nor this\r\n"
+        for nl in (b"\r\n", b"\n"):
+            with self.subTest(nl=nl):
+                raw = (b"From: a@example.com\r\ncontent-type: multipart/mixed;\r\n\tboundary=x\r\nMIME-Version: 1.0\r\n"
+                       b"Received: one\r\nReceived: two\r\nCc: =?utf-8?q?Zo=C3=AB?=\r\n <c@example.com>\r\n" + body).replace(
+                           b"\r\n", nl)
+                right = (b"From: a@example.com\r\nReceived: one\r\nReceived: two\r\nCc: =?utf-8?q?Zo=C3=AB?=\r\n <c@example.com>"
+                         b"\r\ncontent-type: multipart/mixed;\r\n\tboundary=x\r\nMIME-Version: 1.0\r\n" + body).replace(
+                             b"\r\n", nl)
+                self.assertEqual(mail._mime_last(raw), right)
+                self.assertEqual(mail._mime_last(right), right)
+        for odd in (b"", b"no headers at all", b"Content-Type: text/plain\r\nnot a field\r\nTo: a@example.com\r\n\r\nx",
+                    b"Content-Type: text/html\r\nX : y\r\nCc: c@example.com\r\n\r\n<b>body</b>",
+                    b"Content-Type: text/plain\n" + b"a" * 1_000_000 + b"\n\nbody"):   # a slow scan would hang here
+            self.assertEqual(mail._mime_last(odd), odd)
+        self.assertEqual(mail._mime_last(b"MIME-Version-Info: x\nContent-Type: text/plain\nCc: c@example.com\n"),
+                         b"MIME-Version-Info: x\nCc: c@example.com\nContent-Type: text/plain\n", "and with no body")
 
 
 class OrdersBypassTest(MailCardCase):

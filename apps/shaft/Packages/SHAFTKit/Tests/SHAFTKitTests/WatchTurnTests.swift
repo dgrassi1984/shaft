@@ -162,6 +162,57 @@ struct WatchTurnTests {
         #expect(server.requests.contains { $0.path.hasSuffix("/stream") } == streamed)
     }
 
+    /// Bug guarded: a reply that failed halfway through a note had that half read aloud. The server sends an empty
+    /// `aloud` for it, and with no sentences the watch fell back to reading the text.
+    @Test(arguments: [true, false], ["", nil] as [String?])
+    func aReplyWithNothingToSayIsShownAndNotSaid(streamed: Bool, aloud: String?) async throws {
+        let mid = "watch-example"
+        let text = "The shed's keys are"
+        var feed = try #require(JSONSerialization.jsonObject(with: Data(Self.runningFeed(mid: mid).utf8))
+                                as? [String: Any])
+        if !streamed {
+            var items = try #require(feed["items"] as? [[String: Any]])
+            items[1]["watch_mids"] = [mid]
+            items[1]["content"] = text
+            items[1]["failure"] = ["kind": "model", "why": "Failed", "detail": "The model stopped.", "links": []]
+            if let aloud { items[1]["aloud"] = aloud }
+            feed["items"] = Array(items.prefix(2))             // the last one the instance wrote
+        }
+        let body = String(decoding: try JSONSerialization.data(withJSONObject: feed), as: UTF8.self)
+        let server = StubServer { request in
+            switch request.path {
+            case "/app/v1/chat/example": .json(200, body)
+            case "/app/v1/chat/example/stream":
+                .events(Self.stream(text, failure: "The model stopped.", aloud: aloud))
+            default: .json(200, #"{"voices": {}, "proposals": [], "available": {}}"#)
+            }
+        }
+        let reply = try #require(try await WatchTurn.reply(to: mid, in: "example", chat: nil,
+                                                           client: server.client, fallback: .en))
+        #expect(reply.text == text)
+        #expect(reply.failure == "The model stopped.")
+        #expect(reply.silent == (aloud == ""))
+        #expect(reply.sentencesToSay == (aloud == "" ? [] : [text]))
+        let onTheWatch = try #require(WatchReplyPayload(reply.fittingMessage().dictionary))
+        #expect(onTheWatch.sentencesToSay == reply.sentencesToSay)
+        if reply.silent {                 // a watch app from before `silent` reads the text when this is empty
+            #expect(reply.dictionary["spoken"] as? [String] == [" "])
+        }
+        if !streamed {                    // asked for again later, it still says that it failed
+            let latest = try #require(try await WatchTurn.latestWritten("example", client: server.client, fallback: .en))
+            #expect(latest.failure == "The model stopped.")
+            #expect(latest.silent == reply.silent)
+        }
+        #expect(server.requests.contains { $0.path.hasSuffix("/stream") } == streamed)
+    }
+
+    /// An iPhone or Mac app from before `silent` sends no such field: the watch reads its text as it did.
+    @Test func aReplyFromAnOlderAppIsStillRead() throws {
+        let reply = try #require(WatchReplyPayload(["kind": WatchReplyPayload.kind, "instance": "example",
+                                                    "text": "The gate is open.", "language": "en-US"]))
+        #expect(reply.sentencesToSay == ["The gate is open."])
+    }
+
     @Test func theSendIsAVoiceMessageInTheCurrentChatWithTheWatchesMid() async throws {
         let server = StubServer { _ in .json(200, #"{"said": "sent to tundra", "chat": "web-1", "file": null}"#) }
         let answer = try await WatchTurn.send("How did October close?", mid: "watch-7", to: "tundra",

@@ -445,7 +445,7 @@ struct DocumentsStoreTests {
         #expect(detail.history)
         let suggestions = try #require(detail.threads.first?.posts.last?.suggestions)
         #expect(suggestions.map(\.state) == ["open", "rejected"])
-        #expect(suggestions.first?.diff.map(\.op) == ["+", "=", "-"])
+        #expect(suggestions.map { $0.diff.map(\.op) } == [["-", "+"], ["=", "-"]])
         #expect(suggestions.first?.applies == true)
 
         var old = try #require(JSONSerialization.jsonObject(with: current) as? [String: Any])
@@ -466,7 +466,7 @@ struct DocumentsStoreTests {
             .replacingOccurrences(of: #""=""#, with: #""~""#)
         let future = try decoder.decode(DocumentDetail.self, from: Data(newer.utf8))
         #expect(future.threads.first?.posts.last?.suggestions.first?.state == "deferred")
-        #expect(future.threads.first?.posts.last?.suggestions.first?.diff.map(\.op) == ["+", "~", "-"])
+        #expect(future.threads.first?.posts.last?.suggestions.last?.diff.map(\.op) == ["~", "-"])
 
         let rows = try decoder.decode(DocumentVersions.self, from: DecodingTests.fixture("doc-versions")).versions
         let version = try decoder.decode(DocumentVersionDetail.self, from: DecodingTests.fixture("doc-version"))

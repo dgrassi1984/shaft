@@ -302,7 +302,7 @@ struct TalkView: View {
             checkProblem
             Button("Check again", systemImage: "arrow.clockwise") { model.loadLatest(instance) }
         case .reply(let reply):
-            if !model.voice.isOpen {
+            if !model.voice.isOpen, !reply.silent {
                 HStack {
                     if model.speaker.speaking {
                         Button("Stop", systemImage: "stop.fill") { model.speaker.stop() }

@@ -129,6 +129,143 @@ final class VoiceAudioGraphChangeTests: XCTestCase {
         sounds.waiting(false)
     }
 
+    /// A graph whose echo cancellation is on or off as the test says.
+    private final class Cancellation: @unchecked Sendable {
+        private let lock = NSLock()
+        private var on: Bool, takes: Bool, asked = 0
+        init(on: Bool, takes: Bool = true) { self.on = on; self.takes = takes }
+        var isOn: Bool { lock.withLock { on } }
+        var turnedOn: Int { lock.withLock { asked } }
+        func turnOn() { lock.withLock { asked += 1; if takes { on = true } } }
+        func lose() { lock.withLock { on = false } }
+    }
+
+    private func graph(_ cancellation: Cancellation) -> VoiceAudioGraph {
+        let graph = VoiceAudioGraph(silent: true)
+        graph.cancellationForTests = (isOn: { cancellation.isOn }, turnOn: { cancellation.turnOn() })
+        return graph
+    }
+
+    /// Found in the diagnosis of a voice that heard itself: nothing read echo cancellation back after a restart.
+    func testEchoCancellationLostInARestartIsTurnedOnAgainAndTold() async throws {
+        let cancellation = Cancellation(on: true), graph = graph(cancellation), told = Events()
+        defer { graph.stop() }
+        graph.onAudioChange = { told.add($0.rawValue) }
+        try graph.start()
+        XCTAssertEqual(told.values, ["start"])
+        try graph.start()
+        XCTAssertEqual(told.values, ["start"], "a graph that runs already changed nothing")
+        XCTAssertEqual(graph.audioState().cancelling, true)
+
+        systemChangesConfiguration(of: graph)
+        let ran = await eventually { told.values.count == 2 }
+        XCTAssertTrue(ran)
+        XCTAssertEqual(told.values.last, "restart")
+        XCTAssertEqual(cancellation.turnedOn, 0, "it was on: nothing to turn on")
+
+        cancellation.lose()
+        systemChangesConfiguration(of: graph)
+        let repaired = await eventually { told.values.count == 3 }
+        XCTAssertTrue(repaired)
+        XCTAssertEqual(told.values.last, "repair")
+        XCTAssertEqual(cancellation.turnedOn, 1)
+        XCTAssertEqual(graph.repairs, 1)
+        XCTAssertTrue(graph.isRunning)
+        XCTAssertEqual(graph.audioState().cancelling, true)
+    }
+
+    /// Found in review: the repair stopped the sentence that the restart had just let go on.
+    func testARepairWaitsForTheSpeechOnThePlayer() async throws {
+        let cancellation = Cancellation(on: true), graph = graph(cancellation)
+        defer { graph.stop() }
+        try graph.start()
+        graph.speechQueued(2)
+        cancellation.lose()
+        let drops = graph.dropCount
+        graph.interruptionBegan()
+        graph.interruptionEnded(shouldResume: true)
+        XCTAssertEqual(graph.restarts, 1)
+        XCTAssertEqual(cancellation.turnedOn, 0)
+        XCTAssertEqual(graph.dropCount, drops, "the speech was dropped")
+        graph.speechQueued(0)
+        let repaired = await eventually { graph.repairs == 1 }
+        XCTAssertTrue(repaired)
+        XCTAssertTrue(graph.isRunning)
+    }
+
+    /// Found in review: the Echo check, speaking during a call, started the paused engine again.
+    func testAGraphThatRefusesToResumeStaysPausedDuringACall() throws {
+        let graph = VoiceAudioGraph(silent: true)
+        defer { graph.stop() }
+        graph.refusesToResume = true
+        try graph.start()
+        graph.interruptionBegan()
+        XCTAssertThrowsError(try graph.start())
+        XCTAssertTrue(graph.isInterrupted)
+    }
+
+    /// Found in review: a waiting repair could run between the look at the engine and the piece of speech being queued, which
+    /// was then marked lost, or played on a stopped engine.
+    func testARepairCannotRunWhileAPieceOfSpeechIsQueued() async throws {
+        let cancellation = Cancellation(on: true), graph = graph(cancellation), told = Events()
+        defer { graph.stop() }
+        try graph.start()
+        graph.speechQueued(1)
+        cancellation.lose()
+        graph.interruptionBegan()
+        graph.interruptionEnded(shouldResume: true)
+        XCTAssertEqual(cancellation.turnedOn, 0, "it waits")
+        graph.speechQueued = 0                     // the last piece ended, and its repair is just about to run
+        graph.whileQueueingForTests = { [weak graph] in
+            guard told.values.isEmpty else { return }
+            told.add("queueing")
+            let trying = DispatchSemaphore(value: 0)
+            Thread.detachNewThread { [weak graph] in
+                trying.signal()
+                graph?.repairWhatWaited()
+            }
+            trying.wait()
+            Thread.sleep(forTimeInterval: 0.2)         // time enough to run, were the lock free
+            told.add(cancellation.turnedOn == 0 ? "queued" : "repaired meanwhile")
+        }
+        let speech = EngineSpeechOutput(graph: graph)
+        speech.speak(id: 1, text: "One short sentence.", onStart: { _ in }, onFinish: { _ in told.add("finish") })
+        let said = await eventually { told.values.contains("finish") }
+        XCTAssertTrue(said)
+        XCTAssertEqual(Array(told.values.prefix(2)), ["queueing", "queued"])
+        XCTAssertEqual(speech.position?.lost, [])
+        let repaired = await eventually { graph.repairs == 1 && graph.isRunning }
+        XCTAssertTrue(repaired, "once it was said, the repair runs")
+    }
+
+    /// Found in review: a start that had worked failed because the second one, for the repair, did.
+    func testARepairThatCannotStartLeavesTheEngineRunning() throws {
+        let cancellation = Cancellation(on: false, takes: false), graph = graph(cancellation)
+        defer { graph.stop() }
+        graph.cancellationForTests = (isOn: { cancellation.isOn }, turnOn: { [weak graph] in
+            cancellation.turnOn()
+            graph?.failingStarts = 1
+        })
+        XCTAssertNoThrow(try graph.start())
+        XCTAssertTrue(graph.isRunning)
+        XCTAssertEqual(graph.repairs, 0)
+    }
+
+    /// Guarded: the watch once started its engine again without end, since turning echo cancellation on stopped it.
+    func testEchoCancellationThatNeverComesBackIsNotTriedWithoutEnd() async throws {
+        let cancellation = Cancellation(on: false, takes: false), graph = graph(cancellation)
+        defer { graph.stop() }
+        try graph.start()
+        XCTAssertEqual(cancellation.turnedOn, 1, "once for a start")
+        for restart in 1...5 {
+            systemChangesConfiguration(of: graph)
+            let ran = await eventually { graph.restarts == restart && graph.isRunning }
+            XCTAssertTrue(ran, "the graph must go on without it")
+        }
+        XCTAssertEqual(cancellation.turnedOn, VoiceAudioGraph.repairLimit)
+        XCTAssertEqual(graph.audioState().cancelling, false)
+    }
+
     func testAfterTheSystemStoppedTheEngineNoPlayerSaysItPlaysWhatItLost() async throws {
         let graph = VoiceAudioGraph(silent: true)
         defer { graph.stop() }

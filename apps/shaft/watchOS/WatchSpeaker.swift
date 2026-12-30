@@ -51,8 +51,7 @@ final class WatchSpeaker: NSObject {
     /// `sentence` is called as each begins, `finished` when the reply was read to its end (not when it was stopped).
     func speak(_ reply: WatchReplyPayload, sentence said: ((String) -> Void)? = nil, finished: (() -> Void)? = nil) {
         stop()
-        let sentences = (reply.spoken.isEmpty ? [reply.text] : reply.spoken)
-            .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let sentences = reply.sentencesToSay
         guard !sentences.isEmpty else { finished?(); return }
         let voice = reply.voice.flatMap { AVSpeechSynthesisVoice(identifier: $0) }
             ?? AVSpeechSynthesisVoice(language: reply.language)

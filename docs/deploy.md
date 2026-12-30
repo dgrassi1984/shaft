@@ -143,7 +143,8 @@ template worktree to it, so a release pushed without it is not installable until
    Check that each resulting HEAD equals its selected commit. A fast-forward can succeed without moving
    an already newer checkout, so a successful merge alone does not prove the release is deployed.
 2. **Update the instances** from the template with `bin/shaft update --all`. The gate tests each merge. The scheduler
-   updates a busy instance as soon as it is idle, and tries again an hour later one whose checks ran out of time. If a shared SHAFT test fails or the shared suite runs out of time,
+   updates a busy instance once it is idle and nobody has talked with it for 5 minutes (it waits for that 30 minutes at
+   most, and meanwhile the instance answers and wakes as usual), and tries again an hour later one whose checks ran out of time. If a shared SHAFT test fails or the shared suite runs out of time,
    the update keeps the merge only when the supervisor's tests that read the instance, the plugin check, and the
    instance's own tests (those it has) all passed. The shared tests do not read the instance. The update names any failing shared tests and
    gives the full gate log path. A rolled-back update names the failed checks and any failing tests before the log
