@@ -1246,7 +1246,9 @@ set by `SHAFT_APP_API_FIXTURES`.
   in its card, and the **🎙** beside it does the same with the answer already dictating. A selection quotes part of a
   reply: on the Mac with **↩ Reply** / **+ Quote** and its 🎙 beside the selection, on iPhone and iPad with **Quote…**.
   The answer is the conversation's own draft, so **Open Chat** shows it in the composer and **Close** keeps it there;
-  **Send** (Cmd-Enter) sends it to that conversation and marks it read. A thread that has ended has no Reply.
+  **Send** sends it to that conversation and marks it read. On a hardware keyboard, Return or Cmd-Return sends and
+  Shift- or Option-Return adds a line. Return on the on-screen keyboard adds a line. A thread that has ended has no Reply.
+  The same Return, Shift-Return and Option-Return keys work when typing an **Other…** answer to a choice question.
 - **🎙 beside every Reply and Comment (apps).** Wherever a Reply or a Comment button shows over a message, a card, a
   selection, a comment thread or an artifact, a microphone stands beside it: it does the same and starts dictating
   into the new answer or comment at once (the selection and long-press menus offer **Dictate Reply** and
