@@ -13,7 +13,7 @@ from typing import Callable
 from . import broker, cards, images, loopguard, pausing, surprises
 from .llm import Client, LLMError, Reply, Truncated
 from .notices import OVERTAKEN, REPEATED, REPEATED_SKIPPED, REPEATED_STOP, TURNS_LEFT
-from .tools import Toolbox, coerce_args, for_log
+from .tools import CHECKED_WRITES, Toolbox, coerce_args, for_log
 
 
 @dataclass
@@ -285,6 +285,7 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
     # The same call a third time with close_on_repeat: the next turn is the last one. Ending there threw away the
     # finish of cycles that had worked for 50 steps and were only re-reading a file they had just written.
     stuck = False
+    refused = False           # the last call (last_call) was a write that was not made: only that one may run again
     summary: list[tuple[int, str]] = []   # where the ledger and focus line stand now, and that result without them
 
     def ended(how: str) -> Outcome:   # the last summary leaves too: a conversation keeps these messages
@@ -298,6 +299,7 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
         if pausing.requested():   # the operator opened a conversation: wait, then go on where I was
             pausing.activity(keep=True, phase="paused")
             pausing.wait_while_paused()
+            toolbox.paused_at = time.time_ns()
             last_call, repeats = None, 0   # what the same call returns may have changed
             if on_resume:
                 on_resume()
@@ -353,6 +355,7 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
             step -= 1
             pausing.activity(keep=True, phase="paused")
             pausing.wait_while_paused()
+            toolbox.paused_at = time.time_ns()
             last_call, repeats = None, 0   # what the same call returns may have changed
             if on_resume:
                 on_resume()
@@ -391,10 +394,13 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
             return ended("answer")
         stop = False
         overtaken = False
+        if toolbox.begin_step(len(reply.tool_calls), goes_on=reply.same_turn) and refused:
+            last_call, repeats = None, 0      # a write refused until I had seen the file: the same one may be right now
         for c in reply.tool_calls:
             if pausing.requested():   # 2026-12-18: seven calls of one step ran on for six minutes, the operator waiting
                 pausing.activity(keep=True, phase="paused")
                 pausing.wait_while_paused()
+                toolbox.paused_at = time.time_ns()
                 last_call, repeats = None, 0   # what the same call returns may have changed
                 overtaken = not last  # the last turn's calls (finish_cycle) have no later step to be asked again in
             if stuck and (not last or answer_on_repeat):    # every call needs an answer before the closing turn
@@ -430,7 +436,7 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
                 continue
             if call_key != last_call:
                 read_again, unchanged, last_read = 0, 0, None
-            last_call, repeats = call_key, 0
+            last_call, repeats, refused = call_key, 0, False
             pausing.activity(keep=True, phase="tool", tool=c["name"], args=" ".join(c["arguments"].split())[:160])
             if on_tool_start:
                 on_tool_start(c["name"], c["arguments"])
@@ -449,6 +455,7 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
                 _tag(toolbox.log[-1])
             else:
                 result = toolbox.run(c["name"], c["arguments"])
+                refused = c["name"] in CHECKED_WRITES and result.startswith("ERROR: not written")
                 if result.startswith(cards.HELD) and not reads:   # a file may start with those words
                     last_call = None   # held, not run: calling it again must run it, not be refused as a repeat
                 hit = _tag(toolbox.log[-1])
