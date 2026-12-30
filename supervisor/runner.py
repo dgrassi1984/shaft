@@ -930,7 +930,7 @@ def _pause(name: str, root: Path, kind: str, proc, held: _Held, run: dict, broke
         while replying(name):
             if held.along is not None and alongside.between_turns(name):   # he began to talk aloud meanwhile (#419), and
                 held.along.floor = _floor(root)                            # no reply is left with changes to settle
-                if held.along.enter(root, proc.pid):
+                if held.along.enter(root):
                     beside = True
                     break
             time.sleep(1)
@@ -1722,6 +1722,8 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
     out_all: list[str] = []
     deck_before = None
     try:
+        if along is not None and along.on and not along.show(root):      # before anything counts it as a cycle
+            raise RunRefused("it cannot be said that it works beside a conversation (.tmp/beside): not started")
         if kind == "live":
             from . import autonomy
             message_since = autonomy.message_cutoff(autonomy._state(), name)
@@ -1753,8 +1755,6 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
             proc = _start(cmd, root, env, output is not None, interactive)
             take_back, readers = None, []
             try:
-                if along is not None and along.on and not along.show(root, proc.pid):
-                    raise RunRefused("it cannot be said that it works beside a conversation (.tmp/beside): not started")
                 take_back = _give_terminal(proc) if interactive else None
                 readers.append(_tee(proc.stderr, sys.stderr, err_tail))   # shown live; the tail explains a failure
                 if output is not None:
@@ -1770,12 +1770,12 @@ def _run(name: str, root: Path, kind: str, agent_args: list[str], interactive: b
                     if ends is not None and time.monotonic() > ends:
                         raise subprocess.TimeoutExpired(cmd, budget)
                     if along is not None and along.on:
-                        along.show(root, proc.pid)
+                        along.show(root)
                         if not along.come_back():     # a conversation still going on: it goes on beside it
                             along.hold_ledger()
                         continue
                     if pausable and replying(name):
-                        if along is not None and along.enter(root, proc.pid):
+                        if along is not None and along.enter(root):
                             along.hold_ledger()
                             continue
                         preparing = _unbegun(proc, via_broker, broker)
@@ -1974,14 +1974,17 @@ def _settle(name: str, root: Path, kind: str, before: dict, handoffs: list[dict]
                 joint = gate.snapshot(root)
         settled = _settle_now(name, root, kind, before, handoffs, left + list(config_writes), rejected_to, regating,
                               outcome)
-        if left:
-            alongside.config_settled(name)
-        if joint is not None and outcome.get("result") == "candidate-failed":
+        result = outcome.get("result")
+        if joint is not None and result == "candidate-failed":
             settled = _replies_alone(name, root, kind, part, left, joint, bool(config_writes), rejected_to,
                                      regating is not None) and settled
+        if left:                         # only now: a crash before it leaves them to the next settle, never to the operator
+            alongside.config_settled(name)
         from . import gate_held
-        if part and not any(p in m["files"] for m in gate_held.pending(name) for p in part):
-            alongside.code_settled(name)             # still held: tested by itself if its re-gate fails
+        waits = result == "held" or result != "candidate-failed" and regating is None \
+            and any(p in m["files"] for m in gate_held.pending(name) for p in part)
+        if part and not waits:           # still held: tested by itself if its re-gate fails
+            alongside.code_settled(name)
         return settled
 
 
@@ -2002,12 +2005,11 @@ def _replies_alone(name: str, root: Path, kind: str, part: dict, left: list[dict
     cycle failed with it. Returns False if a commit failed."""
     from .core import config_line, config_lock, config_with, contained, safe_write
     now = gate.snapshot(root)
-    if any(now.get(p) != old for p, (old, _) in part.items()):       # written over newer code: never
-        part = {}
-    part = {p: new for p, (old, new) in part.items() if new != old}
+    failed = set(gate.changed(now, joint))           # a file that was not in this failure is of another change
+    part = {p: new for p, (old, new) in part.items() if new != old and p in failed and now.get(p) == old}   # never over newer code
     if not part and not left:
         return True
-    if not others_lines and {p: joint.get(p) for p in gate.changed(now, joint)} == part:
+    if not others_lines and {p: joint.get(p) for p in failed} == part:
         return True                                  # nothing else was in it: it is what has just failed
     before = _snapshot(root, now)
     gate.restore(root, {p: b for p, b in part.items() if b is not None}, list(part))
@@ -2027,7 +2029,7 @@ def _replies_alone(name: str, root: Path, kind: str, part: dict, left: list[dict
     log(f"{name}: what replies changed beside the cycle is tested by itself: {what}")
     out: dict = {}
     settled = _settle_now(name, root, kind, before, [], lines, rejected_to, None, out)
-    if out.get("result") == "kept":
+    if settled and out.get("result") == "kept":
         text = (f"The tests failed on what my cycle and my replies to the operator changed together. What changed while I "
                 f"replied ({what}) passed them by itself: it is on my code and committed. The rest was put back.")
         journal_note(root, "Supervisor: what I changed while replying is kept", text)

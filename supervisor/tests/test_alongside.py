@@ -204,7 +204,7 @@ class GoesOnTest(RunningCycleCase):
         said, release = [], held.release
         with runner.Reply("kiln", alongside.TALKING), mock.patch.object(held, "release", side_effect=lambda: (
                 said.append([(self.root / ".tmp" / n).exists() for n in ("beside", "overlap")]), release())):
-            self.assertTrue(held.along.enter(self.root, os.getpid()))
+            self.assertTrue(held.along.enter(self.root))
         self.assertEqual(said, [[True, True]])
         self.assertTrue(held.along.come_back())
         self.assertFalse((self.root / ".tmp" / "beside").exists())
@@ -218,7 +218,7 @@ class GoesOnTest(RunningCycleCase):
             started.append(start(*args, **kwargs))
             return started[-1]
         with runner.Reply("kiln", alongside.TALKING), mock.patch.object(runner, "_start", side_effect=begin), \
-                mock.patch.object(alongside.Alongside, "show", side_effect=RuntimeError("not said")), \
+                mock.patch.object(alongside.Alongside, "show", side_effect=[True, RuntimeError("not said")]), \
                 self.assertRaisesRegex(RuntimeError, "not said"):
             runner.run_agent("kiln", "live", ["live"], False)
         self.addCleanup(started[0].kill)
@@ -227,17 +227,12 @@ class GoesOnTest(RunningCycleCase):
 
     def test_a_cycle_that_starts_beside_him_and_cannot_say_so_does_not_run(self):
         """Bug guarded (review): with the disk full it went on, and nothing warned the replies of it."""
-        started, start = [], runner._start
-
-        def begin(*args, **kwargs):
-            started.append(start(*args, **kwargs))
-            return started[-1]
-        with runner.Reply("kiln", alongside.TALKING), mock.patch.object(runner, "_start", side_effect=begin), \
+        with runner.Reply("kiln", alongside.TALKING), mock.patch.object(runner, "_start") as start, \
                 mock.patch.object(alongside.Alongside, "show", return_value=False), \
                 mock.patch("sys.stderr", new_callable=io.StringIO):
             self.assertEqual(runner.run_agent("kiln", "live", ["live"], False), runner.REFUSED)
-        self.addCleanup(started[0].kill)
-        self.assertIsNotNone(started[0].poll())
+            start.assert_not_called()
+            runner._record_cycle.assert_not_called()             # or the message it was to answer woke it no more
         self.assertEqual(self.settles, [])
 
     def test_a_cycle_that_cannot_say_it_works_beside_a_reply_pauses(self):
@@ -260,11 +255,11 @@ class GoesOnTest(RunningCycleCase):
             with runner.Reply("kiln", alongside.TALKING):
                 with mock.patch.object(core, "safe_write", full), \
                         mock.patch.object(alongside, "log", side_effect=OSError("No space left on device")):
-                    self.assertFalse(held.along.enter(self.root, os.getpid()))
+                    self.assertFalse(held.along.enter(self.root))
                 self.assertIsNotNone(held.stack)                                   # it still holds the instance
                 self.assertFalse(held.along.on)
                 self.assertFalse((self.root / ".tmp" / "beside").exists())
-                self.assertTrue(held.along.enter(self.root, os.getpid()))          # nothing left locked
+                self.assertTrue(held.along.enter(self.root))          # nothing left locked
             self.assertTrue(held.along.come_back())
         finally:
             held.along.leave()
@@ -437,6 +432,50 @@ class SettleBesideTest(unittest.TestCase):
         (self.root / self.CYCLES).unlink()                       # the cycle took its own back
         self.settle_cycle(before)
         self.assertEqual(self.trees, [{self.REPLYS}])
+
+    def test_a_copy_left_by_a_crash_is_not_brought_back_by_another_failure(self):
+        """Bug guarded (review): a copy no settle had cleared put a rejected change on again when unrelated code failed."""
+        before = self.both_change_code()
+        (self.root / self.REPLYS).write_bytes(before["code"][self.REPLYS])        # as the crashed settle put it back
+        self.settle_cycle(before)
+        self.assertEqual(self.trees, [{self.CYCLES}])
+        self.assertEqual(alongside.left_code("kiln"), {})
+
+    def test_config_lines_are_still_a_replys_after_a_crash_in_its_own_test(self):
+        """Bug guarded (review): forgotten before that test, they were committed as the operator's by the next run."""
+        write = {"key": "LLM_MODEL", "sequence": 1, **{k: core.config_line(f'LLM_MODEL="{v}"\n', "LLM_MODEL")
+                                                      for k, v in (("old", "operators"), ("new", "set-by-a-reply"))}}
+        before, real = self.both_change_code(lines=[write]), runner._settle_now
+
+        def dies_the_second_time(*a, **k):
+            if now.call_count == 2:
+                raise KeyboardInterrupt
+            return real(*a, **k)
+        with mock.patch.object(runner, "_settle_now", side_effect=dies_the_second_time) as now, \
+                self.assertRaises(KeyboardInterrupt):
+            self.settle_cycle(before)
+        self.assertIn("set-by-a-reply", (self.root / "config.env").read_text())
+        self.assertEqual(alongside.left_config("kiln"), [write])
+
+    def test_a_folder_replaced_by_a_link_is_never_taken_for_deleted_files(self):
+        folder = (self.root / self.REPLYS).parent
+        found = gate.snapshot(self.root)
+        shutil.rmtree(folder)
+        folder.symlink_to(self.root / "memory")
+        alongside.leave_code("kiln", found, found, gate.snapshot(self.root))
+        self.assertEqual(alongside.left_code("kiln"), {})
+
+    def test_what_could_not_be_committed_is_not_said_to_be(self):
+        before, commit, calls = self.both_change_code(), runner.commit_state, []
+
+        def second_fails(*a, **k):
+            calls.append(a)
+            return commit(*a, **k) if len(calls) == 1 else False
+        with mock.patch.object(runner, "commit_state", side_effect=second_fails), \
+                mock.patch.object(gate, "run_tests", side_effect=lambda tree, *a, **k: (
+                    (False, "FAIL") if self.CYCLES in gate.snapshot(tree) else (True, "ok"))):
+            self.assertFalse(runner._settle("kiln", self.root, "live", before, [], []))
+        self.assertNotIn("replying is kept", (self.root / "memory/journal.md").read_text())
 
     def test_a_copy_is_never_written_over_newer_code(self):
         before = self.both_change_code()

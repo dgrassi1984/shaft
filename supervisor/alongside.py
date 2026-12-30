@@ -198,9 +198,8 @@ def leave_code(name: str, base: dict, found: dict, after: dict) -> None:
     tested by itself if it fails with the rest (runner._replies_alone). `base`: the approved code. The cycle writes the same
     files, so what it wrote in that time is in it too: nothing tells them apart."""
     paths = [p for p in found.keys() | after.keys() if found.get(p) != after.get(p)]
-    paths = [p for p in paths if all(isinstance(c.get(p, b""), bytes) for c in (base, after))]
-    if not paths:
-        return
+    if not paths or any(not isinstance(b, bytes) for code in (base, found, after) for b in code.values()):
+        return            # a link where a folder was reads as all its files deleted: no copy of that
     left = left_code(name)
     for p in paths:
         left[p] = (left[p][0] if p in left else base.get(p), after.get(p))
@@ -208,9 +207,12 @@ def leave_code(name: str, base: dict, found: dict, after: dict) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.unlink(missing_ok=True)
     text = json.dumps({p: [None if b is None else base64.b64encode(b).decode() for b in two] for p, two in left.items()})
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
-        f.write(text)
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def left_code(name: str) -> dict[str, tuple[bytes | None, bytes | None]]:
@@ -241,9 +243,9 @@ class Alongside:
     def on(self) -> bool:
         return self.marker is not None
 
-    def enter(self, root: Path | None = None, pid: int = 0) -> bool:
-        """Go beside the conversation, if there is one: the marker first, then the run lock is let go. `pid`: its agent,
-        already running in `root`. The reply must find that said when it gets the lock: told a moment later, the cycle
+    def enter(self, root: Path | None = None) -> bool:
+        """Go beside the conversation, if there is one: the marker first, then the run lock is let go. `root`: where
+        its agent already runs. The reply must find that said when it gets the lock: told a moment later, the cycle
         could write a file whole from what it had read before a quick reply changed it. Not said: it pauses."""
         with self.mu:
             if self.on:
@@ -270,7 +272,7 @@ class Alongside:
                 f.close()
                 log(f"{self.name}: its cycle cannot go on beside the conversation: {e}")
                 return False
-            if root is not None and not self.show(root, pid):
+            if root is not None and not self.show(root):
                 self.marker = None
                 f.close()
                 return False
@@ -294,13 +296,14 @@ class Alongside:
             _reserved_here.discard(self.name)
             f.close()
 
-    def show(self, root: Path, pid: int) -> bool:
-        """Tell the instance's own runs that its cycle `pid` works beside the conversation now (background.beside).
+    def show(self, root: Path) -> bool:
+        """Tell the instance's own runs that its cycle works beside the conversation now (background.beside), under
+        this process's pid: the agent's own ends before what it wrote is settled.
         False: it could not be said, and nothing is left half said."""
         if self.on and self.shown is None:
             from .core import UnsafePath, safe_write, unlink_beneath
             try:
-                safe_write(root, ".tmp/beside", str(pid))
+                safe_write(root, ".tmp/beside", str(os.getpid()))
                 safe_write(root, ".tmp/overlap", str(time.time_ns()))     # kept: background.overlapped
                 self.shown = root
             except (OSError, UnsafePath) as e:

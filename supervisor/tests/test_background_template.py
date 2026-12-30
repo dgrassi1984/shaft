@@ -184,11 +184,17 @@ class SharedFilesTest(BackgroundCase):
         """Bug guarded (review of #617): facts and self-model were written whole over what the cycle had just learned."""
         facts, me = self.root / "memory/facts.md", self.root / "self/self.md"
         fact, learned = "- [2026-12-30 10:00] The pump is blue", "- [2026-12-30 11:00] The pump was replaced"
+        for there in (True, False):
+            self.not_overwritten(facts, me, fact, learned, there)
+
+    def not_overwritten(self, facts, me, fact, learned, there: bool):
         for tool, path, args in (("rewrite_facts", facts, {"facts": fact}),
                                  ("update_self_model", me, {"text": "# Me\n\n" + "I check pumps every morning. " * 12})):
             for running in (True, False):
-                with self.subTest(tool=tool, running=running):
-                    path.write_text(fact + "\n")
+                with self.subTest(tool=tool, running=running, there=there):
+                    path.unlink(missing_ok=True)
+                    if there:
+                        path.write_text(fact + "\n")
                     box = tools.Toolbox(self.root)
                     box.saw_mind()
                     if running:
@@ -268,6 +274,34 @@ class KeptPromptTest(unittest.TestCase):
         """Bug guarded (review): kept for speech's first word, the old prompt made typed replies decide on old notes."""
         bodies, _ = voice.two_turns({}, self.pause(running=True), spoken=False)
         self.assertIn("nine rows", bodies[1]["messages"][0]["content"])
+
+    def test_a_later_turn_knows_which_version_its_kept_prompt_shows(self):
+        """Bug guarded (review): each reply has a new toolbox, which took the files for read as they were by then."""
+        boxes, make = [], talk._answer_toolbox
+
+        def made(*args):
+            boxes.append(make(*args))
+            return boxes[-1]
+        for change in (True, False):
+            boxes.clear()
+            with self.subTest(change=change), mock.patch.object(talk, "_answer_toolbox", side_effect=made):
+                between = self.pause(running=True)
+                voice.two_turns({}, between if change else lambda root, state: None)
+                first, second = [{Path(p).name: d for p, d in b.docs_seen.items()} for b in boxes]
+                self.assertEqual(first["facts.md"], "")                      # not there when the prompt was written
+                self.assertEqual(second, first)                              # nor has the model been shown it since
+
+    def test_a_reply_in_a_process_of_its_own_is_told_of_the_cycle_too(self):
+        def working(cfg, state):
+            (state.root / ".tmp").mkdir(exist_ok=True)
+            proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+            self.addCleanup(proc.wait)
+            self.addCleanup(proc.kill)
+            (state.root / ".tmp/cycle.json").write_text(json.dumps({"pid": proc.pid, "goal": "Order the filters"}))
+        for held in (None, {}):
+            with self.subTest(held=held):
+                bodies, _ = voice.two_turns(held, before=working, spoken=False)
+                self.assertIn("Goal: Order the filters", json.dumps(bodies[0]["messages"]))
 
     def test_what_the_operator_wants_of_me_is_in_the_prompt_at_once(self):
         with mock.patch("shaft.prompts.drive", side_effect=lambda root: (root / "self/drive.md").read_text()
