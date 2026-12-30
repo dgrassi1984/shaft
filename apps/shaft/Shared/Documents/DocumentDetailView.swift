@@ -654,11 +654,12 @@ struct DocumentDetailView: View {
 
     /// Before a quit: saves what was typed, and says what would be lost.
     private func settle() async -> String? {
-        if let writing { return writing }
-        if mode == .suggest, bridge?.holdsTyping?() != true {
-            return await bridge?.holdsSuggestions() == true ? String(localized: "Your suggestions are not sent.") : nil
+        await QuitReview.settle(writing: writing) {
+            if mode == .suggest, bridge?.holdsTyping?() != true {
+                return await bridge?.holdsSuggestions() == true ? String(localized: "Your suggestions are not sent.") : nil
+            }
+            return await bridge?.finishSaving?()
         }
-        return await bridge?.finishSaving?()
     }
     #endif
 

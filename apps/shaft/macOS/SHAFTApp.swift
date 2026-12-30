@@ -256,12 +256,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        // A second quit while the first is put off comes straight here, asking nothing (measured, macOS 27): what is being
-        // saved still gets a few seconds, unless the question is up, which it answers.
-        leavingNow = true
+        // The Mac's quit put off, and asked again: it comes straight here, asking nothing (measured, macOS 27). What is
+        // being saved still gets a few seconds.
         let end = ContinuousClock.now + .seconds(5)
-        while quitting, !quitAsks, .now < end { RunLoop.main.run(mode: .default, before: .now + 0.05) }
-        if quitting { leaveNow() }
+        while quit.running, .now < end { RunLoop.main.run(mode: .default, before: .now + 0.05) }
+        if quit.running { quit.leave() }
         model.session?.store?.flushDrafts()
         UXApp.presence(false)
         UXLog.shared.flush()
@@ -329,15 +328,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         #endif
     }
 
-    /// A quit is being got ready; the Mac asked for it, so nobody is asked and it is not held up; its question is shown.
-    private var quitting = false
-    private var macQuits = false
-    private var quitAsks = false
-    private var leavingNow = false
-    /// The task that saves has begun; `heldChecks`: how often it was looked for; `quits`: which quit it is of.
-    private var quitRuns = false
-    private var quits = 0
-    private var heldChecks = 0
+    /// What each quit is answered, and what is saved and asked before the app goes.
+    private lazy var quit = AppQuit(late: String(localized: "The last changes are not saved yet."), steps: .init(
+        pages: { [unowned self] in holding.map(\.review) + Self.sheets },
+        ask: { await PageGuard.goesAnyway(String(localized: "Quit and lose what is not saved?"), stay: String(localized: "Don't Quit"),
+                                          go: String(localized: "Quit Anyway"), losing: $0) },
+        talk: {
+            guard VoiceScreenModel.hasWorkForQuit else { return nil }
+            return { limit in await VoiceScreenModel.closeForQuit(within: limit) }
+        },
+        keepTalk: { VoiceScreenModel.keepForQuit() },
+        finish: { [unowned self] in
+            coworkHotKeys.stop()
+            cowork.shutdown()
+            meetings.finishForQuit()
+        },
+        reply: { NSApp.reply(toApplicationShouldTerminate: $0) },
+        quit: { [unowned self] in quitNow() }))
 
     private var holding: [PageGuard] {
         (state.store == nil ? [] : state.tabs.holding) + PageCloseDelegate.holding
@@ -368,82 +375,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     /// Text typed is saved and talk finished first, then a recording's file (review 2026-11-27: a quit left an .m4a without
     /// its index, which no decoder opens); it is sent at the next launch. The window and the menu bar say a recording is
-    /// running; a Sparkle update relaunch also comes here. Meanwhile the quit is put off, not refused: a refusal would
-    /// call off a restart or a logout.
+    /// running; a Sparkle update relaunch also comes here, as an ordinary quit (`AppQuit`).
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         model.session?.store?.flushDrafts()
-        if Self.askedByMac { macQuits = true }
-        if quitting { return .terminateLater }                  // already on its way
-        guard VoiceScreenModel.hasWorkForQuit || !holding.isEmpty || !Self.sheets.isEmpty else {
-            finishQuit()
-            return .terminateNow
+        let answer = quit.asked(byMac: Self.askedByMac)
+        if quit.waitsToBegin, heldTimer?.isValid != true { answerIfHeld() }     // ⌘Q held down asks again and again
+        return switch answer {
+        case .now: .terminateNow
+        case .later: .terminateLater
+        case .no: .terminateCancel
         }
-        quitting = true
-        quitRuns = false
-        quits += 1
-        let quit = quits
-        answerIfHeld()
-        Task {
-            guard quitting, quits == quit else { return }       // answered without it
-            quitRuns = true
-            let goes = await QuitReview.run(
-                { [self] in holding.map(\.review) + Self.sheets },
-                late: String(localized: "The last changes are not saved yet."),
-                attended: { [self] in !macQuits && !leavingNow }, ask: { [self] in await quitsAnyway(losing: $0) })
-            if goes {
-                if VoiceScreenModel.hasWorkForQuit {
-                    await VoiceScreenModel.closeForQuit(within: .seconds(macQuits ? 3 : 10))
-                }
-                finishQuit()
+    }
+
+    /// From the next turn, not from within the task that saved: nothing on the main actor runs while that one waits.
+    private func quitNow() {
+        RunLoop.main.perform(inModes: [.common]) { [self] in
+            MainActor.assumeIsolated {
+                NSApp.terminate(nil)
+                quit.stayed()                                   // refused by AppKit: the pages take typing again
+                holding.forEach { $0.reopen?() }
             }
-            quitting = false
-            macQuits = false
-            NSApp.reply(toApplicationShouldTerminate: goes)
         }
-        return .terminateLater
     }
 
-    private func quitsAnyway(losing: [String]) async -> Bool {
-        quitAsks = true
-        defer { quitAsks = false }
-        return await PageGuard.goesAnyway(String(localized: "Quit and lose what is not saved?"), stay: String(localized: "Don't Quit"),
-                                    go: String(localized: "Quit Anyway"), losing: losing) || macQuits
-    }
-
-    /// A task cannot run while another shows an alert, and a quit put off would wait for it without end. Not begun after a
-    /// second and a half, it is answered here: the Mac's goes on, any other leaves the alert to be answered first.
+    /// Looks whether the saving has begun (`AppQuit.held`); after a second and a half it is not waited for.
     private func answerIfHeld() {
         heldChecks = 0
         let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] timer in
             nonisolated(unsafe) let timer = timer
             MainActor.assumeIsolated { self?.checkHeld(timer) ?? timer.invalidate() }
         }
+        heldTimer = timer
         for mode in [RunLoop.Mode.common, .modalPanel] { RunLoop.main.add(timer, forMode: mode) }
     }
 
     private func checkHeld(_ timer: Timer) {
         heldChecks += 1
-        guard quitting, !quitRuns else { return timer.invalidate() }
+        guard quit.waitsToBegin else { return timer.invalidate() }
         guard heldChecks >= 6 else { return }
         timer.invalidate()
-        let goes = macQuits
-        quitting = false
-        macQuits = false
-        if goes { leaveNow() }
-        NSApp.reply(toApplicationShouldTerminate: goes)
+        if quit.held() { NSSound.beep() }                       // the alert in front has to be answered first
     }
 
-    /// No time left for what is still being saved or said: kept where it can be.
-    private func leaveNow() {
-        if VoiceScreenModel.hasWorkForQuit { VoiceScreenModel.keepForQuit() }
-        finishQuit()
-    }
-
-    private func finishQuit() {
-        coworkHotKeys.stop()
-        cowork.shutdown()
-        meetings.finishForQuit()
-    }
+    private var heldTimer: Timer?
+    private var heldChecks = 0
 
     /// A push still arrives, and the Dock icon still shows the badge, with the window closed.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

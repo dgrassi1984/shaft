@@ -40,6 +40,13 @@ public enum QuitReview {
         return false
     }
 
+    /// A page with something being written in a sheet over it (`writing`): the page's own text is saved all the same, and
+    /// both are told.
+    public static func settle(writing: String?, saving: @MainActor () async -> String?) async -> String? {
+        let told = [await saving(), writing].compactMap { $0 }
+        return told.isEmpty ? nil : told.joined(separator: " ")
+    }
+
     private final class Outcome { var stays = false }
 
     private static func settle(_ pages: [Page], until end: ContinuousClock.Instant, late: String,

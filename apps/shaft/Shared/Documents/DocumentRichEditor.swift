@@ -96,6 +96,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     private var annotations: Data?
     private var pendingProposals: CheckedContinuation<Result<[Proposal], DocumentProblem>, Never>?
 
+    /// How long a page is waited for before it is said that it does not answer.
+    static let patience = Duration.seconds(3)
+
     struct DocumentProblem: Error, Equatable { let message: String }
 
     init(markdown: String, zoom: Double, mode: DocumentMode) {
@@ -237,7 +240,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     func holdsSuggestions() async -> Bool {
         if dirty { return true }
         guard loaded else { return false }
-        if case .success(let proposals) = await proposals() { return !proposals.isEmpty }
+        // A page that does not answer may hold some.
+        let answered = await within(Self.patience) { await self.proposals() }
+        if case .success(let proposals)? = answered { return !proposals.isEmpty }
         return true
     }
 
@@ -518,6 +523,8 @@ struct DocumentSurface: View {
     @State private var told: DocumentAutosaver?
     /// The page is being asked for its last text, on the way out of Edit.
     @State private var closing = false
+    /// How often the page was asked for its last text, which closes it to typing.
+    @State private var lastTexts = 0
     /// Why the editor's latest change cannot be saved in place (Edit Markdown can).
     @State private var unsavable: String?
 
@@ -701,15 +708,18 @@ struct DocumentSurface: View {
 
     private func finishSaving() async -> String? {
         guard let saver = autosaver ?? finishing else { return nil }
+        // Already on its way out of Edit: that has its own limit, and stays in Edit when the page does not answer.
+        while closing { try? await Task.sleep(for: .milliseconds(20)) }
         // Its last text, and no more typing: what came after it would go with the page.
-        if autosaver != nil, !closing, let answer = await bridge.leaveEdit() {
-            switch answer {
-            case .markdown(let text):
+        if autosaver != nil {
+            switch await lastText(for: saver) {
+            case .markdown(let text)?:
                 unsavable = nil
                 saver.edited(text)
-            case .refused(let why):
+            case .refused(let why)?:
                 unsavable = why
                 return why
+            case nil: break
             }
         }
         // Offline, a save is tried again without end: what is asked is whether it is in, not that it ends.
@@ -726,13 +736,29 @@ struct DocumentSurface: View {
         return String(localized: "The last changes are not saved yet.")
     }
 
+    /// The page's last text, closing it to typing; nil: no page is up. One that does not answer within `patience` is said to,
+    /// and when it does after all, its text is kept and it takes typing again: it was not let go of.
+    private func lastText(for saver: DocumentAutosaver) async -> EditorBridge.Answer? {
+        lastTexts += 1
+        let asked = lastTexts
+        let given = await within(EditorBridge.patience, late: { text in
+            if case .markdown(let text)? = text, autosaver === saver || finishing === saver {
+                unsavable = nil
+                saver.edited(text)
+            }
+            // Asked again since: that one closed it.
+            if asked == lastTexts { bridge.setMode(mode) }
+        }, of: { await bridge.leaveEdit() })
+        return given ?? .refused(String(localized: "The page is not answering, so your last changes could not be read. Try again in a moment."))
+    }
+
     /// Out of Edit: the page takes no more typing from the moment its text is read, and opens in the mode chosen once that
     /// text is in. A change that cannot be read or saved is not left behind: back to Edit, asking whether to drop it.
     private func leaveEdit() {
         guard let saver = autosaver, !closing else { return }  // already on its way: it goes to the mode chosen last
         closing = true
         Task {
-            let answer = await bridge.leaveEdit()
+            let answer = await lastText(for: saver)
             closing = false
             // The saver's from here, whatever comes next: the page tells of no change made before it was closed.
             if case .markdown(let text)? = answer { saver.edited(text) }
