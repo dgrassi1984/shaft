@@ -301,7 +301,8 @@ when the operator starts writing. Web chat sends no such request. The web server
 messages to `/v1/chat/warm` with `typed: true` on the web channel. The API skips busy instances and older agents.
 Preparation builds the prompt, reads unwritten conversations and warms the memory index without opening a model
 session or holding Talk. A reply can join its own preparation. A scheduled cycle stays due while preparation runs.
-A message in another conversation stops it, and one that takes 60 s is stopped.
+A message in another conversation stops it, and one that takes 60 s is stopped. It is skipped when the reply would come
+from the local model, which may have to be loaded first. It does not hold back a restart or a wake.
 The first typed reply to reuse a process prepared before the request arrived has `prepared: true` in
 `reply_timings.jsonl`. The stream omits this field.
 
@@ -391,7 +392,9 @@ request's stream is the same stream with extra chunks in between: each has an em
 **Text while it is written.** Each piece of text the model writes in a typed `web` reply is sent at once as `writing`.
 The chat shows it as the answer so far (`reply.answer`). It may still be a working line: when a tool call follows, a
 `writing` event with `again` takes it out of the answer, and `said` shows it above the status line. A reply stopped or cut off while it was
-writing keeps the text that was on screen. `SHAFT_LIVE_TEXT=off` holds the text until the step ends, as before.
+writing keeps the text that was on screen. The instance reads it with a line under it saying that it was cut off, and why.
+`SHAFT_LIVE_TEXT=off` holds the text until the step ends. It does not change what counts as the answer: the text before a
+tool call that is skipped as a repeat is a working line either way.
 
 **Working lines.** On a typed turn from the web UI or Telegram (`X-Shaft-Channel: web|telegram`), the system message
 the API adds tells the instance that its narration is shown while it works: before its tools run it writes one short

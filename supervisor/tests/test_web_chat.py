@@ -266,6 +266,30 @@ class RelayTest(ChatTest):
         web_chat.reap()
         self.assertEqual(web_chat.load(c["id"])["turns"][-1]["content"].strip(), "È sereno,")
 
+    def test_the_instance_is_told_that_an_answer_was_cut_off_and_why(self):
+        """Bug guarded (review): it read the half sentence on screen at Stop as its own complete answer."""
+        c = self.running(self.writing("È sereno, "), lambda r: r["answer"])
+        path = web_chat._dir() / f"{c['id']}.json"
+        kept = path.read_text()
+
+        def read():
+            chat = web_chat.load(c["id"])
+            self.assertNotIn("Cut off", chat["turns"][-1]["content"])      # what the operator sees stays as it was
+            chat["turns"].append({"role": "user", "content": "E domani?", "ts": web_chat._now()})
+            sent = web_chat._api_messages(chat)[-2]
+            self.assertEqual(sent["role"], "assistant")
+            self.assertEqual(sent["content"], web_chat.dialogue(chat)[-2][2])      # read_thread says the same
+            return sent["content"]
+        web_chat.stop(c["id"])
+        self.wait_idle(c["id"], 15)
+        self.assertRegex(read(), r"^È sereno,\s+\[Cut off here: the operator stopped this reply\.")
+        path.write_text(kept)
+        web_chat.reap()
+        self.assertRegex(read(), r"^È sereno,\s+\[Cut off here: the web service restarted\.")
+        for kind, why in (("connection", "the connection was lost"), ("interrupted", "the reply was interrupted"),
+                          ("model", "the reply failed")):
+            self.assertIn(f"[Cut off here: {why}.", web_chat._cut_off({"note": "error: x", "note_kind": kind}))
+
     def test_the_next_message_carries_the_conversation_so_far(self):
         chat, _ = say("one", [])
         self.wait_idle(chat["id"])

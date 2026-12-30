@@ -444,9 +444,14 @@ def waiting_replies(name: str) -> list[str]:
     return out
 
 
+PREPARING_TYPED = "api-warm:typed:"      # busy_with: a typed reply is being prepared; it gives way to anything real
+
+
 def reply_running(name: str) -> bool:
-    """A queued or running reply, including the API run that may still be settling its changes."""
-    return bool(replying(name)) or (busy_with(name) or "").startswith("api")
+    """A queued or running reply, including the API run that may still be settling its changes. A preparation is not
+    one: nobody waits for it, and it ends with the API."""
+    by = busy_with(name) or ""
+    return bool(replying(name)) or by.startswith("api") and not by.startswith(PREPARING_TYPED)
 
 
 def Reply(name: str, kind: str) -> Presence:
@@ -1615,11 +1620,12 @@ DRIVEN_LINGER_S = 15   # how long a driven run's output may stay open after the 
 DRIVEN_POLL_S = 2      # how often the bound on a driven run looks
 
 
-def _timed_out(name: str, root: Path, kind: str, budget: int) -> int:
+def _timed_out(name: str, root: Path, kind: str, budget: int, noted: bool = True) -> int:
     log(f"{name}: {kind} killed after {budget}s budget")
     print(f"{name}: {kind} exceeded its {budget}s budget and was stopped.", file=sys.stderr)
-    journal_note(root, "Supervisor: run stopped", f"My {kind} run was stopped after its {budget // 60}-minute "
-                 "budget, before I finished it. Whatever I had already written to my files was kept.")
+    if noted:
+        journal_note(root, "Supervisor: run stopped", f"My {kind} run was stopped after its {budget // 60}-minute "
+                     "budget, before I finished it. Whatever I had already written to my files was kept.")
     return 124
 
 
@@ -3127,7 +3133,7 @@ class Warm:
             done.set()
             watcher.join(timeout=30)
         if overran.is_set():
-            return _timed_out(self.name, self.root, self.kind, budget)
+            return _timed_out(self.name, self.root, self.kind, budget, noted=request.get("type") != "warm")
         if self.proc is None and self.stopped_at is None and not self.taken and (self.says_taken or self.sent_at is None):
             return Warm.CLOSED
         return code
