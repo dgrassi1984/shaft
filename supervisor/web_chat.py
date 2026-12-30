@@ -881,6 +881,13 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
     return items
 
 
+def _so_far(chat: dict, reply: dict) -> str:
+    """The answer of a running reply as far as it is written, as it is shown: `writing` may still prove a working line."""
+    text = reply.get("answer") or reply.get("writing") or ""
+    text = text if text.strip() else ""
+    return delivery_tags.split(text, partial=True).shown if chat.get("cowork") else text
+
+
 def reply_of(chat: dict | None) -> dict | None:
     """The reply running now in `chat`: when it began, what it has done so far, the answer as it streams. None when
     none runs."""
@@ -890,10 +897,7 @@ def reply_of(chat: dict | None) -> dict | None:
     relay = _relays.get(chat.get("id", ""))
     watch = ({"stream_id": relay.id, "watch_mids": relay.watch_mids}
              if relay and relay.watch_mids and relay.ended is None else {})
-    answer = r.get("answer") or r.get("writing") or ""
-    if chat.get("cowork"):
-        answer = delivery_tags.split(answer, partial=True).shown
-    return {"started": r.get("started") or "", "activity": list(r.get("activity") or []), "answer": answer,
+    return {"started": r.get("started") or "", "activity": list(r.get("activity") or []), "answer": _so_far(chat, r),
             "said": list(r.get("said") or []), **watch}
 
 
@@ -1465,7 +1469,7 @@ def reap() -> None:
             r = c.get("reply") or {}
             # The request may have reached the API and run tools, so this is not a safe retry: Retry asks first.
             request, _, asked = _retry_request(c["turns"], r, len(c["turns"]))
-            c["turns"].append({"role": "assistant", "content": r.get("answer") or r.get("writing") or "", "ts": _now(),
+            c["turns"].append({"role": "assistant", "content": _so_far(c, r), "ts": _now(),
                                **({"model": r["model"]} if r.get("model") else {}),
                                "activity": r.get("activity", []),
                                "note": "interrupted: the web service restarted while it replied",
@@ -2193,11 +2197,10 @@ def _run(relay: Relay) -> None:
                 if isinstance(se, dict) and se.get("type") in ("writes_tracked", "wrote"):
                     relay.note_writes(se)
                 if isinstance(se, dict) and se.get("type") == "writing":
-                    if not writing.strip():
-                        last_save = 0.0                  # its first words are shown at once
+                    before = bool(writing.strip())
                     writing = "" if se.get("again") else writing + str(se.get("text") or "")
-                if isinstance(se, dict) and se.get("type") == "said":
-                    writing = ""                         # it was a working line: below it is shown as one
+                    if bool(writing.strip()) != before:
+                        last_save = 0.0                  # its first words, and that it was no answer, are shown at once
                 if isinstance(se, dict) and se.get("type") == "said" and str(se.get("text") or "").strip():
                     said.append(" ".join(untagged(str(se["text"])).split()))
                     last_save = 0.0                      # shown at once, not up to SAVE_EVERY_S later
@@ -2241,7 +2244,7 @@ def _run(relay: Relay) -> None:
     if voiced:
         flush_draft()
     if not answer and (relay.stopped or exc is not None):
-        answer = writing                         # cut off while it wrote: what was on screen stays
+        answer = _so_far(chat, {"writing": writing})     # cut off while it wrote: what was on screen stays
     # Older APIs put an error in the answer. Keep partial content, but remove the whole-answer error wrapper.
     if not relay.stopped:
         wrapped = _STREAM_ERROR.fullmatch(answer.strip())

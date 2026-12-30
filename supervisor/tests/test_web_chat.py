@@ -222,17 +222,38 @@ class RelayTest(ChatTest):
         c = self.wait_idle(c["id"], 15)
         self.assertEqual(c["turns"][-1]["content"], "Answer 1.")          # what it ended with, the pieces not added
 
+    AGAIN = {"type": "writing", "text": "", "again": True}
+
     def test_text_that_proves_a_working_line_leaves_the_answer(self):
         """Bug guarded: "I will check the mail" left standing as the answer, or shown twice, once its tool ran."""
         line = "Controllo il meteo."
-        c = self.running([*self.writing(line), {"type": "said", "text": line}], lambda r: r["said"])
+        c = self.running([*self.writing(line), self.AGAIN, {"type": "said", "text": line}], lambda r: r["said"])
         reply = web_chat.reply_of(c)
         self.assertEqual((reply["said"], reply["answer"]), ([line], ""))
 
-    def test_text_asked_again_is_not_shown_before_its_second_writing(self):
-        events = [*self.writing("Metà"), {"type": "writing", "text": "", "again": True}, *self.writing("Tutto")]
-        c = self.running(events, lambda r: "Tutto" in r["answer"])
-        self.assertEqual(web_chat.reply_of(c)["answer"], "Tutto")
+    def test_text_asked_again_leaves_the_screen_and_the_file_at_once(self):
+        """Bug guarded (review): it stayed until the next event, and a restart then kept it as the answer."""
+        events = [*self.writing("Metà"), self.AGAIN]
+        with mock.patch.object(web_chat, "SAVE_EVERY_S", 3600):      # only what is saved at once
+            self.api.events = events
+            self.api.hold.set()
+            chat, _ = say("che tempo fa?", [])
+            seen = []
+            save = web_chat.save
+
+            def saved(c, *a, **k):
+                seen.append((c.get("reply") or {}).get("writing"))
+                return save(c, *a, **k)
+            with mock.patch.object(web_chat, "save", saved):
+                end = time.monotonic() + 10
+                while seen[-1:] != [""] and time.monotonic() < end:
+                    time.sleep(0.05)
+        self.assertEqual(web_chat.reply_of(web_chat.load(chat["id"]))["answer"], "")
+
+    def test_blank_text_is_no_answer_and_costs_no_writes(self):
+        reply = {"writing": " \n", "answer": ""}
+        self.assertEqual(web_chat._so_far({}, reply), "")
+        self.assertEqual(web_chat._so_far({"cowork": True}, {"writing": "[voice] Ecco.\n[no"}), "Ecco.\n")
 
     def test_a_reply_cut_off_while_it_writes_keeps_what_was_on_screen(self):
         """Bug guarded: Stop, or a restart of the web server, made the text he was reading disappear."""

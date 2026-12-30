@@ -54,7 +54,7 @@ TYPED_STATUS = [TYPED[0], STARTED, TYPED[1], event(type="status", phase="waiting
 
 # ... with the text as it is written (SHAFT_LIVE_TEXT), before anyone knows whether it is a working line
 TYPED_LIVE = [*TYPED_STATUS[:4], event(type="writing", text="Let me check "), event(type="writing", text="the weather."),
-              *TYPED_STATUS[4:10], event(type="writing", text="It is "), event(type="writing", text="sunny."),
+              event(type="writing", text="", again=True), *TYPED_STATUS[4:10], event(type="writing", text="It is "), event(type="writing", text="sunny."),
               *TYPED_STATUS[10:]]
 
 VOICE = [TYPED[0], STARTED, TYPED[1], event(type="status", phase="waiting for the model", detail=""),
@@ -137,6 +137,21 @@ class VoiceApiTest(unittest.TestCase):
         self.assertEqual([t["name"] for t in timing["tools"]], ["get_weather"])
         self.assertEqual(web, TYPED_STATUS)
 
+    def test_a_working_line_whose_call_was_skipped_is_not_the_answer(self):
+        """Bug guarded (review): the agent skips a call it repeats, with no tool_start: the line before it came joined to
+        the answer, typed and spoken."""
+        usage = {"type": "usage", "prompt_tokens": 1, "completion_tokens": 1, "seconds": 1}
+        skipped = [{"type": "ready", "name": "wisp"}, {"type": "content", "text": "I will "}, {"type": "content", "text": "look."},
+                   usage, {"type": "content", "text": "It is "}, {"type": "content", "text": "sunny."}, usage,
+                   {"type": "turn_end", "steps": 2, "ended_by": "answer"}]
+        for extra in ({}, {"channel": "web"}, {"voice": True}):
+            with self.subTest(extra=extra):
+                got = self.chat(skipped, **extra)
+                self.assertEqual("".join(d.get("content", "") for d, *_ in got[:-1]), "It is sunny.")
+        web = [e["shaft_event"] for _, _, e in self.chat(skipped, channel="web")[:-1] if "shaft_event" in e]
+        self.assertEqual([e for e in web if e["type"] in ("said", "writing")][2:4],
+                         [{"type": "writing", "text": "", "again": True}, {"type": "said", "text": "I will look."}])
+
     def test_the_web_chats_typed_stream_carries_the_text_as_it_is_written(self):
         """Bug guarded: a typed answer was held until its last word, tens of seconds after its first. Only the web chat
         gets the pieces; the answer itself still comes whole, once."""
@@ -144,11 +159,12 @@ class VoiceApiTest(unittest.TestCase):
         self.assertEqual(self.chat(channel="telegram")[:1], TYPED[:1])
         self.assertNotIn("writing", json.dumps(self.chat(channel="telegram")))
         self.assertNotIn("writing", json.dumps(self.chat(channel="web", voice=True)))
-        cut = [{"type": "content", "text": "Half an ans"}, {"type": "retry", "attempt": 1, "delay": 0, "error": "cut"},
-               *WEATHER[-3:]]
-        got = [c[2]["shaft_event"] for c in self.chat(cut, channel="web") if "shaft_event" in c[2]]
-        self.assertEqual([e for e in got if e["type"] == "writing"][:2],
-                         [{"type": "writing", "text": "Half an ans"}, {"type": "writing", "text": "", "again": True}])
+        got = self.chat(base.ApiTest.CUT_THEN_ASKED_AGAIN, channel="web")
+        self.assertEqual([e["shaft_event"]["text"] or "again" for _, _, e in got[:-1]
+                          if e.get("shaft_event", {}).get("type") == "writing"],
+                         ["Teal is a dark cy", "again", "Teal is ", "blue-green."])
+        self.assertEqual("".join(d.get("content", "") for d, *_ in got[:-1]), "Teal is blue-green.")
+        self.assertEqual(got[-1], "[DONE]")
 
     def test_a_typed_turn_where_working_lines_show_is_told_to_say_what_it_will_do(self):
         """Chat working lines: a typed turn from the apps or Telegram is told its narration shows while it works (so

@@ -1235,7 +1235,7 @@ Use the paired device's bearer (§1.2). Send `{}` for Main or `{"cid":"web-examp
 Only the optional string `cid` is accepted. Any other field, including `text`, returns 400. Never send the draft.
 
 The app asks on composer focus on iPhone and iPad and on the first character on Mac. Further edits can refresh
-the idle timer once a minute per conversation. A 404 disables requests to that server until relaunch.
+the idle timer once a minute per conversation. A 404 ends the requests for that instance until relaunch.
 
 - 202 `{"warming":true}` accepts the request for background preparation. A busy instance can still skip it.
 - 200 `{"warming":false,"why":"there is no open chat"}` explains a skip. The request creates no conversation.

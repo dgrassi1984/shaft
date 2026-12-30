@@ -301,6 +301,7 @@ when the operator starts writing. Web chat sends no such request. The web server
 messages to `/v1/chat/warm` with `typed: true` on the web channel. The API skips busy instances and older agents.
 Preparation builds the prompt, reads unwritten conversations and warms the memory index without opening a model
 session or holding Talk. A reply can join its own preparation. A scheduled cycle stays due while preparation runs.
+A message in another conversation stops it, and one that takes 60 s is stopped.
 The first typed reply to reuse a process prepared before the request arrived has `prepared: true` in
 `reply_timings.jsonl`. The stream omits this field.
 
@@ -388,8 +389,8 @@ request's stream is the same stream with extra chunks in between: each has an em
 `writing` and `said` events.
 
 **Text while it is written.** Each piece of text the model writes in a typed `web` reply is sent at once as `writing`.
-The chat shows it as the answer so far (`reply.answer`). It may still be a working line: when a tool call follows, the
-`said` event takes it out of the answer and shows it above the status line. A reply stopped or cut off while it was
+The chat shows it as the answer so far (`reply.answer`). It may still be a working line: when a tool call follows, a
+`writing` event with `again` takes it out of the answer, and `said` shows it above the status line. A reply stopped or cut off while it was
 writing keeps the text that was on screen. `SHAFT_LIVE_TEXT=off` holds the text until the step ends, as before.
 
 **Working lines.** On a typed turn from the web UI or Telegram (`X-Shaft-Channel: web|telegram`), the system message
@@ -409,7 +410,7 @@ announcement, and says plainly when it corrects it. The chat keeps only that mes
 | `shaft_event.type` | Fields | Sent |
 |---|---|---|
 | `draft` | `text` | each piece of text the model writes, as it arrives, before the step is known to be the answer |
-| `writing` | `text`, `again` | typed `web` streams, with `SHAFT_LIVE_TEXT`: each piece of text as it arrives, before the step is known to be the answer. `again: true`: the text of this step is discarded, the model is asked again |
+| `writing` | `text`, `again` | typed `web` streams, with `SHAFT_LIVE_TEXT`: each piece of text as it arrives, before the step is known to be the answer. `again: true`: the text of this step was not the answer (a tool call follows, or the model is asked again) |
 | `said` | `text` | a step's whole text, once it went on to call a tool (narration): `voice` and typed `web` streams |
 | `step_end` | `answer` (bool) | after a step's drafts: `true` when that text is the answer (its whole text then comes as `content`), `false` when the step went on to call a tool (narration) or the model call was cut off at its token limit and asked again (that text is discarded) |
 | `status` | `phase`, `detail` | each status of the reply, the wait for a running cycle included |

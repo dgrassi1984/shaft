@@ -899,6 +899,52 @@ class TypedPreparationTest(WarmFixture, unittest.TestCase):
             self.assertEqual(autonomy.wake(self.name), 0)
             record.assert_called_once_with("wake", self.name)
             self.assertEqual([call.kwargs["wait_lock"] for call in run.call_args_list], [False, True])
+        with mock.patch.object(autonomy, "record"), \
+                mock.patch.object(autonomy, "run_agent", side_effect=[runner.Busy(self.name), 0]) as run:
+            autonomy.wake(self.name)                             # it ended meanwhile: the wake was lost (review)
+            self.assertEqual([call.kwargs["wait_lock"] for call in run.call_args_list], [False, False])
+
+    def hung_preparation(self) -> threading.Thread:
+        self.code["shaft/talk.py"] += runner.TYPED_PREPARE
+        hold = self.root / ".tmp/hold-warm"
+        hold.touch()
+        self.addCleanup(hold.unlink, missing_ok=True)
+        worker = threading.Thread(target=self.typed_prepare, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 10)
+        self.assertTrue(wait_for(lambda: (self.root / ".tmp/requests.jsonl").exists(), 3))
+        return worker
+
+    def test_a_reply_elsewhere_stops_a_preparation(self):
+        """Bug guarded (review): a message in another thread waited for as long as the preparation of this one held on."""
+        self.hung_preparation()
+        self.handler.wfile = io.BytesIO()
+        began = time.monotonic()
+        self.handler._chat(self.name, [{"role": "user", "content": "hello"}], True, "SHAFT web UI", "chat-2", "web")
+        self.assertLess(time.monotonic() - began, 10)
+        self.assertIn("[DONE]", self.handler.wfile.getvalue().decode())
+
+    def test_a_preparation_that_hangs_lets_the_instance_go(self):
+        """Bug guarded (review): it held the run lock for a whole cycle's budget, 40 minutes, with nobody waiting."""
+        with mock.patch.object(runner, "WARM_PREPARE_MAX_S", 1):
+            self.hung_preparation().join(15)
+            self.assertIsNone(runner.busy_with(self.name))
+        self.assertTrue(all(s.prepared_at is None for s in api.Handler.voice.sessions.values()))
+
+    def test_a_preparation_that_failed_is_not_marked_as_done(self):
+        """Bug guarded (review): the reply after it was measured as prepared."""
+        self.code["shaft/talk.py"] += runner.TYPED_PREPARE
+        s = self.warm()
+        s.typed = True
+        pump = s._pump
+
+        def failing(on_event):
+            on_event({"type": "error", "message": "no memory"})
+            return pump(on_event)
+        with mock.patch.object(s, "_pump", failing):
+            s.reply({"type": "warm", "talk_id": s.talk_id}, lambda ev: None)
+        self.assertTrue(s.alive())
+        self.assertIsNone(s.prepared_at)
 
     def test_typed_reply_joins_its_hung_preparation_without_spending_a_cycle_or_holding_talk(self):
         from datetime import datetime, timedelta
