@@ -1586,6 +1586,7 @@ _AUTOSAVED_KEPT = 20                   # a document's last autosaves told apart 
 
 
 def _autosaved_path(name: str) -> Path:
+    from . import core
     if not core.NAME_RE.fullmatch(name):
         raise ValueError("invalid instance name")
     return core.SUP_DIR / "web" / "doc-autosaves" / f"{name}.json"
@@ -1614,7 +1615,7 @@ def _note_autosaved(name: str, path: str, save_id: str, dropped: list[str]) -> N
 def autosave_doc(name: str, login: str, form: dict, written=None) -> tuple[str, str, str, str, list[str]]:
     """Merge into an existing document, retrying the compare-and-set if the instance writes first. One sent again with
     its `save_id`, as its answer never arrived, is in already: merged twice, its words could be there twice."""
-    from . import docs
+    from . import core, docs
     path = docs._rel(_doc_save_path(form))
     with core.config_lock(_autosaved_path(name)):
         return _autosave_doc(name, login, form, path, written)
