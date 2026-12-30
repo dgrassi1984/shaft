@@ -1222,12 +1222,15 @@ class Handler(BaseHTTPRequestHandler):
                 log(f"api: could not pass held messages to {model}: {e}")
 
         said: list[str] = []                      # the step being written: at the end, the answer
+        called = False                            # a model call is over: more text after it is another step's
 
         def on_event(ev: dict) -> None:
             if ev.get("type") == "done":          # the supervisor's own word
                 return
-            if ev.get("type") in ("tool_start", "retry"):   # narration, or an attempt thrown away: not the answer
-                said.clear()
+            nonlocal called
+            if ev.get("type") in ("tool_start", "retry") or called and ev.get("type") == "content":
+                said.clear()                      # narration, or an attempt thrown away: not the answer
+            called = ev.get("type") == "usage" or called and ev.get("type") != "content"
             if voice and ev.get("type") == "content":
                 said.append(ev["text"])
             if ev.get("type") == "turn_end":

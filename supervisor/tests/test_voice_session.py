@@ -1584,6 +1584,19 @@ class StoppedWarmTurnTest(unittest.TestCase):
                                        [], threading.Event())
                 self.assertEqual(request["answer"], words or api.no_answer({"ended_by": ended_by}))
 
+    def test_words_before_a_skipped_call_are_not_kept_with_the_answer(self):
+        """Bug guarded: a repeated call starts no tool, so the session kept "Looking again.Done."."""
+        def reply(request, on_event, on_start, cancelled):
+            for ev in ({"type": "content", "text": "Looking again."}, {"type": "usage"}, {"type": "status", "phase": "model"},
+                       {"type": "content", "text": "Do"}, {"type": "content", "text": "ne."}, {"type": "usage"},
+                       {"type": "turn_end", "steps": 2, "ended_by": "answer"}):
+                on_event(ev)
+        session, request = mock.Mock(reply=reply, model=None), {"voice": True, "messages": []}
+        with mock.patch.object(api.Handler, "voice", mock.Mock(get=lambda *_a, **_k: session)):
+            api.Handler._warm_turn(mock.Mock(), "wisp", "t-1", request, {}, queue.Queue(), threading.Event(), threading.Event(),
+                                   [], threading.Event())
+        self.assertEqual(request["answer"], "Done.")
+
 
 class DeleteAndUpdateTest(WarmFixture, unittest.TestCase):
     def test_delete_ends_a_quiet_voice_session_instead_of_refusing(self):
