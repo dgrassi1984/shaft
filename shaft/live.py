@@ -321,6 +321,7 @@ def cycle_toolbox(cfg, state: State) -> Toolbox:
 
 def opening(cfg, state: State, toolbox: Toolbox) -> str:
     """My live cycle's system prompt: my context, and the transcripts of conversations not written up yet."""
+    toolbox.saw_mind()
     system = prompts.system_prompt(state, cfg, prompts.LIVE_MODE, toolbox.describe())
     if cfg.COMMITMENTS == "on":
         system += ("\n\nsettle_commitment is available: settle overdue commitments now. Kept needs an episode "
@@ -736,6 +737,7 @@ def run(cfg, state: State, client: Client) -> str:
         system = opening(cfg, state, toolbox)
         inbox_shown, listed = inbox_view(inbox, cfg.INBOX_CHARS)
         seen = [m for m in inbox if m[0] in listed]   # what this cycle's prompt shows: its images, its slate
+        pausing.activity(keep=True, inbox=[m[0] for m in seen])      # a reply beside me leaves them to me
         handoff, candidates = prompts.handoff(state.root, cfg), goal_slate(cfg, state, seen)
         if cfg.WORKSPACE != "off":   # its candidates read the history three times more
             ws, focus = front(cfg, state, inbox, system)

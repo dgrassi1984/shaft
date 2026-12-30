@@ -62,8 +62,10 @@ def archive_read_inbox(state: State, entries: list[dict]) -> None:
     the next cycle showed them again as new (REVIEW-autonomy A6). Archived on reading, not by a tool I must
     remember to call; a reply that was discarded handled nothing, and a message read only in part (read_file shows
     MAX_RESULT_CHARS from its offset) is not handled either (live.read_whole)."""
-    names = []
+    names, others = [], background.in_hand(state.root)      # my cycle's to archive, once it has acted on them
     for name in read_whole(state, entries):
+        if name in others:
+            continue
         try:
             text = (state.root / "inbox" / name).read_text(errors="replace")
         except FileNotFoundError:
@@ -475,6 +477,7 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
         return asked, {k: json.dumps(v, default=str) for k, v in prompts.sources(state, cfg, at).items()}
 
     asked = json.dumps([voice, cowork, tones, app, app_rules, specs], default=str)
+    mind = toolbox.mind_now()       # before it is read: what is written meanwhile counts as not seen
     if held is not None:
         prepared, held["asked"] = held.pop("prepared", None), asked
         if voice and prepared and prepared[0] == asked and time.monotonic() - prepared[1] < FRESH_S:
@@ -494,6 +497,8 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
             # message carries what changed instead (_turn_context), and the prompt is written again when the session
             # is lost anyway. Without one, kept only in speech, while my cycle beside this conversation writes.
             held["changed"] = changed
+            if _session_open(cfg, held):      # the message shows them as they are now
+                toolbox.saw_mind(mind)
             return held["system"]
         held.pop("changed", None)
         _prompt_lost(held, was, now)
@@ -511,6 +516,7 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
         mode += prompts.TONE_NOTE
     if held is not None:            # counted before it is read: what is written meanwhile is told twice, never missed
         held["seen"] = len(state.journal_entries()), _inbox_names(state)
+    toolbox.saw_mind(mind)
     system = prompts.system_prompt(state, cfg, mode, toolbox.describe(), at)
     if app_rules.strip():
         system += (f"\n\n## Instructions from the app {cfg.OPERATOR_NAME} is using (often generic; follow them "
@@ -710,6 +716,8 @@ def _turn_context(cfg, state: State, talk_id: str, held: dict, threads: str = ""
     # messages without what was added to them, and would know of no other thread from the second one on.
     if threads:
         parts.append(threads)
+    if work := background.at_work(state.root):
+        parts.append(work)
     # The operator's location, never in the kept prompt (prompts.location_line): said at the first reply, again only
     # when a new report came, and withdrawn when he stops sharing it.
     where = prompts.location_line(cfg.OPERATOR_NAME)

@@ -90,13 +90,33 @@ def beside(root: Path) -> int | None:
 
 def overlapped(root: Path, since_ns: int) -> bool:
     """Whether two runs of mine worked at once at some time after `since_ns` (time.time_ns): the supervisor writes
-    .tmp/overlap when my cycle goes beside a conversation and when it comes back."""
-    if beside(root) is not None:
+    .tmp/overlap when my cycle goes beside a conversation and when it comes back. In between .tmp/beside stands, also
+    once the cycle has ended and is not settled yet: what it wrote last is as new to me."""
+    if (Path(root) / ".tmp" / "beside").exists():
         return True
     try:
         return int((Path(root) / ".tmp" / "overlap").read_text()) >= since_ns
     except (OSError, ValueError):
         return False
+
+
+def in_hand(root: Path) -> list[str]:
+    """The inbox messages my running cycle has in front of it: its own to act on and to archive."""
+    names = (running(root) or {}).get("inbox")
+    return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
+
+
+def at_work(root: Path) -> str:
+    """For a reply of mine: what my running cycle is doing, so that I do not do it a second time. "" with none."""
+    now = running(root)
+    if now is None:
+        return ""
+    goal, names = str(now.get("goal") or "").strip(), in_hand(root)
+    more = f" and {len(names) - INBOX_NAMED} more" if len(names) > INBOX_NAMED else ""
+    return ("My autonomous cycle is at work now. Goal: " + (goal or "not chosen yet") + "."
+            + (f" Inbox messages it has in front of it: {', '.join(names[:INBOX_NAMED])}{more}." if names else "")
+            + " If the operator asks about that work, or for something it is already doing, I do not do it a second time "
+              "here: background_work says how it is going and gives it an instruction.")
 
 
 def leave(root: Path, kind: str, talk_id: str = "", **fields) -> bool:
@@ -167,6 +187,7 @@ class Notes:
                     "changed since you read them.")}]
 
 
+INBOX_NAMED = 8       # inbox messages of the running cycle named to a reply
 SPEC = {"type": "function", "function": {
     "name": "background_work",
     "description": "My autonomous cycle can be at work while we talk. status: what it is doing now. tell: give it a new or "

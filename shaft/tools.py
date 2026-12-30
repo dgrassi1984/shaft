@@ -189,6 +189,9 @@ MIND_WRITES = frozenset({"write_file", "append_file", "remember", "retire_fact",
                          "update_self_model", "update_personality", "commit_to"})
 
 
+WHOLE_IN_PROMPT = ("memory/facts.md", "self/self.md")
+
+
 def completed(entries: list[dict], plugins: dict) -> list[str]:
     """At most eight successful state-changing calls, with bounded argument summaries from the log alone."""
     from . import surprises   # imported here: surprises reads episodes, which this module's callers write
@@ -341,7 +344,11 @@ class Toolbox:
             if name in MIND_WRITES:     # in line with my other replies' writes (state.mind_lock)
                 from .state import mind_lock
                 with mind_lock(self.root):
-                    return builtin(**args)
+                    seen = {p: d for p, d in self.mind_now().items() if self.docs_seen.get(p) == d}
+                    try:
+                        return builtin(**args)
+                    finally:                       # a change of my own is no other run's
+                        self.docs_seen.update({p: d for p, d in self.mind_now().items() if p in seen})
             return builtin(**args)
         if name in self.plugins:
             return self._run_plugin(name, args)
@@ -421,6 +428,16 @@ class Toolbox:
     def _is_doc(self, target: Path) -> bool:
         """A document the operator may edit too (notes/docs/)."""
         return target.is_relative_to(self.root) and target.relative_to(self.root).parts[:2] == DOCS_DIR
+
+    def mind_now(self) -> dict[str, str]:
+        """The digests of the files my prompt shows whole and a tool of mine rewrites whole."""
+        paths = [self.root / rel for rel in WHOLE_IN_PROMPT]
+        return {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths if p.is_file()}
+
+    def saw_mind(self, digests: dict[str, str] | None = None) -> None:
+        """My prompt shows them as they are now (or were at `digests`, taken before it was written): as good as a read."""
+        for path, digest in (self.mind_now() if digests is None else digests).items():
+            self.docs_seen[path], self.read_at[path] = digest, time.time_ns()
 
     def _moved_beside(self, target: Path, path: str) -> str | None:
         """Why this file, not a document, may not be rewritten now: I read it, and another run of mine changed it since."""
@@ -712,6 +729,8 @@ class Toolbox:
         if len(text) > FACTS_MAX_CHARS:
             return f"ERROR: {len(text)} characters; consolidate to at most {FACTS_MAX_CHARS} (merge or drop more)"
         path = self.root / "memory" / "facts.md"
+        if moved := self._moved_beside(path, "memory/facts.md"):
+            return moved
         old = [l.strip() for l in path.read_text().splitlines() if l.strip().startswith("- ")] if path.exists() else []
         dropped = [l for l in old if l not in set(lines)]
         if dropped:
@@ -754,6 +773,8 @@ class Toolbox:
         if edit.new_self is None:
             return f"ERROR: self-model not changed: {edit.rejected or 'empty or no-change text'}"
         path = self.root / "self" / "self.md"
+        if moved := self._moved_beside(path, "self/self.md"):
+            return moved
         path.write_text(edit.new_self + "\n")
         return "self-model updated"
 
