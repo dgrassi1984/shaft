@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import broker, cards, images, loopguard, pausing, surprises
+from . import broker, cards, images, loopguard, notices, pausing, surprises
 from .llm import Client, LLMError, Reply, Truncated
 from .notices import OVERTAKEN, REPEATED, REPEATED_SKIPPED, REPEATED_STOP, TURNS_LEFT
 from .tools import Toolbox, coerce_args, for_log
@@ -447,7 +447,11 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
                     if not isinstance(args, dict):
                         raise ValueError("arguments must be a JSON object")
                     # typed as the spec declares: mimo's reopens "null" left the corrections ledger empty (10-28..30)
-                    result = controls[c["name"]].handler(coerce_args(args, controls[c["name"]].spec))
+                    given = coerce_args(args, controls[c["name"]].spec)
+                    args = notices.without(given) if c["name"] in notices.NEVER_REFUSED else given
+                    result = toolbox._not_mine_to_save(c["name"], args) or controls[c["name"]].handler(args)
+                    if args != given:
+                        result += " A notice my runtime had added to a tool result was in the text: it was left out."
                 except (ValueError, TypeError) as e:
                     result = f"ERROR: bad arguments for {c['name']}: {e}"
                 stop = stop or (controls[c["name"]].stops and not result.startswith("ERROR"))

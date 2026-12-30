@@ -173,7 +173,7 @@ class SavedNoticesTest(unittest.TestCase):
                            ("run", {"command": f"cat > notes/shed.md <<'END'\n{said}\nEND"})):
             with self.subTest(tool):
                 self.refused(self.box.run(tool, json.dumps(args)))
-                if tool != "append_file":        # quote=true is write_file's and append_file's alone
+                if tool not in ("append_file", "write_digest"):       # those that offer quote=true
                     self.refused(self.box.run(tool, json.dumps({**args, "quote": True})))
         self.box.plugins["shed_log"] = {"function": {"name": "shed_log", "parameters": {}}}
         self.refused(self.box.run("shed_log", json.dumps({"rows": [{"text": said}]})))
@@ -189,6 +189,85 @@ class SavedNoticesTest(unittest.TestCase):
         self.assertIn("appended", self.write("- [ ] oil the lock", "notes/shed.md", "append_file"))
         self.refused(self.write(old + "\n" + agent.call_ledger([], 1, 0, "talk"), "notes/shed.md"))   # one more
         self.assertIn("wrote", self.write(NOTE, "notes/shed.md", replace=True))                       # and taken out
+
+    def test_a_command_may_give_a_file_back_whole_with_the_notice_it_held(self):
+        said = notices.REPEATED_STOP
+        whole = {"command": f"cat > notes/shed.md <<'END'\n{NOTE}\n{said}\nEND"}
+        self.refused(self.box.run("run", json.dumps(whole)))
+        self.note.write_text(f"{NOTE}\n{said}\n")
+        with mock.patch.object(Toolbox, "_dispatch", lambda *_: "ran"):
+            self.assertEqual(self.box.run("run", json.dumps(whole)), "ran")
+            self.refused(self.box.run("run", json.dumps({"command": whole["command"].replace("\nEND", f"\n{said}\nEND")})))
+
+    def test_a_search_for_a_notice_runs(self):
+        said = notices.REPEATED_STOP
+        with mock.patch.object(Toolbox, "_dispatch", lambda *_: "ran"):
+            for command in (f"grep -rn '{said}' notes", f'grep -F "{said}" notes/shed.md | wc -l', f"rg -F '{said}' | head -5"):
+                self.assertEqual(self.box.run("run", json.dumps({"command": command})), "ran", command)
+            for command in (f"grep -F '{said}' notes/shed.md > notes/copy.md", f"grep x a | tee '{said}'", f"grep x a\necho '{said}' > b",
+                            f"grep x a; echo '{said}' > b", f'grep "$(echo \'{said}\' > b)" a', f"grep x a & echo '{said}' > b",
+                            f"grep x a | xargs echo '{said}'", f"rg --pre 'echo {said}' x"):
+                self.refused(self.box.run("run", json.dumps({"command": command})))
+
+    def test_a_plugin_that_offers_quote_is_let_through(self):
+        said = json.dumps({"text": notices.REPEATED_STOP, "quote": True})
+        for quote, through in (({"type": "boolean"}, True), ({"type": "string"}, False), (None, False)):
+            self.box.plugins["shed_log"] = {"function": {"name": "shed_log", "parameters": {
+                "properties": {"text": {"type": "string"}, **({"quote": quote} if quote else {})}}}}
+            with self.subTest(quote=quote), mock.patch.object(Toolbox, "_dispatch", lambda *_: "ran"):
+                self.assertEqual(self.box.run("shed_log", said) == "ran", through)
+
+    def test_a_digest_may_quote_one(self):
+        self.assertEqual(self.box.run("write_digest", json.dumps({"text": f"I saw: {notices.REPEATED_STOP}", "quote": True})),
+                         "digest written")
+
+    def test_the_words_of_a_command(self):
+        """As shlex gives them; a quote left open gives none."""
+        for command in ("cat > a <<'E'\nx \"y\"\nE", r'printf "a\"b\\ \c" \d e\ f', "a''b \"\" 'c d'e", "it's", 'say "x', "a \\"):
+            try:
+                words = shlex.split(command)
+            except ValueError:
+                words = []
+            self.assertEqual(notices._words(command), words, command)
+
+    def test_long_runs_of_spaces_and_long_arguments_are_looked_at_quickly(self):
+        began = time.perf_counter()
+        self.assertEqual(notices.held_in("(held, not run yet) Before this runs — my record of" + " " * 20_000 + "x"), [])
+        notices.in_command("echo '[runtime] " + "abc def\n" * 110_000 + "'")
+        self.assertLess(time.perf_counter() - began, 2)
+
+    # -- the end of a cycle ------------------------------------------------------------------------------------------
+    def control(self, name, args):
+        kept = []
+        spec = {"type": "function", "function": {"name": name, "parameters": {"type": "object", "properties": {}}}}
+        controls = {name: agent.Control(spec, lambda a: kept.append(a) or "kept", stops=True)}
+        replies = [Reply("", tool_calls=[{"id": "1", "name": name, "arguments": json.dumps(args)}]), Reply("done")]
+        messages = [{"role": "user", "content": "go"}]
+        out = agent.run(None, messages, self.box, max_tokens=9, purpose="live", max_steps=0, controls=controls,
+                        call=lambda *_: replies.pop(0))
+        return out.ended_by, kept, self.box.log[-1]["result"]
+
+    def test_a_cycle_can_always_finish(self):
+        ledger = agent.call_ledger([], 1, 0, "live")
+        ended, kept, result = self.control("finish_cycle", {
+            "what_happened": f"Painted the door. {notices.REPEATED_STOP} Oiled the lock.", "unfinished": [f"the roof\n{ledger}\nthe gate"],
+            "next_action": {"action": "sweep"}, "criterion_met": "yes"})
+        self.assertEqual(ended, "control")
+        self.assertEqual(kept, [{"what_happened": f"Painted the door. {notices.LEFT_OUT} Oiled the lock.",
+                                 "unfinished": [f"the roof\n{notices.LEFT_OUT}\nthe gate"], "next_action": {"action": "sweep"},
+                                 "criterion_met": "yes"}])
+        self.assertIn("left out", result)
+        self.assertEqual(self.control("finish_cycle", {"what_happened": "Painted.\\n"})[1:], ([{"what_happened": "Painted.\\n"}], "kept"))
+
+    def test_what_a_cycle_keeps_besides_files_is_looked_at(self):
+        for name in sorted(notices.KEPT):
+            with self.subTest(name):
+                ended, kept, result = self.control(name, {"note": f"It said: {notices.REPEATED_STOP}"})
+                self.assertEqual((ended, kept), ("answer", []))
+                self.refused(result)
+        with mock.patch.object(Toolbox, "_dispatch", lambda *_: "set"):
+            self.refused(self.box.run("set_config", json.dumps({"key": "NOTE", "value": notices.REPEATED_STOP})))
+            self.assertEqual(self.box.run("set_config", json.dumps({"key": "NOTE", "value": 3})), "set")
 
     def test_a_quotation_is_let_through(self):
         said = f"The reply showed: {notices.REPEATED_STOP}"

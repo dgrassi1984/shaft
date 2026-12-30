@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 import re
-import shlex
 from collections import Counter
 
 REPEATED = ("(not run again) You just called {name} with exactly these arguments, and its result is the one above "
@@ -36,7 +35,14 @@ LATE = ("not run: repeat this call "
 # and my plugins write too: a command or an argument may carry the text.
 WRITTEN = {"write_file": ("content",), "append_file": ("content",), "remember": ("fact",), "rewrite_facts": ("facts",),
            "write_digest": ("text",), "update_self_model": ("text",), "update_personality": ("text",),
-           "commit_to": ("promise", "criterion"), "run": ("command",)}
+           "commit_to": ("promise", "criterion"), "run": ("command",), "set_config": ("value",)}
+# Tools of a cycle and of sleep that keep what I tell them, in any argument: refused as a write is.
+KEPT = {"settle_commitment", "open_project", "close_project", "propose_drive_amendment", "close_correction", "close_surprise",
+        "record_correction", "plan_improvement", "close_improvement"}
+# These may be the last call I get: never refused, the notice is left out of what they keep (`without`).
+QUOTES = {"write_file", "append_file", "write_digest"}      # with quote=true
+NEVER_REFUSED = {"declare_intent", "finish_cycle", "queue_for_next_cycle"}
+LEFT_OUT = "[a SHAFT notice, left out]"
 REPLACED = {"rewrite_facts": "memory/facts.md", "update_self_model": "self/self.md",
             "update_personality": "self/personality.md"}
 
@@ -63,7 +69,7 @@ SENTENCES = re.compile("|".join(f"(?:{p})" for p in (
     # agent.shrink, for a long result of an earlier turn
     r"\[shrunk:\s[\s\S]{1,600}?\s\(\d+\s+characters,\s+from\s+a\s+turn\s+more\s+than\s+\d+\s+turns\s+ago\);\s+read_file\s+\S{1,200}\s+for\s+all\s+of\s+it\]",
     # cards.py and tools._corrections_first: a call held until I have read what it shows
-    rf"\(held,\s+not\s+run\s+yet\)\s+(?:Before\s+this\s+runs\s+—\s+my\s+record\s+of\s+{ANY}\s+in\s+the\s+last\s+\d+\s+days"
+    rf"\(held,\s+not\s+run\s+yet\)\s+(?:Before\s+this\s+runs\s+—\s+my\s+record\s+of\s+(?=\S){ANY}(?<=\S)\s+in\s+the\s+last\s+\d+\s+days"
     rf"|The\s+same\s+kind\s+of\s+action\s+\([^{{][\s\S]{{0,500}}?\)\s+was\s+held\s+earlier"
     rf"|A\s+message\s+to\s+the\s+operator\s+was\s+held\s+earlier\s+in\s+this\s+reply\s+with\s+my"
     rf"|Before\s+this\s+goes\s+to\s+the\s+operator,\s+my\s+corrections\s+closest\s+to\s+it\s+\(searched)",
@@ -128,11 +134,53 @@ def added(text: str, before: str = "") -> str:
     return ""
 
 
+def without(value):
+    """An argument with each notice in its strings replaced by LEFT_OUT; what holds none is given back as it is."""
+    if isinstance(value, dict):
+        return {k: without(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [without(v) for v in value]
+    if not isinstance(value, str) or not held_in(value):
+        return value
+    text = ESCAPED.sub(lambda m: ESCAPES[m[0]], value)
+    # The runtime's own line is taken whole; after any other sentence my words may go on.
+    text = re.sub(rf"(?=\[runtime\])(?:{SENTENCES.pattern})[^\n]*", LEFT_OUT, text)
+    return CUTS.sub(LEFT_OUT, SENTENCES.sub(LEFT_OUT, text))
+
+
+# A shell's words, as shlex.split gives them, which took 8 s for one argument of 0.9 MB.
+PIECE = r"""[^\s'"\\]+|'[^']*'|"[^"\\]*(?:\\[\s\S][^"\\]*)*"|\\[\s\S]"""
+WORD = re.compile(rf"[ \t\r\n]+|(?:{PIECE})+")
+PIECES = re.compile(PIECE)
+SEARCHERS = {"grep", "egrep", "fgrep", "rg"}
+PASSED_TO = SEARCHERS | {"head", "tail", "wc"}      # programs that write no file, whatever they are given
+
+
+def _words(command: str) -> list[str]:
+    """The command's words without their quotes; none when a quote is left open."""
+    words, end = [], 0
+    for m in WORD.finditer(command):
+        if m.start() != end:
+            return []
+        end = m.end()
+        if m[0][0] not in " \t\r\n":
+            words.append("".join(
+                p[1:-1] if p[0] == "'" else re.sub(r'\\(["\\])', r"\1", p[1:-1]) if p[0] == '"' else
+                p[1:] if p[0] == "\\" else p for p in PIECES.findall(m[0])))
+    return words if end == len(command) else []
+
+
+def only_searches(command: str) -> bool:
+    """A grep, or greps piped into one another: a notice in it is what I look for, and nothing is written."""
+    bare = re.sub(r"""'[^']*'|"[^"$`\\]*"|\\[^\n]""", "Q", command.strip())
+    if re.search(r"""[<>;&`$\n'"(){}\\]""", bare):
+        return False
+    first, *rest = [(part.split() or [""])[0] for part in bare.split("|")]
+    return first in SEARCHERS and all(p in PASSED_TO for p in rest) and not re.search(r"\s--?pre", bare)
+
+
 def in_command(command: str) -> list[str]:
     """A shell command, and what its quoted arguments say once the shell has read them. A marker that is a whole
     argument is only looked for (grep)."""
-    try:
-        words = shlex.split(command) if MAY_HOLD.search(command) else []
-    except ValueError:
-        words = []
+    words = _words(command) if MAY_HOLD.search(command) else []
     return [command, *(w for w in words if "\n" in w or '"' in w or "\\" in w)]
