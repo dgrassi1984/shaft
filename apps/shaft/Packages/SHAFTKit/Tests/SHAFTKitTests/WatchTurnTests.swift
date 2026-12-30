@@ -195,6 +195,14 @@ struct WatchTurnTests {
         #expect(reply.sentencesToSay == (aloud == "" ? [] : [text]))
         let onTheWatch = try #require(WatchReplyPayload(reply.fittingMessage().dictionary))
         #expect(onTheWatch.sentencesToSay == reply.sentencesToSay)
+        if reply.silent {                 // a watch app from before `silent` reads the text when this is empty
+            #expect(reply.dictionary["spoken"] as? [String] == [" "])
+        }
+        if !streamed {                    // asked for again later, it still says that it failed
+            let latest = try #require(try await WatchTurn.latestWritten("example", client: server.client, fallback: .en))
+            #expect(latest.failure == "The model stopped.")
+            #expect(latest.silent == reply.silent)
+        }
         #expect(server.requests.contains { $0.path.hasSuffix("/stream") } == streamed)
     }
 

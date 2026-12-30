@@ -233,8 +233,9 @@ public struct WatchReplyPayload: Equatable, Sendable {
     public static let kind = "shaft.watch.reply"
 
     public var dictionary: [String: Any] {
-        var out: [String: Any] = ["kind": Self.kind, "instance": instance, "text": text, "spoken": spoken,
-                                  "language": language]
+        // A watch app from before `silent` reads the text when `spoken` is empty, and skips a blank sentence.
+        var out: [String: Any] = ["kind": Self.kind, "instance": instance, "text": text,
+                                  "spoken": silent ? [" "] : spoken, "language": language]
         if let mid { out["mid"] = mid }
         if let cid { out["cid"] = cid }
         if let k { out["k"] = k }

@@ -134,7 +134,7 @@ public enum WatchTurn {
                               fallback: VoiceLanguage) async throws -> WatchReplyPayload? {
         guard case .value(let feed, _) = try await client.feed(instance, watch: false),
               let reply = lastWrittenItem(in: feed) else { return nil }
-        return await payload(reply.content, failure: nil, instance: instance, mid: nil, client: client,
+        return await payload(reply.content, failure: reply.failure?.detail, instance: instance, mid: nil, client: client,
                              fallback: fallback, map: reply.maps.last,
                              cid: feed.content?.chat?.id, turn: reply)
     }

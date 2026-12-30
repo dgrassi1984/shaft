@@ -1486,6 +1486,7 @@ tags removed. Only completed spoken replies in Co-work carry `delivery`.
 The spoken `draft` events begin each step with its tag, spelled `[voice]`, `[done]` or `[note]`, and skip note sections,
 before or after speech. A step that is only a note is sent whole when the step ends.
 The assistant item and the stream's final `answer` include `aloud` when the speech text differs from the display text.
+A reply that failed or was stopped while it wrote only a note is shown and not read: its `aloud` is `""`.
 Messages queued while a reply runs become one user turn whose item lists each message's id in `mids`.
 The warm conversation stays up `SHAFT_COWORK_SESSION_IDLE_S` (1800) between requests.
 
