@@ -217,6 +217,53 @@ struct APIClientTests {
         #expect(request.header("Authorization") == "Bearer 8c1f4e2a9b07d3e5.s3cret")
     }
 
+    @Test func attachmentDownloadToFileWritesTheBytesAndSendsTheBearer() async throws {
+        let bytes = Data([0, 1, 2, 255])
+        let server = StubServer { _ in .data(bytes) }
+        let destination = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: destination) }
+        try await server.client.download("/file", to: destination)
+        #expect(try Data(contentsOf: destination) == bytes)
+        let request = try #require(server.requests.first)
+        #expect(request.path == "/file")
+        #expect(request.header("Authorization") == server.credential.bearer)
+        #expect(request.timeout == 300)
+    }
+
+    @Test func attachmentDownloadToFileRefusesAnotherOriginBeforeSendingARequest() async throws {
+        let server = StubServer { _ in .data(Data()) }
+        let foreign = StubServer { _ in .data(Data()) }
+        let destination = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: destination) }
+        do {
+            try await server.client.download(foreign.baseURL.appending(path: "file").absoluteString, to: destination)
+            Issue.record("Expected an origin refusal")
+        } catch APIError.decoding(_, let message) {
+            #expect(message.contains("outside the paired server origin"))
+        }
+        #expect(foreign.requests.isEmpty)
+        #expect(server.requests.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: destination.path))
+    }
+
+    @Test func attachmentDownloadToFilePreservesTheServerError() async throws {
+        let server = StubServer { _ in
+            .json(404, #"{"error":{"code":"not_found","message":"The attachment is gone."}}"#)
+        }
+        let destination = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: destination) }
+        do {
+            try await server.client.download("/file", to: destination)
+            Issue.record("Expected a server error")
+        } catch let error as APIError {
+            #expect(error.status == 404)
+            #expect(error.code == "not_found")
+            #expect(error.message == "The attachment is gone.")
+        }
+        #expect(server.requests.count == 1)
+        #expect(!FileManager.default.fileExists(atPath: destination.path))
+    }
+
     @Test func anInstanceFilePathIsEncodedAsOneQueryValueAndEachOpenFetchesIt() async throws {
         let server = StubServer { _ in
             .init(status: 200, headers: ["Content-Type": "application/octet-stream"], body: Data("sample".utf8))

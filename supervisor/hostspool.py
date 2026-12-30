@@ -132,7 +132,7 @@ class Spool:
             self.sweep(path, now)
             return self.live_in(path, now)
 
-    def work(self, host: str, wait: int, note: dict | None = None) -> dict | None:
+    def work(self, host: str, wait: int, note: dict | None = None, *, on_linked=None) -> dict | None:
         """The next request for this host, waiting up to `wait` seconds. `note` is stored on its row (what it says of
         itself on each call)."""
         host = self.check_host(host)
@@ -145,6 +145,8 @@ class Spool:
             if not row:   # swept while the Mac slept or the server was down: an empty answer would leave it unlinked for good
                 raise Conflict(f"This {self.noun} is not linked. Send its link again.")
             self.write(file, {**row, **(note or {}), "seen": now})
+            if on_linked is not None:
+                on_linked(host)
         while True:
             with self.watch() as changed:
                 with self.locked() as path:

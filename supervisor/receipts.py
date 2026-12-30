@@ -83,6 +83,19 @@ def known(instance: str, target: dict | str, states, source: str) -> bool:
         return False
 
 
+def person_saw(instance: str, file: str) -> bool:
+    """An explicit read or a display on an iPhone or Watch is evidence of seeing this message."""
+    target = f"message:{file}"
+    try:
+        with _lock, _file().open("rb") as f:
+            fcntl.flock(f, fcntl.LOCK_SH)
+            return any(name == instance and key == target and (state == "read" or
+                       (state == "shown" and source in ("iphone", "watch")))
+                       for name, key, state, source in _rows(f))
+    except OSError:
+        return False
+
+
 def read_version(instance: str) -> int:
     """Only the web service writes receipts. A new read invalidates its held feeds."""
     return _read_versions.get((_file(), instance), 0)

@@ -56,10 +56,10 @@ final class DocumentSaver {
                 let fallback = comments ? "\(stem) (comments).docx" : name
                 let filename = SavedDocument.name(download.filename, path: fallback)
                 if unplaced > 0 {
-                    problem = unplaced == 1
+                    let warning = unplaced == 1
                         ? String(localized: "1 comment's text was not found: it is on the first paragraph.", table: "Deck")
                         : String(localized: "\(unplaced) comments' text was not found: they are on the first paragraph.", table: "Deck")
-                    warningFile = SavedDocument(data: download.data, name: filename)
+                    save(download.data, name: filename, warning: warning)
                 } else {
                     save(download.data, name: filename)
                 }
@@ -70,15 +70,21 @@ final class DocumentSaver {
     }
 
     /// Bytes already here (an artifact's page as shown, one self-contained HTML file) saved under `name`.
-    func save(_ data: Data, name: String) {
+    func save(_ data: Data, name: String, warning: String? = nil) {
+        let document = SavedDocument(data: data, name: SavedDocument.name(name, path: name))
+        if let warning {
+            problem = warning
+            warningFile = document
+            return
+        }
         #if DEBUG
         // A dev run writes it straight to a folder: the save panel is another process's, which no script reaches.
         if let folder = ProcessInfo.processInfo.environment["SHAFT_DEV_SAVE_DIR"] {
-            try? data.write(to: URL(filePath: folder).appending(path: SavedDocument.name(name, path: name)))
+            try? data.write(to: URL(filePath: folder).appending(path: document.name))
             return
         }
         #endif
-        file = SavedDocument(data: data, name: SavedDocument.name(name, path: name))
+        file = document
     }
 }
 
@@ -116,6 +122,21 @@ struct SavedDocument: FileDocument {
 extension View {
     /// Where `saver`'s downloads go: the save panel (or Files), and an alert when one could not be fetched.
     func documentSaver(_ saver: DocumentSaver) -> some View {
+        documentExporter(saver)
+            .safeAreaBar(edge: .bottom) {
+                if let fetching = saver.fetching {
+                    DocumentStatus(text: String(localized: "Downloading \((fetching as NSString).lastPathComponent)…"),
+                                   color: Color.textSecondary)
+                }
+            }
+            .modifier(SaverProblemAlert(saver: saver))
+    }
+
+    func documentExport(_ saver: DocumentSaver) -> some View {
+        documentExporter(saver).modifier(SaverProblemAlert(saver: saver))
+    }
+
+    private func documentExporter(_ saver: DocumentSaver) -> some View {
         // A cancelled panel closes through the binding, which lets the bytes go.
         fileExporter(isPresented: Binding(get: { saver.file != nil }, set: { if !$0 { saver.file = nil } }),
                      document: saver.file, contentType: .data, defaultFilename: saver.file?.name) { result in
@@ -124,13 +145,6 @@ extension View {
             }
             saver.file = nil
         }
-        .safeAreaBar(edge: .bottom) {
-            if let fetching = saver.fetching {
-                DocumentStatus(text: String(localized: "Downloading \((fetching as NSString).lastPathComponent)…"),
-                               color: Color.textSecondary)
-            }
-        }
-        .modifier(SaverProblemAlert(saver: saver))
     }
 }
 

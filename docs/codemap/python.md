@@ -167,6 +167,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/pinned_cards.py` | `Refused` | `store_lock`, `pin`, `close`, `reopen`, `to_artifact`, `active`, `closed`, `close_all`, `public`, `prompt_block` |
 | `supervisor/planbridge.py` | — | `relay`, `serve`, `main` |
 | `supervisor/planchannel.py` | `ChannelFailure`, `ChannelClosed`, `ChannelSecurity`, `ProviderState`, `Step`, `Channel` | `provider`, `prefix`, `serves`, `efforts`, `models`, `channel_for`, `label`, `backend_label`, `fallback_model`, `sees_images`, `vendor`, `unprefix`, `outage`, `rate_limit`, `weekly_cap_reason`, `saved_rate`, `report_failure`, `report_success`, `save_rate`, `asked_mark` |
+| `supervisor/presence.py` | — | `note`, `started`, `state`, `text` |
 | `supervisor/printing.py` | `PrintError` | `present`, `check_suffix`, `validate_copies`, `validate_pages`, `parse_default`, `parse_printers`, `parse_job_id`, `printers`, `print_file` |
 | `supervisor/privileged.py` | `Unanswered` | `mind_ablated_copy`, `rows`, `item_id`, `prediction`, `outcome`, `scores`, `comparison`, `recognition_scores`, `recognition_prompt`, `run`, `report` |
 | `supervisor/progress.py` | — | `block` |
@@ -176,12 +177,12 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/provenance.py` | — | `facts`, `check`, `checked`, `reliance`, `section`, `report` |
 | `supervisor/provider.py` | `Usage` | `use`, `configured_models`, `check`, `command` |
 | `supervisor/pushback.py` | — | `outcome`, `annoyance`, `lines` |
-| `supervisor/pushes.py` | — | `hold_until`, `digest`, `records`, `usage`, `reactions`, `recent_judgments`, `waited_share`, `lines` |
+| `supervisor/pushes.py` | — | `held`, `mac_wait`, `hold_until`, `digest`, `release_at_mac`, `records`, `usage`, `reactions`, `recent_judgments`, `waited_share`, `lines` |
 | `supervisor/pyenv.py` | — | `venv_python`, `python`, `uv_binary`, `uv_env`, `path_dirs`, `needs_rebuild`, `rebuild_command`, `describe` |
 | `supervisor/questions.py` | — | `validate_choices`, `validate_answer`, `reply_text`, `answers`, `save_answers` |
 | `supervisor/reactions.py` | — | `key`, `valid_emoji`, `put`, `by_target`, `listed`, `of`, `note` |
 | `supervisor/recap.py` | `RecapError` | `redact`, `context`, `ask`, `load`, `write`, `start`, `running`, `command` |
-| `supervisor/receipts.py` | — | `device_source`, `known`, `read_version`, `read_marks`, `written_reply`, `submit`, `note`, `target_of`, `reply_target`, `record_text` |
+| `supervisor/receipts.py` | — | `device_source`, `known`, `person_saw`, `read_version`, `read_marks`, `written_reply`, `submit`, `note`, `target_of`, `reply_target`, `record_text` |
 | `supervisor/redact.py` | — | `instance_values`, `secret_values`, `scrub`, `marks`, `scrub_mind` |
 | `supervisor/remarkable.py` | `RemarkableError`, `Unreached` | `home`, `rmapi`, `python`, `config`, `installed`, `paired`, `status`, `setup`, `pair`, `unpair`, `tree`, `rows`, `documents`, `clean_name`, `check_file`, `place`, `plan_move`, `plan_trash`, `move`, `trash`, `plan_send`, `send`, `find`, `download`, `render`, `archive_bytes`, `render_bytes`, `notes_markdown`, `store_reading`, `remove_install` |
 | `supervisor/remarkable_sync.py` | `SyncError`, `Stale`, `Unreached`, `Entry` | `crc32c`, `parse_index`, `index`, `snapshot`, `change` |
@@ -191,7 +192,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/reply_links.py` | — | `records`, `record` |
 | `supervisor/runner.py` | `Busy`, `Presence`, `RunRefused`, `Turn`, `Warm` | `settling`, `sharing`, `run_lock`, `busy_with`, `judge_ok`, `spawn_recover`, `model_server`, `sharing_model`, `request_yield`, `replying`, `waiting_replies`, `reply_running`, `Reply`, `api_talks`, `open_conversations`, `is_busy`, `enforce_journal`, `enforce_core`, `run_agent`, `rebuild_env`, `check_settings`, `agent_command`, `stage_docs`, `end_all_runs`, `stop_runs_on_signal`, `regate_held`, `regate_all`, `run_conversation`, `warm_pids`, `end_warm` |
 | `supervisor/sandbox.py` | — | `user_folder`, `profile`, `protected_code`, `run_profile`, `job_profile`, `agent_env`, `wrap` |
-| `supervisor/screen.py` | — | `captures`, `keep`, `bundle_id`, `unavailable`, `link`, `shared_app`, `macs`, `access`, `work`, `answer`, `look`, `point` |
+| `supervisor/screen.py` | — | `captures`, `keep`, `bundle_id`, `unavailable`, `link`, `shared_app`, `live_hosts`, `macs`, `access`, `work`, `answer`, `look`, `point` |
 | `supervisor/selfhosted.py` | — | `serves`, `server`, `host_port`, `think_budget`, `open_reply`, `complete`, `stream` |
 | `supervisor/served.py` | `Record` | `canonical_args`, `args_digest`, `episode_args`, `fingerprint`, `matches`, `begin`, `run_event`, `keep` |
 | `supervisor/server_restart.py` | `Refused` | `status`, `stale_services`, `open_work`, `command`, `start` |
@@ -246,6 +247,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_apple_reminders.py` | `Fake`, `PureTest`, `BrokerTest` | `item` |
 | `supervisor/tests/test_artifact_state.py` | `StateStoreTest`, `BridgeTest`, `StateRouteTest`, `WebStateRouteTest` | — |
 | `supervisor/tests/test_artifacts.py` | `ArtifactsTest`, `SecuredTest`, `RoutesTest` | — |
+| `supervisor/tests/test_at_mac.py` | `AtMacTest`, `PresenceTest` | — |
 | `supervisor/tests/test_attachment_preview.py` | `AttachmentPreviewTest`, `PreviewCacheTest` | `png` |
 | `supervisor/tests/test_attachments.py` | `BrokerAttachmentsTest`, `TelegramAttachmentsTest`, `SameSecondTest` | — |
 | `supervisor/tests/test_autonomy.py` | `ServicePriorityTest`, `SleepDueTest`, `WakeTest`, `GateWarmTest` | — |

@@ -14,7 +14,7 @@ import base64
 import re
 import time
 
-from . import core, hostspool
+from . import core, hostspool, presence
 
 BODY_LIMIT = 30_000_000
 JPEG_MAX = 8_000_000
@@ -80,7 +80,8 @@ def unavailable(grant: dict, talk_id: str | None) -> str:
     return "" if macs() else OFFLINE
 
 
-def link(host: str, device: str, version: str, permission: bool, sharing: dict | None = None) -> None:
+def link(host: str, device: str, version: str, permission: bool, sharing: dict | None = None, *,
+         paired_device: str = "") -> None:
     """`sharing`: {instance, app} while the operator shares a window of this Mac with an instance."""
     if not all(isinstance(s, str) and s.strip() and s.isprintable() and len(s) <= 100 for s in (device, version)) \
             or type(permission) is not bool:
@@ -91,6 +92,8 @@ def link(host: str, device: str, version: str, permission: bool, sharing: dict |
         sharing = {"instance": sharing["instance"][:100], "app": _plain(sharing.get("app"), 200)}
     _SPOOL.link(host, dict(device=device, version=version, permission=permission,
                            **({"sharing": sharing} if sharing else {})))
+    if paired_device:
+        presence.note(host.lower(), paired_device, None)
 
 
 def _sharing(hosts: dict, name: str) -> str | None:
@@ -110,6 +113,11 @@ def _in_use(row: dict) -> float:
     return row.get("active", 0)
 
 
+def live_hosts() -> set[str]:
+    """Read the live host ids without sweeping the spool or writing a lock file."""
+    return set(_SPOOL.live_in(core.SUP_DIR / _SPOOL.folder, time.time()))
+
+
 def macs() -> list[dict]:
     """The SHAFT apps on Macs linked now, the one the operator used last first."""
     return sorted(_SPOOL.live().values(), key=_in_use, reverse=True)
@@ -120,10 +128,12 @@ def access(name: str) -> dict:
     return {**core.screen_settings(name), "linked": macs(), **({"sharing": shared} if shared else {})}
 
 
-def work(host: str, wait: int, idle: float | None = None) -> dict | None:
+def work(host: str, wait: int, idle: float | None = None, *, device: str = "") -> dict | None:
     """The next request for this Mac. `idle`: seconds since the operator last touched its keyboard or mouse, which
     decides which Mac is the one in front of him."""
-    return _SPOOL.work(host, wait, None if idle is None else {"active": time.time() - idle})
+    used = None if idle is None else time.time() - idle
+    return _SPOOL.work(host, wait, None if used is None else {"active": used},
+                       **({"on_linked": lambda linked: presence.note(linked, device, used)} if device else {}))
 
 
 def answer(host: str, id: str, payload: dict) -> None:

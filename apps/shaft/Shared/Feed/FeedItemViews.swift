@@ -194,7 +194,7 @@ struct UserItemView: View {
                         }
                     }
                     if !turn.text.isEmpty { MessageOperatorText(text: turn.text) }
-                    AttachmentsView(attachments: turn.attachments)
+                    AttachmentsView(attachments: turn.attachments, instance: screen.instance, ts: turn.ts, message: turn.key)
                     ChipRow(edits: turn.edits, deleted: turn.deleted, comments: turn.comments, feedback: turn.feedback)
                 }
                 .operatorChip()
@@ -382,7 +382,9 @@ struct AssistantItemView: View {
             ForEach(answer.maps) { map in
                 MapCard(map: map, instance: screen.instance)
             }
-            if !answer.attachments.isEmpty { AttachmentsView(attachments: answer.attachments) }
+            if !answer.attachments.isEmpty {
+                AttachmentsView(attachments: answer.attachments, instance: screen.instance, ts: answer.ts, message: answer.key)
+            }
             if !answer.answered.isEmpty || !answer.opened.isEmpty {
                 FlowLayout {
                     ForEach(answer.answered, id: \.id) { ref in
@@ -1069,7 +1071,7 @@ struct SentItemView: View {
             } else if message.docEdit == nil, draft == nil, let choices = message.choices {
                 QuestionCard(message: message, choices: choices)
             }
-            AttachmentsView(attachments: message.attachments)
+            AttachmentsView(attachments: message.attachments, instance: screen.instance, ts: message.ts, message: message.key)
             AnswerFooter(id: screen.readAloudID(message.key), ts: message.ts, source: source,
                          rating: message.rating, k: nil, file: message.file,
                          keepActions: asking, key: message.key, hovering: hovering, asksReply: !screen.archived,
@@ -1163,7 +1165,7 @@ struct LaterItemView: View {
                     } else {
                         noteText
                     }
-                    AttachmentsView(attachments: message.attachments)
+                    AttachmentsView(attachments: message.attachments, instance: screen.instance, ts: message.ts, message: message.key)
                     ChipRow(comments: message.comments)
                 }
                 .padding(.horizontal, Design.Space.s12)

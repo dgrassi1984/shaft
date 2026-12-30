@@ -27,7 +27,7 @@ def record(sup_dir: Path, path: Path, sender: str, to: str, kind: str, at: datet
            attachments: list[dict] | None = None, alert: tuple[str, str] | None = None, via: str = "",
            mid: str = "", shown: str | None = None, comments: list[dict] | None = None, urgent: bool = False,
            talk: str | None = None, thread: str | None = None, re_: str | None = None, settled: bool = False,
-           choices: dict | None = None, *, topic: str = "", urgent_alert: str = "") -> None:
+           choices: dict | None = None, *, topic: str = "", urgent_alert: str = "", when_at_mac: bool = False) -> None:
     """Append one delivered message to the log. One locked write per line: brokers of several instances
     deliver concurrently. `attachments`: [{name, path (from the project root), bytes}]. `alert`: for a message to the
     operator, (channel, why) — where it alerts them (channel.route); the web and Telegram services send what names
@@ -69,13 +69,19 @@ def record(sup_dir: Path, path: Path, sender: str, to: str, kind: str, at: datet
         row["shown"] = shown.strip()
     if comments:
         row["comments"] = comments
+    state = None
+    if when_at_mac and to == "operator" and alert and not urgent:
+        from . import presence
+        state = presence.state(at.timestamp())
     sup_dir.mkdir(parents=True, exist_ok=True)
     with (sup_dir / LOG_NAME).open("a") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         if to == "operator" and alert:
             from . import pushes
             row["urgent"] = urgent
-            if held := pushes.hold_until(row, sup_dir, at):
+            if state is not None and (limit := pushes.mac_wait(row, at, state)):
+                row["mac_wait"] = limit
+            elif held := pushes.hold_until(row, sup_dir, at, ignore_quiet=state is not None):
                 row["push_due"], row["push_held"] = held
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
         f.flush()

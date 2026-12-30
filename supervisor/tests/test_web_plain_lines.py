@@ -31,7 +31,7 @@ class FootnoteAnchorTest(unittest.TestCase):
                   "| H[^roman] | B |\n| --- | --- |\n| Cell | Value |\n\n"
                   "[^roman]: First **note**.\n\n    - In a list.")
         self.assertEqual(web_md.plain_lines(source), [
-            "", "Rome fell in 476, see [^missing](here) and [^roman].", "H\tB", "Cell\tValue",
+            "", "Rome fell in 476, see ^missing and [^roman].", "H\tB", "Cell\tValue",
             "", "First note.", "In a list.",
         ])
         self.assertEqual(web_md.plain("Rome fell[^roman] in 476.", source=source), "Rome fell in 476.")

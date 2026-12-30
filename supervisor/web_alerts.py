@@ -87,25 +87,32 @@ def contact_notice(title: str, count: int = 0, *, mid: str = "") -> None:
                     "tag": "contacts-automatic" if count else f"contacts-{mid}"})
 
 
+def _notify_message(row: dict) -> bool:
+    from . import web_chat, webpush
+    looking = web_chat.watchers(row["from"], _cid_of_message(row))
+    if looking:
+        log(f"web: {row['from']}'s message {row['file']} not pushed to {', '.join(sorted(looking))}: its chat is "
+            "on screen there")
+    return bool(webpush.notify(event(row), skip=looking))
+
+
 def forward_new() -> int:
     """Push each message to the operator routed to the web since the last call, in the order they were logged. Starts
     from 'now' the first time (no backlog). Returns how many were pushed."""
-    from . import messages, web_chat, webpush
+    from . import pushes, webpush
     rows, end = messages.appended(_read_cursor())
     pushed = 0
     for m, after in rows:
-        if m.get("to") == "operator" and m.get("alert") == "web" and not m.get("push_due"):
-            looking = web_chat.watchers(m["from"], _cid_of_message(m))   # a device with its chat on screen sees the message there now
-            if looking:
-                log(f"web: {m['from']}'s message {m['file']} not pushed to {', '.join(sorted(looking))}: its chat is "
-                    "on screen there")
-            if webpush.notify(event(m), skip=looking):
+        if m.get("to") == "operator" and m.get("alert") == "web" and not pushes.held(m):
+            if _notify_message(m):
                 pushed += 1
         _write_cursor(after)
     _write_cursor(end)
-    from . import pushes
     if webpush.can_wake():
         pushed += pushes.digest(webpush.notify)
+        # No device is skipped for having the chat on screen: a window left open there is no sign that he saw a message
+        # that waited, and one he did read is dropped by its receipt.
+        pushed += pushes.release_at_mac("web", lambda row: webpush.notify(event(row)), webpush.notify)
     return pushed
 
 
@@ -158,6 +165,8 @@ def forward_providers() -> int:
 
 def start() -> threading.Event:
     """The forwarding thread, every EVERY_S seconds; set the returned event to stop it."""
+    from . import presence
+    presence.started()
     stop = threading.Event()
 
     def loop():

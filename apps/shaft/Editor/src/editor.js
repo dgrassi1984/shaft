@@ -477,6 +477,10 @@ export async function create(container, {
   }
   const bar = toolbar(root, exec);
   bar.hidden = mode === 'view';
+  // The table's own button stops below the toolbar, whose height follows the width of the page.
+  const measured = typeof ResizeObserver === 'function'
+    ? new ResizeObserver(() => root.style.setProperty('--shaft-editor-bar', `${bar.offsetHeight}px`)) : null;
+  measured?.observe(bar);
   if (picker) picker.value = mode;
   root.append(content);
   container.append(root);
@@ -622,6 +626,7 @@ export async function create(container, {
     destroy() {
       notify = undefined;
       root.remove();
+      measured?.disconnect();
       return editor.destroy();
     },
   };

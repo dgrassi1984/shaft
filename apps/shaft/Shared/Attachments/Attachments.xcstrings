@@ -1,0 +1,76 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "Cancel attachment download": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Annulla il download degli allegati"
+          }
+        }
+      }
+    },
+    "Could not download the attachments: %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile scaricare gli allegati: %@"
+          }
+        }
+      }
+    },
+    "Download All": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scarica tutti"
+          }
+        }
+      }
+    },
+    "Download all %lld attachments as a zip": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scarica tutti i %lld allegati in un file ZIP"
+          }
+        }
+      }
+    },
+    "Downloading %lld of %lld…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download di %1$lld di %2$lld…"
+          }
+        }
+      }
+    },
+    "Making the zip…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Creazione del file ZIP…"
+          }
+        }
+      }
+    },
+    "The zip contains the other files. These could not be downloaded:\n%@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il file ZIP contiene gli altri file. Impossibile scaricare questi allegati:\n%@"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

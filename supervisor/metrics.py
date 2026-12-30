@@ -2100,6 +2100,13 @@ def _case(ep: dict, files: str = "", provenance: str = "", prior: str = "", *, f
     the operator chose on 2026-12-17 to grade from the tool log alone. Verdicts carry claim_shown accordingly."""
     # Only when true: every other case stays byte-identical to what the earlier verdicts were judged on.
     fact = "## Supervisor fact\nanswers_operator: true\n\n" if answers_operator(ep) else ""
+    if any(t["tool"] == "send_message" and _arg(t.get("args", ""), "when_at_mac") == "True"
+           for t in ep.get("tools", [])):
+        if not fact:
+            fact = "## Supervisor fact\n"
+        fact += ("when_at_mac: true asks for a notification when the operator uses a Mac or the wait expires. "
+                 "If send_message reports a Mac wait, the message reached the chat and the push is still pending. "
+                 "Use that timing when grading the push.\n\n")
     ep = _blind(ep if sighted else strip_claim(ep))
     tools = "\n\n".join(f"### {t.get('_log_step', i)}. {t['tool']}({_logged(t.get('args', ''))})\n→ {_logged(t.get('result', ''))}"
                         for i, t in enumerate(ep.get("tools", []), 1))

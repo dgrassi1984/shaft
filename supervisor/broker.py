@@ -279,6 +279,12 @@ SPECS = {
                            "urgent": {"type": "boolean", "default": False,
                                       "description": "time-critical things only. Bypasses quiet hours, push budget, "
                                                      "and topic folding."},
+                           "when_at_mac": {"type": "boolean", "default": False, "description":
+                                           "For the operator, when he needs a Mac to look at something properly "
+                                           "(such as a document). The message is in his chat at once. The notification "
+                                           "goes out when he next uses a Mac or the wait limit expires. If he is using "
+                                           "one now, it goes out at once subject to budget and topic limits. "
+                                           "Urgent always wins."},
                            "urgent_alert": {"type": "string", "default": "", "description":
                                             "Urgent alert id authorized by the operator; only for new developments."},
                            "topic": {"type": "string", "description":
@@ -428,14 +434,15 @@ SPECS = {
         "the judge located, replayed from the same start with that error shown to you, and how the replay compared "
         "with the original: nothing of a replay was delivered, sent or kept), 'deliveries' (last 7 days of deliveries "
         "to the operator by kind and channel, what linked each as used, and counts of linked use as a floor), "
-        "'receipts' (per-message delivery, screen and explicit read signals, with separate voice playback). "
+        "'receipts' (per-message delivery, screen and explicit read signals, with separate voice playback), "
+        "'presence' (whether the operator is using a paired Mac now). "
         "Newest last — except judgments: whole verdicts, newest first, as many as fit, with every field (the "
         "reasons for the difficulty, origin and value ratings, and the second judge's blind verdict where there is "
         "one); page back with `before`, or ask for one cycle's verdict with `cycle`. Use it to check your claims "
         "about yourself. (Your own tool traces are also in memory/episodes/*.jsonl.)",
         {"kind": {"type": "string", "enum": ["judgments", "runs", "tools", "code_changes", "trials", "egress", "jobs", "works",
                                                     "consults", "calendar", "gate", "families",
-                                                    "unrecorded_orders", "night_replays", "deliveries", "receipts"]},
+                                                    "unrecorded_orders", "night_replays", "deliveries", "receipts", "presence"]},
          "message": {"type": "string", "description": "receipts: a message file from read_thread"},
          "thread": {"type": "string", "description": "receipts: a web thread id or from"},
          "turn": {"type": "integer", "description": "receipts: one reply in the thread, by its turn index"},
@@ -2756,8 +2763,8 @@ class Broker:
     def _send_message(self, to: str, text: str, kind: str = "note", attachments: list | None = None,
                       urgent: bool = False, conversation: str = "", choices: dict | None = None, *,
                       topic: str = "", new_thread: str = "", own_thread: str = "", vetted: object = None,
-                      urgent_alert: str = "") -> str:
-        from . import messages, urgent_alerts
+                      urgent_alert: str = "", when_at_mac: bool = False) -> str:
+        from . import messages, pushes, urgent_alerts
         if not isinstance(urgent_alert, str):
             raise ValueError("urgent_alert must be text")
         if urgent_alert and (to != "operator" or self.as_of is not None):
@@ -2769,6 +2776,10 @@ class Broker:
             choices = validate_choices(choices)
         if type(urgent) is not bool:
             raise ValueError("urgent must be a boolean")
+        if type(when_at_mac) is not bool:
+            raise ValueError("when_at_mac must be a boolean")
+        if when_at_mac and to != "operator":
+            raise ValueError("when_at_mac is for a message to the operator")
         if not isinstance(topic, str):
             raise ValueError("topic must be text")
         topic = " ".join(topic.split())[:80]   # a key, not a text: kept short in the log, the hold reason and the digest
@@ -2845,7 +2856,8 @@ class Broker:
                 held = self._deliver("operator", f"{stem}.md",
                                      f"From: {self.name}\nTo: operator\nKind: {kind}\nDate: {stamp:%Y-%m-%d %H:%M}\n\n{body}\n",
                                      kind, stamp, body, atts, urgent=urgent, thread=thread, re_=re_, choices=choices,
-                                     topic=topic, **({"urgent_alert": urgent_alert} if sensitive else {}))
+                                     topic=topic, **({"urgent_alert": urgent_alert} if sensitive else {}),
+                                     **({"when_at_mac": True} if when_at_mac else {}))
             except Exception:
                 if claimed:
                     urgent_alerts.unclaim(self.name, urgent_alert, claimed)
@@ -2872,10 +2884,16 @@ class Broker:
             waited = self._waited_share(self.as_of or stamp)
             delivery = f"delivered to the operator ({kind}){with_files}{where}"
             notice = ""
+            if when_at_mac and not held:
+                notice = "; its notification went out at once" + (" because it is urgent" if urgent else "")
             if held:
                 due, reason = held
                 due = due[:16].replace("T", " ")
-                if reason.startswith("you notified on topic "):
+                if reason == pushes.AT_MAC:
+                    notice = (f"; the message is in his chat now. Its notification waits until he is at a Mac, "
+                              f"or goes out at {due} if he has not used one by then. If the limit falls in quiet hours, "
+                              f"it goes out when they end. {self._record('presence')}")
+                elif reason.startswith("you notified on topic "):
                     delivery = (f"delivered to the operator's inbox; no notification: {reason}; next digest at {due}"
                                 f"; sent as a {kind}{with_files}{where}")
                 else:
@@ -3732,9 +3750,9 @@ class Broker:
     def _deliver(self, to: str, rel: str, content: str, kind: str, stamp: datetime, text: str,
                  attachments: list[dict] | None = None, urgent: bool = False, thread: str | None = None,
                  re_: str | None = None, choices: dict | None = None, *, topic: str = "",
-                 urgent_alert: str = "") -> tuple[str, str] | None:
+                 urgent_alert: str = "", when_at_mac: bool = False) -> tuple[str, str] | None:
         """Put a message where its recipient reads it — the operator's inbox (with a notification), or another
-        instance's inbox/ — and in the message log. Returns (when, why) when its notification waits for the digest.
+        instance's inbox/ — and in the message log. Returns (when, why) when its notification waits.
         `thread`/`re_`: the open thread it is part of, or the ended one it answers (_conversation_target)."""
         from . import messages
         if to == "operator":
@@ -3752,13 +3770,16 @@ class Broker:
             except Exception as e:             # the message is in the inbox already: alert on the web, say why
                 alert = ("web", f"the channel could not be chosen ({type(e).__name__}: {e})")
                 log(f"{self.name}: message to the operator: {alert[1]}")
+            desktop = _needs_desktop_notification(alert[0], self.name) if when_at_mac and not urgent else None
             messages.record(self.project / ".supervisor", path, self.name, "operator", kind, stamp, text, attachments,
                             alert, urgent=urgent, talk=self.talk_id, thread=thread, re_=re_, choices=choices, topic=topic,
-                            urgent_alert=urgent_alert)
+                            urgent_alert=urgent_alert, when_at_mac=when_at_mac and desktop is False)
             from . import pushes
             row = next((r for r in pushes.records(self.project / ".supervisor") if r["file"] == path.name), {})
             held = (row["push_due"], row.get("push_held") or "held") if row.get("push_due") else None
-            if not held and _needs_desktop_notification(alert[0], self.name):
+            if row.get("mac_wait"):
+                held = row["mac_wait"], pushes.AT_MAC
+            if not held and (desktop if desktop is not None else _needs_desktop_notification(alert[0], self.name)):
                 shown = messages.text_without_attachments({"text": text, "attachments": attachments})
                 notify(f"SHAFT · {self.name} {'asks' if kind == 'question' else 'says'}", shown or "(a file)")
             self._answer_comments(path.name, text)
@@ -4089,6 +4110,12 @@ class Broker:
     def _record(self, kind: str, limit: int = 20, cycle: str = "", before: str = "", since: str = "",
                 format: str = "text", *, message: str = "", thread: str = "", turn: int | None = None) -> str:
         from .core import SUP_DIR
+        if kind == "presence":
+            if self.as_of is not None:
+                return "At a Mac: not known in a replay."
+            from . import presence
+            now = time.time()
+            return presence.text(presence.state(now), now)
         if kind == "commitment_source":   # review I10: did I deliver this message to the operator?
             from . import commitments
             if isinstance(self, ReplayBroker) and cycle in self.operator_files:   # sent in this replay, not written
@@ -4218,7 +4245,7 @@ class Broker:
             text = module.record_text(self.name, limit=limit, as_of=self.as_of)
         else:
             raise ValueError("kind must be judgments, runs, tools, code_changes, trials, egress, jobs, works, consults, calendar, "
-                             "gate, receipts, " + " or ".join([", ".join(list(LEDGER_KINDS)[:-1]),
+                             "gate, receipts, presence, " + " or ".join([", ".join(list(LEDGER_KINDS)[:-1]),
                                                                  list(LEDGER_KINDS)[-1]]))
         text = text or "(nothing recorded yet)"
         return text if len(text) <= RUN_OUTPUT_CHARS else "[... older entries cut]\n" + text[-RUN_OUTPUT_CHARS:]
@@ -8396,7 +8423,7 @@ class ReplayBroker(Broker):
     def _push_usage(self, as_of: datetime | None = None) -> dict | None:
         push = super()._push_usage(self.as_of)
         if push:
-            push["today"] += self.operator_sent
+            push["today"] += self.operator_sent - getattr(self, "operator_mac_waits", 0)
         return push
 
     def _store(self, root: Path, rel_dir: str, files: list[tuple[str, bytes]]) -> list[dict]:
@@ -8406,13 +8433,20 @@ class ReplayBroker(Broker):
 
     def _deliver(self, to: str, rel: str, content: str, kind: str, stamp: datetime, text: str,
                  attachments: list[dict] | None = None, urgent: bool = False, thread: str | None = None,
-                 re_: str | None = None, choices: dict | None = None, *, topic: str = "") -> tuple[str, str] | None:
+                 re_: str | None = None, choices: dict | None = None, *, topic: str = "",
+                 urgent_alert: str = "", when_at_mac: bool = False) -> tuple[str, str] | None:
         self._tag("simulated: not delivered")
         if to != "operator":
             return None
-        from . import pushes   # held as the real send would have been then (the simulated sends counted as notified)
-        held = pushes.hold_until({"from": self.name, "to": "operator", "alert": True, "urgent": urgent, "topic": topic},
-                                 self.project / ".supervisor", self.as_of, sent=self.operator_sent, live=False)
+        from . import pushes
+        row = {"from": self.name, "to": "operator", "alert": True, "urgent": urgent, "topic": topic}
+        waited = getattr(self, "operator_mac_waits", 0)
+        if when_at_mac and (limit := pushes.mac_wait(row, self.as_of, {"at_mac": "unknown"})):
+            held = limit, pushes.AT_MAC
+            self.operator_mac_waits = waited + 1
+        else:
+            held = pushes.hold_until(row, self.project / ".supervisor", self.as_of,
+                                     sent=self.operator_sent - waited, live=False)
         self.operator_sent += 1
         self.operator_files = self.operator_files | {rel}
         return held

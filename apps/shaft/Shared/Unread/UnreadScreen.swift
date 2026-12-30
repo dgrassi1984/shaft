@@ -50,6 +50,7 @@ struct UnreadScreen: View {
         #endif
         .environment(preview)
         .filePreview(preview)
+        .attachmentZips(preview.zipper)
         // Kept behind another tab, it waits; shown again, it asks at once.
         .task(id: pageChrome == .hidden ? nil : ObjectIdentifier(client)) {
             guard pageChrome != .hidden else { return }
@@ -257,7 +258,8 @@ private struct UnreadConversationCard: View {
                             .foregroundStyle(Color.textSecondary)
                     }
                     if !reply.text.isEmpty { text(of: reply) }
-                    AttachmentsView(attachments: reply.attachments)
+                    AttachmentsView(attachments: reply.attachments, instance: conversation.instance,
+                                    ts: reply.ts, message: "\(conversation.id)/\(reply.key)")
                     ForEach(reply.maps) { map in
                         MapCard(map: map, instance: conversation.instance)
                     }

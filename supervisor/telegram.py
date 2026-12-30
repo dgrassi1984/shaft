@@ -1205,9 +1205,12 @@ def _safe(fn, *args):
 def forward_new(toks: dict[str, str] | None = None) -> int:
     """Send the instances' messages to the operator that arrived since the last call, each from its own bot.
     Starts from 'now' the first time (no backlog). Returns how many were sent."""
-    from . import messages
+    return _forward_new(tokens() if toks is None else toks)
+
+
+def _forward_new(toks: dict[str, str], *, refresh_mac_tokens: bool = False) -> int:
+    from . import messages, pushes
     owner = paired_id()
-    toks = tokens() if toks is None else toks
     st = load()
     if owner is None or not toks:
         return 0
@@ -1218,36 +1221,59 @@ def forward_new(toks: dict[str, str] | None = None) -> int:
             update(lambda s: s.__setitem__("sent_offset", after))
             continue
         tok = toks.get(m["from"]) if m.get("alert") == "telegram" else None   # routed elsewhere: channel.py
-        if tok and not m.get("push_due"):
-            # it comes from the instance's own bot, so no "from <name>"; a question is marked: a reply answers it
-            text = messages.text_without_attachments(m) or "(a file)"
-            body = f"❓ **Question**\n\n{text}" if m.get("kind") == "question" else text
+        if tok and not pushes.held(m):
             try:
-                ids = send(tok, owner, body)
+                _forward_message(tok, owner, m)
             except TelegramError as e:
                 log(f"telegram: could not forward {m['file']}: {e}")
-                return sent                         # try again from here next time
-            for a in m.get("attachments") or []:      # after the text, answering it; one that fails is said, not lost
-                from .core import PROJECT
-                try:
-                    send_file(tok, owner, a["name"], (PROJECT / a["path"]).read_bytes(), ids[0])
-                except (OSError, TelegramError) as e:
-                    log(f"telegram: could not send {a['path']}: {e}")
-                    try:
-                        send(tok, owner, f"(could not send the attachment {a['name']}: {e})", ids[0])
-                    except TelegramError:
-                        pass
-            for message_id in ids:
-                update(lambda s: s.setdefault("replies", {}).__setitem__(f"{m['from']}:{message_id}", m["file"]))
-            if m.get("kind") == "question":
-                update(lambda s: s.setdefault("questions", {}).__setitem__(f"{m['from']}:{ids[0]}", m["file"]))
+                break                              # try again from here next time
             sent += 1
         update(lambda s: s.__setitem__("sent_offset", after))
-    update(lambda s: s.__setitem__("sent_offset", end))
-    from . import pushes
-    sent += pushes.digest(lambda event: send(next(iter(toks.values())), owner,
-                                            event["title"] + "\n\n" + event["body"]))
-    return sent
+    else:
+        update(lambda s: s.__setitem__("sent_offset", end))
+        sent += pushes.digest(lambda event: send(next(iter(toks.values())), owner,
+                                                event["title"] + "\n\n" + event["body"]))
+    current = None if refresh_mac_tokens else toks
+
+    def eligible(row):
+        nonlocal current
+        if current is None:  # only read tokens again if a waiting row could be claimed
+            current = tokens()
+        return bool(current.get(row["from"]))
+
+    def one(row):
+        return _forward_message(current[row["from"]], owner, row)
+
+    def many(event):
+        token = current.get(event["_first_sender"]) or next(iter(current.values()))
+        return send(token, owner, event["title"] + "\n\n" + event["body"])
+
+    return sent + pushes.release_at_mac("telegram", one, many, eligible=eligible)
+
+
+def _forward_message(token: str, owner: int, row: dict) -> list[int]:
+    """Send from the sender's bot, so no "from <name>", and keep the reply and question mappings. Only the text can
+    fail it: once that is out, an attachment that fails is said, never a reason to send the message again."""
+    from . import messages
+
+    text = messages.text_without_attachments(row) or "(a file)"
+    body = f"❓ **Question**\n\n{text}" if row.get("kind") == "question" else text
+    ids = send(token, owner, body)
+    for attachment in row.get("attachments") or []:
+        from .core import PROJECT
+        try:
+            send_file(token, owner, attachment["name"], (PROJECT / attachment["path"]).read_bytes(), ids[0])
+        except (OSError, TelegramError) as e:
+            log(f"telegram: could not send {attachment['path']}: {e}")
+            try:
+                send(token, owner, f"(could not send the attachment {attachment['name']}: {e})", ids[0])
+            except TelegramError:
+                pass
+    for message_id in ids:
+        update(lambda s: s.setdefault("replies", {}).__setitem__(f"{row['from']}:{message_id}", row["file"]))
+    if row.get("kind") == "question":
+        update(lambda s: s.setdefault("questions", {}).__setitem__(f"{row['from']}:{ids[0]}", row["file"]))
+    return ids
 
 
 def _sent_offset(st: dict) -> int | None:
@@ -1297,7 +1323,7 @@ def serve() -> int:
     print(f"telegram: bots for {', '.join(sorted(toks))}")
     while True:
         try:
-            forward_new(toks)
+            _forward_new(toks, refresh_mac_tokens=True)
         except Exception as e:
             _state_log(f"telegram: forwarding: {type(e).__name__}: {e}")
         time.sleep(5)

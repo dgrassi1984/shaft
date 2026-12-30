@@ -1,0 +1,72 @@
+import SHAFTKit
+import SwiftUI
+
+@MainActor
+@Observable
+final class AttachmentZipper {
+    struct Job {
+        let message: String
+        var done: Int
+        let total: Int
+        fileprivate let token = UUID()
+    }
+
+    typealias MakeArchive = @Sendable ([Attachment], String, APIClient, @escaping @Sendable (Int) -> Void) async throws
+        -> AttachmentArchive.Archive
+
+    let saver = DocumentSaver()
+    private(set) var job: Job?
+    @ObservationIgnored private var task: Task<Void, Never>?
+    private let make: MakeArchive
+
+    init(make: @escaping MakeArchive = AttachmentArchive.make) {
+        self.make = make
+    }
+
+    @discardableResult
+    func start(message: String, attachments: [Attachment], title: String, client: APIClient) -> Task<Void, Never>? {
+        guard job == nil else { return nil }
+        let job = Job(message: message, done: 0, total: attachments.count)
+        self.job = job
+        let token = job.token
+        let task = Task { [weak self, make] in
+            defer {
+                if let self, self.job?.token == token {
+                    self.job = nil
+                    self.task = nil
+                }
+            }
+            do {
+                let archive = try await make(attachments, title, client) { [weak self] done in
+                    Task { @MainActor [weak self] in
+                        guard let self, let job = self.job, job.token == token, done > job.done else { return }
+                        self.job?.done = done
+                    }
+                }
+                guard let self, self.job?.token == token else { return }
+                let warning = archive.missing.isEmpty ? nil : String(
+                    localized: "The zip contains the other files. These could not be downloaded:\n\(AttachmentArchive.details(archive.missing))",
+                    table: "Attachments"
+                )
+                saver.save(archive.data, name: archive.name, warning: warning)
+            } catch {
+                guard let self, self.job?.token == token, let failure = APIError.from(error) else { return }
+                saver.problem = String(localized: "Could not download the attachments: \(failure.message)", table: "Attachments")
+            }
+        }
+        self.task = task
+        return task
+    }
+
+    func cancel() {
+        job = nil
+        task?.cancel()
+        task = nil
+    }
+}
+
+extension View {
+    func attachmentZips(_ zipper: AttachmentZipper) -> some View {
+        documentExport(zipper.saver).onDisappear { zipper.cancel() }
+    }
+}
