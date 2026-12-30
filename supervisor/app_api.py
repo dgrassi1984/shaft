@@ -1732,9 +1732,15 @@ def _voice_utf8(value: str) -> None:
         raise Refusal(400, "bad_request", "Voice strings must be valid UTF-8.") from None
 
 
-VOICE_LOG_KINDS = ("barge", "echo", "stop", "add", "resume")
+VOICE_LOG_KINDS = ("barge", "echo", "stop", "add", "resume", "audio")
 VOICE_LOG_FIELDS = ("kind", "state", "heard", "playing", "route", "words", "matched", "lag_s", "held_s", "confidence", "sound",
-                    "sound_sure", "decided", "level_db", "volume", "at_s")
+                    "sound_sure", "decided", "level_db", "volume", "at_s",
+                    # The audio's own state, on every row; the last line on "audio" rows only.
+                    "app", "cancelling", "agc", "mode", "mic_mode", "restarts", "repairs", "playing_s", "resumed_s",
+                    "echo_share", "echo_db", "echo_lag_s", "play_db",
+                    "why", "looks", "echo_max", "step", "of", "waited", "clicks")
+# The strings an "audio" row may hold: labels. It is about the sound alone, and keeps no words.
+VOICE_AUDIO_LABELS = ("kind", "why", "step", "route", "app", "mode", "mic_mode")
 
 
 def _voice_log(req: Request, n: str) -> Response:
@@ -1746,19 +1752,22 @@ def _voice_log(req: Request, n: str) -> Response:
         chat = web_chat.target(n, cid, writing=False)
     except web_chat.Refused:
         chat = None
-    if not chat:
+    if not chat and cid != web_chat.FROM:            # Main may not be written to yet: the log is the audio's, not the chat's
         raise Refusal(404, "not_found", "There is no such chat.")
     if not isinstance(rows, list) or len(rows) > 50:
         raise Refusal(400, "bad_request", "rows is a list of at most 50 audio observations.")
     kept = []
     for row in rows:
         if not isinstance(row, dict) or row.get("kind") not in VOICE_LOG_KINDS:
-            raise Refusal(400, "bad_request", "Each row needs a kind: barge, echo, stop, add or resume.")
+            raise Refusal(400, "bad_request", "Each row needs a kind: barge, echo, stop, add, resume or audio.")
         clean = {}
         for k in VOICE_LOG_FIELDS:
             if k not in row:
                 continue
             value = row[k]
+            if row["kind"] == "audio" and (k in ("heard", "playing")
+                                           or isinstance(value, str) and k not in VOICE_AUDIO_LABELS):
+                continue
             if isinstance(value, str):
                 _voice_utf8(value)
                 value = value[:300]
@@ -1768,7 +1777,7 @@ def _voice_log(req: Request, n: str) -> Response:
                 raise Refusal(400, "bad_request", "Audio observation fields must be scalar values.")
             clean[k] = value
         kept.append(clean)
-    web_chat.voice_log(n, chat["id"], kept)
+    web_chat.voice_log(n, chat["id"] if chat else web_chat.FROM, kept)
     return _json(200, {"kept": len(kept)})
 
 

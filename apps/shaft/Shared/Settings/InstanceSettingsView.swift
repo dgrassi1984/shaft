@@ -2111,6 +2111,9 @@ private struct VoiceSettingsSection: View {
     @State private var picking: VoiceLanguage?
     @State private var rejecting: String?
     @State private var reason = ""
+    #if os(iOS)
+    @State private var checkingEcho = false
+    #endif
 
     var body: some View {
         Section("Voice") {
@@ -2165,6 +2168,10 @@ private struct VoiceSettingsSection: View {
             } else {
                 ProgressView("Loading voices…")
             }
+            #if os(iOS)
+            Button("Echo check…") { checkingEcho = true }
+                .sheet(isPresented: $checkingEcho) { EchoTrialView(client: client, instance: store.instance) }
+            #endif
         }
         .listRowBackground(Color.elevated)
         .disabled(model.pending != nil)
