@@ -254,7 +254,9 @@ class MailPreviewTest(test_app_api.AppTest):
                  "searched": ["work/AssistantAccess", "work/Other"], "failed": [], "remaining": {}}
         expected = "searched work/AssistantAccess, work/Other: no threads"
         self.assertEqual(broker.Broker._mail_listing(None, saved), expected)
-        saved["addresses"] = {"work": ADDRESS}
-        self.assertEqual(broker.Broker._mail_listing(None, saved).splitlines(),
-                         [expected, f"To link a work thread, use {mail.gmail_link(ADDRESS, '<id>')} "
-                                    "with the ID after work/."])
+        saved["addresses"] = {"work": ADDRESS, "personal": "river@example.org"}
+        self.assertEqual(broker.Broker._mail_listing(None, saved), expected)   # nothing found: nothing to link
+        saved["rows"] = [mail.row(f"work/{THREAD}", self.gmail.threads[THREAD])]
+        hints = [line for line in broker.Broker._mail_listing(None, saved).splitlines() if line.startswith("To link")]
+        self.assertEqual(hints, [f"To link a work thread, use {mail.gmail_link(ADDRESS, '<id>')} "
+                                 "with the ID after work/."])
