@@ -67,11 +67,39 @@ struct CommentPlaceTests {
         #expect(Anchoring.locate(item, in: text)?.range == second)
     }
 
+    @Test func equallyContextualPassagesUseStart() throws {
+        var item = try thread()
+        for (text, exact, shown) in [
+            ("A copy. A copy.", "copy", "copy"),
+            ("A co  py. A co  py.", "co py", "co  py"),
+        ] {
+            let second = (text as NSString).range(of: shown, options: .backwards)
+            for (prefix, suffix) in [("A ", "."), ("", "")] {
+                item.place = .found(CommentPlace(how: "same", exact: exact, prefix: prefix,
+                                                 suffix: suffix, start: second.location))
+                #expect(Anchoring.locate(item, in: text)?.range == second)
+            }
+        }
+    }
+
+    @Test func findsOverlapsAndIgnoresBlankExact() throws {
+        let anchor = CommentAnchor(exact: "aaa", prefix: "", suffix: "", start: 1)
+        #expect(Anchoring.locate(anchor, in: "aaaa") == NSRange(location: 1, length: 3))
+
+        var item = try thread()
+        item.place = .found(CommentPlace(how: "same", exact: "a a", prefix: "", suffix: "", start: 3))
+        #expect(Anchoring.locate(item, in: "a  a  a")?.range == NSRange(location: 3, length: 4))
+        for exact in ["", " \n"] {
+            item.place = .found(CommentPlace(how: "removed", exact: exact, prefix: "", suffix: "", start: 0))
+            #expect(Anchoring.locate(item, in: "Original text \n") == nil)
+        }
+    }
+
     @Test func placeUsesWhitespaceInTheQuoteAndItsContext() throws {
         var item = try thread()
         let text = "First item\n  (draft)\tstop. Next\tline\nitem\t(draft)\n end."
-        item.place = .found(CommentPlace(how: "rewritten", exact: "item (draft)", prefix: "Next line ",
-                                         suffix: " end.", start: 0))
+        item.place = .found(CommentPlace(how: "rewritten", exact: "item (draft)", prefix: "  Next line ",
+                                         suffix: " end.  ", start: 0))
         let second = (text as NSString).range(of: "item\t(draft)")
         #expect(Anchoring.locate(item, in: text)?.range == second)
     }
@@ -83,5 +111,12 @@ struct CommentPlaceTests {
         let found = try #require(Anchoring.locate(item, in: nearby))
         #expect(found.range == NSRange(location: 0, length: nearby.utf16.count))
         #expect(found.loose)
+    }
+    @Test func longestLineTriesWhitespaceAfterLiteral() throws {
+        var item = try thread()
+        let shown = "First item second item"
+        item.place = .found(CommentPlace(how: "removed", exact: "Old header\nFirst item  second item",
+                                         prefix: "", suffix: "", start: 0))
+        #expect(Anchoring.locate(item, in: shown)?.range == NSRange(location: 0, length: shown.utf16.count))
     }
 }

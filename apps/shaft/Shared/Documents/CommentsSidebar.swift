@@ -12,7 +12,9 @@ struct DocumentReveal: Equatable {
 /// passage clicked in the page brings its card forward here (`focused`). Shown or hidden from the toolbar, kept.
 struct CommentsSidebar: View {
     let doc: DocumentDetail
-    let rendered: String
+    let locations: [String: NSRange]?
+    /// The last places known, kept while new ones are being calculated: the cards never change order for a moment.
+    let order: [String: NSRange]
     let archived: Bool
     @Binding var focused: String?
     var reveal: (String) -> Void
@@ -29,7 +31,7 @@ struct CommentsSidebar: View {
     /// after them, newest last.
     private var open: [CommentThread] {
         let placed = doc.threads.filter { $0.state == "open" }.map { thread in
-            (thread, Anchoring.locate(thread, in: rendered)?.range.location)
+            (thread, order[thread.id]?.location)
         }
         return placed.sorted { a, b in
             switch (a.1, b.1) {
@@ -44,6 +46,8 @@ struct CommentsSidebar: View {
     private var resolved: [CommentThread] { doc.threads.filter { $0.state != "open" } }
 
     var body: some View {
+        let open = self.open
+        let resolved = self.resolved
         let pending = docs.outbox.newThreads(target: doc.path, threads: doc.threads)
         ScrollViewReader { proxy in
             ScrollView {
@@ -101,11 +105,11 @@ struct CommentsSidebar: View {
     }
 
     private func card(_ thread: CommentThread) -> some View {
-        let located = thread.state == "open" && Anchoring.locate(thread, in: rendered) != nil
-        let show: (() -> Void)? = located ? { reveal(thread.id) } : nil
+        let located = locations.map { $0[thread.id] != nil }
+        let show: (() -> Void)? = thread.state == "open" && located == true ? { reveal(thread.id) } : nil
         let dictate: (() -> Void)?
         if let dictateReply { dictate = { dictateReply(thread.id) } } else { dictate = nil }
-        return CommentThreadView(thread: thread, rendered: rendered, docs: docs,
+        return CommentThreadView(thread: thread, located: located, docs: docs,
                                  reply: { reply(thread.id) }, dictateReply: dictate,
                                  edit: edit, showAnchor: show, documentArchived: archived)
         .overlay {

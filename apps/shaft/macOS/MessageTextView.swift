@@ -754,7 +754,6 @@ extension MessageNSView: FindEngine {
         let glyphs = manager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
         guard let part = parts.first(where: { NSIntersectionRange(glyphs, manager.glyphRange(for: $0.container)).length > 0 })
         else { return }
-        guard indicator else { return }
         // After the scroll has settled, or the indicator is drawn where the text was.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { part.text.showFindIndicator(for: range) }
     }

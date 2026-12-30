@@ -129,7 +129,6 @@ private struct CommentMark: TextStyle {
         if marked {
             attributes.foregroundColor = .textPrimary
             if CommentHighlight.isLoose(attributes.link) {
-                attributes.backgroundColor = nil
                 attributes.underlineStyle = .init(pattern: .dot, color: .textSecondary)
             } else {
                 attributes.backgroundColor = .passage

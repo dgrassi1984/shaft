@@ -6,6 +6,7 @@ import SwiftUI
 struct DocumentActions {
     let archived: Bool
     var openThread: Binding<String?> = .constant(nil)
+    var revealThread: Binding<String?> = .constant(nil)
     var hasQuotes: () -> Bool = { false }
     var reply: (String) -> Void
     var openDocument: @MainActor @Sendable (String) -> Void = { _ in }
@@ -62,7 +63,8 @@ struct DocumentDetailView: View {
     @State private var quoteAfterDismiss: String?
     /// The answer of a write made on this page, while it shows.
     @State private var said: String?
-    @State private var rendered = ""
+    @State private var rendered: (source: String, text: String)?
+    @State private var placementCache: (key: CommentPlacementKey, ranges: [String: NSRange])?
     /// The pop out's comments beside the page (`CommentsSidebar`), when its window is wide enough for both.
     @AppStorage("documents.commentsSidebar") private var sidebarChosen = true
     @State private var outerWidth: CGFloat = 0
@@ -82,7 +84,7 @@ struct DocumentDetailView: View {
     @Environment(\.openWindow) private var openWindow
     #else
     @State private var poppedOut = false
-    @State private var popoutThread: String?
+    @State private var popoutReveal: String?
     @State private var popoutFinds = false
     @State private var popoutReply: String?
     @State private var popoutDeleted = false
@@ -148,7 +150,7 @@ struct DocumentDetailView: View {
 
     private var popoutPage: some View {
         DocumentPopout(path: path, docs: docs, archived: actions.archived, startsFind: popoutFinds,
-                       openThread: $popoutThread,
+                       revealThread: $popoutReveal,
                        hasQuotes: actions.hasQuotes, reply: { popoutReply = $0 }, deleted: {
             docs.close()
             popoutDeleted = true
@@ -157,7 +159,7 @@ struct DocumentDetailView: View {
 
     private func popoutDismissed() {
         popoutFinds = false
-        popoutThread = nil
+        popoutReveal = nil
         if let open = popoutOpen {
             popoutOpen = nil
             actions.openDocument(open)
@@ -211,14 +213,19 @@ struct DocumentDetailView: View {
     }
 
     var body: some View {
+        let page = doc
+        let placementKey = page.flatMap { doc in
+            rendered.flatMap { $0.source == doc.text ? CommentPlacementKey(doc: doc, rendered: $0.text) : nil }
+        }
+        let locations = placementCache.flatMap { $0.key == placementKey ? $0.ranges : nil }
         HStack(spacing: 0) {
-        if popout, let doc, let bridge {
+        if popout, let doc = page, let bridge {
             surface(doc, bridge: bridge)
         } else {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: Design.Space.turn) {
-                    if let doc {
+                    if let doc = page {
                         if let overwritten = doc.overwritten, !actions.archived {
                             OverwrittenNotice(path: path, overwritten: overwritten, sha: doc.sha)
                         }
@@ -227,7 +234,7 @@ struct DocumentDetailView: View {
                                          comment: actions.archived ? nil : { compose(on: $0, dictate: $1) },
                                          opens: opened, reveal: revealing, instance: docs.instance, find: find)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        if !showsSidebar { threads(doc) }
+                        if !showsSidebar { threads(doc, locations: locations) }
                     } else if let error = docs.error {
                         ContentUnavailableView {
                             Label(error.code == "too_big" ? "Too big to show" : "Could not open it",
@@ -290,9 +297,10 @@ struct DocumentDetailView: View {
             }
         }
         }
-            if showsSidebar, let doc {
+            if showsSidebar, let doc = page {
                 Rectangle().fill(Color.hairline).frame(width: 1).ignoresSafeArea()
-                CommentsSidebar(doc: doc, rendered: rendered, archived: actions.archived, focused: $focusedThread,
+                CommentsSidebar(doc: doc, locations: locations, order: placementCache?.ranges ?? [:],
+                                archived: actions.archived, focused: $focusedThread,
                                 reveal: reveal,
                                 reply: { composeReply(to: $0, dictate: false) },
                                 dictateReply: { composeReply(to: $0, dictate: true) },
@@ -342,16 +350,17 @@ struct DocumentDetailView: View {
         .toolbar { toolbar }
         #endif
         // A tab opened for a comment's thread, also one whose page already shows.
-        .onChange(of: ThreadAsked(thread: actions.openThread.wrappedValue, ready: bridge?.loaded == true), initial: true) {
-            guard popout, bridge?.loaded == true, let thread = actions.openThread.wrappedValue else { return }
-            actions.openThread.wrappedValue = nil
-            #if os(macOS)
-            if !showsSidebar {
-                tapped = TappedThreads(ids: [thread])
-                return
+        .onChange(of: ThreadAsked(open: actions.openThread.wrappedValue, reveal: actions.revealThread.wrappedValue,
+                                  ready: bridge?.loaded == true), initial: true) { _, request in
+            guard popout, request.ready else { return }
+            if let thread = request.open {
+                actions.openThread.wrappedValue = nil
+                if showsSidebar { reveal(thread) } else { tapped = TappedThreads(ids: [thread]) }
             }
-            #endif
-            reveal(thread)
+            if let thread = request.reveal {
+                actions.revealThread.wrappedValue = nil
+                reveal(thread)
+            }
         }
         .promptPageRename($renameTarget) { target, title in
             guard canRename, let path = target.path else { return }
@@ -403,7 +412,18 @@ struct DocumentDetailView: View {
             }
         }
         .onChange(of: doc?.text, initial: true) { _, text in
-            rendered = RenderedText.plain(AgentMarkdown.documentBody(text ?? ""))
+            rendered = text.map { ($0, RenderedText.plain(AgentMarkdown.documentBody($0))) }
+        }
+        .task(id: placementKey) {
+            guard let placementKey, let page, placementCache?.key != placementKey else { return }
+            let threads = page.threads
+            let rendered = placementKey.rendered
+            let ranges = await Task.detached(priority: .userInitiated) {
+                threads.reduce(into: [String: NSRange]()) { ranges, thread in
+                    ranges[thread.id] = Anchoring.locate(thread, in: rendered)?.range
+                }
+            }.value
+            if !Task.isCancelled { placementCache = (placementKey, ranges) }
         }
         .refreshable {
             UXLog.shared.record(.control, "refresh", at: UXPlace(file: #fileID, line: #line, function: #function))
@@ -427,7 +447,7 @@ struct DocumentDetailView: View {
         }
         .sheet(isPresented: $selecting) {
             if doc != nil {
-                DocumentSelectSheet(text: rendered, actions: actions) { compose(on: $0, dictate: $1) }
+                DocumentSelectSheet(text: rendered?.text ?? "", actions: actions) { compose(on: $0, dictate: $1) }
             }
         }
         .sheet(item: $composing) { draft in
@@ -439,7 +459,8 @@ struct DocumentDetailView: View {
                 showQuote(thread)
             }
         }) { tapped in
-            CommentThreadsSheet(ids: tapped.ids, rendered: rendered, archived: actions.archived, showQuote: {
+            CommentThreadsSheet(ids: tapped.ids, threads: page?.threads ?? [], locations: locations,
+                                archived: actions.archived, showQuote: {
                 quoteAfterDismiss = $0
                 self.tapped = nil
             })
@@ -717,7 +738,7 @@ struct DocumentDetailView: View {
     private func showQuote(_ thread: String) {
         #if os(iOS)
         if !popout {
-            popoutThread = thread
+            popoutReveal = thread
             poppedOut = true
             return
         }
@@ -726,7 +747,7 @@ struct DocumentDetailView: View {
     }
 
     @ViewBuilder
-    private func threads(_ doc: DocumentDetail) -> some View {
+    private func threads(_ doc: DocumentDetail, locations: [String: NSRange]?) -> some View {
         let open = doc.threads.filter { $0.state == "open" }
         let resolved = doc.threads.filter { $0.state != "open" }
         let pending = docs.outbox.newThreads(target: doc.path, threads: doc.threads)
@@ -739,9 +760,9 @@ struct DocumentDetailView: View {
                     .accessibilityAddTraits(.isHeader)
                 ForEach(pending) { OutgoingCommentView(item: $0, outbox: docs.outbox) }
                 ForEach(open) { thread in
-                    let show: (() -> Void)? = Anchoring.locate(thread, in: rendered) != nil
-                        ? { showQuote(thread.id) } : nil
-                    CommentThreadView(thread: thread, rendered: rendered, docs: docs,
+                    let located = locations.map { $0[thread.id] != nil }
+                    let show: (() -> Void)? = located == true ? { showQuote(thread.id) } : nil
+                    CommentThreadView(thread: thread, located: located, docs: docs,
                                       reply: { composeReply(to: thread.id, dictate: false) },
                                       dictateReply: { composeReply(to: thread.id, dictate: true) },
                                       edit: { post in composing = CommentDraft(editing: post) },
@@ -752,7 +773,8 @@ struct DocumentDetailView: View {
                     DisclosureGroup(isExpanded: $showResolved.uxDisclosure()) {
                         VStack(spacing: Design.Space.s12) {
                             ForEach(resolved) { thread in
-                                CommentThreadView(thread: thread, rendered: rendered, docs: docs,
+                                let located = locations.map { $0[thread.id] != nil }
+                                CommentThreadView(thread: thread, located: located, docs: docs,
                                                   reply: { composeReply(to: thread.id, dictate: false) },
                                                   dictateReply: { composeReply(to: thread.id, dictate: true) },
                                                   edit: { post in composing = CommentDraft(editing: post) },
@@ -1026,8 +1048,28 @@ private struct ReadingColumn: ViewModifier {
 }
 
 private struct ThreadAsked: Equatable {
-    let thread: String?
+    let open: String?
+    let reveal: String?
     let ready: Bool
+}
+
+private struct CommentPlacementKey: Equatable {
+    struct Thread: Equatable {
+        let id: String
+        let anchor: CommentAnchor?
+        let place: CommentThread.Placement
+        let state: String
+    }
+
+    let sha: String
+    let rendered: String
+    let threads: [Thread]
+
+    init(doc: DocumentDetail, rendered: String) {
+        sha = doc.sha
+        self.rendered = rendered
+        threads = doc.threads.map { Thread(id: $0.id, anchor: $0.anchor, place: $0.place, state: $0.state) }
+    }
 }
 
 #if os(macOS)

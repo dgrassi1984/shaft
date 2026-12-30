@@ -76,7 +76,7 @@ struct DocumentPopout: View {
     let archived: Bool
     /// Opens with the find bar (⌘F in the side panel).
     var startsFind = false
-    @Binding var openThread: String?
+    @Binding var revealThread: String?
     var hasQuotes: () -> Bool
     var reply: (String) -> Void
     var deleted: () -> Void
@@ -89,13 +89,13 @@ struct DocumentPopout: View {
     @State private var saver = DocumentSaver()
 
     init(path: String, docs: DocumentsStore, archived: Bool, startsFind: Bool = false,
-         openThread: Binding<String?> = .constant(nil), hasQuotes: @escaping () -> Bool,
+         revealThread: Binding<String?> = .constant(nil), hasQuotes: @escaping () -> Bool,
          reply: @escaping (String) -> Void, deleted: @escaping () -> Void,
          openDocument: @escaping (String) -> Void = { _ in }) {
         self.path = path
         self.archived = archived
         self.startsFind = startsFind
-        _openThread = openThread
+        _revealThread = revealThread
         self.hasQuotes = hasQuotes
         self.reply = reply
         self.deleted = deleted
@@ -132,7 +132,7 @@ struct DocumentPopout: View {
     }
 
     private func page(active: Bool) -> some View {
-        DocumentDetailView(path: path, actions: DocumentActions(archived: archived, openThread: $openThread, hasQuotes: hasQuotes, reply: {
+        DocumentDetailView(path: path, actions: DocumentActions(archived: archived, revealThread: $revealThread, hasQuotes: hasQuotes, reply: {
             reply($0)
             close()
         }, openDocument: {

@@ -478,7 +478,6 @@ enum MarkdownAttributed {
             if passage, let link {
                 attributes[.link] = link
                 if CommentHighlight.isLoose(link) {
-                    attributes.removeValue(forKey: .backgroundColor)
                     attributes[.underlineStyle] = NSUnderlineStyle.single.union(.patternDot).rawValue
                     attributes[.underlineColor] = MacColor.textSecondary
                 } else {

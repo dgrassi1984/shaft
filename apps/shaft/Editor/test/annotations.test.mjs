@@ -30,7 +30,7 @@ if (deps.some(url => !existsSync(url))) {
     const editor = await create(container, { markdown, mode: 'view', onThreads: ids => clicks.push(ids) });
     try {
       editor.setAnnotations({ threads: [
-        { id: 'rewritten', exact: '(draft) budget', prefix: 'Second ', suffix: ' end.', start: 0, loose: false },
+        { id: 'rewritten', exact: '(draft) budget', prefix: '  Second ', suffix: ' end.  ', start: 0, loose: false },
         { id: 'removed', exact: 'Old\nThe nearby paragraph.', start: 0, loose: true },
         { id: 'missing', exact: 'No matching text', start: 0, loose: true },
       ] });
@@ -61,6 +61,52 @@ if (deps.some(url => !existsSync(url))) {
       const marks = [...container.querySelectorAll('.shaft-thread')];
       assert.equal(marks.length, 1);
       assert.equal(marks[0].closest('p').textContent, 'Second copy.');
+    } finally { await editor.destroy(); }
+  });
+  test('equally contextual passages use the nearest start', async () => {
+    for (const [exact, shown] of [['copy', 'copy'], ['co py', 'co  py']]) {
+      const paragraph = `A ${shown}.`;
+      const editor = await create(container, { markdown: `${paragraph}\n\n${paragraph}`, mode: 'view' });
+      try {
+        for (const [prefix, suffix] of [['A ', '.'], ['', '']]) {
+          editor.setAnnotations({ threads: [
+            { id: 'same', exact, prefix, suffix, start: paragraph.length + 3 },
+          ] });
+          const marks = [...container.querySelectorAll('.shaft-thread')];
+          assert.equal(marks.length, 1);
+          assert.equal(marks[0].closest('p'), container.querySelectorAll('p')[1]);
+        }
+      } finally { await editor.destroy(); }
+    }
+  });
+
+  test('literal and whitespace-tolerant placements can overlap', async () => {
+    for (const [markdown, exact, start] of [['aaaa', 'aaa', 1], ['a  a  a', 'a a', 3]]) {
+      const editor = await create(container, { markdown, mode: 'view' });
+      try {
+        editor.setAnnotations({ threads: [{ id: 'same', exact, start }] });
+        const mark = container.querySelector('.shaft-thread');
+        assert.ok(mark);
+        const before = document.createRange();
+        before.setStart(mark.closest('p'), 0);
+        before.setEndBefore(mark);
+        assert.equal(before.toString(), markdown.slice(0, start));
+      } finally { await editor.destroy(); }
+    }
+  });
+
+  test('the longest line can match tolerantly and blank places do not mark text', async () => {
+    const markdown = 'First item second item';
+    const editor = await create(container, { markdown, mode: 'view' });
+    try {
+      editor.setAnnotations({ threads: [
+        { id: 'removed', exact: 'Old header\nFirst item  second item', start: 0, loose: true },
+        { id: 'blank', exact: ' ', start: 0 },
+        { id: 'empty', exact: '', start: 0 },
+      ] });
+      const marks = [...container.querySelectorAll('[data-shaft-threads]')];
+      assert.deepEqual(marks.map(mark => mark.textContent), [markdown]);
+      assert.deepEqual(JSON.parse(marks[0].dataset.shaftThreads), ['removed']);
     } finally { await editor.destroy(); }
   });
 }

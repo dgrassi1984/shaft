@@ -30,7 +30,8 @@ struct CommentDraft: Identifiable, Equatable {
 /// Reply) and a ⋯ menu for the rest.
 struct CommentThreadView: View {
     let thread: CommentThread
-    let rendered: String
+    /// Nil while the document locations are being calculated.
+    var located: Bool? = nil
     /// Where its actions write: the document's store, or the artifact's.
     let docs: any CommentWriting
     var reply: () -> Void
@@ -50,7 +51,8 @@ struct CommentThreadView: View {
     private var artifact: Bool { ArtifactTarget.slug(of: thread.doc) != nil }
 
     private var placeNote: (label: LocalizedStringKey, quote: String)? {
-        guard !artifact, case .found(let place) = thread.place else { return nil }
+        guard !artifact, case .found(let place) = thread.place,
+              !place.exact.allSatisfy(\.isWhitespace) else { return nil }
         switch place.how {
         case "same": return nil
         case "rewritten": return ("This text changed. In its place there is now:", place.exact)
@@ -75,7 +77,8 @@ struct CommentThreadView: View {
     }
 
     var body: some View {
-        let missing = !artifact && thread.anchor != nil && Anchoring.locate(thread, in: rendered) == nil
+        let missing = !artifact && thread.anchor != nil && located == false
+        let note = placeNote
         VStack(alignment: .leading, spacing: Design.Space.s12) {
             HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
                 Text(thread.state == "open" ? thread.id : "\(thread.id) · \(String(localized: "resolved"))")
@@ -89,7 +92,7 @@ struct CommentThreadView: View {
             VStack(alignment: .leading, spacing: Design.Space.s4) {
                 if let anchor = thread.anchor {
                     quote(anchor.exact, heading: quoteHeading)
-                    if let note = placeNote {
+                    if let note {
                         Text(note.label).font(.caption).foregroundStyle(Color.textSecondary)
                         quote(note.quote)
                     } else if missing {
@@ -100,7 +103,7 @@ struct CommentThreadView: View {
                 } else {
                     Text("on the whole document").font(.caption).foregroundStyle(Color.textSecondary)
                 }
-                if thread.docChanged, placeNote == nil, !missing {
+                if thread.docChanged, note == nil, !missing {
                     Text(artifact ? "the artifact changed since this comment" : "the document changed since this comment")
                         .font(.caption).foregroundStyle(Color.textSecondary)
                 }
@@ -428,11 +431,11 @@ private struct SuggestionCard: View {
     }
 }
 
-/// The thread (or threads) on a passage tapped in the document, over it so the reading place stays. Each thread is
-/// read from the store, so what its actions change shows at once.
+/// The threads on a tapped passage, shown over the document so the reading place stays.
 struct CommentThreadsSheet: View {
     let ids: [String]
-    let rendered: String
+    let threads: [CommentThread]
+    let locations: [String: NSRange]?
     let archived: Bool
     var showQuote: (String) -> Void
     @Environment(DocumentsStore.self) private var docs
@@ -440,16 +443,15 @@ struct CommentThreadsSheet: View {
     @State private var composing: CommentDraft?
     @State private var preview = FilePreview()
 
-    private var threads: [CommentThread] { (docs.open?.threads ?? []).filter { ids.contains($0.id) } }
-
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: Design.Space.s12) {
-                    ForEach(threads) { thread in
-                        let show: (() -> Void)? = thread.state == "open" && Anchoring.locate(thread, in: rendered) != nil
+                    ForEach(threads.filter { ids.contains($0.id) }) { thread in
+                        let located = locations.map { $0[thread.id] != nil }
+                        let show: (() -> Void)? = thread.state == "open" && located == true
                             ? { showQuote(thread.id) } : nil
-                        CommentThreadView(thread: thread, rendered: rendered, docs: docs,
+                        CommentThreadView(thread: thread, located: located, docs: docs,
                                           reply: { reply(to: thread.id, dictate: false) },
                                           dictateReply: { reply(to: thread.id, dictate: true) },
                                           edit: { post in composing = CommentDraft(editing: post) },
