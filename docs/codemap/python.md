@@ -132,7 +132,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/logs.py` | — | `append_lock`, `maintenance`, `oversized`, `archives`, `replace_archive`, `discard_staging`, `rotate`, `recent` |
 | `supervisor/loudness.py` | `Leveler` | — |
 | `supervisor/mail.py` | `NotVisible`, `HistoryExpired` | `labels`, `label_id`, `visible`, `get_thread`, `row`, `search`, `history_now`, `history`, `header`, `attachments`, `body_text`, `sender_line`, `render`, `pick_attachment`, `attachment_bytes`, `reply_defaults`, `build_message`, `create_draft`, `update_draft`, `label_message`, `draft_message_id`, `draft_message`, `draft_full`, `draft_thread_has_mail`, `draft_pages`, `read_draft`, `send_draft`, `find_sent`, `parse_addresses`, `draft_fields`, `draft_differences`, `draft_reply`, `draft_attachment_parts`, `draft_attachment_data`, `draft_attachment_name`, `draft_attachment_index`, `recipient_list`, `edit_draft` |
-| `supervisor/mail_card.py` | `Changed`, `Unknown` | `card_text`, `register`, `post`, `replaced`, `refresh`, `validate`, `differs`, `send`, `keep`, `sent_note`, `kept_note`, `shown` |
+| `supervisor/mail_card.py` | `Changed`, `Unknown` | `card_text`, `register`, `post`, `replaced`, `has_draft_grant`, `refresh`, `validate`, `differs`, `send`, `keep`, `sent_note`, `kept_note`, `shown` |
 | `supervisor/mailbox.py` | — | `device_lock`, `read_key`, `key_for`, `rotate` |
 | `supervisor/manner.py` | — | `parse`, `merge`, `lines` |
 | `supervisor/maps.py` | `Refused`, `Missing`, `Tools` | `available`, `read`, `path`, `store`, `snapshot`, `public`, `shown`, `items`, `apple_link`, `save_usual`, `usual`, `forget` |

@@ -1282,7 +1282,8 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
                 _, said = web_chat.send(n, login, text, [], mid=mid, cid=cid, quoted=False, surface=surface)
         except BaseException as e:
             if isinstance(e, Exception) and draft and draft["app"] == "gmail" and answer["picked"] in ([0], [1]):
-                done = "The email was sent." if answer["picked"] == [0] else "Nothing was sent from the card."
+                sent = outbox.get(n, draft["id"])["state"] == "sent"
+                done = "The email was sent." if sent else "Nothing was sent from the card."
                 said = f"{done} {n} was not told: {e}"   # nothing is left to press: the card closes
             elif isinstance(e, Exception) and draft and draft["app"] == "gdoc" and answer["picked"] == [0]:
                 said = f"{docs_card.said(outbox.get(n, draft['id']))} {n} was not told: {e}"
@@ -1298,8 +1299,9 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
                 raise
         try:
             messages._archive(messages.OPERATOR_INBOX / file, "reply")
-        except FileNotFoundError:   # a send or Gmail check may already have archived the card
-            if not (draft and (outbox.get(n, draft["id"])["state"] in ("sent", "gone") or draft["app"] == "browser")):
+        except FileNotFoundError:   # a send, Gmail check or replacement may already have archived the card
+            if not (draft and (outbox.get(n, draft["id"])["state"] in ("sent", "gone", "replaced")
+                               or draft["app"] == "browser")):
                 raise
         reply_links.record(n, file, f"send:{n}:{mid}", client=client)
         if draft and draft["app"] == "browser":

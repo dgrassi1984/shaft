@@ -109,7 +109,7 @@ def _digest(fields: dict) -> str:
 
 def _settle(name: str, draft: dict, state: str, **fields) -> dict:
     m = draft["mail"]
-    return outbox.update(name, draft["id"], state=state, digest=_digest(m), **fields,
+    return outbox.update(name, draft["id"], state=state, digest=_digest(m), save_attempt=None, **fields,
                          mail={**m, "text": m["text"][:KEPT_CHARS]})
 
 
@@ -152,7 +152,7 @@ def _adopt(name: str, draft: dict, acct: google.Account) -> dict:
     version, _, raw = found
     if version == m["version"]:
         return draft
-    return outbox.update(name, draft["id"], original=draft.get("original") or _as_written(m),
+    return outbox.update(name, draft["id"], original=draft.get("original") or _as_written(m), save_attempt=None,
                          mail={**m, **_fields(raw, version)})
 
 
@@ -258,29 +258,35 @@ def send(name: str, draft_id: str, wanted: dict) -> tuple[dict, str]:
 
 def keep(name: str, draft_id: str, wanted: dict | None, at: str) -> tuple[dict, str]:
     """Leave the draft in Gmail's Drafts, saving any edits the operator made on the card. Missing or unchanged fields
-    settle without calling Gmail unless a Send's answer was lost. Does not update the broker's draft register: this is an
-    operator's edit, so the instance must read it before changing it again. Returns the draft and its whole text."""
+    settle without calling Gmail unless a send or save answer was lost. Does not update the broker's draft register:
+    this is an operator's edit, so the instance must read it before changing it again. Returns the draft and its whole text."""
     with _lock(name):
         draft = outbox.get(name, draft_id)
         if draft["state"] != "pending":
             return draft, draft["mail"]["text"]
         m = draft["mail"]
         if wanted is None or (wanted["version"] == m["version"] and all(wanted[k] == m[k] for k in FIELDS)):
-            if draft.get("attempt"):
+            if draft.get("attempt") or draft.get("save_attempt"):
                 acct = _account(name, draft)
                 if mail.draft_message_id(acct, m["gmail_id"]) != m["version"]:
                     draft = _adopt(name, draft, acct)
-                    m = draft["mail"]
                     if draft["state"] != "pending":
                         _close(draft)
-                        return draft, m["text"]
-            return outbox.discard(name, draft_id, at), m["text"]
+                        return draft, draft["mail"]["text"]
+                    raise Changed("This draft was changed in Gmail meanwhile. Check it and try again.")
+            return _settle(name, draft, "discarded", discarded=at), m["text"]
         acct, draft, changes, raw, out, thread, labels = _prepare(name, draft, wanted, sending=False)
         m = draft["mail"]
         if not changes:
             return _settle(name, draft, "discarded", discarded=at), m["text"]
+        outbox.update(name, draft_id, save_attempt=True)
         try:
             saved = mail.update_draft(acct, m["gmail_id"], raw, thread)
+        except google.ApiError as e:
+            if 400 <= e.status < 500:
+                outbox.update(name, draft_id, save_attempt=None)
+                raise
+            raise Unknown(f"Gmail's answer was lost ({e}).") from None
         except (OSError, ValueError) as e:   # a dropped connection, or an answer cut short
             raise Unknown(f"Gmail's answer was lost ({type(e).__name__}: {e}).") from None
         mid = str((saved.get("message") or {}).get("id") or "")

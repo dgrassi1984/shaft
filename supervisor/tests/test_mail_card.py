@@ -229,6 +229,13 @@ class MailCardTest(MailCardCase):
         self.assertFalse(self.item()["open"])
         self.assertIn("(Not sent. The draft stays in the operator's Gmail.)", self.delivered())
 
+    def test_dont_send_unedited_cuts_settled_text(self):
+        body = "a" * mail_card.KEPT_CHARS + " end"
+        self.write(body=body)
+        self.assertEqual(self.press(1)[0], 200)
+        self.assertEqual(self.item()["mail_draft"]["text"], body[:mail_card.KEPT_CHARS])
+        self.assertEqual(mail.draft_fields(self.gmail.raw("r1"))["text"], body)
+
     def test_dont_send_discloses_adopted_gmail_edits_only_with_the_account_grant(self):
         grants = core.mail_grants("wisp")
         for granted in (True, False):
@@ -285,6 +292,69 @@ class MailCardTest(MailCardCase):
         said = self.delivered()
         self.assertEqual(said.count("This draft was already sent."), 2)
         self.assertNotIn("Not sent", said)
+
+    def test_dont_send_after_a_lost_send_requires_review_of_gmail_edits(self):
+        self.write()
+        fields = self.fields()
+        with mock.patch.object(mail, "send_draft", side_effect=TimeoutError("timed out")):
+            self.assertEqual(self.press(mail=fields)[0], 502)
+        self.gmail.put(html_draft("Unseen text", Bcc="blind@example.com"), "r1")
+        status, body = self.press(1, mid="a2", mail=fields)
+        self.assertEqual((status, body.get("error", {}).get("code")), (409, "changed"))
+        self.assertEqual(body["error"]["message"], "This draft was changed in Gmail meanwhile. Check it and try again.")
+        self.assertTrue(self.item()["open"])
+        self.assertEqual(self.fields()["text"], "Unseen text")
+        self.assertEqual(self.delivered(), "")
+
+    def test_dont_send_reports_sent_if_delivery_fails_after_a_lost_send(self):
+        self.write()
+        self.gmail.fail_send = TimeoutError("timed out")
+        self.assertEqual(self.press(mail=self.fields())[0], 502)
+        with mock.patch.object(web_chat, "background", side_effect=web_chat.Refused("inbox full")):
+            status, body = self.press(1, mid="a2")
+        self.assertEqual((status, len(self.gmail.sent())), (200, 1))
+        self.assertEqual(body["said"], "The email was sent. wisp was not told: inbox full")
+
+    def test_answer_survives_card_replacement_during_delivery(self):
+        did = self.write()["mail"]["gmail_id"]
+
+        def deliver(*args, **kwargs):
+            mail_card.replaced("wisp", did)
+            return None, "Delivered."
+
+        with mock.patch.object(web_chat, "background", side_effect=deliver):
+            response = self.api("/app/v1/chat/wisp/answer", "POST", {
+                "cid": "from", "file": self.cards[-1]["file"], "mid": "a1", "other": "Please revise."})
+        self.assertEqual(response.status, 200)
+        self.assertEqual(self.item()["mail_draft"]["state"], "replaced")
+        self.assertEqual(questions.answers()[self.cards[-1]["file"]]["said"], "Delivered.")
+
+    def test_dont_send_save_server_error_reports_unknown_outcome(self):
+        self.write()
+        self.gmail.fail_put = google.ApiError(503, "Unavailable")
+        status, body = self.press(1, mail=self.fields(text="Saved text."))
+        self.assertEqual((status, body["error"]["code"]), (502, "not_sent"))
+        self.assertIn("Your changes may have been saved.", body["error"]["message"])
+        self.assertTrue(self.item()["open"])
+
+    def test_dont_send_after_a_lost_save_checks_gmail_without_edits(self):
+        for with_mail in (False, True):
+            with self.subTest(with_mail=with_mail):
+                self.write()
+                fields = self.fields()
+                edited = {**fields, "bcc": f"blind-{int(with_mail)}@example.com", "text": "Saved text."}
+                self.gmail.fail_put = TimeoutError("timed out")
+                self.assertEqual(self.press(1, mid=f"save-{with_mail}", mail=edited)[0], 502)
+                self.assertNotIn("save_attempt", self.item()["mail_draft"])
+                with mock.patch.object(mail, "find_sent", side_effect=AssertionError("no Send to check")):
+                    status, body = self.press(1, mid=f"retry-{with_mail}", mail=fields if with_mail else None)
+                self.assertEqual((status, body.get("error", {}).get("code")), (409, "changed"))
+                self.assertTrue(self.item()["open"])
+                self.assertEqual(self.fields()["bcc"], edited["bcc"])
+                self.assertNotIn(edited["bcc"], self.delivered())
+                self.assertFalse(self.draft().get("save_attempt"))
+                self.assertEqual(self.press(1, mid=f"reviewed-{with_mail}", mail=self.fields())[0], 200)
+                self.assertIn(edited["bcc"], self.delivered())
 
     def test_dont_send_after_a_lost_save_answer_checks_before_writing_again(self):
         self.write()

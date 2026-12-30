@@ -133,8 +133,6 @@ class QuestionCardTest(unittest.TestCase):
         self.assertIn('From Operator &lt;op&quot;a@example.com&gt;', html)
         self.assertIn('&lt;a&amp;b&gt;.pdf <span class="dim">(1.5 KB)</span>', html)
         self.assertIn('note.txt <span class="dim">(512 B)</span>', html)
-        self.assertIn("This email has formatting made in Gmail. If you change its text here, it goes out as plain text.",
-                      html)
         self.assertIn('href="https://mail.google.com/mail/?authuser=op%40example.com&amp;x=&quot;1&quot;#drafts?compose=v1"'
                       ' target="_blank" rel="noopener">Open in Gmail</a>', html)
         self.assertNotIn("<script>", html)
@@ -144,6 +142,11 @@ class QuestionCardTest(unittest.TestCase):
         self.assertNotIn("formatting made in Gmail", plain)
         self.assertNotIn("Open in Gmail", plain)
         self.assertNotIn("Attachments", plain)
+
+    def test_mail_formatting_warning_applies_when_saving_edits(self):
+        html = self.render(self.item(mail_draft=self.mail_draft(formatted=True)))
+        self.assertIn("This email has formatting made in Gmail. Changing its text here replaces that formatting "
+                      "with plain text.", html)
 
     def test_mail_draft_settled_states(self):
         sent_card = self.render(self.item(

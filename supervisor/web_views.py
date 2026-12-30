@@ -2194,7 +2194,7 @@ def _mail_editor(name: str, file: str, md: dict) -> Html:
     sender = md.get("from") or md.get("account") or ""
     from_line = h('<p class="dim mail-from">From {sender}</p>', sender=sender) if sender else Html("")
     formatted = (h('<p class="warn mail-formatted">This email has formatting made in Gmail. '
-                   'If you change its text here, it goes out as plain text.</p>')
+                   'Changing its text here replaces that formatting with plain text.</p>')
                  if md.get("formatted") else Html(""))
     atts = join(h('<li>{name} <span class="dim">({size})</span></li>',
                   name=a["name"], size=size_label(int(a["size"]))) for a in md.get("attachments") or [])

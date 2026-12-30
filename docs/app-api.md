@@ -1037,8 +1037,9 @@ limit; `409 changed` when Gmail holds another version (the feed's `mail_draft` n
 `409 not_sent` when already sent (these changes did not go out), deleted in Gmail, replaced, or no longer granted;
 `502 not_sent` when Google refused or could not be reached (when its answer was lost the message says the email may have
 gone out, and a second Send checks first), with `fix` (§1.5) when a login or a scope is missing. Don't send with no
-`mail` or with matching version and fields settles without calling Gmail unless a Send's answer was lost. Then it checks
-Gmail first, reports if the draft already went out, and propagates any check error.
+`mail` or with matching version and fields settles without calling Gmail unless a send or save answer was lost. Then it
+checks Gmail first, reports if the draft already went out, returns `409 changed` for a newer version, and propagates
+any check error.
 
 Don't send with edits checks the grant and Gmail's version before saving. It allows empty recipients and updates the
 card's version and link. When Don't send closes the card, the instance is told what changed in the draft, including Bcc

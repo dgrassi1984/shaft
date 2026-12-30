@@ -263,6 +263,42 @@ for (const fn of handlers.submit) await fn({target: v1.form, preventDefault() {}
 assert.equal(v1.mid.value, 'uuid-2');
 ''')
 
+    def test_mail_retry_renews_mid_for_a_different_choice_or_other_text(self):
+        self.run_js(r'''
+const form = new Node();
+form.dataset = {post: '/chat/wisp/answer', answer: '1'};
+const mid = new Node(), version = new Node(), other = new Node(), picked = new Node();
+mid.name = 'mid'; version.name = 'mail_version'; version.value = 'v1';
+other.name = 'other'; other.value = ''; picked.value = '1';
+for (const node of [mid, version, other]) form.appendChild(node);
+const query = form.querySelector.bind(form);
+form.querySelector = s => s === 'input[name=picked]:checked' ? picked : query(s);
+error = 'network';
+async function submit() {
+  for (const fn of handlers.submit) await fn({target: form, preventDefault() {}});
+  return mid.value;
+}
+assert.equal(await submit(), 'uuid-1');
+assert.equal(await submit(), 'uuid-1');
+picked.value = '0';
+assert.equal(await submit(), 'uuid-2');
+other.value = 'Please follow up.';
+assert.equal(await submit(), 'uuid-3');
+assert.equal(await submit(), 'uuid-3');
+''')
+
+    def test_mail_header_grow_clears_hidden_height_and_ignores_zero_viewport(self):
+        self.run_js(r'''
+const box = new Node(null, 'mail-header');
+box.tag = 'textarea'; box.style = {height: '22px'}; box.scrollHeight = 0;
+box.dispatchEvent({type: 'input'});
+assert.equal(box.style.height, '');
+window.innerHeight = 0; window.visualViewport = {height: 0};
+box.scrollHeight = 40;
+box.dispatchEvent({type: 'input'});
+assert.equal(box.style.height, '42px');
+''')
+
     def test_issue_26_each_failed_panel_must_recover(self):
         """Reverting #26 lets a successful rail poll clear a failed feed's stale state and warning."""
         self.run_js(r'''

@@ -926,7 +926,10 @@
     const mailVer = form.querySelector('[name="mail_version"]');
     const draftText = form.querySelector(".question-draft textarea[name=text]");
     if (mailVer && mid) {
-      const currentMail = ["mail_version", ...MAIL_FIELDS].map(name => mailField(form, name)?.value ?? "").join("\0");
+      const currentMail = JSON.stringify([
+        ...["mail_version", ...MAIL_FIELDS, "other"].map(name => mailField(form, name)?.value ?? ""),
+        form.querySelector("input[name=picked]:checked")?.value ?? "",
+      ]);
       if (form._mailDraft !== currentMail) mid.value = "";
       form._mailDraft = currentMail;
     } else if (draftText && mid) {
@@ -1342,7 +1345,10 @@
   // The text box grows with what is written in it (up to a third of the window), and keeps its draft.
   function grow(box, part = 1 / 3) {           // at most `part` of the window
     box.style.height = "auto";
-    box.style.height = `${Math.min(box.scrollHeight + 2, box.className === "quoteanswer" ? 128 : Infinity, Math.round((window.visualViewport?.height || window.innerHeight) * part))}px`;
+    const height = box.scrollHeight;
+    if (!height) { box.style.height = ""; return; }
+    const cap = part === Infinity ? Infinity : Math.round((window.visualViewport?.height || window.innerHeight) * part);
+    box.style.height = `${Math.min(height + 2, box.className === "quoteanswer" ? 128 : Infinity, cap)}px`;
   }
   const draftKey = (form) => `shaft.draft.${form.dataset.draft}`;
   const pastedKey = (form) => `shaft.pasted.${form.dataset.draft}`;

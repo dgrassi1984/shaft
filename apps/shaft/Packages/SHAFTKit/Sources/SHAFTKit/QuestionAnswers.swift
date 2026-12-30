@@ -147,6 +147,13 @@ public final class QuestionAnswers {
         return errors
     }
 
+    /// A list of addresses after Return: ready for the next one, with a single separator at its end.
+    nonisolated public static func endingAddress(_ list: String) -> String {
+        let trimmed = list.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let last = trimmed.last, !",;".contains(last) else { return list }
+        return trimmed + ", "
+    }
+
     nonisolated public static func mailSubjectsMatch(_ subject: String, _ original: String) -> Bool {
         func normalized(_ value: String) -> String {
             value.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()

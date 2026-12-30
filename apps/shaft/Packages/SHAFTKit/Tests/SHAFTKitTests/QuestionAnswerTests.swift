@@ -239,6 +239,15 @@ struct QuestionAnswerTests {
         #expect(QuestionAnswers.mailAddressErrors(edit, draft: draft).isEmpty)
     }
 
+    /// Bug, 2026-12-30: Return after an address on the iPhone added nothing, and the next address joined the last one.
+    @Test func returnAfterAnAddressEndsItOnce() {
+        #expect(QuestionAnswers.endingAddress("a@example.com") == "a@example.com, ")
+        #expect(QuestionAnswers.endingAddress("a@example.com\n") == "a@example.com, ")
+        #expect(QuestionAnswers.endingAddress("a@example.com, ") == "a@example.com, ")
+        #expect(QuestionAnswers.endingAddress("a@example.com;") == "a@example.com;")
+        #expect(QuestionAnswers.endingAddress("") == "")
+    }
+
     @Test func mailSubjectComparisonIgnoresCaseWhitespaceAndLeadingPrefixes() {
         #expect(QuestionAnswers.mailSubjectsMatch(" \tRe: fWd: FW : Project\n  Update ", "project update"))
         #expect(QuestionAnswers.mailSubjectsMatch("Fwd: Re:", "  "))

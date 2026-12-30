@@ -261,7 +261,7 @@ and simulates writes. The supervisor's register of drafts is `.supervisor/mail-d
 you read it, change recipients, Cc, Bcc, subject and text, and press **Send as me** (`supervisor/mail_card.py`). What
 you see is what goes out: the email itself goes with the request that sends the draft, so an edit made in Gmail at the
 same moment cannot take its place. No extra permission is needed beyond the drafts' own `gmail.compose`. Attachments are listed and always stay; add or remove one in Gmail.
-Formatting made in Gmail stays unless you change the text on the card, which then goes out as plain text. If the draft
+Changing the text on the card replaces Gmail formatting with plain text when you send or save. If the draft
 was edited in Gmail, the card takes that version when it opens, and Send refuses the old one; if it was sent or deleted
 there, the card closes. **Don't send** saves card edits to Gmail's Drafts after checking the grant and version
 (`mail_card.keep`). It allows empty recipients and updates the card's Gmail link. The instance is told what changed,
@@ -270,8 +270,9 @@ draft grant was revoked and you leave the draft, the instance gets only the note
 The draft's own labels, star and importance are restored when Gmail allows it. A label failure leaves the save in place.
 The instance must read the operator's version before changing it again. An update by the instance replaces the card.
 Resolve a version conflict before saving. If Gmail's save answer is lost, pressing Don't send again checks first and shows
-the current draft if the save went through. With no edits or fields, Don't send skips Gmail unless a Send's answer was
-lost. Then it checks Gmail and reports an email that already went out. A second Send also checks first.
+the current draft if the save went through. With no edits or fields, Don't send skips Gmail unless a send or save answer
+was lost. Then it checks Gmail and shows a newer draft for review or reports an email that already went out.
+A second Send also checks first.
 Notifications have no Send button, and an app too old to show the email cannot send it. An older server leaves the
 original Gmail draft when you choose Don't send in the app.
 A text over 50,000 characters has no card: use Gmail. The card's record is `.supervisor/drafts/<name>.json`.

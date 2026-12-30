@@ -47,8 +47,11 @@ struct MailDraftCard: View {
         guard let pending, let error = pending.error else { return false }
         return pending.request.picked == [1] && pending.request.mail != nil && error.code != "changed"
     }
+    /// Edits made in Gmail are told to the instance too, so a server that saves them says so before any edit here. Not
+    /// under a failed save, whose error says what happened instead.
+    private var explainsLeaving: Bool { !conflict && !failedSave && (hasEdits || draft.savesEdits) }
     private var leaveHint: String {
-        guard hasEdits && !conflict else { return choices.options[1].detail ?? "" }
+        guard explainsLeaving else { return choices.options[1].detail ?? "" }
         return draft.savesEdits
             ? String(localized: "Don't send saves your changes in Gmail's Drafts. Your instance is told what you changed, Bcc included, whether you send or not.")
             : String(localized: "Don't send leaves the original in Gmail's Drafts: this server is too old to save your changes.")
@@ -142,7 +145,7 @@ struct MailDraftCard: View {
                 }
                 .disabled(sending)
             }
-            if hasEdits && !conflict {
+            if explainsLeaving {
                 Text(verbatim: leaveHint)
                     .font(.footnote).foregroundStyle(Color.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -190,8 +193,11 @@ struct MailDraftCard: View {
                                                             options: .regularExpression)
         })
         let prompt = subject ? Text("Add a subject") : Text("Add recipients")
-        return HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
-            Text(label).font(.callout).foregroundStyle(Color.textSecondary)
+        // By the top, not the baseline: an empty growing field has none on iOS, and its label sat a line above it. The
+        // space in the field's font puts the label on the field's first line.
+        return HStack(alignment: .top, spacing: Design.Space.s8) {
+            Text("\(Text(label).font(.callout))\(Text(verbatim: " ").font(.body))").foregroundStyle(Color.textSecondary)
+                .padding(.vertical, Design.Space.s4)
                 .frame(minWidth: labelWidth, alignment: .leading)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Design.Space.s4) {
@@ -207,6 +213,19 @@ struct MailDraftCard: View {
                     .textInputAutocapitalization(subject ? .sentences : .never)
                     .autocorrectionDisabled(!subject)
                     .keyboardType(subject ? .default : .emailAddress)
+                    // Return ends the editing, with or without a new line in the text: after an address the field takes a
+                    // separator and keeps the keyboard for the next one.
+                    .onSubmit {
+                        guard !subject else { return }
+                        headerFocus = field
+                        Task { stored.wrappedValue = QuestionAnswers.endingAddress(stored.wrappedValue) }
+                    }
+                    #else
+                    // Left to AppKit, Return selects the whole field and the next letter replaces every recipient.
+                    .returnSends {
+                        guard !subject else { return }
+                        ((NSApp.currentEvent?.window ?? NSApp.keyWindow)?.firstResponder as? NSTextView)?.endAddress()
+                    }
                     #endif
                     .padding(.horizontal, Design.Space.s8)
                     .padding(.vertical, Design.Space.s4)
@@ -242,7 +261,8 @@ struct MailDraftCard: View {
             defer { finishing = false }
             guard await dictation.finishForSend(timeout: .seconds(4)), !conflict else { return }
             let current = edit
-            let carriesMail = send || hasEdits
+            // An older server saves nothing on Don't send: nothing to check or to carry then.
+            let carriesMail = send || hasEdits && draft.savesEdits
             if carriesMail {
                 let errors = QuestionAnswers.mailAddressErrors(current, draft: draft)
                 let invalid = Header.allCases.filter { errors[$0.key] != nil }
