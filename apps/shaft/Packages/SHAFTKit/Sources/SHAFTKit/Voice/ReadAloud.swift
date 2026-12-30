@@ -199,6 +199,15 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
             Task { @MainActor in if let self, self.output === output { self.serverFailed = true } }
         }
         serverFailed = false
+        graph.addResetHandler { [weak self, weak output] _ in
+            // The audio session went with the services, and with it the rest of the reading: ended, and not as said.
+            Task { @MainActor in
+                guard let self, let output, self.output === output else { return }
+                self.serverFailed = true
+                output.stopAll()
+                self.finish()
+            }
+        }
         self.graph = graph
         self.output = output
         left = utterances.count

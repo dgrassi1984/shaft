@@ -14,14 +14,14 @@ final class EchoMeter: @unchecked Sendable {
         var share: Double
         /// How loud the echo is against what was played, in dB; nil when `share` is too low for it to mean anything.
         var gain: Double?
-        /// From played to heard, seconds: the way through the speaker, the room and the system.
-        var lag: TimeInterval
+        /// From played to heard, seconds: the way through the speaker, the room and the system. Nil as `gain` is.
+        var lag: TimeInterval?
         /// How loud the playback was, dBFS.
         var played: Double
         var at: TimeInterval
     }
 
-    /// The readings since they were last taken.
+    /// The readings over one reply.
     struct Span: Equatable {
         var count = 0
         var share = 0.0
@@ -49,6 +49,8 @@ final class EchoMeter: @unchecked Sendable {
     private var heard = EnergyTrack()
     private var reading: Reading?
     private var span = Span()
+    /// The slot the span under way began in; nil between two, where a reading belongs to no reply.
+    private var spanFrom: Int?
     private var lookedAt = Int.min
     private var onset: Int?
     private var audible = Int.min
@@ -78,6 +80,7 @@ final class EchoMeter: @unchecked Sendable {
             guard let found = compare(end: end) else { return }
             lookedAt = end
             reading = found
+            guard spanFrom != nil else { return }
             span.count += 1
             span.share += found.share
             span.highest = max(span.highest, found.share)
@@ -97,10 +100,21 @@ final class EchoMeter: @unchecked Sendable {
         }
     }
 
-    /// The readings since the last call: `share` is their mean.
+    /// A reply begins: what is heard before `now` is not its own.
+    func beginSpan(at now: TimeInterval) {
+        lock.withLock {
+            span = Span()
+            spanFrom = Int(now / Self.slotS)
+        }
+    }
+
+    /// The reply ended: its readings, `share` being their mean.
     func takeSpan() -> Span? {
         lock.withLock {
-            defer { span = Span() }
+            defer {
+                span = Span()
+                spanFrom = nil
+            }
             guard span.count > 0 else { return nil }
             return Span(count: span.count, share: span.share / Double(span.count), highest: span.highest)
         }
@@ -109,7 +123,8 @@ final class EchoMeter: @unchecked Sendable {
     /// Under `lock`. The lag at which the playback explains the most, over the `window` slots that end with `end`, or as
     /// many of them as were heard.
     private func compare(end: Int) -> Reading? {
-        let first = end - Self.window + 1
+        let first = max(end - Self.window + 1, spanFrom ?? .min)
+        guard end - first + 1 >= Self.least else { return nil }
         var count = 0
         for slot in first...end where heard.has(slot) { count += 1 }
         guard count >= Self.least else { return nil }
@@ -134,7 +149,7 @@ final class EchoMeter: @unchecked Sendable {
             }
             guard total > 0, share > best?.share ?? -1 else { continue }
             best = Reading(share: share, gain: share >= Self.told && explained > 0 ? 10 * log10(explained / total) : nil,
-                           lag: Double(lag) * Self.slotS, played: 10 * log10(total / n),
+                           lag: share >= Self.told ? Double(lag) * Self.slotS : nil, played: 10 * log10(total / n),
                            at: Double(end + 1) * Self.slotS)
         }
         return best

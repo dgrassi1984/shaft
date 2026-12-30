@@ -27,6 +27,7 @@ struct EchoTrialView: View {
                     Label("Tap Start and stay silent while the same text is read three times.", systemImage: "3.circle")
                     Label("The fourth time, say “\(waitWord)” once, halfway through. The voice goes on: that is expected.",
                           systemImage: "4.circle")
+                    Label("Listen for clicks or gaps in the voice: you are asked at the end.", systemImage: "5.circle")
                 } footer: {
                     Text("About a minute. Only numbers are saved, on your SHAFT server: no recording and no words. Nothing is sent to the instance.")
                 }
@@ -36,6 +37,16 @@ struct EchoTrialView: View {
                         Button("Stop", role: .destructive) { trial.stop() }.disabled(trial.phase == .saving)
                     } else {
                         Button("Start") { trial.run { try await VoiceSetup.prepareTrial(language: language) } }
+                    }
+                }
+                if case .done = trial.phase {
+                    Section("Did the voice click or break up?") {
+                        if let clicks = trial.clicks {
+                            Text(clicks ? "Yes" : "No")
+                        } else {
+                            Button("Yes") { trial.answer(clicks: true) }
+                            Button("No") { trial.answer(clicks: false) }
+                        }
                     }
                 }
                 if !trial.results.isEmpty {

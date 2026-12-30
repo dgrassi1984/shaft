@@ -119,8 +119,10 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
         if serverTask == nil, let index = items.firstIndex(where: { $0.rendering }) {
             converter = nil
             items[index].rendering = false
-            items[index].rendered = true
-            items[index].lost = true
+            if items[index].scheduled > 0 {                          // else nothing of it was heard: said from its beginning
+                items[index].rendered = true
+                items[index].lost = true
+            }
         }
         settle()
         renderNext()
@@ -196,14 +198,13 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
             let dropped = items
             items.removeAll()
             onPlayer.removeAll()
-            graph.speechQueued(0)
             last = nil
             lost = []
             converter = nil
             serverTask?.cancel()
             serverTask = nil
             synthesizer.stopSpeaking(at: .immediate)
-            graph.speechPlayer.stop()
+            graph.dropSpeech()
             for item in dropped { callbacks.async { item.onFinish(item.id) } }
         }
     }
@@ -356,25 +357,19 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     private func enqueue(_ pcm: AVAudioPCMBuffer, index: Int, generation: Int) {
         items[index].scheduled += 1
         items[index].framesScheduled += Double(pcm.frameLength)
-        guard let place = graph.speechPlace() else {
+        let place = graph.queueSpeech(pcm, count: onPlayer.count + 1, held: held) { [weak self] resets in
+            guard let self else { return }
+            self.queue.async { self.played(generation: generation, resets: resets) }
+        }
+        guard let place else {
             items[index].played += 1
             items[index].lost = true
             return
         }
         onPlayer.append((items[index].id, pcm.frameLength, place.drops, place.resets))
-        graph.speechQueued(onPlayer.count)
-        place.player.scheduleBuffer(pcm, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-            guard let self else { return }
-            self.queue.async { self.played(generation: generation, resets: place.resets) }
-        }
         if let onFirstBuffer {
             self.onFirstBuffer = nil
             callbacks.async { onFirstBuffer() }
-        }
-        if place.waits {
-            graph.resumeSpeechLater()                 // a call: the sentence goes on after it
-        } else if !held {
-            graph.play(place.player)
         }
     }
 
@@ -393,6 +388,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     }
 
     private func played(generation: Int, resets: Int) {
+        if resets > self.resets { forget(before: resets) }          // the new player was quicker than the news of it
         // One of a player from before a reset is counted already (`forget`).
         guard generation == self.generation, onPlayer.first?.resets == resets else { return }
         playedBuffer = true
@@ -513,12 +509,9 @@ public final class GeneratedVoiceSounds: VoiceSounds, @unchecked Sendable {
             playing = nil
             return
         }
-        guard let player = graph.connected(\.workingPlayer) else { return }
-        if want == playing && player.isPlaying { return }
-        playing = want
-        player.volume = gain
-        player.scheduleBuffer(want == .working ? loop : waitingTicks, at: nil, options: [.loops, .interrupts])
-        graph.play(player)
+        if want == playing && graph.workingPlayer.isPlaying { return }
+        playing = graph.queueSound(want == .working ? loop : waitingTicks, on: \.workingPlayer,
+                                   options: [.loops, .interrupts], volume: gain) ? want : nil
     }
 
     public func duckWorking(_ ducked: Bool) {
@@ -541,10 +534,7 @@ public final class GeneratedVoiceSounds: VoiceSounds, @unchecked Sendable {
         guard let buffer = Self.earconBuffer(state, sampleRate: VoiceAudioGraph.playerFormat.sampleRate),
               (try? graph.start()) != nil else { return }
         queue.sync {
-            if let player = graph.connected(\.earconPlayer) {
-                player.scheduleBuffer(buffer, at: nil, options: [.interrupts])
-                graph.play(player)
-            }
+            _ = graph.queueSound(buffer, on: \.earconPlayer, options: [.interrupts])
             reconcile()             // a loop switched on while the graph could not start plays now
         }
     }

@@ -1738,7 +1738,9 @@ VOICE_LOG_FIELDS = ("kind", "state", "heard", "playing", "route", "words", "matc
                     # The audio's own state, on every row; the last line on "audio" rows only.
                     "app", "cancelling", "agc", "mode", "mic_mode", "restarts", "repairs", "playing_s", "resumed_s",
                     "echo_share", "echo_db", "echo_lag_s", "play_db",
-                    "why", "looks", "echo_max", "step", "of", "waited")
+                    "why", "looks", "echo_max", "step", "of", "waited", "clicks")
+# The strings an "audio" row may hold: labels. It is about the sound alone, and keeps no words.
+VOICE_AUDIO_LABELS = ("kind", "why", "step", "route", "app", "mode", "mic_mode")
 
 
 def _voice_log(req: Request, n: str) -> Response:
@@ -1763,6 +1765,9 @@ def _voice_log(req: Request, n: str) -> Response:
             if k not in row:
                 continue
             value = row[k]
+            if row["kind"] == "audio" and (k in ("heard", "playing")
+                                           or isinstance(value, str) and k not in VOICE_AUDIO_LABELS):
+                continue
             if isinstance(value, str):
                 _voice_utf8(value)
                 value = value[:300]

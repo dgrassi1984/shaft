@@ -97,8 +97,6 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     /// Guards `nodes` alone, so that they can be read with or without `lock`; nothing is called while it is held.
     private let nodesLock = NSLock()
     private var nodes = Nodes()
-    /// The ones before the last reset, kept while an owner may still be handing them a buffer.
-    private var retired: Nodes?
     var engine: AVAudioEngine { nodesLock.withLock { nodes.engine } }
     var speechPlayer: AVAudioPlayerNode { nodesLock.withLock { nodes.speech } }
     var workingPlayer: AVAudioPlayerNode { nodesLock.withLock { nodes.working } }
@@ -130,6 +128,11 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     private var restartHandlers: [@Sendable () -> Void] = []
     /// How often the engine was made anew, and who must forget what the old players had.
     private var resetCount = 0
+    /// The players are attached and connected: only then may anything be queued on them.
+    private var connected = false
+    /// A reset during a call: the microphone's owner is told once the graph runs again.
+    private var lossUntold = false
+    private var speed = VoiceSpeed.normal
     private var resetHandlers: [@Sendable (Int) -> Void] = []
     /// How much of what plays is left in the microphone; nil without echo cancellation or without a microphone.
     private let echo: EchoMeter?
@@ -139,7 +142,7 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     private var repairCount = 0
     /// A repair waits for the speech on the player to end, and how many buffers of it there are.
     private var repairWaits = false
-    private var speechQueued = 0
+    var speechQueued = 0
     private var audioChanged: (@Sendable (VoiceAudioRow.Why) -> Void)?
     /// Told after the engine started, ran again or took another route: the voice log keeps the audio's state then.
     var onAudioChange: (@Sendable (VoiceAudioRow.Why) -> Void)? {
@@ -151,6 +154,8 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     var refusesToResume = false
     /// Tests: stands in for the input node of a silent graph, whose echo cancellation is on or off.
     var cancellationForTests: (isOn: @Sendable () -> Bool, turnOn: @Sendable () -> Void)?
+    /// Tests: runs between seeing the engine run and queueing a piece of speech on it, under the lock.
+    var whileQueueingForTests: (@Sendable () -> Void)?
     /// The system stopped the engine and the players were stopped for it, and the restart handlers have not run since:
     /// kept across a start that failed, so the start that succeeds still runs them.
     private var drops = 0
@@ -194,14 +199,18 @@ public final class VoiceAudioGraph: @unchecked Sendable {
 
     /// How fast speech plays (§17): 1 is normal, kept within `VoiceSpeed.range`. Takes effect at once, even mid-sentence.
     public var speechRate: Double {
-        get { lock.withLock { speechSpeed.bypass ? VoiceSpeed.normal : Double(speechSpeed.rate) } }
+        get { lock.withLock { speed } }
         set {
-            let speed = VoiceSpeed.clamped(newValue)
             lock.withLock {
-                speechSpeed.rate = Float(speed)
-                speechSpeed.bypass = speed == VoiceSpeed.normal
+                speed = VoiceSpeed.clamped(newValue)
+                Self.set(speed, on: speechSpeed)
             }
         }
+    }
+
+    private static func set(_ speed: Double, on unit: AVAudioUnitTimePitch) {
+        unit.rate = Float(speed)
+        unit.bypass = speed == VoiceSpeed.normal
     }
 
     /// Whether the engine runs now.
@@ -219,39 +228,23 @@ public final class VoiceAudioGraph: @unchecked Sendable {
         lock.withLock { restartHandlers.append(handler) }
     }
 
-    /// `handler` gets the count of resets each time the engine was made anew, before it runs: nothing queued on the players
+    /// `handler` gets the count of resets each time the engine was made anew: nothing queued on the players
     /// from before will play, and no completion of theirs can be waited for.
     func addResetHandler(_ handler: @escaping @Sendable (Int) -> Void) {
         lock.withLock { resetHandlers.append(handler) }
     }
 
-    /// Where speech can be queued now: nil when there is nothing to play it on.
-    struct SpeechPlace {
-        var player: AVAudioPlayerNode
-        /// Paused by a call: what is queued plays after it.
-        var waits: Bool
-        var drops: Int
-        var resets: Int
-    }
-
-    func speechPlace() -> SpeechPlace? {
+    /// Queue a sound of its own on one of the players and play it, if the engine runs. In one step under the lock: a player
+    /// not connected yet, or one on a stopped engine, takes the app down.
+    func queueSound(_ buffer: AVAudioPCMBuffer, on player: KeyPath<VoiceAudioGraph, AVAudioPlayerNode>,
+                    options: AVAudioPlayerNodeBufferOptions, volume: Float? = nil) -> Bool {
         lock.withLock {
-            // A player not connected yet refuses a buffer, and takes the app down.
-            guard built, running, interrupted || engine.isRunning else { return nil }
-            return SpeechPlace(player: speechPlayer, waits: !engine.isRunning, drops: drops, resets: resetCount)
-        }
-    }
-
-    /// One of the players, once it is connected.
-    func connected(_ player: KeyPath<VoiceAudioGraph, AVAudioPlayerNode>) -> AVAudioPlayerNode? {
-        lock.withLock { built ? self[keyPath: player] : nil }
-    }
-
-    /// Play, if the engine still runs and the player is still its own: one started on a stopped engine takes the app down.
-    func play(_ player: AVAudioPlayerNode) {
-        lock.withLock {
-            guard built, engine.isRunning, player.engine === engine, !player.isPlaying else { return }
-            player.play()
+            guard built, running, engine.isRunning else { return false }
+            let player = self[keyPath: player]
+            if let volume { player.volume = volume }
+            player.scheduleBuffer(buffer, at: nil, options: options)
+            if !player.isPlaying { player.play() }
+            return true
         }
     }
 
@@ -267,6 +260,8 @@ public final class VoiceAudioGraph: @unchecked Sendable {
             guard !microphoneRetired else { throw CancellationError() }
             #endif
             if running && !interrupted && engine.isRunning { return nil }
+            // Stopped by its owner, or called, since the reset: that stands.
+            if why == .reset && (!running || interrupted) { return nil }
             if refusesToResume && interrupted { throw VoiceAudioError.engineFailed("the audio was interrupted") }
             try activateSession()
             #if os(iOS)
@@ -276,29 +271,7 @@ public final class VoiceAudioGraph: @unchecked Sendable {
                 }
             }
             #endif
-            if !built {
-                if !silent && echoCancellation {
-                    do {
-                        try engine.inputNode.setVoiceProcessingEnabled(true)
-                    } catch {
-                        throw VoiceAudioError.engineFailed("voice processing: \(error.localizedDescription)")
-                    }
-                }
-                for player in [speechPlayer, workingPlayer, earconPlayer] { engine.attach(player) }
-                engine.attach(speechSpeed)
-                engine.connect(speechPlayer, to: speechSpeed, format: Self.playerFormat)
-                engine.connect(speechSpeed, to: engine.mainMixerNode, format: Self.playerFormat)
-                for player in [workingPlayer, earconPlayer] {
-                    engine.connect(player, to: engine.mainMixerNode, format: Self.playerFormat)
-                }
-                if let echo {
-                    // Speech as it leaves for the speaker, speed and all: its format never changes, whatever the route.
-                    speechSpeed.installTap(onBus: 0, bufferSize: 4096, format: Self.playerFormat) { buffer, when in
-                        echo.playing(buffer, at: Self.start(of: buffer, when))
-                    }
-                }
-                built = true
-            }
+            try buildIfNeeded()
             engine.mainMixerNode.outputVolume = silent ? 0 : 1
             // Running and not paused by us, yet stopped: the system stopped it, and the players' audio is gone.
             if running && !interrupted && stopDroppedPlayers() { playersDropped = true }
@@ -311,6 +284,48 @@ public final class VoiceAudioGraph: @unchecked Sendable {
         guard let dropped else { return }
         if dropped { runRestartHandlers() }
         tellChange(why, repaired: repaired)
+        tellLoss()
+    }
+
+    /// Under `lock`: before the first start, and the first after a reset.
+    private func buildIfNeeded() throws {
+        guard !built else { return }
+        if !silent && echoCancellation {
+            do {
+                try engine.inputNode.setVoiceProcessingEnabled(true)
+            } catch {
+                throw VoiceAudioError.engineFailed("voice processing: \(error.localizedDescription)")
+            }
+        }
+        connectPlayers()
+        built = true
+    }
+
+    /// Under `lock`. Apart from `buildIfNeeded`: after a reset during a call speech is queued before anything may start.
+    private func connectPlayers() {
+        guard !connected else { return }
+        for player in [speechPlayer, workingPlayer, earconPlayer] { engine.attach(player) }
+        engine.attach(speechSpeed)
+        engine.connect(speechPlayer, to: speechSpeed, format: Self.playerFormat)
+        engine.connect(speechSpeed, to: engine.mainMixerNode, format: Self.playerFormat)
+        for player in [workingPlayer, earconPlayer] {
+            engine.connect(player, to: engine.mainMixerNode, format: Self.playerFormat)
+        }
+        if let echo {
+            // Speech as it leaves for the speaker, speed and all: its format never changes, whatever the route.
+            speechSpeed.installTap(onBus: 0, bufferSize: 4096, format: Self.playerFormat) { buffer, when in
+                echo.playing(buffer, at: Self.start(of: buffer, when))
+            }
+        }
+        connected = true
+    }
+
+    private func tellLoss() {
+        let untold = lock.withLock {
+            defer { lossUntold = false }
+            return lossUntold
+        }
+        if untold { changes.addOperation { [weak self] in self?.reportMicrophoneLost() } }
     }
 
     /// `why`, or that echo cancellation had been lost and was turned on again since `repaired`.
@@ -331,7 +346,7 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     /// Stop the engine and every player (idempotent). On iOS the audio session is released for other apps.
     public func stop() {
         lock.withLock {
-            retired = nil
+            lossUntold = false
             guard running else { return }
             for player in [speechPlayer, workingPlayer, earconPlayer] { player.stop() }
             engine.stop()
@@ -346,11 +361,6 @@ public final class VoiceAudioGraph: @unchecked Sendable {
             }
             #endif
         }
-    }
-
-    /// Speech was queued while a call holds the graph paused: it plays once the graph runs again.
-    func resumeSpeechLater() {
-        lock.withLock { if !speechHeld { speechToResume = true } }
     }
 
     /// Where the sound goes and comes from now ("Speaker < MicrophoneBuiltIn"), for the voice log; nil on the Mac.
@@ -395,14 +405,15 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     /// installs it again, in the new format, whenever it runs again after a device change (AirPods' microphone has
     /// another format than the built-in one), so hearing goes on. A silent graph refuses.
     func installMicrophoneTap(_ onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
-        let node = try microphoneNode()
+        _ = try microphoneNode()
         let installed = lock.withLock {
             #if os(macOS)
             guard !microphoneRetired else { return false }
             #endif
-            node.removeTap(onBus: 0)
             microphoneTap = onBuffer
             tapFormat = nil
+            guard built else { return true }       // made anew since: the start under way installs it
+            engine.inputNode.removeTap(onBus: 0)
             refreshMicrophoneTap()
             return true
         }
@@ -415,7 +426,7 @@ public final class VoiceAudioGraph: @unchecked Sendable {
             guard microphoneTap != nil else { return }
             microphoneTap = nil
             tapFormat = nil
-            engine.inputNode.removeTap(onBus: 0)
+            if built { engine.inputNode.removeTap(onBus: 0) }
         }
     }
 
@@ -450,30 +461,31 @@ public final class VoiceAudioGraph: @unchecked Sendable {
     /// call it waits for the next `start()`, as after any interruption. The old ones are not even stopped: they are dead, and
     /// a call to one may fail or never return.
     func mediaServicesReset() {
+        let old = nodesLock.withLock { nodes }     // let go only at the end, outside the locks: its last callbacks may be running
+        defer { withExtendedLifetime(old) {} }
         let (count, handlers, resumes): (Int, [@Sendable (Int) -> Void], Bool) = lock.withLock {
-            let rate = speechSpeed.rate, bypass = speechSpeed.bypass
             let fresh = Nodes()
-            fresh.speed.rate = rate
-            fresh.speed.bypass = bypass
+            Self.set(speed, on: fresh.speed)
             nodesLock.withLock {
-                retired = nodes
                 nodes = fresh
             }
             built = false
+            connected = false
+            if running { connectPlayers() }
             tapFormat = nil                        // the microphone tap is installed on the new input at the next start
             repairWaits = false
+            speechQueued = 0
             speechToResume = false
+            lossUntold = running && interrupted
             drops += 1
             playersDropped = running
             resetCount += 1
             return (resetCount, resetHandlers, running && !interrupted && !playbackOnly)
         }
         NSLog("SHAFT voice: the system restarted its audio services; the engine was made anew (%d)", count)
-        for handler in handlers { handler(count) }
         if resumes {
             for attempt in 0..<3 {
                 if attempt > 0 { Thread.sleep(forTimeInterval: 0.3) }
-                guard lock.withLock({ running && !interrupted }) else { break }     // its owner stopped it meanwhile
                 do {
                     try start(telling: .reset)
                     break
@@ -483,7 +495,9 @@ public final class VoiceAudioGraph: @unchecked Sendable {
                 }
             }
         }
-        reportMicrophoneLost()                     // what was said meanwhile is lost: its owner listens afresh
+        for handler in handlers { handler(count) } // after the start: what they say next has an engine to play on
+        // What was said meanwhile is lost: the microphone's owner listens afresh, after the call if there is one.
+        if !lock.withLock({ lossUntold }) { reportMicrophoneLost() }
     }
 
     /// The system interrupted the audio (a call, Siri): the engine is paused, the players keep their place.
@@ -517,12 +531,14 @@ public final class VoiceAudioGraph: @unchecked Sendable {
             if attempt > 0 { Thread.sleep(forTimeInterval: 0.3) }
             let outcome: Result<Bool?, any Error> = lock.withLock {
                 // Stopped by its owner meanwhile, or paused by an interruption that is still on: nothing to do.
-                guard running, built, resuming || !interrupted else { return .success(nil) }
+                guard running, resuming || !interrupted else { return .success(nil) }
                 do {
                     if resuming { try activateSession() }
                     // Paused by the graph (an interruption) or still running: the players' audio is kept.
                     if !resuming && !engine.isRunning && stopDroppedPlayers() { playersDropped = true }
                     if engine.isRunning { engine.pause() }
+                    try buildIfNeeded()                 // a reset came during the call
+                    engine.mainMixerNode.outputVolume = silent ? 0 : 1
                     refreshMicrophoneTap()
                     try startCancelling()
                     interrupted = false
@@ -537,6 +553,7 @@ public final class VoiceAudioGraph: @unchecked Sendable {
                 guard let dropped else { return }
                 if dropped { runRestartHandlers() }
                 tellChange(why, repaired: repaired)
+                tellLoss()
                 return
             case .failure(let error):
                 NSLog("SHAFT voice: running again after a %@ failed (attempt %d): %@", reason, attempt + 1,
@@ -658,6 +675,28 @@ public final class VoiceAudioGraph: @unchecked Sendable {
               Self.repairLimit)
     }
 
+    /// Queue a piece of speech, the `count`th on the player: seen running, counted and queued in one step, or a repair that
+    /// waits for the speech to end could stop the engine in between. During a call it plays afterwards; `held`: when let go.
+    /// The drops and resets so far, or nil with nothing to play it on. `completion` comes on a thread of the system's, never
+    /// in here.
+    func queueSpeech(_ buffer: AVAudioPCMBuffer, count: Int, held: Bool,
+                     completion: @escaping @Sendable (_ resets: Int) -> Void) -> (drops: Int, resets: Int)? {
+        lock.withLock {
+            guard connected, running, interrupted || engine.isRunning else { return nil }
+            whileQueueingForTests?()
+            speechQueued = count
+            speechPlayer.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [resetCount] _ in
+                completion(resetCount)
+            }
+            if !engine.isRunning {
+                if !speechHeld { speechToResume = true }
+            } else if !held && !speechPlayer.isPlaying {
+                speechPlayer.play()
+            }
+            return (drops, resetCount)
+        }
+    }
+
     /// The speech output has this many buffers on the player. At none, a repair that waited for them runs.
     func speechQueued(_ count: Int) {
         let due = lock.withLock {
@@ -667,7 +706,17 @@ public final class VoiceAudioGraph: @unchecked Sendable {
         if due { changes.addOperation { [weak self] in self?.repairWhatWaited() } }
     }
 
-    private func repairWhatWaited() {
+    /// Drop all the speech there is on the player. In one step: a repair must not stop the same player meanwhile.
+    func dropSpeech() {
+        let due = lock.withLock {
+            speechPlayer.stop()
+            speechQueued = 0
+            return repairWaits
+        }
+        if due { changes.addOperation { [weak self] in self?.repairWhatWaited() } }
+    }
+
+    func repairWhatWaited() {
         let repaired = repairs
         do {
             let dropped = try lock.withLock {
@@ -819,7 +868,8 @@ extension VoiceAudioGraph {
         return state
     }
 
-    /// The echo over all that was said since the last call; nil when nothing was measured.
+    /// The echo over one reply: from here to `takeEchoSpan`, nil when nothing was measured.
+    func beginEchoSpan() { echo?.beginSpan(at: VoiceClock.now()) }
     func takeEchoSpan() -> EchoMeter.Span? { echo?.takeSpan() }
 
     /// The one-minute try (`EchoTrial`) only: the system's automatic gain (nil: leave it), and how loud this graph plays.
