@@ -864,13 +864,15 @@ struct ChatTitle: View {
     }
 
     /// One target the capsule's full height for the switcher, and beside it one for each thing that leads elsewhere.
+    /// The notes for the next cycle are the instance's: their button is in Main, whose title is short. In a thread it
+    /// left room for eleven letters of the title.
     private func phoneTitle(_ row: InstanceRow?, open: @escaping () -> Void) -> some View {
         let waiting = archived || openWork == nil ? 0 : store.waiting?.byInstance[instance] ?? 0
-        let notes = row == nil || archived ? 0 : store.pendingNotes[instance]?.count ?? 0
+        let notes = row == nil || archived || openMain != nil ? 0 : store.pendingNotes[instance]?.count ?? 0
         return HStack(spacing: 0) {
             Button(action: open) {
                 VStack(spacing: 0) {
-                    name
+                    name.minimumScaleFactor(0.85)
                     if let row, !archived {
                         Text(ConversationLabels.header(instance: instance, state: row.state, replying: row.replying,
                                                        inThread: openMain != nil, working: row.brief?.now))

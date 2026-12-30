@@ -431,8 +431,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 return
             }
             if let reminder, response.actionIdentifier == ReminderNotification.chooseIdentifier {
+                let firedFor = NotificationContent.reminderAt(from: userInfo)
                 await MainActor.run {
-                    model.chooseReminderSnooze(reminder, firedFor: NotificationContent.reminderAt(from: userInfo))
+                    model.chooseReminderSnooze(reminder, firedFor: firedFor)
                     state.bringForward()
                 }
                 return
