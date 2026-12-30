@@ -106,12 +106,18 @@ def in_hand(root: Path) -> list[str]:
     return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
 
 
-def at_work(root: Path) -> str:
-    """For a reply of mine: what my running cycle is doing, so that I do not do it a second time. "" with none."""
+BESIDE_TYPED = "beside_typed"     # the supervisor looks for this word in my code (runner.knows_beside)
+
+
+def at_work(root: Path, told: set[str]) -> str:
+    """For a reply of mine: what my running cycle is doing, so that I do not do it a second time. "" with none. The
+    messages said to be the cycle's are added to `told`: they stay so for the whole reply, though the cycle may drop one
+    for want of room, or die. Archived by the reply then, nobody had handled it."""
     now = running(root)
     if now is None:
         return ""
     goal, names = str(now.get("goal") or "").strip(), in_hand(root)
+    told.update(names)
     more = f" and {len(names) - INBOX_NAMED} more" if len(names) > INBOX_NAMED else ""
     return ("My autonomous cycle is at work now. Goal: " + (goal or "not chosen yet") + "."
             + (f" Inbox messages it has in front of it: {', '.join(names[:INBOX_NAMED])}{more}." if names else "")

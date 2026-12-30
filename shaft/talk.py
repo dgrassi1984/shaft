@@ -57,14 +57,15 @@ def _brief(args: str, n: int) -> str:
     return re.sub(r"\s+", " ", args)[:n]
 
 
-def archive_read_inbox(state: State, entries: list[dict]) -> None:
+def archive_read_inbox(state: State, entries: list[dict], cycles: set[str] = frozenset()) -> None:
     """Inbox messages I read in a reply are handled there: archived like a cycle's (live.archive_inbox), or
     the next cycle showed them again as new (REVIEW-autonomy A6). Archived on reading, not by a tool I must
     remember to call; a reply that was discarded handled nothing, and a message read only in part (read_file shows
-    MAX_RESULT_CHARS from its offset) is not handled either (live.read_whole)."""
+    MAX_RESULT_CHARS from its offset) is not handled either (live.read_whole). `cycles`: those this reply was told my
+    cycle has: never its own to archive, or one the cycle then left was handled by nobody."""
     names = []
     for name in read_whole(state, entries):
-        if name in background.in_hand(state.root):       # my cycle's to archive, once it has acted on it
+        if name in cycles or name in background.in_hand(state.root):       # my cycle's to archive, once it has acted on it
             continue
         try:
             text = (state.root / "inbox" / name).read_text(errors="replace")
@@ -531,7 +532,7 @@ def _answer_prompt(cfg, state: State, toolbox: Toolbox, request: dict, held: dic
         unwritten = recovery.unwritten_context(state, cfg.OPERATOR_NAME, exclude=toolbox.commit_talk_id)
         if unwritten:
             system += "\n\n## Recent conversations I have not written up yet (transcripts)\n\n" + unwritten
-        if work := background.at_work(state.root):
+        if work := background.at_work(state.root, toolbox.cycles_inbox):
             system += "\n\n" + work
     else:
         kept = made_of(at)
@@ -591,7 +592,8 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
         told = {k: held[k] for k in ONCE if k in held} if held is not None else {}
         try:
             if held is not None:
-                now = _turn_context(cfg, state, talk_id, held, _app_rules(request, held)[1], message_context)
+                now = _turn_context(cfg, state, talk_id, held, _app_rules(request, held)[1], message_context,
+                                    toolbox.cycles_inbox)
             else:
                 now = (prompts.TURN_CONTEXT.format(operator=cfg.OPERATOR_NAME, context=message_context)
                        if message_context else "")
@@ -651,7 +653,7 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
             #                      told it: the prompt is written again, and its session opened, before the next one
             _lost(held, "reopened_after_changes")
     if reply is not None:
-        archive_read_inbox(state, toolbox.log[log_start:])
+        archive_read_inbox(state, toolbox.log[log_start:], toolbox.cycles_inbox)
         said = unmarked(reply.content or "") if voice else reply.content
         if voice and request.get("tones") is True:
             said = LEANT.sub(lambda m: m[1] or m[4], said)
@@ -684,7 +686,8 @@ def _section_now(cfg, name: str, value: str) -> str:
     return prompts.cut(text, budget, where, keep) if budget and keep in ("head", "tail") else text
 
 
-def _turn_context(cfg, state: State, talk_id: str, held: dict, threads: str = "", message_context: str = "") -> str:
+def _turn_context(cfg, state: State, talk_id: str, held: dict, threads: str = "", message_context: str = "",
+                  cycles_inbox: set[str] | None = None) -> str:
     """What a voice session's kept system prompt cannot say (answer, `held`), read again at every reply: the time; at
     the first reply what I did since my last conversation (as a one-reply prompt says it); later, the journal entries
     and inbox messages that came while the session was quiet (a cycle runs in the pauses), and the unwritten
@@ -725,7 +728,7 @@ def _turn_context(cfg, state: State, talk_id: str, held: dict, threads: str = ""
     # messages without what was added to them, and would know of no other thread from the second one on.
     if threads:
         parts.append(threads)
-    if work := background.at_work(state.root):
+    if work := background.at_work(state.root, set() if cycles_inbox is None else cycles_inbox):
         parts.append(work)
     # The operator's location, never in the kept prompt (prompts.location_line): said at the first reply, again only
     # when a new report came, and withdrawn when he stops sharing it.

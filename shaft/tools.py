@@ -236,6 +236,7 @@ class Toolbox:
         self.log: list[dict] = []
         self.read_at: dict[str, int] = {}     # such a file outside notes/docs/ -> when I read it (background.overlapped)
         self.docs_seen: dict[str, str] = {}   # file -> its digest when I last read or wrote it in this run
+        self.cycles_inbox: set[str] = set()  # inbox messages this reply was told my running cycle has (background.at_work)
         self.shown: list[Path] = []       # images view_image showed, for the agent loop to send after the results
         self.commit_source = ""           # "cycle" or "talk" where commit_to is offered (COMMITMENTS on), else ""
         self.commit_talk_id = ""   # the conversation open now: what makes a promise there one to the operator
