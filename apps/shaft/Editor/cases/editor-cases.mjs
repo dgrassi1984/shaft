@@ -512,6 +512,23 @@ test('bug: a sentence mostly rewritten was drawn word by word; it is one suggest
   }, { onDecide: (...said) => decided.push(said) });
 });
 
+test('bug: words changed in a row in three sentences were drawn old, new, old, new; each sentence is whole, in its turn', async () => {
+  const cases = JSON.parse(await readFile(new URL('./word-diff.json', import.meta.url), 'utf8'));
+  for (const { old, new: replacement, shown } of cases.filter(({ name }) => name.startsWith('three long sentences'))) {
+    const texts = op => shown.filter(([kind]) => kind === op).map(([, text]) => text);
+    assert.equal(texts('-').length, 3);
+    await edit(old, editor => {
+      editor.setAnnotations({ suggestions: [{ id: 'one', old, new: replacement, applies: true }] });
+      assert.deepEqual([...container.querySelectorAll('.shaft-deleted')].map(node => node.textContent), texts('-'));
+      assert.deepEqual([...container.querySelectorAll('.shaft-suggestion ins')].map(node => node.textContent), texts('+'));
+      const drawn = container.querySelector('.ProseMirror p').textContent.replace(/[✓✗]/g, '');
+      assert.equal(drawn, shown.map(([, text]) => text).join(''));
+      assert.deepEqual([...container.querySelectorAll('.shaft-suggestion button')].map(node => node.textContent), ['✓', '✗']);
+      assert.equal(output(editor), old);
+    });
+  }
+});
+
 test('a suggestion located by blocks keeps the whole-range preview', () => {
   const markdown = 'The quiet cat.\n\nIt sleeps.';
   return edit(markdown, editor => {

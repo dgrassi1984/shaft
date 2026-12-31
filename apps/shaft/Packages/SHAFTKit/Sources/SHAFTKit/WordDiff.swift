@@ -50,9 +50,14 @@ public enum WordDiff {
             }
         }
         for stretch in stretches(pieces) {
+            for pair in stretch.pairs {
+                for run in runs(before: pair.gone.map { pieces[$0].text }.joined(),
+                                after: pair.came.map { pieces[$0].text }.joined()) { append(run.kind, run.text) }
+            }
+            if !stretch.pairs.isEmpty { continue }
             let part = pieces[stretch.range]
             guard stretch.whole else {
-                for piece in part { append(piece.kind, piece.text) }
+                for piece in joined(part) { append(piece.kind, piece.text) }
                 continue
             }
             var gone = part.filter { $0.kind != .added }.map(\.text)
@@ -70,36 +75,71 @@ public enum WordDiff {
         return result
     }
 
-    /// What is shown together, in order: a sentence mostly rewritten is shown whole, as it was and then as it is, since
-    /// word by word it cannot be read. That is when fewer than half the words of the shorter version stay, or it changed in four places or
-    /// more; and the whole text, when fewer than a quarter of its words stay. The document editor (Editor/src/word-diff.js)
-    /// and the server (doc_comments.word_diff) have the same rule, held together by Editor/cases/word-diff.json.
-    static func stretches(_ pieces: [(kind: Kind, text: String)]) -> [(range: Range<Int>, whole: Bool)] {
+    struct Stretch {
+        var range: Range<Int>
+        var whole: Bool
+        /// As many sentences on both sides, though the words kept do not meet where they start: each is to be compared
+        /// with its own. The places of its pieces.
+        var pairs: [(gone: [Int], came: [Int])] = []
+    }
+
+    /// What is shown together, in order. Words are marked one by one only in a sentence that changed little: at most two
+    /// went and two came, or some only came, or only went, in one place. Any other changed sentence is shown whole, as it
+    /// was and then as it is; and so is the whole text, when fewer than a quarter of its words stay. The document editor
+    /// (Editor/src/word-diff.js) and the server (doc_comments.word_diff) have the same rule, held together by
+    /// Editor/cases/word-diff.json.
+    static func stretches(_ pieces: [(kind: Kind, text: String)]) -> [Stretch] {
         if pieces.isEmpty { return [] }
-        if rewritten(pieces[...], part: 4) { return [(pieces.indices, true)] }
+        if replaced(pieces[...]) { return [Stretch(range: pieces.indices, whole: true)] }
         // A sentence of one version stands against one of the other where both start at once; one that was split or
         // joined stands with its parts.
         let before = sentenceStarts(pieces.filter { $0.kind != .added }.map(\.text).joined())
         let after = sentenceStarts(pieces.filter { $0.kind != .removed }.map(\.text).joined())
-        var out: [(range: Range<Int>, whole: Bool)] = []
+        var out: [Stretch] = []
         var start = 0, i = 0, j = 0
+        var gone: [[Int]] = [], came: [[Int]] = []              // the pieces of each sentence, before and after
         func close(_ end: Int) {
-            if end > start { out.append((start..<end, rewritten(pieces[start..<end], part: 2, places: 4))) }
+            if end > start {
+                let whole = !changedLittle(pieces[start..<end])
+                out.append(Stretch(range: start..<end, whole: whole,
+                                   pairs: whole && gone.count > 1 && gone.count == came.count
+                                       ? zip(gone, came).map { ($0, $1) } : []))
+            }
             start = end
+            gone = []
+            came = []
         }
         for (index, piece) in pieces.enumerated() {
             if before.contains(i), after.contains(j) { close(index) }
-            if piece.kind != .added { i += piece.text.utf16.count }
-            if piece.kind != .removed { j += piece.text.utf16.count }
+            if piece.kind != .added {
+                if gone.isEmpty || before.contains(i) { gone.append([]) }
+                gone[gone.count - 1].append(index)
+                i += piece.text.utf16.count
+            }
+            if piece.kind != .removed {
+                if came.isEmpty || after.contains(j) { came.append([]) }
+                came[came.count - 1].append(index)
+                j += piece.text.utf16.count
+            }
         }
         close(pieces.count)
         return out
     }
 
-    /// Words went and words came, and fewer than one in `part` of the shorter version's stay, or they changed in `places`
-    /// places with words kept between them.
-    private static func rewritten(_ pieces: ArraySlice<(kind: Kind, text: String)>, part: Int, places: Int = .max) -> Bool {
-        var kept = 0, gone = 0, came = 0, found = 0
+    private static func replaced(_ pieces: ArraySlice<(kind: Kind, text: String)>) -> Bool {
+        let (kept, gone, came, _) = counted(pieces)
+        return gone > 0 && came > 0 && kept * 4 < kept + min(gone, came)
+    }
+
+    private static func changedLittle(_ pieces: ArraySlice<(kind: Kind, text: String)>) -> Bool {
+        let (_, gone, came, places) = counted(pieces)
+        return gone <= 2 && came <= 2 || (gone == 0 || came == 0) && places == 1
+    }
+
+    /// How many words stay, went and came, and in how many places, with words kept between them.
+    private static func counted(_ pieces: ArraySlice<(kind: Kind, text: String)>)
+        -> (kept: Int, gone: Int, came: Int, places: Int) {
+        var kept = 0, gone = 0, came = 0, places = 0
         var inside = false
         for piece in pieces {
             let count = word.numberOfMatches(in: piece.text, range: NSRange(piece.text.startIndex..., in: piece.text))
@@ -109,11 +149,38 @@ public enum WordDiff {
             case .removed: gone += count
             case .added: came += count
             }
-            if piece.kind != .same, !inside { found += 1 }
+            if piece.kind != .same, !inside { places += 1 }
             inside = piece.kind != .same
         }
-        guard gone > 0, came > 0 else { return false }
-        return kept * part < kept + min(gone, came) || found >= places
+        return (kept, gone, came, places)
+    }
+
+    /// Changes with only a space kept between them as one: what went, then what came, never in turns.
+    private static func joined(_ pieces: ArraySlice<(kind: Kind, text: String)>) -> [(kind: Kind, text: String)] {
+        var out: [(kind: Kind, text: String)] = []
+        var run: [(kind: Kind, text: String)] = []
+        func close() {
+            let end = (run.lastIndex { $0.kind != .same } ?? -1) + 1
+            let changes = run[..<end]
+            if changes.contains(where: { $0.kind == .removed }), changes.contains(where: { $0.kind == .added }) {
+                out.append((.removed, changes.filter { $0.kind != .added }.map(\.text).joined()))
+                out.append((.added, changes.filter { $0.kind != .removed }.map(\.text).joined()))
+            } else {
+                out += changes
+            }
+            out += run[end...]
+            run = []
+        }
+        for piece in pieces {
+            if piece.kind != .same || !run.isEmpty && piece.text.allSatisfy(\.isWhitespace) {
+                run.append(piece)
+            } else {
+                close()
+                out.append(piece)
+            }
+        }
+        close()
+        return out
     }
 
     /// Where a line or a sentence starts, in UTF-16. A full stop after an initial or a shortened word ends none, nor

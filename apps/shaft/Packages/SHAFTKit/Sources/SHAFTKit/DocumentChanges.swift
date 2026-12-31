@@ -844,7 +844,7 @@ private struct ChangeWriter {
         /// Nil for what both versions have.
         var kind: DocumentChanges.Kind?
         var atoms: [Atom]
-        /// A sentence shown whole, for it was mostly rewritten.
+        /// A sentence shown whole, for more than a word or two changed.
         var whole = false
     }
 
@@ -869,6 +869,11 @@ private struct ChangeWriter {
             }
         }
         return WordDiff.stretches(pieces.map { ($0.kind, $0.now.words) }).flatMap { stretch -> [Run] in
+            if !stretch.pairs.isEmpty {
+                return stretch.pairs.flatMap { pair in
+                    runs(pair.gone.map { pieces[$0].was }, pair.came.map { pieces[$0].now })
+                }
+            }
             let part = pieces[stretch.range]
             guard stretch.whole else { return chained(part) }
             var gone = part.filter { $0.kind != .added }.map(\.was)

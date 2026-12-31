@@ -1,8 +1,8 @@
-// What a suggestion changes, by word: [{ type: 'equal' | 'delete' | 'insert', text }]. A sentence mostly rewritten is
-// shown whole, as it was and then as it is: word by word it cannot be read. That is when fewer than half the
-// words of the shorter version stay, or it changed in four places or more; and the whole text, when fewer than a quarter of its words stay. The
-// server (doc_comments.word_diff) and the apps (WordDiff.swift) have the same rule, held together by
-// ../cases/word-diff.json.
+// What a suggestion changes: [{ type: 'equal' | 'delete' | 'insert', text }]. Words are marked one by one only in a
+// sentence that changed little: at most two went and two came, or some only came, or only went, in one place. Any other
+// changed sentence is shown whole, as it was and then as it is; and so is the whole text, when fewer than a quarter of
+// its words stay. Words changed next to each other are one change: all that went, then all that came. The server
+// (doc_comments.word_diff) and the apps (WordDiff.swift) have the same rule, held together by ../cases/word-diff.json.
 
 const TOKEN = /\s+|[\p{L}\p{N}_\u0300-\u036f]+|[^\s\p{L}\p{N}_\u0300-\u036f]/gu;
 const WORD = /[\p{L}\p{N}_\u0300-\u036f]+/gu;
@@ -31,42 +31,100 @@ function sentenceStarts(text) {
   return starts;
 }
 
-// Words went and words came, and fewer than one in `part` of the shorter version's stay, or they changed in `places` places
-// with words kept between them.
-function rewritten(pieces, part, places = Infinity) {
+// How many words stay, went and came, and in how many places, with words kept between them.
+function counted(pieces) {
   const words = { equal: 0, delete: 0, insert: 0 };
-  let found = 0, inside = false;
+  let places = 0, inside = false;
   for (const { type, text } of pieces) {
     const count = text.match(WORD)?.length ?? 0;
     if (!count) continue;
     words[type] += count;
-    if (type !== 'equal' && !inside) found++;
+    if (type !== 'equal' && !inside) places++;
     inside = type !== 'equal';
   }
-  if (!words.delete || !words.insert) return false;
-  return words.equal * part < words.equal + Math.min(words.delete, words.insert) || found >= places;
+  return { kept: words.equal, gone: words.delete, came: words.insert, places };
+}
+
+function replaced(pieces) {
+  const { kept, gone, came } = counted(pieces);
+  return gone > 0 && came > 0 && kept * 4 < kept + Math.min(gone, came);
+}
+
+function changedLittle(pieces) {
+  const { gone, came, places } = counted(pieces);
+  return (gone <= 2 && came <= 2) || ((!gone || !came) && places === 1);
 }
 
 const side = (pieces, without) => pieces.filter(({ type }) => type !== without).map(({ text }) => text).join('');
 
+// Changes with only a space kept between them as one: what went, then what came, never in turns.
+function joined(pieces) {
+  const out = [];
+  let run = [];
+  const close = () => {
+    let end = run.length;
+    while (end && run[end - 1].type === 'equal') end--;
+    const changes = run.slice(0, end);
+    if (['delete', 'insert'].every(type => changes.some(piece => piece.type === type))) {
+      out.push({ type: 'delete', text: side(changes, 'insert') }, { type: 'insert', text: side(changes, 'delete') });
+    } else {
+      out.push(...changes);
+    }
+    out.push(...run.slice(end));
+    run = [];
+  };
+  for (const piece of pieces) {
+    if (piece.type !== 'equal' || (run.length && !piece.text.trim())) {
+      run.push(piece);
+    } else {
+      close();
+      out.push(piece);
+    }
+  }
+  close();
+  return out;
+}
+
+// The text from `from` to `to`, cut where a sentence starts.
+function sentences(text, starts, from, to) {
+  const cuts = [...starts].filter(at => at > from && at < to).sort((a, b) => a - b);
+  return [from, ...cuts].map((at, i) => text.slice(at, cuts[i] ?? to));
+}
+
 function bySentence(pieces) {
   let groups = [[]];
-  if (rewritten(pieces, 4)) {
+  const whole = replaced(pieces);
+  if (whole) {
     groups = [pieces];
   } else {
     // A sentence of one version stands against one of the other where both start at once; one that was split or
     // joined stands with its parts.
-    const before = sentenceStarts(side(pieces, 'insert')), after = sentenceStarts(side(pieces, 'delete'));
-    let i = 0, j = 0;
+    const old = side(pieces, 'insert'), replacement = side(pieces, 'delete');
+    const before = sentenceStarts(old), after = sentenceStarts(replacement);
+    let i = 0, j = 0, from = 0, start = 0;
+    // As many sentences on both sides, though the words kept do not meet where they start: each against its own.
+    const close = () => {
+      const was = sentences(old, before, from, i), now = sentences(replacement, after, start, j);
+      if (was.length > 1 && was.length === now.length && !changedLittle(groups.at(-1))) {
+        groups.splice(-1, 1, ...was.map((text, k) => ({ compared: wordDiff(text, now[k]) })));
+      }
+      from = i;
+      start = j;
+    };
     for (const piece of pieces) {
-      if (before.has(i) && after.has(j) && groups.at(-1).length) groups.push([]);
+      if (before.has(i) && after.has(j) && groups.at(-1).length) {
+        close();
+        groups.push([]);
+      }
       groups.at(-1).push(piece);
       if (piece.type !== 'insert') i += piece.text.length;
       if (piece.type !== 'delete') j += piece.text.length;
     }
+    close();
   }
   return groups.flatMap(group => {
-    if (!rewritten(group, 2, 4)) return group;
+    if (group.compared) return group.compared;
+    if (!whole && changedLittle(group)) return joined(group);
     const old = side(group, 'insert'), replacement = side(group, 'delete');
     let space = old.slice(old.trimEnd().length);
     if (space !== replacement.slice(replacement.trimEnd().length)) space = '';

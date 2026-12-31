@@ -239,6 +239,17 @@ class SuggestionsTest(Base):
         text = comments.accepted_text("wisp", "plan.md", [{"pid": post["pid"], "n": 0}], f"Alpha. {old} Omega.")
         self.assertEqual(text, f"Alpha. {new} Omega.")
 
+    def test_bug_words_changed_in_a_row_were_drawn_in_turns_and_accept_to_the_exact_text(self):
+        cases = json.loads((Path(__file__).parents[2] / "apps/shaft/Editor/cases/word-diff.json").read_text())
+        case = next(c for c in cases if c["name"].startswith("three long sentences in Italian"))
+        self.doc(case["old"])
+        self.answer(FENCE.format(case["old"], case["new"]))
+        post = self.post()
+        self.assertEqual(len(post["suggestions"]), 1)
+        diff = comments.shown_suggestions(post, case["old"])[0]["diff"]
+        self.assertEqual([op for op, _ in diff], ["-", "+", "=", "-", "+", "=", "-", "+"])
+        self.assertEqual(comments.accepted_text("wisp", "plan.md", [{"pid": post["pid"], "n": 0}], case["old"]), case["new"])
+
     def test_a_long_diff_is_quick(self):
         started = time.monotonic()
         diff = comments.word_diff("x " * 9000 + "end", "y " + "x y " * 4500 + "new")
