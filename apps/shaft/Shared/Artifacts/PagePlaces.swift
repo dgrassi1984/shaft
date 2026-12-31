@@ -72,12 +72,11 @@ final class PagePlaces: ArtifactPagePlaces {
         }
         if first {
             loadTask = Task { [weak self, load] in
-                do {
-                    try await Task.sleep(for: .milliseconds(600))
-                    if self?.isCurrent(load) == true { self?.refresh() }
-                    try await Task.sleep(for: .milliseconds(1900))
-                    if self?.isCurrent(load) == true { self?.refresh() }
-                } catch {}
+                // More than once: a page can draw its text late. The same text again is not sent
+                for wait in [600, 1900, 3500, 9000] {
+                    guard (try? await Task.sleep(for: .milliseconds(wait))) != nil, let self, isCurrent(load) else { return }
+                    refresh()
+                }
             }
         } else if idsChanged {
             refresh(force: true)

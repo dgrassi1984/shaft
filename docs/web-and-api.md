@@ -831,8 +831,9 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   versions, and the card shows what is there now. A place that is only approximate is marked as such, and a card with no
   known place says its text is no longer in the document. Click a card's quote to go there. A comment on the text of an
   artifact's page does the same in the apps, which tell the supervisor what the page shows each time they show it; the
-  web's Artifacts view only shows what they found. Pages have no saved versions, so a comment made before 31 December 2026
-  whose words had already changed has no known place, and its card says so. **Resolve** folds a thread away, and the instance hears of it with your next
+  web's Artifacts view only shows what they found. A page can also show something else without being edited (another
+  month, a filter), so there other words are only an approximate place. A comment made before 31 December 2026 whose words
+  had already changed can have no known place, and its card says so. **Resolve** folds a thread away, and the instance hears of it with your next
   message. The threads live in the supervisor (`.supervisor/web/comments/`), never in a file it could overwrite; a
   read-only copy in its `notes/comments/` holds every comment of an open thread, sent or not, and of a resolved one
   what was sent.

@@ -2246,7 +2246,8 @@ def _artifact_places(req: Request, n: str) -> Response:
     if now["version"] != version:                     # what an older version shows says nothing of this one
         raise Refusal(409, "stale", "The page changed: load it again.")
     try:
-        places = page_places.follow(n, f"{artifacts.DIR}/{s}/", version, data.get("text"), data.get("marks"))
+        places = page_places.follow(n, f"{artifacts.DIR}/{s}/", version, data.get("text"), data.get("marks"),
+                                    lambda: (artifacts.summary(n, s) or {}).get("version") == version)
     except doc_comments.Refused as e:
         raise Refusal(400, "bad_request", str(e)) from None
     return _json(200, {"slug": s, "version": version, "places": places})

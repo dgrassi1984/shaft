@@ -203,7 +203,7 @@ struct ArtifactWebView {
             self.onSelection = onSelection
         }
 
-        /// The page's selection report, checked for shape and size. Older scripts can omit `rect` and `start`.
+        /// The page's selection report, checked for shape and size. Older scripts can omit `rect`, `start` and `times`.
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.frameInfo.isMainFrame else { return }
             if deckEnabled, message.name == ArtifactWebView.deckHandler, let deck = DeckMessage(message.body),
@@ -221,8 +221,9 @@ struct ArtifactWebView {
             guard !text.isEmpty else { onSelection?(nil); return }
             let start = Self.pageOffset(body["start"]) ?? 0
             let end = PageSelection.end(PageSelection.numbers(body["rect"]), zoom: message.webView?.pageZoom ?? 1)
-            onSelection?(PageSelection(anchor: CommentAnchor(exact: text, prefix: prefix, suffix: suffix, start: start),
-                                       end: end))
+            var anchor = CommentAnchor(exact: text, prefix: prefix, suffix: suffix, start: start)
+            anchor.times = Self.pageOffset(body["times"]).flatMap { $0 > 0 ? $0 : nil }
+            onSelection?(PageSelection(anchor: anchor, end: end))
         }
 
         static func pageOffset(_ value: Any?) -> Int? {

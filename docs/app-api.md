@@ -1989,8 +1989,8 @@ are inlined, `data.json` is `window.SHAFT_DATA`, and its first element is a Cont
 lets it load nothing (no network, no forms, no frames). It is the instance's code: the app shows it in a web view
 with no persistent storage and a rule list that blocks every load, loads it as a string with no base URL (never from
 this server's address, never with the bearer), adds one script handler, `shaftSelection`, which takes only the
-selection report of the supervisor's script in the page (`{shaft: "selection", exact, prefix, suffix, start, rect}`,
-within a comment anchor's limits; `start`, in the text of §10.8.0, is absent from an older server's page; `rect`, where the selection ends as `[x, y, w, h]` in the visible viewport's points, is
+selection report of the supervisor's script in the page (`{shaft: "selection", exact, prefix, suffix, start, times, rect}`,
+within a comment anchor's limits; `start` and `times`, for §10.8.0, are absent from an older server's page; `rect`, where the selection ends as `[x, y, w, h]` in the visible viewport's points, is
 optional and sent again after a scroll or a zoom) for Comment on the selection: a small Comment button (with 🎙 beside it, which
 opens the comment already dictating) under the selection on the Mac, the first items (Comment, Dictate Comment) of the
 selection's own menu on iPhone and iPad. The document pop out's editor
@@ -2010,14 +2010,18 @@ Where the comments on a page's text are now. Only the app knows what a page show
 so it tells the text and gets the places: `{slug, version, text, marks}`, where `text` and `marks` are what
 `shaftPlaces.read()` returns in the page (artifacts.PLACES_JS): the text, and `[offset, kind]` for each line break, with
 kinds `h1`–`h6`, `li1`…, `table`, `tr` and `p`, offsets in UTF-16 units. The answer is `{slug, version, places}`, with
-`{<thread id>: place or null}` for every comment on the page's text, `place` as in §10.2 without `removed`. Null: the text
-is not on the page as it shows now, and its place is not known.
+`{<thread id>: place or null}` for every comment on the page's text, `place` as in §10.2 with `how` `same` or `near`
+only: an edit and another view of the page look the same from here, so other words are never said to be what the passage
+became. Null: the text is not on the page as it shows now, and its place is not known. No places at all: the text is
+empty, as of a page not drawn yet.
 
-The server compares this text with the last one in which the passage was certain, and keeps that text for each comment.
-It never guesses: a comment made before this route is found only where its words have the same text on both sides. When the
-first text told is not the one the selection was made in, its place is only `near`. Tell
-the text after the page has loaded, when a comment was added, and before going to a comment's place. Telling it moves no
-`comments_rev`. In the page, `shaftPlaces.show([{exact, prefix, suffix, start, loose}])` marks the places and
+The server compares each text with the one the comment was made in, which it keeps and never replaces. It knows that one
+by the anchor's `times`: how often the passage, with its `prefix` and `suffix`, was on the page (from the selection
+report, optional, an artifact page's text only). When it was never told, the place is `same` only for a passage that was
+there once and is there once, or, without `times`, for a comment made before this route whose words have the same text on
+both sides. Of the readings of one version the surest is kept, for the devices that have not told theirs. Tell the text
+after the page has loaded, a few times since a page can draw late, when a comment was added, and before going to a
+comment's place. Telling it moves no `comments_rev`. In the page, `shaftPlaces.show([{exact, prefix, suffix, start, loose}])` marks the places and
 `shaftPlaces.reveal(place)` goes to one (false: not there). A deck, a server without this route and the demo have none of
 these. `400 bad_request` for a deck, a bad slug or text; `404 not_found` when there is no such artifact; `409 stale` when
 `version` is not the current one.

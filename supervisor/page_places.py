@@ -1,20 +1,23 @@
 """Where the comments on the text of an artifact's page are, after the page changed.
 
-A document's comments are followed through the versions kept of its file (doc_comments.follow). A page has none, and its
-file would not tell: much of its text is drawn by its own scripts from its data. So the app that shows it sends the text
-the page shows (artifacts.PLACES_JS), and the supervisor keeps, per comment, the last text its passage was certain in:
+A document's comments are followed through the versions kept of its file (doc_comments.follow). A page's file would not
+tell: much of its text is drawn by its own scripts from its data. So the app that shows it sends the text the page shows
+(artifacts.PLACES_JS), and the supervisor keeps, per comment:
 
-  thread["base"]   {text: the kept text's name, sha: the page's version, a, b, how}: the passage, in tokens of that text
-  thread["place"]  where it is in the text last sent, as a document's; `sha` is the version that text is of
+  thread["base"]   {text: the kept text's name, sha: the page's version, a, b}: the passage, in tokens of the text it was
+                   selected in. Set once, never replaced: whatever is read later, a wrong or half drawn text included, the
+                   right one finds the passage again
+  thread["place"]  where it is in the version `sha`, as a document's: the surest reading of that version, so that a device
+                   that shows another part of the page does not take it away
 
-Each text is compared with the base, never with the one before it: a page can show less of itself for a moment (a filter,
-another tab), and nothing is lost when it shows the passage again. For the same reason a passage that is gone is only
-`near` where it was, not `removed`, and nothing is said of a page that is the same version as the base.
+An edit and another view look the same from here: "80" in January and "95" in February, or two rows and a filter. So other
+words where the passage was are never said to be what became of it. A place is `same` (its own words, and the text around
+them proves it), `near` (about where it was), or not known (None): in the version it was made on, or where it was already
+found, the passage is then only not on show.
 
-A comment with no base gets one from the text it was made on, where the page said the selection was. When that text was
-never told, its words with the same text on both sides are only `near`: a page can show one of two such passages. A
-comment made before this does not say where the selection was: those words are all there is, and are taken. Otherwise its
-place is not known (null), and is never guessed.
+The text it was selected in is recognised by how often the passage and what is around it were there (`times` in the
+anchor), and by the offset among several: with one of two equal passages hidden, the other is not taken for it. A comment
+made before this has no `times`, and its words with the same text on both sides are all there is to go by.
 """
 from __future__ import annotations
 
@@ -31,6 +34,7 @@ MAX_MARKS = 100_000
 UNUSED_S = 3600                        # a text no comment is on goes after this: another request can be about to use it
 _KIND = re.compile(r"h[1-6]|li[1-9][0-9]{0,3}|table|tr|p")
 _TEXT = re.compile(r"[0-9a-f]{32}")
+_SURE = (None, "near", "same")
 
 
 def _folder(name: str):
@@ -71,50 +75,65 @@ def _load(name: str, digest: str) -> comment_place.Page | None:
         return None
 
 
-def _made_here(page: comment_place.Page, anchor: dict) -> comment_place.Span | None:
-    """The passage exactly where the page said the selection was, in the version the comment was made on."""
-    wide = [m.start() for m in comment_place._WIDE.finditer(page.text)]
-    at = next((i for i in range(max(0, anchor["start"] - len(wide)), anchor["start"] + 1)
-               if comment_place._utf16(wide, i) == anchor["start"]), None)
-    if at is None or not page.text[:at].endswith(anchor["prefix"]):
+def _passages(page: comment_place.Page, anchor: dict) -> list[tuple[int, int]]:
+    """Every place with the anchor's words and what is around them. Any white space is equal, and so is the case: a style
+    can show the words in capitals. The page counts them in the same way (artifacts.PLACES_JS, `times`)."""
+    def loose(text):
+        return "".join(r"\s+" if part.isspace() else re.escape(part) for part in re.split(r"(\s+)", text))
+    wanted = re.compile(f"(?={loose(anchor['prefix'])}({loose(anchor['exact'].strip())}){loose(anchor['suffix'])})", re.I)
+    return sorted({m.span(1) for m in wanted.finditer(page.text)})
+
+
+def _selected(page: comment_place.Page, anchor: dict) -> comment_place.Span | None:
+    """The passage in a text that can only be the one it was selected in."""
+    found, times = _passages(page, anchor), anchor.get("times")
+    if not times and not anchor["start"]:             # made before this
+        at = comment_place.find(page, anchor, own=False)
+        return at if at and at.how == "same" else None
+    if times and len(found) != times:
         return None
-    # Any white space is equal, and so is the case: a style can show the words in capitals
-    wanted = r"\s+".join(re.escape(w) for w in anchor["exact"].split())
-    m = re.compile(wanted, re.I).match(page.text, at) if wanted else None
-    if not m or not page.text.startswith(anchor["suffix"], m.end()):
+    if times != 1:
+        wide = [m.start() for m in comment_place._WIDE.finditer(page.text)]
+        found = [s for s in found if comment_place._utf16(wide, s[0]) == anchor["start"]]
+    return comment_place._cover(page, "same", *found[0]) if len(found) == 1 else None
+
+
+def _by_words(page: comment_place.Page, anchor: dict) -> comment_place.Span | None:
+    """The passage in a text that is not compared with its own: certain when it was the only one then, and is now."""
+    at = comment_place.find(page, anchor, own=False)
+    if at is None:
         return None
-    return comment_place._cover(page, "same", at, m.end())
+    alone = anchor.get("times") == 1 and len(_passages(page, anchor)) == 1
+    before = not anchor.get("times") and not anchor["start"]
+    if at.how == "same" and (alone or before):
+        return at
+    return at._replace(how="near") if at.how == "same" else None
 
 
 def _followed(thread: dict, version: str, digest: str, page, load, diff) -> tuple[dict, dict | None]:
     """The thread's place in this text, and its base after it."""
-    anchor, base = thread["anchor"], thread.get("base")
+    anchor, base, own = thread["anchor"], thread.get("base"), version == thread["sha"]
     then = load(base.get("text")) if isinstance(base, dict) else None
-    at = None
-    if then and base.get("how") in ("same", "rewritten") and type(base.get("a")) is int and type(base.get("b")) is int \
-            and 0 <= base["a"] < base["b"] <= len(then.tokens):
-        at = comment_place.Span(base["how"], base["a"], base["b"])
-        at = comment_place.follow(at, [then, page], anchor, diff)
-        if at and at.how in ("removed", "near"):      # another tab or a filter, when it is the same version
-            at = None if version == base["sha"] else at._replace(how="near")
+    if then and type(base.get("a")) is int and type(base.get("b")) is int and 0 <= base["a"] < base["b"] <= len(then.tokens):
+        at = comment_place.follow(comment_place.Span("same", base["a"], base["b"]), [then, page], anchor, diff)
+        if at is None or at.how != "same":
+            again, before = _by_words(page, anchor), thread.get("place")
+            shown = own or isinstance(before, dict) and before.get("sha") == version and before.get("how") == "same"
+            at = again if again and again.how == "same" else None if shown or at is None else at._replace(how="near")
     else:
         base = None
-        if version == thread["sha"]:
-            at = _made_here(page, anchor)
-        if at is None and (at := comment_place.find(page, anchor, own=False)):
-            if at.how != "same":
-                at = None                             # one of several, and nothing says which
-            elif anchor["start"]:                     # not where it was selected: this can be its twin, and it not on show
-                at = at._replace(how="near")
-    if at and at.how != "near" and (base is None or version != base["sha"]):
-        base = {"text": digest, "sha": version, "how": at.how, "a": at.a, "b": at.b}
+        if own and (at := _selected(page, anchor)):
+            base = {"text": digest, "sha": version, "a": at.a, "b": at.b}
+        else:
+            at = _by_words(page, anchor)
     place = {"sha": version, "id": 0, "page": doc_comments._digest(page), "how": at.how if at else None,
              **({"a": at.a, "b": at.b, **comment_place.shown(page, at, anchor)} if at else {})}
     return place, base
 
 
-def follow(name: str, doc: str, version: str, text: str, marks: list) -> dict[str, dict | None]:
-    """{thread: its place, as the clients take it} in the text the page shows now; None where it is not known."""
+def follow(name: str, doc: str, version: str, text: str, marks: list, current=lambda: True) -> dict[str, dict | None]:
+    """{thread: its place, as the clients take it} in the text the page shows now; None where it is not known. Nothing is
+    kept when the page is no longer `current` by then."""
     doc = doc_comments._rel(doc)
     _checked(text, marks)
     if not doc_comments.is_artifact(doc):
@@ -125,6 +144,8 @@ def follow(name: str, doc: str, version: str, text: str, marks: list) -> dict[st
         return {}
     marks = _narrow(text, marks)
     page = comment_place.shown_page(text, marks)
+    if not page.tokens:                               # not drawn yet: it says nothing of any comment
+        return {}
     kept = json.dumps({"text": text, "marks": marks}, ensure_ascii=True, separators=(",", ":")).encode()
     digest = hashlib.sha256(kept).hexdigest()[:32]
     pages, diffs = {digest: page}, {}
@@ -148,16 +169,18 @@ def follow(name: str, doc: str, version: str, text: str, marks: list) -> dict[st
         _write(_folder(name) / f"{digest}.json", kept)        # before a comment names it
     said = False
     with doc_comments._store(name, True) as store:
-        for tid, (place, base) in found.items():
+        for tid, (place, base) in found.items() if current() else ():
             thread = store["threads"].get(tid)
-            if thread is None or thread.get("base") != items[tid].get("base"):
-                continue                              # deleted, or another device's text came first: the next one tells
-            before = doc_comments._place_said(thread)
-            thread["place"] = place
-            if base:
-                thread["base"] = base
-            else:
-                thread.pop("base", None)
+            if thread is None:                        # deleted meanwhile
+                continue
+            before, had = doc_comments._place_said(thread), doc_comments._stored(thread)
+            if not had or had["sha"] != version or _SURE.index(place["how"]) >= _SURE.index(had["how"]):
+                thread["place"] = place
+            if thread.get("base") == items[tid].get("base"):       # else another device's text came first, as good
+                if base:
+                    thread["base"] = base
+                else:
+                    thread.pop("base", None)
             said = said or doc_comments._place_said(thread) != before
         used = {t["base"]["text"] for t in store["threads"].values() if isinstance(t.get("base"), dict)}
         _forget(name, used)

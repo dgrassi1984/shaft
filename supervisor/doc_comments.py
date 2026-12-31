@@ -122,6 +122,10 @@ def _anchor(anchor: dict | None, doc: str = "") -> dict | None:
     if type(start) is not int or start < 0:
         raise Refused("anchor start must be a non-negative integer")
     out["start"] = start
+    if anchor.get("times") is not None and is_artifact(doc) and not extra:      # how often it was there (page_places)
+        if type(anchor["times"]) is not int or anchor["times"] < 1:
+            raise Refused("anchor times must be a positive integer")
+        out["times"] = anchor["times"]
     if extra:
         from . import deck
         for key in ("slide", "el", "kind"):
@@ -905,12 +909,9 @@ def shown_place(thread: dict, sha: str) -> dict:
     followed to it, or when its words were in none that is kept."""
     place = _stored(thread)
     if is_artifact(thread["doc"]):
-        # A page's text also depends on what it shows of itself, so its own version is no exception; and a comment never
-        # seen in a text of this version is said to have no known place, once the page changed
+        # A page's text also depends on what it shows of itself, so its own version is no exception
         from . import page_places
-        if not page_places.on_text(thread) or (not place or place["sha"] != sha) and sha == thread["sha"]:
-            return {}
-        return {"place": client_place(place) if place and place["sha"] == sha else None}
+        return {"place": client_place(place)} if page_places.on_text(thread) and place and place["sha"] == sha else {}
     if not thread.get("anchor") or not place or place["sha"] != sha or sha == thread["sha"] or place["how"] == "unread":
         return {}
     return {"place": client_place(place)}
@@ -931,8 +932,12 @@ def _place_said(thread: dict) -> str:
     place, line = _stored(thread), prompt_text.one_line
     if not thread.get("anchor") or not place or place["how"] in ("same", "unread") or place["sha"] == thread["sha"]:
         return ""
-    if place["how"] is None and is_artifact(thread["doc"]):
-        return "That text was not on the page when it was last shown, and its place is not known."
+    if is_artifact(thread["doc"]):                    # an edit and another view of the page look the same (page_places)
+        if place["how"] is None:
+            return "That text was not on the page as it was last shown, and its place is not known."
+        return ("The page as it was last shown did not have that text in its place: it was edited, or the page showed "
+                f"something else then. The place is only approximate, near {line(place['exact'])}: check it before you "
+                "rely on it.")
     if place["how"] is None:
         return "That text could not be found again, and the versions kept do not tell where it was."
     if place["how"] == "rewritten":
@@ -1309,7 +1314,7 @@ def _copy(items: list[dict], doc: str, there: bool = True) -> str:
             out.append("On " + prompt_text.one_line(thread["anchor"]["exact"]) if thread["anchor"]
                        else "On the whole artifact." if is_artifact(doc) else "On the whole document.")
             if there and (moved := _place_said(thread)):
-                out.append(("As the page was last shown: " if is_artifact(doc) else "") + moved)
+                out.append(moved)
         for post in posts:
             how = post.get("turn") or post.get("sent") or "not sent as a message"
             out.append(f"### {post['by']} · {post['ts']} · {how}\n\n{post['text']}".rstrip())

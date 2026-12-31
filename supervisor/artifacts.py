@@ -173,7 +173,8 @@ SELECTION_JS = (
     "if(g&&g.rangeCount&&!g.isCollapsed&&document.body){var r=g.getRangeAt(0);m.exact=cp(String(g).trim(),0,2000);"
     "if(m.exact){m.prefix=around(r,true);m.suffix=around(r,false);m.rect=end(r);"
     # where it is in the text PLACES_JS reads, so that the comment can be followed when the page changes
-    "try{var p=window.shaftPlaces&&shaftPlaces.anchor(r);if(p){m.prefix=p.prefix;m.suffix=p.suffix;m.start=p.start;}}"
+    "try{var p=window.shaftPlaces&&shaftPlaces.anchor(r,m.exact);"
+    "if(p){m.prefix=p.prefix;m.suffix=p.suffix;m.start=p.start;m.times=p.times;}}"
     "catch(e){}}}"
     "var k=JSON.stringify(m);if(k===last)return;last=k;"
     "try{if(window.parent!==window)window.parent.postMessage(m,'*');}catch(e){}"
@@ -275,15 +276,27 @@ PLACES_JS = r"""(() => {
         const first = page.spans.find(s => at.comparePoint(s.node, 0) >= 0);
         return first ? first.start : page.text.length;
     }
-    function anchor(range) {
+    // `exact`: the selection's words as they are sent, cut when there are too many. `times`: how often they are there with
+    // the same text around them, counted as page_places._passages does
+    function anchor(range, exact) {
         const page = walk();
         let start = offsetOf(page, range.startContainer, range.startOffset, false);
         let end = offsetOf(page, range.endContainer, range.endOffset, true);
         while (start < end && /\s/.test(page.text[start])) start++;
         while (end > start && /\s/.test(page.text[end - 1])) end--;
         if (end <= start) return null;
-        return {start, prefix: Array.from(page.text.slice(Math.max(0, start - 64), start)).slice(-32).join(''),
-                suffix: Array.from(page.text.slice(end, end + 64)).slice(0, 32).join('')};
+        const letters = exact.replace(/\s/g, '').length;
+        for (let i = start, n = 0; i < end; i++) if (!/\s/.test(page.text[i]) && ++n === letters) end = i + 1;
+        const prefix = Array.from(page.text.slice(Math.max(0, start - 64), start)).slice(-32).join('');
+        const suffix = Array.from(page.text.slice(end, end + 64)).slice(0, 32).join('');
+        return {start, prefix, suffix, times: count(page, prefix + page.text.slice(start, end) + suffix)};
+    }
+    const plain = text => text.replace(/\s+/g, ' ').toLowerCase();
+    function count(page, passage) {
+        const text = plain(page.text), wanted = plain(passage);
+        let n = 0;
+        for (let at = text.indexOf(wanted); at >= 0 && n < 5000; at = text.indexOf(wanted, at + 1)) n++;
+        return n;
     }
     function read() {
         const page = walk();
@@ -293,6 +306,9 @@ PLACES_JS = r"""(() => {
     function locate(page, place) {
         const {exact, start} = place, prefix = place.prefix || '', suffix = place.suffix || '';
         if (!exact) return null;
+        // With one of several equal passages gone since the place was told, another is not taken for it
+        const were = told.get(start + exact);
+        if (!place.loose && were > 1 && count(page, prefix + exact + suffix) !== were) return null;
         const fits = at => page.text.startsWith(exact, at) && page.text.slice(0, at).endsWith(prefix)
             && page.text.startsWith(suffix, at + exact.length);
         if (fits(start)) return [start, start + exact.length];
@@ -314,7 +330,7 @@ PLACES_JS = r"""(() => {
     }
 
     const drawn = () => typeof Highlight === 'function' && window.CSS && CSS.highlights;
-    let places = [], watch = null, waiting = 0, flashing = 0, cost = 0;
+    let places = [], told = new Map(), watch = null, waiting = 0, flashing = 0, cost = 0;
     function style() {
         if (document.getElementById('shaft-places')) return;
         const el = document.createElement('style');
@@ -338,6 +354,8 @@ PLACES_JS = r"""(() => {
     }
     function show(list) {
         places = list;
+        const page = places.length ? walk() : null;
+        told = new Map(places.map(p => [p.start + p.exact, count(page, (p.prefix || '') + p.exact + (p.suffix || ''))]));
         if (places.length) style();
         if (places.length && !watch && document.body) {           // a page that draws itself again loses its marks
             watch = new MutationObserver(() => {

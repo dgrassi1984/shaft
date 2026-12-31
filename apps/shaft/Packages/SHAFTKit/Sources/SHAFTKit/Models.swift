@@ -1945,6 +1945,8 @@ public struct CommentAnchor: Codable, Sendable, Equatable {
     public var slide: String?
     public var el: String?
     public var kind: String?
+    /// How often an artifact's page had that text there, with the same text around it (§10.8.0).
+    public var times: Int?
 
     public var isPageText: Bool { slide == nil && el == nil && kind == nil }
 

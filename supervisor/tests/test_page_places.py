@@ -24,8 +24,14 @@ def picked(markdown: str, exact: str, nth: int = 0) -> dict:
     text, at = drawn(markdown)[0], -1
     for _ in range(nth + 1):
         at = text.index(exact, at + 1)
-    return {"exact": exact, "prefix": text[max(0, at - 32):at], "suffix": text[at + len(exact):at + len(exact) + 32],
-            "start": len(text[:at].encode("utf-16-le")) // 2}
+    anchor = {"exact": exact, "prefix": text[max(0, at - 32):at], "suffix": text[at + len(exact):at + len(exact) + 32],
+              "start": len(text[:at].encode("utf-16-le")) // 2}
+    return {**anchor, "times": len(page_places._passages(comment_place.shown_page(text, []), anchor))}
+
+
+def before(anchor: dict) -> dict:
+    """As the apps sent it until now."""
+    return {**{k: v for k, v in anchor.items() if k != "times"}, "start": 0}
 
 
 class PagePlacesTest(test_app_api.AppTest):
@@ -67,17 +73,21 @@ class PagePlacesTest(test_app_api.AppTest):
         r = self.api("/app/v1/artifacts/wisp/page?slug=board")
         return {t["id"]: t for t in json.loads(r.body)["threads"]}
 
-    def test_a_reworded_passage_keeps_its_place(self):
+    def test_a_reworded_passage_is_about_where_it_was(self):
+        """Never said to be what it became: another month of the page looks the same as an edit."""
         was = "# Costs\n\nRent is 900 euros a month.\n\nPower is 80 euros a month."
         tid = self.comment(picked(was, "900"))
         self.assertEqual(self.tell(was)[tid]["how"], "same")
         self.edit(2)
         place = self.tell(was.replace("900", "950"))[tid]
-        self.assertEqual((place["how"], place["exact"]), ("rewritten", "950"))
+        self.assertEqual((place["how"], place["exact"]), ("near", "950"))
         self.assertEqual(self.threads()[tid]["place"], place)       # and for a device that has not told its text yet
         self.edit(3)
+        self.assertNotIn("place", self.threads()[tid])              # read by none: nothing is said of it
         place = self.tell("Summary of the year.\n\n" + was.replace("900", "950"))[tid]
-        self.assertEqual((place["how"], place["exact"]), ("rewritten", "950"))
+        self.assertEqual((place["how"], place["exact"]), ("near", "950"))
+        self.edit(4)
+        self.assertEqual(self.tell(was)[tid]["how"], "same")
 
     def test_the_words_moved_with_their_line_are_the_same(self):
         was = "# Costs\n\nRent is 900 euros a month.\n\nPower is 80 euros."
@@ -106,11 +116,61 @@ class PagePlacesTest(test_app_api.AppTest):
         self.edit(2)
         gone = self.tell("# Costs\n\nPower is 80 euros.")[tid]                  # another version: about where it was
         self.assertEqual(gone["how"], "near")
-        self.assertEqual(self.tell(was.replace("900", "950"))[tid]["how"], "rewritten")
+        self.assertEqual(self.tell(was.replace("80", "85"))[tid]["how"], "same")
+        self.assertIsNone(self.tell("# Costs\n\nPower is 80 euros.")[tid])      # it is on this version, only not on show
+
+    def test_no_other_row_or_month_ever_takes_its_place(self):
+        """A filter over two versions once gave the comment on one row to another, for good; and another month was said to
+        be what the passage became, with nothing edited."""
+        def table(*rows):
+            return "# Clients\n\n| Name | For | State |\n|---|---|---|\n" + "\n".join(f"| {' | '.join(r)} |" for r in rows)
+        rows = [("Ada", "gas", "open"), ("Bob", "gas", "closed"), ("Cy", "light", "held")]
+        tid = self.comment(picked(table(*rows), "open"))
+        self.assertEqual(self.tell(table(*rows))[tid]["how"], "same")
+        self.edit(2)
+        self.assertEqual(self.tell(table(rows[0]))[tid]["how"], "same")
+        self.edit(3)
+        self.assertEqual(self.tell(table(rows[1]))[tid]["how"], "near")
+        self.assertEqual((self.tell(table(*rows))[tid]["how"], self.threads()[tid]["place"]["exact"]), ("same", "open"))
+        jan, feb = (f"# Costs\n\nJanuary February\n\n| Item | Cost |\n|---|---|\n| Rent | {a} |\n| Light | {b} |"
+                    for a, b in ((900, 80), (910, 95)))
+        tid = self.comment(picked(jan, "80"))
+        self.assertEqual(self.tell(jan)[tid]["how"], "same")
+        self.assertIsNone(self.tell(feb)[tid])
+        self.edit(4)
+        self.assertEqual(self.tell(feb)[tid]["how"], "near")
+        self.assertEqual(self.tell(jan)[tid]["how"], "same")
+
+    def test_a_half_drawn_text_costs_nothing(self):
+        was = "Rent is 900 euros."
+        tid = self.comment(picked(was, "900"))
+        self.tell("Rent is loading euros.")
+        self.assertEqual(self.tell(was)[tid]["how"], "same")
+        self.edit(2)
+        self.assertEqual(self.tell("Rent is loading euros.")[tid]["how"], "near")
+        self.assertEqual(self.tell(was + "\n\nPower is 80.")[tid]["how"], "same")
+        for less in ("Rent is loading euros.", "Nothing here", ""):              # nor for the other devices
+            self.tell(less)
+            self.assertEqual(self.threads()[tid]["place"]["how"], "same", less)
+
+    def test_nothing_is_kept_of_a_text_whose_page_changed_meanwhile(self):
+        was = "Rent is 900 euros."
+        tid = self.comment(picked(was, "900"))
+        text, marks = drawn(was)
+        page_places.follow("wisp", BOARD, self.version(), text, marks, lambda: False)
+        self.assertNotIn("place", self.threads()[tid])
+
+    def test_how_often_it_was_there_is_a_positive_number_and_only_for_a_page(self):
+        anchor = picked("Rent is 900 euros.", "900")
+        for wrong in (0, -1, True, "1", 1.5):
+            with self.assertRaises(doc_comments.Refused):
+                doc_comments._anchor({**anchor, "times": wrong}, BOARD)
+        self.assertEqual(doc_comments._anchor(anchor, BOARD)["times"], 1)
+        self.assertNotIn("times", doc_comments._anchor(anchor, "notes/docs/a.md"))
 
     def test_a_comment_made_before_is_found_only_where_its_text_proves_it(self):
         was = "Rent is 900 euros a month.\n\nPower is 900 euros a year."
-        old = {**picked(was, "900"), "start": 0}                               # as the apps sent it until now
+        old = before(picked(was, "900"))
         lone = {"exact": "nine hundred", "prefix": "The rent was ", "suffix": " euros.", "start": 0}
         found, lost = self.comment(old, "older"), self.comment(lone, "older")
         places = self.tell(was)
@@ -118,7 +178,7 @@ class PagePlacesTest(test_app_api.AppTest):
         self.assertIsNone(places[lost])
         self.assertIsNone(self.threads()[lost]["place"])
         self.edit(2)
-        self.assertEqual(self.tell(was.replace("900 euros a month", "950 euros a month"))[found]["how"], "rewritten")
+        self.assertIsNone(self.tell(was.replace("900 euros a month", "950 euros a month"))[found])
 
     def test_an_old_comment_on_one_of_several_equal_texts_is_not_guessed(self):
         was = "\n\n".join(["ok"] * 5)
@@ -151,31 +211,33 @@ class PagePlacesTest(test_app_api.AppTest):
         self.assertEqual(self.post("Rent", slug="nope").status, 404)
         self.assertEqual(self.post("Rent", slug="../board").status, 400)
 
-    def test_the_instance_is_told_what_is_there_now(self):
+    def test_the_instance_is_told_what_the_page_showed(self):
         was = "Rent is 900 euros a month."
         tid = self.comment(picked(was, "900"))
         self.tell(was)
         self.edit(2)
         self.tell(was.replace("900", "950"))
-        self.assertIn('In its place there is now "950".', doc_comments.block("wisp", tid, f"p-{1:016x}"))
+        told = 'The place is only approximate, near "950"'
+        self.assertIn(told, doc_comments.block("wisp", tid, f"p-{1:016x}"))
         copy = (self.inst / "wisp" / "notes" / "artifact-comments" / "board.md").read_text()
-        self.assertIn('In its place there is now "950".', copy)
+        self.assertIn(told, copy)
         self.edit(3)                                                           # not shown yet: nothing is claimed of it
-        self.assertNotIn("In its place", doc_comments.block("wisp", tid, f"p-{1:016x}"))
+        self.assertNotIn("approximate", doc_comments.block("wisp", tid, f"p-{1:016x}"))
 
     def test_only_the_texts_in_use_are_kept(self):
+        import os
         was = "Rent is 900 euros a month."
         self.comment(picked(was, "900"))
         self.tell(was)
         folder = page_places._folder("wisp")
         [first] = folder.iterdir()
-        import os
-        os.utime(first, (1, 1))
+        (folder / f"{'0' * 32}.json").write_text("{}")
+        for path in folder.iterdir():
+            os.utime(path, (1, 1))
         self.edit(2)
         self.tell(was + "\n\nPower is 80.")
-        self.assertEqual(len(list(folder.iterdir())), 1)
-        self.assertFalse(first.exists())
-        next(folder.iterdir()).write_text("{")                                 # damaged: this text is the one it was
+        self.assertEqual(list(folder.iterdir()), [first])                      # the one it was selected in stays
+        first.write_text("{")                                                  # damaged: found again by its words
         self.assertEqual(self.tell(was + "\n\nPower is 80.")["c1"]["how"], "same")
 
     def test_the_twin_of_a_passage_not_on_show_is_not_taken_for_it(self):
