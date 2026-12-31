@@ -3729,14 +3729,16 @@ class Broker:
 
     def _wait_for(self, what: str = "", until: str = "", note: str = "", source: str = "", handle: str = "",
                   person: str = "", id: str = "") -> str:   # noqa: A002
-        from . import waits
+        from . import waits, watch
         row = self._wait_record(what=what, until=until, note=note, source=source, handle=handle, person=person, id=id,
-                                talk=self.talk_id or "")
+                                talk=self.talk_id or "", began=self.run_started)
         out = (f"{row['id']} is open until {waits._day(row['until'])}. You can put this work down: the answer, or the "
                "deadline, wakes you with your note.")
-        if self.as_of is None and (here := waits.already(self.name, row, self.run_started)):
-            out += (f" But something that fits came while you were working ({here}): look at it first, and close the "
-                    "wait if it is the answer.")
+        if row.get("came"):
+            out += (f" But something that fits had come already ({row['came']}): look at it first, and close the wait if it "
+                    "is the answer.")
+        if self.as_of is None and (warning := watch.wait_warning(self.name, row["source"], row)):
+            out += f" Mind: {warning}."
         return out
 
     def _wait_record(self, **fields) -> dict:

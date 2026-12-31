@@ -362,7 +362,9 @@ A Focus may hold notifications if Time Sensitive Notifications are off for SHAFT
 **Waiting for an answer.** An instance that stops because someone has to answer records it with `wait_for`: what it
 waits for, until when, its own note, and the conversation or the person. It works for mail, Google Chat and
 Signal/WhatsApp that are granted and watched (`inbox` is enough), and is refused at once where nothing would notice the
-answer. When the answer comes, the instance is woken with its note and the message's handle. When the deadline passes,
+answer. Two cases are recorded with a warning: a mail thread under no watched label (it may be a draft not sent yet), and
+a person alone where mail is watched by label, since Gmail gives a reply no label. For the second the deadline never
+says that nothing came. An answer that came while the instance was still working counts too, or is pointed out. When the answer comes, the instance is woken with its note and the message's handle. When the deadline passes,
 it is told that nothing arrived, or that SHAFT could not check. It never chases anyone: it prepares a draft and the
 operator sends it. `shaft waits <name>` lists the waits and `shaft waits <name> close wait-1` ends one.
 
