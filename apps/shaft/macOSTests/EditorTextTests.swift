@@ -105,4 +105,32 @@ struct EditorTextTests {
         #expect(sheet.editor.replace("cafe\u{301}\n", with: "cafe\u{301}\nnext\n") == true)
         #expect(sheet.view.string == "cafe\u{301}\nnext\n")
     }
+
+    /// The bug: what the instance wrote right after a selected line got selected too, and the next key deleted both.
+    @Test func whatIsSelectedStaysTheSame() async throws {
+        let sheet = try await Sheet("one\ntwo\n", caretAfter: "one")
+        sheet.view.setSelectedRange(NSRange(location: 0, length: 4))
+        #expect(sheet.editor.replace("one\ntwo\n", with: "one\nnew\ntwo\n"))
+        sheet.model.text = "one\nnew\ntwo\n"
+        try await sheet.settle()
+        sheet.type("1\n")
+        try await sheet.settle()
+        #expect(sheet.model.text == "1\nnew\ntwo\n")
+    }
+
+    /// Every line end changed in a long document: each is a change of its own, and it still takes no time to notice.
+    @Test func everyLineEndOfALongDocument() async throws {
+        let lines = (1...8000).map { "Line \($0) of the garden" }
+        let sheet = try await Sheet(lines.joined(separator: "\r\n"), caretAfter: "Line 5001")
+        let began = ContinuousClock.now
+        #expect(sheet.editor.replace(lines.joined(separator: "\r\n"), with: lines.joined(separator: "\n")))
+        #expect(ContinuousClock.now - began < .seconds(3))
+        #expect(sheet.view.string == lines.joined(separator: "\n"))
+        #expect(sheet.view.selectedRange().location == (sheet.view.string as NSString).range(of: "Line 5001").upperBound)
+    }
+
+    /// The bug: with the field not found everything was replaced, a letter being composed too.
+    @Test func withNoFieldNothingIsReplaced() {
+        #expect(!EditorText().replace("one", with: "two"))
+    }
 }

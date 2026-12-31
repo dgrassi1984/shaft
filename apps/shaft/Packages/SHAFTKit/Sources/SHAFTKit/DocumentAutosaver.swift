@@ -83,15 +83,22 @@ public final class DocumentAutosaver {
     /// The editor's text changed: it is saved as soon as no other save is on its way.
     public func edited(_ text: String) {
         pending = text
-        guard text != saved || unanswered != nil else { return }
+        guard text != saved || unanswered != nil else { return meet() }
         start()
     }
 
     /// Wait until everything handed over is saved (or a save failed).
     public func flush() async {
         if let text = await current?() { pending = text }
-        if hasUnsaved { start() }
+        if hasUnsaved { start() } else { meet() }
         await running?.value
+    }
+
+    /// The editor holds what the server does, however it came to: what is changed next is made from that. Told from an older
+    /// text, a word both had written and the operator then deleted would come back.
+    private func meet() {
+        guard running == nil, unanswered == nil, pending == saved else { return }
+        base = saved
     }
 
     /// The instance's changes that the editor refused when they came, put in now that nothing is being typed.
@@ -186,7 +193,10 @@ public final class DocumentAutosaver {
             // With nothing typed, the text it was made from: the server changes nothing, and says what it holds.
             let asks = unanswered.map { $0.asked || $0.text != (pending ?? saved) } ?? false
             if asks { unanswered?.asked = true }
-            guard let text = asks ? base : unanswered?.text ?? typed ?? (behind == nil ? nil : base) else { return }
+            guard let text = asks ? base : unanswered?.text ?? typed ?? (behind == nil ? nil : base) else {
+                if pending == saved { base = saved }            // as `meet`
+                return
+            }
             let id = unanswered?.id ?? (text == base ? "" : UUID().uuidString)
             status = .saving
             let answer: DocAutosaveResponse

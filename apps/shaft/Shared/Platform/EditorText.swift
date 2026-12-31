@@ -19,9 +19,10 @@ private typealias SystemRepresentable = UIViewRepresentable
 final class EditorText {
     fileprivate weak var anchor: SystemView?
 
-    /// Shows `text` in place of `read`. False: it holds something else, or a letter is being composed. nil: no text view.
-    func replace(_ read: String, with text: String) -> Bool? {
-        guard let view = textView else { return nil }
+    /// Shows `text` in place of `read`. False: it holds something else, a letter is being composed, or the text view is not
+    /// found, so that this cannot be told: the version is asked for again (`catchUp`), and saving goes on without it.
+    func replace(_ read: String, with text: String) -> Bool {
+        guard let view = textView else { return false }
         #if os(macOS)
         guard view.string == read, !view.hasMarkedText(), let storage = view.textStorage else { return false }
         #else
@@ -31,13 +32,12 @@ final class EditorText {
         #endif
         // From its own text: an accent may be written in two ways that compare as equal.
         let changes = TextChanges(from: storage.string, to: text)
-        let selected = view.selectedRange
-        let start = changes.moved(selected.location), end = changes.moved(selected.upperBound)
+        let selected = changes.moved(view.selectedRange)
         let before = caret(in: view)
         storage.beginEditing()
         for change in changes.changes.reversed() { storage.replaceCharacters(in: change.range, with: change.text) }
         storage.endEditing()
-        view.selectedRange = NSRange(location: start, length: end - start)
+        view.selectedRange = selected
         // Undo told from the old text would change other words.
         view.undoManager?.removeAllActions()
         #if os(macOS)

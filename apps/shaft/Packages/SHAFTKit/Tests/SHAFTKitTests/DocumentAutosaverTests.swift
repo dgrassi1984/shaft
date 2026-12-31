@@ -211,6 +211,29 @@ struct DocumentAutosaverTests {
         #expect(editor.text == server.text)
     }
 
+    /// The bug: both had written the same (an accent being composed kept the instance's out), the operator then deleted it,
+    /// and it came back: the saver still told the change from the text before.
+    @Test func whatBothWroteCanBeDeletedAgain() async {
+        for polled in [false, true] {
+            let server = Server("caf"), editor = Editor("caf")
+            let saver = saver(server, editor: editor)
+            editor.composing = true
+            server.text = "caf\u{e9}"
+            server.sha = 1
+            await saver.remote(text: server.text, sha: "s1")
+            #expect(editor.text == "caf")
+            editor.composing = false
+            editor.text = "caf\u{e9}"
+            if !polled { saver.edited(editor.text) }            // else the next look finds the two the same
+            await saver.flush()
+            #expect(saver.base == "caf\u{e9}")
+            editor.text = "caf"
+            saver.edited(editor.text)
+            await saver.flush()
+            #expect(server.text == "caf" && editor.text == "caf")
+        }
+    }
+
     /// The editor cannot give its text (a change it cannot save in place): it is not replaced, and nothing is sent.
     @Test func textThatCannotBeReadIsNotReplaced() async {
         let server = Server("one\n")

@@ -869,7 +869,7 @@ struct DocumentEditor: View {
 
     private func wire() {
         autosaver.apply = { merged, read in
-            guard text == read, editor.replace(read, with: merged) ?? true else { return false }
+            guard text == read, editor.replace(read, with: merged) else { return false }
             text = merged
             return true
         }

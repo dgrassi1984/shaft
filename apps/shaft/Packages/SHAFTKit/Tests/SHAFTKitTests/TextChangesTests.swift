@@ -66,9 +66,9 @@ struct TextChangesTests {
     }
 
     @Test func neverWithinACharacter() {
-        #expect(TextChanges(from: "a12b", to: "a\u{1F600}b").moved(2) == 1)
+        #expect([1, 3].contains(TextChanges(from: "a12b", to: "a\u{1F600}b").moved(2)))
         #expect(TextChanges(from: "a12b", to: "a\r\nb").moved(2) == 1)
-        #expect(TextChanges(from: "a123b", to: "a\r\n\u{301}b").moved(3) == 1)
+        #expect(TextChanges(from: "a123b", to: "a\r\n\u{301}b").moved(3) != 2)
     }
 
     /// Everything rewritten in a long document: told as one change rather than compared for minutes.
@@ -77,5 +77,83 @@ struct TextChangesTests {
         let began = ContinuousClock.now
         #expect(applied(old, new) == new)
         #expect(ContinuousClock.now - began < .seconds(5))
+    }
+
+    private func selected(_ words: String, _ old: String, _ new: String) -> String {
+        let range = TextChanges(from: old, to: new).moved((old as NSString).range(of: words))
+        return (new as NSString).substring(with: range)
+    }
+
+    /// The bug: the instance's new text at the edge of a selection got into it, and the next key deleted both.
+    @Test func whatComesAtTheEdgeOfASelectionStaysOutside() {
+        #expect(selected("one\n", "one\ntwo\n", "one\nnew\ntwo\n") == "one\n")
+        #expect(selected("one\n", "one\n", "one\nnew\n") == "one\n")
+        #expect(selected("two\n", "one\ntwo\n", "one\nnew\ntwo\n") == "two\n")
+        #expect(selected("cat", "the cat sat", "the black cat sat") == "cat")
+        #expect(selected("cat", "the cat sat", "the cat quietly sat") == "cat")
+        #expect(selected("the cat sat", "the cat sat", "now the big cat sat down") == "the big cat sat")
+    }
+
+    /// A selected word that is only touched up stays selected, whole; one that is gone leaves nothing selected.
+    @Test func aSelectedWordThatChanges() {
+        #expect(selected("cafe", "the cafe, open", "the caf\u{e9}, open") == "caf\u{e9}")
+        #expect(selected("cafe", "the cafe, open", "the cafe\u{301}, open") == "cafe\u{301}")
+        #expect(selected("gate", "a gate,next", "a gate,anext") == "gate")
+        #expect(selected("green", "the green gate", "the gate") == "")
+        #expect(selected("green", "the green gate", "the azul gate") == "")
+    }
+
+    /// The bug: with every line end changed (the server does), or nearly every line, the caret landed thousands of lines away.
+    @Test func inALongDocumentChangedEverywhereTheCaretKeepsItsLine() {
+        let lines = (1...8000).map { "Line \($0) of the garden" }
+        let old = lines.joined(separator: "\r\n") + "\r\n"
+        #expect(after("5001 of", old, lines.joined(separator: "\n") + "\n").hasPrefix("5001 of"))
+        #expect(after("5001 of", lines.joined(separator: "\n"), lines.map { $0 + " is new" }.joined(separator: "\n")).hasPrefix("5001 of"))
+        let shifted = ["Added", "Added too"] + lines.map { $0 == "Line 4000 of the garden" ? $0 : "* " + $0 }
+        #expect(after("5001 of", lines.joined(separator: "\n"), shifted.joined(separator: "\n")).hasPrefix("5001 of"))
+    }
+
+    /// The bug: an accent put on the letter before the caret sent it in front of the letter.
+    @Test func anAccentOnTheLetterBeforeTheCaret() {
+        #expect(TextChanges(from: "cafe is", to: "cafe\u{301} is").moved(4) == 5)
+        #expect(TextChanges(from: "cafe", to: "cafe\u{301}").moved(4) == 5)
+    }
+
+    /// Whatever is changed around and in it, a selection begins and ends with words that were in it, all that are left.
+    @Test func manyRandomSelections() {
+        for round in 0..<4000 {
+            var fresh = 0
+            func word() -> String {
+                fresh += 1
+                return String((0..<7).map { _ in "abcdefghijklmnopqrstuvwxyz".randomElement()! }) + "\(fresh)"
+            }
+            let spaces = [" ", " ", " ", "\n", "\n\n", ", "]
+            let words = (0..<Int.random(in: 1...30)).map { _ in (word: word(), space: spaces.randomElement()!) }
+            let first = Int.random(in: 0..<words.count), last = Int.random(in: first..<words.count)
+            var old = "", new = "", start = 0, end = 0, left: [String] = []
+            for (n, item) in words.enumerated() {
+                if n == first { start = old.utf16.count }
+                old += item.word
+                if n == last { end = old.utf16.count }
+                old += item.space
+                for _ in 0..<[0, 0, 0, 1, 2].randomElement()! { new += word() + spaces.randomElement()! }
+                if Int.random(in: 0..<5) > 0 {
+                    new += item.word + (Int.random(in: 0..<8) == 0 ? spaces.randomElement()! : item.space)
+                    if (first...last).contains(n) { left.append(item.word) }
+                }
+            }
+            let changes = TextChanges(from: old, to: new)
+            if let word = left.randomElement() {                // a caret in a word that stays keeps its letter
+                let within = Int.random(in: 1..<7)
+                #expect(changes.moved((old as NSString).range(of: word).location + within) == (new as NSString).range(of: word).location + within)
+            }
+            let range = changes.moved(NSRange(location: start, length: end - start))
+            let edges = CharacterSet(charactersIn: " ,\n")               // what was between two of them may stay
+            let got = (new as NSString).substring(with: range).trimmingCharacters(in: edges)
+            let whole = left.isEmpty ? "" : (new as NSString).substring(with: NSUnionRange(
+                (new as NSString).range(of: left.first!), (new as NSString).range(of: left.last!)))
+            #expect(got == whole, "round \(round): \(old.debugDescription) [\(start)..<\(end)] \(new.debugDescription)")
+            if got != whole { return }
+        }
     }
 }
