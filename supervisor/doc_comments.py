@@ -691,7 +691,14 @@ def close_threads(name: str, doc: str) -> int:
 def _followed(thread: dict, rows: list[dict], page, diff) -> dict:
     """The thread's place in the last of these versions."""
     anchor, old = thread["anchor"], thread.get("place") or {}
+    # The version it was made on, not its text back later: the first of those of the same second. A history that
+    # begins after the comment begins with it.
+    created = datetime.fromisoformat(thread["created"]).astimezone()
+    made = [i for i, row in enumerate(rows) if row["sha"] == thread["sha"]
+            and (i == 0 or datetime.fromisoformat(row["at"]) <= created)]
     at, first = None, next((i for i, row in enumerate(rows) if _at(old, row)), None)
+    if made and not old.get("own"):                   # followed before that version was there
+        first = None
     if first is not None:
         there = page(rows[first]["sha"])
         if old.get("page") != _digest(there) or old["how"] == "unread":    # drawn otherwise by a later release: its positions mean nothing
@@ -699,11 +706,6 @@ def _followed(thread: dict, rows: list[dict], page, diff) -> dict:
         elif old["how"] in comment_place.HOWS:
             at = comment_place.Span(old["how"], old["a"], old["b"])
     if first is None:
-        # The version it was made on, not its text back later: the first of those of the same second. A history that
-        # begins after the comment begins with it.
-        created = datetime.fromisoformat(thread["created"]).astimezone()
-        made = [i for i, row in enumerate(rows) if row["sha"] == thread["sha"]
-                and (i == 0 or datetime.fromisoformat(row["at"]) <= created)]
         if made:
             first = next(i for i in made if rows[i]["at"] == rows[made[-1]]["at"])
             at = comment_place.find(page(rows[first]["sha"]), anchor)
@@ -719,10 +721,11 @@ def _followed(thread: dict, rows: list[dict], page, diff) -> dict:
     at = comment_place.follow(at, [page(sha) for sha in shas], anchor, diff)
     now = page(shas[-1])
     if at is None and not known:                      # never read in a version kept: the client's own search decides
-        return {"sha": shas[-1], "id": rows[-1]["id"], "page": _digest(now), "how": "unread"}
+        return {"sha": shas[-1], "id": rows[-1]["id"], "own": bool(made), "page": _digest(now), "how": "unread"}
     # `still`: nothing changed since it was found among its equals; until something does, that search decides too
     still = at and at.how == "near" and len(shas) == 1
-    return {"sha": shas[-1], "id": rows[-1]["id"], "page": _digest(now), "how": at.how if at else None, **({"still": True} if still else {}),
+    return {"sha": shas[-1], "id": rows[-1]["id"], "own": bool(made or old.get("own")), "page": _digest(now),
+            "how": at.how if at else None, **({"still": True} if still else {}),
             **({"a": at.a, "b": at.b, **comment_place.shown(now, at)} if at else {})}
 
 

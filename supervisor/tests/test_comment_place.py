@@ -264,6 +264,23 @@ class FollowTest(Base):
                 self.assertIn(got and got["how"], (None, "near"))
         self.assertEqual(follow("10", table, table.replace("10", "12"))["how"], "rewritten")
 
+    def test_cells_wrapped_lines_and_two_changes_at_once(self):
+        """Bugs found in review: a word put on the next line was removed, a cell filled in was the one emptied, columns
+        changed places under a comment, and a rate followed its words to another town."""
+        head = "|City|Rent|Tax|\n|---|---|---|\n"
+        for exact, before, after in (
+                ("Monday.", "Ship Monday.\n", "Ship\n\nTuesday.\n"),
+                ("10", head + "|Oslo|10||\n", head + "|Oslo||2|\n"),
+                ("10", head + "|Oslo|10|10|\n|Rome|20|3|\n", "|City|Tax|Rent|\n|---|---|---|\n|Oslo|10|10|\n|Rome|3|20|\n"),
+                ("The rent is now 10", "Oslo: The rent is now 10\n\nRome: The rent is now 8\n",
+                 "Oslo — The rent is now 12\n\nRome — The rent is now 10\n")):
+            with self.subTest(before=before, after=after):
+                got = follow(exact, before, after)
+                self.assertIn(got and got["how"], (None, "near"))
+        rows = head + "|Oslo|10|1|\n|Rome|20|3|\n"
+        self.assertEqual(follow("10", rows, rows.replace("|Oslo", "|Bari|5|5|\n|Oslo"))["how"], "same")
+        self.assertEqual(follow("10", rows, rows.replace("10", "12"))["how"], "rewritten")
+
     def test_away_from_its_own_version_a_part_of_a_word_is_nothing(self):
         """Bug found in review: "x" became "tax" with certainty."""
         a = anchor("a x", "x")
@@ -484,11 +501,11 @@ class StoredTest(Base):
         now = "2030-01-01T00:00:00+00:00"
         for texts, own, exact in ((["so x", "so y", "so x"], 0, "x"), (["so x", "", "so x"], 0, "x"),
                                   (["A x", "A y", "A x. B z."], None, "x"),
-                                  (["Cost 10.", "Cost 10", "Cost 12"], 1, "10")):
+                                  (["Cost 10.", "Cost 10", "Cost 12"], 1, "10"), (["Rent 10.", "Rent 10"], -1, "10")):
             with self.subTest(texts=texts):
                 rows = [{"id": i, "sha": text, "at": now} for i, text in enumerate(texts)]
                 thread = {"anchor": anchor(texts[own or 0], exact), "sha": "gone" if own is None else texts[own],
-                          "created": "2029-01-01T00:00:00+00:00" if own else now}
+                          "created": "2029-01-01T00:00:00+00:00" if own == 1 else now}
                 known = None
                 for upto in range(1, len(rows) + 1):
                     known = comments._followed({**thread, "place": known}, rows[:upto], place.page, place.blocks)

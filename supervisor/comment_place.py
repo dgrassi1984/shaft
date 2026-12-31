@@ -100,6 +100,10 @@ def _hits(words: list, wanted: list) -> list[int]:
     return out
 
 
+def _times(p: Page, words: list) -> int:
+    return p.count[words[0]] if len(words) == 1 else len(_hits(p.words, words))
+
+
 def _wordy(words: list) -> int:
     return sum(1 for w in words if w[0].isalnum())
 
@@ -390,8 +394,41 @@ def _once(old: Page, new: Page, line: tuple[int, int]) -> bool:
 
 
 def _certain(old: Page, new: Page, at: Span) -> Span | None:
-    """The place, when the text itself tells it, however the pages line up:
-      - a long passage there once before and after, unless one much like it is now where it was;
+    """_told, and in a table in the same column under the same titles."""
+    sure = _told(old, new, at)
+    if sure and sure.how != "near" and at.a < at.b and sure.a < sure.b and _column(old, at.a) != _column(new, sure.a):
+        return sure._replace(how="near")
+    return sure
+
+
+def _column(p: Page, i: int) -> tuple | None:
+    """The column a token is in and the titles of its table; None outside one."""
+    k = bisect_right(p.lines, i, key=lambda x: x[0]) - 1
+
+    def row(k: int) -> tuple[int, int]:
+        a = p.tokens[p.lines[k][0]][0]
+        a, b = p.text.rfind("\n", 0, a) + 1, p.text.find("\n", a)
+        return a, len(p.text) if b < 0 else b
+    a, b = row(k)
+    if "\t" not in p.text[a:b]:
+        return None
+    column = p.text.count("\t", a, p.tokens[i][0])
+    while k and "\t" in p.text[slice(*row(k - 1))]:
+        k -= 1
+    return column, p.text[slice(*row(k))].split()
+
+
+def _rival(old: Page, new: Page, words: list, at: int) -> bool:
+    """Whether a line written now, not the one at `at`, is much like the passage: it can be what the passage became,
+    and the same words be said of something else."""
+    fresh = [(a, b) for a, b in new.lines if not a <= at < b and tuple(new.words[a:b]) not in old.rows]
+    bag = _bag(words)
+    return len(fresh) > PAIRS or any(_alike(bag, _bag(new.words[a:b])) >= ALIKE for a, b in fresh)
+
+
+def _told(old: Page, new: Page, at: Span) -> Span | None:
+    """The place the text itself tells, however the pages line up, before the tables are looked at:
+      - a long passage there once before and after, unless another line is now much like it;
       - else by its landmarks, the nearest word on each side that is there once before and after; past the last one of its
         line, the end of the line. The text from both to the passage is unchanged, and every landmark of its line is still
         in its line and on its side. What is between them is then the passage, what became of it, or nothing."""
@@ -430,9 +467,8 @@ def _certain(old: Page, new: Page, at: Span) -> Span | None:
     if left is None and right is None:
         a = b = None
     if _wordy(words) >= LONG and len(_hits(old.words, words)) == 1 and len(hits := _hits(new.words, words)) == 1:
-        taken = a is not None and b is not None and a < b and not a <= hits[0] < b \
-            and _alike(_bag(words), _bag(new.words[a:b])) >= ALIKE
-        return Span("near" if taken else at.how, hits[0], hits[0] + size)
+        stayed = a == hits[0] and b == a + size
+        return Span(at.how if stayed or not _rival(old, new, words, hits[0]) else "near", hits[0], hits[0] + size)
     if a is None or b is None or a > b:
         return None
     one, two = _line(new, a if first < at.a and a < b else max(0, a - 1)), _line(new, b - 1 if a < b else b)
@@ -442,12 +478,16 @@ def _certain(old: Page, new: Page, at: Span) -> Span | None:
     if size and new.words[a:b] == words:
         return Span(at.how, a, b)
     if size and (len(_hits(old.words[left or 0:len(old.words) if right is None else right], words)) > 1
-                 or len(_hits(new.words, words)) >= len(_hits(old.words, words))
+                 or _times(new, words) >= _times(old, words)
                  or any(mark(i) and not a <= new.where[old.words[i]] < b for i in range(at.a, at.b))
                  or _reappear(old, new, words, new.words[a:b])):
         return None                                   # another could be meant, or a part of it is somewhere else now
-    if a == b:
-        return Span("removed", a, a)
+    if a == b:                                        # not when the text only goes on in another line
+        i, j = at.b if right is not None and right < last else last, b if right is not None and right < last else now and now[1]
+        met = old.words[i:i + 1] == new.words[j:j + 1] if j is not None else True
+        i, j = at.a if left is not None and left >= first else first, a if left is not None and left >= first else now and now[0]
+        met = met and (old.words[max(0, i - 1):i] == new.words[max(0, j - 1):j] if j is not None else True)
+        return Span("removed", a, a) if met else None
     if not size or (_marks_only(new.words[a:b]) and not _marks_only(words)) \
             or _frame(old, at.a, at.b) != _frame(new, a, b) or _stops(new.words[a:b]) > _stops(words):
         return None
