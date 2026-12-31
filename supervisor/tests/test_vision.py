@@ -251,6 +251,12 @@ class CropTest(Case):
         self.assertEqual((w, h), (19, 23))
         self.assertEqual(pixel(2, 2), self.colours[2])
 
+    def test_a_zone_of_a_huge_image_is_refused_and_the_whole_still_shown(self):
+        with mock.patch.object(vision, "MAX_CROP_PIXELS", 9_999):
+            with self.assertRaisesRegex(vision.VisionError, "too many to cut a zone from"):
+                vision.prepare_bytes(png(100, 100), "the image", [0, 0, 0.5, 0.5])
+            self.assertEqual(vision.prepare_bytes(png(100, 100))[0], "image/png")
+
     def test_bad_zones_are_refused_before_sips(self):
         raw = png(100, 80)
         with mock.patch.object(vision, "_sips") as sips:
@@ -424,9 +430,12 @@ class DescribeTest(Case):
         full.unlink()
         full.symlink_to(self.root / "secrets" / "x.png")
         self.assertTrue(b.call("describe_image", {"path": rel, "zone": zone})["ok"])
+        full.unlink()
+        full.write_bytes(png(1000, 1000))
+        self.assertTrue(b.call("describe_image", {"path": str(self.photo), "zone": zone})["ok"])
         sizes = [struct.unpack_from(">II", vision.split_data_url(
             row["messages"][0]["content"][0]["image_url"]["url"])[1], 16) for _, row in self.calls]
-        self.assertEqual(sizes, [(100, 100), (261, 261), (27, 27)])   # light, cut from the full size, cut from light
+        self.assertEqual(sizes, [(100, 100), (261, 261), (27, 27), (261, 261)])   # the third: a link is not followed
 
     def test_battery_has_no_image_tools(self):
         self.assertIn("describe_image", battery.EXAM_OFF)
@@ -449,8 +458,13 @@ class ReplayAttachmentsTest(unittest.TestCase):
         early = src / "attachments" / "from-operator" / "20261016-080000"
         (early / "linked.txt").symlink_to(outside / "secret.txt")           # a link inside a real batch
         (early / "sub").symlink_to(outside)                                  # and a linked folder inside it
+        (early / "original").mkdir()
+        for name, hour in (("early.jpg", 8), ("late.jpg", 9)):
+            (early / "original" / name).write_bytes(b"\xff\xd8\xff")
+            os.utime(early / "original" / name, (datetime(2026, 10, 16, hour, 0).timestamp(),) * 2)
         n = trial.copy_attachments(src, dest, datetime(2026, 10, 16, 9, 0))
-        self.assertEqual(n, 1)
+        self.assertEqual(n, 2)
+        self.assertEqual([p.name for p in dest.rglob("original/*")], ["early.jpg"])   # the other one came after t0
         self.assertTrue((dest / "attachments/from-operator/20261016-080000/photo.jpg").is_file())
         self.assertFalse((dest / "attachments/from-operator/20261016-100000-123456").exists())
         self.assertFalse(list(dest.rglob("secret.txt")))

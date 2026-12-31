@@ -632,6 +632,7 @@ struct VoiceSessionOrderTests {
     @Test(arguments: [false, true])
     func photoGoesWithNextTurnOnlyOnce(firstFails: Bool) async throws {
         let server = StubServer { request in
+            if request.path.hasSuffix("/photo-original") { return .json(200, "{}") }
             if request.path.hasSuffix("/send") {
                 let body = String(decoding: request.body, as: UTF8.self)
                 return .json(firstFails && body.contains("first question") ? 503 : 200,
@@ -642,23 +643,40 @@ struct VoiceSessionOrderTests {
         }
         let transcriber = PushedTranscriber()
         let speech = LoggedSpeech()
-        let session = VoiceSession(client: server.client, instance: "example", instanceName: "Example", language: .en,
+        let client = server.client
+        let folder = try temporaryFolder("voice-originals")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let queue = PhotoOriginalsTests.queue(in: folder)
+        queue.resume(client: client)
+        let session = VoiceSession(client: client, instance: "example", instanceName: "Example", language: .en,
                                    tuning: VoiceTuning(autoSend: false), transcriber: transcriber,
                                    speech: speech, sounds: NoSounds())
+        session.photoOriginals = queue
         try await session.start()
         defer { Task { await session.end() } }
         transcriber.say("first question")
         try await waitFor("first words") { session.transcript == "first question" }
-        try #require(session.attachPhoto(data: Data("photo bytes".utf8), name: "photo.jpg"))
+        let original = Data("the first original photo".utf8)
+        let attached1 = session.attachPhoto(data: Data("photo bytes".utf8), name: "photo.jpg", original: { original })
+        try #require(attached1)
         let file = try #require(session.pendingPhotos.first)
+        let staged = file.fileURL.appendingPathExtension("original")
+        try await waitFor("original staged") { FileManager.default.fileExists(atPath: staged.path) }
         session.submit()
         try await waitFor("first send started") { server.requests.contains { $0.path.hasSuffix("/send") } }
         try await waitFor("first send complete") {
             firstFails ? session.pendingPhotos == [file] : !FileManager.default.fileExists(atPath: file.fileURL.path)
         }
+        if firstFails {
+            #expect(FileManager.default.fileExists(atPath: staged.path))
+            #expect(!server.requests.contains { $0.method == "PUT" })
+        }
         try await waitFor("listening again") { session.state == .listening }
         transcriber.say("second question")
         try await waitFor("second words") { session.transcript == "second question" }
+        let second = Data("the second original photo".utf8)
+        let attached2 = session.attachPhoto(data: Data("second light".utf8), name: "second.jpg", original: { second })
+        try #require(attached2)
         session.submit()
         try await waitFor("second turn sent") { server.requests.filter { $0.path.hasSuffix("/send") }.count == (firstFails ? 4 : 2) }
         let bodies = server.requests.filter { $0.path.hasSuffix("/send") }.map { String(decoding: $0.body, as: UTF8.self) }
@@ -667,6 +685,20 @@ struct VoiceSessionOrderTests {
         #expect(bodies.last?.contains("photo bytes") == firstFails)
         try await waitFor("photo deleted") { !FileManager.default.fileExists(atPath: file.fileURL.path) }
         #expect(session.pendingPhotos.isEmpty)
+        try await waitFor("both originals") { server.requests.filter { $0.method == "PUT" }.count == 2 }
+        let sends = server.requests.filter { $0.path.hasSuffix("/send") }
+        let mids = try sends.map { request in
+            let contentType = try #require(request.header("Content-Type"))
+            let form = try ParsedMultipart(body: request.body, contentType: contentType)
+            return try #require(form.field("mid"))
+        }
+        #expect(mids.first != mids.last)
+        let firstUpload = try #require(server.requests.first { $0.method == "PUT" && $0.body == original })
+        let secondUpload = try #require(server.requests.first { $0.method == "PUT" && $0.body == second })
+        #expect(firstUpload.query("mid") == mids[firstFails ? mids.count - 1 : 0])
+        #expect(firstUpload.query("j") == "0")
+        #expect(secondUpload.query("mid") == mids[mids.count - 1])
+        #expect(secondUpload.query("j") == (firstFails ? "1" : "0"))
     }
 
     @Test func photoAloneWaitsForSendAndEndDropsPendingPhotos() async throws {
@@ -675,14 +707,24 @@ struct VoiceSessionOrderTests {
             if request.path.hasSuffix("/stream") { return events("aaaaaaaaaaaaaaaa", "Answer.") }
             return .json(404, "{}")
         }
-        let session = VoiceSession(client: server.client, instance: "example", instanceName: "Example", language: .en,
+        let client = server.client
+        let folder = try temporaryFolder("voice-originals-remove")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let queue = PhotoOriginalsTests.queue(in: folder)
+        queue.resume(client: client)
+        let session = VoiceSession(client: client, instance: "example", instanceName: "Example", language: .en,
                                    tuning: VoiceTuning(endpointS: 0.3), transcriber: PushedTranscriber(),
                                    speech: LoggedSpeech(), sounds: NoSounds())
+        session.photoOriginals = queue
         try await session.start()
         defer { Task { await session.end() } }
         try await waitFor("listening") { session.state == .listening }
-        try #require(session.attachPhoto(data: Data("removed bytes".utf8), name: "removed.jpg"))
+        let attached3 = session.attachPhoto(data: Data("removed bytes".utf8), name: "removed.jpg",
+                                            original: { Data("removed original bytes".utf8) })
+        try #require(attached3)
         let removed = try #require(session.pendingPhotos.first)
+        let staged = removed.fileURL.appendingPathExtension("original")
+        try await waitFor("removed photo staged") { FileManager.default.fileExists(atPath: staged.path) }
         session.removePhoto(removed)
         #expect(!FileManager.default.fileExists(atPath: removed.fileURL.path))
         try #require(session.attachPhoto(data: Data("photo bytes".utf8), name: "photo.jpg"))
@@ -696,12 +738,62 @@ struct VoiceSessionOrderTests {
         #expect(body.contains("name=\"text\"\r\n\r\n\r\n"))
         #expect(body.contains("photo bytes"))
         #expect(!body.contains("removed bytes"))
-        try #require(session.attachPhoto(data: Data("unsent bytes".utf8), name: "unsent.jpg"))
+        let attached4 = session.attachPhoto(data: Data("unsent bytes".utf8), name: "unsent.jpg",
+                                            original: { Data("unsent original bytes".utf8) })
+        try #require(attached4)
         let unsent = try #require(session.pendingPhotos.first)
+        let unsentOriginal = unsent.fileURL.appendingPathExtension("original")
+        try await waitFor("unsent photo staged") { FileManager.default.fileExists(atPath: unsentOriginal.path) }
         await session.end()
         #expect(session.pendingPhotos.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: unsent.fileURL.path))
+        try await waitFor("discarded originals deleted") {
+            !FileManager.default.fileExists(atPath: staged.path) && !FileManager.default.fileExists(atPath: unsentOriginal.path)
+        }
         #expect(server.requests.filter { $0.path.hasSuffix("/send") }.count == 1)
+        #expect(!server.requests.contains { $0.method == "PUT" })
+    }
+
+    @Test func originalCanBecomeReadyAfterTheLightSend() async throws {
+        let server = StubServer { request in
+            if request.path.hasSuffix("/send") { return .json(200, #"{"said":"sent","chat":"web-1","file":null}"#) }
+            if request.path.hasSuffix("/photo-original") { return .json(200, "{}") }
+            return .json(404, "{}")
+        }
+        let client = server.client
+        let folder = try temporaryFolder("voice-original-late")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let queue = PhotoOriginalsTests.queue(in: folder)
+        queue.resume(client: client)
+        let session = VoiceSession(client: client, instance: "example", instanceName: "Example", language: .en,
+                                   tuning: VoiceTuning(autoSend: false), transcriber: PushedTranscriber(),
+                                   speech: LoggedSpeech(), sounds: NoSounds())
+        session.photoOriginals = queue
+        try await session.start()
+        defer { Task { await session.end() } }
+        try await waitFor("listening") { session.state == .listening }
+        let gate = Gate()
+        defer { gate.release() }
+        let original = Data("late original bytes".utf8)
+        let attached5 = session.attachPhoto(data: Data("light".utf8), name: "photo.jpg", original: {
+            await gate.wait()
+            return original
+        })
+        try #require(attached5)
+        let light = try #require(session.pendingPhotos.first?.fileURL)
+        session.submit()
+        try await waitFor("light send accepted") { !FileManager.default.fileExists(atPath: light.path) }
+        #expect(!server.requests.contains { $0.method == "PUT" })
+        await session.end(sending: false)
+        gate.release()
+        try await waitFor("late original uploaded") { server.requests.contains { $0.method == "PUT" } }
+        let send = try #require(server.requests.first { $0.path.hasSuffix("/send") })
+        let contentType = try #require(send.header("Content-Type"))
+        let form = try ParsedMultipart(body: send.body, contentType: contentType)
+        let upload = try #require(server.requests.first { $0.method == "PUT" })
+        #expect(upload.query("mid") == form.field("mid"))
+        #expect(upload.query("j") == "0")
+        #expect(upload.body == original)
     }
 
     @Test func anAdditionCarriesThePendingPhoto() async throws {

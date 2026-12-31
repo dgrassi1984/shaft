@@ -7876,7 +7876,7 @@ class Broker:
         rel, raw = self._image_file(path)
         if zone is not None:
             zone = vision.validate_zone(zone)
-            light = Path(rel)
+            light = _in_folder(self._root(), rel) or Path()
             if light.parts[:2] == ("attachments", "from-operator") and len(light.parts) == 4:
                 # A photo sent light while talking: its full-size copy follows and is kept beside it for a month.
                 with contextlib.suppress(ValueError):   # _image_file says every failure as one

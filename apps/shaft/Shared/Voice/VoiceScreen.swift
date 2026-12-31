@@ -271,8 +271,9 @@ final class VoiceScreenModel {
         }
         made.draftOwner = draftOwner
         #if os(iOS)
-        if let store = AppDelegate.shared?.model.session?.store, store.client === client {
+        if let delegate = AppDelegate.shared, let store = delegate.model.session?.store, store.client === client {
             made.messageLocation = store.outbox.messageLocation
+            made.photoOriginals = delegate.photoOriginals
         }
         #endif
         made.shownInCar = inCar || shownInCar
@@ -515,9 +516,9 @@ private struct VoiceFullScreen: View {
         .overlay {
             if let session = cameraSession {
                 VoiceCameraView(onShutter: { session.takingPhoto = true },
-                                onCapture: { image in
+                                onCapture: { image, original in
                                     guard cameraSession === session else { return }
-                                    attachPhoto(image, to: session)
+                                    attachPhoto(image, original: original, to: session)
                                     closeCamera()
                                 },
                                 onFailure: { session.takingPhoto = false },
@@ -547,8 +548,9 @@ private struct VoiceFullScreen: View {
         guard let session = model.session, session.canAttachPhoto else { return }
         if let path = debugPhoto {
             let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : URL.documentsDirectory.appending(path: path)
-            if let image = UIImage(contentsOfFile: url.path) { attachPhoto(image, to: session) }
-            else { photoError = true }
+            if let original = try? Data(contentsOf: url), let image = UIImage(data: original) {
+                attachPhoto(image, original: original, to: session)
+            } else { photoError = true }
             return
         }
         Task {
@@ -558,8 +560,9 @@ private struct VoiceFullScreen: View {
         }
     }
 
-    private func attachPhoto(_ image: UIImage, to session: VoiceSession) {
-        guard let (data, name) = ItemImport.cameraPhoto(Self.lighter(image)), session.attachPhoto(data: data, name: name) else {
+    private func attachPhoto(_ image: UIImage, original: Data, to session: VoiceSession) {
+        guard let (data, name) = ItemImport.cameraPhoto(Self.lighter(image)),
+              session.attachPhoto(data: data, name: name, original: { SharedImage.cameraJPEG(original) }) else {
             photoError = true
             return
         }

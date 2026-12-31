@@ -1218,6 +1218,28 @@ def _send(req: Request, n: str) -> Response:
     return _said(said, chat=web_chat.public_id(n, (chat or {}).get("id")), file=None)
 
 
+def _photo_original(req: Request, n: str) -> Response:
+    from . import messages, photo_originals, vision, web_chat
+
+    mid, index = req.query.get("mid", ""), req.query.get("j", "")
+    if not MID.fullmatch(mid) or not re.fullmatch(r"[0-9]{1,20}", index):
+        raise Refusal(400, "bad_request", "A valid mid and a zero-based file index j are required.")
+    if len(req.body) > messages.ATTACH_MAX_BYTES:
+        raise Refusal(413, "too_large", "The original is too large.")
+    if not vision.sniff(req.body):
+        raise Refusal(400, "bad_request", "The original must be a JPEG, PNG, WebP or GIF image.")
+    path = web_chat.operator_attachment(n, mid, int(index))
+    if path is None:
+        raise Refusal(404, "not_found", "No such attachment in this instance's messages.")
+    try:
+        photo_originals.store(n, path, req.body)
+    except (FileNotFoundError, core.UnsafePath, core.TooBig):
+        raise Refusal(404, "not_found", "The attachment is unavailable.") from None
+    except ValueError as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    return _json(200, {"stored": True})
+
+
 def _answer(req: Request, n: str) -> Response:
     from . import receipts, surface
     data = _body(req)
@@ -5001,6 +5023,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/chat/{N}/mail-draft", {"POST": _mail_draft}),
     (rf"/chat/{N}/mail-preview", {"POST": _mail_preview}),
     (rf"/chat/{N}/send", {"POST": _send}),
+    (rf"/chat/{N}/photo-original", {"PUT": _photo_original}),
     (rf"/chat/{N}/stream", {"GET": _stream}),
     (rf"/chat/{N}/prepare", {"POST": _prepare}),
     (rf"/chat/{N}/voice/warm", {"POST": _voice_warm}),

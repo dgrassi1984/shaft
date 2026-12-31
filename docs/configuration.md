@@ -518,6 +518,12 @@ the inbox until it closes. The episode lists all starting file names in `inbox`,
 as read in `inbox_deferred`, and the queue's open and closed items in `inbox_left` and `queued_closed`.
 Trial replay restores the starting inbox, including the queued files as they were shown at the start.
 
+### Talk photo retention
+
+The supervisor keeps full-size Talk photos for 30 days from the timestamp in the message's attachment folder.
+Its daily pass removes the copies in `original/` even for paused instances. The light copies stay with their
+messages.
+
 ### Tool result retention
 
 `RESULTS_KEEP_TURNS` (default 4; 0 = never) shrinks the tool results of model turns older than that many, in live

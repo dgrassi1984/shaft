@@ -1418,6 +1418,13 @@ def _flush_queue(chat: dict, beside: list[dict] | None = None) -> bool:
         turn["watch_mids"] = mids
     if len(queued) > 1 and (sent := [t["mid"] for t in queued if t.get("mid")]):
         turn["mids"] = sent                        # each message it combines: a client finds its own (Co-work's queue)
+        first = 0
+        turn["attachment_ranges"] = {}
+        for item in queued:
+            end = first + len(item.get("attachments", []))
+            if item.get("mid"):
+                turn["attachment_ranges"][item["mid"]] = [first, end]
+            first = end
     elif queued[0].get("mid") and queued[0]["mid"] not in turn.get("watch_mids", []):
         turn["mid"] = queued[0]["mid"]             # so a late Edit or Cancel of it is told it went (_sent_in)
     if any(t.get("edited") for t in queued):
@@ -3128,6 +3135,26 @@ def send_comment(name: str, login: str, pid: str, cid: str = "", *, surface: dic
 def _in_chat(chat: dict | None, mid: str) -> bool:
     """The page's message id is already in this chat: sent as a turn, or queued for after the reply."""
     return bool(mid and chat and (mid in (chat.get("mids") or []) or any(t.get("mid") == mid for t in chat.get("queued", []))))
+
+
+def operator_attachment(name: str, mid: str, index: int) -> str | None:
+    """The stored path of one operator send's attachment, if the message and index are unambiguous."""
+    from . import messages
+
+    matches = [row.get("attachments", []) for row in messages.conversation(name)
+               if row["from"] == "operator" and row["to"] == name and row.get("mid") == mid]
+    for chat in _all_chats(name):
+        for turn in chat.get("turns", []) + chat.get("queued", []):
+            if turn.get("role") != "user":
+                continue
+            attachments = turn.get("attachments", [])
+            if mid in turn.get("mids", []):
+                span = turn.get("attachment_ranges", {}).get(mid)
+                matches.append(attachments[slice(*span)] if span is not None else [])
+            elif mid in _turn_mids(turn):
+                matches.append(attachments if not turn.get("mids") else [])
+    paths = {found[index]["path"] if index < len(found) else None for found in matches}
+    return paths.pop() if len(paths) == 1 else None
 
 
 def background(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: str = "", *,

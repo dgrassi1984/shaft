@@ -143,10 +143,7 @@ def from_operator(name: str, files: list[tuple[str, bytes]], via: str) -> tuple[
     if not core.location_enabled(name):
         scrubbed = []
         for filename, data in files:
-            data, unreadable = photo_location._scrub(data)
-            if unreadable:
-                core.log(f"Could not read all photo metadata: {attachment_name(filename)}")
-            scrubbed.append((filename, data))
+            scrubbed.append((filename, photo_location.without_location(data, attachment_name(filename))))
         files = scrubbed
     atts = store_attachments(INSTANCES / name, f"attachments/from-operator/{datetime.now():%Y%m%d-%H%M%S}", files)
     log(f"{via}: {len(atts)} file(s) from the operator for {name}: {', '.join(a['rel'] for a in atts)}")

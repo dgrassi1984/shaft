@@ -35,6 +35,7 @@ from pathlib import Path
 from .core import NETWORK_ERRORS, SUP_DIR, knob, positive_int, log
 
 MAX_EDGE = 1568                 # Claude's advice: larger images are scaled down anyway, at the same token cost
+MAX_CROP_PIXELS = 100_000_000   # a crop may write the whole photo uncompressed (300 MB here) beside it first
 MAX_BYTES = 3_750_000           # under Claude's 5 MB per image once base64-encoded
 MAX_IMAGES, _ = knob(
     "SHAFT_MAX_IMAGES", "4", positive_int, "images one model call may carry", group="Runs and conversations",
@@ -235,6 +236,9 @@ def _crop(src: str, data: bytes, media: str, zone, name: str) -> tuple[str, byte
     """Crop in stored pixel coordinates, then turn the resulting raster upright."""
     x, y, w, h = zone
     width, height = _dimensions(src)
+    if width * height > MAX_CROP_PIXELS:
+        raise VisionError(f"{name} has {width * height // 1_000_000} million pixels, too many to cut a zone from "
+                          f"(at most {MAX_CROP_PIXELS // 1_000_000} million): look at it whole, or cut it to a file first")
     orientation, neutral = _neutralize_orientation(data, media)
     if orientation != 1:
         # sips preserves EXIF in conversions. Set it to upright before moving the stored pixels ourselves.
