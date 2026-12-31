@@ -128,7 +128,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/listen_setup.py` | `SetupFailed` | `python`, `missing`, `setup` |
 | `supervisor/listen_worker.py` | `Progress`, `Engines` | `hints`, `calendar_event`, `speaker_caps`, `recover`, `recorder_problems`, `process_next`, `main` |
 | `supervisor/localmodel.py` | — | `server_of`, `is_service`, `pinned_by`, `idle_exit_due`, `answers`, `plist`, `pack_problem`, `ensure`, `starting_model`, `rotate_log`, `down_problem` |
-| `supervisor/location.py` | `Refused` | `check`, `record`, `forget`, `set_background`, `background`, `reports`, `state`, `text` |
+| `supervisor/location.py` | `Refused` | `check`, `record`, `forget`, `set_background`, `background`, `set_car`, `car`, `reports`, `state`, `text` |
 | `supervisor/logins.py` | `NotReady`, `NoAnswer`, `TooSoon`, `Changed` | `is_login`, `by_code`, `recipe`, `digest`, `needs`, `uses`, `propose`, `fill`, `cloud_values`, `sound`, `state`, `shown`, `describe`, `secrets_of`, `mask_text`, `masked`, `packed`, `at`, `shape`, `ended`, `plain_http_allowed`, `session`, `send_code`, `enter_code`, `stored`, `same_use`, `attach` |
 | `supervisor/logs.py` | — | `append_lock`, `maintenance`, `oversized`, `archives`, `replace_archive`, `discard_staging`, `rotate`, `recent` |
 | `supervisor/loudness.py` | `Leveler` | — |
@@ -197,7 +197,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/remarkable_sync.py` | `SyncError`, `Stale`, `Unreached`, `Entry` | `crc32c`, `parse_index`, `index`, `snapshot`, `change` |
 | `supervisor/remarkable_worker.py` | — | `main` |
 | `supervisor/reminder_threads.py` | — | `run_pass`, `start`, `thread_ids`, `thread_id` |
-| `supervisor/reminders.py` | `Refused` | `store_lock`, `parse_time`, `fire_at`, `public`, `place`, `create`, `get`, `listing`, `counts`, `update`, `snooze`, `finish`, `reopen`, `seconds_until_next_fire`, `claim_untold`, `fire_due`, `distance_m`, `inside`, `outside`, `there_now`, `arrived`, `places`, `reminder_url`, `reminder_of` |
+| `supervisor/reminders.py` | `Refused` | `store_lock`, `parse_time`, `fire_at`, `public`, `place`, `create`, `create_moment`, `get`, `listing`, `counts`, `update`, `snooze`, `finish`, `reopen`, `seconds_until_next_fire`, `claim_untold`, `fire_due`, `distance_m`, `inside`, `outside`, `there_now`, `arrived`, `in_car`, `places`, `car_waiting`, `reminder_url`, `reminder_of` |
 | `supervisor/reply_links.py` | — | `records`, `record` |
 | `supervisor/runner.py` | `Busy`, `Presence`, `RunRefused`, `Turn`, `Warm` | `settling`, `sharing`, `run_lock`, `busy_with`, `judge_ok`, `spawn_recover`, `model_server`, `sharing_model`, `request_yield`, `replying`, `waiting_replies`, `reply_running`, `Reply`, `api_talks`, `open_conversations`, `is_busy`, `enforce_journal`, `enforce_core`, `run_agent`, `rebuild_env`, `check_settings`, `agent_command`, `stage_docs`, `end_all_runs`, `wait_if_stopping`, `stop_runs_on_signal`, `regate_held`, `regate_all`, `run_conversation`, `knows_beside`, `warm_pids`, `end_warm` |
 | `supervisor/sandbox.py` | — | `user_folder`, `profile`, `protected_code`, `run_profile`, `job_profile`, `agent_env`, `wrap` |
