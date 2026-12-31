@@ -16,10 +16,13 @@ struct PDFMarkScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.horizontalSizeClass) private var width
 
-    init(pdf: PDFToMark, client: APIClient, instance: String, cid: String?) {
+    init(pdf: PDFToMark, client: APIClient, instance: String, cid: String?,
+         request: PDFMarkRequest? = nil,
+         onAnswered: (@MainActor (String, String, SendResponse) -> Void)? = nil) {
         self.pdf = pdf
         self.instance = instance
-        _marks = State(initialValue: PDFMarks(pdf: pdf, client: client, instance: instance, cid: cid))
+        _marks = State(initialValue: PDFMarks(pdf: pdf, client: client, instance: instance, cid: cid,
+                                              request: request ?? pdf.request, onAnswered: onAnswered))
     }
 
     var body: some View {
@@ -52,7 +55,16 @@ struct PDFMarkScreen: View {
         }
         .alert(Text("Send back to \(instance)?", tableName: "PDFMarks"), isPresented: $askNote) {
             TextField(text: $marks.note) { Text("Add a message (optional)", tableName: "PDFMarks") }
-            Button { Task { if await marks.send() { dismiss() } } } label: { Text("Send", tableName: "PDFMarks") }
+            if marks.request?.isSignature == true {
+                Button { Task { if await marks.send(signed: true) { dismiss() } } } label: {
+                    Text("Send as Signed", tableName: "PDFMarks")
+                }
+                Button { Task { if await marks.send(signed: false) { dismiss() } } } label: {
+                    Text("Send as Not Signed", tableName: "PDFMarks")
+                }
+            } else {
+                Button { Task { if await marks.send() { dismiss() } } } label: { Text("Send", tableName: "PDFMarks") }
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
             let summary = String(localized: "You wrote on \(marks.marked.count) of \(marks.document?.pageCount ?? 0) pages.",
@@ -150,6 +162,7 @@ struct PDFMarkScreen: View {
 final class PDFMarks {
     let document: PDFDocument?
     let hasDigitalSignature: Bool
+    let request: PDFMarkRequest?
     var writing = false
     var problem: String?
     /// The words to send with the marks.
@@ -171,13 +184,18 @@ final class PDFMarks {
     /// The same ink as bytes, as it was read or last kept.
     @ObservationIgnored private var ink: [Int: Data] = [:]
     @ObservationIgnored private var draft: MarkDraft?
+    @ObservationIgnored private let onAnswered: (@MainActor (String, String, SendResponse) -> Void)?
     private let source: String
     private let sha256: String
     private let client: APIClient
     private let instance: String
     private let cid: String?
 
-    init(pdf: PDFToMark, client: APIClient, instance: String, cid: String?) {
+    init(pdf: PDFToMark, client: APIClient, instance: String, cid: String?,
+         request: PDFMarkRequest? = nil,
+         onAnswered: (@MainActor (String, String, SendResponse) -> Void)? = nil) {
+        self.request = request
+        self.onAnswered = onAnswered
         source = pdf.source
         self.client = client
         self.instance = instance
@@ -187,9 +205,10 @@ final class PDFMarks {
         sha256 = MarkedPDF.digest(bytes)
         let opened = PDFDocument(data: bytes)
         document = opened?.isLocked == false && opened?.pageCount ?? 0 > 0 ? opened : nil
+        writing = request != nil && document != nil
         do {
             let draft = try MarkDraft(origin: client.credential.baseURL, instance: instance, cid: cid,
-                                      source: source, sha256: sha256)
+                                      source: source, sha256: sha256, card: request?.card)
             self.draft = draft
             note = draft.lastText ?? ""
             for (number, data) in try draft.load(unreadable: &unreadable) {
@@ -259,7 +278,7 @@ final class PDFMarks {
     }
 
     /// True once the server has the marks. Anything else says why and keeps them.
-    func send() async -> Bool {
+    func send(signed: Bool = false) async -> Bool {
         collect?()
         guard let document, !sending, !drawings.isEmpty else { return false }
         guard let draft else {
@@ -276,10 +295,16 @@ final class PDFMarks {
                 let (box, turned) = (page.bounds(for: .cropBox).size, page.rotation)
                 pages[number] = try await Task.detached { try Self.picture(drawing, box: box, turned: turned) }.value
             }
-            _ = try await client.sendMarked(instance, MarkedPDF(
-                mid: draft.mid(text: text, ink: ink.filter { pages[$0.key] != nil }),
-                text: text, cid: cid, source: source, sha256: sha256,
-                pageCount: document.pageCount, pages: pages))
+            let card = request?.card
+            // Only send `signed` on an explicit signed send of a signature request card.
+            let signedFlag: Bool? = (card != nil && request?.isSignature == true && signed) ? true : nil
+            let mid = try draft.mid(text: text, ink: ink.filter { pages[$0.key] != nil }, signed: signedFlag == true)
+            let response = try await client.sendMarked(instance, MarkedPDF(
+                mid: mid, text: text, cid: cid, source: source, sha256: sha256,
+                pageCount: document.pageCount, pages: pages, card: card, signed: signedFlag))
+            if let card {
+                onAnswered?(card, mid, response)
+            }
         } catch {
             let failure = APIError.from(error)
             problem = failure?.status == 404 && failure?.message.hasPrefix("Nothing at ") == true
@@ -326,12 +351,16 @@ private struct PDFCanvas: UIViewRepresentable {
     func makeUIView(context: Context) -> InkPDFView {
         let view = InkPDFView()
         view.marks = marks
+        view.initialPage = marks.request?.firstPage
         view.backgroundColor = .clear
         view.displayMode = .singlePageContinuous
         view.pageOverlayViewProvider = context.coordinator   // before the document, or its first pages have none
         view.document = document
         view.autoScales = true
         context.coordinator.view = view
+        view.onMoveToWindow = { [weak coordinator = context.coordinator] in
+            Task { @MainActor in coordinator?.ensureFirstResponder() }
+        }
         marks.redraw = { [weak coordinator = context.coordinator] in coordinator?.redraw() }
         marks.collect = { [weak coordinator = context.coordinator] in coordinator?.collect() }
         return view
@@ -400,6 +429,16 @@ private struct PDFCanvas: UIViewRepresentable {
             if on { view.clearSelection(); view.becomeFirstResponder() } else { view.resignFirstResponder() }
         }
 
+        /// Re-applies the tool picker once the view enters a window (needed when writing starts on).
+        func ensureFirstResponder() {
+            guard let view, writing, view.window != nil else { return }
+            picker.setVisible(true, forFirstResponder: view)
+            if !view.isFirstResponder {
+                view.clearSelection()
+                view.becomeFirstResponder()
+            }
+        }
+
         func redraw() {
             redrawing = true
             for canvas in canvases.values { canvas.ink = marks.drawing(canvas.number) }
@@ -416,14 +455,33 @@ private struct PDFCanvas: UIViewRepresentable {
 /// Holds the tool picker and Undo for every page's canvas.
 final class InkPDFView: PDFView {
     var marks: PDFMarks?
+    var initialPage: Int?
+    var onMoveToWindow: (@MainActor () -> Void)?
+    private var scrolledToInitialPage = false
     override var canBecomeFirstResponder: Bool { true }
     override var undoManager: UndoManager? { marks?.undoManager }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil else { return }
+        onMoveToWindow?()
+    }
 
     /// The pages never get smaller than the screen's width.
     override func layoutSubviews() {
         super.layoutSubviews()
         let fit = scaleFactorForSizeToFit
         if fit > 0, abs(minScaleFactor - fit) > 0.001 { minScaleFactor = fit }
+        if !scrolledToInitialPage, bounds.width > 0, bounds.height > 0,
+           let pageNumber = initialPage, pageNumber > 1,
+           document?.page(at: pageNumber - 1) != nil {
+            scrolledToInitialPage = true
+            // Wait a turn so PDFView finishes fitting its scroll view before jumping to the target page.
+            Task { @MainActor [weak self] in
+                guard let self, let page = self.document?.page(at: pageNumber - 1) else { return }
+                self.go(to: page)
+            }
+        }
     }
 }
 

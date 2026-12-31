@@ -588,7 +588,7 @@ def reply(name: str, text: str, question: str | None = None) -> int:
     else:
         targets = quoted_questions(name, text)
         if not targets:
-            targets = open_q[:1]
+            targets = [m for m in open_q if not _asks_file(name, m["path"].name)][:1]
             quoted = f"> {targets[0]['body'][:600]}\n\n" if targets else ""
     ref = targets[0]["path"].name if targets else None
     path = _deliver(name, quoted + text, "reply" if ref else "message", ref)
@@ -616,6 +616,12 @@ def answer_quoted(name: str, text: str) -> list[str]:
     return done
 
 
+def _asks_file(name: str, file: str) -> bool:
+    """A request for a file (file_card.py): only the file or its own card answers it, never words about it."""
+    from . import outbox
+    return (outbox.of_card(name, file) or {}).get("app") == "file"
+
+
 def quoted_questions(name: str, text: str) -> list[dict]:
     """The open questions from `name` that the operator's message quotes (answer_quoted), still in the inbox."""
     blocks, block = [], []
@@ -627,7 +633,8 @@ def quoted_questions(name: str, text: str) -> list[dict]:
             block = []
     if not any(blocks):
         return []
-    questions = [m for m in pending() if m["from"] == name and m["kind"] == "question"]
+    questions = [m for m in pending() if m["from"] == name and m["kind"] == "question"
+                 and not _asks_file(name, m["path"].name)]
     if not questions:
         return []
     try:

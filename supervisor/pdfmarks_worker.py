@@ -88,6 +88,22 @@ def _verify_and_render(original: Path, marked: Path, numbers: set[int], count: i
             _pixmap(after[number - 1], PICTURE_EDGE).save(f"page-{number:03d}.png")
 
 
+def _page_count(pdf) -> int:
+    if pdf.needs_pass:
+        raise Unreadable("The PDF needs a password.")
+    if not pdf.is_pdf or not pdf.page_count:
+        raise Unreadable("The original PDF could not be read.")
+    return pdf.page_count
+
+
+def check(limit: int) -> dict:
+    with pymupdf.open("original.pdf") as pdf:
+        count = _page_count(pdf)
+        if count > limit:
+            raise Unreadable(f"The PDF has more than {limit} pages.")
+        return {"status": "checked", "page_count": count}
+
+
 def main(count: int, limit: int) -> dict:
     original = Path("original.pdf")
     marked = Path("marked.pdf")
@@ -96,12 +112,8 @@ def main(count: int, limit: int) -> dict:
     marks = {int(path.stem.removeprefix("mark-")): path for path in Path().glob("mark-*.png")}
     widgets = False
     with pymupdf.open(working) as pdf:
-        if pdf.needs_pass:
-            raise Unreadable("The PDF needs a password.")
-        if not pdf.is_pdf or not pdf.page_count:
-            raise Unreadable("The original PDF could not be read.")
-        if pdf.page_count != count:
-            raise BadMarks(f"The PDF has {pdf.page_count} pages. The app reported {count}.")
+        if (actual := _page_count(pdf)) != count:
+            raise BadMarks(f"The PDF has {actual} pages. The app reported {count}.")
         for number, path in sorted(marks.items()):
             page = pdf[number - 1]
             data = path.read_bytes()
@@ -136,7 +148,7 @@ def main(count: int, limit: int) -> dict:
 
 if __name__ == "__main__":
     try:
-        result = main(int(sys.argv[1]), int(sys.argv[2]))
+        result = check(int(sys.argv[2])) if sys.argv[1] == "check" else main(int(sys.argv[1]), int(sys.argv[2]))
     except BadMarks as e:
         result = {"status": "bad_marks", "message": str(e)}
     except Unreadable as e:

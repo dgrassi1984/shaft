@@ -84,6 +84,11 @@ The operator's Apply goes through `app_api._doc_answered` to `docs_card.apply`.
 `gdoc_edit.apply` compares the paragraphs with the card and passes the revision it just read to
 `google.Account.edit_google_doc`.
 
+`Broker._ask_marks` uses `file_card.propose` to check a PDF with the isolated `pdfmarks_worker` and put those
+bytes on a question card. `app_api._file_answer` delivers the marked copy live before settling the card under
+the question answer lock. A retry of the same message ID can finish settling a delivered reply.
+`mail_card.shown` uses `file_card.signed_copy` to recognize signed attachments by their bytes.
+
 `supervisor/ssh.py` stores SSH host grants and keys, runs commands and copies files, and logs runs.
 `supervisor/ssh_card.py` shows approval cards and issues one-use approvals. `Broker._ssh_approved` claims an approval
 before it runs the request.

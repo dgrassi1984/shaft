@@ -338,7 +338,11 @@
   function syncMailDraft(answer, draft, nextDraft) {
     const ver = mailField(draft, "mail_version");
     const nextVer = mailField(nextDraft, "mail_version");
-    if (!ver || !nextVer || ver.value === nextVer.value) return;
+    if (!ver || !nextVer) return;
+    if (ver.value === nextVer.value) {
+      syncMailParts(draft, nextDraft);   // a file request can settle without changing the Gmail version
+      return;
+    }
     if (!mailDirty(draft) && !answer._mailIncoming) {
       applyMailIncoming(answer, nextDraft, false);
     } else {

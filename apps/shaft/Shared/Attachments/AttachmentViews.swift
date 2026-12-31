@@ -174,14 +174,15 @@ final class FilePreview {
         self.marksPDFs = marksPDFs
     }
 
-    func open(_ attachment: Attachment, client: APIClient) {
-        guard !downloadingLink else { return }
+    func open(_ attachment: Attachment, client: APIClient, request: PDFMarkRequest? = nil) {
+        guard !downloadingLink, pdf == nil else { return }
         loading = attachment.name
         Task {
             do {
-                show(try await AttachmentLoader.shared.file(attachment.url, name: attachment.name, client: client),
-                     source: attachment.url)
+                let file = try await AttachmentLoader.shared.file(attachment.url, name: attachment.name, client: client)
                 error = nil
+                // A slow download must not take the place of a PDF opened meanwhile, which may have ink on it.
+                if pdf == nil { show(file, source: attachment.url, request: request) }
             } catch {
                 // The pairing changed and the loader dropped its files (it throws a cancellation): nothing failed.
                 if let failure = APIError.from(error) { self.error = "Could not open \(attachment.name): \(failure.message)" }
@@ -248,12 +249,13 @@ final class FilePreview {
     }
 
     /// `source`: the server's URL for the file, nil for one only this device has.
-    private func show(_ file: URL, source: String? = nil) {
+    private func show(_ file: URL, source: String? = nil, request: PDFMarkRequest? = nil) {
         #if os(iOS)
         // One with a password, or that PDFKit cannot read, opens in Quick Look, which asks for the password.
-        if marksPDFs, let source, file.pathExtension.lowercased() == "pdf",
+        // A request is answered from an ended chat too: the server takes it to Main.
+        if marksPDFs || request != nil, let source, file.pathExtension.lowercased() == "pdf",
            let document = PDFDocument(url: file), !document.isLocked, document.pageCount > 0 {
-            pdf = PDFToMark(file: file, source: source)
+            pdf = PDFToMark(file: file, source: source, request: request)
             return
         }
         #endif
@@ -265,11 +267,22 @@ final class FilePreview {
     }
 }
 
+/// Context when `PDFMarkScreen` is opened to answer a file-request card.
+struct PDFMarkRequest: Equatable, Sendable {
+    let card: String
+    let purpose: String?
+    let pages: [Int]
+
+    var isSignature: Bool { purpose == "signature" }
+    var firstPage: Int? { pages.first }
+}
+
 /// A PDF the operator can write on and send back.
-struct PDFToMark: Identifiable {
+struct PDFToMark: Identifiable, Sendable {
     let file: URL
     let source: String
-    var id: URL { file }
+    var request: PDFMarkRequest? = nil
+    var id: String { "\(file.path)|\(request?.card ?? "")" }
 }
 
 /// A Markdown file, read, to show.

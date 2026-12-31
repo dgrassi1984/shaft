@@ -788,7 +788,7 @@ def message_item(name: str, m: dict, ratings: dict, pending: set[str] = frozense
                 "edited": m.get("edited") or None,
                 "comments": [{"id": c["id"], "doc": c["doc"]} for c in m.get("comments") or []],
                 "reactions": reactions.listed(held)}
-    from . import core, docs_card, mail_card, outbox, questions, receipts
+    from . import core, docs_card, file_card, mail_card, outbox, questions, receipts
     answer = questions.answers().get(m["file"], {}).get("answer")
     opened = m.get("kind") == "question" and not m.get("read") and answer is None
     draft = None
@@ -802,6 +802,11 @@ def message_item(name: str, m: dict, ratings: dict, pending: set[str] = frozense
     opened = opened and not (mail and mail["state"] != "pending")   # settled in Gmail, or sent and its answer not kept
     doc = docs_card.of_message(name, m) if m.get("choices") else None
     opened = opened and not (doc and doc["state"] != "pending")
+    file_request = file_card.of_message(name, m) if m.get("choices") else None
+    if file_request:
+        if file_request["state"] == "pending":
+            answer = None   # kept before it is delivered: a decline that never got there leaves the card open
+        opened = m.get("kind") == "question" and not m.get("read") and file_request["state"] == "pending"
     re_chat = load(m["re"]) if m.get("re") else None
     target = {"kind": "message", "file": m["file"]}
     read = receipts.read_marks(name).get(feedback.key(target))
@@ -809,8 +814,9 @@ def message_item(name: str, m: dict, ratings: dict, pending: set[str] = frozense
             "kind": "question" if m.get("kind") == "question" else "message", "read": bool(m.get("read")),
             "text": messages.text_without_attachments(m), "attachments": atts,
             "choices": m.get("choices"), "answer": answer, "draft": draft,
-            **({"mail_draft": mail_card.shown(mail)} if mail else {}),
+            **({"mail_draft": mail_card.shown(name, mail)} if mail else {}),
             **({"doc_edit": docs_card.shown(doc)} if doc else {}),
+            **({"file_request": file_card.shown(file_request)} if file_request else {}),
             "open": opened,
             # an answer from a cycle to work queued in this thread; in From, the ended thread it was for
             "from_cycle": bool(m.get("thread")) and not m.get("talk"),
@@ -3657,8 +3663,10 @@ def requeue(name: str, mid: str, text: str, cid: str = "") -> str:
 
 
 def unqueue(name: str, mid: str, cid: str = "") -> str:
-    """Cancel a message queued for after the reply. Refused, saying so, when it has gone already (the reply ended)."""
-    with _inst_lock(name):
+    """Cancel a message queued for after the reply. Refused, saying so, when it has gone already (the reply ended).
+    A file request it answered waits again (file_card.reopen)."""
+    from . import file_card, questions
+    with questions.lock(), _inst_lock(name):
         chat = target(name, cid, writing=False)
         if chat:
             with _lock(chat["id"]):
@@ -3668,6 +3676,8 @@ def unqueue(name: str, mid: str, cid: str = "") -> str:
                         raise Refused(f"already sent: {name} has it now, so it can't be cancelled")
                     return "already cancelled"
                 chat["queued"] = [t for t in chat["queued"] if t.get("mid") != mid]
+                if file_card.reopen(name, mid):           # the same file may be sent again, under the same id
+                    chat["mids"] = [m for m in chat.get("mids") or [] if m != mid]
                 if pictures := turn.get("pictures"):       # a marked PDF, perhaps signed: nothing was sent, nothing stays
                     folder = Path(pictures[0]).parent
                     chat["cancelled_files"] = [*chat.get("cancelled_files", []), *pictures,

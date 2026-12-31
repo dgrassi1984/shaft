@@ -116,7 +116,7 @@ def _open_questions(names, history=None):
 
 
 def _questions(names, history):
-    from . import docs_card, outbox
+    from . import docs_card, file_card, outbox
     now = _now().astimezone()
     latest_user: dict[tuple[str, str], datetime | None] = {}
     for row in _open_questions(names, history):
@@ -133,7 +133,9 @@ def _questions(names, history):
         if len(text) > 2000:
             text = text[:2000] + "…"
         # The list can cut proposals and tickets. Open their full card to approve.
-        choices = None if row.get("choices") and (docs_card.of_message(name, row) or outbox.ticket_of(name, row)) else row.get("choices")
+        choices = row.get("choices")
+        if choices and (docs_card.of_message(name, row) or file_card.of_message(name, row) or outbox.ticket_of(name, row)):
+            choices = None
         yield _item("question", key, name, title, at=row["ts"], cid=cid, key=key,
                     file=row["file"], choices=deepcopy(choices), text=text)
 

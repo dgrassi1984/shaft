@@ -890,6 +890,15 @@ SPECS["drive_download"] = _spec(
     "read_file or run. At most 50 MB per file and 100 MB per run.", {"id": {"type": "string"}}, ["id"])
 # The Google Docs the operator chose for changes: offered only to an instance that has one.
 _GDOC_DESCRIPTION = ("The operator chose some of their Google Docs for you to propose changes to. ")
+SPECS["ask_marks"] = _spec(
+    "ask_marks", "Ask the operator to sign a PDF or write notes on it, on a card. The operator draws every signature "
+    "himself. SHAFT never stores or reuses the signature on its own. Reread the returned PDF before using it. To "
+    "email the signed copy, attach the returned file itself, unchanged: the email card shows whether it is exactly "
+    "the copy the operator signed.",
+    {"path": {"type": "string"}, "purpose": {"type": "string", "enum": ["signature", "notes"]},
+     "note": {"type": "string", "description": "One line, at most 300 characters."},
+     "pages": {"type": "array", "items": {"type": "integer"}, "description": "Up to 20 page numbers, starting at 1."}},
+    ["path", "purpose"])
 SPECS["gdoc_list"] = _spec("gdoc_list", _GDOC_DESCRIPTION + "List them, with the handle gdoc_read and gdoc_edit take.", {}, [])
 SPECS["gdoc_read"] = _spec(
     "gdoc_read", _GDOC_DESCRIPTION + "Read one as it is now, with the exact text gdoc_edit needs, at most 6,000 "
@@ -2496,6 +2505,8 @@ class Broker:
             result = {"ok": False, "error": "no Google Doc chosen for you: the operator chooses them in Access"}
             if tool == "gdoc_edit":
                 self._action_denied(tool, {}, result["error"])
+        elif tool == "ask_marks" and self.counts[tool] > 5:
+            result = {"ok": False, "error": "at most 5 PDF requests per run"}
         elif tool == "gdoc_edit" and self.counts[tool] > GDOC_EDITS_PER_RUN:
             result = {"ok": False, "error": f"at most {GDOC_EDITS_PER_RUN} proposals to Google Docs per run"}
         elif tool in GDOC_TOOLS and sum(self.counts.get(t, 0) for t in GDOC_TOOLS) > GDOC_CALLS_PER_RUN:
@@ -2642,6 +2653,8 @@ class Broker:
             brief = (f"id={handle}" if result["ok"] and isinstance(handle, str) else "") \
                 + (f" edits={len(edits)}" if isinstance(edits, list) else "")
             status = "ok" if result["ok"] else f"ERROR {failure}"
+        if tool == "ask_marks":
+            brief, status = "", "ok" if result["ok"] else f"ERROR {failure}"
         if tool in BROWSER_ACT_TOOLS:
             handle = args.get("tab")
             action = args.get("action")
@@ -2945,7 +2958,8 @@ class Broker:
         is_instance = NAME_RE.match(to) and to != self.name and (self.project / "instances" / to / "shaft").is_dir()
         if to != "operator" and not is_instance:
             raise ValueError(f"unknown recipient {to!r}; try list_instances or 'operator'")
-        files = self._read_attachments(attachments)              # all checked before anything is delivered
+        # Internal cards can pass the bytes they checked. Tool calls can only pass JSON lists or paths.
+        files = list(attachments) if isinstance(attachments, tuple) else self._read_attachments(attachments)
         with_files = f" with {len(files)} attachment(s)" if files else ""
         if to == "operator":
             sent = self._operator_sent_today(stamp)
@@ -3136,6 +3150,8 @@ class Broker:
                 continue
             if tool == "action_approved" and (not self._can_redeem_action() or not (shortcuts or apple_grants)
                                               or tool in self.unavailable):
+                continue
+            if tool == "ask_marks" and tool in getattr(self, "unavailable", {}):
                 continue
             if tool == "doc_suggestion" and (self.as_of is not None or tool in getattr(self, "unavailable", {})):
                 continue
@@ -7311,11 +7327,16 @@ class Broker:
             raise ValueError("text is the whole message, as the operator would write it")
         return text
 
-    def _draft_card(self, draft: dict, text: str, choices: dict | None, *, vetted: bool = False) -> str:
+    def _ask_marks(self, path: str, purpose: str, note: str = "", pages: list | None = None) -> str:
+        from . import file_card
+        return file_card.propose(self, path, purpose, note, pages)
+
+    def _draft_card(self, draft: dict, text: str, choices: dict | None, *, vetted: bool = False, files: tuple = ()) -> str:
         """Put a draft in front of the operator — in the web thread this reply is part of, else in From — and return
         the file of the message that carries it ("" when none was delivered: a replay)."""
         own = self._own_thread() if self.as_of is None and self.talk_id else None
         said = self._send_message("operator", text, "question" if choices else "note", choices=choices,
+                                  **({"attachments": files} if files else {}),
                                   conversation=self.talk_id if own else "", own_thread=own or "",
                                   topic=f"draft {draft['id']}", vetted=_VETTED if vetted else None)
         found = re.search(r"message_file (\S+\.md)", said)
@@ -8086,7 +8107,7 @@ class ReplayBroker(Broker):
         """Checked as a live draft is, kept in the run only: a replay neither stores nor shows a draft."""
         import secrets as _secrets
         from . import outbox
-        text = "" if app == "gmail" else fields["text"].strip()
+        text = "" if app in ("gmail", "file") else fields["text"].strip()
         if len(text) > outbox.TEXT_MAX:
             raise outbox.Refused(f"a draft is at most {outbox.TEXT_MAX:,} characters ({len(text):,} given)")
         draft = {**fields, "id": f"d-{_secrets.token_hex(6)}", "app": app, "text": text, "state": "pending",

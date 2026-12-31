@@ -725,6 +725,7 @@ else `confirm` is set (ask first) and the failed try is kept.
 | `answer` | object or null | `{picked: [int], other: str or null, ts: timestamp}`; sorted zero-based option indices and the operator's answer time. Optional `text` is the unsigned text sent when the operator changed a Google Chat draft. |
 | `draft` | object or null | `{app: "gchat", label: str, text: str, signature: str or null, max: int}` for an open choice card with a pending Google Chat draft. The text excludes the added signature, which follows the current grant. `max` is 4000 Unicode code points. |
 | `mail_draft` | object, or absent | an email draft the instance left in the operator's Gmail, on its card: see below. Absent for every other message. |
+| `file_request` | object, or absent | a request to return a file. See below. |
 | `doc_edit` | object, or absent | a proposed change to a Google Doc on its card, described below. |
 | `open` | bool | question still waiting in the operator inbox, neither answered nor archived; always false for a message. |
 | `from_cycle` | bool | written later, in a cycle, for work queued in this thread: part of the thread (shown "⏾ from its cycle") |
@@ -743,6 +744,15 @@ Both have `multiple: false` and `detail: null` for every option. Answer with `pi
 `409 not_run` with "Not run: this card was too old." The instance redeems an approval with `action_approved`.
 Waiting and push previews link to the full card for approval.
 
+`file_request` is `{state, kind, purpose, note, name, page_count, pages, sha256, url_index, returned, signed, said}`.
+For `kind: "marks"`, `purpose` is `signature` or `notes`. Pages are one-based, sorted and unique. An empty list
+leaves the choice of pages to the operator. Open the attachment at `url_index: 0`. It is the stored copy of the
+request's PDF. The states are `pending`, `returned`, `declined`, `withdrawn` (a newer
+request for the same file in the same conversation) and `failed`. Only pending requests can be open. More kinds and
+states may come: show an unknown kind as its `text`, and an unknown state as closed.
+`said` is null while pending. A return sets `returned` to an ISO timestamp and `signed` to a boolean. Both are null
+before a return.
+
 `doc_edit` is `{state, account, title, note, url, changes: [{tab, before, after}], applied, said}`.
 `account` is the Google alias and `url` opens the document. `note` is the instance's reason and may be empty.
 Each change contains the full affected paragraphs before and after the edit. `tab` is the tab title, or an empty
@@ -754,7 +764,7 @@ and SHAFT made no write. `unknown` means SHAFT could not confirm the result afte
 `discarded` means the proposal was declined. `failed` means the card was never shown. `applied` is the local
 ISO timestamp when applied, or null in other states. `said` is the outcome text, or null while pending.
 
-`mail_draft`: `{state, account, from, to, cc, bcc, subject, text, formatted, attachments: [{name, size}], version, max, url,
+`mail_draft`: `{state, account, from, to, cc, bcc, subject, text, formatted, attachments: [{name, size, signed}], version, max, url,
 sent, how, reply}`. `state` is `pending` (editable while the item is `open`), `sent` (`sent`: ISO local time; `how`: `card`, or
 `gmail` when it was sent there), `gone` (absent from Gmail's Drafts, with no confirmed send), `replaced` (the instance wrote it again: a newer card follows),
 `discarded` (Don't send: it stays in Gmail's Drafts, with any edits saved there) or `failed`. `reply` is true when the
@@ -764,6 +774,12 @@ operator edits them (`Anna <a@example.com>, "Doe, Jane" <j@example.com>`); `""` 
 formatting or images made in Gmail, lost only if its text is changed here. `version` names the version shown and goes back
 with Send or Don't send. `max` is the text's limit in Unicode code points (50000). `url` opens the draft in Gmail, null once it is not
 there. Once settled, `text` is cut to 4000 characters.
+
+For each email attachment, `signed` is `{"state":"signed","at":<ISO timestamp>}` for the exact copy the
+operator returned as signed. `{"state":"changed"}` means the file shares a signed copy's name but has different
+bytes. `{"state":"unsigned"}` identifies the original of a signature request or a return without signature confirmation.
+Null means SHAFT does not know it as a signed copy. A byte match takes precedence over a name match. The
+feed shows these statuses on open and settled mail cards.
 
 The span (`web_chat.sent_during`): from the chat's start, and after it ended too until the operator's next message
 starts a new chat; a past chat keeps its own span; with no chat, since the last one was cleared or ended, or, if it
@@ -1092,6 +1108,12 @@ outcome still closes the card if the instance could not be told.
 Open threads receive a normal operator turn. From and ended threads receive an inbox reply for the next cycle,
 which wakes the instance. The question leaves the operator inbox and its `open` becomes false. Structured answers
 persist in `.supervisor/question-answers.json`, keyed by question file, under a lock with atomic replacement.
+For a file request (`file_request`), send the marked PDF through `/marked`. A `picked: [0]` answer to
+`/answer` returns `409 not_sent` with instructions to open the card in the iPhone or iPad app.
+`picked: [1]` or words in `other` decline the request and tell the instance. A failed delivery leaves it open.
+Cancelling a queued return (`unqueue`) makes the request `pending` and `open` again, or `withdrawn` if a newer
+request for the same file is waiting. A message that quotes the card does not answer it.
+
 The web form posts to `/chat/<n>/answer` and calls the same answer logic. It uses `picked` for a radio button or
 repeated `picked[]` fields for checkboxes, plus `cid`, `file`, `other`, and `mid`. Google Chat draft cards also post `text`.
 
@@ -1221,6 +1243,8 @@ delivery behavior as `/send` with `mode=now`. The app sends a multipart form wit
 | `source` | Required. The server-relative PDF download URL, with its normal percent encoding: `/app/v1/file/chat/<cid>/<k>/<j>`, `/app/v1/file/message/<file>/<j>`, or `/app/v1/file/instance/<n>?path=…`. |
 | `sha256` | Required. The SHA-256 of the bytes the app drew on, as 64 lowercase hexadecimal digits. |
 | `page_count` | Required. The number of pages the app saw. |
+| `card` | Optional. The file request's question filename. `source` must be that question's attachment URL at index 0. |
+| `signed` | Optional. Send `1` only when the operator confirms the signature request is signed and finished. Omit or send an empty value otherwise. |
 | File parts | One transparent PNG per marked page, named `page-<number>.png` with page numbers starting at 1. Each image covers the whole displayed page after cropping and rotation. Send 1–200 images, each at most 4,096 pixels on either edge. The displayed page's aspect ratio and the image's must agree within 2%. An image with no marks is refused. |
 
 SHAFT reads the PDF through the download route's file reader and applies the marks to that copy. The feed shows the
@@ -1231,6 +1255,12 @@ marked PDF and its pictures.
 
 The `200` response has `said`, `chat`, and `file: null` as for `/send`. A new delivery also returns `save`.
 `"incremental"` means the file starts with the original's exact bytes. `"full"` means the PDF needed a full save.
+
+A return to a file request also includes `answer` as in `/answer`, with `picked: [0]`. It goes to the open
+thread named by `cid`, or to Main when that thread has ended or no thread is named. The same `mid` can repair
+settlement if the delivery already went through. Another message ID gets `409 closed` once the request is answered
+or closed. Wrong card ownership is `404 not_found`. A source other than the card's PDF, or invalid use of
+`signed`, is `400 bad_request`.
 
 Errors are `400 bad_request` for an invalid URL, multipart form, digest, or message ID, `400 bad_marks` for invalid
 pages or PNGs, `404 not_found` for a missing file or one belonging to another instance, and `409 changed` if the

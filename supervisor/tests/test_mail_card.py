@@ -484,7 +484,7 @@ class MailCardTest(MailCardCase):
         self.assertEqual(self.gmail.sent(), [])
         shown = self.item()["mail_draft"]
         self.assertEqual((shown["text"], shown["formatted"], shown["attachments"]),
-                         ("Nuovo testo\ndue", True, [{"name": "offer.pdf", "size": 4}]))
+                         ("Nuovo testo\ndue", True, [{"name": "offer.pdf", "size": 4, "signed": None}]))
         # Sent as Gmail has it: its formatting is kept while the text is not changed here, whatever else is
         self.assertEqual(self.press(mid="a2", mail=self.fields(subject="Altro"))[0], 200)
         [m] = self.gmail.sent()

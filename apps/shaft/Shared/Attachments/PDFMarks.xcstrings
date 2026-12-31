@@ -11,6 +11,26 @@
         }
       }
     },
+    "Answering…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invio risposta…"
+          }
+        }
+      }
+    },
+    "Declines this request for now": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per ora rifiuta questa richiesta"
+          }
+        }
+      }
+    },
     "Discard Marks": {
       "localizations": {
         "it": {
@@ -31,16 +51,6 @@
         }
       }
     },
-    "Kept PDF marks are deleted.": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Le note conservate nei PDF vengono eliminate."
-          }
-        }
-      }
-    },
     "Kept marks stay on this device for 30 days.": {
       "localizations": {
         "it": {
@@ -51,12 +61,102 @@
         }
       }
     },
+    "Kept PDF marks are deleted.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le note conservate nei PDF vengono eliminate."
+          }
+        }
+      }
+    },
     "Message drafts stay here. Kept PDF marks are deleted. Pairing again needs a new link from `shaft web pair`.": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
             "value": "Le bozze dei messaggi restano qui. Le note conservate nei PDF vengono eliminate. Per abbinare di nuovo il dispositivo serve un nuovo link da `shaft web pair`."
+          }
+        }
+      }
+    },
+    "No longer waiting for an answer.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non aspetta più una risposta."
+          }
+        }
+      }
+    },
+    "Not now": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non ora"
+          }
+        }
+      }
+    },
+    "Not signed": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non firmato"
+          }
+        }
+      }
+    },
+    "Not the copy you signed": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non è la copia che hai firmato"
+          }
+        }
+      }
+    },
+    "Open this card on iPhone or iPad to write on it": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apri questa scheda su iPhone o iPad per scrivere sul documento"
+          }
+        }
+      }
+    },
+    "Opens this PDF to write on it": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apre questo PDF per scriverci sopra"
+          }
+        }
+      }
+    },
+    "Page %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pagina %@"
+          }
+        }
+      }
+    },
+    "Pages %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pagine %@"
           }
         }
       }
@@ -91,6 +191,26 @@
         }
       }
     },
+    "Send as Not Signed": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invia come non firmato"
+          }
+        }
+      }
+    },
+    "Send as Signed": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invia come firmato"
+          }
+        }
+      }
+    },
     "Send Back": {
       "localizations": {
         "it": {
@@ -121,22 +241,62 @@
         }
       }
     },
-    "The marks cannot be sent: this device has no place to keep them.": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Impossibile inviare le note: questo dispositivo non ha dove conservarle."
-          }
-        }
-      }
-    },
     "Share Original": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
             "value": "Condividi originale"
+          }
+        }
+      }
+    },
+    "Sign %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Firma %@"
+          }
+        }
+      }
+    },
+    "Sign document": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Firma il documento"
+          }
+        }
+      }
+    },
+    "The copy you signed": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La copia che hai firmato"
+          }
+        }
+      }
+    },
+    "The copy you signed on %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La copia che hai firmato il %@"
+          }
+        }
+      }
+    },
+    "The marks cannot be sent: this device has no place to keep them.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile inviare le note: questo dispositivo non ha dove conservarle."
           }
         }
       }
@@ -217,6 +377,36 @@
           "stringUnit": {
             "state": "translated",
             "value": "Scrivi"
+          }
+        }
+      }
+    },
+    "Write notes": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scrivi note"
+          }
+        }
+      }
+    },
+    "Write notes on %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scrivi note su %@"
+          }
+        }
+      }
+    },
+    "Write on it": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scrivi sul documento"
           }
         }
       }

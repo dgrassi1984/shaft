@@ -86,10 +86,7 @@ struct MailDraftCard: View {
             .background(Color.canvas, in: RoundedRectangle(cornerRadius: Design.Radius.card))
             .disabled(sending)
 
-            ForEach(Array(draft.attachments.enumerated()), id: \.offset) { _, attachment in
-                Label("\(attachment.name) · \(DocsTree.size(attachment.size))", systemImage: "paperclip")
-                    .font(.footnote).foregroundStyle(Color.textSecondary)
-            }
+            MailDraftAttachments(attachments: draft.attachments)
             if draft.formatted {
                 Text("This email has formatting made in Gmail. Changing its text here replaces that formatting with plain text.")
                     .font(.footnote).foregroundStyle(Color.textSecondary)
@@ -305,9 +302,84 @@ struct MailDraftStatus: View {
     }
 
     var body: some View {
+        if draft.attachments.contains(where: { $0.signed != nil }) {
+            MailDraftAttachments(attachments: draft.attachments)
+        }
         Text(status).font(.callout).foregroundStyle(Color.textSecondary)
         if let url = draft.url.flatMap(URL.init(string:)) {
             Link("Open in Gmail", destination: url).font(.callout).foregroundStyle(Color.brand)
         }
+    }
+}
+
+private struct MailDraftAttachments: View {
+    let attachments: [MailDraftFile]
+
+    var body: some View {
+        ForEach(Array(attachments.enumerated()), id: \.offset) { _, attachment in
+            VStack(alignment: .leading, spacing: 2) {
+                Label("\(attachment.name) · \(DocsTree.size(attachment.size))", systemImage: "paperclip")
+                    .font(.footnote).foregroundStyle(Color.textSecondary)
+                if let signed = attachment.signed {
+                    signedStatus(signed)
+                        .padding(.leading, Design.Space.s16)
+                }
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    @ViewBuilder
+    private func signedStatus(_ signed: MailDraftFile.Signed) -> some View {
+        switch signed.state {
+        case "signed":
+            if let date = Self.signedDate(signed.at) {
+                Label {
+                    Text("The copy you signed on \(date)", tableName: "PDFMarks")
+                } icon: {
+                    Image(systemName: "checkmark.circle.fill").accessibilityHidden(true)
+                }
+                .font(.footnote).foregroundStyle(Color.textSecondary)
+            } else {
+                Label {
+                    Text("The copy you signed", tableName: "PDFMarks")
+                } icon: {
+                    Image(systemName: "checkmark.circle.fill").accessibilityHidden(true)
+                }
+                .font(.footnote).foregroundStyle(Color.textSecondary)
+            }
+        case "changed":
+            Label {
+                Text("Not the copy you signed", tableName: "PDFMarks")
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill").accessibilityHidden(true)
+            }
+            .font(.footnote).foregroundStyle(Color.warning)
+        case "unsigned":
+            Text("Not signed", tableName: "PDFMarks")
+                .font(.footnote).foregroundStyle(Color.textSecondary)
+        default:
+            if !signed.state.isEmpty {
+                Text(verbatim: signed.state)
+                    .font(.footnote).foregroundStyle(Color.textSecondary)
+            }
+        }
+    }
+
+    private static func signedDate(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        if let stamped = SHAFTJSON.parseStamp(raw) {
+            return stamped.formatted(date: .abbreviated, time: .omitted)
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        for format in ["yyyy-MM-dd'T'HH:mm:ss.SSSSSS", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd"] {
+            formatter.dateFormat = format
+            if let date = formatter.date(from: raw) {
+                return date.formatted(date: .abbreviated, time: .omitted)
+            }
+        }
+        return String(raw.prefix(10))
     }
 }

@@ -1,6 +1,8 @@
 """Choice validation and durable operator answers, keyed by the delivered question file."""
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import threading
@@ -69,6 +71,15 @@ def reply_text(question: dict, answer: dict) -> str:
 
 
 _cache: tuple[tuple, dict] | None = None
+
+
+@contextlib.contextmanager
+def lock():
+    """Held while a card is answered or withdrawn. Taken before an instance's or a chat's lock."""
+    core.SUP_DIR.mkdir(parents=True, exist_ok=True)
+    with (core.SUP_DIR / "question-answers.lock").open("a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
 
 
 def answers() -> dict:

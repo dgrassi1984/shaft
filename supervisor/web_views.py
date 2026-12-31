@@ -2251,16 +2251,24 @@ def _seen_attrs(name: str, key: str | None, attr: str, ts: str) -> Html:
              k=h(' data-seen-key="{k}"', k=key) if key else Html(""))
 
 
+def _mail_attachments(md: dict) -> Html:
+    def line(a):
+        state = a.get("signed") or {}
+        label = {"signed": "the copy you signed on " + str(state.get("at", ""))[:10],
+                 "changed": "not the copy you signed", "unsigned": "not signed"}.get(state.get("state"))
+        return h('<li>{name} <span class="dim">({size}){label}</span></li>',
+                 name=a["name"], size=size_label(int(a["size"])), label=h(' · {label}', label=label) if label else "")
+    items = join(line(a) for a in md.get("attachments") or [])
+    return h('<div class="mail-attachments"><span class="dim">Attachments</span><ul>{items}</ul></div>',
+             items=items) if items else Html("")
+
+
 def _mail_editor(name: str, file: str, md: dict) -> Html:
     sender = md.get("from") or md.get("account") or ""
     from_line = h('<p class="dim mail-from">From {sender}</p>', sender=sender) if sender else Html("")
     formatted = (h('<p class="warn mail-formatted">This email has formatting made in Gmail. '
                    'Changing its text here replaces that formatting with plain text.</p>')
                  if md.get("formatted") else Html(""))
-    atts = join(h('<li>{name} <span class="dim">({size})</span></li>',
-                  name=a["name"], size=size_label(int(a["size"]))) for a in md.get("attachments") or [])
-    att_block = h('<div class="mail-attachments"><span class="dim">Attachments</span><ul>{atts}</ul></div>',
-                  atts=atts) if atts else Html("")
     url = md.get("url")
     gmail_link = (h('<p class="mail-link"><a href="{url}" target="_blank" rel="noopener">Open in Gmail</a></p>',
                     url=url)
@@ -2286,7 +2294,7 @@ def _mail_editor(name: str, file: str, md: dict) -> Html:
         to=md.get("to") or "", cc=md.get("cc") or "", bcc=md.get("bcc") or "",
         subject=md.get("subject") or "", formatted=formatted,
         max=md.get("max") or 50000, text=md.get("text") or "",
-        att_block=att_block, gmail_link=gmail_link)
+        att_block=_mail_attachments(md), gmail_link=gmail_link)
 
 
 def _mail_settled(md: dict, other: str | None = None) -> Html:
@@ -2302,8 +2310,8 @@ def _mail_settled(md: dict, other: str | None = None) -> Html:
             h('<p class="dim">Subject: {v}</p>', v=md["subject"]) if md.get("subject") else Html(""),
         ])
         body = h('<p class="question-edited">{text}</p>', text=md["text"]) if md.get("text") else Html("")
-        return h('<div class="question-mail-settled"><p class="question-answer">{line}</p>{meta}{body}{other}</div>',
-                 line=line, meta=meta, body=body, other=other_html)
+        return h('<div class="question-mail-settled"><p class="question-answer">{line}</p>{meta}{body}{atts}{other}</div>',
+                 line=line, meta=meta, body=body, atts=_mail_attachments(md), other=other_html)
     labels = {
         "gone": "No longer in Gmail's Drafts.",
         "replaced": "Replaced by a newer draft.",
@@ -2314,9 +2322,10 @@ def _mail_settled(md: dict, other: str | None = None) -> Html:
         gmail_link = (h(' <a href="{url}" target="_blank" rel="noopener">Open in Gmail</a>', url=url)
                       if state == "discarded" and isinstance(url, str) and url.startswith(("https://", "http://"))
                       else Html(""))
-        return h('<p class="dim question-answer">{label}{link}</p>{other}',
-                 label=label, link=gmail_link, other=other_html)
-    return h('<p class="dim question-answer">No longer waiting for an answer.</p>{other}', other=other_html)
+        return h('<p class="dim question-answer">{label}{link}</p>{atts}{other}',
+                 label=label, link=gmail_link, atts=_mail_attachments(md), other=other_html)
+    return h('<p class="dim question-answer">No longer waiting for an answer.</p>{atts}{other}',
+             atts=_mail_attachments(md), other=other_html)
 
 
 def _doc_diff(before: str, after: str) -> tuple[Html, Html]:
@@ -2361,11 +2370,27 @@ def _doc_card(doc: dict) -> Html:
              if doc["said"] else Html(""))
 
 
+def _file_card(request: dict, it: dict) -> Html:
+    atts = it["attachments"]
+    idx = request["url_index"]
+    name = request["name"]
+    link = h('<a href="{url}" download>{name}</a>', url=file_url(atts[idx]["path"]), name=name) \
+        if idx < len(atts) else esc(name)
+    return h('<div class="question-doc"><p><strong>{link}</strong></p><p>{ask}</p>{note}<p>Pages: {pages}</p>'
+             '<p class="question-answer">{status}</p></div>',
+             link=link, ask="Please sign it." if request["purpose"] == "signature" else "Please write your notes on it.",
+             note=h('<p>{note}</p>', note=request["note"]) if request["note"] else Html(""),
+             pages=", ".join(map(str, request["pages"])) or "Any page",
+             status=request["said"] or ("Open it in the SHAFT app on iPhone or iPad to write on it."
+                                        if it.get("open") else "No longer waiting for an answer."))
+
+
 def _question_card(name: str, cid: str, it: dict) -> Html:
     choices = it.get("choices")
     doc = it.get("doc_edit")
-    doc_card = _doc_card(doc) if doc else Html("")
-    if not choices or doc and doc["state"] != "pending":
+    request = it.get("file_request")
+    doc_card = _doc_card(doc) if doc else _file_card(request, it) if request else Html("")
+    if not choices or doc and doc["state"] != "pending" or request and not it.get("open"):
         return doc_card
     mail_draft = it.get("mail_draft")
     if mail_draft and mail_draft.get("state") != "pending":
@@ -2385,7 +2410,7 @@ def _question_card(name: str, cid: str, it: dict) -> Html:
                      field="picked[]" if choices["multiple"] else "picked", i=i, label=option["label"],
                      detail=h('<span class="dim question-detail">{t}</span>', t=option["detail"])
                      if option.get("detail") else Html(""))
-                   for i, option in enumerate(choices["options"]))
+                   for i, option in enumerate(choices["options"]) if not request or i == 1)
     editor = Html("")
     if mail_draft:
         editor = _mail_editor(name, it["file"], mail_draft)
@@ -2450,15 +2475,18 @@ def _message_item(name: str, it: dict, archived: bool, key: str | None = None, g
               h(' <a class="laterchip reply-chip" href="/i/{n}/chat?id={c}" title="It answers this archived thread">re: «{t}»</a>',
                 n=q(name), c=it["re"]["cid"], t=it["re"]["title"]) if it.get("re") else Html(""))
     doc = it.get("doc_edit")     # its card says it all: the text is the same change for clients that draw no card
+    request = it.get("file_request")
     raw = ": ".join(filter(None, (doc["title"], doc["note"]))) if doc else it["text"]
-    decision = _decision_button(name, key or "", gid) if it["text"] and not doc and gid and key and key != "from" else Html("")
+    reply = (Html("") if request else h('<button type="button" class="reply small icon" data-reply-message="{identity}" '
+                                        'title="Reply to the message" aria-label="Reply to the message">{icon}</button>',
+                                        identity=it["file"], icon=ICONS["reply"]))
+    decision = _decision_button(name, key or "", gid) if it["text"] and not (doc or request) and gid and key and key != "from" else Html("")
     return h('<div class="turn sent" data-k="{key}" data-raw="{raw}"{at}{receipt}><div class="who">{n} sent you '
              '{what}{origin} <span class="dim">{ts}</span></div><div class="receipt-text">{t}</div>{question}'
-             '<div class="atts">{a}</div><div class="sentactions"><button type="button" '
-             'class="reply small icon" data-reply-message="{identity}" title="Reply to the message" '
-             'aria-label="Reply to the message">{reply}</button>{decision}{feedback}{read}</div></div>',
+             '<div class="atts">{a}</div><div class="sentactions">{reply}{decision}{feedback}{read}</div></div>',
              key=it["key"], n=name, raw=raw, what=what,
-             ts=_turn_time(it["ts"]), identity=it["file"], reply=ICONS["reply"], decision=decision, t=Html("") if doc else markdown(it["text"]), a=atts,
+             ts=_turn_time(it["ts"]), reply=reply, decision=decision,
+             t=Html("") if doc or request else markdown(it["text"]), a=Html("") if request else atts,
              origin=origin, question=_question_card(name, key or "from", it), read=_receipt_button(it),
              receipt=_receipt_attrs(name, {"file": it["file"]}),
              feedback=_thumbs(name, {"kind": "message", "file": it["file"]}, it["rating"]),

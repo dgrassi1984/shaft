@@ -941,10 +941,11 @@ def interject_api(name: str, messages: list[dict]) -> bool:
 
 
 def answer_question(name: str, message_id: int | None) -> None:
-    """A reply to the bot message that carried an instance's question answers it in the operator inbox too."""
+    """A reply to the bot message that carried an instance's question answers it in the operator inbox too.
+    Not a request for a file: words never answer one."""
     from . import messages
     q = (load().get("questions") or {}).get(f"{name}:{message_id}")
-    if not q:
+    if not q or messages._asks_file(name, q):
         return
     path = messages.OPERATOR_INBOX / q
     if path.exists():

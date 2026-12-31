@@ -714,7 +714,7 @@ def draft_fields(raw: bytes) -> dict:
         if _inline_image(part):
             continue
         data = draft_attachment_data(part)
-        files.append({"name": draft_attachment_name(part), "size": len(data)})
+        files.append({"name": draft_attachment_name(part), "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
     return {**{k: _shown_addresses(msg, k) for k in ("from", "to", "cc", "bcc")},
             "subject": " ".join(str(msg.get("subject") or "").split()),
             "text": text.replace("\r\n", "\n").replace("\r", "\n").strip(),

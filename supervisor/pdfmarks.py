@@ -62,17 +62,21 @@ def _run(args: list[str], scratch: Path) -> int:
                                "TMPDIR": str(scratch), "UV_CACHE_DIR": str(scratch / "uv-cache")}).returncode
 
 
-def _setup(scratch: Path) -> Path:
+def _setup(scratch: Path, *, install: bool = True) -> Path:
     home = core.SUP_DIR / "pdf"
     venv = home / "venv"
     python = venv / "bin" / "python"
+    version = PYMUPDF_PACKAGE.split("==")[1]
+    probe = [str(python), "-I", "-B", "-c", "import pymupdf; from importlib.metadata import version; "
+             f"raise SystemExit(version('pymupdf') not in ({version!r}, {version + '.0'!r}))"]
+    if not install:
+        if python.exists() and not _run(probe, scratch):
+            return python
+        raise Unavailable("The PDF worker must already be installed for a replay.")
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     home.chmod(0o700)
     with (home / "setup.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        version = PYMUPDF_PACKAGE.split("==")[1]
-        probe = [str(python), "-I", "-c", "import pymupdf; from importlib.metadata import version; "
-                 f"raise SystemExit(version('pymupdf') not in ({version!r}, {version + '.0'!r}))"]
         if python.exists() and not _run(probe, scratch):
             return python
         try:
@@ -87,19 +91,19 @@ def _setup(scratch: Path) -> Path:
 
 
 @contextmanager
-def compose(original: bytes, count: int, marks: dict[int, bytes]):
-    """Yield the marked PDF, temporary picture paths, and its save mode."""
+def _worker(original: bytes, mode: str, marks: dict[int, bytes], *, install: bool = True):
     with tempfile.TemporaryDirectory(prefix="shaft-pdf-") as tmp:
         scratch = Path(tmp)
         try:
-            python = _setup(scratch)
+            python = _setup(scratch, install=install)
         except (OSError, subprocess.TimeoutExpired) as e:
             raise Unavailable(f"The SHAFT server could not set up its PDF worker: {e}.") from None
         (scratch / "original.pdf").write_bytes(original)
         for number, png in marks.items():
             (scratch / f"mark-{number}.png").write_bytes(png)
         try:
-            if _run([str(python), "-I", str(WORKER), str(count), str(messages.ATTACH_MAX_BYTES)], scratch):
+            limit = MAX_PAGES if mode == "check" else messages.ATTACH_MAX_BYTES
+            if _run([str(python), "-I", "-B", str(WORKER), mode, str(limit)], scratch):
                 raise Unavailable("The PDF worker could not start or stopped unexpectedly on the SHAFT server.")
         except subprocess.TimeoutExpired:
             raise Unavailable(f"The PDF worker took longer than {TIMEOUT} seconds.") from None
@@ -112,6 +116,19 @@ def compose(original: bytes, count: int, marks: dict[int, bytes]):
             raise Unavailable("The PDF worker did not report a result.") from None
         if error := {"bad_marks": BadMarks, "unreadable": Unreadable, "too_large": TooLarge}.get(answer["status"]):
             raise error(answer["message"])
+        yield scratch, answer
+
+
+def check(original: bytes, *, replay: bool = False) -> int:
+    """Return the number of pages of a PDF that can be opened for marking."""
+    with _worker(original, "check", {}, install=not replay) as (_, answer):
+        return answer["page_count"]
+
+
+@contextmanager
+def compose(original: bytes, count: int, marks: dict[int, bytes]):
+    """Yield the marked PDF, temporary picture paths, and its save mode."""
+    with _worker(original, str(count), marks) as (scratch, answer):
         path = scratch / "marked.pdf"
         pictures = [(p, scratch / f"page-{p:03d}.png") for p in sorted(marks)]
         if path.stat().st_size > messages.ATTACH_MAX_BYTES:

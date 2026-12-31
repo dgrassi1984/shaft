@@ -972,8 +972,26 @@ public struct MessageDraft: Codable, Sendable, Equatable {
 }
 
 public struct MailDraftFile: Codable, Sendable, Equatable {
+    public struct Signed: Codable, Sendable, Equatable {
+        /// `"signed"`, `"changed"` or `"unsigned"`; kept as a string so unfamiliar values still decode.
+        public var state: String
+        public var at: String?
+
+        public init(state: String, at: String? = nil) {
+            self.state = state
+            self.at = at
+        }
+    }
+
     public var name: String
     public var size: Int
+    public var signed: Signed?
+
+    public init(name: String, size: Int, signed: Signed? = nil) {
+        self.name = name
+        self.size = size
+        self.signed = signed
+    }
 }
 
 public struct MailDraft: Codable, Sendable, Equatable {
@@ -1020,13 +1038,14 @@ public struct SentItem: Codable, Sendable, Equatable {
     public var draft: MessageDraft?
     public var mailDraft: MailDraft?
     public var docEdit: DocEdit?
+    public var fileRequest: FileRequest?
     public var answer: ChoiceAnswer?
     public var open: Bool
     public var reactions: [Reaction]
 
     private enum CodingKeys: String, CodingKey {
         case key, file, ts, kind, fromCycle, re, read, text, attachments, rating, choices, draft, mailDraft,
-             docEdit, answer, open, reactions, receipt
+             docEdit, fileRequest, answer, open, reactions, receipt
     }
 
     /// Older servers omit thread links and structured questions. Missing `open` means false.
@@ -1046,6 +1065,7 @@ public struct SentItem: Codable, Sendable, Equatable {
         draft = try container.decodeIfPresent(MessageDraft.self, forKey: .draft)
         mailDraft = try container.decodeIfPresent(MailDraft.self, forKey: .mailDraft)
         docEdit = try container.decodeIfPresent(DocEdit.self, forKey: .docEdit)
+        fileRequest = try container.decodeIfPresent(FileRequest.self, forKey: .fileRequest)
         answer = try container.decodeIfPresent(ChoiceAnswer.self, forKey: .answer)
         open = try container.decodeIfPresent(Bool.self, forKey: .open) ?? false
         receipt = try? container.decodeIfPresent(MessageRead.self, forKey: .receipt)
@@ -1283,6 +1303,14 @@ public struct SendResponse: Codable, Sendable, Equatable {
     public var said: String
     public var chat: String?
     public var file: String?
+    public var answer: ChoiceAnswer?
+
+    public init(said: String, chat: String? = nil, file: String? = nil, answer: ChoiceAnswer? = nil) {
+        self.said = said
+        self.chat = chat
+        self.file = file
+        self.answer = answer
+    }
 }
 
 /// `{"said": str}`: most actions' answer.
