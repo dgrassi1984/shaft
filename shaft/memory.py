@@ -40,10 +40,13 @@ STOP = set("the and for that this with you are was have not but from they his he
            "di che il la le lo gli una per con non sono del della".split())
 CHUNK = 900
 HIT_CHARS = 1200     # how much of a passage a search shows: a piece of a long message is never longer
+# How a message begins that a page of mine proposed and the operator sent: its words are the page's (the supervisor's
+# page_message.HEAD).
+PAGE_WROTE = "[The operator pressed a button on the page of "
 INDEX = Path(".tmp") / "memory-index.json"   # derived from my memory; rebuilt if missing
 BINARY_INDEX = INDEX.with_suffix(".bin")
 CORPUS_CACHE = Path(".tmp/memory-corpus")
-CORPUS_FORMAT = 3     # what the cached passages of a file are made of: another number makes them again
+CORPUS_FORMAT = 4     # what the cached passages of a file are made of: another number makes them again
 _VECTOR_RECORD = struct.Struct("<20sI")  # SHA1 bytes, number of native float32 values
 RRF_K = 60                                    # reciprocal rank fusion constant (the usual 60)
 semantic_error = ""                           # why the last search was words-only, if it was
@@ -258,6 +261,8 @@ def _file_docs(root: Path, path: Path, verdicts: dict, rows: list[dict]) -> list
         for rec in rows:
             if rec.get("kind") == "talk" and rec.get("content"):
                 who = (rec.get("speaker") or "the operator") if rec.get("role") == "user" else "me"
+                if who == "the operator" and rec["content"].startswith(PAGE_WROTE):   # every piece says so, not the first
+                    who = "a page of mine, sent by the operator"
                 docs += [(f"conversation {rec.get('ts', '')} ({who})", piece) for piece in _pieces(rec["content"])]
             elif rec.get("kind") == "live":
                 # Never re-index finish.what_happened or finish.learned: my prose can repeat confabulation.
