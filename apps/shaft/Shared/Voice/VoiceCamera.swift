@@ -249,7 +249,7 @@ struct VoiceCameraView: View {
                                 .lineLimit(3)
                                 .multilineTextAlignment(.center)
                                 .padding(10)
-                                .background(.black, in: RoundedRectangle(cornerRadius: 12))
+                                .background(.black, in: RoundedRectangle(cornerRadius: Design.Radius.card))
                                 .padding(8)
                                 .accessibilityAddTraits(.isHeader)
                                 .accessibilityFocused($instructionFocused)
