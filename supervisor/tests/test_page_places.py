@@ -227,7 +227,7 @@ class PagePlacesTest(test_app_api.AppTest):
 
 class PageScriptTest(unittest.TestCase):
     def test_every_page_but_a_deck_has_the_script_before_the_selections(self):
-        self.assertIn("window.shaftPlaces", artifacts.PLACES_JS)
+        self.assertIn("defineProperty(window, 'shaftPlaces'", artifacts.PLACES_JS)
         self.assertNotIn("</script", artifacts.PLACES_JS)
         for never in ("fetch(", "XMLHttpRequest", "postMessage", "localStorage", "innerHTML"):
             self.assertNotIn(never, artifacts.PLACES_JS)
@@ -248,7 +248,7 @@ class PageScriptTest(unittest.TestCase):
           el('PRE', text('a  b\\n c')),
           el('P', drawn('block', el('SPAN', text('Paid'))), drawn('block', el('SPAN', text('monthly'))),
              el('B', text('in')), el('I', text('line'))))};
-        """ + artifacts.PLACES_JS + "\nconsole.log(JSON.stringify(shaftPlaces.read()));"
+        """ + artifacts.PLACES_JS + "\nshaftPlaces = {read: () => 0};      // a page's own script cannot replace it\nconsole.log(JSON.stringify(shaftPlaces.read()));"
         out = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=NODE_TIMEOUT_S)
         self.assertEqual(out.returncode, 0, out.stderr)
         told = json.loads(out.stdout)

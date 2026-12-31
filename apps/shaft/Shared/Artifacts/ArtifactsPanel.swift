@@ -810,8 +810,12 @@ struct ArtifactComments: View {
             if let thread = now.thread ?? screen?.openThread, now.ids.contains(thread) {
                 expanded = true
                 scrollTo = thread
-                if let anchor = threads.first(where: { $0.id == thread })?.anchor, let slide = anchor.slide {
-                    deck?.jump = DeckJump(slide: slide, el: anchor.el)       // and the deck on what it is about
+                if let anchor = threads.first(where: { $0.id == thread })?.anchor {        // and the page on what it is about
+                    if let slide = anchor.slide {
+                        deck?.jump = DeckJump(slide: slide, el: anchor.el)
+                    } else if let page, page.kind == "page", anchor.isPageText {
+                        deck?.pagePlaces?.reveal(thread, slug: page.slug, version: page.version)
+                    }
                 }
                 if now.thread != nil { openThread?.wrappedValue = nil } else { screen?.openThread = nil }
             }
@@ -847,7 +851,8 @@ struct ArtifactComments: View {
 
     private func jumpAction(_ thread: CommentThread, on page: ArtifactPage) -> (() -> Void)? {
         guard let anchor = thread.anchor, let deck else { return nil }
-        if page.kind == "page", anchor.isPageText, let places = deck.pagePlaces {
+        if page.kind == "page", anchor.isPageText {
+            guard thread.state == "open", case .found = thread.place, let places = deck.pagePlaces else { return nil }
             let slug = page.slug, version = page.version
             return { places.reveal(thread.id, slug: slug, version: version) }
         }

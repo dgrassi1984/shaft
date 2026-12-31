@@ -130,7 +130,6 @@ final class PagePlaces: ArtifactPagePlaces {
         readTask = Task { [weak self, load] in
             guard let self, let snapshot = await read(load), isCurrent(load), !decorations.isEmpty,
                   force || lastText?.utf16.elementsEqual(snapshot.text.utf16) != true else { return }
-            lastText = snapshot.text
             reportTask?.cancel()
             reportTask = Task { [weak self] in
                 _ = await self?.report(snapshot, load: load)
@@ -151,7 +150,7 @@ final class PagePlaces: ArtifactPagePlaces {
     }
 
     private func reveal(_ id: String, load: UUID) async {
-        guard isCurrent(load), let key, let store else { return }
+        guard isCurrent(load) else { return }
         defer {
             if isCurrent(load) {
                 revealTask = nil
@@ -165,11 +164,10 @@ final class PagePlaces: ArtifactPagePlaces {
         guard isCurrent(load) else { return }
         readTask?.cancel()
         reportTask?.cancel()
-        if let snapshot = await read(load), isCurrent(load) {
-            lastText = snapshot.text
-            if await report(snapshot, load: load), isCurrent(load), await revealTarget(id) { return }
+        // The page drew itself again since: what the supervisor answers for its text now is what the card says
+        if let snapshot = await read(load), await report(snapshot, load: load), isCurrent(load) {
+            _ = await revealTarget(id)
         }
-        if isCurrent(load) { store.markPlaceMissing(thread: id, slug: key.slug, version: key.version) }
     }
 
     private func revealTarget(_ id: String) async -> Bool {
@@ -199,7 +197,9 @@ final class PagePlaces: ArtifactPagePlaces {
 
     private func report(_ snapshot: Snapshot, load: UUID) async -> Bool {
         guard isCurrent(load), let key, let store else { return false }
-        return await store.reportPlaces(slug: key.slug, version: key.version, text: snapshot.text, marks: snapshot.marks)
+        let told = await store.reportPlaces(slug: key.slug, version: key.version, text: snapshot.text, marks: snapshot.marks)
+        if told, isCurrent(load) { lastText = snapshot.text }        // one that failed is sent again
+        return told
     }
 
     private static func snapshot(_ value: Any?) -> Snapshot? {

@@ -271,16 +271,6 @@ public final class ArtifactsStore: CommentWriting {
         return true
     }
 
-    public func markPlaceMissing(thread id: String, slug: String, version: String) {
-        guard var page = open, page.kind == "page", page.slug == slug, page.version == version,
-              let index = page.threads.firstIndex(where: { $0.id == id && $0.anchor?.isPageText == true }) else { return }
-        pagePlaces.updateValue(nil, forKey: id)
-        if page.threads[index].place != .missing {
-            page.threads[index].place = .missing
-            open = page
-        }
-    }
-
     private func clearPlaces() {
         pagePlaces = [:]
         serverPlaces = [:]

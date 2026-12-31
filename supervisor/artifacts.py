@@ -314,7 +314,7 @@ PLACES_JS = r"""(() => {
     }
 
     const drawn = () => typeof Highlight === 'function' && window.CSS && CSS.highlights;
-    let places = [], watch = null, waiting = 0, flashing = 0;
+    let places = [], watch = null, waiting = 0, flashing = 0, cost = 0;
     function style() {
         if (document.getElementById('shaft-places')) return;
         const el = document.createElement('style');
@@ -325,22 +325,24 @@ PLACES_JS = r"""(() => {
         document.head.append(el);
     }
     function paint() {
+        waiting = 0;
         if (!drawn()) return;
-        const page = places.length ? walk() : null, sure = [], near = [];
+        const began = performance.now(), page = places.length ? walk() : null, sure = [], near = [];
         for (const place of places) {
             const at = locate(page, place);
             if (at) (place.loose ? near : sure).push(...ranges(page, at));
         }
         CSS.highlights.set('shaft-comment', new Highlight(...sure));
         CSS.highlights.set('shaft-comment-near', new Highlight(...near));
+        cost = performance.now() - began;
     }
     function show(list) {
         places = list;
         if (places.length) style();
         if (places.length && !watch && document.body) {           // a page that draws itself again loses its marks
             watch = new MutationObserver(() => {
-                clearTimeout(waiting);
-                waiting = setTimeout(paint, 300);
+                // not put off by the next change, for a page that never stops; and at most a twentieth of the time
+                waiting = waiting || setTimeout(paint, Math.max(300, cost * 20));
             });
             watch.observe(document.body, {childList: true, characterData: true, subtree: true});
         } else if (!places.length && watch) {
@@ -364,7 +366,8 @@ PLACES_JS = r"""(() => {
         }
         return true;
     }
-    window.shaftPlaces = Object.freeze({read, anchor, show, reveal});
+    // The app calls it by this name: a page's own script cannot put another in its place
+    Object.defineProperty(window, 'shaftPlaces', {value: Object.freeze({read, anchor, show, reveal})});
 })();"""
 
 
