@@ -1756,6 +1756,7 @@ class Broker:
         self._urgent_notes_lock = threading.Lock()
         self.idle_declared = False             # nothing_to_do was honoured in this run (idle.py)
         self.talk_id: str | None = None         # the conversation this run replies in (runner._conversation)
+        self.page_reply = False                # what this reply answers was written by a page (reply_in, new_reply)
         self.live_voice = False                # set by runner.Warm; off again once the faster tier fails (_channel_slower)
         self.turn = secrets.token_hex(8)        # this reply: a warm session draws a new one per reply (gchat_send)
         self.model_allowed = True              # False: /llm refuses (a scheduled job is a script)
@@ -1812,6 +1813,12 @@ class Broker:
         self.network = network       # False: its proxy refuses everything (the battery keeps its exams offline)
         self.egress = self._make_egress()
 
+    def reply_in(self, talk_id: str | None) -> None:
+        """The conversation this run replies in. Whether a page wrote what it answers is settled now: after a Stop the
+        chat can go on to the operator's next message while this run is still ending."""
+        self.talk_id, self.page_reply = talk_id, False
+        self.page_reply = self._only_a_page_asked()
+
     def new_reply(self, retry_plan: bool = False) -> None:
         """Another reply of a process kept between replies (runner.Warm): it has a run's limits and starts with nothing
         read, as one in a process of its own. Without this a long spoken conversation had one reply's 30 mail calls and
@@ -1826,6 +1833,7 @@ class Broker:
                      self.drive_domains, self.browser_reads):
             kept.clear()
         self.turn = secrets.token_hex(8)         # a new operator turn: a draft of an earlier one may be sent
+        self.reply_in(self.talk_id)
         if retry_plan and self.channel_down is not None:
             with self._channel_lock:
                 failed, self.channel, self.channel_down = self.channel, None, None
@@ -3616,7 +3624,7 @@ class Broker:
 
         now = [t for i, t in enumerate(turns) if i >= clear and (i > last or (i in answered and t.get("after") == last))]
         # A reply to what a page proposed rests on no words of his, even ones that reached it (page_message.py).
-        own = [] if any(t.get("page") for t in now) else [
+        own = [] if self.page_reply or any(t.get("page") for t in now) else [
             t for t in now if superseded.is_his(t) and superseded.lines(t["shown"], False)]
         if require_words and not own:
             raise PermissionError("the operator has written no words of his own in this reply")
@@ -3626,6 +3634,8 @@ class Broker:
         """This reply answers a message a page proposed: no permission that rests on the operator's asking holds
         (page_message.py), whatever else he writes meanwhile: that waits for a reply of its own (web_chat._send)."""
         from . import web_chat
+        if self.page_reply:
+            return True
         if not self.talk_id or not (cid := self._own_thread()):
             return False
         chat = web_chat.load(cid)

@@ -571,6 +571,16 @@ class OwnWordsTest(test_browser_act.ActCase):
         self.answer(request, {"facts": test_browser_act.facts(label="Buy now"), "digest": "digest"})
         self.assertIn("Nothing has been done", str(future.result(20)))     # still on his card, as always
 
+    def test_a_stopped_reply_to_a_page_does_not_borrow_his_next_message(self):
+        """After Stop the chat goes on to his next message while the stopped run is still ending."""
+        broker = self.with_turns(user("Send the draft", page=True))
+        broker.reply_in(broker.talk_id)
+        web_chat.load.return_value["turns"] += [self.DONE, user("hurry up please")]
+        self.refused(broker)
+        self.assertEqual(broker._request_turns("browser_act", require_words=False)[2], [])
+        broker.new_reply()                                   # a kept process's next reply answers him
+        self.assertFalse(broker._only_a_page_asked())
+
     def test_no_order_and_no_chat_message(self):
         """Not even when words of his that have nothing to do with it reached the same reply."""
         for more in ((), (user("hurry up please", interjected=True),)):
