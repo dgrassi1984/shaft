@@ -52,9 +52,11 @@ whatever `Host` it names, and must pass all three checks as above. Such a device
 ### 1.3 Requests
 
 - **Bodies.** `POST` bodies are JSON (`Content-Type: application/json`). Chat send uses `multipart/form-data` for
-  attachments. Meeting chunk uploads use `PUT` with `application/octet-stream` (§20.2).
+  attachments. Photo originals use `PUT` with `image/jpeg` (§6). Meeting chunk uploads use `PUT` with
+  `application/octet-stream` (§20.2).
 - **Size.** Chat send admits `ATTACH_MAX_TOTAL + 1_000_000` bytes. The meeting chunk route admits 8,454,144 bytes at
-  the HTTP gate and accepts up to 8,388,608 bytes of audio per chunk. All other bodies are limited to 1,000,000 bytes.
+  the HTTP gate and accepts up to 8,388,608 bytes of audio per chunk. A photo original admits 20 MiB.
+  The default body limit is 1,000,000 bytes.
   The server returns `413 too_large` before reading a body over its limit.
 - **Names:** `<n>` is an instance name (`[A-Za-z0-9_-]+`, one of `instance_names()`), `<cid>` a web chat id
   (`web-` + 16 hex). An unknown one, or a chat of another instance: `404 not_found`.
@@ -647,6 +649,7 @@ Mac's clock was set back between them; the other items go among them by time.
 | `ts` | timestamp | |
 | `text` | str | what the operator wrote (`shown`), `""` for a turn that is only a comment or a document edit. Not Markdown: lines starting `> ` are a quote block, a fenced code block (```) is code, the rest is plain text with its line breaks (`web_views._my_text`) |
 | `mid` | str or null | its message id |
+| `page` | object | absent unless an artifact's page wrote `text` and the operator sent it (§10.8.1a): `{slug, title}`. The app says so on the message |
 | `interjected` | bool | sent while a reply ran ("· during its reply") |
 | `via` | str or null | `"voice"`: spoken and transcribed on the device (sent with `voice=1`, §6; the HTML says "· spoken"), so it may hold recognition errors; null: typed |
 | `attachments` | list | files sent with it: `{name, bytes, image, text, url}` (below) |
@@ -869,6 +872,7 @@ or `watch_mids` if it combines queued Watch messages.
 |---|---|---|
 | `key` | str | `queue-<mid>` |
 | `mid` | str | |
+| `page` | object | as on a sent message; such a message has no Edit |
 | `text` | str | as `user.text` |
 | `edited` | str or null | when the operator last edited it |
 | `model` | object | optional: `{model, name, effort, once?}` when this queued message will run on a picked model (for example, a message sent for another model while a reply runs); absent for the instance's own model |
@@ -1187,6 +1191,20 @@ These links have no grade, probation or reward consumers.
 // mode=now, text="Rerun it", quotes=[{"quote":"Should the nightly report keep the per-account lines?","answer":"Yes","doc":""}]
 {"said": "sent to example · answers its question", "chat": "web-3f9a1c0d7e2b4a65", "file": null}
 ```
+
+### `PUT /app/v1/chat/<n>/photo-original?mid=<message id>&j=<file index>`
+
+In Talk, the app sends a light copy of a photo with the message so the instance can reply while the full photo
+uploads. After `/send` succeeds, upload the original as raw bytes with `Content-Type: image/jpeg` and the usual
+app headers. Use the send's `mid` and the zero-based index `j` in that message's file parts. The limit is 20 MiB.
+
+The response is `200 {"stored": true}`. A repeat keeps the first copy. The original goes in `original/` beside
+the light copy with the same filename. The chat continues to show one attachment with the light copy's size.
+The same lookup works for queued, live, archived and next-cycle messages.
+
+`400 bad_request` means an invalid `mid` or `j`, bytes without a JPEG, PNG, WebP or GIF signature, or a light
+copy that is not an image. `404 not_found` means the server cannot identify that file for the instance or the
+light copy is unavailable. The app can give up on that upload. `413 too_large` means the upload exceeds the limit.
 
 ### 6.1 `GET /app/v1/chat/<n>/stream` — the reply as it streams
 
@@ -2050,11 +2068,35 @@ the app adds which artifact it shows and calls this route, and answers the page 
 text, handed over as it came) or refuses with the error's message. In the web UI the page posts the same message, with
 an `id`, to its frame parent, which answers `{shaft: "state-reply", id, json}` or `{shaft: "state-reply", id, error}`.
 
-`GET ?slug=<slug>` answers `{slug, json}`. `POST {"slug", "op": "set", "key", "json"}` keeps the value; `POST {"slug",
+`GET ?slug=<slug>` answers `{slug, json, rev}`; `rev` is a digest of `json` (§10.8.1a; absent from an older server). `POST {"slug", "op": "set", "key", "json"}` keeps the value; `POST {"slug",
 "op": "remove", "key"}` drops the key; both answer the state after it, as `GET` does. A key is 1–128 characters with no
 control characters; at most 256 keys and 256 KB in all. `400 bad_request` for a bad slug, op, key or value, or a state
 over the limits; `404 not_found` when there is no such artifact; `409 refused` for a deck, a Word artifact, or a `state.json` that is not
 one JSON object (the instance can write it too: it is never read as empty and overwritten).
+
+### 10.8.1a `POST /app/v1/artifacts/<n>/message`
+
+A message the page proposed with `SHAFT.propose(text)`, once the operator pressed Send. The page only proposes: it calls
+the reply handler `shaftPropose` (main frame only) with `{shaft: "propose", text}`, answered `{sent: true}` when he sent
+it, `{sent: false}` when he closed the sheet, or refused with an error's message. In the web UI it posts the same message
+with an `id` to its frame parent, which answers `{shaft: "propose-reply", id, sent}` or `{…, id, error}`.
+
+The host shows the exact text in a sheet outside the page, always, where he can change it. It takes a proposal only just
+after a real touch on the page, one sheet at a time, with a pause after each. The native apps use one touch per proposal.
+The browser requires active user activation in the frame parent. The page must also be in sight, with no other dialog open. The sheet shows the text
+cleaned as the server cleans it (`page_message.clean`: nothing invisible, no runs of blank space), at most 4000 code
+points, never cut. The sheet closes when the page's `version` or its state's `rev` changes.
+
+`POST {"slug", "version", "rev", "text", "edited", "mid", "surface"}`: `version` of the page and `rev` of its state
+(§10.8.1) as the sheet opened, `edited` when he changed the text, `mid` as in §4.1, `surface` optional. It answers
+`{said, chat, title}`: the conversation of that artifact, as its comments use, which is made if there is none. The same
+`mid` again sends nothing, even if he cancelled it meanwhile, and answers the same conversation. What waits for his next
+message (saved documents, comments, feedback, a one-message model pick) stays for a message of his own. `400 bad_request` for a bad slug or `mid`; `409 stale` when the page or its
+state is not what he saw, nothing sent; `409 refused` for an empty or too long text, or an artifact that is not a page.
+
+The instance reads it as a request to work on that a page wrote. It never counts as the operator's own words where those
+are needed (acting in his browser tabs, sending a Chat draft on his word, a standing order), and it has a reply of its own:
+sent while a reply runs, it waits for its end, and what he sends while it is answered waits too (`queued`).
 
 ### 10.8.2 `POST|GET /app/v1/artifacts/<n>/word`
 

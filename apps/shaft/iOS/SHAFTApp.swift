@@ -26,6 +26,7 @@ struct SHAFTApp: App {
                     updateMeetingUploads()
                     if scenePhase == .background { delegate.reloadWidgetTimelines() }
                     if scenePhase == .active {
+                        delegate.resumePhotoOriginals()
                         delegate.model.session?.store?.retryReceipts()
                         delegate.locationSharing.becameActive()
                         delegate.watch.updateMailboxKey()
@@ -36,6 +37,7 @@ struct SHAFTApp: App {
                 .onChange(of: meetingClient.map(ObjectIdentifier.init)) {
                     delegate.reloadWidgetTimelines(force: true)     // paired, unpaired or paired anew
                     updateMeetingUploads()
+                    delegate.resumePhotoOriginals()
                     delegate.configureMessageLocation()
                     delegate.locationSharing.updateSession()
                     UXApp.updateSession(delegate.model.session)
@@ -146,6 +148,20 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     private let meetingTransfer = MeetingTransfer(configuration: MeetingTransfer.background(identifier: AppDelegate.uploads))
     /// The background URL session the recordings' chunks go through.
     private static let uploads = (Bundle.main.bundleIdentifier ?? "shaft") + ".meeting-uploads"
+    private static let photoUploads = (Bundle.main.bundleIdentifier ?? "shaft") + ".photo-original-uploads"
+    let photoOriginals = PhotoOriginals(configuration: PhotoOriginals.background(identifier: AppDelegate.photoUploads),
+                                        holdAwake: {
+                                            let task = BackgroundTask(name: "Queue voice photo original")
+                                            return { task.end() }
+                                        })
+
+    func resumePhotoOriginals() {
+        guard let session = model.session else { return }
+        // The Keychain may be locked before first unlock. A failed read is not an unpair.
+        if session.store == nil, session.problem != nil, session.loss == nil { return }
+        photoOriginals.resume(client: meetingClient)
+    }
+
     var meetingClient: APIClient? {
         guard let session = model.session, !session.isDemo else { return nil }
         return session.store?.client
@@ -205,6 +221,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         }
         #endif
         configureMessageLocation()
+        resumePhotoOriginals()
         locationSharing.updateSession()
         UXApp.updateSession(model.session)
         UNUserNotificationCenter.current().delegate = self
@@ -223,6 +240,21 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     /// iOS sent the last chunk of a recording while the app was suspended or ended, and woke it: finish the meeting.
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
                      completionHandler: @escaping () -> Void) {
+        if identifier == Self.photoUploads {
+            var done: (() -> Void)? = completionHandler
+            let task = BackgroundTask(name: "Voice photo original finished")
+            task.onExpiration = {
+                done?()
+                done = nil
+            }
+            Task {
+                await photoOriginals.deliverEvents()
+                done?()
+                done = nil
+                task.end()
+            }
+            return
+        }
         guard identifier == Self.uploads else { return completionHandler() }
         var done: (() -> Void)? = completionHandler
         let task = BackgroundTask(name: "Meeting upload finished")

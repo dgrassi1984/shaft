@@ -32,6 +32,7 @@ import WebKit
 ///                                   it: for a SwiftUI button with no title AppKit sees (What's new at the sidebar's foot),
 ///                                   or a link in SwiftUI text (Unread's replies); cmdclickat holds Command
 ///     dragat <x1> <y1> <x2> <y2>   drag between two points from the window's bottom-left
+///     webclick <x> <y>              a real click at that point of the page in the web view (from its top left)
 ///     attachment <n> click|drag     click the n-th attachment on screen (from 1), or drag it out: with
 ///                                   SHAFT_DEV_SAVE_DIR the file lands in that folder, and no system drag begins
 ///     focusat <x> <y>               give the keyboard to the view at that point, logging both (a click cannot, while the
@@ -389,6 +390,23 @@ enum MacDevDriver {
                 let result = try await page.callAsyncJavaScript(rest, contentWorld: .page)
                 log("webjs \(result.map { String(describing: $0) } ?? "-")")
             } catch { log("webjs failed: \(error)") }
+        case "webclick":
+            // A real click (`isTrusted`) at a point of the page, from its top left: handed to the web view itself, since
+            // a window that is not in front passes none on.
+            func web(in view: NSView?) -> WKWebView? {
+                guard let view else { return nil }
+                return view as? WKWebView ?? view.subviews.lazy.compactMap { web(in: $0) }.first
+            }
+            let xy = rest.split(separator: " ").compactMap { Double($0) }
+            guard xy.count == 2, let page = web(in: window?.contentView), let host = page.window else { return log("no web view") }
+            let at = page.convert(NSPoint(x: xy[0], y: page.isFlipped ? xy[1] : page.bounds.height - xy[1]), to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                guard let event = NSEvent.mouseEvent(with: type, location: at, modifierFlags: [],
+                                                     timestamp: ProcessInfo.processInfo.systemUptime,
+                                                     windowNumber: host.windowNumber, context: nil, eventNumber: 0,
+                                                     clickCount: 1, pressure: 1) else { return }
+                if type == .leftMouseDown { page.mouseDown(with: event) } else { page.mouseUp(with: event) }
+            }
         case "websnap":
             // A web view's own picture (a window's cached drawing leaves its out-of-process page blank).
             func web(in view: NSView?) -> WKWebView? {

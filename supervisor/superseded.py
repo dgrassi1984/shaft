@@ -82,8 +82,9 @@ SCHEMA = {"type": "object", "additionalProperties": False,
 
 
 def is_his(turn: dict) -> bool:
-    """A chat turn he wrote. `refused` ones count: the API refused the interjection, a reply answers it."""
-    return (turn.get("role") == "user" and not turn.get("hidden") and not turn.get("retried")
+    """A chat turn he wrote. `refused` ones count: the API refused the interjection, a reply answers it. What a page
+    proposed does not, though he pressed Send on it (page_message.py)."""
+    return (turn.get("role") == "user" and not turn.get("hidden") and not turn.get("retried") and not turn.get("page")
             and isinstance(turn.get("shown"), str))
 
 

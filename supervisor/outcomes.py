@@ -17,7 +17,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 
 from .core import jsonl_lines
-from . import core, doc_comments, feedback, metrics, pushes, reply_links
+from . import core, doc_comments, feedback, metrics, page_message, pushes, reply_links
 
 OUTCOME_WINDOW_H = 48
 KINDS = ("followed_up", "edited", "sent", "no_link", "open")
@@ -108,6 +108,7 @@ def records(name: str, now: datetime | None = None, since: datetime | None = Non
         stamp, talk_id = turn.get("ts"), turn.get("talk_id")
         # The operator's own turns only: a guest's turn carries `speaker` (as commitments._source_rows reads it)
         if (turn.get("role") == "user" and not turn.get("speaker") and isinstance(talk_id, str) and talk_id
+                and not str(turn.get("content") or "").startswith(page_message.HEAD)    # a page's words, not his
                 and (at := pushes._time(stamp)) and (since is None or since <= at) and at <= now):
             link_quote(turn.get("content"), stamp, at, f"quote:talk:{talk_id}@{stamp}", "conversation")
     for link in reply_links.records():

@@ -204,7 +204,7 @@ private struct VoiceCameraPreview: UIViewRepresentable {
 
 struct VoiceCameraView: View {
     var onShutter: () -> Void
-    var onCapture: (UIImage) -> Void
+    var onCapture: (UIImage, Data) -> Void
     var onFailure: () -> Void
     var onClose: () -> Void
     @State private var camera = VoiceCamera()
@@ -250,7 +250,7 @@ struct VoiceCameraView: View {
                                    flash: storedFlash) { data in
                         guard active, failure == nil else { return }
                         if let data, let image = UIImage(data: data) {
-                            onCapture(image)
+                            onCapture(image, data)
                         } else {
                             failure = String(localized: "Could not take the photo.")
                         }

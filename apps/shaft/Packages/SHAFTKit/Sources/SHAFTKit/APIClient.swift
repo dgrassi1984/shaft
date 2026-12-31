@@ -863,6 +863,22 @@ public final class APIClient: Sendable {
         return try await post("/app/v1/artifacts/\(instance)/state", json: Body(slug: slug, op: op, key: key, json: json))
     }
 
+    public func sendPageMessage(_ instance: String, slug: String, version: String, rev: String,
+                                text: String, edited: Bool, mid: String) async throws -> PageMessageResponse {
+        struct Body: Encodable {
+            let slug: String
+            let version: String
+            let rev: String
+            let text: String
+            let edited: Bool
+            let mid: String
+            let surface: MessageSurface
+        }
+        return try await post("/app/v1/artifacts/\(instance)/message",
+                              json: Body(slug: slug, version: version, rev: rev, text: text,
+                                         edited: edited, mid: mid, surface: .device))
+    }
+
     public func deck(_ instance: String, slug: String) async throws -> DeckState {
         try await get("/app/v1/artifacts/\(instance)/deck", query: [URLQueryItem(name: "slug", value: slug)])
     }

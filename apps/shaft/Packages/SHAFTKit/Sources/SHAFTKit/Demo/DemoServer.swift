@@ -410,6 +410,7 @@ private final class DemoState: @unchecked Sendable {
     private var restartFinishesAt: Date?
     /// Comments on the demo artifact, kept on this device only (nothing is sent anywhere in the demo).
     private var artifactThreads: [[String: Any]] = []
+    private var pageSends: [String: DemoResponse] = [:]
     private var artifactStates: [String: [String: String]] = [:]
     /// The demo artifact pinned to the sidebar (§10.9): only on this device, gone with the demo.
     private var artifactPinned: Bool {
@@ -1944,6 +1945,28 @@ private final class DemoState: @unchecked Sendable {
         return ["settings": settings, "file": "settings.env"]
     }
 
+    private func startReply(to target: String, text: String, mid: String, voice: Bool = false,
+                            page: [String: String]? = nil) {
+        var items = feeds[target]!["items"] as! [[String: Any]]
+        var turn = DemoData.user(text, k: items.count, mid: mid, at: Date(), voice: voice)
+        if let page { turn["page"] = page }
+        items.append(turn)
+        feeds[target]?["items"] = items
+        let mids = (feeds[target]?["mids"] as? [String] ?? []) + [mid]
+        feeds[target]?["mids"] = mids
+        let started = replyNow()
+        pending[target] = (mid, started.addingTimeInterval(1.5))
+        feeds[target]?["reply"] = ["started": DemoData.stamp(started), "activity": [], "answer": ""]
+        feeds[target]?["live"] = mid
+        feeds[target]?["can_clear"] = false
+        if var info = feeds[target]?["chat"] as? [String: Any] {
+            replyModels[target] = (info.removeValue(forKey: "model_once") ?? info["model"]) as? [String: Any]
+            info["state"] = "replying"
+            feeds[target]?["chat"] = info
+        }
+        touch(target)
+    }
+
     private func touch(_ cid: String) {
         revision += 1
         feeds[cid]?["version"] = String(revision)
@@ -2636,22 +2659,7 @@ private final class DemoState: @unchecked Sendable {
                     guard feeds[target]?["instance"] as? String == name, let mid = fields["mid"], let text = fields["text"] else { return .unavailable }
                     if let sent = sends[mid] { return sent }
                     guard pending[target] == nil else { return .error(409, code: "busy", message: "Wait for the sample reply.") }
-                    var items = feeds[target]!["items"] as! [[String: Any]]
-                    items.append(DemoData.user(text, k: items.count, mid: mid, at: Date(), voice: fields["voice"] == "1"))
-                    feeds[target]?["items"] = items
-                    let mids = (feeds[target]?["mids"] as? [String] ?? []) + [mid]
-                    feeds[target]?["mids"] = mids
-                    let started = replyNow()
-                    pending[target] = (mid, started.addingTimeInterval(1.5))
-                    feeds[target]?["reply"] = ["started": DemoData.stamp(started), "activity": [], "answer": ""]
-                    feeds[target]?["live"] = mid
-                    feeds[target]?["can_clear"] = false
-                    if var info = feeds[target]?["chat"] as? [String: Any] {
-                        replyModels[target] = (info.removeValue(forKey: "model_once") ?? info["model"]) as? [String: Any]
-                        info["state"] = "replying"
-                        feeds[target]?["chat"] = info
-                    }
-                    touch(target)
+                    startReply(to: target, text: text, mid: mid, voice: fields["voice"] == "1")
                     let sent = DemoResponse.json(["said": "sent", "chat": fields["cid"] == "from" ? "from" : target])
                     sends[mid] = sent
                     return sent
@@ -2945,16 +2953,37 @@ private final class DemoState: @unchecked Sendable {
                         return .error(400, code: "bad_request", message: "Invalid state operation.")
                     }
                 }
-                let fields = saved.sorted { $0.key < $1.key }.map { key, text in
-                    let encodedKey = String(decoding: try! JSONEncoder().encode(key), as: UTF8.self)
-                    return "\(encodedKey):\(text)"
-                }
-                let text = "{" + fields.joined(separator: ",") + "}"
+                let text = Self.artifactStateJSON(saved)
                 guard saved.count <= 256, text.utf8.count <= 256 * 1024 else {
                     return .error(400, code: "bad_request", message: "State is too large.")
                 }
                 artifactStates[slug] = saved
-                return .json(["slug": slug, "json": text])
+                return .json(["slug": slug, "json": text, "rev": Self.artifactRevision(text)])
+            case ("POST", "artifacts") where parts.count == 3 && action == "message":
+                guard let slug = json["slug"] as? String, let version = json["version"] as? String,
+                      let rev = json["rev"] as? String, let text = json["text"] as? String,
+                      let mid = json["mid"] as? String, UUID(uuidString: mid) != nil,
+                      json["edited"] is Bool, json["surface"] is [String: Any],
+                      !text.isEmpty, text.unicodeScalars.count <= PageMessage.limit,
+                      text.unicodeScalars.elementsEqual(PageMessage.clean(text).unicodeScalars) else {
+                    return .error(400, code: "bad_request", message: "Invalid page message.")
+                }
+                guard name == "tundra", !artifactDeleted, slug == Self.artifact["slug"] as? String else {
+                    return .error(404, code: "not_found", message: "Artifact not found.")
+                }
+                if let sent = pageSends[mid] { return sent }
+                guard version == Self.artifact["version"] as? String,
+                      rev == Self.artifactRevision(Self.artifactStateJSON(artifactStates[slug] ?? [:])) else {
+                    return .error(409, code: "stale", message: "The page changed.")
+                }
+                let target = "tundra-chat"
+                guard order[name]?.contains(target) == true, pending[target] == nil else {
+                    return .error(409, code: "refused", message: "The sample thread cannot take a message right now.")
+                }
+                startReply(to: target, text: text, mid: mid, page: ["slug": slug, "title": artifactTitle])
+                let sent = DemoResponse.json(["said": "sent", "chat": target, "title": chat(target)["title"] ?? artifactTitle])
+                pageSends[mid] = sent
+                return sent
             case ("GET", "artifacts") where parts.count == 3 && action == "page":
                 guard name == "tundra", !artifactDeleted, value("slug") == Self.artifact["slug"] as? String else {
                     return .error(404, code: "not_found", message: "Artifact not found.")
@@ -3100,6 +3129,18 @@ private final class DemoState: @unchecked Sendable {
          "problems": [String](), "html": artifactHTML]
     }
 
+    private static func artifactStateJSON(_ saved: [String: String]) -> String {
+        let fields = saved.sorted { $0.key < $1.key }.map { key, text in
+            let encodedKey = String(decoding: try! JSONEncoder().encode(key), as: UTF8.self)
+            return "\(encodedKey):\(text)"
+        }
+        return "{" + fields.joined(separator: ",") + "}"
+    }
+
+    private static func artifactRevision(_ json: String) -> String {
+        SHA256.hash(data: Data(json.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
     private static let artifactHTML = """
     <!doctype html>
     <html lang="en"><head>
@@ -3117,7 +3158,19 @@ private final class DemoState: @unchecked Sendable {
       <rect width="105" height="32" rx="4" fill="#2b906e"/>
     </svg>
     <p id="result"></p>
+    <button id="propose">Ask about caching</button>
+    <p id="message-status" role="status"></p>
     <script>
+      window.SHAFT = {propose: text => window.webkit.messageHandlers.shaftPropose.postMessage({shaft: "propose", text})};
+      document.getElementById("propose").addEventListener("click", async () => {
+        const status = document.getElementById("message-status");
+        try {
+          const result = await SHAFT.propose("How could we make cached builds faster?");
+          status.textContent = result.sent ? "Sent." : "Message closed.";
+        } catch (error) {
+          status.textContent = String(error);
+        }
+      });
       window.SHAFT_DATA = {uncached: 400, cached: 175};
       const {uncached, cached} = window.SHAFT_DATA;
       document.getElementById("result").textContent = Math.round(100 * (1 - cached / uncached)) + "% faster with caching";
