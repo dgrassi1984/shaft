@@ -794,10 +794,10 @@ struct WorkScreen: View {
     }
 
     private func macSection<Content: View>(
-        _ title: LocalizedStringKey, count: Int, table: String? = nil, @ViewBuilder content: () -> Content
+        _ title: LocalizedStringKey, count: Int, @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(alignment: .leading, spacing: Design.Space.s4) {
-            sectionHeader(title, count: count, table: table)
+            sectionHeader(title, count: count)
             VStack(alignment: .leading, spacing: 2) {
                 content()
             }
@@ -862,10 +862,10 @@ struct WorkScreen: View {
             Section {
                 waitRows(rows)
             } header: {
-                sectionHeader("Waiting for others", count: rows.count, table: "Waits")
+                sectionHeader("Waiting for others", count: rows.count)
             }
             #else
-            macSection("Waiting for others", count: rows.count, table: "Waits") {
+            macSection("Waiting for others", count: rows.count) {
                 waitRows(rows)
             }
             #endif
@@ -899,9 +899,9 @@ struct WorkScreen: View {
         }
     }
 
-    private func sectionHeader(_ title: LocalizedStringKey, count: Int, table: String? = nil) -> some View {
+    private func sectionHeader(_ title: LocalizedStringKey, count: Int) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
-            Text(title, tableName: table)
+            Text(title)
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Color.textSecondary)
             Text("\(count)")

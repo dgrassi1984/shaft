@@ -6,11 +6,12 @@ struct WorkWaitRow: View {
     let instance: String?
     let open: (() -> Void)?
     let close: () -> Void
+    @ScaledMetric(relativeTo: .body) private var iconWidth = Design.Space.s24
     #if os(macOS)
     @State private var hovering = false
     #endif
 
-    private var closeTitle: String { String(localized: "Close", table: "Waits") }
+    private var closeTitle: String { String(localized: "Close") }
 
     var body: some View {
         HStack(spacing: Design.Space.s4) {
@@ -53,23 +54,27 @@ struct WorkWaitRow: View {
 
     private var content: some View {
         let now = Date()
-        return VStack(alignment: .leading, spacing: Design.Space.s4) {
-            Text(wait.what)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(Color.textPrimary)
-            HStack(spacing: Design.Space.s8) {
-                Image(systemName: ["mail": "envelope", "drive": "doc.text"][wait.source] ?? "bubble.left")
-                    .accessibilityHidden(true)
-                if !wait.person.isEmpty { Text(wait.person) }
-                if wait.due <= now {
-                    Text("expired", tableName: "Waits")
-                } else if let date = WorkStamp.upcoming(WorkNext(at: wait.due), now: now) {
-                    Text("until \(date)", tableName: "Waits")
+        return HStack(alignment: .top, spacing: Design.Space.s8) {
+            Image(systemName: ["mail": "envelope", "drive": "doc.text"][wait.source] ?? "bubble.left")
+                .foregroundStyle(Color.textSecondary)
+                .frame(width: iconWidth)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Design.Space.s4) {
+                Text(wait.what)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Color.textPrimary)
+                HStack(spacing: Design.Space.s8) {
+                    if !wait.person.isEmpty { Text(wait.person) }
+                    if wait.due <= now {
+                        Text("expired")
+                    } else if let date = WorkStamp.upcoming(WorkNext(at: wait.due), now: now) {
+                        Text("until \(date)")
+                    }
+                    if let instance { Text(instance) }
                 }
-                if let instance { Text(instance) }
+                .font(Design.Text.metadata)
+                .foregroundStyle(Color.textSecondary)
             }
-            .font(Design.Text.metadata)
-            .foregroundStyle(Color.textSecondary)
         }
         .padding(Design.Space.s8)
         .frame(maxWidth: .infinity, alignment: .leading)
