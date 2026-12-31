@@ -11,6 +11,16 @@
         }
       }
     },
+    "Long message: it continues below. Scroll to read all of it.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Messaggio lungo: continua sotto. Scorri per leggerlo tutto."
+          }
+        }
+      }
+    },
     "Message": {
       "localizations": {
         "it": {

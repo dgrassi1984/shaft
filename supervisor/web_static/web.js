@@ -4896,12 +4896,14 @@
     dialog.setAttribute("aria-labelledby", "page-message-heading");
     dialog.setAttribute("aria-describedby", "page-message-about");
     dialog.innerHTML = '<h2 id="page-message-heading" tabindex="-1" autofocus></h2><p id="page-message-about"></p>' +
-      '<label for="page-message-text">Message</label><textarea id="page-message-text" rows="8"></textarea>' +
+      '<label for="page-message-text">Message</label><p id="page-message-overflow" role="note" hidden>' +
+      '<span aria-hidden="true">↓</span> Long message: it continues below. Scroll to read all of it.</p>' +
+      '<textarea id="page-message-text" rows="8"></textarea>' +
       '<p class="bad" role="status" hidden></p><div class="feedback-actions">' +
       '<button type="button" data-page-cancel>Cancel</button><button type="button" class="primary" disabled>Send</button></div>';
     const heading = dialog.querySelector("h2"), area = dialog.querySelector("textarea");
     const send = dialog.querySelector(".primary"), cancel = dialog.querySelector("[data-page-cancel]");
-    const status = dialog.querySelector('[role="status"]');
+    const status = dialog.querySelector('[role="status"]'), overflow = dialog.querySelector("#page-message-overflow");
     heading.textContent = `Send to ${instance}?`;
     dialog.querySelector("#page-message-about").textContent =
       `This message was written by the page “${title}”. Read it, change it if you want, then send it.`;
@@ -4919,6 +4921,12 @@
       } finally { clearTimeout(limit); }
     };
     let cleaned = initial;
+    const sizeArea = () => {
+      area.style.height = "";
+      if (area.scrollHeight > area.clientHeight)
+        area.style.height = `${area.scrollHeight + area.offsetHeight - area.clientHeight}px`;
+      overflow.hidden = !(area.scrollHeight > area.clientHeight);
+    };
     const refresh = () => {
       const invalid = pageMessageError(cleaned);
       send.disabled = !ready || !rev || sending || !!invalid;
@@ -5004,7 +5012,10 @@
         if (changed || !current()) { invalidate(); return; }
         failure = e?.message || "Could not reach SHAFT.";
         refresh();
-        if (!dialog.open) dialog.showModal();
+        if (!dialog.open) {
+          dialog.showModal();
+          sizeArea();
+        }
         return;
       }
       finish({ sent: true });
@@ -5016,7 +5027,7 @@
       toast(`Sent. ${instance} answers in `);
       region("toast", "status").append(link, ".");
     };
-    area.addEventListener("input", () => { cleaned = cleanPageMessage(area.value); refresh(); });
+    area.addEventListener("input", () => { cleaned = cleanPageMessage(area.value); sizeArea(); refresh(); });
     send.addEventListener("click", submit);
     cancel.addEventListener("click", () => { if (!sending) finish({ sent: false }); });
     dialog.addEventListener("cancel", ev => {
@@ -5036,6 +5047,7 @@
     document.body.appendChild(dialog);
     try { dialog.showModal(); }
     catch (e) { dialog.remove(); throw e; }
+    sizeArea();
     pageMessage = { frame, invalidate };
     heading.focus();
     observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeOldValue: true,

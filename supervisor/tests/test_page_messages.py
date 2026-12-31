@@ -89,7 +89,7 @@ const handlers = [], replies = [], requests = [], timers = new Map(), nodes = ne
 const payload = text => ({shaft: "propose", id: ++id, text, instance: "forged", slug: "forged", version: "forged"});
 let document, dialog, observer, id = 0, now = 0, serial = 0, rev = "r1", uuids = 0, respond;
 class Element {
-  constructor(tag) { this.tag = tag; this.dataset = {}; this.events = {}; this.children = []; }
+  constructor(tag) { this.tag = tag; this.dataset = {}; this.style = {}; this.events = {}; this.children = []; }
   appendChild(node) { this.append(node); }
   append(...nodes) { this.children.push(...nodes); }
   set textContent(value) { this.text = value; this.children = []; }
@@ -99,7 +99,7 @@ class Element {
     assert.equal(this.tag, "dialog");
     assert.doesNotMatch(value, /<img|<script/);
     this.parts = Object.fromEntries(["h2", "textarea", ".primary", "[data-page-cancel]",
-      '[role="status"]', "#page-message-about"].map(k => [k, new Element(k)]));
+      '[role="status"]', "#page-message-about", "#page-message-overflow"].map(k => [k, new Element(k)]));
   }
   querySelector(sel) { return this.parts[sel]; }
   addEventListener(type, fn) { this.events[type] = fn; }
@@ -193,6 +193,33 @@ await ask("👍".repeat(4001));
 assert.match(sent(id)[0], /longer/);
 await ask("👍".repeat(4000));
 assert.equal(Array.from(part("textarea").value).length, 4000);
+""")
+
+    def test_overflow_note_clears_after_shortening_the_message(self):
+        self.run_sheet(r"""
+navigator.userActivation = {isActive: true};
+const showModal = Element.prototype.showModal;
+Element.prototype.showModal = function () {
+  showModal.call(this);
+  Object.assign(part("textarea"), {scrollHeight: 700, clientHeight: 360, offsetHeight: 362});
+};
+await ask("Long message\n".repeat(60));
+const area = part("textarea"), note = part("#page-message-overflow"), send = part(".primary");
+assert.equal(area.style.height, "702px");
+assert.equal(note.hidden, false);
+assert.equal(document.activeElement, part("h2"));
+await tick(600);
+assert.equal(send.disabled, false);
+area.value = "Short message";
+area.scrollHeight = area.clientHeight;
+area.fire("input");
+assert.equal(area.style.height, "");
+assert.equal(note.hidden, true);
+assert.equal(send.disabled, false);
+delete area.scrollHeight;
+delete area.clientHeight;
+area.fire("input");
+assert.equal(note.hidden, true);
 """)
 
     def test_send_waits_retries_and_server_settles_after_frame_change(self):
