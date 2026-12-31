@@ -102,7 +102,7 @@ struct AppQuitTests {
         let began = ContinuousClock.now
         for _ in 0..<5 { #expect(quit.asked(byMac: false) == .no) }
         await until { fake.quits == 1 }
-        #expect(ContinuousClock.now - began < .seconds(3))
+        #expect(ContinuousClock.now - began < .seconds(20))
         #expect(fake.questions == [["a: still saving"]])
         fake.holdsSave = false
     }

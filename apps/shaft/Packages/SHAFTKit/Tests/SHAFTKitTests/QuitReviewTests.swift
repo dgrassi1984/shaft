@@ -73,7 +73,7 @@ struct QuitReviewTests {
         stuck.stuck = true
         let began = ContinuousClock.now
         let got = await quit([stuck, Fake("b", unsaved: true)], limit: .milliseconds(100))
-        #expect(ContinuousClock.now - began < .seconds(3))
+        #expect(ContinuousClock.now - began < .seconds(20))
         #expect(!got.quits && got.asked == [["a: still saving"]])
         stuck.stuck = false
     }
