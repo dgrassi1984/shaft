@@ -498,6 +498,7 @@ test('bug: a hundred thousand words at once were too many arguments', async () =
     ['A b.', `A ${many}b.`, ['equal', 'insert', 'equal']],
     [`A ${many}b.`, 'A b.', ['equal', 'delete', 'equal']],
     [`red ${many}`, `blue ${many}`, ['delete', 'insert', 'equal']],
+    [`red ${'- '.repeat(150_000)}flag`, `blue ${'- '.repeat(150_000)}flag`, ['delete', 'insert', 'equal']],
   ]) {
     const shown = wordDiff(old, replacement);
     assert.deepEqual(shown.map(({ type }) => type), types);
