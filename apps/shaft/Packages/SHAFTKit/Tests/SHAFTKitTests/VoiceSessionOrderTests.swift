@@ -813,6 +813,46 @@ struct VoiceSessionOrderTests {
         if when == "quit" { await session.end(sending: false) }
     }
 
+    /// Bug (review): a photo tried again under its id took along one that failed meanwhile. A server that had the first
+    /// answers that it has it, and the second was deleted without ever arriving.
+    @Test func aPhotoTriedAgainUnderItsIdTakesNoOther() async throws {
+        let gate = Gate()
+        let server = StubServer { request in
+            guard request.path.hasSuffix("/send") else { return .json(404, "{}") }
+            let body = String(decoding: request.body, as: UTF8.self)
+            var response = StubServer.Response.json(400, #"{"error":{"code":"bad_request","message":"not now"}}"#)
+            if body.contains("first bytes") { response.beforeReply = { await gate.wait() } }
+            return response
+        }
+        defer { gate.release() }
+        let session = VoiceSession(client: server.client, instance: "example", instanceName: "Example", language: .en,
+                                   tuning: VoiceTuning(autoSend: false), transcriber: PushedTranscriber(),
+                                   speech: LoggedSpeech(), sounds: NoSounds())
+        session.readPhotoCodes = { _ in try? await Task.sleep(for: .seconds(5)); return [] }
+        try await session.start()
+        defer { Task { await session.end(sending: false) } }
+        func sends() -> [StubServer.Request] { server.requests.filter { $0.path.hasSuffix("/send") } }
+        try #require(session.attachPhoto(data: Data("first bytes".utf8), name: "first.jpg"))
+        session.submit()
+        try await waitFor("first send") { sends().count == 1 }
+        // The second waits for its codes while the first fails and is sent again.
+        let shot = Data("second bytes".utf8)
+        let taken = session.attachPhoto(data: shot, name: "second.jpg", shot: shot, original: { nil })
+        try #require(taken)
+        session.submit()
+        try await waitFor("second queued") { session.pendingPhotos.isEmpty }
+        gate.release()
+        try await waitFor("first failed") { session.pendingPhotos.map(\.name) == ["first.jpg"] }
+        session.submit()
+        try await waitFor("all sent") { sends().count == 3 }
+        let forms = try sends().map {
+            try ParsedMultipart(body: $0.body, contentType: #require($0.header("Content-Type")))
+        }
+        #expect(forms.map { $0.parts.compactMap(\.filename) } == [["first.jpg"], ["second.jpg"], ["first.jpg"]])
+        #expect(forms[2].field("mid") == forms[0].field("mid"))
+        try await waitFor("both kept") { Set(session.pendingPhotos.map(\.name)) == ["first.jpg", "second.jpg"] }
+    }
+
     /// Bug (2026-12-31): on the Mac the words went at a pause while the chosen photo was still being read.
     @Test(arguments: [false, true])
     func wordsWaitForTheChosenPhoto(slow: Bool) async throws {
@@ -831,12 +871,14 @@ struct VoiceSessionOrderTests {
         let bytes = Data("chosen bytes".utf8)
         await session.holdingTurn(upTo: slow ? .milliseconds(100) : .seconds(60)) {
             if slow {
-                #expect(await eventually { sends() == 1 })           // too long: the words go first
+                let wordsWent = await eventually { sends() == 1 }
+                #expect(wordsWent)                                   // too long: they go first
             } else {
                 try? await Task.sleep(for: .milliseconds(900))
                 #expect(sends() == 0)
             }
-            #expect(session.answerPhotoRequest("q.md", data: bytes, name: "photo.jpg", shot: bytes, original: { nil }))
+            let taken = session.answerPhotoRequest("q.md", data: bytes, name: "photo.jpg", shot: bytes, original: { nil })
+            #expect(taken)
         }
         try await waitFor("photo sent") { sends() == (slow ? 2 : 1) }
         let send = try #require(server.requests.last { $0.path.hasSuffix("/send") })

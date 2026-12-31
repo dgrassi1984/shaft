@@ -843,6 +843,7 @@ public final class VoiceSession {
         sendingPhotoCount += reserved.count
         var message = OutgoingMessage(mid: mid(text: text, files: reserved), text: text, mode: .now, files: reserved,
                                       voice: true, cid: cid)
+        let again = message.mid == failedSend?.mid
         message.manner = manner
         if shownInCar { message.surface = .carplay }
         UXLog.shared.beginSend(message, instance: instance, server: client.credential.baseURL,
@@ -871,9 +872,12 @@ public final class VoiceSession {
                 return
             }
             // A preceding send may have failed while this turn was already waiting to send.
-            message.files.insert(contentsOf: self.failedPhotos, at: 0)
-            self.sendingPhotoCount += self.failedPhotos.count
-            self.failedPhotos.removeAll()
+            // Under an id tried before they would be lost: a server that has it takes nothing more. They wait their turn.
+            if !again {
+                message.files.insert(contentsOf: self.failedPhotos, at: 0)
+                self.sendingPhotoCount += self.failedPhotos.count
+                self.failedPhotos.removeAll()
+            }
             let photos = message.files
             message.replyTarget = photos.lazy.compactMap { self.photoReplyTargets[$0.fileURL] }.first
             let outgoing = message
