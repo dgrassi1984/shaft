@@ -80,6 +80,9 @@ if (deps.some(url => !existsSync(url))) {
       const marks = [...container.querySelectorAll('.shaft-thread-loose')];
       assert.equal(marks.length, 1);
       assert.equal(marks[0].closest('p').textContent, 'Second copy.');
+      marks[0].scrollIntoView = () => {};
+      marks[0].animate = () => assert.fail('a place only the editor finds approximate was pointed at as certain');
+      editor.reveal('same');
     } finally { await editor.destroy(); }
   });
   test('equally contextual passages use the nearest start', async () => {

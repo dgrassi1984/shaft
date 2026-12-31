@@ -337,6 +337,7 @@ export function decorations(doc, loaded, source, annotations, mode, parse, onDec
     if (active.size) decorateText(runs, last, at, {
       class: [...active].every(thread => thread.loose) ? 'shaft-thread-loose' : 'shaft-thread',
       'data-shaft-threads': JSON.stringify([...active].map(thread => thread.id)),
+      'data-shaft-loose': JSON.stringify([...active].filter(thread => thread.loose).map(thread => thread.id)),
     }, out);
     for (const [thread, add] of threadsAt.get(at)) {
       if (add) active.add(thread);
