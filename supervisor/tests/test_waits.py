@@ -2,6 +2,7 @@
 lost between the event and the instance."""
 from __future__ import annotations
 
+import json
 import unittest
 from datetime import timedelta
 from unittest import mock
@@ -27,6 +28,11 @@ class WaitCase(WatchCase):
         given = {"what": "Alice's answer about the lease", "note": "Draft ready; next step: fill in the date.",
                  "until": self.at(600).isoformat(), "source": "mail", "handle": "work/aaa111", **fields}
         return waits.record("wisp", now=self.at(minutes), **given)
+
+    def sent_at(self, minutes: float, mid: str) -> dict:
+        """Alice's reply in the thread, unlabelled as Gmail leaves it, at a time of the test's clock."""
+        return {**message(mid, "aaa111", ["INBOX"], ALICE, "Re: Lease"),
+                "internalDate": str(int(self.at(minutes).timestamp() * 1000))}
 
     def sweep(self, minutes: float, awake: bool = False) -> None:
         waits.sweep(self.at(minutes), ["wisp"], lambda name: awake)
@@ -409,9 +415,71 @@ class RecordTest(WaitCase):
     def test_an_answer_told_while_the_run_was_going_is_pointed_out(self):
         self.g.add("m1", "aaa111", [TAG], ALICE, "Re: Lease")
         self.run_pass(5)
-        row = self.wait(6)
-        self.assertEqual(waits.already("wisp", row, self.at(1).isoformat()), "work/aaa111")
-        self.assertEqual(waits.already("wisp", row, self.at(6).isoformat()), "")
+        row = self.wait(6, handle="", person="alice@example.com", began=self.at(1).isoformat())
+        self.assertEqual(row["came"], "work/aaa111")
+        self.run_pass(601)
+        self.sweep(601)
+        self.sweep(612)
+        self.assertIn("had come before you recorded it (work/aaa111)", self.inbox()[-1])
+        self.assertEqual(self.wait(620, until=self.at(900).isoformat(), began=self.at(615).isoformat())["came"], "")
+
+    def test_an_unlabelled_answer_during_the_run_that_records_the_wait_resumes_it(self):
+        """The cycle has read the thread and works; the reply comes; only then is the wait recorded."""
+        self.g.threads["aaa111"] = [message("m0", "aaa111", [TAG], ALICE, "Lease"), self.sent_at(3, "m1")]
+        self.run_pass(4)
+        self.wait(6, began=self.at(1).isoformat())
+        self.run_pass(7)
+        self.assertEqual(self.state(), "met")
+
+    def test_what_came_between_the_message_and_waiting_again_counts(self):
+        self.g.threads["aaa111"] = [message("m0", "aaa111", [TAG], ALICE, "Lease"), self.sent_at(1, "m1")]
+        self.wait()
+        self.run_pass(2)
+        self.assertEqual(self.state(), "met")
+        self.g.threads["aaa111"].append(self.sent_at(4, "m2"))
+        self.run_pass(5)
+        again = waits.record("wisp", id="wait-1", until=self.at(900).isoformat(), now=self.at(9), began=self.at(8).isoformat())
+        self.assertEqual(again["state"], "open")
+        self.run_pass(10)
+        self.assertEqual(self.state(), "met")
+        waits.record("wisp", id="wait-1", until=self.at(900).isoformat(), now=self.at(11), began=self.at(0).isoformat())
+        self.run_pass(12)                                 # and the answer it had already is not met again
+        self.assertEqual(self.state(), "open")
+
+    def test_a_cursor_from_before_the_waits_starts_counting(self):
+        for p in (self.sup / "watch/wisp").glob("mail-*.json"):
+            st = json.loads(p.read_text())
+            p.write_text(json.dumps({k: v for k, v in st.items() if k not in ("from", "read_at")}))
+        self.run_pass(1)
+        self.g.threads["aaa111"] = [message("m0", "aaa111", [TAG], ALICE, "Lease")]
+        [state] = [json.loads(p.read_text()) for p in (self.sup / "watch/wisp").glob("mail-*.json")]
+        self.assertEqual(state["from"], watch._stamp(self.at(1)))
+
+    def test_a_person_alone_under_a_label_is_never_silence(self):
+        """Gmail labels no reply: one in a labelled thread is not in the label's history."""
+        self.g.threads["aaa111"] = [message("m0", "aaa111", [TAG], ALICE, "Lease"), self.sent_at(3, "m1")]
+        row = self.wait(1, handle="", person="alice@example.com")
+        self.assertIn("naming the thread", watch.wait_warning("wisp", "mail", row))
+        self.run_pass(601)
+        self.sweep(601)
+        self.sweep(612)
+        self.assertNotIn("Nothing you were waiting for", self.inbox()[-1])
+        self.assertIn("carries no label of its own", self.inbox()[-1])
+
+    def test_a_thread_under_no_watched_label_is_said_at_once(self):
+        self.g.threads["aaa111"] = [message("m0", "aaa111", [TAG], ALICE, "Lease")]
+        with mock.patch.object(core, "secrets_env", return_value=SECRETS):
+            self.assertEqual(watch.wait_warning("wisp", "mail", self.wait()), "")
+            row = self.wait(handle="work/bbb222")
+            self.assertIn("under no label watched for you now (work/", watch.wait_warning("wisp", "mail", row))
+
+    def test_an_old_message_read_for_another_wait_is_not_the_answer(self):
+        self.g.threads["aaa111"] = [message("m0", "aaa111", [TAG], ALICE, "Lease"), self.sent_at(5, "m1")]
+        self.wait(person="bob@example.com")
+        self.wait(200, handle="", person="alice@example.com", what="Another answer")
+        self.wait(200, handle="work/aaa111", person="alice@example.com", what="A later one in the same thread")
+        self.run_pass(201)
+        self.assertEqual({w["state"] for w in waits.rows("wisp")}, {"open"})
 
     def test_an_unreadable_store_is_an_error_not_an_empty_one(self):
         self.wait()

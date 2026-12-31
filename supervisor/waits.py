@@ -167,9 +167,15 @@ def _same(a: dict, b: dict) -> bool:
 
 def record(name: str, *, now: datetime | None = None, **fields) -> dict:
     """Open a wait, or, with `id`, wait again on one there was: what is left out keeps its value, but for `until`,
-    which an ended wait needs anew."""
+    which an ended wait needs anew. `began`: when the run that records it began. What came since then counts, since
+    the work that ends here did not see it; what the watch told meanwhile is named in `came` instead."""
+    now = _aware(now or now_at())
     with _edit(name) as data:
-        row, old = _recorded(name, data, _aware(now or now_at()), **fields)
+        row, old = _recorded(name, data, now, **fields)
+        if "came" not in row:
+            row["came"] = already(name, row, row["since"])
+            if row["came"]:             # the instance has it: from here on it waits for something else
+                row["since"] = _iso(now)
     if old:                             # once the store is written: a crash leaves a message too many, never none
         _unsend(name, old)
     core.log(f"waits: {name}: {row['id']} open until {row['until'][:16]} ({row['source']})")
@@ -177,7 +183,7 @@ def record(name: str, *, now: datetime | None = None, **fields) -> dict:
 
 
 def _recorded(name: str, data: dict, now: datetime, *, what: str = "", until: str = "", note: str = "", source: str = "",
-              handle: str = "", person: str = "", talk: str = "", id: str = "") -> tuple[dict, dict | None]:   # noqa: A002
+              handle: str = "", person: str = "", talk: str = "", id: str = "", began: str | None = None) -> tuple[dict, dict | None]:   # noqa: A002
     """record() on a store in memory (a trial replay's too): the wait as it is now, and as it was."""
     known = _sources()
     old = _get(data, id) if id else None
@@ -218,12 +224,14 @@ def _recorded(name: str, data: dict, now: datetime, *, what: str = "", until: st
         row.pop(k, None)
     if not (old and old["state"] == "open" and _same(old, row)):    # else what went unwatched meanwhile stays known
         row.pop("gap", None)
+        row.pop("came", None)
+        # Waited for again: from the message about it, or what came between that and now would be lost.
+        start = old["delivered_at"] if old and old["state"] != "open" and old["delivered_at"] else began
+        row["since"] = _iso(min(now, _aware(datetime.fromisoformat(start))) if start else now)
         row["places"] = known[row["source"]].places(name, row)
     if not old or old["state"] != "open":
-        row.update(state="open", since=_iso(now), times=row["times"] + 1, event=None, file=None, delivered_at=None,
+        row.update(state="open", times=row["times"] + 1, event=None, file=None, delivered_at=None,
                    woken_at=None, received_at=None, ended_at=None, ended_by=None, why="")
-    elif not _same(old, row):           # another conversation or person: watched from now
-        row["since"] = _iso(now)
     data["waits"][row["id"]] = row
     return row, old
 
@@ -307,6 +315,8 @@ def wrote(person: str, who: str) -> bool:
 
 def fits(wait: dict, row: dict) -> bool:
     people = row.get("people") or []
+    if row.get("wait", "") not in ("", wait["id"]):     # read for another wait, from its own start
+        return False
     if not people:                      # only the operator wrote: his own message is not the answer
         return False
     if wait["handle"] and row["handle"] != wait["handle"] and not row["handle"].startswith(wait["handle"] + "/"):
@@ -431,7 +441,8 @@ def _sweep(name: str, now: datetime, awake, off: bool) -> None:
                 elif now >= until:
                     # From when it is first seen past: after a pause or an outage the place is read again first.
                     seen = w.setdefault("due_seen_at", _iso(now))
-                    unread = src.unread(name, w) or w.get("gap", "")
+                    unread = (f"something that fits it had come before you recorded it ({w['came']})" if w.get("came")
+                              else w.get("gap") or src.unread(name, w))
                     if not unread or now >= datetime.fromisoformat(seen) + GRACE:
                         _deliver(name, w, "expired", _expired(w, unread, src.look), now)
             elif w["file"] and not w["received_at"]:
@@ -445,20 +456,13 @@ def _sweep(name: str, now: datetime, awake, off: bool) -> None:
                         jobs.request_wake(name, _why(w))
 
 
-def already(name: str, wait: dict, since: str | None) -> str:
-    """The handle of something that fits `wait` and that the watch told the instance of since its run began: read
-    before the wait was there, it would never resume it. "" with none."""
-    from . import messages
-    if not since or not wait["handle"]:
-        return ""
-    start = _aware(datetime.fromisoformat(since))
-    told = re.compile(re.escape(wait["handle"]) + r"(?![\w-])")
-    for m in reversed(messages.shared()):
-        if _aware(datetime.fromisoformat(m["ts"])) < start:
-            break
-        if m.get("to") == name and m.get("kind") == "watch" and told.search(m.get("text") or ""):
-            return wait["handle"]
-    return ""
+def already(name: str, wait: dict, since: str) -> str:
+    """The handle of the last news that fits `wait` and that the watch told the instance after `since`: told already,
+    it will not resume the wait. "" with none."""
+    from . import watch
+    start = datetime.fromisoformat(since)
+    return next((r["handle"] for r in reversed(watch.told(name)) if r["source"] == wait["source"]
+                 and datetime.fromisoformat(r["at"]) > start and fits(wait, r)), "")
 
 
 # -- how it reads ------------------------------------------------------------------------------------------------------
