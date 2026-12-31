@@ -23,8 +23,8 @@ function sentenceStarts(text) {
     CLOSE.lastIndex = index + sign.length;
     if (!CLOSE.test(text)) continue;
     const start = CLOSE.lastIndex;
-    const word = text.slice(Math.max(0, index - 12), index).match(/[^\s.!?…]*$/)[0].toLowerCase();
-    const letters = some => some.replace(/[^\p{L}]/gu, '');
+    const word = text.slice(Math.max(0, index - 12), index).match(/[^\s.!?…]*$/)[0];
+    const letters = some => some.replace(/[^\p{L}]/gu, '').toLowerCase();
     if (sign === '.' && (SHORTENED.has(letters(word.replace(/^.*['’]/, ''))) || /^[a-z]$/.test(letters(word)))) continue;
     let at = start;
     while (at < text.length && OPENERS.includes(text[at])) at++;

@@ -198,7 +198,7 @@ public enum WordDiff {
             guard let before = Range(match.range(at: 1), in: text), let sign = Range(match.range(at: 2), in: text),
                   let end = Range(match.range, in: text)?.upperBound else { continue }
             let word = text[before].filter(\.isLetter).lowercased()
-            let last = text[before].split(whereSeparator: { "'’".contains($0) }).last?.filter(\.isLetter).lowercased() ?? ""
+            let last = text[before].split(omittingEmptySubsequences: false, whereSeparator: { "'’".contains($0) }).last?.filter(\.isLetter).lowercased() ?? ""
             if text[sign] == ".", shortened.contains(last) || word.count == 1 && word.allSatisfy(\.isASCII) { continue }
             if text[end...].first(where: { !openers.contains($0) })?.isLowercase != true { starts.insert(NSMaxRange(match.range)) }
         }

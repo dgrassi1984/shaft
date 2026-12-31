@@ -748,6 +748,13 @@ struct DocumentChangesTests {
         try expectBothVersions(changes.source, before: before, after: after)
     }
 
+    @Test func elidedWordsAreOneChangeAndAKeptHyphenIsNone() throws {
+        let elided = try marked("Abbiamo discusso l'esempio di ieri.\n", "Abbiamo discusso un'ipotesi di ieri.\n")
+        #expect(elided.source.contains("[~~l'esempio~~](shaft-change:removed)[~~un'ipotesi~~](shaft-change:added)"))
+        let hyphen = try marked("We bake fresh-milled rye.\n", "We bake - rye.\n")
+        #expect(!hyphen.source.contains("shaft-change:added"))
+    }
+
     /// The words kept do not meet where the second sentence starts: each is still shown against its own.
     @Test func asManySentencesOnBothSidesAreShownInPairs() throws {
         let before = "Oven, oat is hot, a baker rye mint garden oat blue! The **red** gate by the garden stays open all day.\n"

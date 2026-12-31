@@ -904,7 +904,8 @@ private struct ChangeWriter {
         }
         var joined: [(gone: [Atom], came: [Atom], kept: [Atom])] = []
         for part in parts {
-            if let last = joined.last, last.kept.allSatisfy(\.isBetween), !(last.gone.isEmpty && last.came.isEmpty) {
+            if let last = joined.last, !(last.gone.isEmpty && last.came.isEmpty), last.kept.allSatisfy(\.isBlank)
+                || last.kept.allSatisfy(\.isBetween) && !(last.gone + part.gone).isEmpty && !(last.came + part.came).isEmpty {
                 joined[joined.count - 1].gone += last.kept + part.gone
                 joined[joined.count - 1].came += last.kept + part.came
                 joined[joined.count - 1].kept = part.kept
