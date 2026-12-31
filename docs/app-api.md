@@ -788,6 +788,11 @@ the last one (what came before is `earlier`).
 
 **Attachments** (`user`, `assistant`, `sent`, `later`):
 
+When location sharing is off for the instance, SHAFT removes readable coordinates and place names from photos
+before saving them. It handles JPEG, PNG, WebP, HEIF, AVIF, TIFF and GIF. This covers photos the operator sends
+in chat, in Telegram or to a group's context. BigTIFF, standalone video, video embedded in HEIF, and raw camera files
+outside classic TIFF retain their location metadata.
+
 | Field | Type | |
 |---|---|---|
 | `name` | str | its file name |

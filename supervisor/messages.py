@@ -16,6 +16,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
+from . import core, photo_location
 from .core import (jsonl_lines, INSTANCES, PROJECT, SUP_DIR, UnsafePath, _stat_stamp, dir_beneath, file_stamp, instance_root,
                    list_beneath, log, safe_read, safe_write, safe_write_bytes)
 
@@ -139,6 +140,14 @@ def from_operator(name: str, files: list[tuple[str, bytes]], via: str) -> tuple[
             raise ValueError(f"{n} is larger than {size_text(ATTACH_MAX_BYTES)}")
     if sum(len(d) for _, d in files) > ATTACH_MAX_TOTAL:
         raise ValueError(f"together larger than {size_text(ATTACH_MAX_TOTAL)}")
+    if not core.location_enabled(name):
+        scrubbed = []
+        for filename, data in files:
+            data, unreadable = photo_location._scrub(data)
+            if unreadable:
+                core.log(f"Could not read all photo metadata: {attachment_name(filename)}")
+            scrubbed.append((filename, data))
+        files = scrubbed
     atts = store_attachments(INSTANCES / name, f"attachments/from-operator/{datetime.now():%Y%m%d-%H%M%S}", files)
     log(f"{via}: {len(atts)} file(s) from the operator for {name}: {', '.join(a['rel'] for a in atts)}")
     return atts, ("\n\n[The operator attached, saved in my folder:]\n"
