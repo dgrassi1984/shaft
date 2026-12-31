@@ -2726,8 +2726,9 @@ start time for a closure by the instance and their end time for a closure by the
 | `error` | str | Empty on success, otherwise why the store or last filing failed. |
 | `waits` | list of Wait | What the instance waits for from others (not from the operator), soonest deadline first. Absent on older servers. |
 
-A Wait is `{id, what, source, person, since, due, cid}`. `source` is `mail`, `gchat`, `messenger` or a later kind,
-`person` is who should write or empty, `due` is the deadline, and `cid` is the conversation the work came from, or null.
+A Wait is `{id, what, source, person, since, due, cid}`. `source` is `mail`, `gchat`, `messenger`, `drive` or a later
+kind. `person` is who should write or edit, or empty. `due` is the deadline. `cid` is the conversation the work came
+from, or null.
 `POST /app/v1/waits/<n>/close` with `{"id":"wait-1"}` ends one and returns `{"ok":true}`. The instance is not woken.
 An unknown id returns `404 not_found`, one that is closed already `409 refused`.
 
