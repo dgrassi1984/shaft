@@ -103,6 +103,12 @@ def _editor(change: dict, ours: set[str]) -> dict | None:
             "email": email}
 
 
+def _known(change: dict) -> int:
+    """How surely Google says who made a change: by address, by name only, or not at all."""
+    user = change.get("lastModifyingUser") or {}
+    return 2 if user.get("me") or user.get("emailAddress") else 1 if user.get("displayName") else 0
+
+
 def _body(rows: list[dict]) -> str:
     row = rows[0]
     editor = json.dumps(row["editor"], ensure_ascii=False) if row["editor"] else "someone Google does not name"
@@ -121,13 +127,12 @@ def _changes(acct: google.Account, file: dict, group: list[dict], ours: set[str]
     if not group:
         return [], {}, True
     found, incomplete = _revisions(acct, file["id"])
-    # A last revision without its editor says less than the file's own metadata, added below.
-    revisions = [r for r in found if r.get("modifiedTime") and (
-        r.get("lastModifyingUser") or datetime.fromisoformat(r["modifiedTime"]) != modified)]
     if any(not r.get("modifiedTime") for r in found):
         incomplete = incomplete or "Google did not show when an edit was made"
-    if not any(datetime.fromisoformat(r["modifiedTime"]) >= modified for r in revisions):
-        revisions.append(file)
+    timed = [(datetime.fromisoformat(r["modifiedTime"]), r) for r in found if r.get("modifiedTime")]
+    # The file's own metadata is an edit too: the history may leave it out, or show it with less about its editor.
+    last = max([file, *(r for at, r in timed if at == modified)], key=_known)
+    revisions = [r for at, r in timed if at != modified] + [last]
     changes = sorted(((datetime.fromisoformat(r["modifiedTime"]), _editor(r, ours)) for r in revisions),
                      key=lambda c: c[0], reverse=True)
     title = " ".join((file.get("name") or file["id"]).split())

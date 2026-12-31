@@ -224,6 +224,21 @@ class DriveWaitTest(ledgers.IsolatedCase):
         self.run_pass(2)
         self.assertEqual(self.state(), "open")
 
+    def test_the_files_own_metadata_tells_an_own_edit_that_the_revision_only_names(self):
+        self.wait()
+        self.edit(1, OPERATOR)
+        self.fake.revisions[OWN][-1]["lastModifyingUser"] = {"displayName": "Someone"}
+        self.run_pass(2)
+        self.assertEqual(self.state(), "open")
+
+    def test_an_edit_only_the_metadata_shows_counts_when_a_later_one_follows(self):
+        """The operator edited between the two reads, and Google lists only his edit."""
+        self.wait()
+        self.fake.files[OWN].update(modifiedTime=self.at(1).isoformat(), lastModifyingUser=EDITOR)
+        self.fake.revisions[OWN] = [{"id": "0", "modifiedTime": self.at(2).isoformat(), "lastModifyingUser": OPERATOR}]
+        self.run_pass(1.5)
+        self.assertEqual(self.state(), "met")
+
     def test_a_revision_without_a_time_does_not_hide_the_others(self):
         self.wait()
         self.edit(1, EDITOR)
