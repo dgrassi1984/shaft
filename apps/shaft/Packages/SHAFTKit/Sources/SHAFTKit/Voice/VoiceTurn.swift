@@ -176,7 +176,7 @@ public struct VoiceTurn: Sendable {
         handle(input, endpointing: true)
     }
 
-    mutating func handle(_ input: VoiceInput, endpointing: Bool, hasPhotos: Bool = false) -> [VoiceAction] {
+    mutating func handle(_ input: VoiceInput, endpointing: Bool, hasPhotos: Bool = false, answeringPhoto: Bool = false) -> [VoiceAction] {
         guard state != .ended else { return [] }
         out = []
         switch input {
@@ -199,7 +199,7 @@ public struct VoiceTurn: Sendable {
             setState(.ended)
         default:
             guard state != .idle else { return [] }
-            step(input, endpointing: endpointing, hasPhotos: hasPhotos)
+            step(input, endpointing: endpointing, hasPhotos: hasPhotos, answeringPhoto: answeringPhoto)
             // The clock turns the waiting sound on, or a wait for a cycle at once; anything may turn it off.
             if case .tick(let at) = input { syncWaiting(at: at) } else { syncWaiting(at: nil) }
         }
@@ -275,7 +275,7 @@ public struct VoiceTurn: Sendable {
 
     // MARK: - Inputs
 
-    private mutating func step(_ input: VoiceInput, endpointing: Bool, hasPhotos: Bool) {
+    private mutating func step(_ input: VoiceInput, endpointing: Bool, hasPhotos: Bool, answeringPhoto: Bool) {
         switch input {
         case .start, .end, .announceVoiceSubstitution:
             break
@@ -394,7 +394,7 @@ public struct VoiceTurn: Sendable {
                 forgetPromoted()       // this capture has ended, so there is no late final to match
             }
         case .submit(let at):
-            submit(at: at, allowEmpty: hasPhotos)
+            submit(at: at, allowEmpty: hasPhotos, answeringPhoto: answeringPhoto)
         case .add(let at):
             guard !muted, !heard.visible, state == .thinking || state == .speaking else { return }
             heard = Heard()                // what was heard of it so far was its own voice, or a noise
@@ -829,9 +829,9 @@ public struct VoiceTurn: Sendable {
 
     /// Send: what you said so far is your turn now. Said while it thinks or speaks, it talks over it, whatever its
     /// length.
-    private mutating func submit(at: TimeInterval, allowEmpty: Bool = false) {
+    private mutating func submit(at: TimeInterval, allowEmpty: Bool = false, answeringPhoto: Bool = false) {
         if doubt != nil {
-            if Self.isStopWord(heard.live) { itWasStop(at: at); return }
+            if !answeringPhoto, Self.isStopWord(heard.live) { itWasStop(at: at); return }
             if isTakenForNoise { goOn(at: at) }                // a cough is not sent
         }
         guard !heard.isEmpty || allowEmpty else { return }
@@ -839,7 +839,7 @@ public struct VoiceTurn: Sendable {
             if state == .thinking || state == .speaking { bargeIn(at: at) } else { becomeVisible() }
         }
         if !heard.volatile.isEmpty { promoteVolatile() }
-        if heard.interrupting && Self.isStopWord(heard.finalText) {
+        if !answeringPhoto, heard.interrupting, Self.isStopWord(heard.finalText) {
             stop(at: at)
             return
         }

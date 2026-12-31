@@ -61,7 +61,7 @@ struct OutboxTests {
         #expect(try Data(contentsOf: kept) == Data("totals".utf8))
     }
 
-    @Test func retryKeepsTheMidAndSendsTheKeptFiles() async throws {
+    @Test func retryKeepsTheMidReplyTargetAndPhotoCodes() async throws {
         let folder = try temporaryFolder("outbox")
         defer { try? FileManager.default.removeItem(at: folder) }
         let picked = folder.appending(path: "a.png")
@@ -71,7 +71,8 @@ struct OutboxTests {
         var png = OutgoingFile(name: "a.png", mimeType: "image/png", fileURL: picked)
         png.photoCodes = [PhotoCode(type: "QR", value: "example")]
         let unread = OutgoingFile(name: "b.png", mimeType: "image/png", fileURL: picked)
-        let message = OutgoingMessage(text: "look", files: [png, unread])
+        var message = OutgoingMessage(text: "", files: [png, unread])
+        message.replyTarget = "photo-request.md"
         await outbox.send(message, to: "tundra")
         let readings = sender.sent.first?.message.files.map(\.photoCodes)
         #expect(readings == [png.photoCodes, []])
@@ -81,12 +82,24 @@ struct OutboxTests {
         let result = try #require(await reopened.retry(message.mid))
         guard case .success = result else { Issue.record("the retry failed"); return }
         #expect(sender.sent.map(\.message.mid) == [message.mid, message.mid])
+        #expect(sender.sent.map(\.message.inReplyTo) == ["photo-request.md", "photo-request.md"])
         #expect(sender.sent.last?.fileBytes == [Data([1, 2, 3]), Data([1, 2, 3])])
         #expect(sender.sent.last?.message.files.map(\.photoCodes) == readings)
         #expect(reopened.entries.isEmpty)
         // Its files went with it.
         let files = folder.appending(path: "outbox/files/\(message.mid)")
         #expect(!FileManager.default.fileExists(atPath: files.path))
+    }
+
+    @Test func oldOutboxEntriesDecodeWithoutAnExplicitTarget() throws {
+        let data = Data("""
+            [{"instance":"example","mid":"old","text":"Earlier message","mode":"now","quotes":[],
+              "files":[],"created":"2026-12-30T11:00:00+01:00","state":"notSent"}]
+            """.utf8)
+        let entries = try SHAFTJSON.decoder().decode([OutboxEntry].self, from: data)
+        let entry = try #require(entries.first)
+        #expect(entry.mid == "old")
+        #expect(entry.replyTarget == nil)
     }
 
     @Test func editingMakesANewMid() async throws {

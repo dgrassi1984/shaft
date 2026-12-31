@@ -57,12 +57,22 @@ enum ItemImport {
     static func attach(_ items: [PhotosPickerItem], to chat: ChatStore) async -> Int {
         var count = 0
         for (index, item) in items.enumerated() {
-            guard let data = try? await item.loadTransferable(type: Data.self) else { continue }
-            let type = item.supportedContentTypes.first ?? .jpeg
-            let (bytes, ext) = convert(data, type: type)
-            if chat.attach(data: bytes, name: "photo-\(stamp())-\(index + 1).\(ext)") { count += 1 }
+            guard let (bytes, name) = await photo(item, index: index) else { continue }
+            if chat.attach(data: bytes, name: name) { count += 1 }
         }
         return count
+    }
+
+    @MainActor
+    static func photo(_ item: PhotosPickerItem, index: Int = 0) async -> (Data, String)? {
+        guard let data = try? await item.loadTransferable(type: Data.self) else { return nil }
+        let type = item.supportedContentTypes.first ?? .jpeg
+        let (bytes, ext) = convert(data, type: type)
+        return (bytes, "photo-\(stamp())-\(index + 1).\(ext)")
+    }
+
+    static func photoMIMEType(_ name: String) -> String {
+        UTType(filenameExtension: (name as NSString).pathExtension)?.preferredMIMEType ?? "application/octet-stream"
     }
 
     #if os(iOS)

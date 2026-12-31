@@ -66,6 +66,36 @@ struct FileRequestTests {
         #expect(try sent().fileRequest == nil)
     }
 
+    @Test func photoRequestDecodesWithoutPDFFieldsAndIsVisibleOnlyWhilePending() throws {
+        let json = """
+            ,"open":true,"file_request":{"state":"pending","kind":"photo","purpose":"Frame the box label",
+             "note":"It identifies the box.","name":"","returned":null,"said":null}
+            """
+        let item = try sent(json)
+        let request = try #require(item.fileRequest)
+        #expect(request.kind == "photo")
+        #expect(request.purpose == "Frame the box label")
+        #expect(request.note == "It identifies the box.")
+        #expect(request.name == "")
+        #expect(request.pages == nil)
+        #expect(request.urlIndex == nil)
+        let visible = try #require(TalkPhotoRequest(item: .sent(item), since: item.ts.addingTimeInterval(-1)))
+        #expect(visible.file == "q.md")
+        #expect(visible.instruction == request.purpose)
+        #expect(TalkPhotoRequest(item: .sent(item), since: item.ts.addingTimeInterval(1)) == nil)
+        var settled = item
+        settled.answer = ChoiceAnswer(picked: [0], other: nil, ts: item.ts)
+        #expect(TalkPhotoRequest(item: .sent(settled), since: item.ts) == nil)
+        settled = item
+        for state in ["returned", "declined", "withdrawn", "failed"] {
+            settled.fileRequest?.state = state
+            #expect(TalkPhotoRequest(item: .sent(settled), since: item.ts) == nil)
+        }
+        var closed = item
+        closed.open = false
+        #expect(TalkPhotoRequest(item: .sent(closed), since: item.ts) == nil)
+    }
+
     @Test func unknownKindAndStateDecodeWithoutFailing() throws {
         let unknownJSON = """
             ,"open":true,"file_request":{"state":"waiting_upload","kind":"photo","note":"Take a picture of the receipt"}

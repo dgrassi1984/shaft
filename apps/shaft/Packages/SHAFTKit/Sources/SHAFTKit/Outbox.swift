@@ -25,6 +25,7 @@ public struct OutboxEntry: Codable, Sendable, Equatable, Identifiable {
     public var mode: SendMode
     public var quotes: [Quote]
     public var retryOf: Int?
+    public var replyTarget: String? = nil
     public var looking: DeckLooking? = nil
     /// The files, copied into the outbox's own storage (`Outbox.fileURL(of:in:)`).
     public var files: [DraftAttachment]
@@ -132,6 +133,7 @@ public final class Outbox {
                                 quotes: message.quotes, retryOf: message.retryOf, files: [], created: Date(),
                                 state: .sending, reason: nil)
         entry.looking = message.looking
+        entry.replyTarget = message.replyTarget
         do {
             try LocalFiles.checkInstance(instance)
             for file in message.files {
@@ -242,6 +244,7 @@ public final class Outbox {
             },
             cid: entry.cid)
         message.looking = entry.looking
+        message.replyTarget = entry.replyTarget
         do {
             if message.files.contains(where: \.needsPhotoCodes) {
                 await message.readPhotoCodes()

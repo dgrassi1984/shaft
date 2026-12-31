@@ -53,3 +53,18 @@ public struct FileRequest: Codable, Sendable, Equatable {
         said = try c.decodeIfPresent(String.self, forKey: .said)
     }
 }
+
+/// A pending camera instruction in the conversation being spoken.
+public struct TalkPhotoRequest: Equatable, Sendable {
+    public let file: String
+    public let instruction: String
+
+    public init?(item: FeedItem, since: Date) {
+        guard case .sent(let message) = item, message.kind == "question", message.ts >= since,
+              message.open, message.answer == nil, let file = message.file, !file.isEmpty,
+              let request = message.fileRequest, request.kind == "photo", request.state == "pending",
+              let instruction = request.purpose, !instruction.isEmpty else { return nil }
+        self.file = file
+        self.instruction = instruction
+    }
+}
