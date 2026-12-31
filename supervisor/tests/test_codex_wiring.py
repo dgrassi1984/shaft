@@ -1224,9 +1224,24 @@ echo "Successfully logged in"
         ]))
 
     def test_codex_login_json_times_out_and_stops_codex(self):
+        """Advance the login clock after the last prompt row to avoid relying on subprocess startup timing."""
         home = self.fake_codex(HANG="1")
-        with mock.patch.object(codexcli, "LOGIN_TIMEOUT_S", 1.5):
-            code, rows = self.login_json()
+        jump = 0
+
+        def on_row(row):
+            nonlocal jump
+            if row == self.CAUTION_ROW:
+                jump = 120
+
+        class Clock:
+            def monotonic(self):
+                return time.monotonic() + jump
+
+            def __getattr__(self, name):
+                return getattr(time, name)
+
+        with mock.patch.object(codexcli, "LOGIN_TIMEOUT_S", 60), mock.patch.object(codexcli, "time", Clock()):
+            code, rows = self.login_json(on_row)
         self.assertEqual(code, 1)
         self.assertEqual(rows, [self.binary_row(), *self.BANNER_ROWS, *self.PROMPT_ROWS, self.CAUTION_ROW,
                                 self.TIMEOUT_ROW])
