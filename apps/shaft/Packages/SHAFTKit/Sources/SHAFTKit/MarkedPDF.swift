@@ -84,20 +84,21 @@ extension APIClient {
     }
 }
 
-/// Ink not sent yet, kept on the device by the file it was drawn on: closing the screen, a call or a crash loses
+/// Ink not sent yet, kept on the device by the file it was drawn on and the chat it goes back to: closing the screen, a call or a crash loses
 /// nothing. It holds what the operator wrote, a signature included, so it goes as soon as the server has the marks,
 /// when they discard it, and after 30 days.
 public struct MarkDraft: Sendable {
-    private struct Sending: Codable { var mid: String; var digest: String }
+    private struct Sending: Codable { var mid: String; var digest: String; var text: String }
 
     static let keep: TimeInterval = 30 * 24 * 3600
     private let folder: URL
 
-    public init(origin: URL, instance: String, sha256: String, directory: URL? = nil) throws {
+    public init(origin: URL, instance: String, cid: String?, sha256: String, directory: URL? = nil) throws {
         try LocalFiles.checkInstance(instance)
         let all = try LocalFiles.namespaced((directory ?? LocalFiles.root()).appending(path: "marks"), origin: origin)
         Self.prune(all, before: Date(timeIntervalSinceNow: -Self.keep))
-        folder = all.appending(path: "\(instance)-\(sha256)", directoryHint: .isDirectory)
+        folder = all.appending(path: "\(instance)-\(sha256)-\(MarkedPDF.digest(Data((cid ?? "").utf8)).prefix(16))",
+                               directoryHint: .isDirectory)
     }
 
     /// The ink by page number, as `save` got it.
@@ -125,22 +126,26 @@ public struct MarkDraft: Sendable {
         #endif
     }
 
-    /// The id to send with: the same for the same kept ink and words, so a try whose answer was lost is not sent twice.
-    public func mid(text: String, cid: String?) throws -> String {
+    /// The words of the last try, so another after reopening starts from the same.
+    public var lastText: String? { last?.text }
+
+    private var last: Sending? {
+        (try? Data(contentsOf: folder.appending(path: "sending.json"))).flatMap { try? JSONDecoder().decode(Sending.self, from: $0) }
+    }
+
+    /// The id to send `ink` with: the same for the same ink and words, so a try whose answer was lost is not sent
+    /// twice. The ink is the caller's, never what is on disk: a page that could not be kept would pass for sent.
+    public func mid(text: String, ink: [Int: Data]) throws -> String {
         var hash = SHA256()
-        hash.update(data: Data("\(cid ?? "")\u{0}\(text)\u{0}".utf8))
-        for (number, data) in load().sorted(by: { $0.key < $1.key }) {
+        hash.update(data: Data("\(text)\u{0}".utf8))
+        for (number, data) in ink.sorted(by: { $0.key < $1.key }) {
             hash.update(data: Data("\(number):\(data.count):".utf8))
             hash.update(data: data)
         }
         let digest = hash.finalize().map { String(format: "%02x", $0) }.joined()
-        let file = folder.appending(path: "sending.json")
-        if let data = try? Data(contentsOf: file), let last = try? JSONDecoder().decode(Sending.self, from: data),
-           last.digest == digest {
-            return last.mid
-        }
-        let next = Sending(mid: OutgoingMessage.newMid(), digest: digest)
-        try LocalFiles.write(JSONEncoder().encode(next), to: file)
+        if let last, last.digest == digest { return last.mid }
+        let next = Sending(mid: OutgoingMessage.newMid(), digest: digest, text: text)
+        try LocalFiles.write(JSONEncoder().encode(next), to: folder.appending(path: "sending.json"))
         return next.mid
     }
 

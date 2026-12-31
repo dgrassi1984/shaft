@@ -10,7 +10,6 @@ struct PDFMarkScreen: View {
     let pdf: PDFToMark
     let instance: String
     @State private var marks: PDFMarks
-    @State private var note = ""
     @State private var askNote = false
     @State private var askClose = false
     @State private var askClear = false
@@ -52,8 +51,8 @@ struct PDFMarkScreen: View {
             }
         }
         .alert(Text("Send back to \(instance)?", tableName: "PDFMarks"), isPresented: $askNote) {
-            TextField(text: $note) { Text("Add a message (optional)", tableName: "PDFMarks") }
-            Button { send() } label: { Text("Send", tableName: "PDFMarks") }
+            TextField(text: $marks.note) { Text("Add a message (optional)", tableName: "PDFMarks") }
+            Button { Task { if await marks.send() { dismiss() } } } label: { Text("Send", tableName: "PDFMarks") }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("You wrote on \(marks.marked.count) of \(marks.document?.pageCount ?? 0) pages.", tableName: "PDFMarks")
@@ -131,9 +130,6 @@ struct PDFMarkScreen: View {
         }
     }
 
-    private func send() {
-        Task { if await marks.send(note) { dismiss() } }
-    }
 }
 
 /// The ink on one PDF, by page.
@@ -143,6 +139,8 @@ final class PDFMarks {
     let document: PDFDocument?
     var writing = false
     var problem: String?
+    /// The words to send with the marks.
+    var note = ""
     private(set) var sending = false
     private(set) var marked: Set<Int> = []
     private(set) var canUndo = false
@@ -155,6 +153,8 @@ final class PDFMarks {
     @ObservationIgnored var collect: (() -> Void)?
 
     @ObservationIgnored private var drawings: [Int: PKDrawing] = [:]
+    /// The same ink as bytes, as it was read or last kept.
+    @ObservationIgnored private var ink: [Int: Data] = [:]
     @ObservationIgnored private var draft: MarkDraft?
     private let source: String
     private let sha256: String
@@ -172,11 +172,17 @@ final class PDFMarks {
         let opened = PDFDocument(data: bytes)
         document = opened?.isLocked == false && opened?.pageCount ?? 0 > 0 ? opened : nil
         do {
-            let draft = try MarkDraft(origin: client.credential.baseURL, instance: instance, sha256: sha256)
-            for (number, data) in draft.load() where number >= 1 && number <= document?.pageCount ?? 0 {
-                drawings[number] = try PKDrawing(data: data)
-            }
+            let draft = try MarkDraft(origin: client.credential.baseURL, instance: instance, cid: cid, sha256: sha256)
             self.draft = draft
+            note = draft.lastText ?? ""
+            for (number, data) in draft.load() where number >= 1 && number <= document?.pageCount ?? 0 {
+                do {
+                    drawings[number] = try PKDrawing(data: data)
+                    ink[number] = data
+                } catch {                        // the other pages are still shown, and can go
+                    problem = String(localized: "The marks kept for page \(number) could not be opened.", table: "PDFMarks")
+                }
+            }
             marked = Set(drawings.keys)
         } catch {
             problem = String(localized: "The marks kept on this device could not be opened: \(error.localizedDescription)",
@@ -192,10 +198,11 @@ final class PDFMarks {
         guard !sending else { return }           // what was sent is what is then removed
         let empty = drawing.strokes.isEmpty
         drawings[number] = empty ? nil : drawing
+        ink[number] = empty ? nil : drawing.dataRepresentation()
         if empty { marked.remove(number) } else { marked.insert(number) }
         Task { noteUndo() }                      // Undo and Redo report the change before they count it
         do {
-            try draft?.save(empty ? nil : drawing.dataRepresentation(), page: number)
+            try draft?.save(ink[number], page: number)
         } catch {
             problem = String(localized: "These marks could not be kept on this device: \(error.localizedDescription)",
                              table: "PDFMarks")
@@ -211,6 +218,7 @@ final class PDFMarks {
     @discardableResult
     func clear() -> Bool {
         drawings = [:]
+        ink = [:]
         marked = []
         undoManager.removeAllActions()
         noteUndo()
@@ -223,9 +231,13 @@ final class PDFMarks {
     }
 
     /// True once the server has the marks. Anything else says why and keeps them.
-    func send(_ note: String) async -> Bool {
+    func send() async -> Bool {
         collect?()
-        guard let document, let draft, !sending, !drawings.isEmpty else { return false }
+        guard let document, !sending, !drawings.isEmpty else { return false }
+        guard let draft else {
+            problem = String(localized: "The marks cannot be sent: this device has no place to keep them.", table: "PDFMarks")
+            return false
+        }
         sending = true
         defer { sending = false }
         do {
@@ -233,11 +245,11 @@ final class PDFMarks {
             var pages: [Int: Data] = [:]
             for (number, drawing) in drawings {
                 guard let page = document.page(at: number - 1) else { continue }
-                pages[number] = try Self.picture(drawing, box: page.bounds(for: .cropBox).size, turned: page.rotation)
-                await Task.yield()
+                let (box, turned) = (page.bounds(for: .cropBox).size, page.rotation)
+                pages[number] = try await Task.detached { try Self.picture(drawing, box: box, turned: turned) }.value
             }
             _ = try await client.sendMarked(instance, MarkedPDF(
-                mid: draft.mid(text: text, cid: cid), text: text, cid: cid, source: source, sha256: sha256,
+                mid: draft.mid(text: text, ink: ink), text: text, cid: cid, source: source, sha256: sha256,
                 pageCount: document.pageCount, pages: pages))
         } catch {
             let failure = APIError.from(error)
@@ -251,7 +263,7 @@ final class PDFMarks {
 
     /// The whole page's ink as the page is shown, on a clear background, black as black whatever the device's
     /// appearance. It refuses ink that would leave the picture empty, so a signature is never lost unsaid.
-    static func picture(_ drawing: PKDrawing, box: CGSize, turned: Int) throws -> Data {
+    nonisolated static func picture(_ drawing: PKDrawing, box: CGSize, turned: Int) throws -> Data {
         let page = MarkedPDF.shown(width: box.width, height: box.height, turned: turned)
         let size = page.size
         let drawing = drawing.transformed(using: page.turn)

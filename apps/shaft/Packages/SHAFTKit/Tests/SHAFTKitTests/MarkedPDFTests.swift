@@ -11,8 +11,8 @@ struct MarkedPDFTests {
         return url
     }
 
-    private func draft(_ directory: URL, sha: String = "aa") throws -> MarkDraft {
-        try MarkDraft(origin: origin, instance: "example", sha256: sha, directory: directory)
+    private func draft(_ directory: URL, sha: String = "aa", cid: String? = "c1") throws -> MarkDraft {
+        try MarkDraft(origin: origin, instance: "example", cid: cid, sha256: sha, directory: directory)
     }
 
     @Test func inkIsKeptPerFileUntilCleared() throws {
@@ -34,12 +34,22 @@ struct MarkedPDFTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let draft = try draft(directory)
         try draft.save(Data([1]), page: 1)
-        let first = try draft.mid(text: "ok", cid: "c1")
-        #expect(try self.draft(directory).mid(text: "ok", cid: "c1") == first)
-        #expect(try draft.mid(text: "no", cid: "c1") != first)
-        let second = try draft.mid(text: "ok", cid: "c1")
-        try draft.save(Data([2]), page: 1)
-        #expect(try draft.mid(text: "ok", cid: "c1") != second)
+        let first = try draft.mid(text: "ok", ink: [1: Data([1])])
+        #expect(try self.draft(directory).mid(text: "ok", ink: [1: Data([1])]) == first)
+        #expect(try self.draft(directory).lastText == "ok")
+        // Ink that could not be kept on disk went out under the id of the ink before it, and the server took it as sent.
+        #expect(try draft.mid(text: "ok", ink: [1: Data([2])]) != first)
+        #expect(try draft.mid(text: "no", ink: [1: Data([1])]) != first)
+    }
+
+    /// The same file in two chats: one's ink was shown, and sent, in the other.
+    @Test func inkStaysInTheChatItWasWrittenFor() throws {
+        let directory = try scratch()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try draft(directory, cid: "c1").save(Data([1]), page: 1)
+        #expect(try draft(directory, cid: "c2").load().isEmpty)
+        #expect(try draft(directory, cid: nil).load().isEmpty)
+        #expect(try draft(directory, cid: "c1").load() == [1: Data([1])])
     }
 
     @Test func theInkGoesPageByPageWithWhatItWasDrawnOn() async throws {

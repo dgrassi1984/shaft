@@ -101,6 +101,26 @@
         }
       }
     },
+    "The marks cannot be sent: this device has no place to keep them.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I segni non si possono inviare: questo dispositivo non ha dove conservarli."
+          }
+        }
+      }
+    },
+    "The marks kept for page %lld could not be opened.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I segni tenuti per pagina %lld non si possono aprire."
+          }
+        }
+      }
+    },
     "The marks kept on this device could not be opened: %@": {
       "localizations": {
         "it": {
