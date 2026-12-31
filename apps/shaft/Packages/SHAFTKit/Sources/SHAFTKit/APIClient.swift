@@ -1337,6 +1337,12 @@ public final class APIClient: Sendable {
         try await post("/app/v1/location/background", json: ["state": state])
     }
 
+    public func reportCarConnection(at: Date) async throws -> LocationState {
+        let stamp = at.formatted(Date.ISO8601FormatStyle(
+            timeZoneSeparator: .colon, includingFractionalSeconds: true, timeZone: .current))
+        return try await post("/app/v1/location/car", json: ["at": stamp], timeout: 5)
+    }
+
     public func remarkableStatus() async throws -> RemarkableStatus {
         try await get("/app/v1/remarkable")
     }

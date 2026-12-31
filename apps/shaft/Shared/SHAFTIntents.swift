@@ -50,6 +50,23 @@ struct SendToInstanceIntent: AppIntent {
     }
 }
 
+#if os(iOS)
+struct CarConnectedIntent: AppIntent {
+    static let title: LocalizedStringResource = LocalizedStringResource("I got in the car", table: "CarSetup")
+    static let supportedModes: IntentModes = .background
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        do {
+            try await LocationSharing.reportCarConnection(at: Date())
+        } catch let error as APIError {
+            throw ShortcutServer.error(error)
+        }
+        return .result()
+    }
+}
+#endif
+
 struct OpenInstanceChatIntent: OpenIntent {
     typealias ChatOpener = @MainActor @Sendable (String) -> Void
 
@@ -77,6 +94,8 @@ struct SHAFTShortcuts: AppShortcutsProvider {
         #if os(iOS)
         AppShortcut(intent: StartChatIntent(), phrases: ["Start a chat in \(.applicationName)"],
                     shortTitle: "Talk, dictate or write", systemImageName: "waveform")
+        AppShortcut(intent: CarConnectedIntent(), phrases: ["I got in the car with \(.applicationName)"],
+                    shortTitle: CarConnectedIntent.title, systemImageName: "car")
         #endif
         AppShortcut(intent: RecordMeetingIntent(), phrases: ["Record a meeting with \(.applicationName)"],
                     shortTitle: "Record Meeting", systemImageName: "record.circle")

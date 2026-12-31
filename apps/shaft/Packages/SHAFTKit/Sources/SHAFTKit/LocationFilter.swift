@@ -14,10 +14,19 @@ public enum LocationFilter {
     }
 
     public static func shouldSend(_ report: LocationReport, lastSent: SentPoint?, now: Date) -> Bool {
-        guard (0...1_000).contains(report.accuracyM),
-              (-90...90).contains(report.latitude), (-180...180).contains(report.longitude) else { return false }
+        guard valid(report, maximumAccuracy: 1_000) else { return false }
         guard report.kind == .moved, let lastSent else { return true }
         return now.timeIntervalSince(lastSent.sentAt) >= 30 * 60 || distance(report, from: lastSent) >= 200
+    }
+
+    /// A monitored circle can be wider than a GPS fix and each crossing is sent.
+    public static func shouldSendRegionEvent(_ report: LocationReport) -> Bool {
+        valid(report, maximumAccuracy: 5_000)
+    }
+
+    private static func valid(_ report: LocationReport, maximumAccuracy: Double) -> Bool {
+        (0...maximumAccuracy).contains(report.accuracyM)
+            && (-90...90).contains(report.latitude) && (-180...180).contains(report.longitude)
     }
 
     /// The fix requested when sharing is turned on: iOS answers with a recent cached one when it has it (observed in

@@ -1,0 +1,22 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "I got in the car with ${applicationName}": {
+      "localizations": {
+        "en": {
+          "stringSet": {
+            "state": "translated",
+            "values": ["I got in the car with ${applicationName}"]
+          }
+        },
+        "it": {
+          "stringSet": {
+            "state": "translated",
+            "values": ["Sono in auto con ${applicationName}"]
+          }
+        }
+      }
+    }
+  },
+  "version": "1.1"
+}

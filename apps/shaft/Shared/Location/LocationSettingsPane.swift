@@ -4,8 +4,25 @@ import SwiftUI
 struct LocationSettingsPane: View {
     @Environment(LocationSharing.self) private var sharing
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
+        Group {
+            locationSection
+            #if os(iOS)
+            if sharing.supportsMessageLocation {
+                CarSetupSection()
+                    .listRowBackground(Color.elevated)
+            }
+            #endif
+        }
+        .settingsForm()
+        .task(id: scenePhase) {
+            if scenePhase == .active { await sharing.refresh() }
+        }
+    }
+
+    private var locationSection: some View {
         Section {
             Toggle("Share my location", isOn: Binding(get: { sharing.isEnabled }, set: sharing.setEnabled))
                 .disabled(!sharing.isEnabled &&
@@ -60,8 +77,6 @@ struct LocationSettingsPane: View {
             Text(footer).foregroundStyle(Color.textSecondary)
         }
         .listRowBackground(Color.elevated)
-        .settingsForm()
-        .task { await sharing.refresh() }
     }
 
     private var footer: LocalizedStringKey {
@@ -95,6 +110,43 @@ struct LocationSettingsPane: View {
 }
 
 #if os(iOS)
+struct CarSetupSection: View {
+    @Environment(LocationSharing.self) private var sharing
+    @Environment(\.openURL) private var openURL
+    var offersSharing = false
+
+    static var title: String { String(localized: "In the car", table: "CarSetup") }
+
+    var body: some View {
+        Section {
+            Text(String(localized: "With Share my location on, this automation lets SHAFT fire reminders when CarPlay connects.",
+                        table: "CarSetup"))
+            if offersSharing && !sharing.isEnabled && !sharing.deletionPending && !sharing.isUnsupported {
+                Button(String(localized: "Turn on Share my location", table: "CarSetup")) { sharing.setEnabled(true) }
+            }
+            VStack(alignment: .leading, spacing: Design.Space.s8) {
+                Text(String(localized: "1. In Shortcuts, open Automation and add a CarPlay automation.", table: "CarSetup"))
+                Text(String(localized: "2. Choose Connects and Run Immediately.", table: "CarSetup"))
+                Text(String(localized: "3. Add the SHAFT action “I got in the car”.", table: "CarSetup"))
+            }
+            Button(String(localized: "Open Shortcuts", table: "CarSetup")) {
+                if let url = URL(string: "shortcuts://") { openURL(url) }
+            }
+            if let car = sharing.car {
+                let date = car.at.formatted(date: .abbreviated, time: .shortened)
+                Text(String(localized: "Last seen: \(date)", table: "CarSetup"))
+            } else {
+                Text(String(localized: "Not seen yet", table: "CarSetup"))
+            }
+        } header: {
+            Text(Self.title)
+        } footer: {
+            Text(String(localized: "To see reminders in the car, turn on Show in CarPlay in Settings › Notifications › SHAFT.",
+                        table: "CarSetup"))
+        }
+    }
+}
+
 extension LocationSharing {
     static var arrivalWarningTitle: String {
         String(localized: "Your iPhone can't tell when you arrive", table: "ArrivalDetection")

@@ -321,7 +321,12 @@ struct UXLogTests {
         #expect(rows.last?["ms"] as? Int == 40_000)
     }
 
-    @Test(arguments: ["calendar", "work", "upcoming", "report", "stream", "clients"])
+    @Test func carConnectionHasItsOwnRouteName() {
+        #expect(UXRequest.event(method: "POST", path: "/app/v1/location/car", ms: 14, status: 200, bytes: 0)?.name
+                == "POST /location/car")
+    }
+
+    @Test(arguments: ["calendar", "work", "upcoming", "report", "stream", "clients", "car"])
     func routeWordsInIdentifiersAreTemplated(_ identifier: String) {
         let templates = """
             /access/* /approvals/*/approve /approvals/*/decline /approvals/*/overreach /artifacts/* /artifacts/*/delete

@@ -5,6 +5,14 @@ import UserNotifications
 /// push is about, by id; the body is fetched from `/app/v1/push/latest` over the tailnet with the app's shared
 /// credential. Any failure (not paired, offline, too slow, its event gone) leaves the notification title only.
 public enum NotificationContent {
+    static var carPlayCategoryOptions: UNNotificationCategoryOptions {
+        #if os(iOS)
+        .allowInCarPlay
+        #else
+        []
+        #endif
+    }
+
     /// The instance a notification is about: the payload's `instance` (PLAN §2.2), for the tap to open its chat.
     /// Nil for an empty one: a push about no instance (a meeting) carries `""`.
     public static func instance(from userInfo: [AnyHashable: Any]) -> String? {

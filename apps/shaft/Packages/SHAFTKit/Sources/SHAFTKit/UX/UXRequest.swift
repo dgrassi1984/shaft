@@ -6,7 +6,7 @@ enum UXRequest {
     // Literal path components used by APIClient and its route extensions.
     private static let words = Set("""
     accept access allow answer apple-reminders approvals approve artifacts assign audio autonomy away block browser calendar
-    calendars cancel card changelog chat chat-models chats check chunk clear clients clip close comment commitments confirm contacts
+    calendars cancel car card changelog chat chat-models chats check chunk clear clients clip close comment commitments confirm contacts
     complete context cowork create cycles decline decision decision-edit decision-remove deck delete dismiss doc docs document documents
     drives drop edit end favorite feedback feed file finish forget from google groups heard heartbeat hello ignore
     image instance instances instructions invite key keys labels latest link local location log login mail-draft mailbox

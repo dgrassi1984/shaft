@@ -60,13 +60,34 @@ public struct LocationState: Codable, Sendable, Equatable {
         public let device: String
     }
 
+    public struct Car: Codable, Sendable, Equatable {
+        public let at: Date
+        public let device: String
+    }
+
     public let last: LocationRecord?
     public let instances: [String]
     public let days: Int
-    /// The places whose reminders wait for the operator's arrival; the iPhone watches them (region monitoring) so an
-    /// arrival is reported when it happens. Nil from servers before place reminders.
+    /// The places the iPhone monitors for waiting reminders. Nil from servers before place reminders.
     public var places: [WatchedPlace]? = nil
     public var background: Background? = nil
+    public var car: Car? = nil
+    public fileprivate(set) var carWaiting = false
+
+    private enum CodingKeys: String, CodingKey {
+        case last, instances, days, places, background, car, carWaiting
+    }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        last = try fields.decodeIfPresent(LocationRecord.self, forKey: .last)
+        instances = try fields.decode([String].self, forKey: .instances)
+        days = try fields.decode(Int.self, forKey: .days)
+        places = try fields.decodeIfPresent([WatchedPlace].self, forKey: .places)
+        background = try fields.decodeIfPresent(Background.self, forKey: .background)
+        car = try fields.decodeIfPresent(Car.self, forKey: .car)
+        carWaiting = try fields.decodeIfPresent(Bool.self, forKey: .carWaiting) ?? false
+    }
 
     public init(last: LocationRecord?, instances: [String], days: Int, places: [WatchedPlace]? = nil) {
         self.last = last
@@ -78,16 +99,35 @@ public struct LocationState: Codable, Sendable, Equatable {
 
 /// A place reminder's circle, as the iPhone watches it.
 public struct WatchedPlace: Codable, Sendable, Equatable, Hashable {
+    public enum Moment: String, Codable, Sendable {
+        case arrive, leave
+    }
+
     public let id: String
     public let latitude: Double
     public let longitude: Double
     public let radiusM: Double
+    public let moment: Moment
+
+    private enum CodingKeys: String, CodingKey {
+        case id, latitude, longitude, radiusM, moment
+    }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(String.self, forKey: .id)
+        latitude = try fields.decode(Double.self, forKey: .latitude)
+        longitude = try fields.decode(Double.self, forKey: .longitude)
+        radiusM = try fields.decode(Double.self, forKey: .radiusM)
+        moment = (try? fields.decode(Moment.self, forKey: .moment)) ?? .arrive
+    }
 
     public init(id: String, latitude: Double, longitude: Double, radiusM: Double) {
         self.id = id
         self.latitude = latitude
         self.longitude = longitude
         self.radiusM = radiusM
+        self.moment = .arrive
     }
 }
 
@@ -97,6 +137,13 @@ public struct LocationForgetResponse: Codable, Sendable, Equatable {
     public let instances: [String]
     public let days: Int
     public var places: [WatchedPlace]? = nil
+    public var car: LocationState.Car? = nil
+    public var carWaiting: Bool? = nil
 
-    public var state: LocationState { LocationState(last: last, instances: instances, days: days, places: places) }
+    public var state: LocationState {
+        var state = LocationState(last: last, instances: instances, days: days, places: places)
+        state.car = car
+        state.carWaiting = carWaiting ?? false
+        return state
+    }
 }

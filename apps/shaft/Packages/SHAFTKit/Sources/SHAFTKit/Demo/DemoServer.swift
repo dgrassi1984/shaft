@@ -359,6 +359,8 @@ private final class DemoState: @unchecked Sendable {
     private static let demoSSHFingerprint = "SHA256:ExampleCurrentHostKey"
     private let lock = NSRecursiveLock()
     private let now = Date()
+    private var lastCarConnection: Date?
+    private var carReminderFiredAt: Date?
     let replyNow: @Sendable () -> Date
     private let names = ["tundra", "wisp", "ada"]
     private let eventID = "ada-quarterly-review"
@@ -2055,12 +2057,29 @@ private final class DemoState: @unchecked Sendable {
         return page
     }
 
+    private var demoReminders: [[String: Any]] {
+        DemoData.reminders(now: now) + DemoData.momentReminders(carFiredAt: carReminderFiredAt)
+    }
+
     private func remindersJSON() -> [String: Any] {
-        let rows = DemoData.reminders(now: now).map { row in
+        let rows = demoReminders.map { row in
             row.merging(workGroupFields(row["instance"] as? String, work: "reminder:\(row["id"] as! String)")) { _, new in new }
         }
-        return ["reminders": rows, "undated": [], "due": 0, "open": rows.count, "undated_open": 0,
+        let undated = rows.filter { $0["due_at"] is NSNull }
+        let dated = rows.filter { $0["due_at"] is String }
+        return ["reminders": dated, "undated": undated, "due": carReminderFiredAt == nil ? 0 : 1,
+                "open": dated.count, "undated_open": undated.count,
                 "enabled": ["tundra"], "groups": Dictionary(uniqueKeysWithValues: names.map { ($0, workGroupList($0)) })]
+    }
+
+    private func locationJSON() -> [String: Any] {
+        var departure = DemoData.departurePlace
+        departure.removeValue(forKey: "label")
+        departure["id"] = DemoData.departureID
+        departure["moment"] = "leave"
+        let car = lastCarConnection.map { ["at": DemoData.stamp($0), "device": "Example iPhone"] as Any } ?? NSNull()
+        return ["last": NSNull(), "instances": ["tundra"], "days": 7, "places": [departure],
+                "car": car, "car_waiting": carReminderFiredAt == nil]
     }
 
     private func setWorkGroup(_ name: String, json: [String: Any]) -> DemoResponse {
@@ -2071,7 +2090,7 @@ private final class DemoState: @unchecked Sendable {
         let page = DemoData.commitments(name, now: now)
         let jobs = (page["jobs"] as? [[String: Any]] ?? []).compactMap { $0["plugin"] as? String }.map { "job:" + $0 }
         let promises = (page["commitments"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }.map { "promise:" + $0 }
-        let reminders = DemoData.reminders(now: now).filter { $0["instance"] as? String == name }
+        let reminders = demoReminders.filter { $0["instance"] as? String == name }
             .compactMap { $0["id"] as? String }.map { "reminder:" + $0 }
         guard (jobs + promises + reminders).contains(work) else {
             return .error(404, code: "not_found", message: "That work no longer exists.")
@@ -2144,7 +2163,8 @@ private final class DemoState: @unchecked Sendable {
                      "threads_rev": String(revision), "next_cycle": "for \(name)'s next cycle", "voice_mode": "on"]
                 }, "paused": [], "badge": unread.count, "instances_rev": revision, "pins": pinsJSON(),
                    "sidebar_pins": sidebarPinsJSON(), "waiting": waitingCountsJSON(),
-                   "reminders": ["due": 0, "open": 2, "enabled": true],
+                   "reminders": ["due": carReminderFiredAt == nil ? 0 : 1, "open": carReminderFiredAt == nil ? 2 : 3,
+                                 "undated_open": carReminderFiredAt == nil ? 2 : 1, "enabled": true],
                    "meetings": ["processing": 0, "unfiled": demoMeetingAccount == nil ? 1 : 0,
                                 "waiting": demoMeetingWaits ? 1 : 0]])
             }
@@ -2305,6 +2325,16 @@ private final class DemoState: @unchecked Sendable {
             }
             if parts == ["reminders"], method == "GET" {
                 return .json(remindersJSON())
+            }
+            if parts == ["location"], method == "GET" { return .json(locationJSON()) }
+            if parts == ["location", "car"], method == "POST" {
+                guard Set(json.keys) == ["at"], let stamp = json["at"] as? String,
+                      let at = SHAFTJSON.parseStamp(stamp) else {
+                    return .error(400, code: "bad_request", message: "Expected a car connection time with an offset.")
+                }
+                if lastCarConnection.map({ at > $0 }) ?? true { lastCarConnection = at }
+                if carReminderFiredAt == nil { carReminderFiredAt = at }
+                return .json(locationJSON())
             }
             if parts.count == 2, parts[0] == "work-group", method == "POST", !names.contains(parts[1]) {
                 return .error(404, code: "not_found", message: "That instance no longer exists.")

@@ -171,7 +171,11 @@ public final class AppModel {
     /// Ask for alerts, badges and sounds. True when allowed; the caller then registers for remote notifications.
     public func requestNotifications() async -> Bool {
         do {
-            return try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound])
+            var options: UNAuthorizationOptions = [.alert, .badge, .sound]
+            #if os(iOS)
+            options.insert(.carPlay)
+            #endif
+            return try await UNUserNotificationCenter.current().requestAuthorization(options: options)
         } catch {
             pushError = error.localizedDescription
             return false

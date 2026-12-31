@@ -43,7 +43,44 @@ struct LocationTests {
             let json = #"{"last":null,"instances":[],"days":7\#(background)}"#
             let state = try decoder.decode(LocationState.self, from: Data(json.utf8))
             #expect(state.background == nil)
+            #expect(state.car == nil)
+            #expect(!state.carWaiting)
         }
+    }
+
+    @Test func carConnectionPostsOnlyItsTimeAndDecodesTheLocationState() async throws {
+        let server = StubServer { _ in
+            .json(200, """
+                {"last":null,"instances":[],"days":7,
+                 "places":[{"id":"shop","latitude":1,"longitude":2,"radius_m":1500,"moment":"leave"},
+                           {"id":"office","latitude":1,"longitude":2,"radius_m":200}],
+                 "car":{"at":"1970-01-01T01:00:00+01:00","device":"Example iPhone"},"car_waiting":true}
+                """)
+        }
+        let at = time.addingTimeInterval(0.125)
+        let state = try await server.client.reportCarConnection(at: at)
+        #expect(state.places?.map(\.moment) == [.leave, .arrive])
+        #expect(state.car?.at == time)
+        #expect(state.car?.device == "Example iPhone")
+        #expect(state.carWaiting)
+        let request = try #require(server.requests.first)
+        #expect(request.method == "POST")
+        #expect(request.path == "/app/v1/location/car")
+        let json = try #require(request.json)
+        #expect(Set(json.keys) == ["at"])
+        let stamp = try #require(json["at"] as? String)
+        #expect(SHAFTJSON.parseStamp(stamp) == at)
+    }
+
+    @Test func aRegionExitKeepsItsRadiusAndOmitsArrivalTime() throws {
+        let report = LocationReport(latitude: 1, longitude: 2, accuracyM: 5_000, at: time, kind: .left)
+        #expect(LocationFilter.shouldSendRegionEvent(report))
+        #expect(!LocationFilter.shouldSend(report, lastSent: nil, now: time))
+        #expect(LocationFilter.observedSinceOptIn(report, optInAt: time) == report)
+        let json = try #require(JSONSerialization.jsonObject(with: SHAFTJSON.encoder().encode(report)) as? [String: Any])
+        #expect(json["arrived_at"] == nil)
+        #expect(json["kind"] as? String == "left")
+        #expect(json["accuracy_m"] as? Double == 5_000)
     }
 
     @Test func arrivalDetectionPostUsesTheContractAndDecodesBackground() async throws {
@@ -197,6 +234,10 @@ struct LocationTests {
             _ = try await server.client.reportLocationBackground(.off)
         }
         #expect(noBackgroundRoute?.status == 404)
+        let noCarRoute = await #expect(throws: APIError.self) {
+            _ = try await server.client.reportCarConnection(at: time)
+        }
+        #expect(noCarRoute?.status == 404)
 
         let base = """
             "instance":"example","browser":{"run":false},"web_search":false,"telegram":false,

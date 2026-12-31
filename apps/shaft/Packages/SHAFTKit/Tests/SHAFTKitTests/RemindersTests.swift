@@ -50,6 +50,34 @@ struct RemindersTests {
         #expect(older.places == nil)
     }
 
+    @Test func waitingMomentLabelsAndUnknownValues() throws {
+        let decoder = SHAFTJSON.decoder()
+        let base = #"{"id":"example","title":"Pick up the parcel","due":false,"status":"open","notify_operator":true,"created_by":"instance","rev":1"#
+        let place = #","place":{"label":"the shop","latitude":1,"longitude":2,"radius_m":200}"#
+        func row(_ fields: String) throws -> Reminder {
+            try decoder.decode(Reminder.self, from: Data((base + fields + "}").utf8))
+        }
+        func title(_ reminder: Reminder) throws -> String {
+            var title = try #require(reminder.waitingMomentTitle)
+            title.locale = Locale(identifier: "en")
+            return String(localized: title)
+        }
+
+        let departure = try row(place + #","moment":"leave""#)
+        #expect(departure.moment == .leave)
+        #expect(try title(departure) == "When you leave the shop")
+        let car = try row(#","moment":"car","place":null,"due_at":null"#)
+        #expect(car.waitingForCar)
+        #expect(try title(car) == "When you get in the car")
+        let fired = try row(#","moment":"car","due_at":"2026-12-31T12:00:00+01:00""#)
+        #expect(fired.waitingMomentTitle == nil)
+        for field in ["", #","moment":null"#, #","moment":"train""#, #","moment":42"#] {
+            let arrival = try row(place + field)
+            #expect(arrival.waitingForArrival)
+            #expect(arrival.waitingMomentTitle == nil)
+        }
+    }
+
     @MainActor
     @Test func theStoreMergesDatedAndUndatedRowsIntoSections() async throws {
         let json = #"""

@@ -27,7 +27,8 @@ public struct NotificationQuestion: Codable, Sendable, Equatable {
                 }
                 return UNNotificationAction(identifier: action.identifier, title: action.title, options: [])
             }
-            return UNNotificationCategory(identifier: identifier, actions: actions, intentIdentifiers: [], options: [])
+            return UNNotificationCategory(identifier: identifier, actions: actions, intentIdentifiers: [],
+                                          options: NotificationContent.carPlayCategoryOptions)
         }
     }
 

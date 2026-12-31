@@ -1,0 +1,126 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "1. In Shortcuts, open Automation and add a CarPlay automation.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1. In Comandi Rapidi, apri Automazione e aggiungi un’automazione CarPlay."
+          }
+        }
+      }
+    },
+    "2. Choose Connects and Run Immediately.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "2. Scegli «Si connette» ed «Esegui immediatamente»."
+          }
+        }
+      }
+    },
+    "3. Add the SHAFT action “I got in the car”.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "3. Aggiungi l’azione SHAFT «Sono in auto»."
+          }
+        }
+      }
+    },
+    "Done": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fine"
+          }
+        }
+      }
+    },
+    "I got in the car": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sono in auto"
+          }
+        }
+      }
+    },
+    "In the car": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In auto"
+          }
+        }
+      }
+    },
+    "Last seen: %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultimo collegamento: %@"
+          }
+        }
+      }
+    },
+    "Not seen yet": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessun collegamento rilevato"
+          }
+        }
+      }
+    },
+    "Open Shortcuts": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apri Comandi Rapidi"
+          }
+        }
+      }
+    },
+    "Turn on Share my location": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attiva «Condividi la mia posizione»"
+          }
+        }
+      }
+    },
+    "To see reminders in the car, turn on Show in CarPlay in Settings › Notifications › SHAFT.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per vedere i promemoria in auto, attiva «Mostra in CarPlay» in Impostazioni › Notifiche › SHAFT."
+          }
+        }
+      }
+    },
+    "With Share my location on, this automation lets SHAFT fire reminders when CarPlay connects.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Con «Condividi la mia posizione» attivo, questa automazione consente a SHAFT di far scattare i promemoria quando si collega CarPlay."
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

@@ -21,6 +21,7 @@ struct IOSRoot: View {
         case timeSensitive, arrival
     }
     @State private var permissionOffer: PermissionOffer?
+    @State private var carSetup = false
     @State private var settings = false
     @State private var place = SidebarPlace.chat
 
@@ -39,6 +40,23 @@ struct IOSRoot: View {
         .sheet(isPresented: $settings) {
             SettingsView(session: model.session)
                 .environment(model)
+        }
+        .sheet(isPresented: $carSetup) {
+            if let locationSharing {
+                NavigationStack {
+                    CarSetupSection(offersSharing: true)
+                        .settingsForm()
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button(String(localized: "Done", table: "CarSetup")) { carSetup = false }
+                            }
+                        }
+                }
+                .environment(locationSharing)
+                .task(id: scenePhase) {
+                    if scenePhase == .active { await locationSharing.refresh() }
+                }
+            }
         }
         .modifier(ContactInvitationPresenter(session: model.session, pending: $pendingInvitation,
                                              enabled: !settings))
@@ -113,11 +131,14 @@ struct IOSRoot: View {
         let arrival: ArrivalDetection?
         let hasLocationAccess: Bool
         let waitingPlaces: [String]
+        let carWaiting: Bool
+        let carSeen: Bool
     }
 
     private var permissionOfferCheck: PermissionOfferCheck {
         let session = model.session
-        let canPresent = !settings && scenePhase == .active && permissionOffer == nil && session?.isDemo != true
+        let canPresent = !settings && !carSetup && scenePhase == .active
+            && permissionOffer == nil && session?.isDemo != true
         let canOfferArrival = showsChats && locationSharing?.supportsMessageLocation == true
             && locationSharing?.isUnsupported == false && locationSharing?.deletionPending == false
             && locationSharing?.arrivalPermissionPending == false
@@ -126,7 +147,8 @@ struct IOSRoot: View {
             notifications: model.notificationAuthorization, timeSensitive: model.timeSensitiveSetting,
             arrival: canOfferArrival ? locationSharing?.arrivalDetection : nil,
             hasLocationAccess: locationSharing?.instances?.isEmpty == false,
-            waitingPlaces: locationSharing?.waitingPlaces ?? [])
+            waitingPlaces: locationSharing?.waitingPlaces ?? [],
+            carWaiting: locationSharing?.carWaiting == true, carSeen: locationSharing?.car != nil)
     }
 
     private func checkPermissionOffers() {
@@ -144,9 +166,12 @@ struct IOSRoot: View {
             return
         }
         guard permissionOfferCheck.arrival != nil, let session = model.session, session.isPaired,
-              let client = session.store?.client,
-              locationSharing?.takeArrivalOffer(using: client, isDemo: session.isDemo) == true else { return }
-        permissionOffer = .arrival
+              let client = session.store?.client, let locationSharing else { return }
+        if locationSharing.takeArrivalOffer(using: client, isDemo: session.isDemo) {
+            permissionOffer = .arrival
+        } else if locationSharing.takeCarOffer(using: client) {
+            carSetup = true
+        }
     }
 }
 
