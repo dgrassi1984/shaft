@@ -1741,7 +1741,9 @@ def _threads_list(name: str, doc: str, sha: str, threads: list[dict], active: st
             elif kind == "null":
                 det_cls = Html(" detached")
                 has_place_note = True
-                detached = Html('<p class="dim detached">text no longer in the document</p>')
+                detached = Html('<p class="dim detached">this text is not on the page as last shown, and its place is not '
+                                'known</p>' if artifact else
+                                '<p class="dim detached">text no longer in the document</p>')
             elif place["how"] == "same":
                 detached = h('<p class="dim place-note" hidden data-near="{near}"></p>', near=_PLACE_NOTES["near"])
             else:

@@ -887,8 +887,9 @@ def settle(name: str, doc: str) -> str:
     sha = ""
     try:
         doc = _rel(doc)
-        if is_artifact(doc):
-            return sha
+        if is_artifact(doc):                          # its places come from the app that shows it (page_places)
+            from . import artifacts
+            return (artifacts.summary(name, ARTIFACT.fullmatch(doc)[1]) or {}).get("version", "")
         _, sha = docs.read(name, doc)
         if sha != "none":
             doc_history.observe(name, {doc: sha})
@@ -903,15 +904,26 @@ def shown_place(thread: dict, sha: str) -> dict:
     {} when it is the version the comment was made on, which the client's own search knows best, when the thread was not
     followed to it, or when its words were in none that is kept."""
     place = _stored(thread)
+    if is_artifact(thread["doc"]):
+        # A page's text also depends on what it shows of itself, so its own version is no exception; and a comment never
+        # seen in a text of this version is said to have no known place, once the page changed
+        from . import page_places
+        if not page_places.on_text(thread) or (not place or place["sha"] != sha) and sha == thread["sha"]:
+            return {}
+        return {"place": client_place(place) if place and place["sha"] == sha else None}
     if not thread.get("anchor") or not place or place["sha"] != sha or sha == thread["sha"] or place["how"] == "unread":
         return {}
-    return {"place": {k: place[k] for k in ("how", "exact", "prefix", "suffix", "start")} if place["how"] else None}
+    return {"place": client_place(place)}
+
+
+def client_place(place: dict) -> dict | None:
+    return {k: place[k] for k in ("how", "exact", "prefix", "suffix", "start")} if place["how"] else None
 
 
 def shown_threads(name: str, doc: str, sha: str) -> list[dict]:
     """A document's threads for a page that shows its version `sha`, each with its place there (shown_place)."""
     settle(name, doc)
-    return [{**{k: v for k, v in t.items() if k != "place"}, **shown_place(t, sha)} for t in threads(name, doc)]
+    return [{**{k: v for k, v in t.items() if k not in ("place", "base")}, **shown_place(t, sha)} for t in threads(name, doc)]
 
 
 def _place_said(thread: dict) -> str:
@@ -919,6 +931,8 @@ def _place_said(thread: dict) -> str:
     place, line = _stored(thread), prompt_text.one_line
     if not thread.get("anchor") or not place or place["how"] in ("same", "unread") or place["sha"] == thread["sha"]:
         return ""
+    if place["how"] is None and is_artifact(thread["doc"]):
+        return "That text was not on the page when it was last shown, and its place is not known."
     if place["how"] is None:
         return "That text could not be found again, and the versions kept do not tell where it was."
     if place["how"] == "rewritten":
@@ -1003,6 +1017,8 @@ def revisions(name: str) -> dict[str, str]:
     import hashlib
     by_doc: dict[str, list] = {}
     for t in threads(name):
+        if is_artifact(t["doc"]):                     # each device that shows a page tells its places: not a change
+            t = {k: v for k, v in t.items() if k not in ("place", "base")}
         by_doc.setdefault(t["doc"], []).append(t)
     return {doc: hashlib.sha256(json.dumps(items, sort_keys=True, default=str).encode()).hexdigest()[:16]
             for doc, items in by_doc.items()}
@@ -1121,6 +1137,8 @@ def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
             intro += (f"\n[This is text the page showed, between {prompt_text.one_line(anchor['prefix'])} "
                       f"and {prompt_text.one_line(anchor['suffix'])}: it may come from its data, not "
                       "from its page file as written.]")
+            if moved:
+                intro += f"\n[{moved}]"
         else:
             place = _stored(thread) or {}
             if place.get("sha") == sha and place["how"] == "same":

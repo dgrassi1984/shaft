@@ -4803,7 +4803,8 @@
       if (!button) continue;
       const exact = m.exact.trim();
       button.hidden = !exact;
-      button.dataset.anchor = exact ? JSON.stringify({ exact, prefix: m.prefix, suffix: m.suffix, start: 0 }) : "";
+      button.dataset.anchor = exact ? JSON.stringify({ exact, prefix: m.prefix, suffix: m.suffix,
+        start: Number.isSafeInteger(m.start) && m.start >= 0 ? m.start : 0 }) : "";
       button.title = exact ? `Comment on “${exact.slice(0, 80)}${exact.length > 80 ? "…" : ""}”` : "";
     }
   });
