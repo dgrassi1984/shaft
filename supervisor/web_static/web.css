@@ -165,6 +165,9 @@ nav .unpair button { font-size: .8rem; color: var(--dim); width: 100%; }
          background: var(--text); color: var(--bg); padding: .55rem .9rem; border-radius: 8px; opacity: 0;
          pointer-events: none; transition: opacity .2s; }
 #toast.show { opacity: 1; }
+#page-message-heading:focus { outline: none; }          /* focused only so that neither Send nor the text is */
+#toast.show .toast-action { pointer-events: auto; }
+#toast a.toast-action { color: inherit; text-decoration: underline; }
 #toast.bad { background: #b42318; color: #fff; }        /* a dark red in both schemes: white on light red failed */
 
 @media (max-width: 720px), (pointer: coarse) and (max-height: 520px) {

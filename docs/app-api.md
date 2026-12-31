@@ -2058,11 +2058,11 @@ one JSON object (the instance can write it too: it is never read as empty and ov
 A message the page proposed with `SHAFT.propose(text)`, once the operator pressed Send. The page only proposes: it calls
 the reply handler `shaftPropose` (main frame only) with `{shaft: "propose", text}`, answered `{sent: true}` when he sent
 it, `{sent: false}` when he closed the sheet, or refused with an error's message. In the web UI it posts the same message
-with an `id` to its frame parent, which answers `{shaft: "propose-reply", id, sent}` or `{…, id, error}`; the web UI
-answers with an error until it has the sheet.
+with an `id` to its frame parent, which answers `{shaft: "propose-reply", id, sent}` or `{…, id, error}`.
 
 The host shows the exact text in a sheet outside the page, always, where he can change it. It takes a proposal only just
-after a real touch on the page (one touch, one proposal), one sheet at a time, with a pause after each. It shows the text
+after a real touch on the page, one sheet at a time, with a pause after each. The native apps use one touch per proposal.
+The browser requires active user activation in the frame parent. The sheet shows the text
 cleaned as the server cleans it (`page_message.clean`: nothing invisible, no runs of blank space), at most 4000 code
 points, never cut. The sheet closes when the page's `version` or its state's `rev` changes.
 

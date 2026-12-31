@@ -6,6 +6,7 @@ import json
 import subprocess
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from supervisor import artifacts, page_message, superseded, tabs, waiting, web_chat, web_views
@@ -16,15 +17,16 @@ from supervisor.tests.test_tabs import HANDLE, URL
 
 ME = test_web_chat.ME
 PAGE = "<!doctype html><title>Kettles</title><button>Check</button>"
+CLEAN_VECTORS = (("Buy\u200b it\u202e!", "Buy it!"), ("a\r\nb\u2028c", "a\nb\nc"), ("a\n\n\n\nb", "a\n\nb"),
+                 ("a \t\u00a0 b", "a b"), ("x\U000e0041\U000e0042", "x"), ("\u3164\u2800", ""),
+                 (" a \n b ", "a\nb"), ("a\n\u200b\n\u2800\nb", "a\n\nb"), ("perché 你好 👍", "perché 你好 👍"),
+                 ("a\x00\x1b[31mb", "a[31mb"))
 
 
 class CleanTest(unittest.TestCase):
     def test_nothing_invisible_is_left(self):
         """The same cases as PageMessageTests in SHAFTKit: what the sheet shows is what is sent."""
-        for given, clean in (("Buy\u200b it\u202e!", "Buy it!"), ("a\r\nb\u2028c", "a\nb\nc"), ("a\n\n\n\nb", "a\n\nb"),
-                             ("a \t\u00a0 b", "a b"), ("x\U000e0041\U000e0042", "x"), ("\u3164\u2800", ""),
-                             (" a \n b ", "a\nb"), ("a\n\u200b\n\u2800\nb", "a\n\nb"), ("perché 你好 👍", "perché 你好 👍"),
-                             ("a\x00\x1b[31mb", "a[31mb")):
+        for given, clean in CLEAN_VECTORS:
             with self.subTest(given=given):
                 self.assertEqual(page_message.clean(given), clean)
                 self.assertEqual(page_message.clean(clean), clean)
@@ -79,6 +81,189 @@ SHAFT.propose = 1; out.push(typeof SHAFT.propose, typeof SHAFT.state.get);""")
 window.parent = parent;""", 'await ask("a"); await ask("b");')
         self.assertEqual(out, [[{"shaft": "propose", "id": 1, "text": "a"}, "*"], False,
                                [{"shaft": "propose", "id": 2, "text": "b"}, "*"], "open the app"])
+
+
+PAGE_SHEET = r"""
+const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
+const handlers = [], replies = [], requests = [], timers = new Map(), nodes = new Map();
+const payload = text => ({shaft: "propose", id: ++id, text, instance: "forged", slug: "forged", version: "forged"});
+let document, dialog, observer, id = 0, now = 0, serial = 0, rev = "r1", uuids = 0, respond;
+class Element {
+  constructor(tag) { this.tag = tag; this.dataset = {}; this.events = {}; this.children = []; }
+  appendChild(node) { this.append(node); }
+  append(...nodes) { this.children.push(...nodes); }
+  set textContent(value) { this.text = value; this.children = []; }
+  get textContent() { return this.text || ""; }
+  setAttribute() {}
+  set innerHTML(value) {
+    assert.equal(this.tag, "dialog");
+    assert.doesNotMatch(value, /<img|<script/);
+    this.parts = Object.fromEntries(["h2", "textarea", ".primary", "[data-page-cancel]",
+      '[role="status"]', "#page-message-about"].map(k => [k, new Element(k)]));
+  }
+  querySelector(sel) { return this.parts[sel]; }
+  addEventListener(type, fn) { this.events[type] = fn; }
+  fire(type, props = {}) { return this.events[type]({preventDefault(){}, stopPropagation(){}, ...props}); }
+  showModal() { dialog = this; }
+  close() { dialog = null; }
+  remove() {}
+  focus() { document.activeElement = this; }
+}
+const page = {postMessage: (msg, origin) => { assert.equal(origin, "*"); replies.push(msg); }};
+const other = {postMessage: () => assert.fail("foreign reply")};
+const frame = {contentWindow: page, isConnected: true, title: '<script>title</script>',
+  src: "/i/example/artifact?a=wish&v=v1", getAttribute(name){return name === "src" ? this.src : this.dataset.artVersion;},
+  dataset: {artInstance: "example", artSlug: "wish", artVersion: "v1"}};
+const deck = {contentWindow: other, dataset: {artKind: "deck"}};
+const navigator = {};
+document = {readyState: "loading", body: {appendChild(el){if (el.id) nodes.set(el.id, el);}}, addEventListener(){},
+  createElement: tag => new Element(tag), querySelector: () => null, getElementById: id => nodes.get(id),
+  querySelectorAll: sel => sel === "iframe.artifact" ? [frame, deck] : []};
+const response = (status, data) => ({status, ok: status === 200, json: async () => data, headers: new Map()});
+let state = () => response(200, {rev, json: "{}"});
+const flush = () => new Promise(resolve => setImmediate(resolve));
+vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), {
+  document, navigator, window: {addEventListener(type, fn){if (type === "message") handlers.push(fn);}},
+  performance: {now: () => now}, crypto: {randomUUID: () => `mid-${++uuids}`},
+  MutationObserver: class {constructor(fn){observer = fn;} observe(){} disconnect(){}},
+  setInterval(){}, setTimeout(fn, delay){timers.set(++serial, {fn, at: now + delay}); return serial;},
+  clearTimeout(id){timers.delete(id);},
+  fetch: async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    requests.push({url, body});
+    return url.endsWith("/state") ? state() : respond();
+  }
+});
+async function dispatch(source, data) { for (const fn of handlers) await fn({source, data}); await flush(); }
+const ask = (text, source = page) => dispatch(source, payload(text));
+async function tick(ms) {
+  now += ms;
+  for (const [id, timer] of [...timers]) {
+    if (timer.at <= now && timers.delete(id)) { await timer.fn(); await flush(); }
+  }
+}
+const part = sel => dialog.querySelector(sel);
+const sent = id => replies.filter(msg => msg.id === id).map(msg => msg.sent ?? msg.error);
+(async () => {
+"""
+
+
+@requires_node
+class WebSheetTest(unittest.TestCase):
+    def run_sheet(self, body):
+        js = Path(web_views.__file__).parent / "web_static" / "web.js"
+        r = subprocess.run([NODE, "-e", PAGE_SHEET + body + "\n})().catch(e=>{console.error(e);process.exitCode=1;});",
+                            str(js), json.dumps(CLEAN_VECTORS)], capture_output=True, text=True, timeout=NODE_TIMEOUT_S)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_gate_clean_and_cancel(self):
+        self.run_sheet(r"""
+await ask("x", {postMessage: () => assert.fail("foreign reply")});
+await ask("x", other);
+assert.equal(replies.length, 0);
+await ask("x");
+assert.match(sent(3)[0], /Press a button/);
+navigator.userActivation = {isActive: false};
+await ask("x");
+assert.equal(sent(4).length, 1);
+assert.equal(requests.length, 0);
+navigator.userActivation.isActive = true;
+await ask("<img src=x>");
+assert.equal(part("textarea").value, "<img src=x>");
+assert.match(part("#page-message-about").textContent, /<script>title<\/script>/);
+assert.equal(document.activeElement, part("h2"));
+await ask("second");
+assert.match(sent(6)[0], /already open/);
+dialog.fire("cancel");
+assert.deepEqual(sent(5), [false]);
+await tick(1999);
+await ask("early");
+assert.match(sent(7)[0], /Wait/);
+await tick(1);
+for (const [given, cleaned] of JSON.parse(process.argv[2])) {
+  await ask(given);
+  if (!cleaned) { assert.deepEqual(sent(id), ["The message is empty."]); continue; }
+  assert.equal(part("textarea").value, cleaned);
+  part("[data-page-cancel]").fire("click");
+  await tick(2000);
+}
+await ask("👍".repeat(4001));
+assert.match(sent(id)[0], /longer/);
+await ask("👍".repeat(4000));
+assert.equal(Array.from(part("textarea").value).length, 4000);
+""")
+
+    def test_send_waits_retries_and_server_settles_after_frame_change(self):
+        self.run_sheet(r"""
+navigator.userActivation = {isActive: true};
+let read;
+state = () => new Promise(resolve => {read = resolve;});
+await ask("Original text");
+assert.equal(part(".primary").disabled, true);
+await tick(599);
+await dialog.fire("keydown", {key: "Enter", ctrlKey: true});
+assert.equal(requests.length, 1);
+await tick(1);
+assert.equal(part(".primary").disabled, true);
+read(response(200, {rev, json: "{}"}));
+await flush();
+assert.equal(part(".primary").disabled, false);
+const area = part("textarea");
+area.value = "\u200b"; area.fire("input");
+assert.equal(part(".primary").disabled, true);
+assert.match(part('[role="status"]').textContent, /empty/);
+area.value = "Edited \u200btext"; area.fire("input");
+respond = () => response(503, {error: "Try again"});
+await dialog.fire("keydown", {key: "Enter", metaKey: true});
+assert.equal(part('[role="status"]').textContent, "Try again");
+assert.deepEqual(replies, []);
+assert.deepEqual(requests[1], {url: "/artifacts/example/message",
+  body: {slug: "wish", version: "v1", rev: "r1", text: "Edited text", edited: true, mid: "mid-1"}});
+let settle;
+respond = () => new Promise(resolve => {settle = resolve;});
+const sending = part(".primary").fire("click");
+dialog.fire("cancel");
+assert.equal(requests[2].body.mid, requests[1].body.mid);
+frame.dataset.artVersion = "v2";
+observer([]);
+assert.ok(dialog);
+assert.deepEqual(replies, []);
+settle(response(200, {chat: "thread/id", title: "<img>"}));
+await sending;
+assert.deepEqual(sent(1), [true]);
+assert.equal(dialog, null);
+const toast = document.getElementById("toast");
+assert.equal(toast.textContent, "Sent. example answers in ");
+assert.equal(toast.children[0].href, "/i/example/chat?id=thread%2Fid");
+assert.equal(toast.children[0].textContent, "“<img>”");
+""")
+
+    def test_stale_closes_and_preserves_edits(self):
+        self.run_sheet(r"""
+navigator.userActivation = {isActive: true};
+for (const cause of ["rev", "server", "state-write", "src", "removed", "version"]) {
+  await ask("Original text");
+  const area = part("textarea");
+  area.value = "<img> edited"; area.fire("input");
+  if (cause === "rev") { rev = "r2"; await tick(4000); }
+  if (cause === "server") {
+    respond = () => response(409, {code: "stale", error: "changed"});
+    await tick(600);
+    await part(".primary").fire("click");
+  }
+  if (cause === "state-write") await dispatch(page, {shaft: "state", op: "remove", key: "a", id: 100});
+  if (cause === "src") { frame.src += "&new=1"; observer([]); }
+  if (cause === "removed") { frame.isConnected = false; observer([]); }
+  if (cause === "version") { frame.dataset.artVersion = "v2"; observer([]); }
+  const toast = document.getElementById("toast");
+  assert.equal(toast.textContent, "The page changed, so its message was not sent. Press its button again.");
+  assert.equal(toast.children[1].dataset.copyText, "<img> edited");
+  assert.equal(dialog, null);
+  assert.deepEqual(sent(id), ["src", "removed"].includes(cause) ? [] : [false]);
+  frame.isConnected = true;
+  await tick(2000);
+}
+""")
 
 
 class SendTest(test_web_chat.ChatTest):
