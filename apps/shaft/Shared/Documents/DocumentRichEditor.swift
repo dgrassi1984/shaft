@@ -745,7 +745,10 @@ struct DocumentSurface: View {
         }
         // On its way out of Edit, also since, the page may come back to it and be typed in.
         for _ in 0..<60 where !done || finishing === saver { try? await Task.sleep(for: .milliseconds(50)) }
-        if leaves || entered != entries, autosaver === saver { return await finishSaving() }    // it did: its last text now
+        // It did, with the same saver or a new one: its last text now.
+        if let now = autosaver ?? finishing, now !== saver || (autosaver != nil && (leaves || entered != entries)) {
+            return await finishSaving()
+        }
         if finishing === saver, done, !saver.hasUnsaved {
             return String(localized: "The page is not answering. Try again in a moment.")
         }
