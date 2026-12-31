@@ -488,6 +488,54 @@ class PlaceRemindersTest(test_app_api.AppTest):
         self.assertIn("is due now", note)
         self.assertNotIn("in the car", note)
 
+        reminders.finish(row["id"], "done", by="operator")
+        due = reminders.get(row["id"])["due_at"]
+        self.assertEqual(reminders.reopen(row["id"], by="operator")["due_at"], due)
+
+    def test_with_location_off_a_snoozed_reminder_since_done_does_not_show_its_moment(self):
+        self.on()
+        self.clock()
+        row = self.note(for_operator=True)
+        location.set_car(self.later(minutes=1), "phone")
+        moment = reminders.get(row["id"])["due_at"]
+        snoozed = reminders.snooze(row["id"], by="operator", preset="1h")["fire_at"]
+        self.shaft("location", INSTANCE, "off")
+        self.assertIn(snoozed, self.broker.call("reminder_list", {})["result"])
+        self.later(hours=1, seconds=5)
+        reminders.fire_due(self.t)
+        reminders.finish(row["id"], "done", by="operator")
+        self.assertNotIn(moment, self.broker.call("reminder_list", {"status": "all"})["result"])
+
+    def test_a_deletion_while_a_connection_is_being_handled_stops_it_firing(self):
+        self.on()
+        self.clock()
+        row = self.note()
+        at = self.later(minutes=1)
+        real = reminders.in_car
+
+        def deleted_first(*args):
+            location.forget()
+            return real(*args)
+        with mock.patch.object(reminders, "in_car", side_effect=deleted_first):
+            location.set_car(at, "phone")
+        self.assertFalse(self.fires(row))
+        self.assertIsNone(location.car())
+
+    def test_an_arrival_waiting_for_him_to_leave_is_watched_as_a_departure_until_he_has(self):
+        """A 500 m circle: no visit's end says he left it, so the iPhone must report that very edge."""
+        self.on()
+        self.clock()
+        self.report(SHOP, at=self.t.isoformat())
+        self.later(seconds=1)
+        row = self.note("reminder_on_arrival", place="office", **SHOP, radius_m=500)
+        self.assertEqual([p["moment"] for p in reminders.places()], ["leave"])
+        self.later(minutes=1)
+        self.report(SHOP, kind="left", at=self.t.isoformat(), accuracy=500.0)
+        self.assertEqual([p["moment"] for p in reminders.places()], ["arrive"])
+        self.later(minutes=1)
+        self.report(SHOP, kind="moved", at=self.t.isoformat(), accuracy=500.0)
+        self.assertTrue(self.fires(row))
+
     def test_one_car_connection_sends_one_notification_for_all_its_reminders(self):
         self.on()
         self.clock()

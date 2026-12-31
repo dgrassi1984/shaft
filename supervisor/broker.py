@@ -5940,6 +5940,12 @@ class Broker:
         return bool(row.get("instance")) and not core.location_enabled(row["instance"])
 
     @staticmethod
+    def _still_to_fire(row: dict) -> bool:
+        """A time set or snoozed to since the moment. A past one can be the moment itself."""
+        from . import reminders
+        return row["status"] in reminders.ACTIVE and datetime.fromisoformat(row["fire_at"]) > reminders._now()
+
+    @staticmethod
     def _reminder_line(verb: str, row: dict) -> str:
         from . import reminders
         when = row["fire_at"]
@@ -5952,7 +5958,7 @@ class Broker:
                        " A note to yourself: you are woken with it then; he is not notified."))
         if when is None:
             return f"Reminder {row['id']} {verb}: {row['title']!r}, no date. The operator is not notified."
-        if reminders._moment(row) and Broker._moment_hidden(row) and reminders._moment_firing(row):
+        if reminders._moment(row) and Broker._moment_hidden(row) and not Broker._still_to_fire(row):
             return f"Reminder {row['id']} {verb}: {row['title']!r}, due already."
         return (f"Reminder {row['id']} {verb}: {row['title']!r}, fires {when}."
                 + (" The operator is notified then." if row["notify_operator"] else ""))
@@ -5966,7 +5972,7 @@ class Broker:
             if hidden and reminders._waiting(row):
                 when = reminders._moment_text(row, hidden=True)
             elif hidden:
-                when = "due already" if reminders._moment_firing(row) else when
+                when = when if Broker._still_to_fire(row) else "due already"
             elif row.get("arrived_at"):
                 when = f"{reminders._moment_text(row, past=True)} {row['arrived_at']}, {when}"
             else:

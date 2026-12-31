@@ -3825,6 +3825,7 @@ Returns `{last, instances, days, places, background, car, car_waiting}`. `last` 
 
 `places` lists waiting circles for instances with location access. Each is `{id, latitude, longitude, radius_m, moment}`
 with `moment` set to `"arrive"` or `"leave"`. The iPhone watches the nearest 20 circles with iOS region monitoring.
+An arrival still waiting for him to leave first is listed as `"leave"` until he has.
 It reports entry as `moved` and exit as `left`, using the circle's centre and radius as the fix and accuracy.
 iOS typically reports a crossing within a few minutes and resumes monitoring after the first unlock following a restart.
 

@@ -472,7 +472,7 @@ def reopen(rid: str, *, by: str, expect_rev: int | None = None) -> dict:
         row.update(status="open", snoozed_until=None, completed_at=None, completed_by=None, note=None,
                    fired_for=None, told_for=None, delivered_for=None, pushed_for=None, pushed_at=None,
                    push_claimed_at=None, push_claimed_for=None)
-        if _moment(row):
+        if _moment(row) and row.get("moment_for", "") is not None:   # one moved to a time keeps that time
             _wait_again(row, now)
     return _change(rid, by, None, expect_rev, "reopen", "", apply)
 
@@ -894,7 +894,10 @@ def _fire_moment(at: datetime, now: datetime, report: dict | None = None) -> lis
     fired, changed = [], False
     stamp = now.isoformat(timespec="seconds")
     observed = report["at"] if report is not None else at.isoformat()
+    from . import location
     with _store() as rows:
+        if location.forgotten(at):          # deleted since it was received
+            return []
         before = _wakes(rows, now)
         crossed = _crossed(report, rows) if report is not None else None
         for rid, row in rows.items():
@@ -957,9 +960,10 @@ def _fire_moment(at: datetime, now: datetime, report: dict | None = None) -> lis
 
 def places() -> list[dict]:
     """The circles still waiting for him, of instances that may see his location: what the iPhone app watches (iOS
-    region monitoring), so a crossing is reported when it happens rather than at the next visit or larger move."""
+    region monitoring), so a crossing is reported when it happens rather than at the next visit or larger move. An
+    arrival that first waits for him to leave is watched as a departure until he has."""
     with _store() as rows:
-        return [{"id": r["id"], "moment": _moment(r),
+        return [{"id": r["id"], "moment": "leave" if r.get("wait_leave") else _moment(r),
                  **{k: r["place"][k] for k in ("latitude", "longitude", "radius_m")}}
                 for r in rows.values() if r.get("place") and _waiting_on_location(r)]
 

@@ -128,7 +128,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/listen_setup.py` | `SetupFailed` | `python`, `missing`, `setup` |
 | `supervisor/listen_worker.py` | `Progress`, `Engines` | `hints`, `calendar_event`, `speaker_caps`, `recover`, `recorder_problems`, `process_next`, `main` |
 | `supervisor/localmodel.py` | — | `server_of`, `is_service`, `pinned_by`, `idle_exit_due`, `answers`, `plist`, `pack_problem`, `ensure`, `starting_model`, `rotate_log`, `down_problem` |
-| `supervisor/location.py` | `Refused` | `check`, `record`, `forget`, `set_background`, `background`, `set_car`, `car`, `reports`, `state`, `text` |
+| `supervisor/location.py` | `Refused` | `forgotten`, `check`, `record`, `forget`, `set_background`, `background`, `set_car`, `car`, `reports`, `state`, `text` |
 | `supervisor/logins.py` | `NotReady`, `NoAnswer`, `TooSoon`, `Changed` | `is_login`, `by_code`, `recipe`, `digest`, `needs`, `uses`, `propose`, `fill`, `cloud_values`, `sound`, `state`, `shown`, `describe`, `secrets_of`, `mask_text`, `masked`, `packed`, `at`, `shape`, `ended`, `plain_http_allowed`, `session`, `send_code`, `enter_code`, `stored`, `same_use`, `attach` |
 | `supervisor/logs.py` | — | `append_lock`, `maintenance`, `oversized`, `archives`, `replace_archive`, `discard_staging`, `rotate`, `recent` |
 | `supervisor/loudness.py` | `Leveler` | — |

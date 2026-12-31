@@ -120,10 +120,13 @@ class LocationTest(test_app_api.AppTest):
         self.assertIsNone(location.car())
         self.assertEqual(location.reports(), [])
         after = iso(timedelta(seconds=1))
+        location.record(report(at=after, kind="left", arrived_at=before), "phone")
+        self.assertNotIn("arrived_at", location.reports()[0])      # a visit across the deletion: only its end is new
+        self.assertNotIn("there since", location.text())
         location.set_car(after, "phone")
         location.record(report(at=after), "phone")
         self.assertEqual(location.car()["at"], after)
-        self.assertEqual(len(location.reports()), 1)
+        self.assertEqual(len(location.reports()), 2)
 
     def test_regression_the_car_connection_is_kept_only_while_an_instance_may_see_it_and_for_a_day(self):
         """PR 683 review: car.json was written with location off for every instance, and never expired."""
@@ -134,6 +137,9 @@ class LocationTest(test_app_api.AppTest):
         at = iso()
         location.set_car(at, "phone")
         self.assertEqual(location.car(), {"at": at, "device": "phone"})
+        self.switch(False)
+        self.assertIsNone(location.car())
+        self.switch(True)
         now = datetime.now().astimezone()
         with mock.patch.object(location, "_now", return_value=now + timedelta(hours=23)):
             self.assertIsNotNone(location.car())

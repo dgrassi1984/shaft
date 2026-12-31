@@ -77,7 +77,7 @@ def _locked():
         yield folder
 
 
-def _forgotten(at: datetime) -> bool:
+def forgotten(at: datetime) -> bool:
     """It happened before his last deletion: a report the phone sent late must not bring any of it back."""
     try:
         return at <= _instant(json.loads((_dir() / "forgotten.json").read_text())["at"])
@@ -212,9 +212,11 @@ def record(data, device: str, platform: str = "") -> dict:
     row.update(received_at=now.isoformat(timespec="microseconds"), device=str(device or "")[:DEVICE_CHARS],
                source="mac" if platform == "macos" else "iphone")
     with _store(write=True) as rows:
-        if _forgotten(_instant(row["at"])):
+        if forgotten(_instant(row["at"])):
             core.log("location: a report from before the deletion was dropped")
             return row
+        if (since := row.get("arrived_at")) and forgotten(_instant(since)):
+            del row["arrived_at"]                   # the visit is new, when it began is not
         rows.append(row)
     core.log(f"location: {row['kind']} report from {row['device'] or 'a device'}")   # never the place or coordinates
     from . import reminders
@@ -237,6 +239,9 @@ def forget() -> int:
         path.unlink(missing_ok=True)
         (folder / "car.json").unlink(missing_ok=True)
         _write(folder / "forgotten.json", {"at": _now().isoformat()})
+    from . import reminders
+    with reminders.store_lock():        # a firing on an earlier report ends first; one still to come sees the deletion
+        pass
     core.log(f"location: {n} report(s) deleted by the operator")
     return n
 
@@ -283,7 +288,7 @@ def set_car(at: str, device: str) -> None:
         raise Refused("a paired device name is required")
     def known() -> bool:
         previous = car()
-        return _forgotten(connected) or bool(previous and connected <= _instant(previous["at"]))
+        return forgotten(connected) or bool(previous and connected <= _instant(previous["at"]))
 
     with _locked():
         if known():
@@ -295,7 +300,8 @@ def set_car(at: str, device: str) -> None:
 
 
 def car(as_of: datetime | None = None) -> dict | None:
-    """The latest connection of the last CAR_KEPT, or None."""
+    """The latest connection of the last CAR_KEPT, or None. None too once no instance may see his location: the file
+    then goes at the store's next use."""
     try:
         row = json.loads((_dir() / "car.json").read_text())
         if not isinstance(row, dict) or row.keys() != {"at", "device"} \
@@ -307,7 +313,7 @@ def car(as_of: datetime | None = None) -> dict | None:
     except (OSError, ValueError) as e:
         core.log(f"location: car connection unreadable: {type(e).__name__}")
         return None
-    if _now() - at > CAR_KEPT:
+    if _now() - at > CAR_KEPT or not any(core.location_enabled(n) for n in core.instance_names()):
         return None
     return row if as_of is None or at <= _aware(as_of) else None
 

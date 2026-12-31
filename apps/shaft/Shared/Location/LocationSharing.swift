@@ -143,7 +143,17 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
             try? await Task.sleep(for: .seconds(wait))
             guard pendingCar == at, !Task.isCancelled else { return }
         }
-        retryPending()
+        keepTryingCar(at)
+    }
+
+    /// While the app runs, until it is sent or too old (`sendCar` drops it). Suspended, it goes on at the next wake.
+    private func keepTryingCar(_ at: Date) {
+        Task { [weak self] in
+            while let self, pendingCar == at {
+                retryPending()
+                try? await Task.sleep(for: .seconds(30))
+            }
+        }
     }
 
     private func sendCar(_ at: Date, using client: APIClient) async {
@@ -398,6 +408,7 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
             pendingReports = read([PendingReport].self, key: key + ".pendingReports") ?? []
             #if os(iOS)
             pendingCar = defaults.object(forKey: key + ".pendingCar") as? Date
+            if let pendingCar { keepTryingCar(pendingCar) }
             #endif
             prepareManager()
         }
@@ -419,12 +430,16 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         }
         #if os(iOS)
         lastAccessCheck = Date()
+        let generation = messageDeletionGeneration
         #endif
         prepareManager()
         requestPermissionIfNeeded()
         do {
             let state = try await client.location()
             guard client === pairedClient(), !Task.isCancelled, !deletionPending else { return }
+            #if os(iOS)
+            guard generation == messageDeletionGeneration else { return }   // read before a deletion since done
+            #endif
             apply(state, using: client)
             updateMonitoring()
         } catch {
