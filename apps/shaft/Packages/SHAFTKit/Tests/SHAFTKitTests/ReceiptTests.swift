@@ -148,7 +148,7 @@ struct ReceiptTests {
         #expect(queue.events.count == 1)
         #expect(event.target == (index == 0 ? .chat(cid: "web-1", k: 1) : .message(file: "example.md")))
         #expect(event.state == .read)
-        let sent = await eventually(within: .seconds(3)) { queue.events.isEmpty }
+        let sent = await eventually { queue.events.isEmpty }
         #expect(sent)
         let request = try #require(server.requests.first)
         let body = try #require((request.json?["events"] as? [[String: Any]])?.first)

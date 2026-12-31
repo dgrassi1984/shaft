@@ -83,7 +83,7 @@ struct StoresTests {
             return answer
         }
         store.setWindowOnScreen(true)
-        try #require(await eventually(within: .seconds(2)) { listRequests() == 2 })
+        try #require(await eventually { listRequests() == 2 })
         store.setWindowOnScreen(false)
         store.setWindowOnScreen(true)
         store.start()
@@ -91,10 +91,10 @@ struct StoresTests {
         #expect(listRequests() == 2)
 
         release.continuation.finish()
-        try #require(await eventually(within: .seconds(2)) { sleeps.withLock { $0 } == [.seconds(15), .seconds(4)] })
+        try #require(await eventually { sleeps.withLock { $0 } == [.seconds(15), .seconds(4)] })
         #expect(listRequests() == 3)
         store.setWindowOnScreen(false)
-        try #require(await eventually(within: .seconds(2)) {
+        try #require(await eventually {
             sleeps.withLock { $0 } == [.seconds(15), .seconds(4), .seconds(15)]
         })
         #expect(listRequests() == 3)
@@ -124,7 +124,7 @@ struct StoresTests {
         store.onBadge = { reported.append($0) }
         store.setWindowOnScreen(false)
         store.start()
-        try #require(await eventually(within: .seconds(2)) { reported.count == 2 })
+        try #require(await eventually { reported.count == 2 })
         #expect(reported == [2, 3])
         #expect(sleeps.withLock { $0.first } == .seconds(15))
         #expect(server.requests.first { $0.path == "/app/v1/instances" }?.header("If-None-Match") == "cached")

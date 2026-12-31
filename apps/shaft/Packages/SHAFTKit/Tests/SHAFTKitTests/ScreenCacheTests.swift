@@ -226,7 +226,7 @@ struct ScreenCacheTests {
 
         let first = Task { await screen.refresh() }
         defer { first.cancel(); Task { await gate.release() } }
-        try #require(await eventually(within: .seconds(5)) { await gate.entered })
+        try #require(await eventually { await gate.entered })
         #expect(screen.loaded())
         #expect(screen.read().isPending(hasRows: screen.hasRows()))
         first.cancel()
@@ -276,7 +276,7 @@ struct ScreenCacheTests {
         let store = DocumentsStore(client: client, instance: "example", cid: "first")
         let initial = Task { await store.refresh() }
         defer { initial.cancel(); Task { await gate.release() } }
-        try #require(await eventually(within: .seconds(3)) { await gate.entered })
+        try #require(await eventually { await gate.entered })
         #expect(store.list?.docs.isEmpty == true)
         #expect(store.listRead.isPending(hasRows: false))
         initial.cancel()
@@ -319,7 +319,7 @@ struct ScreenCacheTests {
         let store = ArtifactsStore(client: client, instance: "example")
         let first = Task { await store.refresh() }
         defer { first.cancel(); Task { await gate.release() } }
-        try #require(await eventually(within: .seconds(3)) { await gate.entered })
+        try #require(await eventually { await gate.entered })
         #expect(store.list?.artifacts.isEmpty == true)
         #expect(store.listRead.isPending(hasRows: false))
         await gate.release()
@@ -363,13 +363,13 @@ struct ScreenCacheTests {
             first.cancel()
             Task { await artifactGate.release(); await docGate.release() }
         }
-        try #require(await eventually(within: .seconds(2)) { await docGate.entered })
+        try #require(await eventually { await docGate.entered })
         #expect(store.items.contains { $0.isArtifact && $0.title == "Ledger board" })
         #expect(store.items.contains { !$0.isArtifact && $0.pin.id == "example/doc:ledger.md" })
         #expect(store.state(instances: names, filter: .all).isUpdating(hasRows: true))
 
         await artifactGate.release()
-        try #require(await eventually(within: .seconds(2)) { store.state(instances: names, filter: .artifacts).confirmed })
+        try #require(await eventually { store.state(instances: names, filter: .artifacts).confirmed })
         #expect(store.items.contains { $0.isArtifact && $0.title == "Updated board" })
         #expect(store.items.contains { !$0.isArtifact })
         #expect(store.state(instances: names, filter: .documents) == ReadState())
@@ -391,7 +391,7 @@ struct ScreenCacheTests {
         }
         let second = Task { await store.refresh(instances: names) }
         defer { second.cancel(); Task { await emptyGate.release() } }
-        try #require(await eventually(within: .seconds(2)) { await emptyGate.entered })
+        try #require(await eventually { await emptyGate.entered })
         #expect(store.items.allSatisfy { $0.isArtifact })
         #expect(store.state(instances: names, filter: .documents).isPending(hasRows: false))
         await emptyGate.release()
@@ -449,7 +449,7 @@ struct ScreenCacheTests {
         let store = CyclesStore(client: client, instance: "example")
         let initial = Task { await store.refresh() }
         defer { initial.cancel(); Task { await gate.release() } }
-        try #require(await eventually(within: .seconds(3)) { await gate.entered })
+        try #require(await eventually { await gate.entered })
         #expect(store.pageLoaded && store.days.isEmpty)
         #expect(store.pageRead.isPending(hasRows: false))
         initial.cancel()
@@ -472,7 +472,7 @@ struct ScreenCacheTests {
         }
         let failing = Task { await store.refresh() }
         defer { failing.cancel(); Task { await heldPlan.release() } }
-        try #require(await eventually(within: .seconds(3)) { store.pageRead.failure == "Page failed" })
+        try #require(await eventually { store.pageRead.failure == "Page failed" })
         #expect(!store.pageRead.isEmpty(hasRows: false))
         #expect(store.planRead.confirmed)
         await heldPlan.release()
@@ -488,7 +488,7 @@ struct ScreenCacheTests {
         }
         let switched = Task { await store.setFilter("yours") }
         defer { switched.cancel(); Task { await filtered.release() } }
-        try #require(await eventually(within: .seconds(3)) { await filtered.entered })
+        try #require(await eventually { await filtered.entered })
         #expect(store.days.first?.date == "2026-11-03")
         #expect(store.pageRead.isUpdating(hasRows: true))
         await filtered.release()
@@ -526,7 +526,7 @@ struct ScreenCacheTests {
         let store = WorkStore(client: client)
         let initial = Task { await store.loadDetail(first) }
         defer { initial.cancel(); Task { await gate.release() } }
-        try #require(await eventually(within: .seconds(3)) { await gate.entered })
+        try #require(await eventually { await gate.entered })
         #expect(store.detail?.row.title == "Cached")
         #expect(store.detailRead.isUpdating(hasRows: true))
         initial.cancel()
@@ -551,7 +551,7 @@ struct ScreenCacheTests {
         }
         let incoming = Task { await store.loadDetail(second) }
         defer { incoming.cancel(); Task { await switched.release() } }
-        try #require(await eventually(within: .seconds(3)) { await switched.entered })
+        try #require(await eventually { await switched.entered })
         #expect(store.detailKey == second)
         #expect(store.detail == nil)
         #expect(store.detailRead.isPending(hasRows: false))

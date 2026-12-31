@@ -112,7 +112,7 @@ struct SSHTests {
         let old = InstanceSSHStore(client: client, instance: "example-old")
         let current = InstanceSSHStore(client: client, instance: "example-current")
         let pending = Task { await old.load() }
-        try #require(await eventually(within: .seconds(3)) { entered.value })
+        try #require(await eventually { entered.value })
         #expect(!old.matches(client: client, instance: current.instance))
         #expect(current.matches(client: client, instance: current.instance))
         await current.load()

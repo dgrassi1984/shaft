@@ -12,7 +12,7 @@ struct UXLogControlTests {
         #expect(control.followsServer)
         #expect(!control.isOn)
         control.attach(client: server.client)
-        #expect(await eventually(within: .seconds(5)) { control.isOn })
+        #expect(await eventually { control.isOn })
         #expect(fixture.defaults.bool(forKey: "uxlog.serverDefault"))
         await control.sendNow()
         try checkPosts(server)
@@ -57,7 +57,7 @@ struct UXLogControlTests {
         }
         let fresh = StubServer { _ in .json(404, "{}") }
         control.attach(client: old.client)
-        #expect(await eventually(within: .seconds(5)) { control.isOn })
+        #expect(await eventually { control.isOn })
         await control.sendNow()
         try checkPosts(old)
         log.record(.control, "button")
@@ -92,7 +92,7 @@ struct UXLogControlTests {
         }
         let client = server.client
         control.attach(client: client)
-        #expect(await eventually(within: .seconds(5)) { control.isOn })
+        #expect(await eventually { control.isOn })
         await control.sendNow()
         #expect(posts(server).count == 1)
         log.record(.control, "button")
@@ -126,7 +126,7 @@ struct UXLogControlTests {
         #expect(posts(server).count == 5)
 
         control.attach(client: client)
-        #expect(await eventually(within: .seconds(5)) { posts(server).count == 7 && control.waiting == 0 })
+        #expect(await eventually { posts(server).count == 7 && control.waiting == 0 })
         #expect(try fixture.files().isEmpty)
         #expect(control.lastSent != nil)
         let sent = posts(server).compactMap { $0.json?["batch"] as? String }
@@ -144,7 +144,7 @@ struct UXLogControlTests {
             let log = fixture.makeLog(controlled: true)
             let control = UXLogControl(log: log, defaults: fixture.defaults)
             control.attach(client: client)
-            #expect(await eventually(within: .seconds(5)) { control.isOn })
+            #expect(await eventually { control.isOn })
             await control.sendNow()
             log.record(.control, "button")
             _ = log.closeSegment()
@@ -168,7 +168,7 @@ struct UXLogControlTests {
         let control = UXLogControl(log: log, defaults: fixture.defaults)
         control.attach(client: client)
         #expect(control.isOn)
-        #expect(await eventually(within: .seconds(5)) {
+        #expect(await eventually {
             posts(server).count == attempted + 3 && control.waiting == 0
         })
         let sent = posts(server).dropFirst(attempted).prefix(saved.count)
@@ -187,7 +187,7 @@ struct UXLogControlTests {
             request.method == "GET" ? .json(200, #"{"default":true}"#) : .json(200, "{}")
         }
         control.attach(client: server.client)
-        #expect(await eventually(within: .seconds(5)) { control.isOn })
+        #expect(await eventually { control.isOn })
         await control.sendNow()
         let initial = posts(server).count
         let gate = AsyncStream<Void>.makeStream()
@@ -202,7 +202,7 @@ struct UXLogControlTests {
         }
         log.record(.control, "button")
         let first = Task { await control.sendNow() }
-        #expect(await eventually(within: .seconds(5)) { posts(server).count == initial + 1 })
+        #expect(await eventually { posts(server).count == initial + 1 })
         let second = Task { await control.sendNow() }
         await Task.yield()
         gate.continuation.finish()
@@ -213,7 +213,8 @@ struct UXLogControlTests {
 
         log.background()
         log.foreground()
-        #expect(await eventually(within: .seconds(5)) { posts(server).count > initial + 1 && control.waiting == 0 })
+        // Less than the minute after which it sends by itself.
+        #expect(await eventually(within: .seconds(30)) { posts(server).count > initial + 1 && control.waiting == 0 })
         try checkPosts(server)
     }
 

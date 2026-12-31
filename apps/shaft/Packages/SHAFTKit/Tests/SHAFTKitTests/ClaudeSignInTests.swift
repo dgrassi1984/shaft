@@ -230,7 +230,7 @@ struct ClaudeSignInTests {
         }
         let signIn = localSignIn(server)
         let refresh = Task { await signIn.refresh() }
-        try #require(await eventually(within: .seconds(3)) { server.requests.contains { $0.path == Self.login } })
+        try #require(await eventually { server.requests.contains { $0.path == Self.login } })
         #expect(await signIn.start()?.absoluteString == Self.authorize)
         release.continuation.yield(())
         await refresh.value

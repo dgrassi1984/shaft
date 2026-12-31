@@ -810,7 +810,7 @@ struct WorkTests {
         let store = WorkStore(client: server.client)
         let refresh = Task { await store.refresh(instances: ["example"]) }
         defer { refresh.cancel(); Task { await gate.release() } }
-        try #require(await eventually(within: .seconds(5)) {
+        try #require(await eventually {
             await gate.entered && store.state(instance: nil, instances: []).confirmed
         })
         #expect(store.sections(instance: nil, query: "").isEmpty)
@@ -858,7 +858,7 @@ struct WorkTests {
             refresh.cancel()
             Task { await waitingGate.release(); await workGate.release() }
         }
-        try #require(await eventually(within: .seconds(5)) {
+        try #require(await eventually {
             let waitingEntered = await waitingGate.entered
             let workEntered = await workGate.entered
             return waitingEntered && workEntered
@@ -941,7 +941,7 @@ struct WorkTests {
         let store = WorkStore(client: client)
         let refresh = Task { await store.refresh(instances: ["example"]) }
         defer { refresh.cancel(); Task { await gate.release() } }
-        try #require(await eventually(within: .seconds(5)) { await gate.entered })
+        try #require(await eventually { await gate.entered })
         #expect(store.routines.count == 3)
         #expect(store.hasCachedRoutines(instance: "example", instances: ["example"]))
         #expect(store.state(instance: "example", source: .routines).updating)
@@ -970,7 +970,7 @@ struct WorkTests {
         }
         let refresh = Task { await store.refresh(instances: ["example", "other"]) }
         defer { refresh.cancel(); Task { await gate.release() } }
-        try #require(await eventually(within: .seconds(5)) { await gate.entered })
+        try #require(await eventually { await gate.entered })
         #expect(store.state(instance: "example").confirmed)
         #expect(!store.state(instance: "example").updating)
         #expect(!store.state(instance: "other").confirmed)
@@ -990,7 +990,7 @@ struct WorkTests {
         let store = WorkStore(client: server.client)
         let refresh = Task { await store.refresh(instances: ["example"]) }
         defer { refresh.cancel(); Task { await gate.release() } }
-        try #require(await eventually(within: .seconds(5)) { await gate.entered })
+        try #require(await eventually { await gate.entered })
         #expect(store.isRefreshing)
         refresh.cancel()
         await gate.release()
