@@ -137,7 +137,7 @@ public enum ApprovalNotification {
     static var notificationCategory: UNNotificationCategory {
         UNNotificationCategory(identifier: category, actions: actions.map {
             UNNotificationAction(identifier: $0.id, title: $0.title, options: [.authenticationRequired])
-        }, intentIdentifiers: [], options: [])
+        }, intentIdentifiers: [], options: NotificationContent.carPlayCategoryOptions)
     }
 
     public static func action(_ identifier: String) -> Approval.Decision? {

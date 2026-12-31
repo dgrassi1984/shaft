@@ -4,6 +4,15 @@ import UserNotifications
 
 /// A reminder the supervisor keeps (docs/app-api.md "Reminders"). The due time is optional.
 public struct Reminder: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public enum Moment: String, Codable, Sendable {
+        case leave, car, unknown
+
+        public init(from decoder: Decoder) throws {
+            let value = try? decoder.singleValueContainer().decode(String.self)
+            self = value.flatMap(Self.init(rawValue:)) ?? .unknown
+        }
+    }
+
     public var id: String
     /// The instance it belongs to (told when it falls due); nil for the operator's own reminder for himself.
     public var instance: String?
@@ -31,12 +40,24 @@ public struct Reminder: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var place: ReminderPlace? = nil
     /// When a place reminder's arrival was reported (it has a due time since); nil while it waits.
     public var arrivedAt: Date? = nil
+    public var moment: Moment? = nil
     public var group: WorkGroupRef? = nil
     public var groupBy: String? = nil
 
     public var active: Bool { status == "open" || status == "snoozed" }
     /// A place reminder still waiting for him: no time to snooze yet.
     public var waitingForArrival: Bool { place != nil && arrivedAt == nil }
+    public var waitingForCar: Bool { moment == .car && dueAt == nil }
+
+    public var waitingMomentTitle: LocalizedStringResource? {
+        if waitingForCar {
+            return LocalizedStringResource("When you get in the car", table: "ReminderMoments")
+        }
+        if waitingForArrival, moment == .leave, let place {
+            return LocalizedStringResource("When you leave \(place.label)", table: "ReminderMoments")
+        }
+        return nil
+    }
 
     public init(id: String, instance: String?, title: String, body: String? = nil, dueAt: Date?, fireAt: Date?,
                 due: Bool, status: String, snoozedUntil: Date? = nil, notifyOperator: Bool, createdBy: String,
@@ -365,7 +386,7 @@ public enum ReminderNotification {
         UNNotificationCategory(identifier: category, actions: actions.map {
             UNNotificationAction(identifier: $0.id, title: $0.title,
                                  options: $0.id == chooseIdentifier ? .foreground : [])
-        }, intentIdentifiers: [], options: [])
+        }, intentIdentifiers: [], options: NotificationContent.carPlayCategoryOptions)
     }
 
     /// What a background Done or Snooze button sends to the server.

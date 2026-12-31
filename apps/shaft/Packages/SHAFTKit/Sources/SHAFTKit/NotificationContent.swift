@@ -5,6 +5,29 @@ import UserNotifications
 /// push is about, by id; the body is fetched from `/app/v1/push/latest` over the tailnet with the app's shared
 /// credential. Any failure (not paired, offline, too slow, its event gone) leaves the notification title only.
 public enum NotificationContent {
+    static var carPlayCategoryOptions: UNNotificationCategoryOptions {
+        #if os(iOS)
+        .allowInCarPlay
+        #else
+        []
+        #endif
+    }
+
+    /// An instance's ordinary message. CarPlay shows and reads only notifications whose category allows it, and in the
+    /// car an instance speaks with one of these. No category elsewhere.
+    static var messageCategory: String {
+        #if os(iOS)
+        "shaft.message"
+        #else
+        ""
+        #endif
+    }
+
+    static var messageNotificationCategory: UNNotificationCategory {
+        UNNotificationCategory(identifier: "shaft.message", actions: [], intentIdentifiers: [],
+                               options: carPlayCategoryOptions)
+    }
+
     /// The instance a notification is about: the payload's `instance` (PLAN §2.2), for the tap to open its chat.
     /// Nil for an empty one: a push about no instance (a meeting) carries `""`.
     public static func instance(from userInfo: [AnyHashable: Any]) -> String? {
@@ -98,6 +121,7 @@ public enum NotificationContent {
             var filled = Filled(title: event.title, body: event.body, badge: latest.badge, instance: nil)
             filled.reminder = reminder
             filled.reminderAt = event.reminderAt
+            filled.grouped = event.grouped == true
             return filled
         }
         if let meeting {
@@ -130,6 +154,8 @@ public enum NotificationContent {
         /// The reminder the event is about: kept in `userInfo["reminder"]`, with the reminder category's actions.
         public var reminder: String? = nil
         public var reminderAt: String? = nil
+        /// It tells several reminders (`PushEvent.grouped`): no Done or Snooze, which would act on one of them.
+        public var grouped = false
         /// The approval the event asks for: kept in `userInfo["approval"]`, with the approval category's actions.
         public var approval: String? = nil
 
@@ -151,11 +177,11 @@ public enum NotificationContent {
             }
             if let cid { content.userInfo["cid"] = cid }
             if let meeting { content.userInfo["meeting"] = meeting }
-            content.categoryIdentifier = ""
+            content.categoryIdentifier = instance == nil || meeting != nil ? "" : NotificationContent.messageCategory
             if let reminder {
                 content.userInfo["reminder"] = reminder
                 if let reminderAt { content.userInfo["reminder_at"] = reminderAt }
-                content.categoryIdentifier = ReminderNotification.category
+                content.categoryIdentifier = grouped ? NotificationContent.messageCategory : ReminderNotification.category
             }
             if let approval, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 content.userInfo["approval"] = approval
@@ -201,7 +227,7 @@ public final class NotificationDelivery: @unchecked Sendable {
             let filled = await NotificationContent.fetch(instance: instance, cid: cid, meeting: meeting,
                                                          reminder: reminder, approval: approval, event: event,
                                                          store: store, timeout: timeout)
-            if filled?.reminder != nil || filled?.approval != nil {
+            if filled != nil {
                 await QuestionCategoryRegistry.shared.ensureFixedCategories()
             }
             await self.deliverAfterRegistration(filled) { category in

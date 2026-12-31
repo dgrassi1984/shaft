@@ -332,7 +332,10 @@ unpublished transcript returns `NotVisible`. Meeting tools expose only text. See
 ### Reminders
 
 `shaft reminders` enables an instance to manage reminders for the operator. The grant starts off. Only the operator
-can complete or cancel reminders they created. See [Reminders](integrations.md#reminders).
+can complete or cancel reminders they created. Arrival, departure and car reminders also require the instance's
+location grant at creation, at firing and when the instance is told. Without it the instance sees neither the place nor
+the time of the event. Its own notes at such moments wake it at most 10 times a day. Only the instance that set the reminder receives its firing note.
+Replays simulate creation. See [Reminders](integrations.md#reminders).
 
 ### Apple Reminders
 
@@ -629,7 +632,7 @@ call allowance.
 | Meetings | 30 calls per run, including continuation pages. |
 | Shortcuts | 10 `shortcut_run` calls per run. Each times out after 90 seconds. |
 | SSH hosts | 60 SSH tool calls and 5 approval cards per run. The supervisor waits up to 90 seconds for a command or copy. |
-| Reminders | 5 `reminder_create` calls per run and at most 50 active reminders per instance. |
+| Reminders | 5 reminder creations per run across the timed and moment tools. At most 50 active reminders per instance. |
 | Image descriptions | 10 calls per run; each image file at most 30 MiB. |
 | Coding delegation | 2 tasks per cycle; the daily allowance checks admission, not a running task's final cost. |
 | Shell commands | 40 per run. |

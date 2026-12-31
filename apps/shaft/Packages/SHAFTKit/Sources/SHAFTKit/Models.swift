@@ -2231,6 +2231,8 @@ public struct PushEvent: Codable, Sendable, Equatable {
     public var reminder: String? = nil
     /// The firing of that reminder it shows: its buttons act on that one only (a reminder moved since is refused).
     public var reminderAt: String? = nil
+    /// The push tells several reminders a car connection fired; `reminder` is the first of them.
+    public var grouped: Bool? = nil
     public var approval: String? = nil
     public var timeSensitive: Bool? = nil
     public var event: String? = nil

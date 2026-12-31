@@ -50,6 +50,34 @@ struct RemindersTests {
         #expect(older.places == nil)
     }
 
+    @Test func waitingMomentLabelsAndUnknownValues() throws {
+        let decoder = SHAFTJSON.decoder()
+        let base = #"{"id":"example","title":"Pick up the parcel","due":false,"status":"open","notify_operator":true,"created_by":"instance","rev":1"#
+        let place = #","place":{"label":"the shop","latitude":1,"longitude":2,"radius_m":200}"#
+        func row(_ fields: String) throws -> Reminder {
+            try decoder.decode(Reminder.self, from: Data((base + fields + "}").utf8))
+        }
+        func title(_ reminder: Reminder) throws -> String {
+            var title = try #require(reminder.waitingMomentTitle)
+            title.locale = Locale(identifier: "en")
+            return String(localized: title)
+        }
+
+        let departure = try row(place + #","moment":"leave""#)
+        #expect(departure.moment == .leave)
+        #expect(try title(departure) == "When you leave the shop")
+        let car = try row(#","moment":"car","place":null,"due_at":null"#)
+        #expect(car.waitingForCar)
+        #expect(try title(car) == "When you get in the car")
+        let fired = try row(#","moment":"car","due_at":"2026-12-31T12:00:00+01:00""#)
+        #expect(fired.waitingMomentTitle == nil)
+        for field in ["", #","moment":null"#, #","moment":"train""#, #","moment":42"#] {
+            let arrival = try row(place + field)
+            #expect(arrival.waitingForArrival)
+            #expect(arrival.waitingMomentTitle == nil)
+        }
+    }
+
     @MainActor
     @Test func theStoreMergesDatedAndUndatedRowsIntoSections() async throws {
         let json = #"""
@@ -171,6 +199,25 @@ struct RemindersTests {
         #expect(NotificationContent.reminder(from: content.userInfo) == "r-20261130-0123abcd")
         // the buttons act on the firing shown: a reminder moved since is refused by the server
         #expect(NotificationContent.reminderAt(from: content.userInfo) == "2026-11-30T11:29:00+01:00")
+    }
+
+    /// One car connection can fire several reminders: one notification tells them all. Its Done would finish only the
+    /// first, so it has no buttons, and CarPlay may still read it.
+    @Test func aPushForSeveralRemindersHasNoButtonsAndOpensReminders() throws {
+        let id = "r-20261231-0123abcd"
+        let json = """
+            {"badge":0,"events":[{"title":"2 reminders","body":"wisp: Bring a bag. wisp: Call","tag":"t",
+             "url":"/reminders?reminder=\(id)","instance":null,"cid":null,"reminder":"\(id)","reminder_at":null,
+             "grouped":true}]}
+            """
+        let latest = try SHAFTJSON.decoder().decode(PushLatest.self, from: Data(json.utf8))
+        let filled = try #require(NotificationContent.choose(latest, instance: nil, reminder: id))
+        let content = UNMutableNotificationContent()
+        filled.apply(to: content)
+        #expect(content.body == "wisp: Bring a bag. wisp: Call")
+        #expect(content.categoryIdentifier == NotificationContent.messageCategory)
+        #expect(content.categoryIdentifier != ReminderNotification.category)
+        #expect(NotificationContent.reminder(from: content.userInfo) == id)
     }
 
     @Test func aPickedTimeKeepsTheDevicesOffset() throws {

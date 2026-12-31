@@ -910,6 +910,8 @@ class WorkApiTest(AppTest):
         shown = self.get(self.PATH)
         self.assertEqual((shown["waits"], len(shown["works"])), ([], 1))
         self.assertIn("could not be read", shown["error"])
+        # 409 told the apps it was closed already, and the row vanished though nothing was closed.
+        self.error(self.api(close, method="POST", data={"id": "wait-1"}), 503, "unavailable")
 
     def test_work_fixtures(self):
         from supervisor import work

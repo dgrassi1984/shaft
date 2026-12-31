@@ -644,8 +644,11 @@ def _wait_close(req: Request, n: str) -> Response:
         waits.close(n, wid, "operator")
     except waits.Missing as e:
         raise Refusal(404, "not_found", str(e)) from None
-    except (waits.Refused, RuntimeError) as e:
+    except waits.Refused as e:
         raise Refusal(409, "refused", str(e)) from None
+    except RuntimeError as e:           # not a 409: the apps read that as closed already
+        core.log(f"app: {e}")
+        raise Refusal(503, "unavailable", "The waits could not be read, so this one was not closed.") from None
     return _json(200, {"ok": True})
 
 
@@ -3227,6 +3230,24 @@ def _report_location_background(req: Request) -> Response:
     return _json(200, location.state(web._names()))
 
 
+def _report_location_car(req: Request) -> Response:
+    from . import location
+    who = _who(req)
+    if (web.devices().get(req.device) or {}).get("platform") != "ios":
+        raise Refusal(400, "bad_request", "Only a device paired as iOS can report a car connection.")
+    data = _body(req)
+    if data.keys() != {"at"}:
+        raise Refusal(400, "bad_request", "Send only the at field.")
+    try:
+        location.set_car(data["at"], who.removeprefix("app "))
+    except location.Refused as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    except (OSError, RuntimeError, ValueError) as e:   # the phone sends it again
+        log(f"location: car reminders not checked: {type(e).__name__}")
+        raise Refusal(503, "unavailable", "The reminders could not be read. Try again.") from None
+    return _location(req)
+
+
 def _forget_location(req: Request) -> Response:
     """Delete every report kept (an app's sharing switched off)."""
     from . import location
@@ -5443,6 +5464,7 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/transcribe/warm", {"POST": _transcribe_warm}),
     (r"/location", {"GET": _location, "POST": _report_location, "DELETE": _forget_location}),
     (r"/location/background", {"POST": _report_location_background}),
+    (r"/location/car", {"POST": _report_location_car}),
     (r"/remarkable", {"GET": _remarkable}),
     (r"/remarkable/pair", {"POST": _remarkable_pair}),
     (r"/remarkable/unpair", {"POST": _remarkable_unpair}),

@@ -60,10 +60,28 @@ enum DemoData {
         return [
             ["id": "r-0000000000000001", "instance": "tundra", "title": "Check the launch plan",
              "due_at": fire, "fire_at": fire, "due": false, "status": "open",
-             "notify_operator": true, "created_by": "instance", "rev": 1],
+             "notify_operator": true, "created_by": "instance", "rev": 1, "moment": NSNull()],
             ["id": "r-0000000000000002", "title": "Pick up the parcel",
              "due_at": fire, "fire_at": fire, "due": false, "status": "open",
-             "notify_operator": true, "created_by": "operator", "rev": 1]
+             "notify_operator": true, "created_by": "operator", "rev": 1, "moment": NSNull()]
+        ]
+    }
+
+    static var departurePlace: [String: Any] {
+        ["label": "the conference center", "latitude": 45.46, "longitude": 9.19, "radius_m": 200]
+    }
+    static let departureID = "r-0000000000000003"
+    static let carReminderID = "r-0000000000000004"
+
+    static func momentReminders(carFiredAt: Date?) -> [[String: Any]] {
+        let fire = carFiredAt.map { stamp($0) as Any } ?? NSNull()
+        return [
+            ["id": departureID, "instance": "tundra", "title": "Return the visitor badge",
+             "moment": "leave", "place": departurePlace, "due_at": NSNull(), "fire_at": NSNull(),
+             "due": false, "status": "open", "notify_operator": true, "created_by": "instance", "rev": 1],
+            ["id": carReminderID, "instance": "tundra", "title": "Pick up the parcel on the way home",
+             "moment": "car", "place": NSNull(), "due_at": fire, "fire_at": fire, "arrived_at": fire,
+             "due": carFiredAt != nil, "status": "open", "notify_operator": true, "created_by": "instance", "rev": 1],
         ]
     }
 

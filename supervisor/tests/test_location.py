@@ -104,7 +104,50 @@ class LocationTest(test_app_api.AppTest):
         (folder / "history.json").write_text("{not json")
         (folder / ".history-abandoned").write_text('{"reports": [{"latitude": 45.46}]}')
         self.assertEqual(location.forget(), 0)
-        self.assertEqual(sorted(p.name for p in folder.iterdir()), [".lock"])
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), [".lock", "forgotten.json"])
+        self.assertEqual(list(json.loads((folder / "forgotten.json").read_text())), ["at"])
+
+    def test_regression_nothing_from_before_a_deletion_is_kept_when_it_arrives_after_it(self):
+        """PR 683 review: a car connection still on its way was written again after the operator had deleted it all."""
+        self.switch(True)
+        before = iso(-timedelta(minutes=1))
+        location.forget()
+        with mock.patch("supervisor.reminders.in_car") as fire, mock.patch("supervisor.reminders.arrived") as arrived:
+            self.assertEqual(self.api("/app/v1/location/car", "POST", {"at": before}).status, 200)
+            self.assertEqual(self.api("/app/v1/location", "POST", report()).status, 200)
+        fire.assert_not_called()
+        arrived.assert_not_called()
+        self.assertIsNone(location.car())
+        self.assertEqual(location.reports(), [])
+        after = iso(timedelta(seconds=1))
+        location.record(report(at=after, kind="left", arrived_at=before), "phone")
+        self.assertNotIn("arrived_at", location.reports()[0])      # a visit across the deletion: only its end is new
+        self.assertNotIn("there since", location.text())
+        location.set_car(after, "phone")
+        location.record(report(at=after), "phone")
+        self.assertEqual(location.car()["at"], after)
+        self.assertEqual(len(location.reports()), 2)
+
+    def test_regression_the_car_connection_is_kept_only_while_an_instance_may_see_it_and_for_a_day(self):
+        """PR 683 review: car.json was written with location off for every instance, and never expired."""
+        file = core.SUP_DIR / "location" / "car.json"
+        location.set_car(iso(), "phone")
+        self.assertFalse(file.exists())
+        self.switch(True)
+        at = iso()
+        location.set_car(at, "phone")
+        self.assertEqual(location.car(), {"at": at, "device": "phone"})
+        self.switch(False)
+        self.assertIsNone(location.car())
+        self.switch(True)
+        now = datetime.now().astimezone()
+        with mock.patch.object(location, "_now", return_value=now + timedelta(hours=23)):
+            self.assertIsNotNone(location.car())
+        with mock.patch.object(location, "_now", return_value=now + timedelta(hours=24, minutes=1)):
+            self.assertIsNone(location.car())
+            self.assertIsNone(location.car(now))           # a replay does not bring it back either
+            location.reports()
+        self.assertFalse(file.exists())
 
     def test_forget_deletes_every_report(self):
         location.record(report(), "iphone")
@@ -246,7 +289,8 @@ class LocationTest(test_app_api.AppTest):
     # -- the apps' API ------------------------------------------------------------------------------------------------
     def test_app_reports_reads_and_forgets(self):
         self.assertEqual(self.get("/app/v1/location"),
-                         {"last": None, "instances": [], "days": location.DAYS, "places": [], "background": None})
+                         {"last": None, "instances": [], "days": location.DAYS, "places": [], "background": None,
+                          "car": None, "car_waiting": False})
         r = self.api("/app/v1/location", "POST", report())
         self.assertEqual(r.status, 200, r.body)
         got = json.loads(r.body)
@@ -275,6 +319,40 @@ class LocationTest(test_app_api.AppTest):
             self.assertEqual(json.loads(r.body), got)
             self.assertEqual((got["background"]["state"], got["background"]["device"]), (state, "iphone-app"))
 
+    def test_app_car_route_requires_an_ios_pairing_and_exactly_an_offset_time(self):
+        path = "/app/v1/location/car"
+        at = iso()
+        for data in ({}, {"at": at, "extra": 1}, {"at": "bad"}, {"at": "2026-12-31T12:00:00"},
+                     {"at": None}, {"at": iso(timedelta(minutes=6))}, []):
+            with self.subTest(data=data):
+                self.error(self.api(path, "POST", data), 400, "bad_request")
+        self.error(self.api(path, "POST", {"at": at}, bearer=False), 401, "unpaired")
+        mac, secret = self.pair_app("mac-app", platform="macos")
+        self.error(self.api(path, "POST", {"at": at}, bearer=f"Bearer {mac}.{secret}"), 400, "bad_request")
+        self.assertIsNone(self.get("/app/v1/location")["car"])
+
+    def test_regression_a_car_connection_that_could_not_fire_is_asked_for_again_and_then_fires_once(self):
+        """PR 683 review: the connection was kept before the reminders were read, so the phone got 200 and a repeat of
+        it was ignored: the reminder was lost."""
+        path = "/app/v1/location/car"
+        self.switch(True)
+        at = iso()
+        with mock.patch("supervisor.reminders.in_car", side_effect=RuntimeError("test failure")):
+            self.error(self.api(path, "POST", {"at": at}), 503, "unavailable")
+        self.assertIsNone(location.car())
+        with mock.patch("supervisor.reminders.in_car") as fire:
+            result = self.api(path, "POST", {"at": at})
+            repeated = self.api(path, "POST", {"at": at})
+        self.assertEqual(result.status, 200, result.body)
+        self.assertEqual(repeated.status, 200, repeated.body)
+        fire.assert_called_once()
+        self.assertEqual(fire.call_args.args[0], datetime.fromisoformat(at))
+        state = self.get("/app/v1/location")
+        self.assertEqual(json.loads(result.body), state)
+        self.assertEqual(state["car"], {"at": at, "device": "iphone-app"})
+        self.api(path, "POST", {"at": iso(-timedelta(minutes=1))})
+        self.assertEqual(self.get("/app/v1/location"), state)
+
     def test_a_mac_report_is_the_macs_position_never_his(self):
         """2026-12-04: the Mac app shares its location too, and a Mac can sit at home while he is out. Review finding: a
         newer Mac fix was told as "he was near home … probably still there". The iPhone's last report leads; a newer
@@ -294,14 +372,14 @@ class LocationTest(test_app_api.AppTest):
         self.assertIn("not where he is", said)
         # Only the Mac reported: the text says where the Mac is, never that he is probably there.
         location.forget()
-        location.record(report(kind="moved"), "mac-app", "macos")
+        location.record(report(kind="moved", at=iso(timedelta(seconds=1))), "mac-app", "macos")
         said = location.text()
         self.assertTrue(said.startswith("Last report: his Mac was near Casa"), said)
         self.assertNotIn("probably still", said)
         self.assertNotIn("He ", said.replace("His Mac", ""))
         # A row kept from before sources existed is the iPhone's.
         location.forget()
-        location.record(report(), "iphone")
+        location.record(report(at=iso(timedelta(seconds=1))), "iphone")
         with location._store(write=True) as kept:
             kept[-1].pop("source")
         said = location.text()

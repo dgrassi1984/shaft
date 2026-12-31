@@ -303,8 +303,8 @@ private struct ReminderRow: View {
 
     private var busy: Bool { store.working.contains(reminder.id) }
     private var snoozeTitle: String { reminder.fireAt == nil ? "Remind Me" : "Snooze" }
-    /// A place reminder waiting for his arrival has no time to move.
-    private var canSnooze: Bool { reminder.active && !reminder.waitingForArrival }
+    /// A reminder waiting for a place or car event has no time to move.
+    private var canSnooze: Bool { reminder.active && !reminder.waitingForArrival && !reminder.waitingForCar }
 
     var body: some View {
         let links = reminder.links
@@ -496,6 +496,9 @@ private struct ReminderRow: View {
             } else {
                 time = Text("\(Image(systemName: "calendar")) \(when)")
             }
+        } else if let title = reminder.waitingMomentTitle {
+            let icon = reminder.waitingForCar ? "car" : "location"
+            time = (Text(Image(systemName: icon)) + Text(" ") + Text(title)).foregroundStyle(Color.brand)
         } else if let place = reminder.place {
             time = Text("\(Image(systemName: "location")) When you arrive at \(place.label)").foregroundStyle(Color.brand)
         } else {
@@ -503,7 +506,7 @@ private struct ReminderRow: View {
         }
         let owner = reminder.instance.map { reminder.createdBy == "operator" ? "\($0) · set by you" : $0 } ?? "You"
         var line = time.monospacedDigit() + Text("  ·  \(owner)")
-        if (when != nil || reminder.place != nil) && !reminder.notifyOperator {
+        if (when != nil || reminder.place != nil || reminder.waitingForCar) && !reminder.notifyOperator {
             line = line + Text("  ·  \(Image(systemName: "bell.slash")) Only \(reminder.instance ?? "the instance")")
                 .foregroundStyle(Color.textTertiary)
         }

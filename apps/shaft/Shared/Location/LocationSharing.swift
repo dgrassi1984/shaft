@@ -13,10 +13,8 @@ import AppKit
 /// system's location permission it asks for, the significant-change monitoring (and, on the iPhone, visits) and the
 /// queue of reports to the server. Turning it on asks for the permission when the system has not been asked yet; a
 /// refusal is shown with a way to the system's settings (`permissionDenied`, `settingsURL`).
-/// On the iPhone it also watches the places whose reminders wait for his arrival (the server's `places`, iOS region
-/// monitoring, the nearest `maxWatched`): entering one reports the circle itself at once (its centre, its radius as the
-/// accuracy: iOS says he is somewhere in it), so the reminder fires on arrival rather than at the next visit or larger
-/// move. No second fix is asked for: in the background iOS gives a region event seconds, not a fix.
+/// On the iPhone it also watches the nearest places with waiting reminders. An entry or monitored exit reports the
+/// circle's centre and radius immediately. In the background iOS gives a region event seconds to run.
 @MainActor
 @Observable
 final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate {
@@ -41,6 +39,7 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
     private var initialFixManager: CLLocationManager?
     /// The places the server last listed (`LocationState.places`).
     private var watched: [WatchedPlace] = []
+    private var hasWatchedPlaces = false
     static let placePrefix = "shaft.place."
     /// iOS monitors at most 20 regions per app.
     static let maxWatched = 20
@@ -63,6 +62,12 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
 
     private var backgroundPostInFlight = false
     private var backgroundPostFailed = false
+    private(set) var car: LocationState.Car?
+    private(set) var carWaiting = false
+    /// A car connection the server does not have yet: sent again while it can still fire a reminder.
+    private var pendingCar: Date?
+    /// The app's own, for the Shortcuts action, which iOS runs in the app with no view around it.
+    private static weak var current: LocationSharing?
     var supportsMessageLocation: Bool { UIDevice.current.userInterfaceIdiom == .phone }
     private(set) var sendWithMessages = true
     var arrivalDetection: ArrivalDetection {
@@ -105,6 +110,66 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
             defaults.set(Array(offered.union([place])), forKey: key + ".arrivalPlacesOffered")
         }
         return true
+    }
+
+    func takeCarOffer(using client: APIClient) -> Bool {
+        guard client === self.client, client === pairedClient(), supportsMessageLocation,
+              !isUnsupported, !deletionPending, !arrivalPermissionPending, car == nil else { return false }
+        let key = preferenceKey(client)
+        guard !defaults.bool(forKey: key + ".carSeen") else { return false }   // set up, only not used today
+        let setup = instances?.isEmpty == false && !defaults.bool(forKey: key + ".carSetupOffered")
+        let waiting = carWaiting && !defaults.bool(forKey: key + ".carWaitingOffered")
+        guard setup || waiting else { return false }
+        if instances?.isEmpty == false { defaults.set(true, forKey: key + ".carSetupOffered") }
+        if carWaiting { defaults.set(true, forKey: key + ".carWaitingOffered") }
+        return true
+    }
+
+    /// The Shortcuts action. It joins the queue, so a deletion waits for it and drops what was not sent. A phone just
+    /// joined to the car often has no network for a moment: ask again while iOS lets the action run, then whenever
+    /// something wakes the app (a larger move, a watched place, opening it).
+    static func reportCarConnection(at: Date) async {
+        guard let sharing = current else { return }
+        await sharing.reportCar(at: at)
+    }
+
+    private func reportCar(at: Date) async {
+        updateSession()
+        guard let client, client === pairedClient(), isEnabled, !deletionPending else { return }
+        pendingCar = at
+        defaults.set(at, forKey: preferenceKey(client) + ".pendingCar")
+        keepTryingCar(at)
+        for _ in 0..<40 where pendingCar == at {     // iOS keeps the app running while the action does
+            guard (try? await Task.sleep(for: .seconds(0.5))) != nil else { return }
+        }
+    }
+
+    /// While the app runs, until it is sent or too old (`sendCar` drops it). Suspended, it goes on at the next wake.
+    /// A task of its own: iOS may cancel the action.
+    private func keepTryingCar(_ at: Date) {
+        Task { [weak self] in
+            var waits = [0.5, 3, 6, 10][...]
+            while let self, pendingCar == at {
+                retryPending()
+                try? await Task.sleep(for: .seconds(waits.popFirst() ?? 30))
+            }
+        }
+    }
+
+    private func sendCar(_ at: Date, using client: APIClient) async {
+        if CarConnection.isCurrent(at, now: Date()) {
+            do {
+                let state = try await client.reportCarConnection(at: at)
+                guard isEnabled, client === pairedClient() else { return }
+                apply(state, using: client)
+                updateMonitoring()
+            } catch {
+                guard let error = APIError.from(error), CarConnection.isRefused(error) else { return }
+            }
+        }
+        guard isEnabled, client === pairedClient(), pendingCar == at else { return }
+        pendingCar = nil
+        defaults.removeObject(forKey: preferenceKey(client) + ".pendingCar")
     }
 
     private func reportArrivalDetectionIfNeeded() async {
@@ -274,12 +339,17 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
     init(pairedClient: @escaping () -> APIClient?) {
         self.pairedClient = pairedClient
         super.init()
+        #if os(iOS)
+        Self.current = self
+        #endif
     }
 
     /// The opt-in and filter history belong to the pairing that the operator opted in on.
-    private func preferenceKey(_ client: APIClient) -> String {
+    private nonisolated static func preferenceKey(_ client: APIClient) -> String {
         "location.\(client.credential.device)"
     }
+
+    private func preferenceKey(_ client: APIClient) -> String { Self.preferenceKey(client) }
 
     func updateSession() {
         let current = pairedClient()
@@ -298,6 +368,9 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         lastNamedFix = nil
         messagePermissionRequested = false
         backgroundPostFailed = false
+        car = nil
+        carWaiting = false
+        pendingCar = nil
         #endif
         isEnabled = false
         deletionPending = false
@@ -309,6 +382,7 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         isUnsupported = false
         instances = nil
         watched = []
+        hasWatchedPlaces = false
         lastError = nil
         loadError = nil
         forgetError = nil
@@ -332,6 +406,10 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
             lastSent = read(LocationFilter.SentPoint.self, key: key + ".lastSent")
             lastSentAt = lastSent?.sentAt
             pendingReports = read([PendingReport].self, key: key + ".pendingReports") ?? []
+            #if os(iOS)
+            pendingCar = defaults.object(forKey: key + ".pendingCar") as? Date
+            if let pendingCar { keepTryingCar(pendingCar) }
+            #endif
             prepareManager()
         }
         updateMonitoring()
@@ -352,12 +430,16 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         }
         #if os(iOS)
         lastAccessCheck = Date()
+        let generation = messageDeletionGeneration
         #endif
         prepareManager()
         requestPermissionIfNeeded()
         do {
             let state = try await client.location()
             guard client === pairedClient(), !Task.isCancelled, !deletionPending else { return }
+            #if os(iOS)
+            guard generation == messageDeletionGeneration else { return }   // read before a deletion since done
+            #endif
             apply(state, using: client)
             updateMonitoring()
         } catch {
@@ -521,14 +603,22 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         #if os(iOS)
         lastMessageFix = nil
         lastNamedFix = nil
+        pendingCar = nil
+        defaults.removeObject(forKey: key + ".pendingCar")
         defaults.removeObject(forKey: key + ".lastBackgroundPost")
         #endif
     }
 
+    private var hasPending: Bool {
+        guard isEnabled else { return false }
+        #if os(iOS)
+        if pendingCar != nil { return true }
+        #endif
+        return authorization == .authorizedAlways && !pendingReports.isEmpty
+    }
+
     private func retryPending() {
-        guard let client, client === pairedClient(),
-              deletionPending || (isEnabled && authorization == .authorizedAlways && !pendingReports.isEmpty)
-        else { return }
+        guard let client, client === pairedClient(), deletionPending || hasPending else { return }
         // A DELETE waits for any POST already on the wire, even across a session change.
         #if os(iOS)
         guard messagePosts == 0, !deletionPending || !backgroundPostInFlight else {
@@ -615,9 +705,13 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         #if os(iOS)
         lastAccessCheck = Date()
         lastAccessUpdate = lastAccessCheck
+        car = state.car
+        if car != nil { defaults.set(true, forKey: preferenceKey(client) + ".carSeen") }
+        carWaiting = state.carWaiting
         #endif
         retentionDays = state.days
         if let places = state.places { watched = places }
+        hasWatchedPlaces = true
         updatePlaces()
         defaults.set(state.days, forKey: preferenceKey(client) + ".retentionDays")
     }
@@ -689,25 +783,28 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
     }
 
     /// The watched places as iOS region monitoring has them: the nearest `maxWatched` to the last fix sent, while
-    /// sharing runs; none otherwise. Regions iOS keeps from an earlier launch are matched by identifier.
+    /// sharing runs; none otherwise. Replace persisted regions when their entry or exit flags differ.
     private func updatePlaces() {
         #if os(iOS)
-        guard let manager else { return }
+        guard let manager, !monitoring || hasWatchedPlaces else { return }
         let wanted = monitoring && CLLocationManager.isMonitoringAvailable(for: CLCircularRegion.self)
             ? nearest(watched) : []
-        let ids = Set(wanted.map { Self.placePrefix + $0.id })
-        for region in manager.monitoredRegions where region.identifier.hasPrefix(Self.placePrefix)
-            && !ids.contains(region.identifier) {
-            manager.stopMonitoring(for: region)
+        let moments = Dictionary(wanted.map { (Self.placePrefix + $0.id, $0.moment) }, uniquingKeysWith: { first, _ in first })
+        var have = Set<String>()
+        for region in manager.monitoredRegions where region.identifier.hasPrefix(Self.placePrefix) {
+            if let moment = moments[region.identifier], region.notifyOnEntry, region.notifyOnExit == (moment == .leave) {
+                have.insert(region.identifier)
+            } else {
+                manager.stopMonitoring(for: region)
+            }
         }
-        let have = Set(manager.monitoredRegions.map(\.identifier))
-        for place in wanted where !have.contains(Self.placePrefix + place.id) {
+        for place in wanted where have.insert(Self.placePrefix + place.id).inserted {
             let region = CLCircularRegion(
                 center: CLLocationCoordinate2D(latitude: place.latitude, longitude: place.longitude),
                 radius: min(place.radiusM, manager.maximumRegionMonitoringDistance),
                 identifier: Self.placePrefix + place.id)
             region.notifyOnEntry = true
-            region.notifyOnExit = false
+            region.notifyOnExit = place.moment == .leave
             manager.startMonitoring(for: region)
         }
         #endif
@@ -752,15 +849,39 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
                                     accuracyM: fix.horizontalAccuracy, at: fix.timestamp, kind: .moved)
         enqueue(report, isInitialFix: isInitialFix)
         updatePlaces()
+        #if os(iOS)
+        if pendingCar != nil { retryPending() }
+        #endif
     }
 
     #if os(iOS)
     /// Entered a watched place: the circle itself, reported at once (each entry queued, none dropped).
     func locationManager(_ manager: CLLocationManager, didEnterRegion region: CLRegion) {
+        reportCrossing(region, kind: .moved, from: manager)
+    }
+
+    func locationManager(_ manager: CLLocationManager, didExitRegion region: CLRegion) {
+        guard region.notifyOnExit else { return }
+        reportCrossing(region, kind: .left, from: manager)
+    }
+
+    func locationManager(_ manager: CLLocationManager, didStartMonitoringFor region: CLRegion) {
+        guard manager === self.manager, monitoring, region.notifyOnExit,
+              region.identifier.hasPrefix(Self.placePrefix) else { return }
+        // A reminder may be set after the operator has already entered the circle.
+        manager.requestState(for: region)
+    }
+
+    func locationManager(_ manager: CLLocationManager, didDetermineState state: CLRegionState, for region: CLRegion) {
+        guard state == .inside, region.notifyOnExit else { return }
+        reportCrossing(region, kind: .moved, from: manager)
+    }
+
+    private func reportCrossing(_ region: CLRegion, kind: LocationReport.Kind, from manager: CLLocationManager) {
         guard manager === self.manager, monitoring, region.identifier.hasPrefix(Self.placePrefix),
               let circle = region as? CLCircularRegion else { return }
         let report = LocationReport(latitude: circle.center.latitude, longitude: circle.center.longitude,
-                                    accuracyM: circle.radius, at: Date(), kind: .moved)
+                                    accuracyM: circle.radius, at: Date(), kind: kind)
         enqueue(report, unthrottled: true)
     }
 
@@ -796,9 +917,9 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         let previous = pendingReports.last.flatMap { entry in
             entry.report.at >= cutoff ? LocationFilter.SentPoint(report: entry.report, sentAt: entry.report.at) : nil
         } ?? lastSent
-        // A region entry is sent whatever the throttle says: its accuracy is the circle's radius, up to 5 km.
-        guard unthrottled || LocationFilter.shouldSend(report, lastSent: isInitialFix ? nil : previous, now: now)
-        else { return }
+        let shouldSend = unthrottled ? LocationFilter.shouldSendRegionEvent(report)
+            : LocationFilter.shouldSend(report, lastSent: isInitialFix ? nil : previous, now: now)
+        guard shouldSend else { return }
         pendingReports.removeAll { $0.report.at < cutoff }
         pendingReports.append(PendingReport(report: report))
         if pendingReports.count > 200 { pendingReports.removeFirst(pendingReports.count - 200) }
@@ -807,7 +928,18 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
     }
 
     private func sendPending(using client: APIClient) async {
-        while !Task.isCancelled, isEnabled, authorization == .authorizedAlways, client === pairedClient() {
+        #if os(iOS)
+        var tried: Date?
+        #endif
+        while !Task.isCancelled, isEnabled, client === pairedClient() {
+            #if os(iOS)
+            if let car = pendingCar, car != tried {     // before the fixes: it soon expires
+                tried = car
+                await sendCar(car, using: client)
+                continue
+            }
+            #endif
+            guard authorization == .authorizedAlways else { return }
             let cutoff = retentionCutoff(now: Date())
             let count = pendingReports.count
             pendingReports.removeAll { $0.report.at < cutoff }

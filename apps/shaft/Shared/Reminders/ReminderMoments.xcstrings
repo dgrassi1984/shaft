@@ -1,0 +1,26 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "When you get in the car": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quando sali in auto"
+          }
+        }
+      }
+    },
+    "When you leave %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quando lasci %@"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

@@ -2451,6 +2451,11 @@ def seed(base: Path, web, web_chat, messages) -> None:
     with reminder_threads._locked("tundra") as entries:
         entries[reminder["id"]] = {"cid": cid, "title": reminder["title"], "opened": due, "fired": [due]}
     reminders.create(None, "Review the filing checklist", None, by="operator")
+    # The fixture inherits the real location and location/car routes. Seed reminders for both moments.
+    reminders.create_moment("tundra", "Return the visitor badge", moment="leave", notify_operator=True,
+                            at_place=reminders.place(45.46, 9.19, 200, "the conference center"))
+    reminders.create_moment("tundra", "Pick up the parcel on the way home", moment="car", at_place=None,
+                            notify_operator=True)
     with mock.patch.object(calendar_proposals, "_notify"), mock.patch.object(calendar_proposals, "_outcome"):
         _invite_approval(INSTANCES[0], "Planning call")
         decided = _invite_approval(INSTANCES[1], "Project review")

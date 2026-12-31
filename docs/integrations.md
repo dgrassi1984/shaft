@@ -1087,7 +1087,7 @@ Reminders are for the operator to do or decide something, or to be told about it
 a date stays in the list. Snoozing it gives it a date. Turn on **Reminders**
 in the instance's web **Access** page, in **Settings → Access** in the Mac, iPhone and iPad apps, or with
 `shaft reminders <name> on`. The switch starts off. It enables `reminder_create`, `reminder_list`,
-`reminder_update`, `reminder_complete`, and `reminder_cancel`, and `reminder_on_arrival` when the instance may also see
+`reminder_update`, `reminder_complete`, and `reminder_cancel`. The three moment tools also require access to
 [the operator's location](#the-operators-location-shaft-location). An instance can create up to 5 reminders per run
 and keep up to 50 active.
 SHAFT pushes every reminder that notifies the operator as soon as it falls due, even while the instance is busy.
@@ -1110,20 +1110,36 @@ Turning the switch off leaves existing reminders due at their scheduled times.
 Instances keep their own follow-ups in goals or notes, or record promised work with `commit_to`.
 Their cycles pick up that work.
 
-A place reminder (`reminder_on_arrival`) has no time: it fires once, the next time the operator's iPhone reports him
-inside its circle (100 to 5000 metres, 200 by default). The instance gives the centre's coordinates, from his location
-reports or looked up itself. Only iPhone reports count, never a departure, never one observed more than 30 minutes
-before it reached the server, and never a fix coarser than twice the radius. One made while he is already there fires
-only after he has left and come back. When it fires, it takes the thread path above. With `for_operator` false it is
-the instance's own note for that moment: the instance is woken with it in its thread and the operator hears of it only
-if the instance writes to him. While the instance's location switch is off, its place reminders wait and never fire.
-The iPhone app watches the nearest 20 waiting places when **Settings › Location › Share my location** is on with
-the **Always** permission. iOS region monitoring typically reports an entry within a few minutes, not at once, and
-after a restart only once the iPhone has been unlocked. If the iPhone last
-reported that sharing was off or lacked **Always**, the instance sees a warning when it sets or lists waiting place
-reminders. It should tell the operator in the same reply how to restore background sharing. Until then, a waiting
-reminder can fire only if the iPhone sends a location with a message from the place. The Mac setup wizard offers
-**Reminders** and **Your location** in its Access step.
+Use `reminder_on_arrival` for the next arrival, `reminder_on_leaving` for a departure, or `reminder_in_car` for
+the next car connection. Each waits without a due time and fires once. Only the instance that set it receives the
+note, and it fires only while that instance's location switch is on. With `for_operator` false, it wakes the
+instance with its own note. The instance may set one on its own and tell the operator when it helps. Its own notes
+wake it at most once in 30 minutes for the same place or the car, and 10 times in 24 hours. Past that, a note waits for
+the next time, and none can be moved to a set time. The operator's reminders have no such limit.
+
+If its location switch is turned off after a reminder fired and before the instance was told, it is not told. While the
+switch is off, `reminder_list` shows neither the place nor when he was there. Waiting reminders count again once it is on.
+
+For a place, give the circle's centre and a radius from 100 to 5000 metres (default 200). Use the operator's last
+reported coordinates for “here.” An arrival uses an inside iPhone fix with accuracy at most twice the radius. If he
+is already there, it waits until he leaves and comes back. A departure waits for the iPhone to show he was there,
+then uses a nearby exit report or a fix whose uncertainty lies entirely outside the circle. A visit that began and
+ended after the reminder was set counts on its own. Leaving a small circle does not leave a larger one around it. Fixes up to 30 minutes
+old can trigger these reminders.
+
+The iPhone watches the nearest 20 waiting circles while **Settings › Location › Share my location** is on with
+**Always** permission. iOS can take a few minutes to report a crossing and resumes after the first unlock following
+a restart. If background sharing is off or lacks **Always**, SHAFT warns the instance when it sets or lists a waiting
+place reminder. The instance should tell the operator how to restore background sharing in the same reply.
+The Mac setup wizard offers **Reminders** and **Your location** in its Access step.
+
+A car reminder uses an iPhone connection reported within ten minutes. A Shortcuts automation reports it, so it
+works with SHAFT closed. Without a network, the iPhone sends it again when it next can within ten minutes, then drops
+it. Several reminders fired by one connection make one notification. SHAFT keeps the last connection for 24 hours, only
+while an instance has location access. If it has seen none in that time and the instance does not know it works, it
+should tell the operator to set up **Settings › Location › In the car** in SHAFT on the iPhone. When he is in the
+car, use `send_message` to send a short notification that reads aloud well. Do not start a conversation or include
+links or tables.
 
 Use **Reminders** in the native apps or [Reminders in the web UI](web-and-api.md#reminders) to create, complete, snooze, cancel, or reopen reminders.
 The [command reference](cli.md#reminders) covers the Access switch in a terminal.

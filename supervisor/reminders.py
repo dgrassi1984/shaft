@@ -12,11 +12,11 @@ for ten minutes or the web claim is ten minutes old and still undelivered. The s
 queuing it and records its result in `pushed_for` and `pushed_at`. Older reminders can opt out through `notify_operator`.
 Instances keep their own follow-ups in goals or notes, or use `commit_to` for promised work.
 
-A place reminder (`place`: a circle and its name) has no time: it fires the next time the operator's iPhone reports him
-inside the circle (`arrived`, called on every report the API keeps), and only while its instance may see his location
-(core.location_enabled). Its firing then takes the usual path: `due_at` becomes the arrival's receipt time and
-`fired_for` is claimed at once, so the web pass opens its thread within seconds. `notify_operator` false makes it the
-instance's note to itself: it is woken with it, and he hears of it only if it tells him. It fires once.
+A moment reminder waits for the operator's iPhone to report an arrival, departure or car connection, and fires
+only while its instance may see his location (core.location_enabled). At firing, due_at becomes the receipt time
+and fired_for is claimed at once. With notify_operator false it wakes the instance with its own note: at most once in
+WAKE_GAP for the same moment and WAKES_A_DAY times a day in all; past that the note waits for the next time.
+Switching his location off between a firing and its delivery stops the note to the instance.
 
 Instances use reminders only when the operator switched them on for that instance (core.reminders_enabled); switched
 off, the broker neither offers nor runs the reminder tools, while the reminders already made still fire and stay
@@ -56,6 +56,12 @@ LABEL_CHARS = 140
 PUSH_LEASE = timedelta(seconds=60)
 PUSH_RETRY = timedelta(hours=1)
 ARRIVAL_FRESH = timedelta(minutes=30)   # a report sent later than this (a queue drained hours on) fires nothing
+CAR_FRESH = timedelta(minutes=10)
+WAKE_GAP = timedelta(minutes=30)        # an instance's own notes: one wake per same moment in this long
+WAKES_A_DAY = 10                        # and this many in any 24 hours, over all its moments
+GROUPED_PUSH_CHARS = 600
+OWN_NOTE_TIME = ("reminder {} is your own note for a moment and takes no time: complete it, or set a new one for the "
+                 "next moment")
 
 
 class Refused(ValueError):
@@ -181,7 +187,7 @@ def public(row: dict) -> dict:
 
     keys = ("id", "instance", "title", "body", "due_at", "status", "snoozed_until", "notify_operator", "created_by",
             "created_at", "updated_at", "completed_at", "completed_by", "note", "source", "rev", "fired_for", "place",
-            "arrived_at")
+            "arrived_at", "moment")
     out = {k: row.get(k) for k in keys}
     out["fire_at"] = at = fire_at(row)
     out["due"] = row["status"] in ACTIVE and at is not None and _parse(at) <= _now()
@@ -209,19 +215,32 @@ def place(latitude, longitude, radius_m=None, label="") -> dict:
 
 def create(instance: str | None, title, due_at, *, body="", tz: str | None = None, by: str,
            source: dict | None = None, at_place: dict | None = None, notify_operator: bool = True) -> dict:
-    """Set an open reminder. When it fires, notify the operator and tell the associated instance, if any. A place
-    reminder (`at_place`, from `place`) belongs to an instance, has no time, and fires when he arrives there; with
-    `notify_operator` false it is that instance's note to itself."""
+    """Set an open timed or arrival reminder."""
+    return _create(instance, title, due_at, body=body, tz=tz, by=by, source=source, at_place=at_place,
+                   notify_operator=notify_operator)
+
+
+def create_moment(instance: str, title, *, body="", moment: str, at_place: dict | None, notify_operator: bool,
+                  source: dict | None = None) -> dict:
+    """Set a departure or car reminder for its instance."""
+    return _create(instance, title, None, body=body, by=instance, source=source, at_place=at_place,
+                   notify_operator=notify_operator, moment=moment)
+
+
+def _create(instance, title, due_at, *, body, tz=None, by, source, at_place, notify_operator, moment=None) -> dict:
     now = _now()
     title, body = _text(title, "title", TITLE_CHARS, True), _text(body, "body", BODY_CHARS)
-    if at_place is not None and (instance is None or due_at):
-        raise Refused("a place reminder belongs to an instance and has no time: it fires when he arrives")
-    if at_place is None and not notify_operator:
-        raise Refused("only a place reminder can be an instance's own note")
-    row ={"id": f"r-{now:%Y%m%d}-{secrets.token_hex(4)}", "instance": instance, "title": title, "body": body,
+    if moment not in (None, "leave", "car") or (moment == "leave" and at_place is None) \
+            or (moment == "car" and at_place is not None):
+        raise Refused("a departure needs a place and a car reminder has no place")
+    event = at_place is not None or moment == "car"
+    if event and (instance is None or due_at):
+        raise Refused("a moment reminder belongs to an instance and has no due time")
+    if not event and not notify_operator:
+        raise Refused("only a moment reminder can be an instance's own note")
+    row = {"id": f"r-{now:%Y%m%d}-{secrets.token_hex(4)}", "instance": instance, "title": title, "body": body,
            "due_at": _due_stamp(due_at, tz, now), "status": "open", "snoozed_until": None,
-           "notify_operator": bool(notify_operator), "place": at_place, "arrived_at": None,
-           "wait_leave": at_place is not None and there_now(at_place),
+           "notify_operator": bool(notify_operator), "place": at_place, "arrived_at": None, "moment": moment,
            "created_by": "operator" if by == "operator" else "instance", "source": source or None,
            "created_at": now.isoformat(timespec="seconds"), "updated_at": now.isoformat(timespec="seconds"),
            "completed_at": None, "completed_by": None, "rev": 1, "fired_for": None, "told_for": None,
@@ -231,6 +250,8 @@ def create(instance: str | None, title, due_at, *, body="", tz: str | None = Non
         if instance is not None and sum(r["instance"] == instance and r["status"] in ACTIVE
                                         for r in rows.values()) >= ACTIVE_PER_INSTANCE:
             raise Refused(f"{instance} has {ACTIVE_PER_INSTANCE} active reminders already: complete or cancel some")
+        if event:
+            _wait_again(row, now, rows)
         rows[row["id"]] = row
         _prune(rows, now)
     _audit(row, "create", by)
@@ -265,6 +286,8 @@ def _is_active(row: dict, fired_for: str) -> bool:
 
 def _can_deliver(current: dict, claimed: dict) -> bool:
     fired = claimed["fired_for"]
+    if _moment_firing(current) and not core.location_enabled(current["instance"]):
+        return False                    # switched off since it fired: the note would say where he is
     # A scheduler takeover changes delivered_for under the same lock used to send the note.
     return (current.get("fired_for") == fired and current.get("fired_at") == claimed.get("fired_at")
             and _is_active(current, fired)
@@ -306,7 +329,7 @@ def counts(instance: str | None = None) -> dict:
 
 
 def _change(rid: str, by: str, instance: str | None, expect_rev: int | None, op: str, note: str, apply) -> dict:
-    """Apply `apply(row, now)` to one reminder under the lock. An instance (`instance` given) changes only its own."""
+    """Apply `apply(row, now, rows)` to one reminder under the lock. An instance (`instance` given) changes only its own."""
     now = _now()
     with _store(True) as rows:
         row = rows.get(str(rid or "").strip())
@@ -314,7 +337,7 @@ def _change(rid: str, by: str, instance: str | None, expect_rev: int | None, op:
             raise Refused(f"no reminder {str(rid)[:40]!r}" + (" of yours" if instance is not None else ""))
         if expect_rev is not None and int(expect_rev) != row["rev"]:
             raise Refused(f"reminder {row['id']} changed meanwhile (now at revision {row['rev']}): reload it")
-        apply(row, now)
+        apply(row, now, rows)
         row["rev"] += 1
         row["updated_at"] = now.isoformat(timespec="seconds")
         saved = dict(row)
@@ -336,13 +359,16 @@ def update(rid: str, *, by: str, instance: str | None = None, expect_rev: int | 
     if title is None and body is None and due_at is None:
         raise Refused("nothing to change: give title, body or due_at")
 
-    def apply(row, now):
+    def apply(row, now, rows):
         _active(row)
         if instance is not None and row["created_by"] == "operator":
             raise Refused("the operator made this reminder: only he changes it")
         if due_at is not None and _waiting(row):
-            raise Refused(f"reminder {row['id']} fires when he arrives at {row['place']['label']}, not at a time: "
+            hidden = instance is not None and not core.location_enabled(instance)
+            raise Refused(f"reminder {row['id']} {_moment_text(row, hidden=hidden)}: "
                           "cancel it and set a timed one instead")
+        if due_at and _moment(row) and not row["notify_operator"]:    # a way round the wake limit
+            raise Refused(OWN_NOTE_TIME.format(row["id"]))
         if title is not None:
             row["title"] = _text(title, "title", TITLE_CHARS, True)
         if body is not None:
@@ -350,11 +376,13 @@ def update(rid: str, *, by: str, instance: str | None = None, expect_rev: int | 
         if due_at is not None:
             at = _due_stamp(due_at, tz, now)
             row.update(due_at=at, status="open", snoozed_until=None)
+            if _moment(row):
+                row["moment_for"] = None         # its next firing is this time, not the moment
             if at is None:
                 row.update(fired_for=None, told_for=None, delivered_for=None, pushed_for=None, pushed_at=None,
                            push_claimed_at=None, push_claimed_for=None)
-                if row.get("place"):   # no time left: it waits for his next arrival again
-                    row.update(arrived_at=None, wait_leave=there_now(row["place"]))
+                if _moment(row):
+                    _wait_again(row, now, rows)
     return _change(rid, by, instance, expect_rev, "update", "", apply)
 
 
@@ -382,14 +410,13 @@ def snooze(rid: str, *, by: str, until=None, preset: str | None = None, tz: str 
            instance: str | None = None, expect_rev: int | None = None, fired_for: str | None = None) -> dict:
     """Fire again at `until` or use 15m, 1h, 3h, 3d, 1w, tomorrow, evening, saturday, or monday.
     The 3d and 1w presets keep the current local time. An undated reminder gets the new time as its due time."""
-    def apply(row, now):
+    def apply(row, now, rows):
         _active(row)
         _same_firing(row, fired_for)
         if instance is not None and row["created_by"] == "operator":
             raise Refused("the operator made this reminder: only he changes it")
         if _waiting(row):
-            raise Refused(f"reminder {row['id']} fires when he arrives at {row['place']['label']}: there is no time "
-                          "to snooze yet")
+            raise Refused(f"reminder {row['id']} {_moment_text(row)}: there is no time to snooze yet")
         if preset in WALL_SNOOZES:
             at = _wall_snooze(preset, tz, now)
         elif preset in SNOOZES:
@@ -422,7 +449,7 @@ def finish(rid: str, status: str, *, by: str, note: str = "", instance: str | No
         raise Refused("status must be done or cancelled")
     note = _text(note, "note", REASON_CHARS, required=instance is not None)
 
-    def apply(row, now):
+    def apply(row, now, rows):
         _active(row)
         _same_firing(row, fired_for)
         if instance is not None and row["created_by"] == "operator":
@@ -442,15 +469,15 @@ def _same_firing(row: dict, fired_for: str | None) -> None:
 
 def reopen(rid: str, *, by: str, expect_rev: int | None = None) -> dict:
     """The operator's undo of Done/Cancel: open again; one past its time fires again at once."""
-    def apply(row, now):
+    def apply(row, now, rows):
         if row["status"] in ACTIVE:
             raise Refused(f"reminder {row['id']} is {row['status']} already")
         # fired_for too: one past its time fires again at once, as this promises
         row.update(status="open", snoozed_until=None, completed_at=None, completed_by=None, note=None,
                    fired_for=None, told_for=None, delivered_for=None, pushed_for=None, pushed_at=None,
                    push_claimed_at=None, push_claimed_for=None)
-        if row.get("place"):   # reopened, a place reminder waits for his next arrival rather than firing again at once
-            row.update(due_at=None, arrived_at=None, wait_leave=there_now(row["place"]))
+        if _moment(row) and row.get("moment_for", "") is not None:   # one moved to a time keeps that time
+            _wait_again(row, now, rows)
     return _change(rid, by, None, expect_rev, "reopen", "", apply)
 
 
@@ -527,40 +554,68 @@ def _needs_push(row: dict) -> bool:
                 and _is_active(row, fired))
 
 
-def _notify_firing(row: dict) -> None:
-    """Lease the push across processes; record the result only after notify returns."""
-    rid = row["id"]
+def _push_groups(rows: list[dict]) -> list[list[dict]]:
+    """What each notification tells: one reminder, or all those one car connection fired."""
+    groups: dict[str, list[dict]] = {}
+    for row in rows:
+        together = _moment(row) == "car" and _moment_firing(row) and row.get("fired_at")
+        groups.setdefault(f"car {together}" if together else row["id"], []).append(row)
+    return list(groups.values())
+
+
+def _may_push(row: dict, current: dict, now: datetime) -> bool:
+    if (not _needs_push(current) or current["fired_for"] != row["fired_for"]
+            or current.get("fired_at") != row.get("fired_at")):
+        return False
+    fired = current["fired_for"]
+    if current.get("push_claimed_for") == fired and (claimed := current.get("push_claimed_at")):
+        return (now - _parse(claimed) >= PUSH_LEASE
+                and now - _parse(current.get("fired_at") or fired) < PUSH_RETRY)
+    return True
+
+
+def _push_event(told: list[dict]) -> dict:
+    titles = [(f"{r['instance']}: " if r.get("instance") else "") + r["title"] for r in told]
+    first = told[0]
+    if len(told) == 1:
+        return {"title": titles[0], "body": first.get("body") or "Reminder", "url": reminder_url(first["id"]),
+                "tag": "reminder-" + first["id"], "reminder_at": first["fired_for"]}
+    text = ". ".join(titles)
+    if len(text) > GROUPED_PUSH_CHARS:
+        text = text[:GROUPED_PUSH_CHARS - 1].rstrip() + "…"
+    # `grouped`: the apps show it without Done and Snooze, which would act on the first reminder only.
+    return {"title": f"{len(told)} reminders", "body": text,
+            "url": reminder_url(first["id"]), "tag": f"reminders-{first['fired_at']}", "grouped": True}
+
+
+def _notify_firing(*group: dict) -> None:
+    """Lease the push of these firings across processes; record the result only after notify returns."""
+    ids = ", ".join(row["id"] for row in group)
     try:
         with _store() as rows:
-            current = rows.get(rid, {})
-            if (not _needs_push(current) or current["fired_for"] != row["fired_for"]
-                    or current.get("fired_at") != row.get("fired_at")):
-                return
             now = _now()
-            fired = current["fired_for"]
-            if current.get("push_claimed_for") == fired and (claimed := current.get("push_claimed_at")):
-                if (now - _parse(claimed) < PUSH_LEASE
-                        or now - _parse(current.get("fired_at") or fired) >= PUSH_RETRY):
-                    return
+            told = [rows[row["id"]] for row in group if _may_push(row, rows.get(row["id"], {}), now)]
+            if not told:
+                return
             lease = now.isoformat()
-            current.update(push_claimed_at=lease, push_claimed_for=fired)
+            for current in told:
+                current.update(push_claimed_at=lease, push_claimed_for=current["fired_for"])
             _save(rows)
+        ids = ", ".join(row["id"] for row in told)
         from . import webpush
-        title = (f"{current['instance']}: " if current.get("instance") else "") + current["title"]
-        devices = webpush.notify({"title": title, "body": current.get("body") or "Reminder", "url": reminder_url(rid),
-                                  "tag": "reminder-" + rid, "reminder_at": fired})
+        devices = webpush.notify(_push_event(told))
         pushed_at = _now_iso() if devices else None
         with _store() as rows:
-            current = rows.get(rid, {})
-            if (current.get("fired_for") != fired or current.get("fired_at") != row.get("fired_at")
-                    or not _is_active(current, fired) or current.get("push_claimed_at") != lease
-                    or current.get("push_claimed_for") != fired):
-                return
-            current.update(pushed_for=fired, pushed_at=pushed_at, push_claimed_at=None, push_claimed_for=None)
+            for row in told:
+                current, fired = rows.get(row["id"], {}), row["fired_for"]
+                if (current.get("fired_for") == fired and current.get("fired_at") == row.get("fired_at")
+                        and _is_active(current, fired) and current.get("push_claimed_at") == lease
+                        and current.get("push_claimed_for") == fired):
+                    current.update(pushed_for=fired, pushed_at=pushed_at, push_claimed_at=None, push_claimed_for=None)
             _save(rows)
-        core.log(f"reminders: {rid} " + ("pushed to the operator" if devices else "no devices to notify"))
+        core.log(f"reminders: {ids} " + ("pushed to the operator" if devices else "no devices to notify"))
     except Exception as e:
-        core.log(f"reminders: {rid} notification failed: {type(e).__name__}: {e}")
+        core.log(f"reminders: {ids} notification failed: {type(e).__name__}: {e}")
 
 
 def _push_status(row: dict) -> str:
@@ -576,23 +631,29 @@ def _push_status(row: dict) -> str:
 def _instance_note(row: dict, *, threaded: bool = False) -> str:
     who = "The operator's reminder" if row["created_by"] == "operator" else "Your reminder"
     lines = [f"{who} {row['id']} is due now: {row['title']}"]
-    if row.get("place") and row.get("arrived_at") and row.get("fired_for") == row.get("due_at") \
-            and row["status"] != "snoozed":
-        mine = not row["notify_operator"]
-        lines = [f"{'Your note to yourself' if mine else who} {row['id']}: the operator's iPhone reports him at "
-                 f"{row['place']['label']} ({_parse(row['arrived_at']).astimezone():%H:%M}). {row['title']}"]
+    if _moment_firing(row):
+        subject = who if row["notify_operator"] else "Your note to yourself"
+        event = {"arrive": "reports him at", "leave": "reports that he left",
+                 "car": "reports that he got in the car"}[_moment(row)]
+        if row.get("place"):
+            event += f" {row['place']['label']}"
+        lines = [f"{subject} {row['id']}: the operator's iPhone {event} "
+                 f"({_parse(row['arrived_at']).astimezone():%H:%M}). {row['title']}"]
     if row.get("body"):
         lines.append(row["body"])
     lines.append(_push_status(row))
-    if row["notify_operator"] and not threaded:
+    if _moment(row) == "car" and _moment_firing(row):
+        lines.append("While he is in the car, use send_message for anything he needs to hear. Send a short "
+                     "notification that reads aloud well. Do not start a conversation or include links or tables.")
+    elif row["notify_operator"] and not threaded:
         lines.append("Do your part first with the tools you have. Message the operator only if you add something "
                      "he needs (what you found or prepared, or what only he can do). Unless his devices were "
                      "notified, always message him, even if you have nothing to add.")
-    elif not row["notify_operator"] and row.get("place"):
+    elif not row["notify_operator"] and _moment(row):
         lines.append("Tell him only if it helps him now.")
     if row["created_by"] != "operator":
-        lines.append("Use reminder_complete when it is done, reminder_update to change its time, "
-                     "or reminder_cancel if it is no longer needed.")
+        move = "reminder_update to change its time, " if row["notify_operator"] or not _moment(row) else ""
+        lines.append(f"Use reminder_complete when it is done, {move}or reminder_cancel if it is no longer needed.")
     return "\n\n".join(lines)
 
 
@@ -643,8 +704,8 @@ def fire_due(now: datetime | None = None) -> int:
     try:
         with _store() as rows:
             pending = [row for row in rows.values() if _needs_push(row)]
-        for row in pending:
-            _notify_firing(row)
+        for group in _push_groups(pending):
+            _notify_firing(*group)
     except Exception as e:
         core.log(f"reminders: pending pushes not read: {type(e).__name__}: {e}")
     for row in due:
@@ -659,10 +720,48 @@ def fire_due(now: datetime | None = None) -> int:
     return len(due)
 
 
-# -- arriving at a place ----------------------------------------------------------------------------------------------
+# -- waiting for a moment --------------------------------------------------------------------------------------------
+def _moment(row: dict) -> str | None:
+    return row.get("moment") or ("arrive" if row.get("place") else None)
+
+
+def _moment_text(row: dict, *, past: bool = False, hidden: bool = False) -> str:
+    """`hidden`: for an instance that may not see his location now, which is told neither the place nor the event."""
+    if hidden:
+        return "waits for a place or event you cannot see while your location access is off"
+    moment = _moment(row)
+    if moment == "car":
+        return "he got in the car" if past else "fires when he gets in the car"
+    if past:
+        verb = "left" if moment == "leave" else "arrived at"
+        return f"he {verb} {row['place']['label']}"
+    verb = "leaves" if moment == "leave" else "arrives at"
+    return f"fires when he {verb} {row['place']['label']}"
+
+
 def _waiting(row: dict) -> bool:
-    """A place reminder that has not fired: no time of its own until he arrives."""
-    return bool(row.get("place")) and not row.get("arrived_at")
+    return _moment(row) is not None and not row.get("arrived_at")
+
+
+def _moment_firing(row: dict) -> bool:
+    """Its current firing is the moment itself: not a snooze's, nor a time it was moved to since (`moment_for`, absent
+    in rows fired before it was kept)."""
+    if row.get("moment_for", row.get("fired_for")) != row.get("fired_for"):
+        return False
+    return bool(_moment(row) and row.get("arrived_at") and row.get("fired_for") == row.get("due_at")
+                and row["status"] != "snoozed")
+
+
+def _wait_again(row: dict, now: datetime, rows: dict) -> None:
+    moment = _moment(row)
+    row.update(due_at=None, arrived_at=None)
+    row.pop("moment_for", None)
+    if moment == "arrive":
+        row["wait_leave"] = there_now(row["place"], rows)
+    elif moment == "leave":
+        row["wait_there"] = not there_now(row["place"], rows)
+    # A queued report from before this wait cannot fire it. A fix's time has whole seconds: an arrival may share one.
+    row["waiting_since"] = now.isoformat(timespec="seconds" if moment == "arrive" else "auto")
 
 
 def distance_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -692,7 +791,74 @@ def outside(report: dict, circle: dict) -> bool:
     return d - accuracy > circle["radius_m"]
 
 
-def there_now(circle: dict) -> bool:
+def _within(circle: dict, other: dict) -> bool:
+    """`circle` lies in `other`, or is the same."""
+    d = distance_m(circle["latitude"], circle["longitude"], other["latitude"], other["longitude"])
+    return d + circle["radius_m"] <= other["radius_m"]
+
+
+def _crossed(report: dict, rows: dict) -> dict | None:
+    """The circle whose edge the iPhone reports crossing: it sends the watched circle itself, centre and radius."""
+    if report.get("arrived_at"):        # a visit
+        return None
+    for row in rows.values():
+        circle = row.get("place")
+        if circle and (circle["latitude"], circle["longitude"], circle["radius_m"]) == (
+                report["latitude"], report["longitude"], report.get("accuracy_m")):
+            return circle
+    return None
+
+
+def _was_inside(report: dict, circle: dict, crossed: dict | None) -> bool:
+    """He is in the circle, or was as he left. Crossing the edge of another circle says so only of one around it."""
+    return _within(crossed, circle) if crossed else inside(report, circle)
+
+
+def _went_out(report: dict, circle: dict, crossed: dict | None) -> bool:
+    """He is out of the circle. Leaving one circle does not take him out of a larger one around it, nor does ending a
+    visit out of one wider than DEFAULT_RADIUS_M: that one's own edge, or a fix beyond it, does."""
+    if outside(report, circle):
+        return True
+    if report.get("kind") != "left":
+        return False
+    if crossed:
+        return _within(circle, crossed)
+    return inside(report, circle) and circle["radius_m"] <= DEFAULT_RADIUS_M
+
+
+def _same_moment(row: dict, other: dict) -> bool:
+    if _moment(row) != _moment(other):
+        return False
+    if _moment(row) == "car":
+        return True
+    a, b = row["place"], other["place"]
+    return distance_m(a["latitude"], a["longitude"], b["latitude"], b["longitude"]) <= max(a["radius_m"], b["radius_m"])
+
+
+def _wakes(rows: dict, now: datetime) -> list[tuple[dict, datetime]]:
+    """The instances' own notes a moment fired in the last 24 hours, one entry per firing."""
+    return [(row, at) for row in rows.values() for at in map(_parse, row.get("wakes") or [])
+            if now - at < timedelta(days=1)]
+
+
+def _may_wake(row: dict, before: list[tuple[dict, datetime]], fired: list[dict], now: datetime) -> bool:
+    """Its own note may wake the instance now. Several notes for this one event count one by one towards the day's
+    limit, and do not hold each other back."""
+    mine = [(r, at) for r, at in before if r["instance"] == row["instance"]]
+    together = sum(r["instance"] == row["instance"] and not r["notify_operator"] for r in fired)
+    return len(mine) + together < WAKES_A_DAY and not any(
+        now - at < WAKE_GAP and _same_moment(row, r) for r, at in mine)
+
+
+def puts_him_in(report: dict, circle: dict, rows: dict | None = None) -> bool:
+    """An iPhone report, his last one, that has him in the circle. `rows`: the store's, when its lock is held."""
+    if rows is None:
+        with _store() as rows:
+            return puts_him_in(report, circle, rows)
+    return report["kind"] != "left" and _was_inside(report, circle, _crossed(report, rows))
+
+
+def there_now(circle: dict, rows: dict) -> bool:
     """His last iPhone report puts him inside the circle (and is not a departure): a place reminder made now fires
     only after he has left and come back."""
     from . import location
@@ -700,15 +866,15 @@ def there_now(circle: dict) -> bool:
         last = [r for r in location.reports() if r.get("source") != "mac"][-1:]
     except (OSError, RuntimeError, ValueError, KeyError, TypeError):
         return False
-    return bool(last) and last[0]["kind"] != "left" and inside(last[0], circle)
+    return bool(last) and puts_him_in(last[0], circle, rows)
 
 
 def arrived(report: dict, now: datetime | None = None) -> list[str]:
-    """Fire the place reminders a report just kept (location.record) puts him inside. Only the iPhone's reports count
-    (a Mac's says where the Mac is), never a departure, never one sent long after it happened, nor one made before the
-    reminder; only for instances that may still see his location. One made while he was there (`wait_leave`) fires
-    only after a report outside it or a departure. Returns the ids fired."""
-    from .core import location_enabled
+    """Fire the place reminders a report just kept (location.record) answers: arrivals inside a circle, departures
+    from one. Only the iPhone's reports count (a Mac's says where the Mac is), never one sent long after it happened
+    nor one made before the reminder; only for instances that may still see his location. An arrival reminder made
+    while he was there (`wait_leave`) first waits for him to be away; a departure reminder made while he was not
+    (`wait_there`) first waits to see him there. Returns the ids fired."""
     if report.get("source") == "mac":
         return []
     now = now or _now()
@@ -718,47 +884,106 @@ def arrived(report: dict, now: datetime | None = None) -> list[str]:
         return []
     if now - at > ARRIVAL_FRESH:
         return []
-    fired, left = [], False
+    return _fire_moment(at, now, report)
+
+
+def in_car(at: datetime | str, now: datetime | None = None) -> list[str]:
+    """Fire reminders waiting for this fresh car connection. Return the ids fired."""
+    now = now or _now()
+    if isinstance(at, str):
+        at = _parse(at)
+    if now - at > CAR_FRESH:
+        return []
+    return _fire_moment(min(at, now), now)   # a phone clock ahead never answers a reminder made after he got in
+
+
+def _waiting_on_location(row: dict) -> bool:
+    return bool(row.get("instance") and row["status"] in ACTIVE and _waiting(row)
+                and core.location_enabled(row["instance"]))
+
+
+def _fire_moment(at: datetime, now: datetime, report: dict | None = None) -> list[str]:
+    fired, changed = [], False
+    stamp = now.isoformat(timespec="seconds")
+    observed = report["at"] if report is not None else at.isoformat()
+    from . import location
     with _store() as rows:
+        if location.forgotten(at):          # deleted since it was received
+            return []
+        before = _wakes(rows, now)
+        crossed = _crossed(report, rows) if report is not None else None
         for rid, row in rows.items():
             try:
-                if not (row.get("instance") and _waiting(row) and row["status"] in ACTIVE
-                        and at >= _parse(row["created_at"]) and location_enabled(row["instance"])):
+                moment = _moment(row)
+                if (moment == "car") != (report is None) or not _waiting_on_location(row):
                     continue
-                if row.get("wait_leave"):   # he was there when it was made: it fires on his next arrival
-                    if report.get("kind") == "left" or outside(report, row["place"]):
-                        row["wait_leave"], left = False, True
+                since = _parse(row.get("waiting_since") or row["created_at"])
+                if at < since or (moment != "arrive" and at == since):
                     continue
-                if report.get("kind") == "left" or not inside(report, row["place"]):
-                    continue
-            except (KeyError, TypeError, ValueError) as e:   # one malformed row never holds back the others
-                core.log(f"reminders: {rid} skipped, malformed place: {type(e).__name__}: {e}")
-                continue
-            stamp = now.isoformat(timespec="seconds")
-            # Claimed fired now, as _claim_due would at its next tick: the web pass tells the instance within seconds.
-            row.update(due_at=stamp, arrived_at=report["at"], status="open", snoozed_until=None, fired_for=stamp,
-                       fired_at=now.isoformat(), told_for=None, delivered_for=None, pushed_for=None, pushed_at=None,
-                       push_claimed_at=None, push_claimed_for=None,
-                       rev=row["rev"] + 1, updated_at=stamp)
-            fired.append(dict(row))
-        if fired or left:
+                if report is not None:
+                    left = report.get("kind") == "left"
+                    circle = row["place"]
+                    if moment == "leave":
+                        visit = report.get("arrived_at")   # a whole visit: he came and left since the wait began
+                        was_there, out = _was_inside(report, circle, crossed), _went_out(report, circle, crossed)
+                        if row.get("wait_there") and not (left and visit and _parse(visit) >= since
+                                                          and was_there and out):
+                            if was_there and not out:
+                                row.update(wait_there=False, waiting_since=at.isoformat())
+                                changed = True
+                            continue
+                        if not out:
+                            continue
+                    elif row.get("wait_leave"):
+                        if _went_out(report, circle, crossed):
+                            row.update(wait_leave=False, waiting_since=at.isoformat())
+                            changed = True
+                        continue
+                    elif left or not _was_inside(report, circle, crossed):
+                        continue
+                if not row["notify_operator"]:
+                    if not _may_wake(row, before, fired, now):
+                        if moment == "leave":           # this time is missed: it waits for the next one
+                            row.update(wait_there=True, waiting_since=at.isoformat())
+                        elif moment == "arrive":
+                            row.update(wait_leave=True, waiting_since=at.isoformat())
+                        changed = True
+                        core.log(f"reminders: {rid} not fired for {row['instance']}: past its wake limit, waits on")
+                        continue
+                    kept = [w for w in row.get("wakes") or [] if now - _parse(w) < timedelta(days=1)]
+                    row["wakes"] = [*kept, now.isoformat()]
+                # Claim the firing now so the web pass can tell the instance without another scheduler tick.
+                row.update(moment_for=stamp, due_at=stamp, arrived_at=observed, status="open", snoozed_until=None,
+                           fired_for=stamp, fired_at=now.isoformat(), told_for=None, delivered_for=None, pushed_for=None, pushed_at=None,
+                           push_claimed_at=None, push_claimed_for=None, rev=row["rev"] + 1, updated_at=stamp)
+                fired.append(dict(row))
+            except (KeyError, TypeError, ValueError) as e:
+                core.log(f"reminders: {rid} skipped, malformed moment: {type(e).__name__}")
+        if fired or changed:
             _save(rows)
+    for group in _push_groups(fired):
+        _notify_firing(*group)
     for row in fired:
-        _notify_firing(row)
-        _audit(row, "arrived", "supervisor")
-        core.log(f"reminders: {row['id']} fired for {row['instance']} on arrival")   # never the place or coordinates
+        op, event = {"arrive": ("arrived", "arrival"), "leave": ("left", "departure"),
+                     "car": ("in_car", "car connection")}[_moment(row)]
+        _audit(row, op, "supervisor")
+        core.log(f"reminders: {row['id']} fired for {row['instance']} on {event}")
     return [r["id"] for r in fired]
 
 
 def places() -> list[dict]:
     """The circles still waiting for him, of instances that may see his location: what the iPhone app watches (iOS
-    region monitoring), so an arrival is reported when it happens rather than at the next visit or larger move."""
-    from .core import location_enabled
+    region monitoring), so a crossing is reported when it happens rather than at the next visit or larger move. An
+    arrival that first waits for him to leave is watched as a departure until he has."""
     with _store() as rows:
-        waiting = [r for r in rows.values() if r.get("instance") and r["status"] in ACTIVE and _waiting(r)]
-    on = {n: location_enabled(n) for n in {r["instance"] for r in waiting}}
-    return [{"id": r["id"], **{k: r["place"][k] for k in ("latitude", "longitude", "radius_m")}}
-            for r in waiting if on[r["instance"]]]
+        return [{"id": r["id"], "moment": "leave" if r.get("wait_leave") else _moment(r),
+                 **{k: r["place"][k] for k in ("latitude", "longitude", "radius_m")}}
+                for r in rows.values() if r.get("place") and _waiting_on_location(r)]
+
+
+def car_waiting() -> bool:
+    with _store() as rows:
+        return any(r.get("moment") == "car" and _waiting_on_location(r) for r in rows.values())
 
 
 def reminder_url(rid: str) -> str:
