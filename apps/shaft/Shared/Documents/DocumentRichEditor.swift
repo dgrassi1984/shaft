@@ -721,8 +721,9 @@ struct DocumentSurface: View {
         // Already on its way out of Edit: that has its own limit, and stays in Edit when the page does not answer.
         while closing { try? await Task.sleep(for: .milliseconds(20)) }
         // Its last text, and no more typing: what came after it would go with the page.
-        let asked = autosaver != nil ? lastTexts.next() : lastTexts.asked
-        if autosaver != nil {
+        let leaves = autosaver == nil
+        let asked = leaves ? lastTexts.asked : lastTexts.next()
+        if !leaves {
             switch await lastText(for: saver, asked: asked) {
             case .markdown(let text)?:
                 unsavable = nil
@@ -739,7 +740,10 @@ struct DocumentSurface: View {
             await saver.flush()
             done = true
         }
-        for _ in 0..<60 where !done { try? await Task.sleep(for: .milliseconds(50)) }
+        // On its way out of Edit the page may still come back to it, and be typed in.
+        for _ in 0..<60 where !done || finishing === saver { try? await Task.sleep(for: .milliseconds(50)) }
+        if leaves, autosaver === saver { return await finishSaving() }                    // it did: its last text now
+        if finishing === saver, done, !saver.hasUnsaved { return EditorBridge.silent }
         guard unsavable != nil || !done || saver.hasUnsaved else { return nil }
         if asked == lastTexts.asked { bridge.reopenEdit?() }    // asked again since: that one closed it
         if let unsavable { return unsavable }

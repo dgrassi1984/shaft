@@ -207,19 +207,22 @@ public final class PageAsks {
         return await work()
     }
 
-    public var silent: Bool { since.values.contains { $0 + patience < .now } }
+    private func silent(from start: ContinuousClock.Instant) -> Bool {
+        since.values.contains { max($0, start) + patience < .now }
+    }
 
-    /// Whether `work` was done before the page fell silent; however long it takes otherwise (a save tried again offline).
+    /// Whether `work` was done before the page was silent for as long as `patience`, counted from here: one thing it never
+    /// answered before does not keep the next from being tried. However long it takes otherwise (a save tried again offline).
     /// It goes on by itself all the same, and then `late` is told.
     public func answers(late: @escaping @MainActor () -> Void = {}, during work: @escaping @MainActor () async -> Void) async -> Bool {
         final class State { var done = false, left = false }
-        let state = State()
+        let state = State(), start = ContinuousClock.now
         Task {
             await work()
             state.done = true
             if state.left { late() }
         }
-        while !state.done, !silent { try? await Task.sleep(for: .milliseconds(20)) }
+        while !state.done, !silent(from: start) { try? await Task.sleep(for: .milliseconds(20)) }
         state.left = !state.done
         return state.done
     }

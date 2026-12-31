@@ -263,10 +263,12 @@ struct AppQuitTests {
                 return true
             }
         })
-        #expect(asks.silent && !put && late == 0)
+        #expect(!put && late == 0)
+        // The bug: what was never answered kept every later try from being made.
+        #expect(await asks.answers { _ = await asks.ask { true } })
         page.holdsSave = false
         await until { late == 1 }
-        #expect(put && !asks.silent)
+        #expect(put)
     }
 
     /// Offline the save takes long, but the page is not silent: that is waited for.
