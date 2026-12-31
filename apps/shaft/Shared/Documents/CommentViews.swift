@@ -63,6 +63,8 @@ struct CommentThreadView: View {
         case "same": return nil
         case "rewritten": return ("This text changed. In its place there is now:", place.exact)
         case "removed": return ("This text was removed. It was next to:", place.exact)
+        // A page can show something else (another month, a filter) without any change
+        case _ where pageArtifact: return ("The page does not show this text as it was. Approximate place:", place.exact)
         default: return ("This text or the text around it changed. Approximate place:", place.exact)
         }
     }
