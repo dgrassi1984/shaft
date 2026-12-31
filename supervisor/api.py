@@ -133,6 +133,14 @@ VOICE_STEP_NOTE = ("[SHAFT, about how your reply is delivered — not the app] T
                    "tool call goes in it once more, in a few words. If what you found changes something you said "
                    "before, say plainly that you correct it. Never end with only \"Done\", \"Stored\" or \".\" when "
                    "the answer is above it.")
+END_TALK_NOTE = ("When this conversation aloud is over, you can close it, so that he does not have to touch anything. "
+                 "Judge it from the whole context: he takes his leave of you, as in \"all right, bye, good night\", and "
+                 "nothing is left open between you. Then say a short goodbye in your last message and write [end talk] "
+                 "at its very end. The app plays your goodbye, then closes the conversation and lets the microphone go, "
+                 "unless he speaks again first. If he asks for something and says goodbye in the same breath, do it, "
+                 "tell him, then close. Do not write the mark for a goodbye he quotes or tells you about, for a thank "
+                 "you or an ok in the middle of things, after a question of yours, or while you still owe him an answer; "
+                 "when unsure, leave it out. He neither sees nor hears the mark. Write it nowhere else.")
 # The same rule where the operator sees the instance's working lines (INTERIM_CHANNELS: the apps and the web chat show
 # them under the running reply, Telegram as one quiet message), for a typed turn: a spoken one has VOICE_STEP_NOTE and the
 # instance's VOICE_NOTE, which asks for its opening sentence. As in voice mode, the instance says what it is about to do
@@ -1067,6 +1075,8 @@ class Handler(BaseHTTPRequestHandler):
         `tones`: its voice can say a sentence in a tone (tones.py).
         `manner`: device-measured phrasing notes for a spoken turn (manner.py)."""
         note = VOICE_STEP_NOTE if voice else INTERIM_NOTE if channel in INTERIM_CHANNELS else LAST_STEP_NOTE
+        if voice and not cowork and channel == "web":
+            note += "\n\n" + END_TALK_NOTE
         return {"messages": [*(m for m in messages if m.get("role") == "system"),
                              {"role": "system", "content": note},
                              *(m for m in messages if m.get("role") != "system")],

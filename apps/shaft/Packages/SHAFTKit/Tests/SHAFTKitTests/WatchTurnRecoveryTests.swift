@@ -99,3 +99,13 @@ struct WatchTurnRecoveryTests {
         #expect(restored == turn)
     }
 }
+
+/// Bug (review of PR 667): the last words of a conversation that closed, written down while the next one read its reply,
+/// stopped that voice, and its microphone then stayed on.
+@Test func lastWordsNeverStopTheVoiceOfWhatWasOpenedAfter() {
+    let closed = Date(timeIntervalSince1970: 1_000)
+    #expect(WatchSendPlan.now == WatchSendPlan(followed: true, stopsSpeech: true))
+    #expect(WatchSendPlan.lastWords(closed: closed, lastSent: nil) == WatchSendPlan(followed: true, stopsSpeech: false))
+    #expect(WatchSendPlan.lastWords(closed: closed, lastSent: closed - 5) == WatchSendPlan(followed: true, stopsSpeech: false))
+    #expect(WatchSendPlan.lastWords(closed: closed, lastSent: closed + 5) == WatchSendPlan(followed: false, stopsSpeech: false))
+}

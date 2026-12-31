@@ -364,6 +364,82 @@ class StreamTest(VoiceTest):
         self.wait_for(matching_calls, timeout=20, what=f"the push for {body!r}")
         return matching_calls()[0].kwargs["skip"]
 
+    def test_a_goodbye_closes_talk_and_the_mark_stays_out_of_live_and_saved_text(self):
+        writing, answering = threading.Event(), threading.Event()
+        self.addCleanup(writing.set)
+        self.addCleanup(answering.set)
+        marked = "Good night. [end talk]"
+        self.fake.script = [event("writing", text="Checking. [end talk]"), writing,
+                            event("said", text="Checking. [end talk]"),
+                            *(event("draft", text=c) for c in marked), event("step_end", answer=True),
+                            chunk({"content": marked}), answering, chunk({}, "stop", interjections_heard=0), DONE]
+        with mock.patch.object(web_chat, "SAVE_EVERY_S", 0):
+            cid = self.sent(self.send(text="Bye!", voice="1"))
+
+            def running():
+                return web_chat.load(cid)["reply"]
+
+            self.wait_for(lambda: running().get("writing"))
+            self.assertEqual(running()["writing"], "Checking.")
+            self.assertEqual(web_chat.reply_of(web_chat.load(cid))["answer"], "Checking.")
+            writing.set()
+            self.wait_for(lambda: running().get("answer"))
+            self.assertEqual(running()["answer"], "Good night.")
+            self.assertEqual(running()["said"], ["Checking."])
+            answering.set()
+            got = read_events(self.stream())
+        chat = self.wait_idle(cid)
+        self.assertEqual("".join(e["text"] for e in got if e["type"] == "draft"), "Good night.")
+        self.assertEqual((got[-2]["type"], got[-2]["text"]), ("answer", "Good night."))
+        self.assertIs(got[-1]["closes_talk"], True)
+        self.assertIsNone(got[-1]["failure"])
+        self.assertEqual(chat["turns"][-1]["content"], "Good night.")
+        self.assertEqual(chat["turns"][-1]["marked"], marked)
+        self.assertIs(chat["turns"][-1]["closes_talk"], True)            # the watch reads its reply from the feed
+        self.assertEqual(web_chat.reply_event(chat)["body"], "Good night.")
+        item = next(i for i in reversed(self.get(f"/app/v1/chat/wisp/{cid}")["items"]) if i["type"] == "assistant")
+        self.assertIs(item["closes_talk"], True)
+
+    def test_typed_middle_working_line_failed_and_incomplete_replies_do_not_close_talk(self):
+        marked = "Good night. [end talk]"
+        for voice, working, answer, ending, clean, failure in (
+                (None, "", marked, [DONE], marked, None),
+                ("1", "", "One [end talk] more thing.", [DONE], "One more thing.", None),
+                ("1", marked, "It is sunny.", [DONE], "It is sunny.", None),
+                ("1", "", marked, [chunk(reply_error={"message": "failed"}), DONE], "Good night.", "error: failed"),
+                ("1", "", "The range starts at [e", [DONE], "The range starts at [e", None),
+                ("1", "", "Good night. [en", [chunk(reply_error={"message": "failed"}), DONE], "Good night.", "error: failed"),
+                ("1", "", marked, [], "Good night.", "error: ConnectionResetError: API stream ended before [DONE]")):
+            with self.subTest(voice=voice, working=working, answer=answer, ending=ending):
+                self.fake.script = ([event("draft", text=working), event("step_end", answer=False),
+                                     event("said", text=working)] if working else [])
+                self.fake.script += [chunk({"content": answer}), *ending]
+                cid = self.sent(self.send(text="Bye!", mid=f"v-{len(self.fake.bodies())}", voice=voice))
+                self.wait_idle(cid)
+                got = read_events(self.stream())
+                self.assertEqual(got[-2]["text"], clean)
+                self.assertEqual(got[-1]["failure"], failure)
+                self.assertNotIn("closes_talk", got[-1])
+                self.assertNotIn("closes_talk", web_chat.load(cid)["turns"][-1])
+                if working:
+                    self.assertEqual("".join(e["text"] for e in got if e["type"] == "draft"), "Good night.")
+
+    def test_a_goodbye_does_not_close_talk_if_an_interjection_went_unheard(self):
+        hold = threading.Event()
+        self.addCleanup(hold.set)
+        self.fake.script = [event("draft", text="Good night. [end talk]"), hold,
+                            chunk({"content": "Good night. [end talk]"}), chunk({}, "stop", interjections_heard=0), DONE]
+        cid = self.sent(self.send(text="Bye!", mid="v-1", voice="1"))
+        stream = self.stream()
+        read_events(stream, until="draft")
+        interjection = self.send(text="One more thing", mid="v-2", voice="1")
+        self.assertEqual(json.loads(interjection.body)["said"], "wisp reads it at its next step")
+        self.assertTrue(self.fake.bodies("/v1/chat/interject"))
+        self.fake.script = [chunk({"content": "Of course."}), DONE]
+        hold.set()
+        self.assertNotIn("closes_talk", read_events(stream)[-1])
+        self.assertEqual(self.wait_idle(cid)["turns"][-1]["content"], "Of course.")
+
     def test_events_arrive_in_order_as_the_api_writes_them_not_with_the_chat_file(self):
         """The bug: a piece of the spoken reply reached the app only through the chat file, written
         every SAVE_EVERY_S. Both drafts must arrive while the API holds and periodic saves are disabled."""
@@ -426,14 +502,17 @@ class StreamTest(VoiceTest):
     def test_a_failed_or_stopped_reply_ends_the_stream_with_why(self):
         """The bug: a reply that failed or was stopped left the stream open, and the app spoke nothing, forever."""
         hold = threading.Event()
-        self.fake.script = voice_turn(hold)
-        cid = self.sent(self.send(text="weather?", mid="v-1", voice="1"))
+        marked = "Good night. [end talk]"
+        self.fake.script = [chunk({"content": marked}), event("draft", text=marked), hold, DONE]
+        cid = self.sent(self.send(text="Bye!", mid="v-1", voice="1"))
         stream = self.stream()
         read_events(stream, until="draft")
         stopped = json.loads(self.api("/app/v1/chat/wisp/stop", "POST", {"cid": cid}).body)
         self.assertEqual(stopped["said"], "stopping the reply")
         got = read_events(stream)
         self.assertEqual((got[-2]["type"], got[-1]["type"], got[-1]["failure"]), ("answer", "end", "stopped by you"))
+        self.assertEqual(got[-2]["text"], "Good night.")
+        self.assertNotIn("closes_talk", got[-1])
         self.assertEqual(stopped["reply"], got[-1]["reply"])          # the stop names the reply it stopped
         self.wait_idle(cid)
 
@@ -532,8 +611,8 @@ class StreamServerTest(VoiceTest):
         self.assertIn(b"200", head.split(b"\r\n")[0])
         self.assertIn(b"Content-Type: text/event-stream; charset=utf-8", head)
         self.assertNotIn(b"Content-Length", head)
-        self.assertEqual([(e["type"], e.get("text")) for e in events],
-                         [("status", None), ("draft", "Let me "), ("draft", "look.")])
+        self.assertEqual([e["type"] for e in events], ["status", "draft", "draft"])
+        self.assertEqual("".join(e["text"] for e in events[1:]), "Let me look.")
         self.assertEqual(app_api.held("wisp"), 1)
         # Meanwhile another request is answered: while the API still holds the reply, so the stream is still held. A
         # server that served one request at a time would answer it only after `hold` is set, which this test does
@@ -764,13 +843,14 @@ class CoworkTest(VoiceTest):
         """The bug guarded: the instance not told it is in Co-work (it would answer every request aloud), or its tag
         read aloud / shown in the thread."""
         cid = json.loads(self.api("/app/v1/chat/wisp/cowork", "POST", {}).body)["chat"]["id"]
-        self.fake.script = [chunk({"content": "[voice] You have a call at three."}), chunk({}, "stop"), DONE]
+        self.fake.script = [chunk({"content": "[voice] You have a call at three. [end talk]"}), chunk({}, "stop"), DONE]
         self.sent(self.send(text="Wisp, what's next today?", mid="c-1", voice="1", cid=cid))
         c = self.wait_idle(cid)
         body = self.fake.bodies()[0]
         self.assertIs(body["voice"], True)
         self.assertIs(body["cowork"], True)
         self.assertEqual((c["turns"][1]["content"], c["turns"][1]["delivery"]), ("You have a call at three.", "voice"))
+        self.assertNotIn("closes_talk", web_chat.stream_of(cid).events[-1])
         item = [i for i in self.get(f"/app/v1/chat/wisp/{cid}")["items"] if i["type"] == "assistant"][0]
         self.assertEqual((item["content"], item["delivery"]), ("You have a call at three.", "voice"))
 

@@ -859,6 +859,8 @@ public struct AssistantItem: Codable, Sendable, Equatable {
     public var content: String
     /// What to say when speech differs from `content`, for example when the reply includes a screen-only note.
     public var aloud: String?
+    /// A goodbye that ends the conversation aloud (`ChatStreamEvent.closesTalk`).
+    var closesTalk: Bool?
     /// How Co-work delivered the reply: "done", "voice" or "note".
     public var delivery: String?
     public var model: ChatModelPick?
@@ -893,7 +895,8 @@ public struct AssistantItem: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case key, k, ts, content, activity, incomplete, failure, docs, artifacts, attachments, answered, opened, rating,
-             last, watchMids, timing, spoken, delivery, reactions, model, maps, receipt, aloud
+             last, watchMids, timing, spoken, delivery, reactions, model, maps, receipt, aloud,
+             closesTalk
     }
 
     public init(from decoder: any Decoder) throws {
@@ -903,6 +906,7 @@ public struct AssistantItem: Codable, Sendable, Equatable {
         ts = try c.decode(Date.self, forKey: .ts)
         content = try c.decode(String.self, forKey: .content)
         aloud = try c.decodeIfPresent(String.self, forKey: .aloud)
+        closesTalk = try c.decodeIfPresent(Bool.self, forKey: .closesTalk)
         delivery = try c.decodeIfPresent(String.self, forKey: .delivery)
         model = try c.decodeIfPresent(ChatModelPick.self, forKey: .model)
         activity = try c.decode([String].self, forKey: .activity)

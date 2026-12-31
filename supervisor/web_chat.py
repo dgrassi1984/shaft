@@ -868,6 +868,7 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
                       **({"timing": _timing_item(t["timing"], listened)} if isinstance(t.get("timing"), dict) else {}),
                       **({"delivery": t["delivery"]} if t.get("delivery") else {}),   # Co-work: done, voice or note
                       **({"aloud": t["aloud"]} if "aloud" in t else {}),
+                      **({"closes_talk": True} if t.get("closes_talk") else {}),
                       "failure": failure(name, t, archived or _turn_cleared(chat, k), k, turns[k - 1] if k else None),
                       "docs": [{"path": d["path"], "created": bool(d.get("created"))} for d in t.get("docs") or []],
                       "artifacts": [{"slug": a["slug"], "title": a.get("title") or a["slug"], "created": bool(a.get("created"))}
@@ -2062,6 +2063,7 @@ class Relay:
         self.fallback = ""                             # the model that answered when the picked plan failed
         self.voiced: bool | None = None                # whether it was asked for aloud (_run)
         self.in_cowork: bool | None = None             # and in Co-work, at the Mac (_run)
+        self.closes_talk: bool = False
         self.aloud: str | None = None                  # spoken text when it differs from the saved answer
         self.upto: int | None = None                   # how many turns its request was built from (_run)
         self.position: dict | None = None              # first report, under the chat lock until _finish saves it
@@ -2107,7 +2109,7 @@ class Relay:
         """`answer` (the answer as the chat keeps it) and `end`, once: a stream ends when its reply does."""
         if self.ended is None:
             self.emit("answer", text=answer, **({"aloud": self.aloud} if self.aloud is not None else {}))
-            self.emit("end", failure=failure)
+            self.emit("end", failure=failure, **({"closes_talk": True} if self.closes_talk else {}))
 
     def stop(self) -> None:
         """Close the connection under the reading thread. The socket is kept from before the response: the API answers
@@ -2193,6 +2195,7 @@ def _run(relay: Relay) -> None:
         toned = voiced and voices.tones_wanted(chat["instance"])        # its voice can say a sentence in a tone
         # Nor a tone mark (tones), in any spoken reply; the asterisks of a word leant on, only when it was told of them
         unmarked = (lambda line: tones.strip(line, toned)) if voiced else (lambda line: line)
+        live_text = (lambda line: tones.Reader(lean=toned).feed(line)) if voiced else (lambda line: line)
         untagged = (lambda line: delivery_tags.split(unmarked(line)).shown) if cowork else unmarked
         drafts = tones.Reader(chat["instance"], toned)                         # ... whose sentences it remembers
         tags = delivery_tags.Stream() if cowork and voiced else None
@@ -2200,8 +2203,8 @@ def _run(relay: Relay) -> None:
         relay.upto = len(chat["turns"])             # the turns its request carries (_finish)
         relay.watch_mids = _watch_mids(chat["turns"][k] for k in chat["reply"].get("asked", []))
 
-    def flush_draft(last=True, whole=""):
-        text = drafts.feed(whole) + drafts.finish()
+    def flush_draft(last=True, whole="", cut=False):
+        text = drafts.feed(whole) + drafts.finish(cut)
         if tags is not None:
             text = tags.feed(text) + tags.finish(last, whole=bool(whole))
         if text and not relay.stopped:           # a note held back is not said after Stop
@@ -2302,8 +2305,8 @@ def _run(relay: Relay) -> None:
                     last_save = time.monotonic()
                     with _lock(cid):
                         chat = load(cid)
-                        chat["reply"].update(activity=activity[-ACTIVITY_KEPT:], answer=unmarked(answer), writing=writing,
-                                             said=said[-SAID_KEEP:])
+                        chat["reply"].update(activity=activity[-ACTIVITY_KEPT:], answer=live_text(answer),
+                                             writing=live_text(writing), said=said[-SAID_KEEP:])
                         sent = chat["reply"].get("interjections", 0)
                         save(chat)
             if not complete and not error and not relay.stopped:
@@ -2318,8 +2321,9 @@ def _run(relay: Relay) -> None:
                 relay.conn.close()
         except OSError:
             pass
+    cut = relay.stopped or not complete or bool(error)      # perhaps in the middle of a mark
     if voiced:
-        flush_draft()
+        flush_draft(cut=cut)
         ended_well = complete and not error and exc is None and not _STREAM_ERROR.fullmatch(answer.strip())
         if tags is not None and drafted and not tags.answered and ended_well and answer.strip():
             flush_draft(whole=answer)        # the answer is only a note, or came as no draft: Talk says no other text now
@@ -2331,7 +2335,13 @@ def _run(relay: Relay) -> None:
         if wrapped:
             error = wrapped.group(1).strip()
             answer = ""
-    marked, answer = answer, unmarked(answer)
+    if voiced and error:
+        error = unmarked(error).strip() or "reply failed"
+    marked = answer
+    if voiced:
+        answer = tones.strip(answer, toned, cut=cut)
+    relay.closes_talk = (voiced and not relay.in_cowork and complete and not error and not relay.stopped
+                         and tones.ends_talk(marked))
     # A comment send must mark its post sent before even a very fast reply is attached.
     with _inst_lock(chat["instance"]):
         docs_to_sync = _finish(relay, answer, activity, error, heard, status=status, posted=posted, exc=exc, tools=tools,
@@ -2339,6 +2349,7 @@ def _run(relay: Relay) -> None:
     # _finish ends the stream once the answer is saved; a reply it had nothing to save for (a chat cleared, or taken
     # over by a newer relay meanwhile) ends it here
     if relay.ended is None:
+        relay.closes_talk = False
         answer = answer.strip()
         if cowork:
             parts = delivery_tags.split(answer)
@@ -2857,6 +2868,10 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
         for t in late:
             t["after"] = assistant_index          # read after this answer, by the reply that answers it (_dialogue)
         queued = _flush_queue(chat, beside=late)
+        if note or unheard or queued or (heard is None and accepted):
+            relay.closes_talk = False
+        if relay.closes_talk:
+            turn["closes_talk"] = True            # for the watch, whose reply is read from the feed
         if unheard or queued:                     # sent too late for this reply: answered by one of their own
             asked = ([i for i, t in enumerate(chat["turns"]) if any(t is x for x in late)]
                      + ([len(chat["turns"]) - 1] if queued else []))

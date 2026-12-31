@@ -140,6 +140,12 @@ public struct VoiceTurn: Sendable {
     /// Since when nobody has said anything, and whether it was said that the conversation closes.
     private var silentSince: TimeInterval?
     private var closing = false
+    /// End was pressed (`beginClosing`).
+    private var draining = false
+    /// The reply just ended was a goodbye: once it was heard and you say nothing more, the conversation closes.
+    private var goodbye = false
+    /// Since when it was heard whole, with nothing else going on.
+    private var goodbyeHeardAt: TimeInterval?
     private var sentAt: TimeInterval?
     /// When your last word of the turn sent ended, as the microphone heard it.
     private var lastWordAt: TimeInterval?
@@ -214,6 +220,32 @@ public struct VoiceTurn: Sendable {
         return said
     }
 
+    /// End pressed: what the transcriber still writes down, and the speech breaking off, settle nothing by themselves and do
+    /// not stop the reply under way. `endTurn` settles it all once every word is in.
+    mutating func beginClosing() { draining = true }
+
+    /// The microphone's last words are in. With `sending` what you said is your turn, as after a pause; without it the
+    /// words are left for `takeUnsentText`. Words over the speech that nothing had
+    /// settled yet go to the reply under way: they are too unsure to stop it, which would leave it unfinished.
+    mutating func endTurn(at: TimeInterval, sending: Bool) -> [VoiceAction] {
+        guard state != .idle, state != .ended else { return [] }
+        out = []
+        if !heard.visible, doubt != nil || !heard.isEmpty {
+            if doubt != nil, Self.isStopWord(heard.live) {
+                itWasStop(at: at)
+            } else if heard.interrupting, Self.isStopWord(heard.live) {
+                stop(at: at)
+            } else if isTakenForNoise {
+                goOn(at: at)
+                heard = Heard()
+            } else {
+                startAdding(at: at)
+            }
+        }
+        if sending { submit(at: at) }
+        return out
+    }
+
     /// The conversation closes: what was heard of what it was saying. Read before the output is stopped.
     mutating func takeCutAtEnd(position: SpeechPosition?) -> [HeardReply] {
         guard state != .ended else { return [] }
@@ -285,6 +317,7 @@ public struct VoiceTurn: Sendable {
             speakWhatRests(at: at)
             syncWorking(at: at)
             fillIfQuiet(at: at)
+            closeAfterGoodbye(at: at)
             hangUpIfSilent(at: at)
         case .sendAnswered(let said, _):
             if !said.isEmpty { out.append(.showStatus(said)) }
@@ -334,6 +367,7 @@ public struct VoiceTurn: Sendable {
                 speakingID = nil
                 speechEndedAt = at
             }
+            if draining { return }
             if queued.isEmpty {
                 // Nothing left to go on with: a noise is dropped, a word may be the start of your turn.
                 if isTakenForNoise { goOn(at: at) } else { endDoubt(at: at) }
@@ -499,7 +533,10 @@ public struct VoiceTurn: Sendable {
         // Without the time of each word, only a result that ends with the cough: later it may have said the word.
         let provedWord = dismissed && event.isFinal && event.confidence ?? 0 >= Self.surelyHeard && !match.others.isEmpty
             && (!event.words.isEmpty || event.audio?.upperBound ?? .infinity <= (before.said?.upperBound ?? 0) + HeardSound.margin)
-        if !heard.visible, !provedWord, queued.isEmpty, let speechEndedAt, let audio = event.audio,
+        // After a goodbye a word that it did not say keeps the conversation open: dropped, it would close on you.
+        // So does one still written down while End closes it over the speech: `endTurn` tells a noise from a word.
+        let mayBeLast = (goodbye || draining && state != .listening) && !match.others.isEmpty && !Self.isOnlyNoise(text)
+        if !heard.visible, !provedWord, !mayBeLast, queued.isEmpty, let speechEndedAt, let audio = event.audio,
            Self.wordCount(text) < tuning.bargeWords, !isPastSpeech(text, audio: audio, endedAt: speechEndedAt) { return }
         let wasEmpty = heard.isEmpty
         heard.audio = event.audio
@@ -534,7 +571,7 @@ public struct VoiceTurn: Sendable {
             heard.interrupting = state == .thinking || state == .speaking
         }
         // Checked before barge-in, so "Stop it." (two words) stops at once instead of first showing you talking.
-        if event.isFinal && heard.interrupting && Self.isStopWord(heard.finalText) {
+        if !draining && event.isFinal && heard.interrupting && Self.isStopWord(heard.finalText) {
             log(.stop, heard.live, match, at: event.at)
             stop(at: event.at)
             return
@@ -546,7 +583,7 @@ public struct VoiceTurn: Sendable {
                     return
                 }
                 becomeVisible()
-            } else if state == .thinking || state == .speaking {
+            } else if !draining, state == .thinking || state == .speaking {
                 switch moreAdded ? true : Self.addsToReply(heard.live) {
                 case true?:
                     log(.add, heard.live, match, at: event.at)
@@ -570,6 +607,7 @@ public struct VoiceTurn: Sendable {
 
     private mutating func becomeVisible() {
         heard.visible = true
+        goodbye = false                        // you go on: it is not over
         setState(.userTalking)
         if working && !ducked {
             ducked = true
@@ -941,6 +979,7 @@ public struct VoiceTurn: Sendable {
 
     /// "Stop" said alone while it replied.
     private mutating func stop(at: TimeInterval) {
+        goodbye = false
         cutSpeech(.stop, at: at)
         endAdding(at: at)
         endDoubt(at: at)
@@ -1054,6 +1093,9 @@ public struct VoiceTurn: Sendable {
             }
             speakReply(sentences, sources)
         case .end:
+            // Not when you are saying something, or added something this reply may not have read.
+            goodbye = event.closesTalk == true && event.failure == nil && state != .userTalking && !reply.dropStep
+                && !additionOpen
             finishReply(at: at, failure: event.failure, flush: event.failure == nil)
         }
     }
@@ -1065,6 +1107,7 @@ public struct VoiceTurn: Sendable {
             additionOpen = false
         }
         reply = Reply(id: id)
+        goodbye = false
         resetChunker()
         if dropUnseen {
             dropUnseen = false
@@ -1164,6 +1207,29 @@ public struct VoiceTurn: Sendable {
                                    : "Non sento niente da un minuto, quindi chiudo la conversazione."], status: true)
             setState(.speaking)
         }
+    }
+
+    /// After the goodbye was heard, this long to say something more.
+    static let goodbyeS: TimeInterval = 1.5
+    /// A noise that goes on and brings no word does not keep the microphone open.
+    static let goodbyeLongestS: TimeInterval = 8
+
+    /// The conversation closes after this reply: no sound says that it is your turn.
+    var isGoodbye: Bool { goodbye }
+
+    private mutating func closeAfterGoodbye(at: TimeInterval) {
+        guard goodbye, state == .listening, heard.isEmpty, !replyOpen, queued.isEmpty else {
+            goodbyeHeardAt = nil
+            return
+        }
+        guard let since = goodbyeHeardAt else { goodbyeHeardAt = at; return }
+        // A voice then may be you: in Italian its words can come seconds after it.
+        let voice = voicedUntil.flatMap { $0 > since + Self.tailS ? $0 : nil }
+        guard at - since >= Self.goodbyeLongestS
+                || at - since >= Self.goodbyeS && voice.map({ at - $0 >= Self.finalWaitS }) ?? true else { return }
+        goodbye = false
+        goodbyeHeardAt = nil
+        out.append(.hangUp)
     }
 
     mutating func takeUnsentText() -> String {

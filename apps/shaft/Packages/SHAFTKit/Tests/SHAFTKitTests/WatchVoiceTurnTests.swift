@@ -43,6 +43,105 @@ struct WatchVoiceTurnTests {
         }
     }
 
+    // MARK: The end of the conversation (#663, #664)
+
+    @Test func whatYouWereSayingWhenItClosesIsStillYourTurn() {
+        var talk = Talk()
+        #expect(talk.turn.closed() == [])
+        _ = talk.sound(0.001, 1) + talk.sound(0.05, 1)
+        #expect(talk.turn.closed() == [.finish])
+        #expect(talk.turn.heard("Mandala domani.") == [.send("Mandala domani.")])
+
+        var understood = Talk()
+        _ = understood.sound(0.001, 1) + understood.sound(0.05, 1) + understood.sound(0.001, 2)
+        #expect(understood.turn.closed() == [])                 // its end was already sent
+        #expect(understood.turn.heard("Mandala domani.") == [.send("Mandala domani.")])
+
+        // You had gone on while the iPhone was still writing the first part down: it is one turn.
+        var more = Talk()
+        _ = more.sound(0.001, 1) + more.sound(0.05, 1) + more.sound(0.001, 2) + more.sound(0.05, 1)
+        #expect(more.turn.closed() == [.goOn, .finish])
+        #expect(more.turn.heard("Mandala domani, anzi oggi.") == [.send("Mandala domani, anzi oggi.")])
+    }
+
+    /// Bug (review of PR 667): a noise held the reply, you spoke while the iPhone was still writing it down, and End lost
+    /// your words without a sign.
+    @Test func whatYouSaidAfterANoiseWhenItClosesIsStillYourTurn() {
+        var talk = Talk()
+        talk.speaking("Domani piove tutto il giorno.")
+        #expect(talk.sound(0.05, 0.3) == [.holdSpeech, .begin])
+        #expect(talk.sound(0.001, 2) == [.finish])
+        #expect(talk.sound(0.05, 1) == [])
+        #expect(talk.turn.closed() == [.goOn, .finish])
+        #expect(talk.turn.heard("Ehm, chiama il medico.") == [.stopSpeech, .send("Ehm, chiama il medico.")])
+    }
+
+    /// Bug (Codex review of PR 667): the reply's own words, then a cough or "basta", were sent as one message.
+    @Test(arguments: ["Domani piove, ehm", "Domani piove. Basta", "Ehm, basta", "Domani piove? No, chiama il medico"])
+    func itsOwnWordsBeforeYoursAreNotYours(heard: String) {
+        var talk = Talk()
+        talk.speaking("Domani piove tutto il giorno.")
+        _ = talk.sound(0.05, 0.3) + talk.sound(0.001, 2) + talk.sound(0.05, 1)
+        _ = talk.turn.closed()
+        let sent = talk.turn.heard(heard).contains { if case .send = $0 { true } else { false } }
+        #expect(sent == heard.hasSuffix("medico"))
+    }
+
+    @Test(arguments: ["", "Ehm", "Basta", "Domani piove"])
+    func aCoughItsOwnVoiceOrStopWhenItClosesIsNoTurn(heard: String) {
+        var talk = Talk()
+        talk.speaking("Domani piove tutto il giorno.")
+        #expect(talk.sound(0.05, 0.3) == [.holdSpeech, .begin])
+        #expect(talk.turn.closed() == [.finish])
+        #expect(!talk.turn.heard(heard).contains { if case .send = $0 { true } else { false } })
+    }
+
+    @Test func aGoodbyeClosesItOnceHeard() {
+        var talk = Talk()
+        talk.speaking("Buonanotte.")
+        #expect(talk.sound(0.001, 3) == [])
+        talk.turn.speechEnded(goodbye: true)
+        #expect(talk.sound(0.001, 1) == [])
+        #expect(talk.sound(0.001, 1) == [.close])
+
+        var other = Talk()
+        other.speaking("Ecco.")
+        other.turn.speechEnded()
+        #expect(other.sound(0.001, 10) == [])
+    }
+
+    @Test func sayingSomethingOverTheGoodbyeOrAfterItKeepsItOpen() {
+        var over = Talk()
+        over.speaking("Buonanotte, a domani.")
+        #expect(over.sound(0.05, 1) == [.holdSpeech, .begin])
+        over.turn.speechEnded(goodbye: true)                    // it was read to its end while you talked
+        #expect(over.sound(0.001, 2) == [.finish])
+        #expect(over.turn.heard("Aspetta, un'altra cosa") == [.stopSpeech, .send("Aspetta, un'altra cosa")])
+        over.turn.speaks("Dimmi.")
+        over.turn.speechEnded()
+        #expect(over.sound(0.001, 10) == [])
+
+        var after = Talk()
+        after.speaking("Buonanotte.")
+        after.turn.speechEnded(goodbye: true)
+        _ = after.sound(0.001, 0.8)
+        #expect(after.say("Aspetta") == [.begin, .finish, .send("Aspetta")])
+        #expect(after.sound(0.001, 10) == [])
+        after.turn.speaks("Dimmi.")
+        after.turn.speechEnded()
+        #expect(after.sound(0.001, 10) == [])
+    }
+
+    @Test func aCoughAfterTheGoodbyeOnlyPutsTheCloseOff() {
+        var talk = Talk()
+        talk.speaking("Buonanotte.")
+        talk.turn.speechEnded(goodbye: true)
+        _ = talk.sound(0.001, 0.8)
+        #expect(talk.sound(0.05, 0.4) + talk.sound(0.001, 2) == [.begin, .finish])
+        #expect(talk.turn.heard("") == [])
+        #expect(talk.sound(0.001, 0.1) == [.close])
+    }
+
     /// The watch target does not compile VoiceTuning, so the number is written twice.
     @Test func aTurnEndsAsOnTheIPhone() {
         #expect(WatchVoiceTurn.endpoint == VoiceTuning().endpointS)

@@ -94,14 +94,20 @@ public final class VoiceSession {
     /// When the server took the turn, its reply's first text came and its first sentence was ready to be said.
     private var marks: [String: TimeInterval] = [:]
     private func mark(_ what: String) { if marks[what] == nil { marks[what] = VoiceClock.now() } }
-    /// Nobody spoke for a minute, and that was said: whoever shows the session closes it.
-    @ObservationIgnored public var onSilence: (@MainActor () -> Void)?
+    /// The conversation is over (`VoiceAction.hangUp`): whoever shows the session closes it.
+    @ObservationIgnored public var onHangUp: (@MainActor () -> Void)?
     @ObservationIgnored public var onReplyEnd: (@MainActor () -> Void)?
     private var readied = -TimeInterval.infinity
     @ObservationIgnored public var draftOwner: InstancesStore?
     @ObservationIgnored public var messageLocation: MessageLocation?
     private var ended = false
     private var ending = false
+    /// Send was pressed just before End.
+    private var sendAtEnd = false
+    /// The words not sent yet are kept for the next launch: they are not sent too.
+    private var keptForQuit = false
+    /// Telling the server that the conversation is over.
+    private var overStep: Task<Void, Never>?
     private var closingNotices: [String] = []
     private var audioUse: IOSAudioUse?
     private var holdsAudioClaim = false
@@ -266,8 +272,11 @@ public final class VoiceSession {
     public func submit() {
         guard !ended else { return }
         if let flushing {
-            Task { [post] in
+            sendAtEnd = true                        // End may come first
+            Task { [weak self, post] in
                 await flushing.value
+                guard let self, !self.ending, !self.ended else { return }
+                self.sendAtEnd = false
                 post.yield(.submit(at: VoiceClock.now()))
             }
         } else {
@@ -395,10 +404,13 @@ public final class VoiceSession {
         }
     }
 
-    /// End: drain the microphone before saving words that have not been sent.
-    public func end() async {
+    /// End: the microphone and the speech stop at once, and what the microphone had heard until then is drained. With
+    /// `sending`, those words are your last turn: sent once, answered in writing in the same thread. Without it, or where
+    /// only Send sends, they go to the message box. A reply under way is left alone: the server finishes it.
+    public func end(sending: Bool = true) async {
         guard !ended, !ending else { return }
         ending = true
+        turn.beginClosing()
         captureGeneration += 1
         graph?.onMicrophoneLost = nil
         graph?.onAudioChange = nil
@@ -412,12 +424,13 @@ public final class VoiceSession {
         post.finish()
         await runner?.value
         restoreBufferedResults()
+        apply(turn.endTurn(at: VoiceClock.now(), sending: sending && !keptForQuit && (turn.autoSend || sendAtEnd)))
         saveUnsent(turn.takeUnsentText(), announce: false)
         apply(turn.handle(.end(at: VoiceClock.now())))
         ended = true
         let before = serverStep
-        Task { [client, instance, cid] in
-            await before?.value                     // what was heard goes first: nothing waits for him after this
+        overStep = Task { [client, instance, cid] in
+            await before?.value       // what was heard and your last turn go first: nothing waits for him after this
             try? await client.voiceOver(instance, cid: cid)
         }
         sendSoundRows()
@@ -449,6 +462,12 @@ public final class VoiceSession {
         }
     }
 
+    /// All that `end` left to do with the server: an app in the background is kept awake for it.
+    public func waitUntilClosed() async {
+        await waitForPendingSends()
+        await overStep?.value
+    }
+
     /// The closing work may wait on an unresponsive server or audio callback. A structured task group would wait
     /// for that work even after cancellation, so the deadline does not join the closing task.
     public static func waitForQuit(timeout: Duration, closing: @escaping @MainActor () async -> Void,
@@ -471,6 +490,7 @@ public final class VoiceSession {
 
     /// Called at the quit deadline, including sends queued behind a reply that has not answered.
     public func preservePendingSendsForQuit() {
+        keptForQuit = true
         for send in pendingSends { saveUnsent(send.text, announce: false) }
         pendingSends.removeAll()
         if !ended { saveUnsent(turn.takeUnsentText(), announce: false) }
@@ -490,7 +510,8 @@ public final class VoiceSession {
                     apply(turn.handle(.transcript(event), endpointing: false))
                 case .speechFinished: apply(turn.handle(input, endpointing: false))
                 case .notice(let line): closingNotices.append(line)
-                case .start: apply(turn.handle(input))
+                case .start, .autoSend: apply(turn.handle(input))
+                case .submit: sendAtEnd = true             // with the words still being written down
                 default: break
                 }
                 continue
@@ -535,7 +556,8 @@ public final class VoiceSession {
                 if state != .speaking, s == .speaking { graph?.beginEchoSpan() }
                 state = s
                 if s == .listening || s == .ended { speaking = nil }
-                sounds.earcon(s)
+                // Closing, or about to: nothing sounds like it is your turn, or like it goes on.
+                if s == .ended || !ending && !(s == .listening && turn.isGoodbye) { sounds.earcon(s) }
             case .send(let text):
                 if let lost = speech.position?.lost, !lost.isEmpty { tellHeard(turn.takeLost(lost)) }
                 send(text, manner: manner(for: text))
@@ -584,7 +606,7 @@ public final class VoiceSession {
                     try? await client.voiceHeard(instance, cid: chat, mid: sent, turnEnd: turnEnd, total: total, marks: marks)
                 }
             case .hangUp:
-                if let onSilence { onSilence() } else { Task { await self.end() } }
+                if let onHangUp { onHangUp() } else { Task { await self.end() } }
             }
         }
     }
@@ -704,6 +726,8 @@ public final class VoiceSession {
         let mine = decided
         serverStep = Task { [client, instance] in      // on the main actor, as this method
             await before?.value
+            // The app quits and kept these words in the message box while they waited behind another send.
+            if self.keptForQuit, !self.pendingSends.contains(where: { $0.mid == message.mid }) { return }
             var message = message
             // A preceding send may have failed while this turn was already waiting to send.
             message.files.insert(contentsOf: self.failedPhotos, at: 0)

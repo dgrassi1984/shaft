@@ -182,7 +182,7 @@ final class VoiceScreenModel {
         VoicePreferences.setLanguage(new, for: instance)
         language = new
         generation += 1
-        await stopSession()
+        await stopSession(sending: false)            // half a sentence, perhaps heard in the wrong language
         await open()
     }
 
@@ -221,7 +221,8 @@ final class VoiceScreenModel {
         session?.setAutoSend(on)
     }
 
-    /// End, the screen closing, the chat changing: the session ends for good. The chat stays as it is.
+    /// End, the screen closing, the chat changing, the instance's goodbye: the session ends for good. Your last words are
+    /// sent, and the reply comes in the chat.
     func close(surface: UXSurface? = nil) async {
         guard !closed else { return }
         closed = true
@@ -290,7 +291,7 @@ final class VoiceScreenModel {
         }
         session = made
         made.shownInCar = inCar || shownInCar
-        made.onSilence = { [weak self] in Task { await self?.close() } }     // a minute with nobody talking
+        made.onHangUp = { [weak self] in Task { await self?.close() } }     // a minute of silence, or its goodbye
         made.setAutoSend(autoSend)                   // switched (in the car) while it started: the session follows
         Self.current = self                          // it holds the audio: it is the conversation open now
         VoiceDebug.current = made
@@ -315,15 +316,19 @@ final class VoiceScreenModel {
         }
     }
 
-    private func stopSession() async {
+    private func stopSession(sending: Bool = true) async {
         if let stopping { await stopping.value; return }
         guard let ending = session else { return }
         session = nil
         let key = ObjectIdentifier(ending)
         Self.pendingSessions[key] = ending
         if VoiceDebug.current === ending { VoiceDebug.current = nil }
+        #if os(iOS)
+        // Without its audio a locked iPhone would suspend the app before your last words are sent.
+        let background = BackgroundTask(name: "End voice mode")
+        #endif
         let task = Task {
-            await ending.end()
+            await ending.end(sending: sending)
         }
         stopping = task
         await task.value
@@ -331,6 +336,10 @@ final class VoiceScreenModel {
         Task {
             await ending.waitForPendingSends()
             Self.pendingSessions[key] = nil
+            #if os(iOS)
+            await ending.waitUntilClosed()
+            background.end()
+            #endif
         }
     }
 

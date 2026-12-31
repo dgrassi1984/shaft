@@ -22,12 +22,17 @@ _ALIASES = {"contento": "happy", "felice": "happy", "sad": "sorry", "dispiaciuto
 _STRONG = {"strong", "forte"}
 _PAUSES = {"short": "short", "corta": "short", "breve": "short", "long": "long", "lunga": "long"}
 _PAUSE_WORD = "|".join(_PAUSES)
+_END_SEP = r"(?:[ \t]+|[ \t]*[_-][ \t]*)"
 _MARK = re.compile(r"\[[ \t]*(?:ton[eo][ \t]*:(?P<tone>[^\]\n]{0,30})|paus[ea](?:[ \t]*:(?P<pause>[^\]\n]{0,30})|"
-                   rf"[ \t]+(?P<bare>{_PAUSE_WORD}))?[ \t]*)\]", re.IGNORECASE)
+                   rf"[ \t]+(?P<bare>{_PAUSE_WORD}))?[ \t]*|(?P<end>end{_END_SEP}talk)[ \t]*)\]", re.IGNORECASE)
+_END_OPEN = rf"(?:e|en|end(?:[ \t]*|{_END_SEP}(?:t(?:a(?:l(?:k[ \t]*)?)?)?)?))"
 # A mark still arriving: its first letters, or its name and what may follow it.
 _OPEN = re.compile(r"\[[ \t]*(?:t(?:on?)?|p(?:a(?:us?)?)?|(?:ton[eo]|paus[ea])[ \t]*(?::[^\]\n]{0,31})?|"
-                   r"paus[ea][ \t]+[a-z]{1,5}[ \t]*)?\Z", re.IGNORECASE)
+                   rf"paus[ea][ \t]+[a-z]{{1,5}}[ \t]*|{_END_OPEN})?\Z", re.IGNORECASE)
 _CUT = re.compile(r"\[[ \t]*(?:ton[eo]|paus[ea])(?![a-z])", re.IGNORECASE)
+_END_CUT = re.compile(rf"\[[ \t]*(?=end){_END_OPEN}\Z", re.IGNORECASE)
+_END_OPENING = re.compile(rf"\[[ \t]*{_END_OPEN}\Z", re.IGNORECASE)
+_END_CLOSERS = ".,!?…:;\"'”’»›)]}*"
 # One to four words between single asterisks: never bold, a list's bullet, a product or code.
 _LEAN = re.compile(r"(?<![^\s(\[\"“«'’])\*([^\W\d_](?:[^*\n`]{0,38}[^\W_])?)\*(?![\w*])")
 _LEAN_OPEN = re.compile(r"(?<![^\s(\[\"“«'’])\*(?:[^\W\d_][^*\n`]{0,39}\*?)?\Z|[`~]+\Z")      # one still arriving, or a code's fence
@@ -73,6 +78,8 @@ class Reader:
 
     def _afresh(self) -> None:
         self.held, self.after_mark, self.parts = "", False, None
+        self.end_gap: str | None = None
+        self.space, self.before_space = "", ""
         self.kept = 0             # characters remembered
         self.last = ""            # the last character read: an asterisk after a letter leans on nothing
         self.fence = ""           # the backticks that opened the code being read: its asterisks are its own
@@ -80,9 +87,15 @@ class Reader:
     def feed(self, text: str) -> str:
         text, out, at = self.held + text, [], 0
         for m in _MARK.finditer(text):
-            out.append(self._plain(text[at:m.start()]))
+            before = text[at:m.start()]
             at = m.end()
-            if m["tone"] is not None:
+            plain = before.rstrip() if m["end"] is not None else before
+            out.append(self._plain(plain))
+            if m["end"] is not None:
+                self.end_gap = self.space or before[len(plain):] or self.end_gap or ""
+                if self.space:
+                    self.last, self.space = self.before_space, ""
+            elif m["tone"] is not None:
                 self._keep(_tone(m["tone"]), "")
             else:
                 kind = (m["pause"] or m["bare"] or "").strip().lower()
@@ -91,18 +104,35 @@ class Reader:
         text = text[at:]
         openings = [m[0] for m in (_OPEN.search(text),
                     self.lean and _LEAN_OPEN.search(self.last + text, len(self.last))) if m]
-        self.held = max(openings, key=len, default="")      # each reaches the end: the longest began first
-        out.append(self._plain(text[:len(text) - len(self.held)]))
+        opening = max(openings, key=len, default="")      # each reaches the end: the longest began first
+        plain = text[:len(text) - len(opening)].rstrip()   # a final end mark takes its preceding space with it
+        self.held = text[len(plain):]
+        out.append(self._plain(plain))
         return "".join(out)
 
-    def finish(self) -> str:
+    def finish(self, cut: bool = False) -> str:
         """The text ended: what was held back is no mark, unless it was cut in the middle of one (a reply stopped).
-        The next text starts afresh."""
-        out = "" if _CUT.match(self.held) else self._plain(self.held)
+        `cut`: the reply was stopped or broke off, so "[e" was the end mark's beginning. The next text starts afresh."""
+        if cut and (begun := _END_OPENING.search(self.held)):         # also behind an asterisk held back
+            out = self._plain(self.held[:begun.start()].rstrip())
+            self._afresh()
+            return out
+        opening = self.held.lstrip()
+        text = self.held
+        if _CUT.match(opening):
+            text = self.held[:len(self.held) - len(opening)]
+        out = "" if _END_CUT.fullmatch(opening) else self._plain(text) + self.space
         self._afresh()
         return out
 
     def _plain(self, text: str) -> str:
+        if self.end_gap is not None:
+            if not text.strip():
+                self.end_gap = self.end_gap or text
+                return ""
+            if self.last and not text[0].isspace() and text[0] not in _END_CLOSERS:
+                text = self.end_gap + text
+            self.end_gap = None
         if text and self.after_mark:              # the space after a mark goes with it, never the one between two words
             if not self.last or self.last.isspace():
                 text = text.lstrip(" \t")
@@ -114,7 +144,13 @@ class Reader:
             self._keep(..., out)
             out = out.replace(LEANT, "")
             self.last = out[-1:] or self.last
-        return out
+        plain = out.rstrip()
+        if not plain:
+            self.space += out
+            return ""
+        self.before_space = plain[-1]
+        plain, self.space = self.space + plain, out[len(plain):]
+        return plain
 
     def _unleant(self, text: str) -> str:
         """`text` with LEANT in place of the asterisks around a word leant on."""
@@ -164,9 +200,61 @@ def _tone(mark: str) -> tuple[str, bool] | None:
     return (tone, any(w in _STRONG for w in words[1:])) if tone in TONES else None
 
 
-def strip(text: str, lean: bool = True) -> str:
+def strip(text: str, lean: bool = True, cut: bool = False) -> str:
     reader = Reader(lean=lean)
-    return reader.feed(text) + reader.finish()
+    return reader.feed(text) + reader.finish(cut)
+
+
+def ends_talk(text: str) -> bool:
+    """Whether a spoken answer asks to close Talk after its last words."""
+    for mark in reversed(list(_MARK.finditer(text))):
+        if mark["end"] is not None:
+            tail = _MARK.sub("", text[mark.end():])
+            # A quote closed after it: the mark is part of what is quoted.
+            if any(not (c.isspace() or c in _END_CLOSERS and c not in "\"'”’»›") for c in tail):
+                return False
+            before = text[:mark.start()]
+            return bool(_WORD.search(_MARK.sub("", before))) and not _is_shown(text[:mark.start() + 1])
+    return False
+
+
+def _is_shown(text: str) -> bool:
+    """Whether `text` ends inside a quotation or code, which show a mark and do not mean it."""
+    *before, line = text.split("\n")
+    for above in (line, *reversed(before)):                      # a quotation goes on to the end of its paragraph
+        if not above.strip():
+            break
+        if re.match(r" {0,3}>", above):
+            return True
+    # Indented code: after an empty line, or from the start. A heading ends there too. Under a line of text the indent is only a wrapped line.
+    if re.match(r"(?: {4}| {0,3}\t)", line):
+        above = next((b for b in reversed(before) if not re.match(r"(?: {4}| {0,3}\t)", b)), "")
+        if not above.strip() or re.match(r" {0,3}#{1,6}(?:\s|$)", above):
+            return True
+    return _in_code(text)
+
+
+def _in_code(text: str) -> bool:
+    fence, inline = "", ""
+    for line in text.split("\n"):
+        line = re.sub(r"^(?: {0,3}>[ \t]?)+", "", line)
+        run = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)", line)
+        if fence:
+            if run and run[1][0] == fence[0] and len(run[1]) >= len(fence) and not run[2].strip():
+                fence = ""
+        elif run and (run[1][0] == "~" or "`" not in run[2]):
+            fence, inline = run[1], ""
+        elif not line.strip():
+            inline = ""
+        else:
+            for ticks in re.finditer(r"`+", line):
+                if inline == ticks[0]:
+                    inline = ""
+                elif not inline:
+                    before = line[:ticks.start()]
+                    if (len(before) - len(before.rstrip("\\"))) % 2 == 0:
+                        inline = ticks[0]
+    return bool(fence or inline)
 
 
 def _words(text: str) -> list[str]:

@@ -50,9 +50,10 @@ struct WatchTurnTests {
     }
 
     @Test func anAnswerAndAReplyKeepEveryField() throws {
-        let reply = WatchReplyPayload(instance: "tundra", mid: "m-1", text: "**Done.** 214 accounts.",
+        var reply = WatchReplyPayload(instance: "tundra", mid: "m-1", text: "**Done.** 214 accounts.",
                                       spoken: ["Done.", "214 accounts."], language: "en-US",
                                       voice: "com.example.voice.ava", failure: "cut short")
+        reply.closesTalk = true
         let answer = WatchAnswer(instances: ["tundra", "wisp"], said: "sent", reply: reply, error: "offline",
                                  chat: "web-1", running: true)
         let data = try PropertyListSerialization.data(fromPropertyList: answer.dictionary, format: .binary, options: 0)
@@ -65,11 +66,13 @@ struct WatchTurnTests {
 
     @Test func oversizedWatchRepliesFitBothMessageAndCheckAnswerWithoutLosingTheirBeginning() throws {
         let sentences = (1...3000).map { "Passage \($0) résumé 👩🏽‍💻." }
-        let reply = WatchReplyPayload(instance: "tundra", mid: "m", text: sentences.joined(separator: " "),
+        var reply = WatchReplyPayload(instance: "tundra", mid: "m", text: sentences.joined(separator: " "),
                                       spoken: sentences, language: "en-US", voice: "server:example", speed: 1.1)
+        reply.closesTalk = true
         let shortened = reply.fittingMessage()
         let suffix = "… The rest is in SHAFT on your iPhone."
         #expect(shortened.text.hasSuffix(suffix))
+        #expect(!shortened.closesTalk, "the goodbye at its end is not said")
         let shown = String(shortened.text.dropLast(suffix.count))
         #expect(!shown.isEmpty && reply.text.hasPrefix(shown + " "))
         let spoken = shortened.spoken.joined(separator: " ")

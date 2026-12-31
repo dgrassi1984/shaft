@@ -31,6 +31,23 @@ public struct WatchWaitingTurn: Codable, Equatable, Sendable {
 }
 
 /// Decisions for checking one waiting turn. A timed-out check's late answer cannot settle a newer check.
+/// What sending a turn from the watch does to its screen and its voice.
+public struct WatchSendPlan: Equatable, Sendable {
+    /// The screen follows this turn from now on. Without it the turn only goes to the chat.
+    public let followed: Bool
+    /// The voice reading a reply stops.
+    public let stopsSpeech: Bool
+
+    /// Typed, dictated or said now.
+    public static let now = WatchSendPlan(followed: true, stopsSpeech: true)
+
+    /// The last words of a conversation that closed at `closed`, written down since. That one's voice stopped as it
+    /// closed: one that reads now belongs to what was opened after. A turn sent since stays the one followed.
+    public static func lastWords(closed: Date, lastSent: Date?) -> WatchSendPlan {
+        WatchSendPlan(followed: lastSent.map { $0 <= closed } ?? true, stopsSpeech: false)
+    }
+}
+
 public struct WatchTurnRecovery: Sendable {
     public private(set) var outstanding: UUID?
     private var started: Date?
