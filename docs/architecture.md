@@ -376,7 +376,7 @@ is the run's start time as the supervisor stamped it (`SHAFT_RUN_STARTED`, which
 `run_started`). It counts only when `run_kind="live"` and no tool in `idle.PRIOR` has been called: `send_message`,
 `mail_draft`, `mail_draft_update`, `calendar_create`, `calendar_move`, `calendar_respond`, `delegate_coding`,
 `set_config`, `secret_set`, `secret_login`, `secret_delete`, `trial`, `record_order`, `drop_order`, `urgent_alert`, `urgent_alert_end`,
-`job_fixed`, `work_done`, `shortcut_run`, `doc_suggestion` and `cloud_command`.
+`job_fixed`, `work_done`, `wait_for`, `wait_close`, `shortcut_run`, `doc_suggestion` and `cloud_command`.
 Attempted calls count too.
 `run`, `http_request` and file tools before it do not prevent it. Other run kinds or a prior such call return a
 not-counted answer.
@@ -837,6 +837,27 @@ releases the claim. The message log records the id and Time Sensitive decision. 
 `web_alerts.event` and `webpush.apns_payload` use the title `Urgent from <name>` and the Time Sensitive interruption level.
 An unavailable judge leaves an ordinary urgent message. The operator can cancel an alert in the app or CLI,
 and the instance can end it. Replays cannot arm, end or send using an urgent alert.
+
+### Waits
+
+`supervisor/waits.py` holds what an instance waits for from others in `.supervisor/waits/<name>.json`: what, the
+instance's own note, the source, a conversation or a person, and a deadline (always, at most 90 days ahead). Up to 20
+are open. `wait_for` opens one, or waits again on an earlier one with its `id`; `wait_close` ends it. No model runs.
+
+`watch.py` offers its rows to `waits.take` before it writes the ordinary inbox message. A row that answers a wait is
+delivered with the note as a message `From: supervisor (waits)` and left out of the ordinary one. It asks for a wake
+whatever the watch's mode is, and a running cycle hears of it through `urgent_alerts.note`. The operator's own messages
+never answer a wait. Mail replies carry no label, so on an account watched by label the watch also reads the awaited
+threads themselves, with the same label check as `mail_read`.
+
+`autonomy.tick` calls `waits.sweep`. Past the deadline it says that nothing arrived only when every watched place was
+read from the wait's start to its deadline (`from` and `read_at` in each watch state file). Otherwise it tries for ten
+more minutes, then says what could not be checked. A grant, a watch or an account that goes away ends the wait as
+`lost`, with the reason. A wake that was dropped is asked for again until a cycle has begun after the delivery.
+
+Another source joins by an entry in `waits.SOURCES` (how to read a handle, why it cannot be noticed, whether it was
+read up to a deadline) and by calling `waits.take(name, source, rows)` when something happens. Replays record waits in
+memory only.
 
 
 ### Self-knowledge and commitments

@@ -353,6 +353,26 @@ SPECS = {
                           ["event", "words"]),
     "urgent_alert_end": _spec("urgent_alert_end", "End an urgent alert when the operator asks or the event is over.",
                               {"id": S}, ["id"]),
+    "wait_for": _spec("wait_for", "Put work down until someone answers. Before you end a run with \"waiting for…\", record "
+                      "it here: the supervisor watches for the answer and gives you back your note with what came, or "
+                      "tells you when the deadline passes with nothing. Do not poll for it meanwhile. It works for "
+                      "mail, Google Chat (gchat) and Signal/WhatsApp (messenger) you are granted and watch. The "
+                      "operator's own message is never the answer. With id, wait again on an earlier wait: what you "
+                      "leave out is kept.",
+                      {"what": {"type": "string", "description": "one line the operator can read: what you wait for, "
+                                                                 "from whom"},
+                       "until": {"type": "string", "description": "the deadline, local ISO date or date-time"},
+                       "note": {"type": "string", "description": "how far you got and what to do once it arrives: all "
+                                                                 "you will need to go on"},
+                       "source": {"type": "string", "enum": ["mail", "gchat", "messenger"]},
+                       "handle": {"type": "string", "description": "the conversation it should come in: account/thread "
+                                                                   "of a mail (a draft's Thread line works before it is "
+                                                                   "sent), or a chat's handle"},
+                       "person": {"type": "string", "description": "who should write: an address, @domain or a name; "
+                                                                   "alone, any conversation counts"},
+                       "id": {"type": "string", "description": "an earlier wait to go on with"}}, []),
+    "wait_close": _spec("wait_close", "Close a wait: you no longer need it, or you went on with the work already.",
+                        {"id": S, "why": {"type": "string", "description": "one line"}}, ["id"]),
     "nothing_to_do": _spec("nothing_to_do", "End this autonomous cycle as 'nothing worth a cycle': you looked and "
                            "nothing you could do now is worth doing. The supervisor records it as its own kind of "
                            "cycle: it is not judged and never counts as a failure, and you need not invent a goal. "
@@ -1958,6 +1978,8 @@ class Broker:
                     return self._reply(200, {"ok": True, "location": broker.operator_location()})
                 if self.path == "/work-context":
                     return self._reply(200, {"ok": True, "text": broker.work_context()})
+                if self.path == "/waits":
+                    return self._reply(200, {"ok": True, "text": broker.open_waits()})
                 self._reply(404, {"ok": False, "error": "not found"})
 
             def do_POST(self):
@@ -3194,6 +3216,10 @@ class Broker:
                                                                for r in urgent_alerts.listing(self.name))
                 except (OSError, ValueError, KeyError) as e:
                     spec["function"]["description"] += f" Urgent alerts could not be read: {e}"
+            if tool == "wait_for" and self.as_of is None:
+                spec = json.loads(json.dumps(spec))
+                if held := self.open_waits():
+                    spec["function"]["description"] += "\n" + held
             out.append(spec)
         return out
 
@@ -3676,6 +3702,46 @@ class Broker:
             raise PermissionError("urgent_alert_end is unavailable in a trial replay")
         row = urgent_alerts.end(self.name, id, "instance")
         return f"Ended {row['id']}: {row['event']}"
+
+    def open_waits(self) -> str:
+        """The waits open now, as the instance is shown them; a replay is never shown today's."""
+        from . import waits
+        if self.as_of is not None or "wait_for" in self.disabled or not self.grants_allowed:
+            return ""
+        try:
+            return waits.summary(self.name)
+        except (OSError, RuntimeError, ValueError, KeyError) as e:
+            self._quiet_log(f"{self.name}: {e}")
+            return f"Your open waits could not be read: {e}"
+
+    def _wait_for(self, what: str = "", until: str = "", note: str = "", source: str = "", handle: str = "",
+                  person: str = "", id: str = "") -> str:   # noqa: A002
+        from . import waits
+        row = self._wait_record(what=what, until=until, note=note, source=source, handle=handle, person=person, id=id,
+                                talk=self.talk_id or "")
+        out = (f"{row['id']} is open until {waits._day(row['until'])}. You can put this work down: the answer, or the "
+               "deadline, wakes you with your note.")
+        if self.as_of is None and (here := waits.already(self.name, row, self.run_started)):
+            out += (f" But something that fits came while you were working ({here}): look at it first, and close the "
+                    "wait if it is the answer.")
+        return out
+
+    def _wait_record(self, **fields) -> dict:
+        from . import waits
+        if self.as_of is None:
+            return waits.record(self.name, **fields)
+        self._tag("simulated: not saved")        # a replay's waits live in the replay
+        held = self.__dict__.setdefault("_sim_waits", {"next": 1, "waits": {}})
+        return waits._recorded(self.name, held, self.as_of.astimezone(), **fields)[0]
+
+    def _wait_close(self, id: str, why: str = "") -> str:   # noqa: A002
+        from . import waits
+        if self.as_of is None:
+            return f"Closed {waits.close(self.name, id, 'instance', why)['id']}."
+        self._tag("simulated: not saved")
+        held = self.__dict__.setdefault("_sim_waits", {"next": 1, "waits": {}})
+        waits._get(held, id)["state"] = "closed"
+        return f"Closed {id}."
 
     def _urgent_notes(self, result):
         """Add new matches of an urgent alert to a live cycle's text result. It runs after every tool: whatever goes wrong
