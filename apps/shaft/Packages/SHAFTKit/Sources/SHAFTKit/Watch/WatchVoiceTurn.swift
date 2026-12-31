@@ -85,7 +85,7 @@ struct WatchVoiceTurn: Sendable {
     static let tail: TimeInterval = 0.25
     static let yours: TimeInterval = 0.3
     /// After the goodbye, this long to say something more.
-    static let goodbye: TimeInterval = 1.2
+    static let goodbye: TimeInterval = 1.5
     /// The server transcribes up to two minutes: a longer turn is sent as it is here, and the rest is not taken.
     static let longest: TimeInterval = 100
 
@@ -143,8 +143,14 @@ struct WatchVoiceTurn: Sendable {
     /// The conversation closes: what you were saying ends here, and its words are still yours (`heard`). So is what you
     /// had gone on to say while the iPhone was still writing the rest down.
     mutating func closed() -> [Action] {
-        if state == .understanding { unanswered = true }
-        var actions: [Action] = state == .understanding ? goOn(after: 0) : []
+        var actions: [Action] = []
+        // Also when what the iPhone is writing down may be only a noise: this may be a word.
+        if state == .understanding, !isFull, let next {
+            last = next.last
+            self.next = nil
+            state = .hearing
+            actions = [.goOn]
+        }
         guard state == .hearing else { return actions }
         doubtful = heldAt != nil
         state = .understanding
@@ -204,7 +210,8 @@ struct WatchVoiceTurn: Sendable {
         forget()
         let words = Self.words(text ?? "")
         let noise = text != nil && words.allSatisfy(SpokenNoise.isNoise)
-        if held, noise || doubtful && (words.isEmpty || isOwn(words)) {
+        let yours = doubtful ? afterOwn(words) : words
+        if held, noise || doubtful && yours.isEmpty {
             // What may be its own voice raises the mark; a loud cough written down as one must not make it deaf to you.
             if doubtful, words.isEmpty || !noise { overSpeech = max(overSpeech, peak * 1.5) }
             // A voice only just begun counts too: the reply must not go on over your first word.
@@ -226,7 +233,7 @@ struct WatchVoiceTurn: Sendable {
         next = nil
         if text == nil || !words.isEmpty { goodbyeAt = nil }          // it was no noise: you go on
         let stop: [Action] = held ? [.stopSpeech] : []
-        guard let text, !words.isEmpty, !(overReply && Self.stopWords.contains(words.joined(separator: " "))) else {
+        guard let text, !words.isEmpty, !(overReply && Self.stopWords.contains(yours.joined(separator: " "))) else {
             state = .listening
             return stop
         }
@@ -322,6 +329,13 @@ struct WatchVoiceTurn: Sendable {
             rest = rest[(found + 1)...]
         }
         return missed <= (words.count >= 4 ? 1 : 0)
+    }
+
+    /// What is left of the words once the reply's own before them, and any noise, are taken out: "domani piove, basta" is
+    /// a "basta".
+    private func afterOwn(_ words: [String]) -> [String] {
+        let own = (0...words.count).last { isOwn(Array(words.prefix($0))) } ?? 0
+        return words.dropFirst(own).filter { !SpokenNoise.isNoise($0) }
     }
 
     /// Said alone over the reply, they only stop it (as in VoiceTurn).

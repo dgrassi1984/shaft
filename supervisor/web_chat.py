@@ -2203,8 +2203,8 @@ def _run(relay: Relay) -> None:
         relay.upto = len(chat["turns"])             # the turns its request carries (_finish)
         relay.watch_mids = _watch_mids(chat["turns"][k] for k in chat["reply"].get("asked", []))
 
-    def flush_draft(last=True, whole=""):
-        text = drafts.feed(whole) + drafts.finish()
+    def flush_draft(last=True, whole="", cut=False):
+        text = drafts.feed(whole) + drafts.finish(cut)
         if tags is not None:
             text = tags.feed(text) + tags.finish(last, whole=bool(whole))
         if text and not relay.stopped:           # a note held back is not said after Stop
@@ -2321,8 +2321,9 @@ def _run(relay: Relay) -> None:
                 relay.conn.close()
         except OSError:
             pass
+    cut = relay.stopped or not complete or bool(error)      # perhaps in the middle of a mark
     if voiced:
-        flush_draft()
+        flush_draft(cut=cut)
         ended_well = complete and not error and exc is None and not _STREAM_ERROR.fullmatch(answer.strip())
         if tags is not None and drafted and not tags.answered and ended_well and answer.strip():
             flush_draft(whole=answer)        # the answer is only a note, or came as no draft: Talk says no other text now
@@ -2336,7 +2337,9 @@ def _run(relay: Relay) -> None:
             answer = ""
     if voiced and error:
         error = unmarked(error).strip() or "reply failed"
-    marked, answer = answer, unmarked(answer)
+    marked = answer
+    if voiced:
+        answer = tones.strip(answer, toned, cut=cut)
     relay.closes_talk = (voiced and not relay.in_cowork and complete and not error and not relay.stopped
                          and tones.ends_talk(marked))
     # A comment send must mark its post sent before even a very fast reply is attached.

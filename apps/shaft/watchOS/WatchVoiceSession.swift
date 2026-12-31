@@ -430,12 +430,13 @@ final class WatchVoiceSession {
                 case .stale: break sending
                 }
             }
-            lastWordsFailed(why)
+            lastWordsFailed(why, instance)
         }
     }
 
-    func lastWordsFailed(_ why: String) {
-        problem = why
+    /// Another conversation may be open by now: it then says whose words they were.
+    func lastWordsFailed(_ why: String, _ closed: String) {
+        problem = isOpen ? "The last thing you said to \(closed) before End was not sent. \(why)" : why
         WKInterfaceDevice.current().play(.failure)
     }
 

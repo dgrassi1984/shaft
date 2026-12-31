@@ -41,6 +41,9 @@ class ReaderTest(unittest.TestCase):
         for text in ("See [the notes](https://example.com) and [1].", "An open [", "[to", "[done] Fatto.", "a [tone] of", "The range starts at [e"):
             self.assertEqual(tones.strip(text), text)
         self.assertEqual(tones.strip("Fatto. [tone: hap"), "Fatto. ")      # a reply stopped inside a mark
+        self.assertEqual(tones.strip("Good night *friend [e", cut=True), "Good night *friend")
+        for start in ("[", "[e", "[en", "[end", "[end ta"):
+            self.assertEqual(tones.strip("Good night. " + start, cut=True), "Good night. [" if start == "[" else "Good night.")
 
     def test_end_talk_is_removed_at_every_stream_cut_without_affecting_speech(self):
         for mark in ("[end talk]", "[ END_TALK ]", "[\tEND - TALK\t]"):
@@ -65,9 +68,12 @@ class ReaderTest(unittest.TestCase):
         self.assertTrue(tones.ends_talk("Good night. [end talk]**! [tone: warm] [pause: long]\n"))
         self.assertTrue(tones.ends_talk("~~~\nexample\n~~~~\nGood night. [end talk]"))
         self.assertTrue(tones.ends_talk("Try `quit`. Good night. [end talk]"))
+        self.assertTrue(tones.ends_talk("> See you at 5.\n\nFine. Good night. [end talk]"))
+        self.assertTrue(tones.ends_talk("Good night,\n    until tomorrow. [end talk]"))
         for text in ("[end talk]", "[tone: calm] [end talk]!", "Good night. [end talk] One more thing.",
                      "Good night. `[end talk]`", 'It says "good night [end talk]"', "It says «good night [end talk]».", "Good night. `\n[end talk]", "Good night.\n```text\n[end talk]",
-                     "Good night.\n~~~\n[end talk]", "Good night.\n> ~~~\n> [end talk]",
+                     "> Good night. [end talk]", "> Good night.\n[end talk]", "# Like this\n    Good night. [end talk]", "He wrote:\n\n> Good night.\n> [end talk]", "Like this:\n\n    Good night. [end talk]",
+                     "Like this:\n\n\tGood night.\n\t[end talk]", "Good night.\n~~~\n[end talk]", "Good night.\n> ~~~\n> [end talk]",
                      "Good night.\n```text\n``` [end talk]"):
             self.assertFalse(tones.ends_talk(text), text)
 

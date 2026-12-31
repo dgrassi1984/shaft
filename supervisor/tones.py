@@ -31,6 +31,7 @@ _OPEN = re.compile(r"\[[ \t]*(?:t(?:on?)?|p(?:a(?:us?)?)?|(?:ton[eo]|paus[ea])[ 
                    rf"paus[ea][ \t]+[a-z]{{1,5}}[ \t]*|{_END_OPEN})?\Z", re.IGNORECASE)
 _CUT = re.compile(r"\[[ \t]*(?:ton[eo]|paus[ea])(?![a-z])", re.IGNORECASE)
 _END_CUT = re.compile(rf"\[[ \t]*(?=end){_END_OPEN}\Z", re.IGNORECASE)
+_END_OPENING = re.compile(rf"\[[ \t]*{_END_OPEN}\Z", re.IGNORECASE)
 _END_CLOSERS = ".,!?…:;\"'”’»›)]}*"
 # One to four words between single asterisks: never bold, a list's bullet, a product or code.
 _LEAN = re.compile(r"(?<![^\s(\[\"“«'’])\*([^\W\d_](?:[^*\n`]{0,38}[^\W_])?)\*(?![\w*])")
@@ -109,9 +110,13 @@ class Reader:
         out.append(self._plain(plain))
         return "".join(out)
 
-    def finish(self) -> str:
+    def finish(self, cut: bool = False) -> str:
         """The text ended: what was held back is no mark, unless it was cut in the middle of one (a reply stopped).
-        The next text starts afresh."""
+        `cut`: the reply was stopped or broke off, so "[e" was the end mark's beginning. The next text starts afresh."""
+        if cut and (begun := _END_OPENING.search(self.held)):         # also behind an asterisk held back
+            out = self._plain(self.held[:begun.start()].rstrip())
+            self._afresh()
+            return out
         opening = self.held.lstrip()
         text = self.held
         if _CUT.match(opening):
@@ -195,9 +200,9 @@ def _tone(mark: str) -> tuple[str, bool] | None:
     return (tone, any(w in _STRONG for w in words[1:])) if tone in TONES else None
 
 
-def strip(text: str, lean: bool = True) -> str:
+def strip(text: str, lean: bool = True, cut: bool = False) -> str:
     reader = Reader(lean=lean)
-    return reader.feed(text) + reader.finish()
+    return reader.feed(text) + reader.finish(cut)
 
 
 def ends_talk(text: str) -> bool:
@@ -209,8 +214,24 @@ def ends_talk(text: str) -> bool:
             if any(not (c.isspace() or c in _END_CLOSERS and c not in "\"'”’»›") for c in tail):
                 return False
             before = text[:mark.start()]
-            return bool(_WORD.search(_MARK.sub("", before))) and not _in_code(text[:mark.start() + 1])
+            return bool(_WORD.search(_MARK.sub("", before))) and not _is_shown(text[:mark.start() + 1])
     return False
+
+
+def _is_shown(text: str) -> bool:
+    """Whether `text` ends inside a quotation or code, which show a mark and do not mean it."""
+    *before, line = text.split("\n")
+    for above in (line, *reversed(before)):                      # a quotation goes on to the end of its paragraph
+        if not above.strip():
+            break
+        if re.match(r" {0,3}>", above):
+            return True
+    # Indented code: after an empty line, or from the start. A heading ends there too. Under a line of text the indent is only a wrapped line.
+    if re.match(r"(?: {4}| {0,3}\t)", line):
+        above = next((b for b in reversed(before) if not re.match(r"(?: {4}| {0,3}\t)", b)), "")
+        if not above.strip() or re.match(r" {0,3}#{1,6}(?:\s|$)", above):
+            return True
+    return _in_code(text)
 
 
 def _in_code(text: str) -> bool:

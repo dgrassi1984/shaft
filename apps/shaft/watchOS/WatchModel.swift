@@ -466,28 +466,31 @@ final class WatchModel: NSObject {
     /// What you said as the conversation closed. Something you sent since stays the turn this screen follows: these words
     /// then only go to the chat.
     private func sendLastWords(_ text: String, to instance: String, closed: Date) {
-        if let sent = lastSent[instance]?.sent, sent > closed {
+        let plan = WatchSendPlan.lastWords(closed: closed, lastSent: lastSent[instance]?.sent)
+        guard plan.followed else {
             ask(.send(instance: instance, text: text, mid: "watch-" + UUID().uuidString.lowercased())) { [weak self] in
-                if let error = $0.error { self?.voice.lastWordsFailed(error) }
+                if let error = $0.error { self?.voice.lastWordsFailed(error, instance) }
             }
             return
         }
-        send(text, to: instance)
+        send(text, to: instance, plan)
         if let mid = lastSent[instance]?.mid { onlyWrite(mid) }
     }
 
-    func send(_ text: String, to instance: String) {
+    func send(_ text: String, to instance: String, _ plan: WatchSendPlan = .now) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         let mid = "watch-" + UUID().uuidString.lowercased()
         lastSent[instance] = (text, mid, Date())
         spokenMid[instance] = nil
+        if plan.stopsSpeech { speaker.stop() }
         transmit(text, mid: mid, to: instance)
     }
 
     func retry(_ instance: String) {
         guard let last = lastSent[instance] else { return }
         lastSent[instance] = (last.text, last.mid, Date())
+        speaker.stop()
         transmit(last.text, mid: last.mid, to: instance)
     }
 
@@ -510,7 +513,6 @@ final class WatchModel: NSObject {
     }
 
     private func transmit(_ text: String, mid: String, to instance: String) {
-        speaker.stop()
         clearWaiting(instance)
         deferredSpeech[instance] = nil
         saveDeferredSpeech()

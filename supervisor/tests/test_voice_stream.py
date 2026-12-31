@@ -407,6 +407,8 @@ class StreamTest(VoiceTest):
                 ("1", "", "One [end talk] more thing.", [DONE], "One more thing.", None),
                 ("1", marked, "It is sunny.", [DONE], "It is sunny.", None),
                 ("1", "", marked, [chunk(reply_error={"message": "failed"}), DONE], "Good night.", "error: failed"),
+                ("1", "", "The range starts at [e", [DONE], "The range starts at [e", None),
+                ("1", "", "Good night. [en", [chunk(reply_error={"message": "failed"}), DONE], "Good night.", "error: failed"),
                 ("1", "", marked, [], "Good night.", "error: ConnectionResetError: API stream ended before [DONE]")):
             with self.subTest(voice=voice, working=working, answer=answer, ending=ending):
                 self.fake.script = ([event("draft", text=working), event("step_end", answer=False),

@@ -64,6 +64,29 @@ struct WatchVoiceTurnTests {
         #expect(more.turn.heard("Mandala domani, anzi oggi.") == [.send("Mandala domani, anzi oggi.")])
     }
 
+    /// Bug (review of PR 667): a noise held the reply, you spoke while the iPhone was still writing it down, and End lost
+    /// your words without a sign.
+    @Test func whatYouSaidAfterANoiseWhenItClosesIsStillYourTurn() {
+        var talk = Talk()
+        talk.speaking("Domani piove tutto il giorno.")
+        #expect(talk.sound(0.05, 0.3) == [.holdSpeech, .begin])
+        #expect(talk.sound(0.001, 2) == [.finish])
+        #expect(talk.sound(0.05, 1) == [])
+        #expect(talk.turn.closed() == [.goOn, .finish])
+        #expect(talk.turn.heard("Ehm, chiama il medico.") == [.stopSpeech, .send("Ehm, chiama il medico.")])
+    }
+
+    /// Bug (Codex review of PR 667): the reply's own words, then a cough or "basta", were sent as one message.
+    @Test(arguments: ["Domani piove, ehm", "Domani piove. Basta", "Ehm, basta", "Domani piove? No, chiama il medico"])
+    func itsOwnWordsBeforeYoursAreNotYours(heard: String) {
+        var talk = Talk()
+        talk.speaking("Domani piove tutto il giorno.")
+        _ = talk.sound(0.05, 0.3) + talk.sound(0.001, 2) + talk.sound(0.05, 1)
+        _ = talk.turn.closed()
+        let sent = talk.turn.heard(heard).contains { if case .send = $0 { true } else { false } }
+        #expect(sent == heard.hasSuffix("medico"))
+    }
+
     @Test(arguments: ["", "Ehm", "Basta", "Domani piove"])
     func aCoughItsOwnVoiceOrStopWhenItClosesIsNoTurn(heard: String) {
         var talk = Talk()
