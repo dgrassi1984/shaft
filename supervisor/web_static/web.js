@@ -4813,6 +4813,17 @@
       button.title = exact ? `Comment on “${exact.slice(0, 80)}${exact.length > 80 ? "…" : ""}”` : "";
     }
   });
+  const pageStateWrites = new WeakMap();
+  let pageMessage = null, pageMessageClosed = -Infinity;
+
+  function postArtifact(instance, action, body, signal) {
+    return fetch(`/artifacts/${encodeURIComponent(instance)}/${action}`, {
+      method: "POST", credentials: "same-origin", cache: "no-store",
+      headers: { "X-CSRF-Token": csrf(), "Content-Type": "application/json" },
+      body: JSON.stringify(body), signal,
+    });
+  }
+
   // SHAFT.state (artifacts.py STATE_JS): what a page keeps on the server. Only from one of this page's own non-deck
   // artifact frames; instance and slug come from that frame's dataset, never from the message.
   window.addEventListener("message", async ev => {
@@ -4835,12 +4846,18 @@
       catch (e) { /* the frame left meanwhile */ }
     };
     const body = op === "get" ? { slug, op } : op === "remove" ? { slug, op, key } : { slug, op, key, json };
+    const writing = op !== "get";
+    if (writing && pageMessage?.frame === frame) pageMessage.invalidate();
     try {
-      const r = await fetch(`/artifacts/${encodeURIComponent(instance)}/state`, {
-        method: "POST", credentials: "same-origin", cache: "no-store",
-        headers: { "X-CSRF-Token": csrf(), "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
+      const request = postArtifact(instance, "state", body);
+      if (writing) {
+        const writes = pageStateWrites.get(frame) || new Set();
+        pageStateWrites.set(frame, writes);
+        writes.add(request);
+        const done = () => writes.delete(request);
+        request.then(done, done);
+      }
+      const r = await request;
       if (pairAgain(r)) return;
       const data = await r.json().catch(() => null);
       if (!r.ok) {
@@ -4858,6 +4875,218 @@
     } catch (e) {
       reply({ error: e?.message || "Could not reach SHAFT." });
     }
+  });
+
+  function cleanPageMessage(text) {
+    // Keep the blank characters and line breaks in step with page_message.clean.
+    return text.replace(/\r\n?|[\u2028\u2029\u0085\v\f]/g, "\n")
+      .replace(/[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u202a-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/gu, "")
+      .replace(/[\t\p{Zs}]/gu, " ")
+      .replace(/\p{C}/gu, c => c === "\n" ? c : "")
+      .replace(/ +/g, " ").replace(/ *\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+
+  function pageMessageError(text) {
+    if (!text) return "The message is empty.";
+    if (Array.from(text).length > 4000) return "The message is longer than 4,000 characters.";
+    return "";
+  }
+
+  function pageMessageSheet(frame, initial, reply, samePage) {
+    const { artInstance: instance, artSlug: slug, artVersion: version } = frame.dataset;
+    const title = frame.title;
+    const dialog = document.createElement("dialog");
+    dialog.className = "feedback-sheet";
+    dialog.setAttribute("aria-labelledby", "page-message-heading");
+    dialog.setAttribute("aria-describedby", "page-message-about");
+    dialog.innerHTML = '<h2 id="page-message-heading" tabindex="-1" autofocus></h2><p id="page-message-about"></p>' +
+      '<label for="page-message-text">Message</label><p id="page-message-overflow" role="note" hidden>' +
+      '<span aria-hidden="true">↓</span> Long message: it continues below. Scroll to read all of it.</p>' +
+      '<textarea id="page-message-text" rows="8"></textarea>' +
+      '<p class="bad" role="status" hidden></p><div class="feedback-actions">' +
+      '<button type="button" data-page-cancel>Cancel</button><button type="button" class="primary" disabled>Send</button></div>';
+    const heading = dialog.querySelector("h2"), area = dialog.querySelector("textarea");
+    const send = dialog.querySelector(".primary"), cancel = dialog.querySelector("[data-page-cancel]");
+    const status = dialog.querySelector('[role="status"]'), overflow = dialog.querySelector("#page-message-overflow");
+    heading.textContent = `Send to ${instance}?`;
+    dialog.querySelector("#page-message-about").textContent =
+      `This message was written by the page “${title}”. Read it, change it if you want, then send it.`;
+    area.value = initial;
+    const mid = crypto.randomUUID();                 // the same on a retry: sent once
+    let rev, ready = false, sending = false, changed = false, closed = false, poll, delay, failure = "";
+    let asking = null;                              // the request in flight; a dead connection ends in a retry
+    const post = async (action, body) => {
+      const ctl = asking = new AbortController(), limit = setTimeout(() => ctl.abort(), 30000);
+      try {
+        const r = await postArtifact(instance, action, body, ctl.signal);
+        return [r, await r.json().catch(e => { if (ctl.signal.aborted) throw e; return null; })];
+      } catch (e) {
+        throw ctl.signal.aborted ? new Error("SHAFT did not answer. Try again.") : e;
+      } finally { clearTimeout(limit); }
+    };
+    let cleaned = initial;
+    const sizeArea = () => {
+      area.style.height = "";
+      if (area.scrollHeight > area.clientHeight)
+        area.style.height = `${area.scrollHeight + area.offsetHeight - area.clientHeight}px`;
+      overflow.hidden = !(area.scrollHeight > area.clientHeight);
+    };
+    const refresh = () => {
+      const invalid = pageMessageError(cleaned);
+      send.disabled = !ready || !rev || sending || !!invalid;
+      cancel.disabled = area.readOnly = sending;
+      status.textContent = invalid || failure || (sending ? "Sending…" : !rev ? "Reading the page’s state…" : "");
+      status.hidden = !status.textContent;
+    };
+    const finish = (answer, stale = false) => {
+      if (closed) return;
+      closed = true;
+      pageMessage = null;
+      pageMessageClosed = performance.now();
+      clearTimeout(poll);
+      clearTimeout(delay);
+      asking?.abort();
+      observer.disconnect();
+      dialog.close();
+      dialog.remove();
+      syncSheets();
+      reply(answer);
+      if (!stale) return;
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});       // it would hide what follows
+      toast("The page changed, so its message was not sent. Press its button again.", true);
+      if (area.value !== initial) {
+        const copy = document.createElement("button");
+        copy.type = "button";
+        copy.textContent = "Copy edited message";
+        copy.className = "toast-action";
+        copy.dataset.copyText = area.value;
+        region("toast", "status").append(" ", copy);
+      }
+    };
+    const invalidate = () => {
+      changed = true;
+      if (!sending) finish({ sent: false }, true);
+    };
+    const current = () => samePage() && frame.dataset.artVersion === version;
+    const observer = new MutationObserver(records => {
+      if (!current() || records.some(record => (record.target === frame && record.type === "attributes"
+        && record.oldValue !== frame.getAttribute(record.attributeName))
+        || Array.from(record.removedNodes).some(node => node.contains(frame)))) invalidate();
+    });
+    const readRevision = async () => {
+      if (closed) return;
+      if (!current()) { invalidate(); return; }
+      try {
+        if (sending) return;
+        const [r, data] = await post("state", { slug, op: "get" });
+        if (closed || sending) return;
+        if (pairAgain(r)) throw new Error("Pair this browser again to send a message.");
+        if (rev && [400, 404, 409].includes(r.status)) { invalidate(); return; }      // deleted, or no longer a page
+        if (!r.ok || typeof data?.rev !== "string" || !data.rev)
+          throw new Error(data?.error || "Could not read the page’s state.");
+        if (rev && rev !== data.rev) { invalidate(); return; }
+        if (!rev) failure = "";
+        rev = data.rev;
+      } catch (e) {
+        if (!rev) failure = e?.message || "Could not read the page’s state.";
+      } finally {
+        if (!closed) {
+          refresh();
+          poll = setTimeout(readRevision, 4000);
+        }
+      }
+    };
+    const submit = async () => {
+      if (closed || send.disabled) return;
+      if (!current()) { invalidate(); return; }
+      sending = true;
+      failure = "";
+      refresh();
+      let data;
+      try {
+        let r;
+        [r, data] = await post("message", { slug, version, rev, text: cleaned, edited: area.value !== initial, mid });
+        if (r.status !== 200) {
+          if (data?.code === "stale") changed = true;
+          if (pairAgain(r)) throw new Error("Pair this browser again to send a message.");
+          throw new Error(data?.error || `Could not send (HTTP ${r.status}).`);
+        }
+      } catch (e) {
+        sending = false;
+        if (changed || !current()) { invalidate(); return; }
+        failure = e?.message || "Could not reach SHAFT.";
+        refresh();
+        if (!dialog.open) {
+          dialog.showModal();
+          sizeArea();
+        }
+        return;
+      }
+      finish({ sent: true });
+      if (!data?.chat) { toast("Sent."); return; }
+      const link = document.createElement("a");
+      link.href = `/i/${encodeURIComponent(instance)}/chat?id=${encodeURIComponent(data.chat)}`;
+      link.className = "toast-action";
+      link.textContent = `“${data.title}”`;
+      toast(`Sent. ${instance} answers in `);
+      region("toast", "status").append(link, ".");
+    };
+    area.addEventListener("input", () => { cleaned = cleanPageMessage(area.value); sizeArea(); refresh(); });
+    send.addEventListener("click", submit);
+    cancel.addEventListener("click", () => { if (!sending) finish({ sent: false }); });
+    dialog.addEventListener("cancel", ev => {
+      ev.preventDefault();
+      if (!sending) finish({ sent: false });
+    });
+    // The browser closes a dialog on a second Escape whatever `cancel` says; while sending, the answer settles it.
+    dialog.addEventListener("close", () => { if (!sending) finish({ sent: false }); });
+    dialog.addEventListener("keydown", ev => {
+      ev.stopPropagation();
+      if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) {
+        ev.preventDefault();
+        return submit();
+      }
+    });
+    refresh();
+    document.body.appendChild(dialog);
+    try { dialog.showModal(); }
+    catch (e) { dialog.remove(); throw e; }
+    sizeArea();
+    pageMessage = { frame, invalidate };
+    heading.focus();
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeOldValue: true,
+      attributeFilter: ["src", "data-art-version"] });
+    delay = setTimeout(() => { ready = true; refresh(); }, 600);
+    Promise.allSettled(pageStateWrites.get(frame) || []).then(readRevision);
+  }
+
+  // SHAFT.propose (artifacts.py PROPOSE_JS): the sandbox can ask, but only the parent can review and send.
+  window.addEventListener("message", ev => {
+    const m = ev.data;
+    if (!ev.source || !m || typeof m !== "object" || m.shaft !== "propose" || !Number.isFinite(m.id)) return;
+    const frame = [...document.querySelectorAll("iframe.artifact")].find(f => f.contentWindow === ev.source);
+    if (!frame || frame.dataset.artKind === "deck") return;
+    const target = ev.source, src = frame.getAttribute("src");
+    const samePage = () => frame.isConnected && frame.contentWindow === target && frame.getAttribute("src") === src;
+    const reply = payload => {
+      if (!samePage()) return;
+      try { target.postMessage({ shaft: "propose-reply", id: m.id, ...payload }, "*"); }
+      catch (e) { /* the frame left meanwhile */ }
+    };
+    const refuse = error => reply({ error });
+    if (!navigator.userActivation?.isActive) return refuse("Press a button on the page first.");
+    if (pageMessage) return refuse("A message is already open for review.");
+    // The touch may have been elsewhere in the web UI: a page out of sight or under another dialog had none.
+    if (!pageOnScreen(frame) || document.querySelector("dialog[open]")) return refuse("Press a button on the page first.");
+    if (performance.now() - pageMessageClosed < 2000) return refuse("Wait a moment and press the page button again.");
+    if (!frame.dataset.artInstance || !frame.dataset.artSlug || !frame.dataset.artVersion)
+      return refuse("The page is not ready to send a message.");
+    if (typeof m.text !== "string") return refuse("Give the message as text.");
+    const text = cleanPageMessage(m.text);
+    const error = pageMessageError(text);
+    if (error) return refuse(error);
+    try { pageMessageSheet(frame, text, reply, samePage); }
+    catch (e) { refuse("Could not open the message for review."); }
   });
 
   // A text file the instance sent opens read-only in the same panel instead of downloading; ⌘/Ctrl-click still
@@ -5754,7 +5983,7 @@
   });
   document.addEventListener("keydown", (ev) => {
     if (ev.key !== "Escape" || !fullStage || document.fullscreenElement === fullStage
-        || document.getElementById("comment-box") || ev.target.closest?.("dialog.deck-dialog")) return;
+        || document.getElementById("comment-box") || ev.target.closest?.("dialog")) return;
     ev.preventDefault();
     setStageFullscreen(fullStage, false);
   }, true);

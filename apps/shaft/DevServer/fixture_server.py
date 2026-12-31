@@ -2724,7 +2724,7 @@ def _check_work_paths(base: Path, name: str, now: datetime, *, include_setup=Fal
     for minutes in (5, 15):
         at = now - timedelta(minutes=minutes)
         paths.append(sup / "operator-inbox" / f"{at:%Y%m%d-%H%M%S}-000000-from-{name}.md")
-    for folder in ("work", "web/thread-groups", "web/work-groups"):
+    for folder in ("work", "waits", "web/thread-groups", "web/work-groups"):
         path = sup / folder / f"{name}.json"
         paths += [path, path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}")]
         if folder != "web/thread-groups":
@@ -2752,7 +2752,7 @@ def _check_work_paths(base: Path, name: str, now: datetime, *, include_setup=Fal
 
 def _act_work(base: Path, name: str, *, now=None) -> None:
     """File example outcomes against the same ledger and message history the API reads."""
-    from supervisor import core, thread_groups, work, work_groups
+    from supervisor import core, thread_groups, waits, work, work_groups
 
     now = now or datetime.now().replace(microsecond=0)
     _check_work_paths(base, name, now)
@@ -2831,6 +2831,21 @@ def _act_work(base: Path, name: str, *, now=None) -> None:
     if group is None:
         group = thread_groups.create(name, "Example work")
     work_groups.link(name, "promise:" + pid, group["id"], "operator")
+
+    with waits._edit(name) as data:
+        what = "Confirmation of the delivery date"
+        if not any(row["state"] == "open" and row["what"] == what for row in data["waits"].values()):
+            wid = f"wait-{data['next']}"
+            data["next"] += 1
+            stamp = waits._iso(now)
+            data["waits"][wid] = {
+                "id": wid, "what": what, "source": "mail", "person": "Morgan Example",
+                "handle": "", "talk": "from", "note": "The example report is ready to send.",
+                "state": "open", "created_at": stamp, "since": stamp, "times": 1,
+                "until": waits._iso(now + timedelta(days=1)), "event": None, "file": None,
+                "delivered_at": None, "woken_at": None, "received_at": None,
+                "ended_at": None, "ended_by": None, "why": "",
+            }
 
 
 def _word_brief(base: Path, name: str) -> dict:

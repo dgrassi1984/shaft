@@ -625,6 +625,8 @@ public struct QueuedMessage: Codable, Sendable, Equatable, Identifiable {
     public var attachments: [QueuedAttachment]
     public var edited: Date? = nil
     public var model: ChatModelPick? = nil
+    /// A page wrote it (§10.8.1a): the server refuses to edit it.
+    public var page: UserItem.Page? = nil
 
     public var id: String { key }
 }
@@ -810,6 +812,11 @@ public enum FeedItem: Codable, Sendable, Equatable, Identifiable {
 
 /// A message from the operator (key `u<k>`). `text` is not Markdown (§4.4): `> ` lines are a quote, ``` fences code.
 public struct UserItem: Codable, Sendable, Equatable {
+    public struct Page: Codable, Sendable, Equatable {
+        public let slug: String
+        public let title: String
+    }
+
     public var key: String
     public var k: Int
     public var ts: Date
@@ -822,6 +829,7 @@ public struct UserItem: Codable, Sendable, Equatable {
     var mids: [String]? = nil
     public var via: String?
     public var looking: TurnLooking? = nil
+    public var page: Page? = nil
     public var attachments: [Attachment]
     public var edits: [String]
     public var deleted: [String]
@@ -842,6 +850,7 @@ public struct UserItem: Codable, Sendable, Equatable {
         mids = try c.decodeIfPresent([String].self, forKey: .mids)
         via = try c.decodeIfPresent(String.self, forKey: .via)
         looking = try c.decodeIfPresent(TurnLooking.self, forKey: .looking)
+        page = try c.decodeIfPresent(Page.self, forKey: .page)
         attachments = try c.decode([Attachment].self, forKey: .attachments)
         edits = try c.decode([String].self, forKey: .edits)
         deleted = try c.decode([String].self, forKey: .deleted)
@@ -1548,6 +1557,13 @@ public struct ArtifactPlaces: Decodable, Sendable {
 public struct ArtifactState: Codable, Sendable {
     public var slug: String
     public var json: String
+    public var rev: String? = nil
+}
+
+public struct PageMessageResponse: Decodable, Sendable, Equatable {
+    public let said: String
+    public let chat: String
+    public let title: String
 }
 
 /// The live deck state (§10.10). Image bytes are fetched separately when the runtime asks for them.

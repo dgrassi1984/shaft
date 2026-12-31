@@ -1,4 +1,4 @@
-"""Living waits: work an instance has put down until something outside it happens (a reply to a mail, a chat message).
+"""Living waits: work an instance has put down until a reply, a chat message or a Drive edit.
 
 An instance records a wait with the broker's wait_for: what it waits for, until when (always), and a note of how far it
 had got. The supervisor keeps it, notices when it happens and gives the note back: one message in the instance's inbox
@@ -65,7 +65,7 @@ SOURCES: dict[str, Source] = {}         # sources outside the watch
 
 
 def _sources() -> dict[str, Source]:
-    from . import watch                 # here: watch imports this module too
+    from . import wait_files, watch     # wait_files registers Drive here in every process that uses sources
     return {**watch.wait_sources(), **SOURCES}
 
 
@@ -161,7 +161,17 @@ def _person(value) -> str:
     return person
 
 
+def drive_handle(name: str, source: str, handle: str, wid: str) -> str:
+    """The Drive file a call to record() is about, "" when it is about something else."""
+    if wid and not (source and handle):
+        old = next((w for w in rows(name) if w["id"] == wid), {})
+        source, handle = source or old.get("source", ""), handle or old.get("handle", "")
+    return _sources()["drive"].parse(handle) if source == "drive" and handle else ""
+
+
 def _same(a: dict, b: dict) -> bool:
+    if a["source"] == b["source"] == "drive":
+        return a["handle"] == b["handle"] and a["person"].casefold() == b["person"].casefold()
     return all(a[k].casefold() == b[k].casefold() for k in ("source", "handle", "person"))
 
 
@@ -207,7 +217,7 @@ def _recorded(name: str, data: dict, now: datetime, *, what: str = "", until: st
         if not known[row["source"]].people:
             raise Refused(f"a wait on {row['source']} names no person")
         row["person"] = _person(person)
-    if not row["handle"] and not row["person"]:
+    if not row["handle"] and not row["person"] and row["source"] != "drive":
         raise Refused("say what to look for: handle (the conversation), person (who should write), or both")
     if talk:
         row["talk"] = talk
@@ -316,6 +326,8 @@ def wrote(person: str, who: str) -> bool:
 def fits(wait: dict, row: dict) -> bool:
     people = row.get("people") or []
     if row.get("wait", "") not in ("", wait["id"]):     # read for another wait, from its own start
+        return False
+    if "since" in row and wait["since"] != row["since"]:
         return False
     if not people:                      # only the operator wrote: his own message is not the answer
         return False
