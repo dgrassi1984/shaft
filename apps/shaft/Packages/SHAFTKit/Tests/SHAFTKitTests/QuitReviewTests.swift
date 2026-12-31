@@ -184,12 +184,48 @@ struct QuitReviewTests {
     @Test func aSheetItsPageTellsOfIsToldOnce() async {
         let one = NSObject(), other = NSObject()
         func panel(_ window: NSObject) -> QuitReview.Page {
-            .init(name: "window", sheet: .init(over: ObjectIdentifier(window), named: false), settle: { "a panel is open" }, reopen: {})
+            .init(name: "window", sheet: .init(over: window, panel: window), settle: { "a panel is open" }, reopen: {})
         }
-        let page = QuitReview.Page(name: "a", sheet: .init(over: ObjectIdentifier(one), named: true), settle: { "a comment" }, reopen: {})
+        let page = QuitReview.Page(name: "a", sheet: .init(over: one, panel: one, says: "a comment"), settle: { "a comment" }, reopen: {})
         let quiet = QuitReview.Page(name: "b", settle: { nil }, reopen: {})
         var told: [String] = []
         _ = await QuitReview.run({ [page, quiet, panel(one), panel(other)] }, late: "late", attended: { true }, ask: { told = $0; return true })
         #expect(told == ["a: a comment", "window: a panel is open"])
+    }
+
+    /// The bug: with the save of its document not done in time, the comment over it was not told at all.
+    @Test func aSheetIsToldThoughItsPageIsStillSaving() async {
+        let window = NSObject()
+        let page = QuitReview.Page(name: "a", sheet: .init(over: window, panel: window, says: "a comment"), settle: {
+            try? await Task.sleep(for: .seconds(3))
+            return "a comment"
+        }, reopen: {})
+        var told: [String] = []
+        _ = await QuitReview.run({ [page] }, limit: .milliseconds(30), late: "late", attended: { true }, ask: { told = $0; return true })
+        #expect(told == ["a: late a comment"])
+    }
+
+    /// The bug: a sheet opened after Quit Anyway, in place of the one it was said to, was lost without a question.
+    @Test func anotherSheetIsAskedAbout() async {
+        let window = NSObject(), turn = QuitReview.Turn(), accepted = QuitReview.Accepted()
+        var questions = 0
+        func quit(_ page: QuitReview.Page) async {
+            _ = await QuitReview.run({ [page] }, late: "late", accepted: accepted, attended: { true }, ask: { _ in questions += 1; return true })
+        }
+        func panel(_ sheet: NSObject) -> QuitReview.Page {
+            .init(name: "w", sheet: .init(over: window, panel: sheet), settle: { "a panel" }, reopen: {})
+        }
+        func comment(_ sheet: NSObject) -> QuitReview.Page {
+            .init(name: "a", turn: turn, sheet: .init(over: window, panel: sheet, says: "a comment"), settle: { "a comment" }, reopen: {})
+        }
+        for page in [panel, comment] {
+            let first = NSObject()
+            questions = 0
+            await quit(page(first))
+            await quit(page(first))
+            #expect(questions == 1)
+            await quit(page(NSObject()))
+            #expect(questions == 2)
+        }
     }
 }

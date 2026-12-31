@@ -97,7 +97,9 @@ extension PageGuard {
     var review: QuitReview.Page { review(in: nil) }
 
     func review(in window: NSWindow?) -> QuitReview.Page {
-        let sheet = namesSheet() ? window.map { QuitReview.Sheet(over: ObjectIdentifier($0), named: true) } : nil
+        let sheet = writing().flatMap { says in
+            window.flatMap { over in over.attachedSheet.map { QuitReview.Sheet(over: over, panel: $0, says: says) } }
+        }
         return QuitReview.Page(name: name, turn: turn, sheet: sheet, settle: { [self] in await settle?() }, reopen: { [self] in reopen?() })
     }
 

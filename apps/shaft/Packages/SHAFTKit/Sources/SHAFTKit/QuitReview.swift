@@ -24,24 +24,30 @@ public enum QuitReview {
             self.reopen = reopen
         }
 
-        /// The same each time it is asked: a sheet's own is made anew.
-        fileprivate var id: ObjectIdentifier { sheet.map { $0.named ? ObjectIdentifier(turn) : $0.window } ?? ObjectIdentifier(turn) }
-    }
-
-    /// A sheet open over a window. `named`: the page says what is being written in it; else it is told of as whatever it is.
-    public struct Sheet {
-        let window: ObjectIdentifier
-        let named: Bool
-        public init(over window: ObjectIdentifier, named: Bool) {
-            self.window = window
-            self.named = named
+        /// What would be lost with it: its own text, and what is in the sheet.
+        fileprivate var holds: [AnyObject] {
+            guard let sheet else { return [turn] }
+            return sheet.says == nil ? [sheet.panel] : [turn, sheet.panel]
         }
     }
 
-    /// What was said to be lost anyway, not asked about again.
+    /// A sheet open over a window. `says`: what its page tells of what is being written in it; nil: it is told of as whatever
+    /// it is.
+    public struct Sheet {
+        let window: AnyObject
+        let panel: AnyObject
+        let says: String?
+        public init(over window: AnyObject, panel: AnyObject, says: String? = nil) {
+            self.window = window
+            self.panel = panel
+            self.says = says
+        }
+    }
+
+    /// What was said to be lost anyway, not asked about again: these pages and sheets, kept so that no other is taken for them.
     @MainActor
     public final class Accepted {
-        fileprivate var pages: Set<ObjectIdentifier> = []
+        fileprivate var pages: [ObjectIdentifier: AnyObject] = [:]
         public nonisolated init() {}
     }
 
@@ -67,10 +73,10 @@ public enum QuitReview {
             held = once(pages())
             lost = await settle(held, until: max(end, .now + .seconds(1)), late: late, outcome, answers)
         }
-        lost.removeAll { accepted.pages.contains($0.page) }
+        lost.removeAll { $0.page.holds.allSatisfy { accepted.pages[ObjectIdentifier($0)] != nil } }
         if lost.isEmpty || !attended() { return true }
         if await ask(lost.map(\.why)) {
-            accepted.pages.formUnion(lost.map(\.page))
+            for one in lost.flatMap(\.page.holds) { accepted.pages[ObjectIdentifier(one)] = one }
             return true
         }
         outcome.stays = true
@@ -80,8 +86,11 @@ public enum QuitReview {
 
     /// Without the sheets whose page says itself what is being written in them.
     private static func once(_ pages: [Page]) -> [Page] {
-        let told = Set(pages.compactMap { $0.sheet?.named == true ? $0.sheet?.window : nil })
-        return pages.filter { page in page.sheet.map { $0.named || !told.contains($0.window) } ?? true }
+        let told = pages.compactMap(\.sheet).filter { $0.says != nil }
+        return pages.filter { page in
+            guard let sheet = page.sheet, sheet.says == nil else { return true }
+            return !told.contains { $0.window === sheet.window }
+        }
     }
 
     /// A page with something being written in a sheet over it (`writing`): the page's own text is saved all the same, and
@@ -100,7 +109,7 @@ public enum QuitReview {
     }
 
     private static func settle(_ pages: [Page], until end: ContinuousClock.Instant, late: String,
-                               _ outcome: Outcome, _ answers: Answers) async -> [(page: ObjectIdentifier, why: String)] {
+                               _ outcome: Outcome, _ answers: Answers) async -> [(page: Page, why: String)] {
         final class Given { var given: [Int: String?] = [:] }
         let these = Given()
         for (n, page) in pages.enumerated() {
@@ -113,10 +122,13 @@ public enum QuitReview {
         while these.given.count < pages.count, .now < end { try? await Task.sleep(for: .milliseconds(20)) }
         return pages.enumerated().compactMap { n, page in
             let id = ObjectIdentifier(page.turn)
-            // Not done this time: what it said before tells more.
-            guard let answer = these.given[n] else { return (page.id, "\(page.name): \(answers.said[id] ?? late)") }
+            guard let answer = these.given[n] else {
+                // Not done this time: what it said before tells more, and its sheet is told of in any case.
+                let said = answers.said[id] ?? late, sheet = page.sheet?.says
+                return (page, "\(page.name): " + (sheet.map { said.contains($0) ? said : "\(said) \($0)" } ?? said))
+            }
             answers.said[id] = answer
-            return answer.map { (page.id, "\(page.name): \($0)") }
+            return answer.map { (page, "\(page.name): \($0)") }
         }
     }
 }

@@ -323,7 +323,7 @@ struct DocumentDetailView: View {
             pageGuard?.leave = leave
             pageGuard?.holds = { mode != .view || editing || composing != nil || bridge?.holdsTyping?() == true }
             pageGuard?.settle = settle
-            pageGuard?.namesSheet = { writing != nil }
+            pageGuard?.writing = { writing }
             pageGuard?.name = docs.title(of: path)
             pageGuard?.reopen = { bridge?.reopenEdit?() }
         }
@@ -331,7 +331,7 @@ struct DocumentDetailView: View {
             pageGuard?.leave = nil
             pageGuard?.holds = { false }
             pageGuard?.settle = nil
-            pageGuard?.namesSheet = { false }
+            pageGuard?.writing = { nil }
             pageGuard?.reopen = nil
         }
         .confirmationDialog(leaving?.unsaved == nil ? "Drop your suggestions on \(path)?"

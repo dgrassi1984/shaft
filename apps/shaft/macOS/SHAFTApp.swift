@@ -353,8 +353,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     /// What is open over a window, whatever it is: a quit cannot save it, and says so, unless the page under it does.
     private static var sheets: [QuitReview.Page] {
-        NSApp.windows.filter { $0.attachedSheet != nil }.map {
-            QuitReview.Page(name: $0.title, sheet: .init(over: ObjectIdentifier($0), named: false), settle: { String(localized: "A panel is open over this window: what is written in it would be lost.") }, reopen: {})
+        NSApp.windows.compactMap { window in
+            guard let panel = window.attachedSheet else { return nil }
+            return QuitReview.Page(name: window.title, sheet: .init(over: window, panel: panel), settle: { String(localized: "A panel is open over this window: what is written in it would be lost.") }, reopen: {})
         }
     }
 
@@ -401,7 +402,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     /// Looks whether the saving can go on (`AppQuit.held`), also while an alert keeps every task waiting.
     private func answerIfHeld() {
-        heldChecks = 0
+        heldSince = .now
         let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] timer in
             nonisolated(unsafe) let timer = timer
             MainActor.assumeIsolated { self?.checkHeld(timer) ?? timer.invalidate() }
@@ -411,13 +412,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func checkHeld(_ timer: Timer) {
-        heldChecks += 1
-        if quit.held(for: .milliseconds(250) * heldChecks) { NSSound.beep() }   // the alert in front is to be answered first
+        if quit.held(for: ContinuousClock.now - heldSince) { NSSound.beep() }   // the alert in front is to be answered first
         if !quit.watched { timer.invalidate() }
     }
 
     private var heldTimer: Timer?
-    private var heldChecks = 0
+    private var heldSince = ContinuousClock.now
 
     /// A push still arrives, and the Dock icon still shows the badge, with the window closed.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
