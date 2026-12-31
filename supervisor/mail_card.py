@@ -349,11 +349,15 @@ def kept_note(draft: dict, text: str) -> str:
             f"What it now has:\n\n" + _quoted(m, _cut(text)))
 
 
-def shown(draft: dict) -> dict:
+def shown(name: str, draft: dict) -> dict:
     """The feed's `mail_draft`. No Gmail link once the draft is no longer there."""
+    from . import file_card
     m, address = draft["mail"], google.account(draft["account"]) or {}
     link = (f"https://mail.google.com/mail/?authuser={urllib.parse.quote(address.get('address') or '')}"
             f"#drafts?compose={m['version']}") if draft["state"] in ("pending", "discarded") else None
+    rows = outbox.files(name) if m["attachments"] else []
+    attachments = [{"name": a["name"], "size": a["size"], "signed": file_card.signed_copy(rows, a)}
+                   for a in m["attachments"]]
     return {"state": draft["state"], "account": draft["account"], "sent": draft.get("sent"), "how": draft.get("how"),
             "reply": bool(m.get("reply")),
-            **{k: m[k] for k in ("from", *FIELDS, "formatted", "attachments", "version")}, "max": TEXT_MAX, "url": link}
+            **{k: m[k] for k in ("from", *FIELDS, "formatted", "version")}, "attachments": attachments, "max": TEXT_MAX, "url": link}

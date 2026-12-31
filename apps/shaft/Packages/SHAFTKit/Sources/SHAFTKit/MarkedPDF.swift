@@ -17,9 +17,13 @@ public struct MarkedPDF: Sendable, Equatable {
     public var pageCount: Int
     /// Transparent PNGs by page number, from 1.
     public var pages: [Int: Data]
+    /// The question card's `file` when answering a file-request card; nil for an ordinary marked PDF.
+    public var card: String?
+    /// True only when the operator chose to send a signature request as signed.
+    public var signed: Bool?
 
     public init(mid: String, text: String, cid: String?, source: String, sha256: String, pageCount: Int,
-                pages: [Int: Data]) {
+                pages: [Int: Data], card: String? = nil, signed: Bool? = nil) {
         self.mid = mid
         self.text = text
         self.cid = cid
@@ -27,6 +31,8 @@ public struct MarkedPDF: Sendable, Equatable {
         self.sha256 = sha256
         self.pageCount = pageCount
         self.pages = pages
+        self.card = card
+        self.signed = signed
     }
 
     public static func digest(_ data: Data) -> String {
@@ -71,6 +77,8 @@ extension APIClient {
         form.addField("source", marked.source)
         form.addField("sha256", marked.sha256)
         form.addField("page_count", String(marked.pageCount))
+        if let card = marked.card, !card.isEmpty { form.addField("card", card) }
+        if marked.signed == true { form.addField("signed", "1") }
         form.addField("surface", String(decoding: try Self.encode(MessageSurface.device, path: path), as: UTF8.self))
         for (number, png) in marked.pages.sorted(by: { $0.key < $1.key }) {
             form.addFile("file", filename: "page-\(number).png", mimeType: "image/png", data: png)
@@ -152,11 +160,12 @@ public struct MarkDraft: Sendable {
         (try? Data(contentsOf: folder.appending(path: "sending.json"))).flatMap { try? JSONDecoder().decode(Sending.self, from: $0) }
     }
 
-    /// The id to send `ink` with: the same for the same ink and words, so a try whose answer was lost is not sent
-    /// twice. The ink is the caller's, never what is on disk: a page that could not be kept would pass for sent.
-    public func mid(text: String, ink: [Int: Data]) throws -> String {
+    /// The id to send `ink` with: the same for the same ink, words and signed choice, so a try whose answer was lost
+    /// is not sent twice, while changing signed vs unsigned sends a fresh request. The ink is the caller's, never what
+    /// is on disk: a page that could not be kept would pass for sent.
+    public func mid(text: String, ink: [Int: Data], signed: Bool = false) throws -> String {
         var hash = SHA256()
-        hash.update(data: Data("\(text)\u{0}".utf8))
+        hash.update(data: Data("\(text.utf8.count):\(text)\u{0}\(signed ? "1" : "0")\u{0}".utf8))
         for (number, data) in ink.sorted(by: { $0.key < $1.key }) {
             hash.update(data: Data("\(number):\(data.count):".utf8))
             hash.update(data: data)

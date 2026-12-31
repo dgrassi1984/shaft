@@ -252,8 +252,11 @@ struct ChatScreen: View {
         .filePreview(preview, wordClient: store.client)
         #if os(iOS)
         .fullScreenCover(item: Binding(get: { preview.pdf }, set: { preview.pdf = $0 })) { pdf in
-            PDFMarkScreen(pdf: pdf, client: store.client, instance: chat.instance, cid: chat.ref.draftKey)
-                .uxScreen("file.pdf")
+            PDFMarkScreen(pdf: pdf, client: store.client, instance: chat.instance, cid: chat.ref.draftKey,
+                          request: pdf.request) { file, mid, response in
+                chat.recordMarkedAnswer(file: file, mid: mid, response: response)
+            }
+            .uxScreen("file.pdf")
         }
         #endif
         .attachmentZips(preview.zipper)

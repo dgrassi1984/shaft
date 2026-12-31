@@ -1371,6 +1371,11 @@ public final class ChatStore {
         await questionAnswers.retry(file: file, instance: instance, client: client)
     }
 
+    public func recordMarkedAnswer(file: String, mid: String, response: SendResponse) {
+        questionAnswers.recordAnswer(file: file, cid: chatID ?? ref.draftKey ?? "", mid: mid,
+                                     said: response.said, answer: response.answer)
+    }
+
     public var content: FeedContent? { feed?.content }
 
     public var activeCards: [PinnedCard] { cards.filter { $0.state == "active" } }

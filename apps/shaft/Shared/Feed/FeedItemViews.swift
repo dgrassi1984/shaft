@@ -966,6 +966,16 @@ struct SentItemView: View {
     /// A question still waiting for its answer: the loudest thing in the feed.
     private var asking: Bool { message.kind == "question" && !message.read }
 
+    /// An open request to write on a PDF opens it from its own button: opened from the list of files, the marks would go
+    /// back as an ordinary message and leave the request waiting.
+    private var opensFromCard: Bool {
+        #if os(iOS)
+        message.fileRequest?.kind == "marks" && message.fileRequest?.state == "pending" && message.open
+        #else
+        false
+        #endif
+    }
+
     /// The heading, and beside it where the message came from: "⏾ from its cycle" for a cycle's answer to work left in
     /// this thread; in From, "re: «title»" for the ended thread it answers, which opens that earlier chat.
     @ViewBuilder private var header: some View {
@@ -1029,7 +1039,8 @@ struct SentItemView: View {
         let mail = activeMailDraft
         let sentMail = message.mailDraft.flatMap { $0.state == "sent" ? $0 : nil }
         let docSource = message.docEdit.map { [$0.title, $0.note].filter { !$0.isEmpty }.joined(separator: "\n") }
-        let source = docSource ?? mail.map { draft in
+        let fileSource = message.fileRequest.map { FileRequestCard.copyText($0, fallback: message.text) }
+        let source = docSource ?? fileSource ?? mail.map { draft in
                 mailSource(message.file.flatMap { screen.chat.questionAnswers.mailEdits[$0] } ?? MailEdit(from: draft))
             }
             ?? sentMail.map { mailSource(MailEdit(from: $0)) }
@@ -1042,6 +1053,11 @@ struct SentItemView: View {
                                    key: message.key, reactionItem: .sent(message))
                 DocEditCard(edit: doc, file: message.file, choices: message.choices,
                             open: message.open && message.answer == nil)
+            } else if let request = message.fileRequest {
+                header.messageMenu(source, rating: message.rating, file: message.file, rateable: true,
+                                   key: message.key, reactionItem: .sent(message))
+                FileRequestCard(request: request, file: message.file, attachments: message.attachments,
+                                fallbackText: message.text, open: message.open && message.answer == nil)
             } else if let mail, let file = message.file, let choices = message.choices {
                 header.messageMenu(source, rating: message.rating, file: file, rateable: true,
                                    key: message.key, reactionItem: .sent(message))
@@ -1074,10 +1090,12 @@ struct SentItemView: View {
                     let answer = message.answer ?? message.file.flatMap { screen.chat.questionAnswers.pending[$0]?.answer }
                     MailDraftStatus(draft: mailDraft, picked: answer?.picked.first)
                 }
-            } else if message.docEdit == nil, draft == nil, let choices = message.choices {
+            } else if message.docEdit == nil, message.fileRequest == nil, draft == nil, let choices = message.choices {
                 QuestionCard(message: message, choices: choices)
             }
-            AttachmentsView(attachments: message.attachments, instance: screen.instance, ts: message.ts, message: message.key)
+            if !opensFromCard {
+                AttachmentsView(attachments: message.attachments, instance: screen.instance, ts: message.ts, message: message.key)
+            }
             AnswerFooter(id: screen.readAloudID(message.key), ts: message.ts, source: source,
                          rating: message.rating, k: nil, file: message.file,
                          keepActions: asking, key: message.key, hovering: hovering, asksReply: !screen.archived,

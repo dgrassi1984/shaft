@@ -105,6 +105,7 @@ OFF_IN_JOBS = {"link_to_group": "in a scheduled job (link work in a conversation
                "work_done": "in a scheduled job (close work in a cycle or conversation)",
                "withdraw_held": "in a scheduled job (a held change is decided by the cycle)",
                "trial": "in a scheduled job (your next cycle can propose one)",
+               "ask_marks": "in a scheduled job (the cycle it wakes can ask the operator)",
                "send_message": "in a scheduled job: what it returns reaches your inbox; the cycle it wakes can "
                                "write to the operator",
                "secret_set": "in a scheduled job (keys are managed in a cycle)",

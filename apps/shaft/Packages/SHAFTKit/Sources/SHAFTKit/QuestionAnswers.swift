@@ -198,6 +198,16 @@ public final class QuestionAnswers {
         await attempt(file: file, instance: instance, client: client)
     }
 
+    /// Record an answer returned by another endpoint (such as `/marked` for a file-request card), so the card shows
+    /// its settled state at once without waiting for the next feed poll.
+    public func recordAnswer(file: String, cid: String, mid: String, said: String, answer: ChoiceAnswer?) {
+        let request = ChoiceAnswerRequest(cid: cid, file: file, picked: answer?.picked ?? [0],
+                                          other: answer?.other, mid: mid)
+        pending[file] = Pending(request: request, sending: false, error: nil, answer: answer, said: said, isDraft: true)
+        if edits[file] != nil { edits.removeValue(forKey: file) }
+        if mailEdits[file] != nil { mailEdits.removeValue(forKey: file) }
+    }
+
     func receiveAnswer(file: String, answer: ChoiceAnswer) {
         if let entry = pending[file], entry.answer != answer {
             pending[file]?.answer = answer
