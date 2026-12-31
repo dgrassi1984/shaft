@@ -279,7 +279,7 @@ def _place(text: str, one: dict) -> tuple[int, int, str] | None:
 
 
 _WORDS = 1_000_000                 # words of one side times the other's: past it a diff is by line
-_WORD = re.compile(r"[\w\u0300-\u036f]+")
+_COMPOUND = re.compile(r"[\w\u0300-\u036f]+(?:-[\w\u0300-\u036f]+)*")
 _BETWEEN = re.compile(r"[\s'’-]*")            # within a word, or between two
 _TOKEN = re.compile(r"\s+|[\w\u0300-\u036f]+|[^\w\s]")
 _SENTENCE_END = re.compile(r"""([^\s.!?…]{0,12})(?<![.!?…])([.!?…]+)(?:[)\]"'»”’*_~`]|\[\^[^\]\s]{1,60}\])*\s+""")
@@ -304,14 +304,38 @@ def _sentence_starts(text: str) -> set[int]:
 
 
 def _counted(pieces: list[tuple[str, str]]) -> tuple[int, int, int, int]:
-    """How many words stay, went and came, and in how many places, with words kept between them."""
-    words, places, inside = {"=": 0, "-": 0, "+": 0}, 0, False
-    for op, text in pieces:
-        if n := len(_WORD.findall(text)):
-            words[op] += n
-            places += op != "=" and not inside
-            inside = op != "="
-    return words["="], words["-"], words["+"], places
+    """How many words stay, went and came, and in how many places, with words kept between them. Words joined by hyphens
+    are one, and one that changed in part has changed."""
+    counts = [len(_COMPOUND.findall(text)) for _, text in pieces]
+    kept, words, changed = 0, {"-": 0, "+": 0}, set()
+    for side in "+-":                                    # the text after, then the text before
+        found: list[list[int]] = []
+        hyphen, before = False, None                     # before: the word just before
+        for i, (op, text) in enumerate(pieces):
+            if op not in ("=", side):
+                continue
+            if counts[i]:
+                if not hyphen:
+                    found.append([])
+                found[-1].append(i)
+                hyphen = False
+            else:
+                hyphen = text == "-" and not hyphen and bool(found) and before is not None
+            before = i if counts[i] else None
+        for word in found:
+            n = sum(counts[i] - 1 for i in word) + 1
+            if any(pieces[i][0] == side for i in word):
+                words[side] += n
+                changed.update(word)
+            elif side == "-" and not changed.intersection(word):
+                kept += n
+    places, inside = 0, False
+    for i, (op, _) in enumerate(pieces):
+        if counts[i]:
+            change = op != "=" or i in changed
+            places += change and not inside
+            inside = change
+    return kept, words["-"], words["+"], places
 
 
 def _replaced(pieces: list[tuple[str, str]]) -> bool:

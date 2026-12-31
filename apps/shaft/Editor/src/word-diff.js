@@ -5,7 +5,7 @@
 // (doc_comments.word_diff) and the apps (WordDiff.swift) have the same rule, held together by ../cases/word-diff.json.
 
 const TOKEN = /\s+|[\p{L}\p{N}_\u0300-\u036f]+|[^\s\p{L}\p{N}_\u0300-\u036f]/gu;
-const WORD = /[\p{L}\p{N}_\u0300-\u036f]+/gu;
+const COMPOUND = /[\p{L}\p{N}_\u0300-\u036f]+(?:-[\p{L}\p{N}_\u0300-\u036f]+)*/gu;
 const BETWEEN = /^[\s'’-]*$/;                              // within a word, or between two
 const STOP = /[.!?…]+/g;
 const CLOSE = /(?:[)\]"'»”’*_~`]|\[\^[^\]\s]{1,60}\])*\s+/y;
@@ -33,18 +33,43 @@ function sentenceStarts(text) {
   return starts;
 }
 
-// How many words stay, went and came, and in how many places, with words kept between them.
+// How many words stay, went and came, and in how many places, with words kept between them. Words joined by hyphens are
+// one, and one that changed in part has changed.
 function counted(pieces) {
-  const words = { equal: 0, delete: 0, insert: 0 };
-  let places = 0, inside = false;
-  for (const { type, text } of pieces) {
-    const count = text.match(WORD)?.length ?? 0;
-    if (!count) continue;
-    words[type] += count;
-    if (type !== 'equal' && !inside) places++;
-    inside = type !== 'equal';
+  const counts = pieces.map(({ text }) => text.match(COMPOUND)?.length ?? 0);
+  const words = { delete: 0, insert: 0 }, changed = new Set();
+  let kept = 0;
+  for (const type of ['insert', 'delete']) {              // the text after, then the text before
+    let word = [], hyphen = false;
+    const close = () => {
+      if (word.some(i => pieces[i].type === type)) {
+        words[type] += word.reduce((sum, i) => sum + counts[i] - 1, 1);
+        for (const i of word) changed.add(i);
+      } else if (type === 'delete' && word.length && !word.some(i => changed.has(i))) {
+        kept += word.reduce((sum, i) => sum + counts[i] - 1, 1);
+      }
+      word = [];
+    };
+    pieces.forEach((piece, i) => {
+      if (piece.type !== 'equal' && piece.type !== type) return;
+      if (!counts[i] && word.length && !hyphen && piece.text === '-') {
+        hyphen = true;
+        return;
+      }
+      if (!hyphen || !counts[i]) close();
+      if (counts[i]) word.push(i);
+      hyphen = false;
+    });
+    close();
   }
-  return { kept: words.equal, gone: words.delete, came: words.insert, places };
+  let places = 0, inside = false;
+  pieces.forEach((piece, i) => {
+    if (!counts[i]) return;
+    const change = piece.type !== 'equal' || changed.has(i);
+    if (change && !inside) places++;
+    inside = change;
+  });
+  return { kept, gone: words.delete, came: words.insert, places };
 }
 
 function replaced(pieces) {
@@ -63,6 +88,7 @@ const side = (pieces, without) => pieces.filter(({ type }) => type !== without).
 function joined(pieces) {
   const out = [];
   let run = [];
+  const add = some => { for (const piece of some) out.push(piece); };       // spread, a long text is too many arguments
   const close = () => {
     let end = run.length;
     while (end && run[end - 1].type === 'equal') end--;
@@ -70,9 +96,9 @@ function joined(pieces) {
     if (['delete', 'insert'].every(type => changes.some(piece => piece.type === type))) {
       out.push({ type: 'delete', text: side(changes, 'insert') }, { type: 'insert', text: side(changes, 'delete') });
     } else {
-      out.push(...changes);
+      add(changes);
     }
-    out.push(...run.slice(end));
+    add(run.slice(end));
     run = [];
   };
   for (const piece of pieces) {
@@ -100,7 +126,8 @@ function bySentence(pieces) {
     // As many sentences on both sides, though the words kept do not meet where they start: each against its own.
     const close = () => {
       if (was.length > 1 && was.length === now.length) {
-        groups.splice(-1, 1, ...was.map((text, k) => ({ compared: wordDiff(text, now[k]) })));
+        groups.pop();
+        was.forEach((text, k) => groups.push({ compared: wordDiff(text, now[k]) }));
       }
       was = [];
       now = [];
@@ -176,7 +203,7 @@ export function wordDiff(old, replacement) {
       pieces.push({ type: 'insert', text: after[j++] });
     }
   }
-  pieces.push(...oldTokens.slice(oldEnd).map(text => ({ type: 'equal', text })));
+  for (const text of oldTokens.slice(oldEnd)) pieces.push({ type: 'equal', text });
   const ops = [];
   for (const { type, text } of bySentence(pieces)) {
     if (!text) continue;

@@ -63,7 +63,8 @@ public enum WordDiff {
             var gone = part.filter { $0.kind != .added }.map(\.text)
             var came = part.filter { $0.kind != .removed }.map(\.text)
             var space = ""
-            if let last = gone.last, last == came.last, last.allSatisfy(\.isWhitespace) {
+            if let last = gone.last, let other = came.last, last.utf8.elementsEqual(other.utf8),        // == takes some spaces for others
+               last.allSatisfy(\.isWhitespace) {
                 space = last
                 gone.removeLast()
                 came.removeLast()
@@ -135,21 +136,48 @@ public enum WordDiff {
         return gone <= 2 && came <= 2 || (gone == 0 || came == 0) && places == 1
     }
 
-    /// How many words stay, went and came, and in how many places, with words kept between them.
-    private static func counted(_ pieces: ArraySlice<(kind: Kind, text: String)>)
+    /// How many words stay, went and came, and in how many places, with words kept between them. Words joined by hyphens
+    /// are one, and one that changed in part has changed.
+    private static func counted(_ slice: ArraySlice<(kind: Kind, text: String)>)
         -> (kept: Int, gone: Int, came: Int, places: Int) {
-        var kept = 0, gone = 0, came = 0, places = 0
-        var inside = false
-        for piece in pieces {
-            let count = word.numberOfMatches(in: piece.text, range: NSRange(piece.text.startIndex..., in: piece.text))
-            if count == 0 { continue }
-            switch piece.kind {
-            case .same: kept += count
-            case .removed: gone += count
-            case .added: came += count
+        let pieces = Array(slice)
+        let counts = pieces.map { compound.numberOfMatches(in: $0.text, range: NSRange($0.text.startIndex..., in: $0.text)) }
+        var changed: Set<Int> = []
+        var kept = 0
+        func side(_ kind: Kind) -> Int {
+            var total = 0
+            var word: [Int] = []
+            var hyphen = false
+            func close() {
+                if word.isEmpty { return }
+                let count = word.reduce(1) { $0 + counts[$1] - 1 }
+                if word.contains(where: { pieces[$0].kind == kind }) {
+                    total += count
+                    changed.formUnion(word)
+                } else if kind == .removed, changed.isDisjoint(with: word) {
+                    kept += count
+                }
+                word = []
             }
-            if piece.kind != .same, !inside { places += 1 }
-            inside = piece.kind != .same
+            for (index, piece) in pieces.enumerated() where piece.kind == .same || piece.kind == kind {
+                if counts[index] == 0, !word.isEmpty, !hyphen, piece.text == "-" {
+                    hyphen = true
+                    continue
+                }
+                if !hyphen || counts[index] == 0 { close() }
+                if counts[index] > 0 { word.append(index) }
+                hyphen = false
+            }
+            close()
+            return total
+        }
+        let came = side(.added), gone = side(.removed)          // the text after first: what it changes is not kept
+        var places = 0
+        var inside = false
+        for (index, piece) in pieces.enumerated() where counts[index] > 0 {
+            let change = piece.kind != .same || changed.contains(index)
+            if change, !inside { places += 1 }
+            inside = change
         }
         return (kept, gone, came, places)
     }
@@ -205,7 +233,8 @@ public enum WordDiff {
         return starts
     }
 
-    private static let word = try! NSRegularExpression(pattern: #"[\p{L}\p{N}_\u0300-\u036f]+"#)
+    private static let compound = try! NSRegularExpression(
+        pattern: #"[\p{L}\p{N}_\u0300-\u036f]+(?:-[\p{L}\p{N}_\u0300-\u036f]+)*"#)
     private static let line = try! NSRegularExpression(pattern: #"\n\s*"#)
     private static let sentenceEnd = try! NSRegularExpression(
         pattern: #"([^\s.!?…]{0,12})(?<![.!?…])([.!?…]+)(?:[)\]"'»”’*_~`]|\[\^[^\]\s]{1,60}\])*\s+"#)

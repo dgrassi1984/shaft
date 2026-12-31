@@ -491,6 +491,21 @@ test('a suggestion is drawn by the cases the server and the apps are held to', a
   assert.deepEqual(wordDiff(long('rye'), long('oats')).map(({ type }) => type), ['equal', 'delete', 'insert', 'equal']);
 });
 
+test('bug: a hundred thousand words at once were too many arguments', async () => {
+  const { wordDiff } = await import('../src/word-diff.js');
+  const many = 'rye '.repeat(150_000);
+  for (const [old, replacement, types] of [
+    ['A b.', `A ${many}b.`, ['equal', 'insert', 'equal']],
+    [`A ${many}b.`, 'A b.', ['equal', 'delete', 'equal']],
+    [`red ${many}`, `blue ${many}`, ['delete', 'insert', 'equal']],
+  ]) {
+    const shown = wordDiff(old, replacement);
+    assert.deepEqual(shown.map(({ type }) => type), types);
+    assert.ok(shown.filter(({ type }) => type !== 'insert').map(({ text }) => text).join('') === old);
+    assert.ok(shown.filter(({ type }) => type !== 'delete').map(({ text }) => text).join('') === replacement);
+  }
+});
+
 test('bug: a sentence mostly rewritten was drawn word by word; it is one suggestion still', () => {
   const kept = 'The garden is quiet.', old = 'The **bakery** sells rye bread and oat cakes to the village.';
   const markdown = `${kept} ${old} The gate is red.`;
