@@ -938,9 +938,10 @@ supply the delivery facts. Set `SHAFT_WORK_MODEL=none` to turn the model calls o
 ### Messages a page proposed
 
 A message an artifact's page proposed and the operator sent (`supervisor/page_message.py`) is a request, never his own
-words, since a page can hold text from the web. A reply to it alone opens none of his browser tabs, sends no Google Chat
+words, since a page can hold text from the web. A reply to it opens none of his browser tabs, sends no Google Chat
 draft and records no standing order; what a page wrote is left out wherever his words are looked for
-(`superseded.is_his`). It has a reply of its own, so that nothing he wrote before stands beside it. The app shows the exact
+(`superseded.is_his`). It has a reply of its own: nothing he wrote before stands beside it, and what he writes meanwhile
+waits for the next reply. The app shows the exact
 text outside the page before anything is sent, and only his Send delivers it.
 
 ### Conversation order checks

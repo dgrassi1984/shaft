@@ -2075,7 +2075,7 @@ state is not what he saw, nothing sent; `409 refused` for an empty or too long t
 
 The instance reads it as a request to work on that a page wrote. It never counts as the operator's own words where those
 are needed (acting in his browser tabs, sending a Chat draft on his word, a standing order), and it has a reply of its own:
-sent while a reply runs, it waits for its end.
+sent while a reply runs, it waits for its end, and what he sends while it is answered waits too (`queued`).
 
 ### 10.8.2 `POST|GET /app/v1/artifacts/<n>/word`
 

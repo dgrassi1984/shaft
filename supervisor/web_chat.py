@@ -1468,6 +1468,13 @@ def _flush_queue(chat: dict, beside: list[dict] | None = None) -> bool:
     return True
 
 
+def _answers_page(chat: dict) -> bool:
+    """The reply running answers what a page proposed: nothing of the operator's joins it (page_message.py)."""
+    if chat.get("state") != "replying":
+        return False
+    return any(t.get("page") for t in itertools.takewhile(lambda t: t["role"] != "assistant", reversed(chat["turns"])))
+
+
 def _on_model(turns: list[dict]) -> dict:
     """The reply's `model`: what the messages it answers were sent with ({} for the instance's own)."""
     sel = next((t["model"] for t in reversed(turns) if t.get("model")), None)
@@ -1802,6 +1809,7 @@ REACTION_ONLY_TEXT = "[I answered with a reaction on your message, no words]"
 # Who wrote an item of a conversation (dialogue's senders): its kind — never its name, which an instance chooses (one
 # may be called "setup") — and the name it goes by.
 OPERATOR, SETUP, INSTANCE = "operator", "setup", "instance"   # SETUP: the hidden opening, on the operator's behalf
+PAGE = "page"                # what an artifact's page wrote and the operator sent (page_message.py)
 
 
 def dialogue(chat: dict, history: list[dict] | None = None, *, senders: bool = False) -> list[tuple]:
@@ -1810,8 +1818,8 @@ def dialogue(chat: dict, history: list[dict] | None = None, *, senders: bool = F
     from a cycle (assistant) and the operator's notes for the next cycle (user), each saying so. What a reply's API call
     and read_thread both read, so the thread never has two voices (2026-11-10: a cycle's answer sent at 21:15
     that the replies after it never knew about). `senders`: (ts, role, text, sender) — sender {"kind", "name"}: kind
-    OPERATOR, SETUP (the hidden opening: a user message to the API, but not the operator's) or INSTANCE (name: the
-    instance's); read_thread says who wrote each line by its kind."""
+    OPERATOR, SETUP (the hidden opening: a user message to the API, but not the operator's), PAGE (name: the artifact's
+    slug) or INSTANCE (name: the instance's); read_thread says who wrote each line by its kind."""
     return [(ts, role, text, who) if senders else (ts, role, text) for ts, role, text, _, who in _dialogue(chat, history)]
 
 
@@ -1820,7 +1828,8 @@ def _sender(kind: str, name: str = "") -> dict:
 
 
 def _turn_sender(name: str, t: dict) -> dict:
-    return _sender(INSTANCE, name) if t["role"] != "user" else _sender(SETUP) if t.get("hidden") else _sender(OPERATOR)
+    return _sender(INSTANCE, name) if t["role"] != "user" else _sender(SETUP) if t.get("hidden") else (
+        _sender(PAGE, t["page"]["slug"]) if t.get("page") else _sender(OPERATOR))
 
 
 def _valid_spoken(turn: dict) -> dict | None:
@@ -1995,7 +2004,8 @@ def thread_mark(chat: dict, history: list[dict] | None = None) -> tuple[int, str
     """What the operator has written in the thread so far — (how many, the newest one's time): its turns and the notes
     for the next cycle routed into it. read_thread records it; a send_message into the thread needs it unchanged, so
     an answer from a cycle is written knowing what was said since (broker._conversation_target)."""
-    said = [ts for ts, _, _, who in dialogue(chat, history, senders=True) if who["kind"] == OPERATOR]  # never setup's
+    said = [ts for ts, _, _, who in dialogue(chat, history, senders=True)
+            if who["kind"] in (OPERATOR, PAGE)]                                                # never setup's
     return len(said), max(said, default="")
 
 
@@ -3644,13 +3654,15 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
     # A reply keeps the model it started with: a message sent for another waits for a reply of its own. A document
     # comment or a saved document (no words, no files) is never "the next message" of a one-message pick, and joins the
     # reply running, whatever its model.
+    # What he writes while it answers a page waits too: heard by that reply, his words would stand for the page's.
     comment = bool(comment_block or comments) or not (text or files)
     with _lock(cid):
         chat = load(cid)
         picked = (None if comment else chat.get("model_once") or again) or chat.get("model")
         other = (not comment and chat["state"] == "replying"
                  and chatmodel.key(picked) != chatmodel.key(chat["reply"].get("model")))
-    if queued or stopping or other:                  # #70: kept raw; edits and notices go with it when it is sent
+        behind_page = not comment and _answers_page(chat)
+    if queued or stopping or other or behind_page:                  # #70: kept raw; edits and notices go with it when it is sent
         with _lock(cid):
             chat = load(cid)
             if chat["state"] == "replying":

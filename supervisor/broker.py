@@ -3215,13 +3215,14 @@ class Broker:
             # Each line names who wrote it: the setup's opening of a new instance is not the operator's.
             lines = [f"operator ({ts}): {text}" if who["kind"] == web_chat.OPERATOR else
                      f"setup, on the operator's behalf ({ts}): {text}" if who["kind"] == web_chat.SETUP else
+                     f"page {who['name']}, sent by the operator ({ts}): {text}" if who["kind"] == web_chat.PAGE else
                      f"{who['name']} ({ts}): " + (text if len(text) <= READ_THREAD_ITEM_CHARS else
                                                 text[:READ_THREAD_ITEM_CHARS]
                                                 + f" … [{len(text) - READ_THREAD_ITEM_CHARS} more characters cut]")
                      + (f" [{who['id']}]" if who.get("id") else "")          # what record(kind="receipts") takes
                      for ts, role, text, who in items]
             out = "\n\n".join(lines)
-            said = [k for k, (_, _, _, who) in enumerate(items) if who["kind"] == web_chat.OPERATOR]
+            said = [k for k, (_, _, _, who) in enumerate(items) if who["kind"] in (web_chat.OPERATOR, web_chat.PAGE)]
             keep = len("\n\n".join(lines[said[-1]:])) if said else 0
             block = pinned_cards.prompt_block(self.name, chat["id"])
             self.thread_reads[chat["id"]] = web_chat.thread_mark(chat, history)
@@ -3613,27 +3614,24 @@ class Broker:
         # A message this reply answers can sit before the last answer in the store (one that answer did not hear).
         answered = (chat["reply"].get("asked") or [])
 
-        own = [t for i, t in enumerate(turns) if i >= clear and superseded.is_his(t)
-               and (i > last or (i in answered and t.get("after") == last)) and superseded.lines(t["shown"], False)]
+        now = [t for i, t in enumerate(turns) if i >= clear and (i > last or (i in answered and t.get("after") == last))]
+        # A reply to what a page proposed rests on no words of his, even ones that reached it (page_message.py).
+        own = [] if any(t.get("page") for t in now) else [
+            t for t in now if superseded.is_his(t) and superseded.lines(t["shown"], False)]
         if require_words and not own:
             raise PermissionError("the operator has written no words of his own in this reply")
         return cid, chat, own
 
     def _only_a_page_asked(self) -> bool:
-        """This reply answers a message a page proposed, and the operator has written nothing beside it: no permission
-        that rests on his asking holds (page_message.py)."""
+        """This reply answers a message a page proposed: no permission that rests on the operator's asking holds
+        (page_message.py), whatever else he writes meanwhile: that waits for a reply of its own (web_chat._send)."""
         from . import web_chat
         if not self.talk_id or not (cid := self._own_thread()):
             return False
         chat = web_chat.load(cid)
         turns = (chat or {}).get("turns") or []
         last = max((i for i, t in enumerate(turns) if t["role"] == "assistant"), default=-1)
-        if not any(t.get("page") for t in turns[last + 1:]):
-            return False
-        try:
-            return not self._request_turns("this")[2]
-        except PermissionError:
-            return True
+        return any(t.get("page") for t in turns[last + 1:])
 
     def _request_context(self, chat, since):
         from . import superseded
