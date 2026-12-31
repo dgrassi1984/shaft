@@ -3,6 +3,7 @@ instance. Against fakes: OpenRouter's model list behind vision.urlopen, the clou
 from __future__ import annotations
 
 import base64
+import io
 import json
 import os
 import shutil
@@ -23,13 +24,19 @@ from supervisor import battery, broker, cloudllm, core, metrics, modelcall, runn
 TEMPLATE = Path(__file__).resolve().parents[2] / "template"
 
 
-def png(width: int, height: int, rgb=(200, 30, 30)) -> bytes:
-    """A solid-colour PNG, written by hand (no imaging library here)."""
-    row = b"\x00" + bytes(rgb) * width
-    chunk = lambda kind, data: (struct.pack(">I", len(data)) + kind + data  # noqa: E731
-                                + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(row * height, 1)) + chunk(b"IEND", b""))
+def png_chunk(kind: bytes, data: bytes) -> bytes:
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+
+def png(width: int, height: int, rgb=(200, 30, 30), *, corners=None) -> bytes:
+    """A solid-colour or quadrant PNG, written by hand (no imaging library here)."""
+    tl, tr, bl, br = corners if corners else (rgb,) * 4
+    half = width // 2
+    top = b"\0" + bytes(tl) * half + bytes(tr) * (width - half)
+    bottom = b"\0" + bytes(bl) * half + bytes(br) * (width - half)
+    rows = top * (height // 2) + bottom * (height - height // 2)
+    return (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + png_chunk(b"IDAT", zlib.compress(rows, 1)) + png_chunk(b"IEND", b""))
 
 
 def image_part(data: bytes, media: str = "image/png") -> dict:
@@ -173,6 +180,109 @@ class PrepareTest(Case):
         self.assertNotIn("base64", (root / "broker.log").read_text())
 
 
+class CropTest(Case):
+    colours = ((255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0))
+
+    def bitmap(self, media, data):
+        source = self.sup / ("image.jpg" if media == "image/jpeg" else "image.png")
+        source.write_bytes(data)
+        out = self.sup / "image.bmp"
+        r = vision._sips("-s", "format", "bmp", str(source), "--out", str(out))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        bmp = out.read_bytes()
+        offset, = struct.unpack_from("<I", bmp, 10)
+        w, h, _, depth = struct.unpack_from("<iiHH", bmp, 18)
+        self.assertIn(depth, (24, 32))
+        stride = (w * (depth // 8) + 3) & ~3
+
+        def pixel(x, y):
+            row = h - 1 - y if h > 0 else y
+            i = offset + row * stride + x * (depth // 8)
+            return tuple(bmp[i:i + 3][::-1])
+        return w, abs(h), pixel
+
+    def check_orientation_crops(self, orientations):
+        source, jpeg = self.sup / "source.png", self.sup / "source.jpg"
+        source.write_bytes(png(100, 80, corners=self.colours))
+        r = vision._sips("-s", "format", "jpeg", "-s", "formatOptions", "best", str(source), "--out", str(jpeg))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        raw = jpeg.read_bytes()
+        i = raw.index(b"\xff\xe1")
+        tail = i + 2 + int.from_bytes(raw[i + 2:i + 4], "big")
+        upright = ((0, 1, 2, 3), (1, 0, 3, 2), (3, 2, 1, 0), (2, 3, 0, 1),
+                   (0, 2, 1, 3), (2, 0, 3, 1), (3, 1, 2, 0), (1, 3, 0, 2))
+        for orientation in orientations:
+            order = upright[orientation - 1]
+            exif = b"Exif\0\0" + struct.pack(">2sHIHHHIII", b"MM", 42, 8, 1, 274, 3, 1, orientation << 16, 0)
+            tagged = raw[:i] + b"\xff\xe1" + struct.pack(">H", len(exif) + 2) + exif + raw[tail:]
+            with self.subTest(orientation=orientation):
+                for zone, expected in (([0.2, 0.2, 0.6, 0.6], order), ([0, 0, 0.2, 0.2], (order[0],) * 4)):
+                    media, data = vision.prepare_bytes(tagged, zone=zone)
+                    w, h, pixel = self.bitmap(media, data)
+                    self.assertEqual(vision._neutralize_orientation(data, media)[0], 1)
+                    for (x, y), colour in zip(((2, 2), (w - 3, 2), (2, h - 3), (w - 3, h - 3)), expected):
+                        self.assertTrue(all(abs(a - b) < 12 for a, b in zip(pixel(x, y), self.colours[colour])),
+                                        (zone, x, y, pixel(x, y), self.colours[colour]))
+
+    def test_crop_maps_unrotated_and_180_degree_exif_orientations(self):
+        self.check_orientation_crops(range(1, 5))
+
+    def test_crop_maps_exif_orientations_with_swapped_width_and_height(self):
+        self.check_orientation_crops(range(5, 9))
+
+    def test_crop_at_zero_zero_uses_the_corner_and_clamps_its_margin(self):
+        raw = png(100, 100, corners=self.colours)
+        for zone, size, colour in (([0, 0, 0.47, 0.47], (50, 50), 0),
+                                   ([-0.1, -0.1, 0.3, 0.3], (23, 23), 0),
+                                   ([0.8, 0.8, 0.3, 0.3], (23, 23), 3),
+                                   ([0, 0.8, 0.2, 0.3], (23, 23), 2),
+                                   ([0.8, 0, 0.3, 0.2], (23, 23), 1)):
+            with self.subTest(zone=zone):
+                w, h, pixel = self.bitmap(*vision.prepare_bytes(raw, zone=zone))
+                self.assertEqual((w, h), size)
+                self.assertEqual(pixel(0, 0), self.colours[colour])
+                self.assertEqual(pixel(w - 1, h - 1), self.colours[colour])
+
+    def test_crop_uses_png_exif_even_when_sips_does_not_report_orientation(self):
+        raw = png(100, 80, corners=self.colours)
+        exif = struct.pack("<2sHIHHHIII", b"II", 42, 8, 1, 274, 3, 1, 6, 0)
+        raw = raw[:33] + png_chunk(b"eXIf", exif) + raw[33:]
+        w, h, pixel = self.bitmap(*vision.prepare_bytes(raw, zone=[0, 0, 0.2, 0.2]))
+        self.assertEqual((w, h), (19, 23))
+        self.assertEqual(pixel(2, 2), self.colours[2])
+
+    def test_bad_zones_are_refused_before_sips(self):
+        raw = png(100, 80)
+        with mock.patch.object(vision, "_sips") as sips:
+            for zone in ([], True, [0, 0, 0], [0, 0, 1, True], [0, 0, float("inf"), 1], [float("nan"), 0, 1, 1],
+                         [0, 0, 1, "1"], [0, 0, 0, 1], [0, 0, 1, -1], [1, 0, 1, 1], [-1, 0, 1, 1]):
+                with self.subTest(zone=zone), self.assertRaisesRegex(vision.VisionError, "zone must"):
+                    vision.prepare_bytes(raw, zone=zone)
+            sips.assert_not_called()
+
+    def test_large_crop_is_downscaled_and_small_crop_is_not_upscaled(self):
+        raw = png(3200, 2000)
+        for zone, expected_media, expected_edge in (([0, 0, 0.6, 0.6], "image/jpeg", vision.MAX_EDGE),
+                                                    ([0, 0, 0.02, 0.02], "image/png", 160)):
+            media, data = vision.prepare_bytes(raw, zone=zone)
+            self.assertEqual(media, expected_media)
+            self.assertEqual(max(self.bitmap(media, data)[:2]), expected_edge)
+        w, h, _ = self.bitmap(*vision.prepare_bytes(png(100, 100), zone=[0.99, 0.99, 0.001, 0.001]))
+        self.assertEqual((w, h), (16, 16))
+
+    def test_zone_is_applied_and_removed_before_provider_dispatch(self):
+        raw = png(100, 80, corners=self.colours)
+        for model in ("claude-opus-5-5", "openrouter/xiaomi/mimo-v2.6-pro", "codex/gpt-6-astra",
+                      "claudecode/opus", "grok/grok-4", "antigravity/gemini"):
+            part = {**image_part(raw), "shaft_zone": [0.8, 0, 0.2, 0.2]}
+            body = {"model": model, "messages": [{"role": "user", "content": [part]}]}
+            sent, = vision.prepare(body)["messages"][0]["content"]
+            self.assertEqual(set(sent), {"type", "image_url"})
+            w, h, pixel = self.bitmap(*vision.split_data_url(sent["image_url"]["url"]))
+            self.assertEqual((w, h), (23, 19))
+            self.assertEqual(pixel(0, 0), self.colours[1])
+
+
 class DescribeTest(Case):
     def setUp(self):
         super().setUp()
@@ -254,7 +364,7 @@ class DescribeTest(Case):
         self.assertTrue(all(r["ok"] for r in results[:-1]))
         self.assertIn("at most 10 describe_image calls per run", results[-1]["error"])
 
-    def test_replay_pair_shares_one_description(self):
+    def test_replay_pair_shares_descriptions_only_for_the_same_zone(self):
         cache, lock = {}, threading.Lock()
 
         def replay():
@@ -270,6 +380,53 @@ class DescribeTest(Case):
                          b.call("describe_image", {"path": "a/p.png"})["result"])
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(self.billed[0][0], "example@trial:t")
+
+        def look(arm, zone):
+            result = arm.call("describe_image", {"path": "a/p.png", "zone": zone})
+            self.assertTrue(result["ok"], result)
+            return result["result"]
+
+        zone = [0, 0, 1, 1]
+        self.assertIn("a/p.png, zone 0,0,1,1", look(a, zone))
+        self.assertEqual(look(a, zone), look(b, zone))
+        self.assertEqual(len(self.calls), 2)
+        # Both regions clamp to the whole raster. The requested zone still distinguishes the shared reads.
+        self.assertIn("zone 0,0,0.99,0.99", look(b, [0, 0, 0.99, 0.99]))
+        self.assertEqual(len(self.calls), 3)
+        urls = [row["messages"][0]["content"][0]["image_url"]["url"] for _, row in self.calls]
+        self.assertEqual(urls[1], urls[2])
+
+    def test_describe_image_sends_the_crop_and_names_the_zone(self):
+        self.photo.write_bytes(png(100, 100, corners=CropTest.colours))
+        rel = self.photo.relative_to(self.root).as_posix()
+        b = self.broker()
+        result = b.call("describe_image", {"path": rel, "zone": [0.8, 0, 0.2, 0.2]})
+        self.assertTrue(result["ok"], result)
+        self.assertIn("photo-1.png, zone 0.8,0,0.2,0.2", result["result"])
+        part = self.calls[0][1]["messages"][0]["content"][0]
+        media, raw = vision.split_data_url(part["image_url"]["url"])
+        self.assertEqual(media, "image/png")
+        self.assertEqual(struct.unpack_from(">II", raw, 16), (23, 23))
+        result = b.call("describe_image", {"path": rel, "zone": [0, 0, True, 1]})
+        self.assertIn("four finite numbers", result["error"])
+        self.assertEqual(len(self.calls), 1)
+
+    def test_describe_image_cuts_the_zone_from_the_full_size_copy(self):
+        self.photo.write_bytes(png(100, 100))
+        full = self.photo.parent / "original" / self.photo.name
+        full.parent.mkdir()
+        full.write_bytes(png(1000, 1000))
+        rel = self.photo.relative_to(self.root).as_posix()
+        b = self.broker()
+        zone = [0.4, 0.4, 0.2, 0.2]
+        for args in ({}, {"zone": zone}):
+            self.assertTrue(b.call("describe_image", {"path": rel, **args})["ok"])
+        full.unlink()
+        full.symlink_to(self.root / "secrets" / "x.png")
+        self.assertTrue(b.call("describe_image", {"path": rel, "zone": zone})["ok"])
+        sizes = [struct.unpack_from(">II", vision.split_data_url(
+            row["messages"][0]["content"][0]["image_url"]["url"])[1], 16) for _, row in self.calls]
+        self.assertEqual(sizes, [(100, 100), (261, 261), (27, 27)])   # light, cut from the full size, cut from light
 
     def test_battery_has_no_image_tools(self):
         self.assertIn("describe_image", battery.EXAM_OFF)
@@ -358,12 +515,16 @@ class TemplateTest(unittest.TestCase):
     def test_only_newest_images_kept(self):
         part = lambda n: {"type": "image_url", "image_url": {"url": "data:x"}, "shaft_path": f"/r/p{n}.jpg"}  # noqa: E731
         msgs = [{"role": "user", "content": [{"type": "text", "text": f"m{i}"}, part(i)]} for i in range(6)]
+        zone = [0.4, 0.5, 0.2, 0.1]
+        msgs[0]["content"][1]["shaft_zone"] = msgs[2]["content"][1]["shaft_zone"] = zone
+        self.assertIn("[image: p0.jpg, zone 0.4,0.5,0.2,0.1]", self.images.text_of(msgs[0]["content"]))
         self.images.keep_newest(msgs)
         carried = [p["shaft_path"] for m in msgs for p in m["content"] if p["type"] == "image_url"]
         self.assertEqual(carried, [f"/r/p{i}.jpg" for i in range(2, 6)])
-        self.assertIn("image shown earlier, no longer in view: p0.jpg", msgs[0]["content"][1]["text"])
+        self.assertIn("image shown earlier, no longer in view: p0.jpg, zone 0.4,0.5,0.2,0.1", msgs[0]["content"][1]["text"])
         sent = self.images.for_model(msgs)
         self.assertFalse([p for m in sent for p in m["content"] if "shaft_path" in p])
+        self.assertEqual(sent[2]["content"][1]["shaft_zone"], zone)
 
     def test_view_image_confined_to_folder(self):
         self.env(True)
@@ -377,6 +538,11 @@ class TemplateTest(unittest.TestCase):
         for path in ("../x.png", "/etc/hosts.png", "secrets/k.png", "n.txt", "missing.png"):
             with self.subTest(path=path):
                 self.assertTrue(box.run("view_image", json.dumps({"path": path})).startswith("ERROR"))
+        self.assertEqual(len(box.shown), 1)
+        for zone in ([0, 0, False, 1], [1, 0, 1, 1], "[0, 0, 1, 1]"):
+            result = box.run("view_image", json.dumps({"path": "attachments/from-operator/20261016-091200/photo-7.jpg",
+                                                       "zone": zone}))
+            self.assertTrue(result.startswith("ERROR: ValueError: zone must"), result)
         self.assertEqual(len(box.shown), 1)
         self.env(False)
         self.assertNotIn("view_image", [t["function"]["name"] for t in self.tools.Toolbox(self.root).specs()])
@@ -403,6 +569,72 @@ class TemplateTest(unittest.TestCase):
         self.assertEqual([m["role"] for m in second[-2:]], ["tool", "user"])
         self.assertEqual(second[-1]["content"][1]["type"], "image_url")
         self.assertNotIn("data:", json.dumps(box.log))                      # the tool log keeps text only
+
+    def test_view_image_cuts_the_zone_from_the_full_size_copy(self):
+        self.env(True)
+        rel = Path("attachments/from-operator/20261016-091200/photo-7.jpg")
+        full = self.root / rel.parent / "original" / rel.name
+        full.parent.mkdir()
+        full.write_bytes(b"\xff\xd8\xff\xe0full size")
+        box = self.tools.Toolbox(self.root)
+        zone = [0.4, 0.4, 0.2, 0.2]
+        for args in ({}, {"zone": zone}):
+            self.assertIn("shown below", box.run("view_image", json.dumps({"path": str(rel), **args})))
+        full.unlink()
+        full.symlink_to(self.root / "secrets")
+        box.run("view_image", json.dumps({"path": str(rel), "zone": zone}))
+        self.assertEqual([p for p, _ in box.shown], [self.root / rel, full, self.root / rel])
+
+    def test_agent_sends_two_zones_of_the_same_image_in_one_step(self):
+        self.env(True)
+        from shaft import agent, loopguard
+        from shaft.llm import Reply
+
+        (self.root / "photo.png").write_bytes(png(100, 80, corners=CropTest.colours))
+        zones = ([0, 0, 0.2, 0.2], [0.8, 0, 0.2, 0.2])
+        calls = [{"id": f"c{i}", "name": "view_image", "arguments": json.dumps({"path": "photo.png", "zone": zone})}
+                 for i, zone in enumerate(zones)]
+        sent = []
+
+        def call(messages, tools=None):
+            sent.append(self.images.for_model(messages))
+            if len(sent) == 1:
+                reply = Reply(content="", max_tokens=10)
+                reply.tool_calls = calls
+                return reply
+            return Reply(content="Two regions.", max_tokens=10)
+
+        box = self.tools.Toolbox(self.root)
+        agent.run(None, [{"role": "user", "content": "Look at both corners."}], box, max_tokens=10, purpose="talk",
+                  max_steps=0, call=call, ledger=False)
+        messages = sent[1]
+        self.assertEqual([m["role"] for m in messages[-3:]], ["tool", "tool", "user"])
+        parts = messages[-1]["content"][1:]
+        self.assertEqual([p["shaft_zone"] for p in parts], list(zones))
+        self.assertTrue(all("shaft_path" not in p for p in parts))
+        body = vision.prepare({"model": "claude-opus-5-5", "messages": messages})
+        prepared = body["messages"][-1]["content"][1:]
+        self.assertTrue(all("shaft_zone" not in p for p in prepared))
+        self.assertNotEqual(prepared[0]["image_url"], prepared[1]["image_url"])
+        guard = loopguard.Guard(mode="on", rounds=1)
+        for c, entry in zip(calls, box.log):
+            self.assertEqual(guard.observe(c["name"], c["arguments"], entry["result"], 1, {}), "")
+        self.assertEqual(len(guard.seen), 2)
+
+    def test_direct_model_endpoint_receives_a_notice_instead_of_the_uncropped_zone(self):
+        from shaft.llm import Client
+
+        photo = self.root / "photo.png"
+        photo.write_bytes(png(100, 80))
+        messages = [self.images.image_message([(photo, (0, 0, 0.2, 0.2))])]
+        client = Client("https://example.com/v1", "example", "", 10, self.root / "usage.jsonl")
+        response = io.StringIO(json.dumps({"choices": [{"message": {"content": "Understood."}}]}))
+        with mock.patch("shaft.llm.urllib.request.urlopen", return_value=response) as send:
+            client.complete(messages, 10, "test")
+        parts = json.loads(send.call_args.args[0].data)["messages"][0]["content"]
+        self.assertIn("Use describe_image with zone", parts[1]["text"])
+        self.assertEqual(set(parts[1]), {"type", "text"})
+        self.assertIn("shaft_zone", messages[0]["content"][1])
 
 
 if __name__ == "__main__":

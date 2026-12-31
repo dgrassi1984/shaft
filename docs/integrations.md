@@ -910,11 +910,14 @@ also close or reopen work. A later record with something new brings it back. [Wo
 Instances can see images. There are two ways:
 - **Native.** If the instance's model accepts images, a photo you attach on Telegram reaches its model with your
   message, and its `view_image` tool shows it an image file in its folder (`attachments/`, `mail/`, `shared/<folder>/`).
-- **Described.** Every instance has the supervisor tool `describe_image(path, question)`. A vision model
+- **Described.** Every instance has the supervisor tool `describe_image(path, question, zone)`. A vision model
   (`SHAFT_DESCRIBE_MODEL`, default `claude-haiku-5-5`; any model the supervisor can call: Claude, OpenRouter, a priced
   `custom/` model or a `codex/` plan model) answers in text, marked as described rather than seen. This
   is how an instance whose model cannot see images (an instance on Bonsai) learns what is in one, and the cost counts
   toward its daily cloud cap. At most 10 calls per run.
+
+Both tools take an optional `zone` of `[x, y, width, height]` as fractions of the upright image, starting at its top
+left. The supervisor crops the original with a little margin before downscaling, so the instance can read finer detail.
 
 Which models see images is learned, not listed:
 - Claude models do. Codex, Grok, Claude, and Antigravity plan channels accept images through `planchannel.sees_images`.
