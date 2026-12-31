@@ -119,6 +119,7 @@ struct GroupContextSheet: View {
             }
         }
         .sheetFrame(minWidth: 560, minHeight: 560)
+        .staysThroughQuit()
         .task { await load() }
     }
 
@@ -499,6 +500,7 @@ struct DecisionSheet: View {
             }
         }
         .sheetFrame(minWidth: 440, minHeight: 300)
+        .staysThroughQuit()
     }
 
     private func confirm() {

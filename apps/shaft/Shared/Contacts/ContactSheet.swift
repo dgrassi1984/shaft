@@ -49,6 +49,7 @@ struct ContactSheet: View {
             }
         }
         .sheetFrame(minWidth: isDetail ? 480 : 360, minHeight: isDetail ? 600 : 380)
+        .staysThroughQuit()
     }
 
     /// A contact's details hold its pairing, topics, replies and settings: room for them on the Mac.

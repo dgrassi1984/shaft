@@ -207,6 +207,7 @@ struct RatingSheet: View {
             }
         }
         .sheetFrame(minWidth: 420, minHeight: showsNotNeeded ? 400 : 300)
+        .staysThroughQuit()
         .presentationDetents([.height(compactHeight), .large])
     }
 

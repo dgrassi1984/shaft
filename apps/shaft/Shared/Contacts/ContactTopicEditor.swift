@@ -98,6 +98,7 @@ struct ContactTopicEditor: View {
             }
         }
         .sheetFrame(minWidth: 360, minHeight: 400)
+        .staysThroughQuit()
         .interactiveDismissDisabled(store.busy)
         .sheet(item: $review) { document in
             if let id = route.topicID {

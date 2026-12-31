@@ -297,6 +297,7 @@ struct WorkScreen: View {
             if let name = item.instance {
                 InstanceSettingsView(store: instances.settings(name), services: instances.services,
                                      initialPane: item.knownKind == .login ? .keys : .access)
+                    .staysThroughQuit()
             }
         }
         .alert("Action failed", isPresented: Binding(
