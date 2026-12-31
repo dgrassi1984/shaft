@@ -368,6 +368,13 @@ says that nothing came. An answer that came while the instance was still working
 it is told that nothing arrived, or that SHAFT could not check. It never chases anyone: it prepares a draft and the
 operator sends it. `shaft waits <name>` lists the waits and `shaft waits <name> close wait-1` ends one.
 
+**Waiting for a Drive edit.** Use `source="drive"` and the file's `account/file-id` handle from `drive_search`.
+You can also name an editor with `person`. The Drive grant and `SHAFT_WATCH` must be on. SHAFT checks only files
+with open waits, normally once every five minutes and again at the deadline if needed. Comments and the operator's
+own edits do not count. An unnamed editor counts only when the wait names no person. Where Google permits it,
+SHAFT checks the revision history, so an edit can count even if the operator edited the file later. If Google
+withholds the history and the last edit was the operator's, the deadline message says it could not check.
+The wake includes the file name, editor, time and the `drive_read` call.
 
 Source: [mail grants and reads](../supervisor/mail.py).
 

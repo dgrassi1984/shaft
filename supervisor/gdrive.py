@@ -11,7 +11,7 @@ API = 'https://www.googleapis.com/drive/v3'
 FILE_RE = re.compile(r'^[A-Za-z0-9_-]{10,}$')
 FILE_FIELDS = ('id,name,mimeType,size,createdTime,modifiedTime,trashed,ownedByMe,'
                'owners(emailAddress,displayName),driveId,capabilities(canDownload),shortcutDetails(targetId),'
-               'lastModifyingUser(displayName,emailAddress)')
+               'lastModifyingUser(displayName,emailAddress,me)')
 GOOGLE_TYPE = 'application/vnd.google-apps.'
 SHORTCUT = GOOGLE_TYPE + 'shortcut'
 SEARCH_TYPES = {
