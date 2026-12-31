@@ -3331,7 +3331,8 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
             chat, said = _send(name, login, text, files, comment_block=comment_block, comments=comments, mid=mid,
                                voice=voice, cid=cid, looking=looking, manner=manner, surface=surface, unsure=unsure,
                                codes=codes,
-                               **({"pictures": pictures, "attachment_note": attachment_note} if pictures else {}),
+                               **({"pictures": pictures, "attachment_note": attachment_note}
+                                  if pictures or attachment_note else {}),
                                **({"resent": resent} if resent and resent["attachments"] else {}),
                                **({"again": again} if again else {}))
         except BaseException:
@@ -3352,7 +3353,7 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
 def queue(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: str = "",
           voice: bool = False, cid: str = "", *, looking=None, manner: dict | None = None,
           surface: dict | None = None, unsure: bool = False,
-          codes: dict[int, list[tuple[str, str, bool]]] | None = None) -> tuple[dict, str]:
+          codes: dict[int, list[tuple[str, str, bool]]] | None = None, attachment_note: str = "") -> tuple[dict, str]:
     """Keep a message for the next reply; an idle chat sends it now."""
     from . import messages
     with _inst_lock(name):
@@ -3360,13 +3361,15 @@ def queue(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid:
         if not chat or chat["state"] != "replying":
             return send(name, login, text, files, mid=mid, voice=voice, cid=cid, manner=manner,
                         surface=surface, unsure=unsure, codes=codes,
+                        **({"attachment_note": attachment_note} if attachment_note else {}),
                         **({"looking": looking} if looking is not None else {}))
         if messages.sent_mid(name, mid):
             return chat, f"already sent to {name} for its next cycle"
         if found := next((t for t in open_chats(name) if _in_chat(t, mid)), None):
             return found, f"already sent to {name}"
         return _send(name, login, text, files, mid=mid or secrets.token_hex(16), queued=True, voice=voice, cid=chat["id"],
-                     looking=looking, manner=manner, surface=surface, unsure=unsure, codes=codes)
+                     looking=looking, manner=manner, surface=surface, unsure=unsure, codes=codes,
+                     **({"attachment_note": attachment_note} if attachment_note else {}))
 
 
 def takes_back(row: dict) -> bool:
@@ -3601,7 +3604,8 @@ def requeue(name: str, mid: str, text: str, cid: str = "") -> str:
 
 
 def unqueue(name: str, mid: str, cid: str = "") -> str:
-    """Cancel a message queued for after the reply. Refused, saying so, when it has gone already (the reply ended)."""
+    """Cancel a message queued for after the reply, unless it has gone already or answers a photo card."""
+    from . import outbox
     with _inst_lock(name):
         chat = target(name, cid, writing=False)
         if chat:
@@ -3611,6 +3615,9 @@ def unqueue(name: str, mid: str, cid: str = "") -> str:
                     if _sent_in(chat, mid):
                         raise Refused(f"already sent: {name} has it now, so it can't be cancelled")
                     return "already cancelled"
+                if any(d["want"]["kind"] == "photo" and (d.get("return_attempt") or {}).get("mid") == mid
+                       for d in outbox.files(name)):
+                    raise Refused("This queued photo answers a request and can't be cancelled.")
                 chat["queued"] = [t for t in chat["queued"] if t.get("mid") != mid]
                 if pictures := turn.get("pictures"):       # a marked PDF, perhaps signed: nothing was sent, nothing stays
                     folder = Path(pictures[0]).parent
@@ -3642,7 +3649,8 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
     if files:
         try:
             atts, lines = messages.from_operator(name, files, "web", codes=codes,
-                                                 **({"pictures": pictures, "note": attachment_note} if pictures else {}))
+                                                 **({"pictures": pictures} if pictures else {}),
+                                                 **({"note": attachment_note} if attachment_note else {}))
         except ValueError as e:
             raise Refused(str(e)) from None
     if resent:

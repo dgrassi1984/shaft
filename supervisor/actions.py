@@ -73,6 +73,7 @@ OPERATOR_TOOLS = {
     'gchat_draft': 'reversible', 'whatsapp_draft': 'reversible', 'gchat_send': 'irreversible',
     # a proposed change to a Google Doc only puts a card in front of the operator, who applies it
     'gdoc_list': 'read', 'gdoc_read': 'read', 'gdoc_edit': 'reversible', 'ask_marks': 'reversible',
+    'ask_photo': 'reversible',
     'mail_drafts': 'read', 'mail_search': 'read', 'mail_read': 'read', 'mail_attachment': 'read',
     'calendar_events': 'read', 'calendar_event': 'read',
     'calendar_create': 'calendar', 'calendar_move': 'calendar', 'calendar_respond': 'staged',

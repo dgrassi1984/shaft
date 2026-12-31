@@ -743,14 +743,19 @@ Both have `multiple: false` and `detail: null` for every option. Answer with `pi
 `409 not_run` with "Not run: this card was too old." The instance redeems an approval with `action_approved`.
 Waiting and push previews link to the full card for approval.
 
-`file_request` is `{state, kind, purpose, note, name, page_count, pages, sha256, url_index, returned, signed, said}`.
-For `kind: "marks"`, `purpose` is `signature` or `notes`. Pages are one-based, sorted and unique. An empty list
+`file_request` has `{state, kind, purpose, note, name, returned, said}`. For `kind: "marks"` it also has
+`{page_count, pages, sha256, url_index, signed}`. Its `purpose` is `signature` or `notes`. Pages are one-based, sorted and unique. An empty list
 leaves the choice of pages to the operator. Open the attachment at `url_index: 0`. It is the stored copy of the
 request's PDF. The states are `pending`, `returned`, `declined`, `withdrawn` (a newer
-request for the same file in the same conversation) and `failed`. Only pending requests can be open. More kinds and
+request replaces it) and `failed`. Only pending requests can be open. More kinds and
 states may come: show an unknown kind as its `text`, and an unknown state as closed.
-`said` is null while pending. A return sets `returned` to an ISO timestamp and `signed` to a boolean. Both are null
-before a return.
+`said` and `returned` are null while pending. A return sets `returned` to an ISO timestamp. For `marks`, `signed`
+is null until the return sets it to a boolean.
+
+For `kind: "photo"`, `purpose` is the framing instruction shown over the camera, `note` is the reason, and
+`name` is empty. The card has no attachment. Its choices are Take photo and Not now. Send the photo with
+`/send` using the card's `sent.file` as `in_reply_to`. A new photo request replaces the pending request for
+the same conversation. Outside a conversation it replaces a pending request with the same purpose.
 
 `doc_edit` is `{state, account, title, note, url, changes: [{tab, before, after}], applied, said}`.
 `account` is the Google alias and `url` opens the document. `note` is the instance's reason and may be empty.
@@ -1106,7 +1111,7 @@ outcome still closes the card if the instance could not be told.
 Open threads receive a normal operator turn. From and ended threads receive an inbox reply for the next cycle,
 which wakes the instance. The question leaves the operator inbox and its `open` becomes false. Structured answers
 persist in `.supervisor/question-answers.json`, keyed by question file, under a lock with atomic replacement.
-For a file request (`file_request`), send the marked PDF through `/marked`. A `picked: [0]` answer to
+For a file request (`file_request`), send marked PDFs through `/marked` and photos through `/send`. A `picked: [0]` answer to
 `/answer` returns `409 not_sent` with instructions to open the card in the iPhone or iPad app.
 `picked: [1]` or words in `other` decline the request and tell the instance. A failed delivery leaves it open.
 
@@ -1178,6 +1183,13 @@ not the URL-encoded feed key. Native clients decode it optionally for older serv
 An accepted send with a valid `in_reply_to` marks that message read. Replies to a file also append evidence
 to `.supervisor/reply-links.jsonl`. Invalid and wrong-instance identities are ignored.
 
+To answer a pending photo request from this instance, set `in_reply_to` to its `sent.file` and send one or more
+images in `now` or `queue` mode. Typed and spoken sends both support empty text with images. The instance gets
+the request reference with the attachments. The response includes `answer` as on `/marked`. Retry with the
+same `mid` to get the same answer without sending twice. The card settles when the message is accepted,
+including when it is queued. A queued photo answer cannot be cancelled. Background sends, sends without
+files or with any non-image file, and new sends to closed cards follow the ordinary message path.
+
 A Reply card keeps its optional `in_reply_to` through draft and outbox persistence;
 `OutgoingMessage` sends the last card with an identity as multipart `in_reply_to`.
 The web Reply button carries the same raw identity. Telegram keeps each forwarded
@@ -1203,6 +1215,7 @@ These links have no grade, probation or reward consumers.
   |---|---|---|
   | `said` | str | what happened, for a status line: "sent to example", "example reads it at its next step", "queued — sent when this reply ends", "example answers this once its reply stops", "for example's next cycle, which this starts now", "already sent to example", " · answers its question" appended when it answered a quoted question |
   | `chat` | str or null | the chat it went into (null for `background`) |
+  | `answer` | object or absent | the structured answer when the send answers a photo request |
   | `file` | str or null | `background`: the inbox file (a `later` item's `file`); else null |
 
 - **Errors:** `400 bad_request` (no `mid`, a bad `mode`, `quotes` not a JSON list of those objects, a bad `voice`, `manner` without `voice=1`); `409 refused`

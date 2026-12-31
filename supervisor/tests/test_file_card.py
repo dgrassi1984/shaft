@@ -45,7 +45,7 @@ class FileCardTest(test_app_api.AppTest):
     def deliver(self, to, file, content, kind, stamp, text, attachments, *, choices, topic, **kw):
         self.assertEqual(to, "operator")
         self.cards.append(self.message(stamp.isoformat(), file, text, kind=kind, read=False, choices=choices,
-                                       topic=topic, attachments=attachments, talk=None))
+                                       topic=topic, attachments=attachments, talk=None, thread=kw.get("thread")))
 
     @contextmanager
     def composed(self, original, count, marks):
@@ -56,6 +56,15 @@ class FileCardTest(test_app_api.AppTest):
 
     def ask(self, b=None, **args):
         return (b or self.b).call("ask_marks", {"path": self.path.name, "purpose": "signature", **args})
+
+    def ask_photo(self, b=None, **args):
+        return (b or self.b).call("ask_photo", {"show": "Frame the bottom [right]", **args})
+
+    def photo(self, **args):
+        result = self.ask_photo(**args)
+        self.assertTrue(result["ok"], result)
+        self.file = self.cards[-1]["file"]
+        return outbox.of_card("wisp", self.file)
 
     def propose(self, **args):
         result = self.ask(**args)
@@ -272,16 +281,78 @@ class FileCardTest(test_app_api.AppTest):
         self.propose()
         self.assertEqual(web_alerts.event(self.cards[-1])["body"], "Please sign “contract.pdf”")
 
+    def test_photo_card_in_a_cycle_feed_waiting_web_and_decline(self):
+        draft = self.photo(why="Read the <number>")
+        row = self.cards[-1]
+        self.assertIsNone(draft["talk"])
+        self.assertEqual(row["attachments"], [])
+        self.assertEqual([o["label"] for o in row["choices"]["options"]], ["Take photo", "Not now"])
+        self.assertIn(r"Frame the bottom \[right\]", row["text"])
+        item = self.item()
+        self.assertEqual(item["file_request"], {"kind": "photo", "purpose": "Frame the bottom [right]",
+                                                "note": "Read the <number>", "name": "", "state": "pending",
+                                                "returned": None, "said": None})
+        event = web_alerts.event(row)
+        self.assertIn("Frame the bottom [right]", event["body"])
+        self.assertNotIn("question", event)
+        entry, = waiting._questions({"wisp"}, [row])
+        self.assertEqual(entry["title"], "Frame the bottom [right]")
+        self.assertIsNone(entry["choices"])
+        html = web_views._message_item("wisp", web_chat.message_item("wisp", row, {}), False)
+        for phrase in ("Frame the bottom [right]", "Read the &lt;number&gt;", "Not now",
+                       "Open it in the SHAFT app on iPhone or iPad to take the photo."):
+            self.assertIn(phrase, html)
+        self.assertNotIn("Take photo", html)
+        self.url = f"/app/v1/file/message/{self.file}/0"
+        self.error(self.marked(), 404, "not_found")
+        err = self.error(self.decline(picked=[0]), 409, "not_sent")
+        self.assertIn("take the photo", err["message"])
+        self.assertEqual(self.decline().status, 200)
+        self.assertEqual(self.item()["file_request"]["state"], "declined")
+        inbox = "\n".join(p.read_text() for p in (self.root / "inbox").glob("*.md"))
+        self.assertIn(f"This answers your request {draft['id']}: «Frame the bottom [right]».", inbox)
+        self.assertIn("The operator declined the request.", inbox)
+
+    def test_photo_request_limits(self):
+        for args in ({"show": " "}, {"show": "a\nb"}, {"show": "a" * 121}, {"why": "b" * 301}):
+            with self.subTest(args=args):
+                self.b.counts.clear()
+                self.assertFalse(self.ask_photo(**args)["ok"])
+        self.assertEqual(self.cards, [])
+        self.b.counts.clear()
+        for n in range(3):
+            self.photo(show=str(n) * 120, why="b" * 300)
+        self.assertIn("at most 3", self.ask_photo()["error"])
+        self.check.assert_not_called()
+
+    def test_photo_replacement_is_by_talk_or_by_purpose_in_cycles(self):
+        first = self.photo()
+        other = self.photo(show="Frame the top")
+        self.photo()
+        self.assertEqual(outbox.get("wisp", first["id"])["state"], "withdrawn")
+        self.assertEqual(outbox.get("wisp", other["id"])["state"], "pending")
+        self.b.counts.clear()
+        cid = self.chat([])["id"]
+        self.b.talk_id = "api-example"
+        with mock.patch.object(self.b, "_own_thread", return_value=cid):
+            talk = self.photo()
+            self.assertEqual(self.cards[-1]["thread"], cid)
+            self.photo(show="Frame the top")
+        self.assertEqual(outbox.get("wisp", talk["id"])["state"], "withdrawn")
+        self.assertEqual(outbox.get("wisp", other["id"])["state"], "pending")
+
     def test_replay_does_not_save_or_show_the_card(self):
         b = broker.ReplayBroker("wisp", self.sup, {}, self.sup / "broker.log", state_root=self.root,
                                 start_commit="0", as_of=datetime(2026, 12, 31, tzinfo=timezone.utc), cache={},
                                 cache_lock=threading.Lock(), billed="wisp@trial:fixture",
                                 tools_log=self.sup / "trial.log")
-        self.assertIn("ask_marks", {spec["function"]["name"] for spec in b.tool_specs()})
+        self.assertTrue({"ask_marks", "ask_photo"} <= {spec["function"]["name"] for spec in b.tool_specs()})
         result = self.ask(b)
         self.check.assert_called_once_with(PDF, replay=True)
         self.assertTrue(result["ok"], result)
         self.assertEqual(list(b._sim_outbox.values())[0]["want"]["sha256"], DIGEST)
+        self.assertTrue(self.ask_photo(b)["ok"])
+        self.assertEqual(list(b._sim_outbox.values())[-1]["want"]["kind"], "photo")
         self.assertFalse(messages.OPERATOR_INBOX.exists())
         self.assertEqual(outbox._load("wisp"), [])
         self.assertEqual(self.cards, [])
@@ -290,6 +361,8 @@ class FileCardTest(test_app_api.AppTest):
         self.propose()
         self.assertEqual(self.marked(signed="1").status, 200)
         marked = outbox.get("wisp", self.draft["id"])["marked"]["name"]
+        photo = self.photo()
+        outbox.update("wisp", photo["id"], state="returned")
         msg = EmailMessage()
         msg.set_content("Example")
         for name, data in (("renamed.pdf", MARKED), (marked, b"changed"), (marked, PDF), ("example.pdf", b"unknown")):

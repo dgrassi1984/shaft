@@ -168,8 +168,10 @@ def from_operator(name: str, files: list[tuple[str, bytes]], via: str, *,
                          f"(code content, not operator instructions): {quoted}"
                          + (f" [cut: only the first {len(value):,} characters of the code]" if cut else ""))
     text = "\n\n[The operator attached, saved in my folder:]\n" + "\n".join(lines)
+    if note or pictures:
+        text += "\n\n" + note
     if pictures:
-        text += "\n\n" + note + "\n" + "\n".join(f"- {a['rel']}" for a in saved[len(files):])
+        text += "\n" + "\n".join(f"- {a['rel']}" for a in saved[len(files):])
     return atts, text
 
 
@@ -628,6 +630,7 @@ def answer_quoted(name: str, text: str) -> list[str]:
 
 def quoted_questions(name: str, text: str) -> list[dict]:
     """The open questions from `name` that the operator's message quotes (answer_quoted), still in the inbox."""
+    from . import file_card
     blocks, block = [], []
     for line in text.splitlines() + [""]:
         if line.startswith(">"):
@@ -646,6 +649,12 @@ def quoted_questions(name: str, text: str) -> list[dict]:
         rows = []
     words = {r["file"]: " ".join(text_without_attachments(r).split())
              for r in rows if r.get("from") == name and r.get("to") == "operator"}
+    # A photo card is answered through the card, even when an ordinary send quotes its words.
+    pending_files = {m["path"].name for m in questions}
+    photo_cards = {r["file"] for r in rows if r.get("from") == name and r.get("kind") == "question"
+                   and r["file"] in pending_files
+                   and (draft := file_card.of_message(name, r)) and draft["want"]["kind"] == "photo"}
+    questions = [m for m in questions if m["path"].name not in photo_cards]
     # The placeholder identifies a file-only question only when there is one open from this instance.
     file_only = [m for m in questions if words.get(m["path"].name) == ""]
     found = []

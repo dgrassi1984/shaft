@@ -36,6 +36,7 @@ TOOL_SOURCES = {
     "web_search": ("web",), "fetch_page": ("web",), "http_request": ("web",), "browse": ("web",),
     "drive_search": ("drive",), "drive_read": ("drive",), "drive_download": ("drive",),
     "ask_marks": ("operator",),
+    "ask_photo": ("operator",),
     "gdoc_list": ("drive",), "gdoc_read": ("drive",), "gdoc_edit": ("drive",),
     "gchat_search": ("gchat",), "gchat_read": ("gchat",), "gchat_download": ("gchat",),
     "messenger_search": ("messenger",), "messenger_read": ("messenger",), "messenger_download": ("messenger",),

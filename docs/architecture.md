@@ -89,6 +89,11 @@ bytes on a question card. `app_api._file_answer` delivers the marked copy live b
 the question answer lock. A retry of the same message ID can finish settling a delivered reply.
 `mail_card.shown` uses `file_card.signed_copy` to recognize signed attachments by their bytes.
 
+`Broker._ask_photo` uses `file_card.propose_photo` to put the framing instruction and reason on a question
+card. `app_api._send` recognizes an image-only attachment set addressed to that card by file. It uses
+`app_api._file_answer` to settle the card after the chat accepts the message. The instance sees the request
+reference in the attachment note.
+
 `supervisor/ssh.py` stores SSH host grants and keys, runs commands and copies files, and logs runs.
 `supervisor/ssh_card.py` shows approval cards and issues one-use approvals. `Broker._ssh_approved` claims an approval
 before it runs the request.

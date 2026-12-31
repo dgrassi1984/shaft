@@ -134,7 +134,10 @@ def _questions(names, history):
             text = text[:2000] + "…"
         # The list can cut proposals and tickets. Open their full card to approve.
         choices = row.get("choices")
-        if choices and (docs_card.of_message(name, row) or file_card.of_message(name, row) or outbox.ticket_of(name, row)):
+        request = file_card.of_message(name, row) if choices else None
+        if request and request["want"]["kind"] == "photo":
+            title = request["want"]["purpose"]
+        if choices and (request or docs_card.of_message(name, row) or outbox.ticket_of(name, row)):
             choices = None
         yield _item("question", key, name, title, at=row["ts"], cid=cid, key=key,
                     file=row["file"], choices=deepcopy(choices), text=text)

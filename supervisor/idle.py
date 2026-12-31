@@ -28,7 +28,7 @@ from . import core
 from .core import jsonl_lines
 
 REASON_MAX = 300
-OUTWARD = ("send_message", "ask_marks", "mail_draft", "mail_draft_update", "calendar_create", "calendar_move", "calendar_respond",
+OUTWARD = ("send_message", "ask_marks", "ask_photo", "mail_draft", "mail_draft_update", "calendar_create", "calendar_move", "calendar_respond",
            "shortcut_run", "cloud_command", "ssh_run", "ssh_copy", "ssh_approved", "action_approved", "doc_suggestion")
 PRIOR = OUTWARD + ("delegate_coding", "set_config", "secret_set", "secret_login", "secret_delete", "trial",
                    "record_order", "drop_order", "urgent_alert", "urgent_alert_end", "job_fixed", "work_done", "wait_for", "wait_close")

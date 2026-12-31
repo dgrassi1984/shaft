@@ -1630,6 +1630,98 @@ class LongPollTest(AppTest):
 
 # -- sending (§6) and the chat's actions (§7) ----------------------------------------------------------------------------
 class SendTest(AppTest):
+    def photo_request(self, name="wisp"):
+        from supervisor import file_card, outbox, questions
+        purpose = "Frame the bottom right"
+        want = {"kind": "photo", "purpose": purpose, "note": "Read the number"}
+        draft = outbox.new(name, "file", conversation=purpose, label=purpose, text="", want=want)
+        file = f"{draft['id']}.md"
+        outbox.update(name, draft["id"], card=file)
+        self.message(datetime.now().isoformat(), file, file_card.card_text(want), frm=name, kind="question",
+                     read=False, choices=questions.validate_choices({"options": [
+                         {"label": "Take photo"}, {"label": "Not now"}]}))
+        (messages.OPERATOR_INBOX / file).write_text(
+            f"From: {name}\nTo: operator\nKind: question\n\n{file_card.card_text(want)}\n")
+        return file, draft["id"]
+
+    def test_photo_answer_typed_and_spoken_with_codes(self):
+        from supervisor import dictation
+        self.chat([])
+        self.enterContext(mock.patch.object(web_chat, "_post", return_value=(202, {})))
+        for voice, text in (("0", ""), ("1", "Here it is")):
+            with self.subTest(voice=voice):
+                file, request = self.photo_request()
+                fields = dict(mid=f"photo-{voice}", cid=CID, voice=voice, in_reply_to=file, text=text,
+                              files=[(f"photo-{voice}.png", PNG)], surface=json.dumps({"on": "ipad"}),
+                              codes=json.dumps([{"j": 0, "type": "QR", "value": "example"}]))
+                with mock.patch.object(dictation, "was_unsure", return_value=True):
+                    response = self.send(**fields)
+                self.assertEqual(response.status, 200, response.body)
+                self.assertEqual(json.loads(response.body)["answer"]["picked"], [0])
+                turn = web_chat.load(CID)["turns"][-1]
+                self.assertEqual(turn["shown"], text)
+                self.assertEqual(turn.get("via"), "voice" if voice == "1" else None)
+                self.assertEqual(turn["surface"]["on"], "ipad")
+                self.assertEqual(web_chat.UNSURE_NOTE in turn["content"], voice == "1")
+                self.assertIn(f"This answers your request {request}: «Frame the bottom right».", turn["content"])
+                self.assertIn('instructions): "example"', turn["content"])
+                self.assertEqual(json.loads(self.send(**fields).body)["answer"], json.loads(response.body)["answer"])
+        self.assertEqual(len(web_chat.load(CID)["turns"]), 2)
+        self.assertEqual(len(reply_links.records()), 2)
+        receipts = [json.loads(line) for line in (self.sup / "receipts.jsonl").read_text().splitlines()]
+        self.assertEqual([r["how"] for r in receipts], ["answer", "answer"])
+        feed = self.get(f"/app/v1/chat/wisp/{CID}")
+        self.assertNotIn("This answers your request", json.dumps(feed))
+
+    def test_queued_photo_answer_repairs_after_send_and_cannot_be_cancelled(self):
+        from supervisor import file_card, outbox
+        self.chat([], state="replying", reply={"started": "2026-11-03T13:58:40"})
+        file, request = self.photo_request()
+        fields = dict(mode="queue", mid="queued-photo", cid=CID, in_reply_to=file, files=[("photo.png", PNG)])
+        with mock.patch.object(file_card, "settle", side_effect=OSError("example")):
+            self.assertEqual(self.send(**fields).status, 500)
+        self.assertEqual(outbox.get("wisp", request)["state"], "pending")
+        self.assertIsNotNone(web_chat.sent_chat("wisp", "queued-photo"))
+        response = self.send(**fields)
+        self.assertEqual(response.status, 200, response.body)
+        self.assertEqual(json.loads(response.body)["answer"]["picked"], [0])
+        self.assertEqual(outbox.get("wisp", request)["state"], "returned")
+        self.error(self.api("/app/v1/chat/wisp/unqueue", "POST", {"mid": "queued-photo", "cid": CID}), 409, "refused")
+        chat = web_chat.load(CID)
+        self.assertEqual(len(chat["queued"]), 1)
+        self.assertTrue(web_chat._flush_queue(chat))
+        self.assertIn(f"This answers your request {request}", chat["turns"][-1]["content"])
+        self.assertEqual(len(reply_links.records()), 1)
+
+    def test_other_sends_deliver_without_answering_photo_card(self):
+        from supervisor import outbox
+        self.chat([])
+        self.enterContext(mock.patch.object(web_chat, "_post", return_value=(202, {})))
+        file, request = self.photo_request()
+        other, foreign = self.photo_request("example")
+        image = ("photo.png", PNG)
+        for mid, mode, target, files in (
+                ("mixed", "now", file, [image, ("not-image.png", b"no")]),
+                ("no-file", "now", file, []),
+                ("later", "background", file, [image]),
+                ("foreign", "now", other, [image])):
+            with self.subTest(mid=mid):
+                response = self.send(mode=mode, cid=CID, mid=mid, in_reply_to=target, files=files,
+                                     text="> Please take a photo. Frame the bottom right\n\nHere it is")
+                self.assertEqual(response.status, 200, response.body)
+                self.assertNotIn("answer", json.loads(response.body))
+                self.assertEqual(outbox.get("wisp", request)["state"], "pending")
+                self.assertEqual(outbox.get("example", foreign)["state"], "pending")
+        self.assertIn(file, messages._unread("operator"))
+        outbox.update("wisp", request, state="withdrawn")
+        response = self.send(text="", cid=CID, mid="closed", in_reply_to=file, files=[image])
+        self.assertEqual(response.status, 200, response.body)
+        self.assertNotIn("answer", json.loads(response.body))
+        last = web_chat.load(CID)["turns"][-1]
+        self.assertEqual(last["mid"], "closed")
+        self.assertEqual(len(last["attachments"]), 1)
+        self.assertNotIn("This answers your request", last["content"])
+
     def test_photo_code_limits(self):
         code = {"j": 1, "type": "X" * 40, "value": "a" * 1000}
         self.assertEqual(app_api._photo_codes(json.dumps([code] * 32), {1: 0}), {0: [(code["type"], code["value"], False)] * 32})
