@@ -723,8 +723,9 @@ struct VoiceSessionOrderTests {
             Task { await session.end() }
         }
         let started = ContinuousClock.now
-        try #require(session.attachPhoto(data: Data("light copy".utf8), name: "photo.jpg", shot: shot,
-                                         original: { shot }))
+        let attached = session.attachPhoto(data: Data("light copy".utf8), name: "photo.jpg", shot: shot,
+                                           original: { shot })
+        try #require(attached)
         #expect(session.takingPhoto)
         session.submit()
         try await waitFor("photo send") { server.requests.contains { $0.path.hasSuffix("/send") } }
