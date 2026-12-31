@@ -1208,7 +1208,9 @@ delivery behavior as `/send` with `mode=now`. The app sends a multipart form wit
 
 SHAFT reads the PDF through the download route's file reader and applies the marks to that copy. The feed shows the
 operator's words and one attachment, `<original stem> (marked).pdf`. The instance also gets paths to pictures of the
-marked pages, each at most 1,568 pixels on its longest edge.
+marked pages, each at most 1,568 pixels on its longest edge. The server deletes these pictures once the instance has
+answered. A stopped or failed reply keeps them for the next one. Cancelling the message while it is queued deletes the
+marked PDF and its pictures.
 
 The `200` response has `said`, `chat`, and `file: null` as for `/send`. A new delivery also returns `save`.
 `"incremental"` means the file starts with the original's exact bytes. `"full"` means the PDF needed a full save.

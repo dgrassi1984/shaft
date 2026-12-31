@@ -1411,6 +1411,7 @@ def _flush_queue(chat: dict, beside: list[dict] | None = None) -> bool:
             "sent_at": min(t.get("ts", "") for t in queued),
             "surface": queued[-1].get("surface") or dict(screens.UNKNOWN),
             "attachments": [a for t in queued for a in t.get("attachments", [])],
+            **({"pictures": pictures} if (pictures := [p for t in queued for p in t.get("pictures", [])]) else {}),
             **({"model": queued[0]["model"]} if queued[0].get("model") else {})}
     if looking := [t["looking"] for t in queued if "looking" in t]:
         turn["looking"] = looking[0] if len(looking) == 1 else looking
@@ -2748,6 +2749,16 @@ def reaction_only(chat: dict, reply: dict, answer: str) -> str | None:
     return None
 
 
+def _remove_files(name: str, rels: list[str]) -> None:
+    """Delete files of the instance's folder. One already gone is fine; one that cannot go is logged, never raised."""
+    from .core import instance_root, unlink_beneath
+    for rel in rels:
+        try:
+            unlink_beneath(instance_root(name), rel)
+        except OSError as e:
+            log(f"{name}: could not delete {rel}: {e}")
+
+
 def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard: int | None, *,
             status: int | None = None, posted: bool = True, exc: BaseException | None = None,
             tools: bool | None = None, timing: dict | None = None, marked: str = "",
@@ -2867,6 +2878,11 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
                 t.pop("deck_notice_block", None)
         for t in late:
             t["after"] = assistant_index          # read after this answer, by the reply that answers it (_dialogue)
+        # The pictures of what this answer covers, earlier turns whose reply failed included. A stopped or failed
+        # reply keeps its own, and so does a message this answer did not read, or may not have (no heard count).
+        unread = late + (accepted if heard is None else [])
+        seen_pictures = [p for t in chat["turns"][:assistant_index] if not any(t is u for u in unread)
+                         for p in t.get("pictures", [])] if ended_well and answer.strip() and not reply.get("waiting") else []
         queued = _flush_queue(chat, beside=late)
         if note or unheard or queued or (heard is None and accepted):
             relay.closes_talk = False
@@ -2883,6 +2899,7 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
                                                         **_on_model([chat["turns"][i] for i in asked]),
                                                         "turn_start": len(chat["turns"])}
         _save_after_queue(chat, queued)
+        _remove_files(chat["instance"], seen_pictures)
         if renew_talk:
             _renew_talk(cid)
         if relay.position is not None:
@@ -3542,6 +3559,9 @@ def unqueue(name: str, mid: str, cid: str = "") -> str:
                     return "already cancelled"
                 chat["queued"] = [t for t in chat["queued"] if t.get("mid") != mid]
                 save(chat)
+                if pictures := turn.get("pictures"):       # a marked PDF, perhaps signed: nothing was sent, nothing stays
+                    folder = Path(pictures[0]).parent
+                    _remove_files(name, [*pictures, *(str(folder / a["name"]) for a in turn["attachments"])])
     return "queued message cancelled"
 
 
@@ -3569,6 +3589,8 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
     turn = {"role": "user", "content": (text + lines).strip(), "shown": text, "ts": _now(),
             "surface": surface or dict(screens.UNKNOWN),
             "attachments": [{k: a[k] for k in ("name", "path", "bytes")} for a in atts]}
+    if pictures:                                  # beside the file; they go once answered (_finish) or cancelled
+        turn["pictures"] = [str(Path(atts[0]["rel"]).with_name(n)) for n, _ in pictures]
     if unsure:
         turn["content"] += "\n\n" + UNSURE_NOTE
     context, block = deck.looking(name, looking)

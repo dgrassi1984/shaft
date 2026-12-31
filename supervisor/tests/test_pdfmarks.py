@@ -159,6 +159,65 @@ class MarkedSendTest(test_app_api.AppTest):
         self.assertEqual(edited["content"], "Corrected words\n\n" + queued["content"])
         self.assertEqual(edited["attachments"], queued["attachments"])
 
+    def pictures(self):
+        return sorted(p.name for p in self.saved.glob("*/*.png"))
+
+    def test_pictures_go_after_an_answer_and_not_after_a_stopped_or_failed_one(self):
+        with mock.patch.object(pdfmarks, "compose", side_effect=self.composed):
+            self.assertEqual(self.marked().status, 200)
+        cid = web_chat.from_chat("wisp")["id"]
+        name = "Example & notes (marked)-page-002.png"
+        relay = web_chat.Relay(cid)
+        relay.stopped = True
+        web_chat._finish(relay, "Half an ans", [], None, 0)
+        self.assertEqual(self.pictures(), [name])
+        for n, (answer, error, left) in enumerate((("", "test failure", [name]), ("", None, [name]), ("I read it.", None, []))):
+            with self.subTest(answer=answer, error=error):
+                self.assertEqual(self.send(text="Go on", mid=f"go-{n}").status, 200)
+                web_chat._finish(web_chat.Relay(cid), answer, [], error, 0)
+                self.assertEqual(web_chat.load(cid)["state"], "idle")
+                self.assertEqual(self.pictures(), left)
+        self.assertEqual([p.name for p in self.saved.glob("*/*")], ["Example & notes (marked).pdf"])
+
+    def test_pictures_of_a_message_the_answer_did_not_read_stay(self):
+        for heard, left in ((0, 1), (None, 1), (1, 0)):
+            with self.subTest(heard=heard):
+                cid = self.chat([], cid=f"web-{(heard or 0) + (heard is None) * 7:016x}")["id"]
+                self.assertEqual(self.send(text="Start", mid=f"first-{heard}", cid=cid).status, 200)
+                with (mock.patch.object(pdfmarks, "compose", side_effect=self.composed),
+                      mock.patch.object(web_chat, "_post", return_value=(202, {}))):
+                    self.assertEqual(self.marked(mid=f"marked-{heard}", cid=cid).status, 200)
+                before = len(self.pictures())
+                web_chat._finish(web_chat.Relay(cid), "Done", [], None, heard)
+                self.assertEqual(len(self.pictures()), before - 1 + left)
+
+    def test_cancelling_a_queued_marked_message_deletes_its_files_only(self):
+        self.assertEqual(self.send(text="Start", mid="first").status, 200)
+        cid = web_chat.from_chat("wisp")["id"]
+        relay = web_chat.Relay(cid)
+        relay.stopped = True
+        with (mock.patch.dict(web_chat._relays, {cid: relay}),
+              mock.patch.object(pdfmarks, "compose", side_effect=self.composed)):
+            self.assertEqual(self.marked().status, 200)
+            self.assertEqual(len(list(self.saved.glob("*/*"))), 2)
+            web_chat.unqueue("wisp", "marked-1", cid=cid)
+        self.assertEqual(list(self.saved.glob("*/*")), [])
+        self.assertEqual(self.source.read_bytes(), PDF)
+
+    def test_queued_pictures_go_with_the_answer_to_the_queue(self):
+        self.assertEqual(self.send(text="Start", mid="first").status, 200)
+        cid = web_chat.from_chat("wisp")["id"]
+        relay = web_chat.Relay(cid)
+        relay.stopped = True
+        with (mock.patch.dict(web_chat._relays, {cid: relay}),
+              mock.patch.object(pdfmarks, "compose", side_effect=self.composed)):
+            self.assertEqual(self.marked().status, 200)
+            web_chat._finish(relay, "Stopped", [], None, 0)
+        self.assertEqual(len(self.pictures()), 1)
+        self.assertEqual(web_chat.load(cid)["state"], "replying")
+        web_chat._finish(web_chat.Relay(cid), "I read it.", [], None, 0)
+        self.assertEqual(self.pictures(), [])
+
     def test_missing_uv_is_retryable(self):
         with mock.patch.object(pyenv, "uv_binary", side_effect=RuntimeError("uv is not installed")):
             err = self.error(self.marked(), 503, "unavailable")
@@ -227,6 +286,59 @@ with p.open("original.pdf") as before, p.open("marked.pdf") as after:
 """
 
 
+# One page per rotation and kind of page: a highlight, a filled field over the whole page. The field's is last once.
+BUILD_STAMPED = """
+import pymupdf as p
+with p.open() as doc:
+    for kind in ("highlight", "field"):
+        for rotation in (0, 90, 180, 270):
+            page = doc.new_page(width=300, height=200)
+            page.insert_text((50, 100), "Synthetic original")
+            if kind == "highlight":
+                page.add_highlight_annot(p.Rect(50, 90, 120, 105))
+            else:
+                widget = p.Widget()
+                widget.field_name = f"example{rotation}"
+                widget.field_type = p.PDF_WIDGET_TYPE_TEXT
+                widget.rect = p.Rect(2, 2, 298, 198)
+                widget.fill_color = (1, 1, .8)
+                page.add_widget(widget)
+            page.set_rotation(rotation)
+            w, h = int(page.rect.width), int(page.rect.height)
+            ink = p.Pixmap(p.csRGB, p.IRect(0, 0, w, h), True)
+            ink.clear_with()
+            ink.set_rect(p.IRect(w // 10, h // 20, w * 3 // 10, h // 8), (255, 0, 0, 255))
+            ink.save(f"mark-{page.number + 1}.png")
+    doc.save("original.pdf")
+"""
+
+# PDFKit, the engine of Preview, iPhone and iPad, without a window.
+DRAW_WITH_PDFKIT = """
+ObjC.import("PDFKit"); ObjC.import("AppKit");
+function run(args) {
+    const doc = $.PDFDocument.alloc.initWithURL($.NSURL.fileURLWithPath(args[0]));
+    for (let i = 0; i < doc.pageCount; i++) {
+        const page = doc.pageAtIndex(i), box = page.boundsForBox($.kPDFDisplayBoxCropBox).size;
+        const size = page.rotation % 180 ? $.NSMakeSize(box.height, box.width) : $.NSMakeSize(box.width, box.height);
+        const rep = $.NSBitmapImageRep.imageRepWithData(page.thumbnailOfSizeForBox(size, $.kPDFDisplayBoxCropBox).TIFFRepresentation);
+        rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({})).writeToFileAtomically(`${args[1]}/kit-${i + 1}.png`, true);
+    }
+}
+"""
+
+FIND_INK = """
+import sys, pymupdf as p
+for name in sys.argv[1:]:
+    pic = p.Pixmap(name)
+    red = [(x, y) for y in range(pic.height) for x in range(pic.width)
+           if pic.pixel(x, y)[0] > 200 and max(pic.pixel(x, y)[1:3]) < 90]
+    assert red, f"{name}: the ink is missing"
+    xs, ys = zip(*red)
+    found = min(xs) / pic.width, min(ys) / pic.height, (max(xs) + 1) / pic.width, (max(ys) + 1) / pic.height
+    assert max(abs(a - b) for a, b in zip(found, (.1, .05, .3, .125))) < .02, f"{name}: the ink is at {found}"
+"""
+
+
 class PdfWorkerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -251,6 +363,26 @@ class PdfWorkerTest(unittest.TestCase):
         self.assertEqual(self.compose(), {"status": "incremental"})
         try:
             self.run_worker("-c", CHECK_PDF)
+        except subprocess.CalledProcessError as e:
+            self.fail(e.stderr)
+
+    def test_the_ink_is_where_it_was_drawn_for_the_instance_and_in_preview(self):
+        """The stamp's 1 by 1 box: PDFKit squeezed the signature into a square in the middle of the page. And a field
+        on the last page hid the signature in the picture the instance reads."""
+        self.run_worker("-c", BUILD_STAMPED)
+        for mark in self.scratch.glob("mark-*.png"):
+            if int(mark.stem[5:]) > 8:
+                mark.unlink()
+        self.assertEqual(self.compose(8), {"status": "incremental"})
+        pictures = [f"page-{n:03d}.png" for n in range(1, 9)]
+        if sys.platform == "darwin":
+            drawn = subprocess.run(["osascript", "-l", "JavaScript", "-e", DRAW_WITH_PDFKIT,
+                                    str(self.scratch / "marked.pdf"), str(self.scratch)],
+                                   capture_output=True, text=True, timeout=60)
+            self.assertEqual(drawn.returncode, 0, drawn.stderr)
+            pictures += [f"kit-{n}.png" for n in range(1, 9)]
+        try:
+            self.run_worker("-c", FIND_INK, *pictures)
         except subprocess.CalledProcessError as e:
             self.fail(e.stderr)
 

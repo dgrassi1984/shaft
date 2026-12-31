@@ -1319,6 +1319,7 @@ def _marked(req: Request, n: str) -> Response:
             note = (f"This is the operator's marked copy of {json.dumps(source, ensure_ascii=False)}. "
                     f"The operator wrote on {label} {pages} of {count}. These pictures show the marked pages. "
                     "Handwriting can be misread. Check figures and dates with the operator. "
+                    "Look at them before you answer: they are deleted after your answer, and the marked PDF stays. "
                     "The marks alone do not declare the document signed or finished.")
             with web_chat._inst_lock(n):
                 if sent := already_sent():

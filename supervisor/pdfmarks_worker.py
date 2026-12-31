@@ -34,8 +34,15 @@ def _mark(page, data: bytes, rotation: int, stamp: bool) -> None:
             doc.xref_set_key(annot.xref, "F", str(pymupdf.PDF_ANNOT_IS_PRINT))
             rect = page.rect * ~page.transformation_matrix
             doc.xref_set_key(annot.xref, "Rect", "[" + " ".join(f"{n:.8f}" for n in rect) + "]")
+            appearance = int(doc.xref_get_key(annot.xref, "AP/N")[1].split()[0])
+            # PyMuPDF draws the picture in a 1 by 1 box. PDFKit (Preview, iPhone, iPad) squeezes that into a square in
+            # the middle of the page, so the box takes the shown page's size.
+            width, height = page.rect.width, page.rect.height
+            if rotation % 180:
+                width, height = height, width
+            doc.xref_set_key(appearance, "BBox", f"[0 0 {width:.8f} {height:.8f}]")
+            doc.update_stream(appearance, f"q {width:.8f} 0 0 {height:.8f} 0 0 cm /I Do Q".encode())
             if rotation:
-                appearance = int(doc.xref_get_key(annot.xref, "AP/N")[1].split()[0])
                 # The viewer maps the rotated appearance's bounding box onto the annotation rectangle.
                 doc.xref_set_key(appearance, "Matrix", COUNTER_ROTATION[rotation])
         else:
@@ -73,6 +80,7 @@ def _verify_and_render(original: Path, marked: Path, numbers: set[int], count: i
             if number not in numbers and (old.read_contents() != new.read_contents()
                                           or _pixmap(old, 512).digest != _pixmap(new, 512).digest):
                 raise Unreadable(f"The marked PDF changed the content of unmarked page {number}.")
+        old = new = None                # bake leaves the form fields out of a page that is still open
         if widgets:
             # MuPDF draws interactive widgets after stamps. For pictures only, draw their saved appearances as content.
             after.bake(annots=False, widgets=True)
