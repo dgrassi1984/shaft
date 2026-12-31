@@ -105,7 +105,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/gchat.py` | `NotVisible`, `Gone`, `Refused` | `marking`, `attachment`, `is_handle`, `parse_handle`, `spaces`, `get_space`, `me`, `conversation_name`, `search`, `get_message`, `send`, `time_key`, `newer`, `page`, `render` |
 | `supervisor/gdoc_edit.py` | `Refused`, `Stale`, `Unsure`, `Part`, `Doc` | `parse_id`, `parse`, `read`, `render`, `check_edits`, `plan`, `apply`, `check_file`, `add` |
 | `supervisor/gdocs.py` | — | `accounts`, `export` |
-| `supervisor/gdrive.py` | `Refused`, `NotVisible` | `member_drives`, `workspace_domain`, `visible`, `get_file`, `search`, `check_servable`, `text_of`, `fetch`, `render` |
+| `supervisor/gdrive.py` | `Refused`, `NotVisible` | `member_drives`, `workspace_domain`, `visible`, `get_file`, `search`, `check_servable`, `reader`, `text_of`, `fetch`, `render` |
 | `supervisor/google.py` | `ForbiddenWrite`, `AccountError`, `ApiError`, `Account` | `check_gmail_write`, `check_drive_write`, `accounts_dir`, `old_accounts_dir`, `unmigrated`, `account`, `accounts`, `scopes`, `scope_text`, `login_command`, `console_url`, `fix`, `missing_scope_message`, `save_new_account`, `migrate`, `client_keys`, `clients`, `client_write_lock`, `client_from_json`, `save_client`, `refresh`, `operator_addresses`, `login`, `instance_key_login`, `consent`, `pick_request`, `picked`, `pick_documents` |
 | `supervisor/google_export.py` | — | `accounts`, `upload` |
 | `supervisor/grokcli.py` | `Channel` | `serves`, `models`, `child_env`, `efforts` |
