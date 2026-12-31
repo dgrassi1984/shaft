@@ -3744,7 +3744,7 @@ class Broker:
             return f"Closed {waits.close(self.name, id, 'instance', why)['id']}."
         self._tag("simulated: not saved")
         held = self.__dict__.setdefault("_sim_waits", {"next": 1, "waits": {}})
-        waits._get(held, id)["state"] = "closed"
+        waits._closed(held, id, "instance", why, waits._iso(self.as_of))
         return f"Closed {id}."
 
     def _urgent_notes(self, result):

@@ -228,13 +228,13 @@ def _mail(name: str, g: dict, acct, st: dict, labels: dict, now: datetime) -> tu
     if lid != mail.ALL:
         awaited, told = _awaited(name, acct, lid, where, st)
         base.update(told)
-        awaited = {tid: ids for tid, ids in awaited.items() if tid not in found}
-        found.update(awaited)
     own = google.operator_addresses() | {acct.address.casefold()}
     rows = []
-    for tid, added_ids in found.items():
+    # What an awaited thread holds is a row of its own, for its wait alone: never news of the label.
+    for tid, added_ids, msgs in [(t, ids, None) for t, ids in found.items()] + [(t, *got) for t, got in awaited.items()]:
+        for_wait = msgs is not None
         try:
-            msgs = mail.get_thread(acct, {lid}, tid)        # the label check mail_search makes, on every thread
+            msgs = msgs or mail.get_thread(acct, {lid}, tid)    # the label check mail_search makes, on every thread
         except mail.NotVisible:
             continue
         added = [m for m in msgs if m.get("id") in added_ids     # a draft, trashed or spam message is not shown
@@ -248,17 +248,18 @@ def _mail(name: str, g: dict, acct, st: dict, labels: dict, now: datetime) -> tu
         rows.append({"handle": f"{alias}/{tid}", "at": int(added[-1].get("internalDate") or 0), "match": match,
                      "people": [mail.header(m, "from") for m in incoming       # his other accounts are him too
                                 if parseaddr(mail.header(m, "from"))[1].casefold() not in own],
-                     "awaited": tid in awaited,         # for its wait alone: no news of the label
+                     "awaited": for_wait,
                      "text": f"{alias}/{tid} · from {_short(mail.header(added[-1], 'from')) or '?'} · "
                              f"{_short(mail.header(msgs[0], 'subject')) or '(no subject)'}"})
     rows.sort(key=lambda r: r["at"])
     return rows, {**base, "history_id": history_id}
 
 
-def _awaited(name: str, acct, lid: str, where: str, st: dict) -> tuple[dict[str, set[str]], dict[str, list[str]]]:
+def _awaited(name: str, acct, lid: str, where: str, st: dict) -> tuple[dict[str, tuple], dict[str, list[str]]]:
     """The threads under the label `lid` that an open wait names: what was written there since the wait began (Gmail
-    gives a reply no label, so the history of the label never lists it), read until the wait takes it; and for the
-    state the handles read (awaited), not under this label (hidden) and not readable now (failing). One that fails costs the label's own mail nothing."""
+    gives a reply no label, so the history of the label never lists it), read until the wait takes it, as
+    {thread: (its new messages' IDs, all its messages)}; and for the state the handles read (awaited), not under this
+    label (hidden) and not readable now (failing). One that fails costs the label's own mail nothing."""
     from . import mail, waits
     out, told = {}, {"awaited": [], "hidden": [], "failing": []}
     try:
@@ -282,7 +283,7 @@ def _awaited(name: str, acct, lid: str, where: str, st: dict) -> tuple[dict[str,
         since = datetime.fromisoformat(w["since"]).timestamp() * 1000
         if ids := {m["id"] for m in msgs if int(m.get("internalDate") or 0) >= since
                    and "SENT" not in (m.get("labelIds") or [])}:
-            out.setdefault(tid, set()).update(ids)
+            out[tid] = (ids | (out[tid][0] if tid in out else set()), msgs)
     return out, told
 
 
@@ -333,6 +334,9 @@ def _gchat(name: str, g: dict, acct, st: dict, labels: dict, now: datetime) -> t
         # A conversation with no activity yet gets no mark: its first message, when it comes, is news.
         return [], {**base, "from": _stamp(now), "me": "", "marks": {sid: s["lastActiveTime"] for sid, s in found if s.get("lastActiveTime")}}
     me_id, marks, rows, names = str(st.get("me") or ""), dict(marks), [], {}
+    # The operator's users on the other accounts granted here, where a pass has learnt them: him too, never an answer.
+    others = {_load(_dir(name) / f"{_key('gchat', o)}.json").get("me") for o in _grants(name, "gchat")} - {None, ""}
+    there = {sid for sid, _ in found}
     before = str(st.get("since") or "")  # when the previous successful pass began
     for sid, s in found:
         mark, last = marks.get(sid), s.get("lastActiveTime")
@@ -346,6 +350,7 @@ def _gchat(name: str, g: dict, acct, st: dict, labels: dict, now: datetime) -> t
         try:
             msgs = gchat.newer(acct, sid, floor)
         except gchat.NotVisible:          # left or deleted since spaces.list: the next pass no longer lists it
+            there.discard(sid)
             continue
         if msgs:
             me_id = me_id or gchat.me(acct, sid)        # once per account: kept in the state while its address holds
@@ -362,7 +367,7 @@ def _gchat(name: str, g: dict, acct, st: dict, labels: dict, now: datetime) -> t
             rows.append({"handle": f"{alias}/{sid}/{mid}", "conversation": conversation, "own": own, "text": text,
                          "match": [match],
                          "sender": "you" if own else who.get("displayName") or who.get("name") or "unknown sender",
-                         "people": [] if own else [str(who.get("displayName") or who.get("name") or "")],
+                         "people": [] if own or who.get("name") in others else [str(who.get("displayName") or who.get("name") or "")],
                          "at": gchat.time_key(m["createTime"]),
                          "line": gchat._lines([{**m, "text": text}], me_id)})   # the line gchat_read shows for it
         # The newest of the mark, the activity seen and the last message: an edit moves lastActiveTime but not
@@ -371,7 +376,7 @@ def _gchat(name: str, g: dict, acct, st: dict, labels: dict, now: datetime) -> t
         if seen:                          # an empty conversation with no activity keeps no mark: still new
             marks[sid] = max(seen, key=gchat.time_key)
     rows.sort(key=lambda r: r["at"])
-    return rows, {**base, "me": me_id, "marks": marks}
+    return rows, {**base, "me": me_id, "marks": marks, "hidden": _hidden(name, "gchat", alias, there)}
 
 
 def _messenger_grants(name: str) -> list[dict]:
@@ -397,6 +402,7 @@ def _messenger(name: str, g: dict, acct, st: dict, labels: dict, now: datetime) 
     watched = [cid for cid, c in names.items() if messengers.ALL in before or c.key in before]
     msgs, top = found.arrived(watched, mark, messengers.recent(now))
     # Older than `recent` is never news: after a longer stop, what came at its beginning is not told.
+    new = messengers.ALL not in before and bool(g["chats"] - before)     # one granted since was not watched until now
     late = bool(st.get("read_at")) and datetime.fromisoformat(st["read_at"]).timestamp() < messengers.recent(now)
     if mark is None:
         core.log(f"watch: {name} messenger {app}: watching from now")
@@ -411,16 +417,16 @@ def _messenger(name: str, g: dict, acct, st: dict, labels: dict, now: datetime) 
                      "line": messengers.line(replace(m, text=text)),
                      "key": names[m.conversation].key})
     return rows, {"account": app, "mark": top, "chats": sorted(g["chats"]),
-                  "hidden": _hidden(name, app, names), **({"behind": True} if len(msgs) >= messengers.ARRIVED_MAX else {}),
-                  **({"from": _stamp(now)} if mark is None or top < mark or late else {})}
+                  "hidden": _hidden(name, "messenger", app, names), **({"behind": True} if len(msgs) >= messengers.ARRIVED_MAX else {}),
+                  **({"from": _stamp(now)} if mark is None or top < mark or late or new else {})}
 
 
-def _hidden(name: str, app: str, names) -> list[str]:
-    """The conversations of `app` an open wait names that are not granted, or not there, now."""
+def _hidden(name: str, source: str, account: str, there) -> list[str]:
+    """The conversations of `account` an open wait names that are not granted, or not `there`, now."""
     from . import waits
     try:
-        return [w["handle"] for w in waits.listing(name) if w["source"] == "messenger"
-                and w["handle"].startswith(f"{app}/") and w["handle"].partition("/")[2] not in names]
+        return [w["handle"] for w in waits.listing(name) if w["source"] == source
+                and w["handle"].startswith(f"{account}/") and w["handle"].partition("/")[2] not in there]
     except (RuntimeError, OSError):     # waits.sweep logs it
         return []
 
@@ -460,11 +466,11 @@ def _changes(name: str, kind: str, secrets: dict, now: datetime) -> tuple[list[d
         if st.get("error"):
             core.log(f"watch: {name} {kind} {where}: working again")
         for r in got:
-            if r["handle"] not in seen:
-                seen[r["handle"]] = {**r, "grants": set()}
-                rows.append(seen[r["handle"]])
-            seen[r["handle"]]["grants"].add(path.stem)
-            seen[r["handle"]]["awaited"] = seen[r["handle"]].get("awaited", False) and r.get("awaited", False)
+            key = (r["handle"], r.get("awaited", False))
+            if key not in seen:
+                seen[key] = {**r, "grants": set()}
+                rows.append(seen[key])
+            seen[key]["grants"].add(path.stem)
         # What a wait's deadline goes by: read without a hole from `from` up to `read_at`.
         new = {"from": st.get("from", ""), "read_at": _stamp(now), **new}
         if new.pop("behind", False):
@@ -569,14 +575,19 @@ def _wait_problem(name: str, kind: str, wait: dict) -> str:
 
 
 def _wait_places(name: str, kind: str, wait: dict) -> list[str]:
-    return sorted(_where(kind, g) for g in _wait_grants(name, kind, wait))
+    """Where it is watched. By person, each messenger conversation counts; a named one that goes is in `hidden`."""
+    grants = _wait_grants(name, kind, wait)
+    if kind == "messenger" and not wait["handle"]:
+        return sorted(f"{g['account']}/{chat}" for g in grants for chat in g["chats"])
+    return sorted(_where(kind, g) for g in grants)
 
 
 def _wait_unread(name: str, kind: str, wait: dict) -> str:
     """Why the places `wait` could be answered in were not all read from its start to its deadline ("": they were)."""
     since, until = (datetime.fromisoformat(wait[k]) for k in ("since", "until"))
     if gone := sorted(set(wait["places"]) - set(_wait_places(name, kind, wait))):
-        return f"{', '.join(gone)} is no longer watched for you"
+        what = "a conversation granted then" if kind == "messenger" else ", ".join(gone)
+        return f"{what} is no longer watched for you"
     states = [(g, _load(_dir(name) / f"{_key(kind, g)}.json")) for g in _wait_grants(name, kind, wait)]
     late = [(g, st) for g, st in states if not st.get("read_at") or datetime.fromisoformat(st["read_at"]) < until]
     if wait["handle"] and any(wait["handle"] in (st.get("awaited") or []) for g, st in states if (g, st) not in late):
@@ -727,7 +738,7 @@ def _one(name: str, modes: dict[str, str], now: datetime, secrets: dict) -> None
                         taken = waits.take(name, kind, rows, lambda mine: "\n".join(
                             [*_KIND[kind].body(name, mine), _KIND[kind].tail]), now)
                     except Exception as e:      # the wait stays open and the row is told as any other
-                        taken, hole = set(), {"from": _stamp(now)}   # and none may say later that nothing came
+                        taken, hole = set(), {"from": _stamp(now), "awaited": []}   # and none may say later that nothing came
                         core.log(f"watch: {name}: waits not checked ({type(e).__name__}: {e})")
                     rows = [r for r in news if r["handle"] not in taken - handles]
                 if rows:

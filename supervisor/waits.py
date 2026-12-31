@@ -207,7 +207,6 @@ def _recorded(name: str, data: dict, now: datetime, *, what: str = "", until: st
         row["talk"] = talk
     if problem := known[row["source"]].problem(name, row):
         raise Refused(f"nothing would notice it: {problem}")
-    row["places"] = known[row["source"]].places(name, row)
     others = [w for w in data["waits"].values() if w["state"] == "open" and w["id"] != row["id"]]
     if twin := next((w for w in others if _same(w, row)), None):
         raise Refused(f"{twin['id']} already waits for this ({twin['what']}): change it with id=\"{twin['id']}\"")
@@ -215,8 +214,11 @@ def _recorded(name: str, data: dict, now: datetime, *, what: str = "", until: st
         raise Refused(f"already {OPEN_MAX} open waits: close one first (wait_close)")
     if not old:
         data["next"] += 1
-    for k in ("due_seen_at", "gap", "wakes", "closed_at"):
+    for k in ("due_seen_at", "wakes", "closed_at"):
         row.pop(k, None)
+    if not (old and old["state"] == "open" and _same(old, row)):    # else what went unwatched meanwhile stays known
+        row.pop("gap", None)
+        row["places"] = known[row["source"]].places(name, row)
     if not old or old["state"] != "open":
         row.update(state="open", since=_iso(now), times=row["times"] + 1, event=None, file=None, delivered_at=None,
                    woken_at=None, received_at=None, ended_at=None, ended_by=None, why="")
@@ -238,17 +240,23 @@ def close(name: str, wid: str, by: str, why: str = "", now: datetime | None = No
     if by not in ("operator", "instance"):
         raise ValueError("a wait is closed by the operator or the instance")
     with _edit(name) as data:
-        row = _get(data, wid)
-        if row.get("closed_at"):
-            raise Refused(f"{wid} is closed already")
-        out, at = dict(row), _iso(now or now_at())
-        if row["state"] == "open":          # else what became of it stays on record
-            row.update(state="closed", ended_at=at, ended_by=by)
-        row.update(why=" ".join(str(why).split())[:300], closed_at=at,
-                   received_at=row["received_at"] or (at if row["file"] else None))
+        out = _closed(data, wid, by, why, _iso(now or now_at()))
     _unsend(name, out)
     core.log(f"waits: {name}: {wid} closed by the {by}")
     return out
+
+
+def _closed(data: dict, wid: str, by: str, why: str, at: str) -> dict:
+    """close() on a store in memory (a trial replay's too): the wait as it was."""
+    row = _get(data, wid)
+    if row.get("closed_at"):
+        raise Refused(f"{wid} is closed already")
+    was = dict(row)
+    if row["state"] == "open":              # else what became of it stays on record
+        row.update(state="closed", ended_at=at, ended_by=by)
+    row.update(why=" ".join(str(why).split())[:300], closed_at=at,
+               received_at=row["received_at"] or (at if row["file"] else None))
+    return was
 
 
 def _unsend(name: str, row: dict) -> None:
@@ -315,7 +323,7 @@ def take(name: str, source: str, found: list[dict], body: Callable[[list[dict]],
     now, taken = _aware(now or now_at()), set()
     with _edit(name) as data:
         for wait in [w for w in data["waits"].values() if w["state"] == "open" and w["source"] == source]:
-            if mine := [r for r in found if fits(wait, r)]:
+            if mine := list({r["handle"]: r for r in found if fits(wait, r)}.values()):
                 handles = [r["handle"] for r in mine]
                 _deliver(name, wait, "met", _met(wait, body(mine)), now, handles)
                 taken.update(handles)

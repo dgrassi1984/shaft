@@ -145,6 +145,14 @@ class EventTest(WaitCase):
         self.sweep(612)
         self.assertIn("that conversation could not be read", self.inbox()[-1])
 
+    def test_an_answer_beside_a_labelled_message_of_someone_else_is_seen(self):
+        """The label's history names the thread for Bob's message alone; Alice's reply in it has no label."""
+        self.wait(person="alice@example.com")
+        self.g.add("m1", "aaa111", ["INBOX"], ALICE, "Re: Lease")
+        self.g.add("m2", "aaa111", [TAG], "Bob <bob@example.com>", "Re: Lease")
+        self.run_pass(1)
+        self.assertEqual(self.state(), "met")
+
     def test_a_label_revoked_while_the_pass_reads_delivers_nothing(self):
         self.wait()
         self.g.add("m1", "aaa111", [TAG], ALICE, "Re: Lease")
@@ -256,6 +264,36 @@ class DeadlineTest(WaitCase):
         self.assertIn("WATCH_MAIL is off", self.inbox()[0])
 
 
+class ConversationsTest(WaitCase):
+    """What the chat readers keep for a deadline: a conversation not watched all along is never called silent."""
+
+    def messenger(self, chats: set, st: dict) -> dict:
+        from types import SimpleNamespace as Of
+        store = Of(conversations=lambda: [Of(id=k, key=k, name=k) for k in ("anna", "boris")],
+                   arrived=lambda watched, mark, floor: ([], 7))
+        with mock.patch("supervisor.messengers.store", return_value=store):
+            return watch._messenger("wisp", {"account": "signal", "chats": chats}, None, st, {}, self.at(5))[1]
+
+    def test_a_conversation_granted_meanwhile_is_watched_from_now(self):
+        st = {"mark": 7, "chats": ["anna"], "read_at": self.at(4).isoformat()}
+        self.assertNotIn("from", self.messenger({"anna"}, st))
+        self.assertIn("from", self.messenger({"anna", "boris"}, st))
+
+    def test_a_conversation_that_is_gone_is_hidden(self):
+        held = [{"source": s, "handle": h} for s, h in (("messenger", "signal/anna"), ("messenger", "signal/zoe"),
+                                                        ("gchat", "work/AAA"), ("gchat", "work/BBB"))]
+        with mock.patch.object(waits, "listing", return_value=held):
+            self.assertEqual(watch._hidden("wisp", "messenger", "signal", {"anna"}), ["signal/zoe"])
+            self.assertEqual(watch._hidden("wisp", "gchat", "work", {"AAA"}), ["work/BBB"])
+
+    def test_by_person_a_conversation_taken_away_is_told(self):
+        wait = {"handle": "", "person": "Anna", "places": ["signal/anna", "signal/boris"],
+                "since": self.at(0).isoformat(), "until": self.at(9).isoformat()}
+        with mock.patch.object(watch, "_wait_grants", return_value=[{"account": "signal", "chats": {"anna"}}]):
+            self.assertEqual(watch._wait_unread("wisp", "messenger", wait),
+                             "a conversation granted then is no longer watched for you")
+
+
 class DeliveryTest(WaitCase):
     def met(self) -> None:
         self.wait()
@@ -293,6 +331,24 @@ class DeliveryTest(WaitCase):
         self.assertEqual(self.state(), "met")             # what became of it stays on record
         with self.assertRaisesRegex(waits.Refused, "closed already"):
             waits.close("wisp", "wait-1", "operator")
+
+    def test_moving_the_deadline_forgets_no_gap(self):
+        self.wait(handle="", person="Alice")
+        with mock.patch.object(waits, "off", return_value=True):
+            self.sweep(1)
+        waits.record("wisp", id="wait-1", until=self.at(900).isoformat(), now=self.at(2))
+        self.run_pass(901)
+        self.sweep(901)
+        self.sweep(912)
+        self.assertIn("switched off for a time", self.inbox()[-1])
+
+    def test_a_failed_take_leaves_no_awaited_thread_read(self):
+        self.g.threads["aaa111"] = [message("m0", "aaa111", [TAG], ALICE, "Lease")]
+        self.wait()
+        self.g.add("m1", "aaa111", ["INBOX"], ALICE, "Re: Lease")
+        with mock.patch.object(waits, "take", side_effect=RuntimeError("broken store")):
+            self.run_pass(601)
+        self.assertIn("could not be read", watch._wait_unread("wisp", "mail", waits.listing("wisp")[0]))
 
     def test_a_store_that_cannot_be_written_keeps_the_message(self):
         self.met()
@@ -389,6 +445,12 @@ class ToolTest(ledgers.IsolatedCase):
         self.assertIn("read_thread(id=\"api-example\")", waits._met(waits.listing("ember")[0], "x"))
         self.assertTrue(b.call("wait_close", {"id": "wait-1"})["ok"])
         self.assertEqual(waits.listing("ember"), [])
+
+    def test_a_replay_refuses_a_second_close_too(self):
+        replay = self.box(replay=True)
+        replay.call("wait_for", self.ARGS)
+        self.assertIn("Closed", str(replay.call("wait_close", {"id": "wait-1"})))
+        self.assertIn("closed already", str(replay.call("wait_close", {"id": "wait-1"})))
 
     def test_a_replay_never_sees_the_waits_of_today(self):
         self.box().call("wait_for", self.ARGS)
