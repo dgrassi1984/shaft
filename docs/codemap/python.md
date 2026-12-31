@@ -243,6 +243,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_app_contacts.py` | `ContactAppCase`, `Routes`, `MailboxCase`, `PairingRoutes`, `PublicMailbox` | `setUpModule`, `example_link` |
 | `supervisor/tests/test_app_icons.py` | `AppIconsTest` | — |
 | `supervisor/tests/test_app_location.py` | `AppLocationTest` | — |
+| `supervisor/tests/test_app_sheets_quit.py` | `SheetsQuitTest` | `block`, `mac_only`, `sources`, `sheets`, `inline` |
 | `supervisor/tests/test_app_updates.py` | `AppUpdatesTest` | — |
 | `supervisor/tests/test_app_version.py` | `AppVersionTest` | — |
 | `supervisor/tests/test_app_wording.py` | `AppWordingTest` | `offenders` |

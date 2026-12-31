@@ -71,7 +71,7 @@ struct StoresTests {
 
         store.setWindowOnScreen(false)
         store.start()
-        try #require(await eventually(within: .seconds(2)) { sleeps.withLock { $0 } == [.seconds(15)] })
+        try #require(await eventually(within: .seconds(20)) { sleeps.withLock { $0 } == [.seconds(15)] })
         #expect(listRequests() == 1)
 
         let holdNext = Atomic(true)

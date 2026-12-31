@@ -88,21 +88,37 @@ final class TabWorkspace {
         UserDefaults.standard.set(url, forKey: "workspace.server")
     }
 
-    /// Asks each page that holds something, one after the other, showing it; `done` once all let go.
-    func leaveAll(asked: Set<String> = [], _ done: @escaping () -> Void) {
-        guard let next = model.tabs.first(where: { !asked.contains($0.id) && guards[$0.id]?.holds() == true }) else {
-            letGo = true
-            done()
-            letGo = false
-            return
+    /// The main window closes as a quit does: every page is saved at once, and one question at most says what would be
+    /// lost. `done` once all let go.
+    func leaveAll(_ done: @escaping () -> Void) {
+        guard !leaving else { return }                          // already on its way
+        leaving = true
+        Task {
+            let goes = await QuitReview.run({ [self] in holding.map(\.review) },
+                                            late: String(localized: "The last changes are not saved yet."), attended: { true },
+                                            ask: { await PageGuard.goesAnyway(String(localized: "Close and lose what is not saved?"),
+                                                                              go: String(localized: "Close Anyway"), losing: $0,
+                                                                              on: PageCloseDelegate.main) })
+            leaving = false
+            guard goes else { return }
+            let held = holding
+            go(done)
+            held.forEach { $0.reopen?() }                       // still here: the close did not go on
         }
-        model.select(next.id)
-        pageGuard(next.id).ask { [self] in leaveAll(asked: asked.union([next.id]), done) }
+    }
+
+    @ObservationIgnored private var leaving = false
+
+    private func go(_ done: () -> Void) {
+        letGo = true
+        done()
+        letGo = false
     }
 
     /// Every page that holds something has said it may go: set while `leaveAll` finishes.
     @ObservationIgnored private var letGo = false
     var holds: Bool { !letGo && guards.values.contains { $0.holds() } }
+    var holding: [PageGuard] { guards.values.filter { $0.holds() } }
 
     func shell(_ id: String, like home: ChatShell) -> ChatShell {
         if let known = shells[id] { return known }

@@ -1,3 +1,4 @@
+import SHAFTKit
 import SwiftUI
 
 /// Where a page over the detail pane puts its title and actions. On the Mac several pages live in one window (its tabs):
@@ -19,6 +20,32 @@ final class PageGuard {
     /// The page holds something that goes with it (text being edited, suggestions not sent, a deck): it stays in memory
     /// whatever else is opened, and quitting asks it first.
     var holds: () -> Bool = { false }
+    /// Before a quit (`QuitReview`): what the page holds is saved and it takes no more; why something would be lost, nil:
+    /// nothing would. nil itself: this page has nothing to say.
+    var settle: (() async -> String?)?
+    /// The app stays: the page takes typing again.
+    var reopen: (() -> Void)?
+    /// What is being written in a sheet open over it, where it can tell.
+    var writing: () -> String? = { nil }
+    let turn = QuitReview.Turn()
+    /// What a quit calls the page.
+    var name = ""
+    private var page: UUID?
+
+    /// From here it is this page that is asked.
+    func speaks(for page: UUID) { self.page = page }
+
+    /// The page is gone, and holds nothing. Not when another speaks since: a page built again (a tab brought back at launch)
+    /// appears before the one it replaces goes.
+    func left(_ page: UUID) {
+        guard self.page == page else { return }
+        self.page = nil
+        leave = nil
+        holds = { false }
+        settle = nil
+        reopen = nil
+        writing = { nil }
+    }
 
     func ask(_ action: @escaping () -> Void) {
         if let leave { leave(action) } else { action() }
@@ -33,6 +60,19 @@ extension EnvironmentValues {
     /// The window's title while a tab shows alone, said by every page kept in it: the system takes the first it finds,
     /// a hidden one's too.
     @Entry var windowTitle: String? = nil
+}
+
+extension View {
+    /// A sheet that is written in: a quit from elsewhere (the Dock, an update) is refused while it is open. SwiftUI chooses
+    /// by itself which sheets do that, and closes the others with what was last typed in them.
+    @ViewBuilder
+    func staysThroughQuit() -> some View {
+        #if os(macOS)
+        presentationPreventsAppTermination(true)
+        #else
+        self
+        #endif
+    }
 }
 
 #if os(macOS)

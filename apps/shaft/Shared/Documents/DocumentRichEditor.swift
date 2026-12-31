@@ -63,6 +63,11 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     var onShortcutSave: (() -> Void)?
     /// Waits for what is typed in Edit to be saved, a few seconds at most; the reason when it is not.
     var finishSaving: (() async -> String?)?
+    /// Whether what was typed in Edit is still on its way in, also once Edit is left: the page is not to be let go of
+    /// without asking (`finishSaving`).
+    var holdsTyping: (() -> Bool)?
+    /// The page, closed to typing by `finishSaving`, takes it again: it was not let go of after all.
+    var reopenEdit: (() -> Void)?
     /// The text as it reads after a change in Edit, a moment after the typing stops (the page's `snapshot`): what
     /// autosave sends.
     var onSnapshot: ((Answer) -> Void)?
@@ -87,9 +92,18 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     private var ready = false
     private var markdown: String
     private var zoom: Double
-    private(set) var mode: DocumentMode
+    private var mode: DocumentMode
     private var annotations: Data?
     private var pendingProposals: CheckedContinuation<Result<[Proposal], DocumentProblem>, Never>?
+
+    /// How long a page is waited for before it is said that it does not answer.
+    static let patience = Duration.seconds(3)
+    /// Its text read and replaced, as it is waited for.
+    let asks = PageAsks(patience: patience)
+
+    static var silent: String {
+        String(localized: "The page is not answering, so your last changes could not be read. Try again in a moment.")
+    }
 
     struct DocumentProblem: Error, Equatable { let message: String }
 
@@ -167,6 +181,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         webView?.evaluateJavaScript("ShaftEditorHost.discard()")
     }
 
+    /// Whether the page was loaded with this very text: what suggestions are told from, and Discard goes back to.
+    func startsFrom(_ text: String) -> Bool { markdown == text }
+
     /// The document as it now reads: a suggestion accepted, the instance's changes. In every mode the passage being read
     /// stays where it is on screen, and the caret after the same words.
     func reload(markdown: String) {
@@ -180,21 +197,19 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
         pageReady()
     }
 
-    /// Whether the page was loaded with this very text: what suggestions are told from, and Discard goes back to.
-    func startsFrom(_ text: String) -> Bool { markdown == text }
-
     /// The document as it now reads, made from `read`: put in only while the page still holds that text, checked in the
-    /// page in one step with the swap; the reader stays where they were, the caret after the same words. False: it was
-    /// typed over since (or is not up), and stays as it is.
+    /// page in one step with the swap; the reader stays where they were, the caret after the same words. False: it was typed over since (or is not up), and stays as it is.
     func replace(markdown: String, read: String) async -> Bool {
         guard loaded, let webView else { return false }
         let arguments: [String: Any] = [
             "text": Data(markdown.utf8).base64EncodedString(), "read": Data(read.utf8).base64EncodedString(),
             "zoom": zoom, "mode": mode.rawValue, "load": loads,
         ]
-        let answer = try? await webView.callAsyncJavaScript(
-            "return await ShaftEditorHost.load(text, zoom, mode, true, load, read)", arguments: arguments, contentWorld: .page)
-        guard answer as? Bool == true else { return false }
+        let answer = await asks.ask {
+            try? await webView.callAsyncJavaScript(
+                "return await ShaftEditorHost.load(text, zoom, mode, true, load, read)", arguments: arguments, contentWorld: .page) as? Bool
+        }
+        guard answer == true else { return false }
         self.markdown = markdown
         return true
     }
@@ -203,7 +218,28 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     func save() async -> Answer {
         guard loaded, let webView else { return .refused(String(localized: "The editor is not ready yet.")) }
         // Each asks for itself: two at once are both answered.
-        let answer = try? await webView.callAsyncJavaScript("return ShaftEditorHost.read()", contentWorld: .page)
+        return await asks.ask {
+            Self.answer(try? await webView.callAsyncJavaScript("return ShaftEditorHost.read()", contentWorld: .page))
+        }
+    }
+
+    /// Out of Edit: its last text, taken in one step with the page being closed to typing. Refused: still in Edit. nil: no
+    /// page is up to be read, so nothing is being typed in it.
+    func leaveEdit() async -> Answer? {
+        guard loaded, let webView else {
+            setMode(.view)
+            return nil
+        }
+        let answer = Self.answer(
+            try? await webView.callAsyncJavaScript("return ShaftEditorHost.leaveEdit()", contentWorld: .page))
+        if case .markdown = answer {
+            mode = .view
+            dirty = false                                       // the saver's from here, not suggestions to send
+        }
+        return answer
+    }
+
+    private static func answer(_ answer: Any?) -> Answer {
         let body = answer as? [String: Any]
         guard body?["ok"] as? Bool == true, let text = body?["markdown"] as? String else {
             return .refused(body?["error"] as? String ?? String(localized: "The editor gave no text."))
@@ -228,7 +264,9 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     func holdsSuggestions() async -> Bool {
         if dirty { return true }
         guard loaded else { return false }
-        if case .success(let proposals) = await proposals() { return !proposals.isEmpty }
+        // A page that does not answer may hold some.
+        let answered = await within(Self.patience) { await self.proposals() }
+        if case .success(let proposals)? = answered { return !proposals.isEmpty }
         return true
     }
 
@@ -497,8 +535,22 @@ struct DocumentSurface: View {
     @State private var leaving: DocumentMode?
     /// Saving what Edit types, while in Edit.
     @State private var autosaver: DocumentAutosaver?
-    /// The one of the Edit just left, until what was typed there is in: a version that comes meanwhile goes through it.
+    /// The one of the Edit just left, until what was typed there is in.
     @State private var finishing: DocumentAutosaver?
+    /// Which departure from Edit is the last: an earlier one, still waiting, has nothing more to do.
+    @State private var departures = 0
+    /// The document as last read from the server: a task that waits sees the newest, where `doc` is the one it began with.
+    @State private var latest: DocumentDetail
+    /// The last version read that is in the page, or in what it was saved as: what was saved since may be newer.
+    @State private var seen: String
+    /// The saver of the last Edit, while it has something to tell (words both changed).
+    @State private var told: DocumentAutosaver?
+    /// The page is being asked for its last text, on the way out of Edit.
+    @State private var closing = false
+    /// How often Edit was entered, each time open to typing.
+    @State private var entries = 0
+    /// The page's last text, which closes it to typing, as it is asked for.
+    @State private var lastTexts = LatestAsked()
     /// Why the editor's latest change cannot be saved in place (Edit Markdown can).
     @State private var unsavable: String?
 
@@ -516,6 +568,8 @@ struct DocumentSurface: View {
         self.openDocument = openDocument
         _sha = State(initialValue: doc.sha)
         _loadedText = State(initialValue: doc.text)
+        _latest = State(initialValue: doc)
+        _seen = State(initialValue: doc.sha)
     }
 
     var body: some View {
@@ -538,8 +592,8 @@ struct DocumentSurface: View {
             .safeAreaBar(edge: .bottom) {
                 if let problem = problem ?? bridge.failure ?? (mode == .edit ? unsavable : nil) {
                     DocumentStatus(text: problem, color: Color.danger)
-                } else if mode == .edit, let autosaver {
-                    AutosaveStatus(autosaver: autosaver)
+                } else if let saver = autosaver ?? finishing ?? told {
+                    AutosaveStatus(autosaver: saver)
                 }
             }
             #if os(macOS)
@@ -569,18 +623,24 @@ struct DocumentSurface: View {
                 #endif
             }
             .onChange(of: zoom) { _, new in bridge.setZoom(DocumentZoom.stepped(new)) }
-            .onChange(of: mode, initial: true) { old, new in
-                bridge.setMode(new)
+            .onChange(of: mode, initial: true) { _, new in
                 problem = nil
+                told = nil
+                // The page opens in the new mode once what Edit typed is in.
+                if new != .edit, autosaver != nil || finishing != nil { return leaveEdit() }
+                bridge.setMode(new)
+                if new == .edit { entries += 1 }
                 if new == .edit, autosaver == nil { startAutosave() }
-                if old == .edit, new != .edit { stopAutosave() }
             }
             .onChange(of: doc, initial: true) { _, doc in
+                latest = doc
                 bridge.annotate(doc)
                 if let saver = autosaver ?? finishing {
                     // The instance wrote: shown at once when nothing is unsaved, else merged with what was typed.
                     Task { await saver.remote(text: doc.text, sha: doc.sha) }
-                } else if doc.sha != sha, mode == .view || !bridge.dirty {
+                } else if doc.sha == sha {
+                    seen = sha
+                } else if mode == .view || !bridge.dirty {
                     // A newer version arrived while only reading: show it.
                     show(doc.text, sha: doc.sha)
                 }
@@ -597,8 +657,10 @@ struct DocumentSurface: View {
             .onAppear {
                 bridge.onShortcutSave = { if mode == .edit, let autosaver { Task { await autosaver.flush() } } }
                 bridge.finishSaving = finishSaving
+                bridge.reopenEdit = { if mode == .edit, autosaver != nil, !closing { bridge.setMode(.edit) } }
+                bridge.holdsTyping = { autosaver != nil || finishing != nil }
                 bridge.onSnapshot = { answer in
-                    guard mode == .edit, let autosaver else { return }
+                    guard let autosaver else { return }
                     switch answer {
                     case .markdown(let text):
                         unsavable = nil
@@ -619,81 +681,217 @@ struct DocumentSurface: View {
             .confirmationDialog("Drop your changes to \(path)?", isPresented: Binding(
                 get: { leaving != nil }, set: { if !$0 { leaving = nil } }), titleVisibility: .visible) {
                 Button("Discard changes", role: .destructive) {
-                    bridge.discard()
-                    if let next = leaving { mode = next }
+                    let next = leaving
                     leaving = nil
+                    if mode == .edit { dropEdit(for: next ?? .view) } else { bridge.discard() }
+                    if let next { mode = next }
                 }
             }
     }
 
-    /// The editor shows `text`, the server's version `sha`.
+    /// The editor shows `text`, the server's version `sha`; while suggesting, only if nothing was written meanwhile.
     private func show(_ text: String, sha: String) {
+        guard mode == .suggest, bridge.loaded else {
+            open(text, sha: sha)
+            return
+        }
+        Task {
+            guard await bridge.replace(markdown: text, read: loadedText) else { return }
+            self.sha = sha
+            seen = sha
+            loadedText = text
+        }
+    }
+
+    private func open(_ text: String, sha: String) {
         self.sha = sha
+        seen = sha
         loadedText = text
         bridge.reload(markdown: text)
     }
 
     private func startAutosave() {
         unsavable = nil
-        if let finishing {                                      // back in Edit before it was done: it goes on
-            autosaver = finishing
-            self.finishing = nil
+        // Back in Edit before what was typed there was in: the same saving goes on.
+        if let saver = finishing {
+            finishing = nil
+            autosaver = saver
             return
         }
         let saver = DocumentAutosaver(text: loadedText, sha: sha) { [docs, path] text, base, id in
             try await docs.autosave(path: path, text: text, base: base, id: id)
         }
-        saver.apply = { [bridge] text, read in
-            guard await bridge.replace(markdown: text, read: read) else { return false }
-            loadedText = text
-            return true
-        }
+        // The saver reads and writes the page for as long as it lives, in Edit and as it is left.
+        saver.apply = { [bridge] text, read in await bridge.replace(markdown: text, read: read) }
         saver.current = { [bridge] in
-            // Edit was left for Suggest: what the page holds from there on are suggestions, not text to save.
-            guard bridge.mode != .suggest else { return nil }
             if case .markdown(let text) = await bridge.save() { return text }
             return nil
         }
         autosaver = saver
+        // A version that came while suggestions kept it from being shown.
+        let latest = latest
+        if latest.sha != sha, latest.sha != seen { Task { await saver.remote(text: latest.text, sha: latest.sha) } }
     }
 
     private func finishSaving() async -> String? {
-        guard mode == .edit, let saver = autosaver else { return nil }
+        guard let saver = autosaver ?? finishing else { return nil }
+        // Already on its way out of Edit: that has its own limit, and stays in Edit when the page does not answer.
+        while closing { try? await Task.sleep(for: .milliseconds(20)) }
+        // Its last text, and no more typing: what came after it would go with the page.
+        let leaves = autosaver == nil, entered = entries
+        let asked = leaves ? lastTexts.asked : lastTexts.next()
+        if !leaves {
+            switch await lastText(for: saver, asked: asked) {
+            case .markdown(let text)?:
+                unsavable = nil
+                saver.edited(text)
+            case .refused(let why)?:
+                unsavable = why
+                return why
+            case nil: break
+            }
+        }
         // Offline, a save is tried again without end: what is asked is whether it is in, not that it ends.
         var done = false
         Task {
             await saver.flush()
             done = true
         }
-        for _ in 0..<60 where !done { try? await Task.sleep(for: .milliseconds(50)) }
+        // On its way out of Edit, also since, the page may come back to it and be typed in.
+        for _ in 0..<60 where !done || finishing === saver { try? await Task.sleep(for: .milliseconds(50)) }
+        // It did, with the same saver or a new one: its last text now.
+        if let now = autosaver ?? finishing, now !== saver || (autosaver != nil && (leaves || entered != entries)) {
+            return await finishSaving()
+        }
+        if finishing === saver, done, !saver.hasUnsaved {
+            return String(localized: "The page is not answering. Try again in a moment.")
+        }
+        guard unsavable != nil || !done || saver.hasUnsaved else { return nil }
+        if asked == lastTexts.asked { bridge.reopenEdit?() }    // asked again since: that one closed it
         if let unsavable { return unsavable }
-        guard !done || saver.hasUnsaved else { return nil }
         if case .failed(let why) = saver.status { return why }
         return String(localized: "The last changes are not saved yet.")
     }
 
-    /// Out of Edit: what is still unsaved goes out, and the page follows the server again.
-    private func stopAutosave() {
+    /// The page's last text, closing it to typing; nil: no page is up. One that does not answer within `patience` is said to,
+    /// and when it does after all, its text is kept and it takes typing again: it was not let go of. Asked again since, that
+    /// one has the newer text, and says whether it stays closed.
+    private func lastText(for saver: DocumentAutosaver, asked: Int) async -> EditorBridge.Answer? {
+        let given = await lastTexts.within(EditorBridge.patience, asked: asked, late: { text in
+            if case .markdown(let text)? = text, autosaver === saver || finishing === saver {
+                unsavable = nil
+                saver.edited(text)
+            }
+            bridge.setMode(mode)
+        }, of: { await bridge.leaveEdit() })
+        return given ?? .refused(EditorBridge.silent)
+    }
+
+    /// Out of Edit: the page takes no more typing from the moment its text is read, and opens in the mode chosen once that
+    /// text is in. A change that cannot be read or saved is not left behind: back to Edit, asking whether to drop it.
+    private func leaveEdit() {
+        guard let saver = autosaver, !closing else { return }  // already on its way: it goes to the mode chosen last
+        closing = true
+        Task {
+            let answer = await lastText(for: saver, asked: lastTexts.next())
+            closing = false
+            // The saver's from here, whatever comes next: the page tells of no change made before it was closed.
+            if case .markdown(let text)? = answer { saver.edited(text) }
+            guard autosaver === saver else { return }
+            guard mode != .edit else { return bridge.setMode(.edit) }           // back before it had left
+            if case .refused(let why)? = answer {
+                unsavable = why
+                return stayInEdit()
+            }
+            unsavable = nil
+            autosaver = nil
+            finishing = saver
+            await finish(saver)
+        }
+    }
+
+    private func finish(_ saver: DocumentAutosaver) async {
+        departures += 1
+        let departure = departures
+        // Not once back in Edit, where the same saving goes on, nor for one that left again since.
+        func stillLeaving() -> Bool { finishing === saver && departures == departure }
+        repeat {
+            await Task.yield()
+            let answers = await pageAnswers {
+                if isNew(to: saver) { await saver.remote(text: latest.text, sha: latest.sha) }
+                await saver.flush()
+                await saver.catchUp()
+            }
+            guard stillLeaving() else { return }
+            guard answers else { return stayInEdit(silent: saver) }
+            guard !saver.hasUnsaved else {
+                finishing = nil
+                autosaver = saver
+                return stayInEdit()
+            }
+            // The server refuses to say what it holds: what was last read of it.
+            if case .failed = saver.status, !saver.busy, isNew(to: saver) {
+                finishing = nil
+                saver.drop()
+                bridge.setMode(mode)
+                return open(latest.text, sha: latest.sha)
+            }
+            // Suggestions are told from the document as it is saved, not as Edit found it.
+            if !bridge.startsFrom(saver.saved) {
+                let text = saver.saved
+                let put = Put()
+                let answers = await pageAnswers { put.done = await bridge.replace(markdown: text, read: text) }
+                guard stillLeaving() else { return }
+                guard answers else { return stayInEdit(silent: saver) }
+                if !put.done { bridge.reload(markdown: text) }
+            }
+            // Another version may have come at each wait: the page opens only on the last one.
+        } while saver.busy || isNew(to: saver) || !bridge.startsFrom(saver.saved)
+        finishing = nil
+        sha = saver.sha
+        seen = latest.sha
+        loadedText = saver.saved
+        if saver.conflicts > 0 { told = saver }
+        saver.drop()                                            // nothing is left in it, and the page is not its any more
+        bridge.setMode(mode)
+    }
+
+    /// Whether the last version read is one neither this saver nor the page has had: a read that failed after a save leaves
+    /// an older one there, which is not to be shown over it.
+    private func isNew(to saver: DocumentAutosaver) -> Bool { latest.sha != seen && !saver.knows(latest.sha) }
+
+    private final class Put { var done = false }
+
+    /// Whether the page answered what `work` asks of it. If it does later, the message goes.
+    private func pageAnswers(during work: @escaping @MainActor () async -> Void) async -> Bool {
+        await bridge.asks.answers(late: { if unsavable == EditorBridge.silent { unsavable = nil } }, during: work)
+    }
+
+    /// The page fell silent on its way out of Edit: the same saving goes on, and it takes typing again once it answers.
+    private func stayInEdit(silent saver: DocumentAutosaver) {
+        finishing = nil
+        autosaver = saver
+        unsavable = EditorBridge.silent
+        stayInEdit()
+    }
+
+    private func stayInEdit() {
+        leaving = mode
+        mode = .edit
+    }
+
+    /// Leave Edit without the change that cannot be saved: what was saved before it stays.
+    private func dropEdit(for next: DocumentMode) {
         guard let saver = autosaver else { return }
         autosaver = nil
         unsavable = nil
-        finishing = saver
-        Task {
-            if case .markdown(let text) = await bridge.save() { saver.edited(text) }
-            await saver.flush()
-            await saver.catchUp()
-            // Saved as it was typed, the page was not loaded again: Discard would go back to before Edit.
-            if saver.base == saver.saved, !saver.hasUnsaved, !bridge.startsFrom(saver.saved) {
-                _ = await bridge.replace(markdown: saver.saved, read: saver.saved)
-            }
-            guard finishing === saver else { return }           // back in Edit: it is the autosaver again
-            finishing = nil
-            if saver.base != saver.saved, !saver.hasUnsaved, mode == .view {
-                show(saver.saved, sha: saver.sha)
-            } else {
-                loadedText = saver.base
-                if saver.base == saver.saved { sha = saver.sha }
-            }
+        saver.drop()
+        bridge.setMode(next)
+        if saver.knows(latest.sha) {
+            open(saver.saved, sha: saver.sha)
+            seen = latest.sha
+        } else {
+            open(latest.text, sha: latest.sha)                  // it came while the change could not be saved
         }
     }
 

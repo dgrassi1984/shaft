@@ -79,6 +79,7 @@ struct ShareFolderSheet: View {
             .task { await load() }
         }
         .sheetFrame(minWidth: 460, minHeight: 360)
+        .staysThroughQuit()
     }
 
     private func load() async {

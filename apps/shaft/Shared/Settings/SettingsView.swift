@@ -657,6 +657,7 @@ private struct InstancesPane: View {
             if let store = session.store {
                 InstanceSettingsView(store: store.settings(target.name), services: store.services)
                     .environment(store)
+                    .staysThroughQuit()
             }
         }
         #if os(macOS)

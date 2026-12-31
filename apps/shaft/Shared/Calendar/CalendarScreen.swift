@@ -161,6 +161,7 @@ private struct CalendarAgendaScreen: View {
             InstanceSettingsView(store: instances.settings(store.instance), services: instances.services)
                 .environment(instances)
                 .environment(\.instanceAccessOnly, true)
+                .staysThroughQuit()
         }
         #if os(iOS)
         .sheet(item: $detail) { event in

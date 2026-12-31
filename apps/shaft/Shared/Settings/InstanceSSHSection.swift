@@ -243,6 +243,7 @@ struct AddSSHHostSheet: View {
             }
         }
         .interactiveDismissDisabled(working)
+        .staysThroughQuit()
     }
 
     private var canScan: Bool {

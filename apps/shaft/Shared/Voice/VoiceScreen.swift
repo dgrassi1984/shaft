@@ -336,9 +336,8 @@ final class VoiceScreenModel {
 
     static var hasWorkForQuit: Bool { current != nil || !pendingSessions.isEmpty }
 
-    static func closeForQuit() async {
-        let active = current?.session
-        await VoiceSession.waitForQuit(timeout: .seconds(10), closing: {
+    static func closeForQuit(within limit: Duration = .seconds(10)) async {
+        await VoiceSession.waitForQuit(timeout: limit, closing: {
             if let model = current {
                 if model.closed { await model.stopping?.value } else { await model.close() }
             }
@@ -346,14 +345,18 @@ final class VoiceScreenModel {
                 await session.waitForPendingSends()
                 pendingSessions[key] = nil
             }
-        }, onTimeout: {
-            active?.preservePendingSendsForQuit()
-            for session in pendingSessions.values where session !== active {
-                session.preservePendingSendsForQuit()
-            }
-            current = nil
-            pendingSessions.removeAll()
-        })
+        }, onTimeout: keepForQuit)
+    }
+
+    /// No time left: what was said and not sent is kept for the next launch.
+    static func keepForQuit() {
+        let active = current?.session
+        active?.preservePendingSendsForQuit()
+        for session in pendingSessions.values where session !== active {
+            session.preservePendingSendsForQuit()
+        }
+        current = nil
+        pendingSessions.removeAll()
     }
 
     /// What a start failure says, with its fix where one is known: `VoiceSetup`'s own problems as they are, a missing

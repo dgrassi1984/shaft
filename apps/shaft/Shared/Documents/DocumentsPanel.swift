@@ -512,6 +512,7 @@ struct NewDocumentSheet: View {
             .onAppear { focused = true }
         }
         .sheetFrame(minHeight: 220)
+        .staysThroughQuit()
         .presentationDetents([.medium])
     }
 

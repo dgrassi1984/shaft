@@ -58,6 +58,7 @@ struct AddGoogleAccountSheet: View {
             .overlay(alignment: .top) { Rectangle().fill(Color.hairline).frame(height: 1) }
         }
         .frame(minWidth: 640, idealWidth: 700, minHeight: 470, idealHeight: 620)
+        .staysThroughQuit()
         .background(Color.canvas)
         .uxScreen("settings.access.add_google_account")
         .task { await model.load(local) }

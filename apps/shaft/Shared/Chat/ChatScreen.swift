@@ -219,6 +219,7 @@ struct ChatScreen: View {
         }
         .sheet(isPresented: $screen.showInstanceSettings) {
             InstanceSettingsView(store: store.settings(chat.instance), services: store.services)
+                .staysThroughQuit()
         }
         #if os(macOS) && DEBUG
         .onChange(of: screen.devContext) { _, target in groupActions.context = target }

@@ -454,7 +454,7 @@ struct MacChats: View {
                 let asks = PageGuard()
                 asks.holds = { state.tabs.holds }
                 asks.leave = { state.tabs.leaveAll($0) }
-                let delegate = PageCloseDelegate(previous: window.delegate, asks: asks)
+                let delegate = PageCloseDelegate(previous: window.delegate, asks: asks, tabs: true)
                 closing = delegate
                 window.delegate = delegate
             }

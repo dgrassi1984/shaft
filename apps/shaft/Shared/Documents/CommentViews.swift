@@ -478,6 +478,10 @@ struct CommentThreadsSheet: View {
         .filePreview(preview)
         .sheetFrame()
         .presentationDetents([.medium, .large])
+        #if os(macOS)
+        // Closing this sheet would also close the comment composer above it.
+        .presentationPreventsAppTermination(composing == nil ? nil : true)
+        #endif
         .sheet(item: $composing) { draft in
             CommentComposer(draft: draft, docs: docs, target: docs.open?.path)
         }
@@ -556,6 +560,7 @@ struct CommentComposer: View {
         .uxScreen("comment.compose")
         .background(Color.canvas)
         .onAppear(perform: start)
+        .staysThroughQuit()
         #else
         NavigationStack {
             ScrollView {

@@ -56,6 +56,7 @@ private struct PinnedArtifact: View {
     #if os(macOS)
     @State private var renameTarget: PageRenameTarget?
     @Environment(\.pageGuard) private var pageGuard
+    @State private var speaker = UUID()
     @Environment(\.windowTitle) private var windowTitle
     private var canRename: Bool { artifacts.list?.canRename == true && !archived }
     @Environment(\.openWindow) private var openWindow
@@ -110,8 +111,11 @@ private struct PinnedArtifact: View {
         .menuArtifact(deck, printable: artifacts.open?.slug == slug && deck.canPrint, saver: saver,
                       zoom: artifacts.zoomPage(slug))
         .onAppear {
+            pageGuard?.speaks(for: speaker)
             pageGuard?.leave = { [deck] in deck.leave($0) }
             pageGuard?.holds = { [artifacts] in artifacts.open?.kind == "deck" }
+            pageGuard?.settle = { [deck] in await deck.unsaved() }
+            pageGuard?.name = title
         }
         .pageActions(title: title) {
                 ArtifactPinButton(slug: slug, title: title, artifacts: artifacts)
@@ -151,8 +155,7 @@ private struct PinnedArtifact: View {
         .artifactPrintAlert(deck)
         .documentSaver(saver)
         .onDisappear {
-            pageGuard?.leave = nil
-            pageGuard?.holds = { false }
+            pageGuard?.left(speaker)
             deck.finishLeaving(discard: false)
         }
     }

@@ -268,6 +268,9 @@ final class DeckHost {
         }
     }
 
+    /// Saves the last edits, waiting a few seconds; why they are not in.
+    func unsaved() async -> String? { await bridge?.flushEdits() }
+
     func leave(_ action: @escaping () -> Void) {
         guard !leaving, pendingExit == nil else { return }
         guard let bridge else { action(); return }

@@ -184,6 +184,7 @@ struct SupervisorSettingsPane: View {
         #if os(macOS)
         .frame(minWidth: 480, minHeight: 300)
         #endif
+        .staysThroughQuit()
     }
 
     private func load() async {

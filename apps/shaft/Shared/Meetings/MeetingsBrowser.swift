@@ -1531,6 +1531,7 @@ private struct WordsAndPeopleSheet: View {
         #else
         .presentationDetents([.medium])
         #endif
+        .staysThroughQuit()
     }
 }
 
