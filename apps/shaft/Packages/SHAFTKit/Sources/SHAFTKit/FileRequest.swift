@@ -78,10 +78,15 @@ public struct TalkPhotoRequest: Equatable, Sendable {
         self.instruction = instruction
     }
 
-    /// Where a talk's own requests begin, on the server's clock: after what the chat showed when it opened.
+    /// Where a talk's own requests begin, on the server's clock: the newest second the chat showed when it opened. A
+    /// request of that same second can be new, so the ones already there are told by their file (`shown`).
     /// Nil when no feed had come yet.
     public static func start(in feed: Feed?) -> Date? {
         guard let content = feed?.content else { return nil }
-        return content.items.compactMap(\.ts).max()?.addingTimeInterval(0.001) ?? .distantPast
+        return content.items.compactMap(\.ts).max() ?? .distantPast
+    }
+
+    public static func shown(in feed: Feed?) -> [String] {
+        (feed?.content?.items ?? []).compactMap { TalkPhotoRequest(answerable: $0)?.file }
     }
 }

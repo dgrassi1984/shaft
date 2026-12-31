@@ -753,6 +753,140 @@ struct VoiceSessionOrderTests {
         }
     }
 
+    /// Bug (2026-12-31): with no network, a photo went with the conversation when it was closed.
+    @Test(arguments: ["request", "words", "in flight", "quit"])
+    func aPhotoNotSentAtTheCloseWaitsInTheChat(when: String) async throws {
+        let gate = Gate()
+        let held = when == "in flight" || when == "quit"
+        let server = StubServer { request in
+            guard request.path.hasSuffix("/send") else { return .json(404, "{}") }
+            var response = StubServer.Response.json(400, #"{"error":{"code":"bad_request","message":"not now"}}"#)
+            if held { response.beforeReply = { await gate.wait() } }
+            return response
+        }
+        defer { gate.release() }
+        let folder = try temporaryFolder("voice-photo-kept")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let owner = InstancesStore(client: server.client, outbox: try Outbox(directory: folder.appending(path: "o")),
+                                   drafts: DraftStore(directory: folder.appending(path: "d")))
+        let chat = owner.chat("example", .thread("web-1"))
+        let source = PushedTranscriber()
+        let session = VoiceSession(client: server.client, instance: "example", cid: "web-1", instanceName: "Example",
+                                   language: .en, tuning: VoiceTuning(autoSend: false), transcriber: source,
+                                   speech: LoggedSpeech(), sounds: NoSounds())
+        session.draftOwner = owner
+        session.readPhotoCodes = { _ in [] }
+        try await session.start()
+        let bytes = Data("camera bytes".utf8)
+        if when == "request" {
+            let taken = session.answerPhotoRequest("q.md", data: bytes, name: "photo.jpg", shot: bytes, original: { nil })
+            try #require(taken)
+        } else {
+            source.say("what I see")
+            try await waitFor("words") { session.transcript == "what I see" }
+            let taken = session.attachPhoto(data: bytes, name: "photo.jpg")
+            try #require(taken)
+            session.submit()
+        }
+        try await waitFor("send") { server.requests.contains { $0.path.hasSuffix("/send") } }
+        if held {
+            if when == "quit" { session.preservePendingSendsForQuit() } else { await session.end() }
+            gate.release()
+        } else {
+            try await waitFor("send failed") { !session.pendingPhotos.isEmpty }
+            await session.end()
+        }
+        await session.waitForPendingSends()
+
+        let entry = try #require(chat.unsent.first)
+        #expect(chat.unsent.count == 1)
+        #expect(entry.state == .notSent && entry.replyTarget == (when == "request" ? "q.md" : nil))
+        #expect(entry.text == (held ? "what I see" : ""))
+        #expect(chat.draft.text == (when == "words" ? "what I see" : ""))
+        let file = try #require(entry.files.first)
+        #expect(entry.files.count == 1)
+        #expect(try Data(contentsOf: owner.outbox.fileURL(of: file, in: entry)) == bytes)
+        for send in server.requests.filter({ $0.path.hasSuffix("/send") }) {     // one id: the server takes it once
+            let form = try ParsedMultipart(body: send.body, contentType: #require(send.header("Content-Type")))
+            #expect(form.field("mid") == entry.mid)
+        }
+        if when == "quit" { await session.end(sending: false) }
+    }
+
+    /// Bug (review): a photo tried again under its id took along one that failed meanwhile. A server that had the first
+    /// answers that it has it, and the second was deleted without ever arriving.
+    @Test func aPhotoTriedAgainUnderItsIdTakesNoOther() async throws {
+        let gate = Gate()
+        let server = StubServer { request in
+            guard request.path.hasSuffix("/send") else { return .json(404, "{}") }
+            let body = String(decoding: request.body, as: UTF8.self)
+            var response = StubServer.Response.json(400, #"{"error":{"code":"bad_request","message":"not now"}}"#)
+            if body.contains("first bytes") { response.beforeReply = { await gate.wait() } }
+            return response
+        }
+        defer { gate.release() }
+        let session = VoiceSession(client: server.client, instance: "example", instanceName: "Example", language: .en,
+                                   tuning: VoiceTuning(autoSend: false), transcriber: PushedTranscriber(),
+                                   speech: LoggedSpeech(), sounds: NoSounds())
+        session.readPhotoCodes = { _ in try? await Task.sleep(for: .seconds(5)); return [] }
+        try await session.start()
+        defer { Task { await session.end(sending: false) } }
+        func sends() -> [StubServer.Request] { server.requests.filter { $0.path.hasSuffix("/send") } }
+        try #require(session.attachPhoto(data: Data("first bytes".utf8), name: "first.jpg"))
+        session.submit()
+        try await waitFor("first send") { sends().count == 1 }
+        // The second waits for its codes while the first fails and is sent again.
+        let shot = Data("second bytes".utf8)
+        let taken = session.attachPhoto(data: shot, name: "second.jpg", shot: shot, original: { nil })
+        try #require(taken)
+        session.submit()
+        try await waitFor("second queued") { session.pendingPhotos.isEmpty }
+        gate.release()
+        try await waitFor("first failed") { session.pendingPhotos.map(\.name) == ["first.jpg"] }
+        session.submit()
+        try await waitFor("all sent") { sends().count == 3 }
+        let forms = try sends().map {
+            try ParsedMultipart(body: $0.body, contentType: #require($0.header("Content-Type")))
+        }
+        #expect(forms.map { $0.parts.compactMap(\.filename) } == [["first.jpg"], ["second.jpg"], ["first.jpg"]])
+        #expect(forms[2].field("mid") == forms[0].field("mid"))
+        try await waitFor("both kept") { Set(session.pendingPhotos.map(\.name)) == ["first.jpg", "second.jpg"] }
+    }
+
+    /// Bug (2026-12-31): on the Mac the words went at a pause while the chosen photo was still being read.
+    @Test(arguments: [false, true])
+    func wordsWaitForTheChosenPhoto(slow: Bool) async throws {
+        let server = StubServer { request in
+            request.path.hasSuffix("/send") ? .json(200, #"{"said":"sent","chat":"web-1","file":null}"#) : .json(404, "{}")
+        }
+        let source = PushedTranscriber()
+        let session = VoiceSession(client: server.client, instance: "example", instanceName: "Example", language: .en,
+                                   tuning: VoiceTuning(endpointS: 0.3), transcriber: source,
+                                   speech: LoggedSpeech(), sounds: NoSounds())
+        session.readPhotoCodes = { _ in [] }
+        try await session.start()
+        defer { Task { await session.end(sending: false) } }
+        func sends() -> Int { server.requests.filter { $0.path.hasSuffix("/send") }.count }
+        source.say("this label")
+        let bytes = Data("chosen bytes".utf8)
+        await session.holdingTurn(upTo: slow ? .milliseconds(100) : .seconds(60)) {
+            if slow {
+                let wordsWent = await eventually { sends() == 1 }
+                #expect(wordsWent)                                   // too long: they go first
+            } else {
+                try? await Task.sleep(for: .milliseconds(900))
+                #expect(sends() == 0)
+            }
+            let taken = session.answerPhotoRequest("q.md", data: bytes, name: "photo.jpg", shot: bytes, original: { nil })
+            #expect(taken)
+        }
+        try await waitFor("photo sent") { sends() == (slow ? 2 : 1) }
+        let send = try #require(server.requests.last { $0.path.hasSuffix("/send") })
+        let form = try ParsedMultipart(body: send.body, contentType: #require(send.header("Content-Type")))
+        #expect(form.field("text") == (slow ? "" : "this label"))
+        #expect(form.parts.contains { $0.filename == "photo.jpg" && $0.data == bytes })
+    }
+
     @Test(arguments: [false, true])
     func photoCodeReaderUsesTheShotAndHasASendDeadline(slow: Bool) async throws {
         let server = StubServer { request in

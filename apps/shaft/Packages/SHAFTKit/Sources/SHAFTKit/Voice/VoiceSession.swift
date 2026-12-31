@@ -36,6 +36,9 @@ public final class VoiceSession {
     public var pendingPhotos: [OutgoingFile] { failedPhotos + photos }
     private var photos: [OutgoingFile] = []
     private var failedPhotos: [OutgoingFile] = []
+    /// The send that left `failedPhotos`. The server may have taken it and its answer been lost: the same photos sent
+    /// again with no words go under its id, which the server takes once.
+    private var failedSend: (mid: String, files: [URL])?
     private var sendingPhotoCount = 0
     /// Retained by file while a requested photo is queued, sending, or waiting after a failed turn.
     private var photoReplyTargets: [URL: String] = [:]
@@ -52,10 +55,25 @@ public final class VoiceSession {
     @ObservationIgnored var readPhotoCodes: @Sendable (Data) async -> [PhotoCode] = PhotoCodes.read
     @ObservationIgnored private var codeReads: [URL: Task<[PhotoCode]?, Never>] = [:]
     private var shutterOpen = false
+    private var holds: Set<UUID> = []
     /// Hold a pause while the shutter's photo is being processed, so it joins the words being said.
     public var takingPhoto: Bool {
-        get { shutterOpen || !codeReads.isEmpty }
+        get { shutterOpen || !holds.isEmpty || !codeReads.isEmpty }
         set { shutterOpen = newValue }
+    }
+
+    /// Reading a chosen photo takes a moment: until `attach` returns, a pause does not send the words without it. One
+    /// that takes longer than `limit` follows them.
+    public func holdingTurn(upTo limit: Duration = .seconds(5), _ attach: @MainActor () async -> Void) async {
+        let hold = UUID()
+        holds.insert(hold)
+        let release = Task { [weak self] in
+            do { try await Task.sleep(for: limit) } catch { return }
+            self?.holds.remove(hold)
+        }
+        await attach()
+        release.cancel()
+        holds.remove(hold)
     }
 
     public var canAttachPhoto: Bool {
@@ -234,7 +252,7 @@ public final class VoiceSession {
     /// decided. A stop decided while your turn's send is still on its way stops the reply that send starts (else
     /// "no reply is running", and the reply you talked over went on), and your next turn goes after the stop.
     private var serverStep: Task<Void, Never>?
-    private var pendingSends: [(mid: String, text: String)] = []
+    private var pendingSends: [OutgoingMessage] = []
     /// Counts each send and stop as it is decided. A send whose answer comes after a later one was decided is
     /// superseded: it starts no follow (the stop decided after it already left its reply, whose events would be taken
     /// for the next turn's reply) and its failure is not the turn now awaited (Codex review).
@@ -545,6 +563,7 @@ public final class VoiceSession {
             try? await client.voiceOver(instance, cid: cid)
         }
         sendSoundRows()
+        keepTriedPhotos(reason: "Voice mode closed before the photo was sent.")
         for file in pendingPhotos { discardPhoto(file) }
         photos.removeAll()
         failedPhotos.removeAll()
@@ -602,8 +621,10 @@ public final class VoiceSession {
     /// Called at the quit deadline, including sends queued behind a reply that has not answered.
     public func preservePendingSendsForQuit() {
         keptForQuit = true
-        for send in pendingSends { saveUnsent(send.text, announce: false) }
+        let reason = "The app closed before the send finished."
+        for send in pendingSends where !keepInChat(send, reason: reason) { saveUnsent(send.text, announce: false) }
         pendingSends.removeAll()
+        keepTriedPhotos(reason: reason)
         if !ended { saveUnsent(turn.takeUnsentText(), announce: false) }
         stopClosingSpeech()
     }
@@ -820,12 +841,14 @@ public final class VoiceSession {
         photos.removeAll()
         failedPhotos.removeAll()
         sendingPhotoCount += reserved.count
-        var message = OutgoingMessage(text: text, mode: .now, files: reserved, voice: true, cid: cid)
+        var message = OutgoingMessage(mid: mid(text: text, files: reserved), text: text, mode: .now, files: reserved,
+                                      voice: true, cid: cid)
+        let again = message.mid == failedSend?.mid
         message.manner = manner
         if shownInCar { message.surface = .carplay }
         UXLog.shared.beginSend(message, instance: instance, server: client.credential.baseURL,
                               surface: shownInCar ? .carplay : nil)
-        pendingSends.append((message.mid, text))
+        pendingSends.append(message)
         if !adding {
             sent = message.mid
             sentAt = VoiceClock.now()
@@ -849,12 +872,18 @@ public final class VoiceSession {
                 return
             }
             // A preceding send may have failed while this turn was already waiting to send.
-            message.files.insert(contentsOf: self.failedPhotos, at: 0)
-            self.sendingPhotoCount += self.failedPhotos.count
-            self.failedPhotos.removeAll()
+            // Under an id tried before they would be lost: a server that has it takes nothing more. They wait their turn.
+            if !again {
+                message.files.insert(contentsOf: self.failedPhotos, at: 0)
+                self.sendingPhotoCount += self.failedPhotos.count
+                self.failedPhotos.removeAll()
+            }
             let photos = message.files
             message.replyTarget = photos.lazy.compactMap { self.photoReplyTargets[$0.fileURL] }.first
             let outgoing = message
+            if let index = self.pendingSends.firstIndex(where: { $0.mid == message.mid }) {
+                self.pendingSends[index] = outgoing            // with the photos of the send that failed before it
+            }
             defer { self.sendingPhotoCount -= photos.count }
             do {
                 let answer: SendResponse
@@ -896,15 +925,21 @@ public final class VoiceSession {
                 // followed takes this turn as an interjection, or a later stop or send superseded it.
                 if !self.ended, !self.ending, self.follow == nil, mine == self.decided { self.followReply(fresh: true) }
             } catch {
-                if message.text.isEmpty {
+                let waiting = self.pendingSends.contains { $0.mid == message.mid }
+                if waiting, self.ended || self.ending, self.keepInChat(message, reason: Self.describe(error)) {
+                    self.tell(self.language == .en ? "I could not send that. It is in the chat, to send again."
+                              : "Non sono riuscito a inviarlo. È nella chat, da inviare di nuovo.", announce: true)
+                } else if message.text.isEmpty {
                     self.statusLine = Self.describe(error)
-                } else if self.pendingSends.contains(where: { $0.mid == message.mid }) {
+                } else if waiting {
                     self.saveUnsent(message.text, announce: true)
                 }
                 self.pendingSends.removeAll { $0.mid == message.mid }
-                if self.ended || self.ending {
+                if self.ended || self.ending || self.keptForQuit {
                     for file in photos { self.discardPhoto(file) }
                 } else {
+                    self.failedSend = self.failedPhotos.isEmpty && !photos.isEmpty
+                        ? (message.mid, photos.map(\.fileURL)) : nil
                     self.failedPhotos.insert(contentsOf: photos, at: 0)
                 }
                 if !self.ending, !self.ended {
@@ -930,6 +965,34 @@ public final class VoiceSession {
         return try await client.send(instance, message)
     }
 
+    /// A photo is not lost with the conversation: its message, words and request included, waits in the chat as not sent.
+    /// False when there is no photo, or no place to keep it. The session's own copies are left to the caller.
+    private func keepInChat(_ message: OutgoingMessage, reason: String) -> Bool {
+        guard !message.files.isEmpty, let draftOwner, draftOwner.draftWritesAllowed else { return false }
+        var message = message
+        message.replyTarget = message.replyTarget ?? message.files.lazy.compactMap { self.photoReplyTargets[$0.fileURL] }.first
+        do {
+            try draftOwner.outbox.keep(message, to: instance, reason: reason)
+            return true
+        } catch {
+            statusLine = Self.describe(error)
+            return false
+        }
+    }
+
+    private func mid(text: String, files: [OutgoingFile]) -> String {
+        if text.isEmpty, let failedSend, failedSend.files == files.map(\.fileURL) { return failedSend.mid }
+        return OutgoingMessage.newMid()
+    }
+
+    /// The photos left by a send that failed, and one taken for a request. A photo never sent is dropped at End.
+    private func keepTriedPhotos(reason: String) {
+        let tried = failedPhotos + photos.filter { photoReplyTargets[$0.fileURL] != nil }
+        let message = OutgoingMessage(mid: mid(text: "", files: tried), text: "", files: tried, voice: true, cid: cid)
+        guard keepInChat(message, reason: reason) else { return }
+        for file in tried { removePhoto(file) }
+    }
+
     private func saveUnsent(_ text: String, announce: Bool) {
         guard !text.isEmpty else { return }
         let line: String
@@ -948,8 +1011,12 @@ public final class VoiceSession {
             line = language == .en ? "I could not save these words: " + text
                 : "Non sono riuscito a salvare queste parole: " + text
         }
+        tell(line, announce: shouldAnnounce)
+    }
+
+    private func tell(_ line: String, announce: Bool) {
         statusLine = line
-        guard shouldAnnounce else { return }
+        guard announce else { return }
         if ending {
             closingNotices.append(line)
         } else if ended {

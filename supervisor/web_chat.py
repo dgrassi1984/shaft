@@ -1593,7 +1593,7 @@ def spoken(chat: dict) -> bool:
 
 
 def asked_aloud(cid: str | None) -> bool:
-    """The reply running in the web thread `cid` answers a spoken message: what is asked in it is heard."""
+    """The reply running in the web thread `cid` answers a spoken message, or was told one: what it asks is heard."""
     chat = load(cid) if cid else None
     return bool(((chat or {}).get("reply") or {}).get("voiced"))
 
@@ -3832,6 +3832,8 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
                     # Refused (the reply was ending, or the API had not registered it yet): the reply never hears it, and
                     # the API's heard count never covers it — _finish keeps it apart from the accepted ones (#16)
                     turn["refused"] = True
+                elif voice:
+                    chat["reply"]["voiced"] = True       # a typed reply that hears speech: asked_aloud
                 chat["turns"].append(turn)
                 if not comment:
                     chat.pop("model_once", None)             # the same model as the reply's, or it had waited for its own

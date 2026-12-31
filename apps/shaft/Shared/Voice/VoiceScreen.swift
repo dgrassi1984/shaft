@@ -56,6 +56,7 @@ final class VoiceScreenModel {
         guard photoRequestChat !== chat else { return }
         photoRequestChat = chat
         requestsFrom = TalkPhotoRequest.start(in: chat.feed)
+        dismissedPhotoRequests.formUnion(TalkPhotoRequest.shown(in: chat.feed))
         session?.photoRequestChat = chat
     }
 
@@ -839,7 +840,9 @@ private struct VoicePanel: View {
             guard let item, let request = choosingFor, let session = model.session else { return }
             pickedPhoto = nil
             Task {
-                model.sendChosenPhoto(await ItemImport.photo(item), for: request, in: session)
+                await session.holdingTurn {
+                    model.sendChosenPhoto(await ItemImport.photo(item), for: request, in: session)
+                }
             }
         }
         #endif

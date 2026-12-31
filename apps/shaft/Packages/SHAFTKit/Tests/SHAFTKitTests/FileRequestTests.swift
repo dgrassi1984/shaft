@@ -108,7 +108,7 @@ struct FileRequestTests {
         var feed = try SHAFTJSON.decoder().decode(Feed.self, from: DecodingTests.fixture("idle"))
         let newest = try #require(feed.content?.items.compactMap(\.ts).max())
         let start = try #require(TalkPhotoRequest.start(in: feed))
-        #expect(start > newest && start < newest.addingTimeInterval(1))
+        #expect(start == newest)
         feed.content?.items = []
         #expect(TalkPhotoRequest.start(in: feed) == .distantPast)
     }
