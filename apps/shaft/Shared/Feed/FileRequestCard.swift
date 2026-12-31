@@ -204,8 +204,8 @@ struct FileRequestCard: View {
                 }
             }
             .font(.callout).foregroundStyle(Color.textSecondary)
-            if photoSend.state == .notSent {
-                // Here too: an ended chat does not show the message that was not sent.
+            if photoSend.state == .notSent, !screen.chat.unsent.contains(where: { $0.mid == photoSend.mid }) {
+                // An ended chat does not show the message that was not sent, with its own buttons.
                 FlowLayout(spacing: Design.Space.s12) {
                     Button("Retry") { Task { await screen.chat.retry(photoSend.mid) } }
                         .buttonStyle(CompactAccentButton())
@@ -223,6 +223,7 @@ struct FileRequestCard: View {
             FlowLayout(spacing: Design.Space.s12) {
                 #if os(iOS)
                 Button {
+                    PhotoCodes.warmUp()
                     Task {
                         if await CameraAccess.request() {
                             if screen.chat.canAnswerPhotoRequest(file) { takingPhoto = true }
@@ -234,7 +235,10 @@ struct FileRequestCard: View {
                 .buttonStyle(CompactAccentButton())
                 .disabled(!CameraAccess.isAvailable)
                 #endif
-                Button { choosingPhoto = true } label: {
+                Button {
+                    PhotoCodes.warmUp()
+                    choosingPhoto = true
+                } label: {
                     Text("Choose a photo", tableName: "PhotoRequest")
                 }
                 .buttonStyle(CompactAccentButton())

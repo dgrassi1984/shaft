@@ -785,6 +785,7 @@ private struct VoicePanel: View {
                         Text(verbatim: request.instruction).font(.headline)
                         FlowLayout(spacing: Design.Space.s12) {
                             Button {
+                                PhotoCodes.warmUp()
                                 choosingFor = request
                                 choosingPhoto = true
                             } label: { Text("Choose a photo", tableName: "PhotoRequest") }
