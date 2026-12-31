@@ -67,4 +67,11 @@ public struct TalkPhotoRequest: Equatable, Sendable {
         self.file = file
         self.instruction = instruction
     }
+
+    /// Where a talk's own requests begin, on the server's clock: with the reply already running when Talk opened, else
+    /// after what the chat showed then. Nil when no feed had come yet.
+    public static func start(in feed: Feed?) -> Date? {
+        guard let feed, let content = feed.content else { return nil }
+        return feed.reply?.started ?? content.items.compactMap(\.ts).max()?.addingTimeInterval(0.001) ?? .distantPast
+    }
 }

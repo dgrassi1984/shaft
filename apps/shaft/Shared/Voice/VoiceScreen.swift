@@ -49,20 +49,19 @@ final class VoiceScreenModel {
     @ObservationIgnored private var openedAt: TimeInterval?
     private(set) var startedAt: Date?
     private(set) var photoRequestChat: ChatStore?
-    private var replyAtTalkStart: Date?
+    private var requestsFrom: Date?
     private var dismissedPhotoRequests: Set<String> = []
 
     func followPhotoRequests(in chat: ChatStore) {
         guard photoRequestChat !== chat else { return }
         photoRequestChat = chat
-        // Include requests from a reply that was already running when Talk opened.
-        replyAtTalkStart = chat.feed?.reply?.started
+        requestsFrom = TalkPhotoRequest.start(in: chat.feed)
         session?.photoRequestChat = chat
     }
 
     var photoRequests: [TalkPhotoRequest] {
         guard let chat = photoRequestChat, chat.confirmed, let startedAt else { return [] }
-        let since = min(startedAt, replyAtTalkStart ?? startedAt)
+        let since = requestsFrom ?? startedAt
         return (chat.content?.items ?? []).compactMap { TalkPhotoRequest(item: $0, since: since) }
             .filter { !dismissedPhotoRequests.contains($0.file) && chat.canAnswerPhotoRequest($0.file) }
     }
@@ -572,6 +571,7 @@ private struct VoiceFullScreen: View {
                                     reconcileCamera()
                                 },
                                 onClose: closeCamera)
+                    .id(cameraRequest?.file)        // a newer request starts the camera again
             }
         }
         .onChange(of: model.session.map(ObjectIdentifier.init)) { _, _ in closeCamera() }
@@ -608,8 +608,7 @@ private struct VoiceFullScreen: View {
         if let request = cameraRequest, !cameraCapturing, !model.photoRequests.contains(request) {
             closeCamera()
         }
-        if let request = automaticRequest, let session = model.session,
-           UIApplication.shared.applicationState == .active {
+        if let request = automaticRequest, let session = model.session {
             openCamera(for: session, request: request)
         }
     }
@@ -827,7 +826,10 @@ private struct VoicePanel: View {
                 }
                 guard model.session === session, model.photoRequests.contains(request) else { return }
                 let jpegName = (name as NSString).deletingPathExtension + ".jpg"
-                session.answerPhotoRequest(request.file, data: jpeg, name: jpegName, shot: bytes, original: { nil })
+                if !session.answerPhotoRequest(request.file, data: jpeg, name: jpegName, shot: bytes,
+                                               original: { nil }) {
+                    model.photoRequestChat?.attachFailed("Could not attach the photo")
+                }
             }
         }
         #endif

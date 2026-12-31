@@ -31,12 +31,12 @@
         }
       }
     },
-    "Photo not sent. Retry from its message.": {
+    "Photo not sent.": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Foto non inviata. Riprova dal relativo messaggio."
+            "value": "Foto non inviata."
           }
         }
       }

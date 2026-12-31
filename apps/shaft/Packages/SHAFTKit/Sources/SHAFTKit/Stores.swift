@@ -1621,7 +1621,8 @@ public final class ChatStore {
     }
 
     public func sendRequestedPhoto(_ data: Data, name: String, mimeType: String, to file: String) async {
-        guard let owner, canAnswerPhotoRequest(file) else { return }
+        // The request may have closed while the photo was taken: it still goes, and arrives as an ordinary message.
+        guard let owner, owner.draftWritesAllowed, photoAnswer(to: file) == nil else { return }
         attachStarted()
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -1659,8 +1660,8 @@ public final class ChatStore {
     /// Send a not-sent message again with its `mid`.
     @discardableResult
     public func retry(_ mid: String) async -> Result<SendResponse, APIError>? {
-        guard canWrite else { return nil }
-        let target = unsent.first(where: { $0.mid == mid })?.replyTarget
+        let target = owner?.outbox.entries.first(where: { $0.mid == mid })?.replyTarget
+        guard canWrite || target != nil && owner?.draftWritesAllowed == true else { return nil }
         guard let result = await owner?.outbox.retry(mid) else { return nil }
         if let target, case .success(let response) = result {
             if response.answer != nil { recordMarkedAnswer(file: target, mid: mid, response: response) }
@@ -2038,7 +2039,7 @@ public final class ChatStore {
     public func unqueue(_ mid: String) async {
         let name = instance
         let cid = ref.seenID
-        await act { try await $0.unqueue(name, mid: mid, cid: cid) }
+        if await act({ try await $0.unqueue(name, mid: mid, cid: cid) }) { questionAnswers.forget(mid: mid) }
     }
 
     public func requeue(_ mid: String, _ text: String) async -> Bool {

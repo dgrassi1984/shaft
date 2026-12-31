@@ -246,6 +246,7 @@ struct ChatScreen: View {
         .fullScreenCover(isPresented: $screen.showVoice) {
             VoiceScreen(client: store.client, chat: chat, style: .fullScreen) {
                 screen.showVoice = false
+                follow()        // this screen may be gone already: its onChange would not run, and the feed would go on
             }
         }
         #endif

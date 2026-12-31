@@ -40,7 +40,7 @@ public final class VoiceSession {
     /// Retained by file while a requested photo is queued, sending, or waiting after a failed turn.
     private var photoReplyTargets: [URL: String] = [:]
     public var canAnswerPhotoRequest: Bool { canAttachPhoto && !ending && photoReplyTargets.isEmpty }
-    private var hasRequestedShot: Bool { photos.contains { photoReplyTargets[$0.fileURL] != nil } }
+    private var hasRequestedShot: Bool { pendingPhotos.contains { photoReplyTargets[$0.fileURL] != nil } }
     @ObservationIgnored public weak var photoRequestChat: ChatStore?
     @ObservationIgnored public var photoOriginals: PhotoOriginals?
     private enum Original {

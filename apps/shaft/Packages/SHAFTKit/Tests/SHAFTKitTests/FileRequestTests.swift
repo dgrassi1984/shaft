@@ -96,6 +96,20 @@ struct FileRequestTests {
         #expect(TalkPhotoRequest(item: .sent(closed), since: item.ts) == nil)
     }
 
+    /// The device's clock may be off: a talk's requests begin after what the chat showed, on the server's clock.
+    @Test func aTalksRequestsBeginAfterWhatTheChatShowed() throws {
+        #expect(TalkPhotoRequest.start(in: nil) == nil)
+        var feed = try SHAFTJSON.decoder().decode(Feed.self, from: DecodingTests.fixture("idle"))
+        let newest = try #require(feed.content?.items.compactMap(\.ts).max())
+        let start = try #require(TalkPhotoRequest.start(in: feed))
+        #expect(start > newest && start < newest.addingTimeInterval(1))
+        feed.content?.items = []
+        #expect(TalkPhotoRequest.start(in: feed) == .distantPast)
+        let live = try SHAFTJSON.decoder().decode(Feed.self, from: DecodingTests.fixture("live"))
+        let started = try #require(live.reply?.started)
+        #expect(TalkPhotoRequest.start(in: live) == started)
+    }
+
     @Test func unknownKindAndStateDecodeWithoutFailing() throws {
         let unknownJSON = """
             ,"open":true,"file_request":{"state":"waiting_upload","kind":"photo","note":"Take a picture of the receipt"}

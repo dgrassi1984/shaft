@@ -199,10 +199,20 @@ struct FileRequestCard: View {
                 if photoSend.state == .sending {
                     Text("Sending photo…", tableName: "PhotoRequest")
                 } else {
-                    Text("Photo not sent. Retry from its message.", tableName: "PhotoRequest")
+                    Text("Photo not sent.", tableName: "PhotoRequest")
+                    if let reason = photoSend.reason { Text(verbatim: reason) }
                 }
             }
             .font(.callout).foregroundStyle(Color.textSecondary)
+            if photoSend.state == .notSent {
+                // Here too: an ended chat does not show the message that was not sent.
+                FlowLayout(spacing: Design.Space.s12) {
+                    Button("Retry") { Task { await screen.chat.retry(photoSend.mid) } }
+                        .buttonStyle(CompactAccentButton())
+                    Button("Discard") { screen.chat.discardUnsent(photoSend.mid) }
+                        .buttonStyle(.plain)
+                }
+            }
         } else if pending?.sending == true {
             Text("Answering…", tableName: "PDFMarks")
                 .font(.callout).foregroundStyle(Color.textSecondary)

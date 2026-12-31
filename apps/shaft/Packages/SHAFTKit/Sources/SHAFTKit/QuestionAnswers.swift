@@ -213,6 +213,11 @@ public final class QuestionAnswers {
         pending.removeValue(forKey: file)
     }
 
+    /// The message `mid` that answered a card was cancelled: the card waits again.
+    func forget(mid: String) {
+        for (file, entry) in pending where entry.request.mid == mid { forget(file: file) }
+    }
+
     func receiveAnswer(file: String, answer: ChoiceAnswer) {
         if let entry = pending[file], entry.answer != answer {
             pending[file]?.answer = answer
