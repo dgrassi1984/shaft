@@ -432,6 +432,7 @@ private final class DemoState: @unchecked Sendable {
     private var groupContexts: [String: GroupContext] = [:]
     // An entry with a nil value records an explicit choice of None.
     private var workGroups: [String: [String: String?]] = [:]
+    private var demoWaits: [String: [[String: Any]]] = [:]
     private var contextFiles: [String: [String: Data]] = [:]
     // Membership outlives the open list, including while a thread is archived.
     private var groupMembership: [String: String] = [:]
@@ -464,6 +465,11 @@ private final class DemoState: @unchecked Sendable {
             from["can_clear"] = (from["items"] as? [Any])?.isEmpty == false
             feeds["\(name)-from"] = from
         }
+        demoWaits["tundra"] = [
+            ["id": "wait-1", "what": "Confirmation of the test window", "source": "mail",
+             "person": "Morgan Example", "since": DemoData.stamp(now.addingTimeInterval(-3600)),
+             "due": DemoData.stamp(now.addingTimeInterval(86_400)), "cid": "tundra-chat"]
+        ]
         let group = CustomThreadGroup(id: "grp-0000000000000001", name: "Business plan")
         threadGroups["tundra"] = [group]
         workGroups["tundra"] = ["job:bench-runner": group.id]
@@ -881,7 +887,7 @@ private final class DemoState: @unchecked Sendable {
             NSNull()
         }
         return etagged(["now": liveNow, "works": rows, "upkeep": DemoData.upkeep(name, now: now),
-                        "unfiled": 0, "error": ""], request: request)
+                        "waits": demoWaits[name] ?? [], "unfiled": 0, "error": ""], request: request)
     }
 
     private func workActionResponse(_ name: String, id: String, json: [String: Any]) -> DemoResponse {
@@ -2976,6 +2982,13 @@ private final class DemoState: @unchecked Sendable {
                                         "created": DemoData.stamp(Date()), "anchor": NSNull(), "doc_changed": false,
                                         "unsectioned": [], "posts": [post]])
                 return .json(["said": "kept on this device: the demo sends nothing", "thread": id])
+            case ("POST", "waits") where parts.count == 3 && action == "close":
+                guard let id = json["id"] as? String,
+                      let index = demoWaits[name]?.firstIndex(where: { $0["id"] as? String == id }) else {
+                    return .error(404, code: "not_found", message: "Wait not found.")
+                }
+                demoWaits[name]?.remove(at: index)
+                return .json(["ok": true])
             case ("GET", "work") where parts.count == 2:
                 return workListResponse(name, includeAll: value("all") == "1", request: request)
             case ("GET", "work") where parts.count == 3:
