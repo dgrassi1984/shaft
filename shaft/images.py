@@ -13,6 +13,7 @@ Image bytes live only in the request sent to the model: never in episodes, the j
 from __future__ import annotations
 
 import base64
+import math
 import os
 import re
 from pathlib import Path
@@ -33,14 +34,35 @@ def is_image(path: str | Path) -> bool:
     return Path(path).suffix.lower() in TYPES
 
 
-def part(path: Path) -> dict:
+def validate_zone(zone):
+    error = "zone must be [x, y, width, height] with four finite numbers"
+    try:
+        if not isinstance(zone, (list, tuple)) or len(zone) != 4 or not all(
+                type(v) in (int, float) and math.isfinite(v) for v in zone):
+            raise ValueError(error)
+    except OverflowError:
+        raise ValueError(error) from None
+    x, y, w, h = zone
+    if w <= 0 or h <= 0 or x >= 1 or y >= 1 or x + w <= 0 or y + h <= 0:
+        raise ValueError("zone must have positive width and height and overlap the image")
+    return x, y, w, h
+
+
+def named(name: str, zone) -> str:
+    return name if zone is None else name + ", zone " + ",".join(map(str, zone))
+
+
+def part(path: Path, zone=None) -> dict:
     """One image as an OpenAI content part (a data: URL); the supervisor checks and prepares it."""
     data = path.read_bytes()
     if len(data) > MAX_BYTES:
         raise ValueError(f"{path.name} is larger than {MAX_BYTES // 1024 ** 2} MB")
     media = TYPES.get(path.suffix.lower(), "image/jpeg")
-    return {"type": "image_url", "image_url": {"url": f"data:{media};base64,{base64.b64encode(data).decode()}"},
-            "shaft_path": str(path)}
+    image = {"type": "image_url", "image_url": {"url": f"data:{media};base64,{base64.b64encode(data).decode()}"},
+             "shaft_path": str(path)}
+    if zone is not None:
+        image["shaft_zone"] = list(zone)
+    return image
 
 
 def attached(text: str, root: Path) -> list[Path]:
@@ -74,18 +96,20 @@ def with_attached(text: str, root: Path, listed_in: str | None = None):
     return [{"type": "text", "text": text}, *parts] if parts else text
 
 
-def image_message(paths: list[Path]) -> dict:
+def image_message(paths: list[Path | tuple[Path, tuple | None]]) -> dict:
     """The user message that carries the images view_image showed, right after the tool results."""
-    names = ", ".join(p.name for p in paths)
+    looks = [(p, None) if isinstance(p, Path) else p for p in paths]
+    names = ", ".join(named(p.name, zone) for p, zone in looks)
     return {"role": "user", "content": [{"type": "text", "text": f"[view_image: {names}]"},
-                                        *(part(p) for p in paths)]}
+                                        *(part(p, zone) for p, zone in looks)]}
 
 
 def text_of(content) -> str:
     """A message's content as text, images named rather than carried (for anything stored, counted or shown)."""
     if not isinstance(content, list):
         return content or ""
-    return "".join(p.get("text", "") if p.get("type") == "text" else f"[image: {Path(p.get('shaft_path', '')).name}]"
+    return "".join(p.get("text", "") if p.get("type") == "text"
+                   else f"[image: {named(Path(p.get('shaft_path', '')).name, p.get('shaft_zone'))}]"
                    for p in content if isinstance(p, dict))
 
 
@@ -102,14 +126,14 @@ def keep_newest(messages: list[dict]) -> None:
             if isinstance(p, dict) and p.get("type") == "image_url":
                 seen += 1
                 if seen > MAX_SHOWN:
-                    name = Path(p.get("shaft_path", "image")).name
+                    name = named(Path(p.get("shaft_path", "image")).name, p.get("shaft_zone"))
                     p = {"type": "text", "text": f"\n[image shown earlier, no longer in view: {name}]"}
             kept.append(p)
         m["content"] = list(reversed(kept))
 
 
 def for_model(messages: list[dict]) -> list[dict]:
-    """The messages as sent: image parts without SHAFT's own key (shaft_path), which no provider expects."""
+    """Strip local paths from the request. The supervisor still needs the zone to prepare each image."""
     out = []
     for m in messages:
         if isinstance(m.get("content"), list):

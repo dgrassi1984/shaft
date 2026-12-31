@@ -173,7 +173,11 @@ BUILTINS = [
 # Shown only when my model sees images (SHAFT_VISION, PLAN-vision.md): the image follows the tool results.
 VIEW_IMAGE = _spec("view_image", "Look at an image file (JPEG, PNG, GIF or WebP) in my folder — a photo the operator "
                    "attached (attachments/…), a mail attachment (mail/…), a file in shared/<folder>/. The image is shown to "
-                   "me right after the tool results.", {"path": S})
+                   "me right after the tool results.", {"path": S, "zone": {
+                       "type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4,
+                       "description": "[x, y, width, height] as fractions of the upright image, from the top left. "
+                                      "Cut from the original to read small text. Leave a little room around the target."}},
+                   ["path"])
 
 
 WEB_READS = ("fetch_page", "http_request", "run")   # the tools whose successful result is a page I saw (remember web:)
@@ -254,7 +258,7 @@ class Toolbox:
         self.read_at: dict[str, int] = {}     # such a file outside notes/docs/ -> when I read it (background.overlapped)
         self.docs_seen: dict[str, str] = {}   # file -> its digest when I last read or wrote it in this run
         self.cycles_inbox: set[str] = set()  # inbox messages this reply was told my running cycle has (background.at_work)
-        self.shown: list[Path] = []       # images view_image showed, for the agent loop to send after the results
+        self.shown: list[tuple[Path, tuple | None]] = []  # images and zones to send after the results
         self.commit_source = ""           # "cycle" or "talk" where commit_to is offered (COMMITMENTS on), else ""
         self.commit_talk_id = ""   # the conversation open now: what makes a promise there one to the operator
         self.commit_inbox: list[str] = []   # this live cycle's inbox: an operator message there sources a promise (#238)
@@ -457,7 +461,9 @@ class Toolbox:
                     raise PermissionError(f"{r}: {why}")
         return path
 
-    def _t_view_image(self, path: str) -> str:
+    def _t_view_image(self, path: str, zone=None) -> str:
+        if zone is not None:
+            zone = images.validate_zone(zone)
         target = self._path(path)
         if not images.is_image(target):
             raise ValueError(f"{path}: not a JPEG, PNG, GIF or WebP file")
@@ -465,8 +471,18 @@ class Toolbox:
             raise FileNotFoundError(f"{path}: no such file")
         if len(self.shown) >= images.MAX_SHOWN:
             raise ValueError(f"at most {images.MAX_SHOWN} images per step; look at the rest next step")
-        self.shown.append(target)
-        return f"{path}: shown below ({target.stat().st_size // 1024} KB)."
+        size = target.stat().st_size
+        self.shown.append((target if zone is None else self._full_size(target), zone))
+        return f"{images.named(path, zone)}: shown below ({size // 1024} KB)."
+
+    def _full_size(self, light: Path) -> Path:
+        """The full-size copy of a photo sent light while talking (it arrives after the message and is kept for a
+        month): a zone is cut from it when it is there. Same name, same framing, so a zone means the same place."""
+        full = light.parent / "original" / light.name
+        batches = self.root / "attachments" / "from-operator"
+        if light.parent.parent == batches and full.is_file() and full.resolve() == full:
+            return full
+        return light
 
     def _t_read_file(self, path: str, offset: int = 0) -> str:
         """A cut read says how much is left and the call that reads on: a plain cut at 6,000 characters read as
