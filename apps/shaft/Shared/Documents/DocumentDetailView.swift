@@ -857,8 +857,8 @@ struct DocumentEditor: View {
         self.path = path
         self.docs = docs
         _text = State(initialValue: text)
-        _autosaver = State(initialValue: DocumentAutosaver(text: text, sha: sha) { text, base in
-            try await docs.autosave(path: path, text: text, base: base)
+        _autosaver = State(initialValue: DocumentAutosaver(text: text, sha: sha) { text, base, id in
+            try await docs.autosave(path: path, text: text, base: base, id: id)
         })
     }
 
@@ -910,7 +910,11 @@ struct DocumentEditor: View {
     }
 
     private func wire() {
-        autosaver.apply = { merged in text = merged }
+        autosaver.apply = { merged, read in
+            guard text == read else { return false }
+            text = merged
+            return true
+        }
         autosaver.current = { text }
     }
 

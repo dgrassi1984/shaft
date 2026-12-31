@@ -113,11 +113,13 @@ extension ChatLink {
         case document(String)
         case file(String)
         case page(String)
+        case mail
         case outside
         case discard
     }
 
     static func route(_ url: URL, instance: String?, from: String?) -> Route {
+        if instance != nil, MailLinks.isEmail(url) { return .mail }
         if opensOutside(url) { return .outside }
         guard url.scheme == nil, url.host == nil, !isFragment(url) else { return .discard }
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return .discard }
@@ -182,7 +184,7 @@ extension ChatLink {
     @MainActor
     static func follow(_ url: URL, instance: String?, from: String? = nil, client: APIClient?,
                        preview: FilePreview?, open: (@MainActor (String) -> Void)?) -> Bool {
-        @MainActor func refused() {
+        let refused: @MainActor () -> Void = { [weak preview] in
             preview?.error = String(localized: "This link can't be opened here: \(url.relativeString)")
         }
         @MainActor func browser(_ url: URL) {
@@ -212,6 +214,13 @@ extension ChatLink {
                 }
             } else {
                 refused()
+            }
+        case .mail:
+            guard let preview else { return false }
+            if let instance, let client {
+                preview.openMail(url, instance: instance, client: client, openGmail: browser)
+            } else {
+                browser(url)
             }
         case .outside:
             guard preview != nil else { return false }
@@ -571,6 +580,13 @@ struct SidebarMoveAvailability {
         up = index.map { $0 > 0 } ?? false
         down = index.map { $0 + 1 < ids.count } ?? false
     }
+}
+
+/// The page of an email that brings its own colours: always light, as its sender drew it, in CSS.
+enum MailPaper {
+    static let ink = "#202128"
+    static let link = "#1656aa"
+    static let background = "#fff"
 }
 
 extension Color {

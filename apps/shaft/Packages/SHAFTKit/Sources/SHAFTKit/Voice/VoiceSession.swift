@@ -132,7 +132,11 @@ public final class VoiceSession {
     private var told: Set<String> = []
     /// Why the speech was last cut.
     private var cutWhy = HeardReply.Why.speech
-    private var soundRows: [VoiceSoundRow] = []
+    private var soundRows: [VoiceLogRow] = []
+    /// What the audio itself did. Sent apart: a server from before these rows refuses the whole request.
+    private var audioRows: [VoiceLogRow] = []
+    /// A device that changes without end does not fill the log.
+    private var audioChangesLeft = 40
 
     public init(client: APIClient, instance: String, cid: String? = nil, instanceName: String, language: VoiceLanguage,
                 tuning: VoiceTuning = VoiceTuning(), transcriber: any TranscriptSource, speech: any SpeechOutput,
@@ -167,6 +171,10 @@ public final class VoiceSession {
     /// cannot start (no permission, the transcriber's language model not installed): the screen shows why.
     public func start() async throws {
         guard state == .idle, !ended else { return }
+        graph?.onAudioChange = { [weak self, weak graph] why in
+            let row = VoiceAudioRow(why: why), state = graph?.audioState()
+            Task { @MainActor [weak self] in self?.keepAudioChange(VoiceLogRow(.audio(row), state: state)) }
+        }
         try graph?.start()
         // Not waited for, and a failure (an older server) costs only the time it would have saved.
         Task { [client, instance, cid] in try? await client.warmVoice(instance, cid: cid) }
@@ -393,6 +401,7 @@ public final class VoiceSession {
         ending = true
         captureGeneration += 1
         graph?.onMicrophoneLost = nil
+        graph?.onAudioChange = nil
         tellHeard(turn.takeCutAtEnd(position: speech.position))
         speech.stopAll()
         sounds.working(false)
@@ -522,6 +531,8 @@ public final class VoiceSession {
         for action in actions {
             switch action {
             case .state(let s):
+                if state == .speaking, s != .speaking { keepSpokenRow() }
+                if state != .speaking, s == .speaking { graph?.beginEchoSpan() }
                 state = s
                 if s == .listening || s == .ended { speaking = nil }
                 sounds.earcon(s)
@@ -628,16 +639,40 @@ public final class VoiceSession {
             row.route = VoiceAudioGraph.routeName
             row.volume = VoiceAudioGraph.playbackVolume
             row.level_db = transcriber.recentLevel.map { Double(20 * log10(max($0, 0.00001))) }
-            soundRows.append(row)
+            soundRows.append(VoiceLogRow(.sound(row), state: graph?.audioState()))
         }
         if soundRows.count >= 50 { sendSoundRows() }
     }
 
+    private func keepAudioChange(_ row: VoiceLogRow) {
+        guard audioChangesLeft > 0 else { return }
+        audioChangesLeft -= 1
+        audioRows.append(row)
+        if audioRows.count >= 25 { sendSoundRows() }
+    }
+
+    /// How much of its own voice was heard over all it just said: kept also when nothing went wrong, or how often
+    /// something does could not be told.
+    private func keepSpokenRow() {
+        guard let graph, let span = graph.takeEchoSpan() else { return }
+        var row = VoiceAudioRow(why: .spoken), state = graph.audioState()
+        row.looks = span.count
+        row.echo_max = span.highest
+        state.echo_share = span.share
+        audioRows.append(VoiceLogRow(.audio(row), state: state))
+        if audioRows.count >= 25 { sendSoundRows() }
+    }
+
     private func sendSoundRows() {
-        guard !soundRows.isEmpty, let chat = chat ?? cid else { return }
-        let rows = Array(soundRows.prefix(50))
+        guard let chat = chat ?? cid else { return }
+        for rows in [soundRows, audioRows] {
+            for from in stride(from: 0, to: rows.count, by: 50) {          // the most a request takes
+                let part = Array(rows[from..<min(from + 50, rows.count)])
+                Task { [client, instance] in try? await client.voiceLog(instance, cid: chat, rows: part) }
+            }
+        }
         soundRows = []
-        Task { [client, instance] in try? await client.voiceLog(instance, cid: chat, rows: rows) }
+        audioRows = []
     }
 
     /// How the turn being sent was said, measured here while it was transcribed; nil leaves the words alone.

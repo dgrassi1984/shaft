@@ -55,6 +55,8 @@ public struct UnreadConversation: Codable, Sendable, Equatable, Identifiable {
     public let replies: [UnreadReply]
     /// Older unread replies left out of `replies`.
     public let more: Int
+    /// As the feed's: changes when the mail the instance may read does.
+    public private(set) var mailAccess: String?
 
     public var id: String { "\(instance)/\(cid)" }
 
@@ -220,6 +222,9 @@ public final class UnreadStore {
             let response = try await client.unread(etag: etag)
             guard !Task.isCancelled, request == generation else { return }
             if case .value(let answer, let etag) = response {
+                for conversation in answer.conversations {
+                    MailPreviewCache.shared.access(conversation.instance, conversation.mailAccess)
+                }
                 conversations = answer.conversations.filter { !marking.contains($0.id) }
                 self.etag = marking.isEmpty ? etag : nil
             }

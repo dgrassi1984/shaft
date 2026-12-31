@@ -46,6 +46,8 @@ account `google` signed in, as the app's local `shaft google login` would), `mes
 `question <instance> [text]` (the instance sends you one, with a push; `choice` and `choices` the same with
 single- and multiple-choice options), `chatdraft <instance> [text]` (a Google Chat draft's card with Send and Don't
 send; Send "posts" it to <dir>/chat-sent.jsonl, a text containing "fail" is refused as Google would),
+`mailpreview <instance>` adds replies with inline email links and trailing email cards, and lets the instance read
+mail; `mailpreview-off <instance>` takes that access away,
 `maildraft <instance> [text]` (an email draft's card; its Gmail is <dir>/gmail.json, where a Send lands under `sent`),
 `maildraft-many <instance> [text]` (a draft with long recipient lists),
 `maildraft-reply <instance> [text]` (a threaded reply),
@@ -1198,7 +1200,17 @@ def setup(base: Path, port: int):
     routes = [(pattern, fixture_routes.get(pattern, methods))
               for pattern, methods in app_api.ROUTES
               if pattern != r"/heartbeat" and pattern not in overridden_patterns]
+    def mail_preview(req, n):
+        body = app_api._body(req)
+        if not core.mail_grants(n):                    # `mailpreview-off`, or its access switched off in the app
+            return app_api.error(409, "refused", "This account is no longer shared with the instance.")
+        status, payload = _mail_preview_fixture(body.get("url"), body.get("brief", False))
+        if status != 200:
+            return app_api.error(status, payload["code"], payload["message"])
+        return app_api._json(status, payload)
+
     routes = [
+        (rf"/chat/{app_api.N}/mail-preview", {"POST": mail_preview}),
         (rf"/calendar/{app_api.N}", {"GET": calendar_listing}),
         (rf"/calendar/{app_api.N}/(?P<action>thread|mute)", {"POST": calendar_action}),
         (rf"/keys/{app_api.N}", {"GET": instance_keys_route, "POST": instance_keys_route}),
@@ -2548,6 +2560,70 @@ _CARD_BODY = """| Book | Price | Link |
 
 
 # -- the commands -------------------------------------------------------------------------------------------------------
+def _preview_gmail_link(message_id):
+    return f"https://mail.google.com/mail/?authuser=operator%40example.com#all/{message_id}"
+
+
+def _mail_preview_fixture(url, brief):
+    match = re.fullmatch(r"https://mail\.google\.com/mail/\?authuser=operator%40example\.com#all/([0-9a-f]{6,32})",
+                         url or "") if isinstance(url, str) else None
+    if not match or not isinstance(brief, bool):
+        return 400, {"code": "bad_link", "message": "This Gmail link could not be read."}
+    message_id = match[1]
+    if message_id == "e00005":
+        return 409, {"code": "refused", "message": "This account has not been shared with the instance."}
+
+    def message(id, name, address, day, snippet, *, html=None, text=None, styled=False, remote=False,
+                mine=False, attachments=()):
+        return {"id": id, "from": {"name": name, "address": address}, "to": "operator@example.com", "cc": "",
+                "date": f"2026-12-{day}T09:30:00+01:00", "mine": mine, "snippet": snippet,
+                "html": html, "text": text, "styled": styled, "remote_images": remote, "cut": False,
+                "attachments": list(attachments)}
+
+    if message_id == "e00001":
+        subject, thread = "Ceramics class", "e00001"
+        messages = [message(thread, "Nora Example", "nora@example.com", 26, "Bring an apron on Thursday.",
+                            text="Bring an apron on Thursday. See https://classes.example/ceramics for details.",
+                            attachments=[{"name": "Materials.pdf", "type": "application/pdf", "size": 1536}])]
+    elif message_id == "e00002":
+        subject, thread = "The winter garden", "e00002"
+        html = ('<table style="width:820px;background:#edf6ec;color:#183016"><tr><td>'
+                '<h1>The winter garden</h1><p>Seed swaps start in January.</p>'
+                '<img src="https://garden.example/winter.jpg" alt="The winter garden">'
+                '<img src="https://garden.example/pixel.gif" alt="">'
+                '<p><a href="https://garden.example/seeds">See the seed list</a></p>'
+                '</td></tr></table>')
+        messages = [message(thread, "Garden Letter", "letter@garden.example", 27, "Seed swaps start in January.",
+                            html=html, styled=True, remote=True)]
+    elif message_id == "e00006":
+        subject, thread = "Stall prices", "e00006"
+        row = "".join(f'<td style="width:240px">Week {week}: {week * 3}.50</td>' for week in range(1, 13))
+        messages = [message(thread, "Market Example", "market@example.com", 28, "Prices for the next twelve weeks.",
+                            html=f'<p>Prices for the next twelve weeks.</p><table style="width:2900px"><tr>{row}</tr></table>')]
+    elif message_id in {"e00003", "e00031", "e00032"}:
+        subject, thread = "Meet at the library", "e00003"
+        messages = [
+            message(thread, "Rae Example", "rae@example.com", 27, "Can we meet on Tuesday?",
+                    text="Can we meet on Tuesday?"),
+            message("e00031", "Operator Example", "operator@example.com", 28, "Tuesday at ten works.", mine=True,
+                    text="Tuesday at ten works."),
+            message("e00032", "Rae Example", "rae@example.com", 29, "See you by the front desk.",
+                    html="<p>See you by the front desk.</p><details><summary>Quoted history</summary>"
+                         "<blockquote>Tuesday at ten works.<blockquote>Can we meet on Tuesday?</blockquote>"
+                         "</blockquote></details>"),
+        ]
+    else:
+        return 404, {"code": "not_found", "message": "This email is no longer available."}
+
+    target = next(row for row in reversed(messages) if not row["mine"]) if message_id == thread else next(
+        row for row in messages if row["id"] == message_id)
+    if brief:
+        messages = [{**target, "html": None, "text": None}]
+    return 200, {"mail_preview": {"account": "example", "address": "operator@example.com",
+                                   "thread": thread, "url": _preview_gmail_link(thread), "subject": subject,
+                                   "target": target["id"], "omitted": 0, "messages": messages}}
+
+
 def _map_points(points):
     """Encode the invented route lines at precision 5, in [lat, lon] order."""
     previous = [0, 0]
@@ -2940,6 +3016,24 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
                  for k in range(int(text or 160))]
         chat = web_chat.from_chat(name, ME, create=True)     # Main, which the chat list opens first
         web_chat.save({**chat, "turns": chat["turns"] + turns})
+    elif what == "mailpreview":
+        from supervisor import core
+        chat = web_chat.from_chat(name, ME, create=True)
+        plain, newsletter, thread, missing, refused = (_preview_gmail_link(f"e0000{i}") for i in range(1, 6))
+        if not core.mail_grants(name):
+            core.set_mail_grants(name, [{"account": "example", "label": "Example"}])
+        web_chat.save({**chat, "turns": chat["turns"] + [
+            {"role": "assistant", "ts": now,
+             "content": f"The [ceramics class]({plain}) sent a materials list. See the [library thread]({thread}) "
+                        f"and the [stall prices]({_preview_gmail_link('e00006')}). "
+                        f"Try a [missing email]({missing}) or an [unshared account]({refused})."},
+            {"role": "assistant", "ts": (datetime.fromisoformat(now) + timedelta(seconds=1)).isoformat(),
+             "content": f"Here are the emails.\n\n- [Ceramics class]({plain})\n<{newsletter}>\n"
+                        f"{thread}\n- [Missing email]({missing})\n- [Unshared account]({refused})"},
+        ]})
+    elif what == "mailpreview-off":
+        from supervisor import core
+        core.set_mail_grants(name, [])
     elif what in ("map", "mapstops"):
         _act_map(base, web_chat, name, what == "mapstops")
     elif what == "docpin":                             # a document pinned to the sidebar, as its Pin does (§10.5.2)
@@ -2997,7 +3091,7 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
         print(f"approval {row['id']} is pending")
     else:
         raise SystemExit(f"unknown act {what!r}: google, messenger, message, question, state, doc, card, long, rich, "
-                         "meeting, reminder, approval, contact, contact-ended, crowd, docedit, map, mapstops, work")
+                         "meeting, reminder, approval, contact, contact-ended, crowd, docedit, mailpreview, mailpreview-off, map, mapstops, work")
 
 
 def _act_crowd(name: str, web_chat) -> None:

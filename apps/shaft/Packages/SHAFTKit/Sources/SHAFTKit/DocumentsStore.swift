@@ -161,8 +161,8 @@ public final class DocumentsStore: CommentWriting {
 
     /// Autosave the operator's `text`, made from `base`, into the document as it is now (`DocumentAutosaver`): no spinner,
     /// and the open document is read again after, so its sha and threads are the server's.
-    public func autosave(path: String, text: String, base: String) async throws -> DocAutosaveResponse {
-        let answer = try await client.autosaveDoc(instance, path: path, text: text, base: base, cid: cid)
+    public func autosave(path: String, text: String, base: String, id: String) async throws -> DocAutosaveResponse {
+        let answer = try await client.autosaveDoc(instance, path: path, text: text, base: base, id: id, cid: cid)
         said = answer.said
         error = nil
         await reload(answer.path)

@@ -316,6 +316,9 @@ targets:
       - path: macOS/MacTextViews.swift
       - path: Shared/Platform/TextViews.swift
       - path: Shared/Attachments/ItemImport.swift
+      - path: Shared/Mail/MailExternalLink.swift
+      - path: Shared/Mail/MailMessageHTML.swift
+      - path: Shared/Mail/MailPreview.xcstrings
       - path: Shared/Artifacts/ThreadArtifacts.swift
       - path: Shared/Artifacts/ArtifactWebView.swift
       - path: Shared/Artifacts/ThumbnailContent.swift

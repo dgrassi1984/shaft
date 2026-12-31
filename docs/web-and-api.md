@@ -820,6 +820,7 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   sent. Feedback says whether delivery succeeded or the comment was saved but not sent, with the reason. A saved,
   unsent comment still has **Send** and **Next cycle** available.
   When the instance suggests changes in a comment, the threads open and show the suggested additions and removals.
+  A sentence mostly rewritten is shown whole, before and after; smaller changes are marked word by word.
   **Accept** saves the change. **Reject** dismisses it. If the text has changed, you can reject the suggestion and
   ask for it again. With at least two applicable suggestions, **Accept all** asks before applying them together.
   Comment drafts and their choice stay in this browser after Escape, Cancel, opening another comment, or

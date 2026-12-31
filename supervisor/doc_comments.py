@@ -17,8 +17,9 @@ but answered by the instance from the copy). Any of them freezes it: it can no l
 from __future__ import annotations
 
 import contextlib
-import difflib
+import array
 import functools
+import itertools
 import json
 import os
 import re
@@ -273,13 +274,114 @@ def _place(text: str, one: dict) -> tuple[int, int, str] | None:
     return at, end, new
 
 
-_WORDS = 250_000                   # words of one side times the other's: past it a diff is by line
+_WORDS = 1_000_000                 # words of one side times the other's: past it a diff is by line
+_WORD = re.compile(r"[\w\u0300-\u036f]+")
+_TOKEN = re.compile(r"\s+|[\w\u0300-\u036f]+|[^\w\s]")
+_SENTENCE_END = re.compile(r"""([^\s.!?…]{0,12})(?<![.!?…])([.!?…]+)(?:[)\]"'»”’*_~`]|\[\^[^\]\s]{1,60}\])*\s+""")
+_OPENERS = "«“‘\"'([*_~`"
+_SHORTENED = frozenset("art avv cap cfr dott dr es fig ing mr mrs ms nr pag pagg prof sig sigg st tab vol vs".split())
+
+
+def _sentence_starts(text: str) -> set[int]:
+    """Where a line or a sentence starts. A full stop after an initial or a shortened word ends none, nor does any sign
+    that a small letter follows."""
+    starts = {0} | {m.end() for m in re.finditer(r"\n\s*", text)}
+    for m in _SENTENCE_END.finditer(text):
+        word = "".join(c for c in m[1] if c.isalpha()).lower()
+        if m[2] == "." and (word in _SHORTENED or re.fullmatch("[a-z]", word)):
+            continue
+        at = m.end()
+        while at < len(text) and text[at] in _OPENERS:
+            at += 1
+        if not text[at:at + 1].islower():
+            starts.add(m.end())
+    return starts
+
+
+def _rewritten(pieces: list[tuple[str, str]], part: int, places: int | None = None) -> bool:
+    """Words went and words came, and fewer than one in `part` of the shorter version's stay, or they changed in `places`
+    places with words kept between them."""
+    words, found, inside = {"=": 0, "-": 0, "+": 0}, 0, False
+    for op, text in pieces:
+        if n := len(_WORD.findall(text)):
+            words[op] += n
+            found += op != "=" and not inside
+            inside = op != "="
+    if not words["-"] or not words["+"]:
+        return False
+    return (words["="] * part < words["="] + min(words["-"], words["+"])
+            or places is not None and found >= places)
+
+
+def _by_sentence(pieces: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """A sentence mostly rewritten is shown whole, as it was and then as it is: word by word it cannot be read. That is
+    when fewer than half the words of the shorter version stay, or it changed in four places or more; and the whole text, when fewer than a
+    quarter of its words stay. The editor (Editor/src/word-diff.js) and the apps (WordDiff.swift) have the same rule,
+    held together by Editor/cases/word-diff.json."""
+    def side(op: str, some: list[tuple[str, str]]) -> str:
+        return "".join(t for o, t in some if o in ("=", op))
+    groups: list[list[tuple[str, str]]] = [[]]
+    if _rewritten(pieces, 4):
+        groups = [pieces]
+    else:
+        # A sentence of one version stands against one of the other where both start at once; one that was split or
+        # joined stands with its parts.
+        before, after = _sentence_starts(side("-", pieces)), _sentence_starts(side("+", pieces))
+        i = j = 0
+        for op, text in pieces:
+            if i in before and j in after and groups[-1]:
+                groups.append([])
+            groups[-1].append((op, text))
+            i += len(text) * (op != "+")
+            j += len(text) * (op != "-")
+    out: list[tuple[str, str]] = []
+    for group in groups:
+        if not _rewritten(group, 2, 4):
+            out += group
+            continue
+        old, new = side("-", group), side("+", group)
+        space = old[len(old.rstrip()):]
+        if not space or space != new[len(new.rstrip()):]:
+            space = ""
+        out += [("-", old.removesuffix(space)), ("+", new.removesuffix(space)), ("=", space)]
+    return out
+
+
+def _steps(a: list[str], b: list[str]) -> list[tuple[str, str]]:
+    """The longest text both have, and what goes before what comes between: the editor's own alignment."""
+    if not a or not b:
+        return [("-", t) for t in a] + [("+", t) for t in b]
+    longest = [array.array("I", [0]) * (len(b) + 1)]
+    for token in reversed(a):
+        below, row = longest[-1], array.array("I", [0]) * (len(b) + 1)
+        best = 0
+        for j in range(len(b) - 1, -1, -1):
+            if token == b[j]:
+                best = below[j + 1] + 1
+            elif below[j] > best:
+                best = below[j]
+            row[j] = best
+        longest.append(row)
+    longest.reverse()
+    out, i, j = [], 0, 0
+    while i < len(a) or j < len(b):
+        if i < len(a) and j < len(b) and a[i] == b[j]:
+            out.append(("=", a[i]))
+            i, j = i + 1, j + 1
+        elif j == len(b) or i < len(a) and longest[i + 1][j] >= longest[i][j + 1]:
+            out.append(("-", a[i]))
+            i += 1
+        else:
+            out.append(("+", b[j]))
+            j += 1
+    return out
 
 
 @functools.lru_cache(maxsize=512)
 def word_diff(old: str, new: str) -> tuple[tuple[str, str], ...]:
-    """((op, text), …): op "=" kept, "-" only in old, "+" only in new; by word, so every client shows the same."""
-    a, b = (re.findall(r"\s+|\w+|[^\w\s]", t) for t in (old, new))
+    """((op, text), …): op "=" kept, "-" only in old, "+" only in new; by word, or by sentence where one was mostly
+    rewritten, so every client shows the same."""
+    a, b = (_TOKEN.findall(t) for t in (old, new))
     head = 0
     while head < min(len(a), len(b)) and a[head] == b[head]:
         head += 1
@@ -290,22 +392,11 @@ def word_diff(old: str, new: str) -> tuple[tuple[str, str], ...]:
     a, b = a[head:len(a) - tail], b[head:len(b) - tail]
     if len(a) * len(b) > _WORDS:
         a, b = "".join(a).splitlines(keepends=True), "".join(b).splitlines(keepends=True)
-    out: list[list[str]] = []
-
-    def add(op: str, words: list[str]) -> None:
-        if words and out and out[-1][0] == op:
-            out[-1][1] += "".join(words)
-        elif words:
-            out.append([op, "".join(words)])
-    add("=", start)
-    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, a, b).get_opcodes():
-        if tag == "equal":
-            add("=", a[i1:i2])
-        else:
-            add("-", a[i1:i2])
-            add("+", b[j1:j2])
-    add("=", stop)
-    return tuple((op, text) for op, text in out)
+        if len(a) * len(b) > _WORDS:
+            a, b = ["".join(a)], ["".join(b)]
+    pieces = [("=", t) for t in start] + _steps(a, b) + [("=", t) for t in stop]
+    return tuple((op, "".join(t for _, t in some))
+                 for op, some in itertools.groupby((p for p in _by_sentence(pieces) if p[1]), key=lambda p: p[0]))
 
 
 def shown_suggestions(post: dict, text: str | None) -> list[dict]:

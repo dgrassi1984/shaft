@@ -62,16 +62,12 @@
               "new": "summed per account, then rounded once",
               "diff": [
                 [
-                  "+",
-                  "summed per account, then "
-                ],
-                [
-                  "=",
-                  "rounded once"
-                ],
-                [
                   "-",
-                  ", at the end"
+                  "rounded once, at the end"
+                ],
+                [
+                  "+",
+                  "summed per account, then rounded once"
                 ]
               ],
               "applies": true

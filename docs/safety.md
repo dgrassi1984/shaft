@@ -164,6 +164,12 @@ out of the run (and logged), and battery exams never get any.
 `shaft mail <name> grant <alias> <label>` enables `mail_search`, `mail_read`, and
 `mail_attachment` for a label (`*`: the whole mailbox, drafts, trash and spam still left out). The credential and the grant stay with
 the supervisor, which enforces the label on every call (see [integrations](integrations.md)).
+Chat email previews check the same mail grants and thread visibility on every request. The server reads from Gmail
+without marking mail read and keeps preview content in memory. It sanitizes email HTML before returning it to the app.
+The app blocks remote images until the operator asks to show them. When the mail an instance may read changes, on any
+device, the server says so in the chat it sends (`mail_access`): within seconds the apps connected to it drop the
+previews they hold in memory, and the boxes and the open email are asked for again under the new access.
+
 `shaft mail <name> grant-draft <alias> <label>` adds `mail_draft`, `mail_drafts` and `mail_draft_update`. It also lets the
 instance find and read unsent drafts in its reach, including drafts written by the operator. A draft grant on
 `*` opens all drafts on that account.
@@ -174,7 +180,10 @@ out only when you press Send on its card, exactly as the card shows it (`app_api
 checks the draft grant and Gmail's current version again). Don't send saves card edits after checking the grant and Gmail's
 version (`mail_card.keep`). A conflict shows Gmail's version for review. After a lost save answer, retrying checks the
 version before writing. With no edits or fields, Don't send skips Gmail unless a send or save answer was lost. Then it checks
-Gmail before reporting the outcome. The instance hears what changed in the draft, including Bcc and edits already
+Gmail before reporting the outcome. After a lost Send answer, a missing draft is confirmed sent only when Gmail's Sent
+has a match for To, Cc, Bcc, subject, text, links and remote image addresses, and attachment names and contents,
+including inline images. Without a match, including when Gmail's copy lacks a Bcc, SHAFT reports the outcome as unconfirmed.
+The instance hears what changed in the draft, including Bcc and edits already
 adopted from Gmail, only while it has a draft grant on the account. With the grant revoked, closing the card without
 edits gives the instance only the note that the draft stays in Gmail. The draft's own labels, star and importance are
 restored when Gmail allows it. A label failure leaves the save in place. The instance must read the operator's version
@@ -458,10 +467,13 @@ processes that escape it are subject to the [cleanup discovery limits](#process-
 command with SIGXFSZ, and `run` says so), output capped,
 40 commands per run. So an instance can build and test its own tools and plugins.
 A command still running when the reply or run that asked for it ends, or pauses, is stopped before the settle, and the
-instance's journal says so (`runner._end_calls`). All of them share one limit of 5 s. A restart of the API ends
-them too, together with its replies' agents, before launchd's own 5 s
-are over (`runner.end_all_runs`); from then on it starts nothing, and leaves what a reply changed to the next run's settle. A coding handoff, a download or a config line that finishes after that
-writes nothing. A process that a command put in a session of its own is not found this way.
+instance's journal says so (`runner._end_calls`). All of them share one limit of 5 s. A coding handoff, a download or a
+config line that finishes after that writes nothing. A process that a command put in a session of its own is not found
+this way.
+
+A restart of the API ends its replies' agents, those commands, a gate's stages and what `ssh_run` or `ssh_copy` runs (on
+the host it may go on), normally before launchd's own 5 s are over (`runner.end_all_runs`). From then on it starts
+nothing, and leaves what a reply changed to the next run's settle.
 
 ### History and supervisor records
 

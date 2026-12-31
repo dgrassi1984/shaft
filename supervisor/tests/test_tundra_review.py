@@ -141,6 +141,7 @@ class PauseAlertsTest(unittest.TestCase):
                       mock.patch.object(autonomy, "_awake", return_value=""),
                       mock.patch.object(autonomy, "sleep_due", return_value=False),
                       mock.patch.object(autonomy, "_batteries"),
+                      mock.patch.object(autonomy, "_night_replays"),
                       mock.patch.object(autonomy, "gate_warm"),
                       mock.patch.object(autonomy, "stop_children_on_signal"),
                       mock.patch.object(autonomy.time, "sleep", side_effect=StopIteration),

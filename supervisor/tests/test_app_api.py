@@ -2347,6 +2347,61 @@ class DocsTest(AppTest):
         self.assertEqual(got, {"said": "saved", "path": "plan.md", "sha": sha, "text": "instance update\n",
                                "conflicts": 0, "dropped": []})
 
+    def test_an_autosave_sent_again_is_not_merged_twice(self):
+        """Its answer was lost. Sent again it is in already, also once the instance has written on; the same words typed
+        again, after the instance took them out, are a save of their own."""
+        url = "/app/v1/docs/wisp/save"
+        base, instance, mine = "mint dill\n", "mint\n", "dill dill\n"
+        self.assertNotEqual(docs.merge3(base, docs.merge3(base, instance, mine)[0], mine)[0],
+                            docs.merge3(base, instance, mine)[0])
+        self.doc("plan.md", instance)
+        form = {"path": "plan.md", "base": base, "text": mine, "save_id": "one"}
+        first = self.get(url, method="POST", data=form)
+        self.assertEqual(first["text"], "dill\n")
+        again = self.get(url, method="POST", data=form)
+        self.assertEqual({**again, "said": ""}, {**first, "said": ""})
+        self.assertEqual(len(self.ran), 1)
+        self.doc("plan.md", first["text"] + "instance\n")
+        self.assertEqual(self.get(url, method="POST", data=form)["text"], first["text"] + "instance\n")
+        self.doc("plan.md", base)
+        self.assertEqual(self.get(url, method="POST", data={**form, "save_id": "two"})["text"], mine)
+        # Another save since, or a restart (nothing is kept in memory), and it is still known.
+        self.assertEqual(self.get(url, method="POST", data=form)["text"], mine)
+        self.assertEqual(len(self.ran), 2)
+        # One that found its text there already is known too, once the document is put back.
+        same = {**form, "save_id": "three"}
+        self.get(url, method="POST", data=same)
+        self.doc("plan.md", base)
+        self.assertEqual(self.get(url, method="POST", data=same)["text"], base)
+        # A broken record stops no save.
+        from supervisor import web
+        web._autosaved_path("wisp").write_text('{"plan.md": [["one"], null, ["two", 3]]}')
+        self.assertEqual(self.get(url, method="POST", data={**form, "save_id": "four"})["text"], mine)
+
+    def test_a_save_asked_about_is_in_or_never_goes_in(self):
+        """The bug: a change undone before its lost save was sent again still went in, over what the instance wrote."""
+        url = "/app/v1/docs/wisp/save"
+        self.doc("plan.md", "red\n")
+        form = {"path": "plan.md", "base": "red\n", "text": "blue\n", "save_id": "one"}
+        asks = {**form, "text": "red\n"}
+        self.doc("plan.md", "green\n")
+        for _ in range(2):                          # its own answer may be lost too
+            got = self.get(url, method="POST", data=asks)
+            self.assertEqual((got["known"], got["text"]), (False, "green\n"))
+        self.assertEqual(self.get(url, method="POST", data=form)["text"], "green\n")   # late, after all
+        self.assertEqual(self.ran, [])
+        self.doc("plan.md", "red\n")
+        self.assertNotIn("known", self.get(url, method="POST", data={**form, "save_id": "two"}))
+        got = self.get(url, method="POST", data={**asks, "save_id": "two"})
+        self.assertEqual((got["known"], got["text"]), (True, "blue\n"))
+
+    def test_a_save_that_cannot_be_kept_out_is_not_said_to_be(self):
+        from supervisor import order, web
+        self.doc("plan.md", "green\n")
+        form = {"path": "plan.md", "base": "red\n", "text": "red\n", "save_id": "one"}
+        with mock.patch.object(order, "_write", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            web.autosave_doc("wisp", "", form)
+
     def test_autosave_reports_conflicts_and_refuses_to_create(self):
         url = "/app/v1/docs/wisp/save"
         form = {"path": "plan.md", "base": "red\n", "text": "green\n"}

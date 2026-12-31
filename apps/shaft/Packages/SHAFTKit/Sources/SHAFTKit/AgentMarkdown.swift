@@ -137,7 +137,7 @@ public enum AgentMarkdown {
         }
     }
 
-    private static func indentation(_ line: String) -> (Int, Substring) {
+    static func indentation(_ line: String) -> (Int, Substring) {
         let whitespace = line.prefix { $0 == " " || $0 == "\t" }
         return (whitespace.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }, line.dropFirst(whitespace.count))
     }
@@ -153,7 +153,7 @@ public enum AgentMarkdown {
         pattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text))
     }
 
-    private static func quoted(_ line: String, depth: Int = .max) -> (String, String) {
+    static func quoted(_ line: String, depth: Int = .max) -> (String, String) {
         var index = line.startIndex
         var end = index
         var count = 0

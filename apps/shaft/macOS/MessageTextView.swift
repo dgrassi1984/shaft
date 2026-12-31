@@ -42,6 +42,8 @@ struct MessageDocument {
     var instance: String? = nil
     /// ⌘F in the document (`PageFind`): this text is what its bar searches.
     var find: PageFind? = nil
+    /// The document as shown: when it changes, what is being read stays in place.
+    var version: DocumentDetail? = nil
 }
 
 struct MessageTextView: NSViewRepresentable {
@@ -80,6 +82,11 @@ struct MessageTextView: NSViewRepresentable {
             view.finder = find
             if find.engine !== view { find.engine = view }
         }
+        // A suggestion declined changes no text, and takes the bar above it away.
+        if let version = document?.version {
+            if let before = context.coordinator.version, before != version { view.hold() }
+            context.coordinator.version = version
+        }
         context.coordinator.show(source, markdown: markdown, scale: style.size.scale * zoom,
                                  design: style.font.design.systemDesign)
         if let reveal = document?.reveal, reveal != context.coordinator.revealed {
@@ -110,6 +117,7 @@ struct MessageTextView: NSViewRepresentable {
         var document: MessageDocument?
         weak var view: MessageNSView?
         var revealed: DocumentReveal?
+        var version: DocumentDetail?
         private var shown: (source: String, markdown: Bool, scale: CGFloat, design: NSFontDescriptor.SystemDesign)?
 
         init(screen: ChatScreenModel?, openWindow: OpenWindowAction) {
@@ -377,6 +385,16 @@ final class MessageNSView: NSView {
     private let manager = MessageLayoutManager()
     private var parts: [Part] = []
     private var tableColumns: [NSRange: [CGFloat]] = [:]
+    /// What the reader had in sight before a document's text changed, until the page is laid out again.
+    private var held: Held?
+
+    private struct Held {
+        let place: ReadingPlace?
+        /// How far down the window each character of the old text stood; nil for one that was not drawn.
+        let height: (Int) -> CGFloat?
+        /// The text's lower edge, from the top of what is in sight.
+        let bottom: CGFloat
+    }
     private let replyButton = SelectionReplyButton(title: "", target: nil, action: nil)
     private let dictateButton = SelectionReplyButton(title: "🎙", target: nil, action: nil)
     /// A document's text: links draw their own colour (a passage is a link too), and the button beside a selection
@@ -422,6 +440,7 @@ final class MessageNSView: NSView {
     }
 
     func show(_ rendered: MarkdownAttributed.Rendered) {
+        if isDocument { hold() }
         self.rendered = rendered
         measure = MarkdownAttributed.Measure(rendered, after: measure)
         reconcile(rendered.segments)
@@ -440,6 +459,73 @@ final class MessageNSView: NSView {
             findIndex = -1
             finder?.contentChanged()
         }
+    }
+
+    /// A document's new version keeps what is being read where it is: the scroll view would keep its offset, and move
+    /// the text by all that changed above it. Below the text, at its comments, their place is held instead.
+    func hold() {
+        guard held == nil, storage.length > 0, let clip = enclosingScrollView?.contentView,
+              clip.bounds.minY + clip.contentInsets.top > 1 else { return }
+        let top = clip.bounds.minY + clip.contentInsets.top
+        let bottom = convert(bounds, to: clip).maxY - top
+        var place: ReadingPlace?
+        var heights: [Int: CGFloat] = [:]
+        if bottom > 0, let first = character(at: convert(NSPoint(x: 0, y: top), from: clip).y) {
+            let text = storage.string as NSString
+            let last = max(first, character(at: convert(NSPoint(x: 0, y: clip.bounds.maxY), from: clip).y) ?? text.length)
+            place = ReadingPlace(text: storage.string, at: first, through: last)
+            var start = text.lineRange(for: NSRange(location: first, length: 0)).location
+            while start < text.length, start <= last {
+                heights[start] = lineTop(at: start).map { convert(NSPoint(x: 0, y: $0), to: clip).y - top }
+                start = NSMaxRange(text.lineRange(for: NSRange(location: start, length: 0)))
+            }
+        }
+        held = Held(place: place, height: { heights[$0] }, bottom: bottom)
+        // After this update's layout, with whatever came or went above the text.
+        DispatchQueue.main.async { [weak self] in self?.release() }
+    }
+
+    private func release() {
+        guard let held else { return }
+        self.held = nil
+        guard let scroll = enclosingScrollView else { return }
+        scroll.documentView?.layoutSubtreeIfNeeded()
+        layoutSubtreeIfNeeded()
+        let clip = scroll.contentView
+        let top = clip.bounds.minY + clip.contentInsets.top
+        var moved: CGFloat?
+        if let place = held.place {
+            if let found = place.found(in: storage.string), let before = held.height(found.old), let now = lineTop(at: found.new) {
+                moved = convert(NSPoint(x: 0, y: now), to: clip).y - top - before
+            }
+        } else {
+            moved = convert(bounds, to: clip).maxY - top - held.bottom
+        }
+        guard let moved, abs(moved) >= 1 else { return }
+        var bounds = clip.bounds
+        bounds.origin.y += moved
+        clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+        scroll.reflectScrolledClipView(clip)
+    }
+
+    /// The first character drawn at `y` or below it.
+    private func character(at y: CGFloat) -> Int? {
+        guard let part = parts.first(where: { $0.view.frame.maxY > y }) else { return nil }
+        let point = part.text.convert(NSPoint(x: 0, y: max(y, part.view.frame.minY)), from: self)
+        let glyph = manager.glyphIndex(for: NSPoint(x: 0, y: max(0, point.y - part.text.textContainerOrigin.y)), in: part.container)
+        return glyph < manager.numberOfGlyphs ? manager.characterIndexForGlyph(at: glyph) : nil
+    }
+
+    /// Where the line that starts at a character is drawn.
+    private func lineTop(at character: Int) -> CGFloat? {
+        guard character < storage.length else { return nil }
+        let glyph = manager.glyphIndexForCharacter(at: character)
+        guard let container = manager.textContainer(forGlyphAt: glyph, effectiveRange: nil), let view = container.textView else {
+            return nil
+        }
+        var origin = manager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).origin
+        origin.y += view.textContainerOrigin.y
+        return convert(origin, from: view).y
     }
 
     /// The views for these segments. A streaming reply only grows at its end: the views it has stay, so a selection

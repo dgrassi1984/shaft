@@ -531,6 +531,7 @@ class ServeTest(StateCase):
                    mock.patch.object(autonomy, "wake_interval", return_value=TEN),
                    mock.patch.object(autonomy, "_awake", return_value=""),
                    mock.patch.object(autonomy, "sleep_due", return_value=False),
+                   mock.patch.object(autonomy, "_night_replays"),
                    mock.patch.object(autonomy, "_batteries"), mock.patch.object(autonomy, "gate_warm"),
                    mock.patch.object(autonomy, "wake_facts", return_value=facts),
                    mock.patch("supervisor.jobs.tick"), mock.patch("supervisor.watch.tick"),

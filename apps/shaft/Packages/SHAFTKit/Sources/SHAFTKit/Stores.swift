@@ -1509,6 +1509,7 @@ public final class ChatStore {
             let moved = polledFeed != nil && polledFeed?.version != feed.version
             polledFeed = feed
             confirmed = true
+            if let content = feed.content { MailPreviewCache.shared.access(instance, content.mailAccess) }
             if !isEarlier, let client { UXLog.shared.observeReply(feed, server: client.credential.baseURL) }
             if !questionAnswers.edits.isEmpty || !questionAnswers.mailEdits.isEmpty || !questionAnswers.pending.isEmpty {
                 for case .sent(let message) in feed.content?.items ?? [] {

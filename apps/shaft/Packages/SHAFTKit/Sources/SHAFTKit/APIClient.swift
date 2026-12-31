@@ -453,6 +453,20 @@ public final class APIClient: Sendable {
         return response.mailDraft
     }
 
+    public func mailPreview(_ instance: String, url: URL, brief: Bool = false) async throws -> MailPreview {
+        struct Body: Encodable { let url: String; let brief: Bool }
+        struct Response: Decodable { let mailPreview: MailPreview }
+        let path = "/app/v1/chat/\(instance)/mail-preview"
+        var request = makeRequest("POST", path)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try Self.encode(Body(url: url.absoluteString, brief: brief), path: path)
+        let (data, _) = try await send(request, path: path)
+        let response: Response = try Self.decode(data, path: path)
+        return response.mailPreview
+    }
+
     /// Send a message (multipart, §6). The same `mid` again answers as the first send did, never sending twice.
     public func send(_ instance: String, _ message: OutgoingMessage) async throws -> SendResponse {
         try await send(instance, message, mailboxKeyID: nil)
@@ -571,9 +585,9 @@ public final class APIClient: Sendable {
                                                   cut: heard.cut, cut_heard: heard.cutHeard, why: heard.why.rawValue))
     }
 
-    /// What the microphone heard while the instance spoke (§6.6).
-    public func voiceLog(_ instance: String, cid: String, rows: [VoiceSoundRow]) async throws {
-        struct Body: Encodable { let cid: String; let rows: [VoiceSoundRow] }
+    /// What the microphone heard while the instance spoke, and how its audio was (§6.6).
+    public func voiceLog(_ instance: String, cid: String, rows: [VoiceLogRow]) async throws {
+        struct Body: Encodable { let cid: String; let rows: [VoiceLogRow] }
         struct Answer: Decodable { let kept: Int }
         let _: Answer = try await post("/app/v1/chat/\(instance)/voice/log", json: Body(cid: cid, rows: rows))
     }
@@ -970,10 +984,11 @@ public final class APIClient: Sendable {
     }
 
     /// Autosave (§10.4 with `base`): `text` is merged into what the document holds now, `base` being the version the
-    /// operator's text was made from; never refused for being stale.
-    public func autosaveDoc(_ instance: String, path: String, text: String, base: String,
+    /// operator's text was made from; never refused for being stale. `id`: the same when the same save is sent again, so
+    /// that one whose answer was lost is not merged twice.
+    public func autosaveDoc(_ instance: String, path: String, text: String, base: String, id: String,
                             cid: String?) async throws -> DocAutosaveResponse {
-        var body = ["path": path, "text": text, "base": base]
+        var body = ["path": path, "text": text, "base": base, "save_id": id]
         body["cid"] = cid
         return try await post("/app/v1/docs/\(instance)/save", json: body)
     }
@@ -1863,7 +1878,7 @@ public enum Platform {
 }
 
 /// Refuse redirects to another origin before URLSession can send credentials there.
-final class OriginRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+final class OriginRedirectDelegate: NSObject, URLSessionDataDelegate, Sendable {
     let origin: URL
     private let refused = Mutex(false)
     var refusedRedirect: Bool { refused.withLock { $0 } }
@@ -1878,6 +1893,12 @@ final class OriginRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
             return
         }
         completionHandler(request)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, willCacheResponse response: CachedURLResponse,
+                    completionHandler: @escaping @Sendable (CachedURLResponse?) -> Void) {
+        let noStore = dataTask.originalRequest?.value(forHTTPHeaderField: "Cache-Control") == "no-store"
+        completionHandler(noStore ? nil : response)
     }
 }
 

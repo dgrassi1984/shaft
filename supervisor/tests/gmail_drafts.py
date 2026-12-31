@@ -42,6 +42,7 @@ class GmailDrafts:
     def __init__(self, path: Path):
         self.path = Path(path)
         self.fail_send = None          # an HTTP status, or an exception raised after the message went out
+        self.rewrite_sent = None       # transform the raw bytes in the Sent copy
         self.fail_put = None           # an exception raised after the draft was saved
         self.fail_modify = None        # an HTTP status for messages.modify
         self.writes = []
@@ -89,8 +90,11 @@ class GmailDrafts:
         d = box["drafts"].pop(did)
         box["n"] += 1
         tid = (d["thread"] if thread is None else thread) or f"{box['n']:06x}"
+        raw = base64.b64decode(d["raw"]) if raw is None else raw
+        if self.rewrite_sent is not None:
+            raw = self.rewrite_sent(raw)
         box["sent"].append({"id": f"m{box['n']}", "thread": tid,
-                            "raw": base64.b64encode(raw).decode() if raw else d["raw"], "at": time.time()})
+                            "raw": base64.b64encode(raw).decode(), "at": time.time()})
         self.save(box)
         return {"id": f"m{box['n']}", "threadId": tid, "labelIds": ["SENT"]}
 

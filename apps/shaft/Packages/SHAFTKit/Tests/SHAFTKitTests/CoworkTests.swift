@@ -280,6 +280,16 @@ extension CoworkTests {
         do { let stops = speech.shouldStop(for: together, name: "example", ownVoice: voice); #expect(stops) }
     }
 
+    /// An answer given at once, that sounds like the last word it said, is not that word misheard.
+    @Test(arguments: ["in the big zoo", "in the big rooms", "in the big yes"])
+    func anAnswerThatSoundsLikeItsLastWordIsHeard(text: String) {
+        var voice = CoworkOwnVoice()
+        voice.started(1, text: "We had dinner together in the big room.", at: 10)
+        voice.finished(1, at: 13)
+        #expect(!voice.isOwn(TranscriptEvent(text: text, isFinal: true, at: 14, audio: 11.6...13.1)))
+        #expect(voice.isOwn(TranscriptEvent(text: "in the big room", isFinal: true, at: 14, audio: 11.6...13.1)))
+    }
+
     @Test func ownVoiceMatchKeepsUnmatchedWordsInHeardOrder() {
         var timeline = SpokenTimeline()
         timeline.started(1, text: "The next steps are ready now.", at: 10)

@@ -798,6 +798,7 @@ details.threads .deck-thread-quote { display: block; max-width: 100%; margin: .2
 .worddiff { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: .35rem; }
 .worddiff del { color: var(--bad); }
 .worddiff ins { color: var(--good); }
+.worddiff del + ins { margin-inline-start: .2em; }
 .post .who { margin-bottom: .1rem; }
 .post p { margin: 0; }
 .post.unsent { outline: 1px dashed var(--line); border-radius: 6px; padding: .15rem .3rem; }
