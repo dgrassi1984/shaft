@@ -2452,7 +2452,7 @@ def doc_export_route(req: Request, n: str, action: str) -> Response:
 def _save(req: Request, n: str) -> Response:
     data = _body(req)
     autosave = isinstance(data.get("base"), str)
-    keys = ("path", "text", "dir", "cid") if autosave else ("path", "text", "sha", "dir", "cid")
+    keys = ("path", "text", "dir", "cid", "save_id") if autosave else ("path", "text", "sha", "dir", "cid")
     form = {k: _str(data, k, "") for k in keys}
     if autosave:
         form["base"] = data["base"]
@@ -2521,7 +2521,8 @@ def _write_doc(form: dict, write) -> Response:
                       diff=None if creating else e.diff or None) from None
     if "base" in form:
         said, rel, sha, written, dropped = result
-        return _said(said, path=rel, sha=sha, text=written, conflicts=len(dropped), dropped=dropped[:20])
+        return _said(said, path=rel, sha=sha, text=written, conflicts=len(dropped), dropped=dropped[:20],
+                     **{k: form[k] for k in ("known",) if k in form})
     said, rel, sha = result
     return _said(said, path=rel, sha=sha)
 

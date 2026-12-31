@@ -638,6 +638,16 @@ export async function create(container, {
   notify = () => onChange?.(isDirty());
   return {
     lossless, isDirty, getMarkdown, exec,
+    /// Whether the document is `text` and nothing else: no letter being composed, no new line just opened in Edit, which
+    /// the Markdown does not tell until something is on it. Once Edit is left such a line is nothing to keep.
+    holds(text) {
+      const { doc, selection: { $head } } = view.state;
+      if (loaded.eq(doc)) return markdown === text && !view.composing;
+      const opened = !$head.parent.content.size && $head.parent.type.name === 'paragraph';
+      if (view.composing || (opened && mode === 'edit')) return false;
+      const current = getMarkdown();
+      return current.ok && current.markdown === text;
+    },
     focus: () => view.focus(),
     hasFocus: () => view.hasFocus(),
     caret,
@@ -743,14 +753,25 @@ function nativeBridge(container) {
     });
   }
   window.ShaftEditorHost = {
-    async load(base64Utf8Markdown, zoom, mode, keep, load) {
+    /// Whether the document was put in. `load`: its number, said back once it is. With `read`, the text this version was
+    /// made from, it is only while the page still holds that text: typed over since, the page stays as it is, and can be
+    /// typed in all along.
+    async load(base64Utf8Markdown, zoom, mode, keep, load, read) {
+      const guarded = read !== undefined;
+      const from = guarded ? decode(read) : undefined;
+      if (guarded && !editor?.holds(from)) return false;
       const loading = ++generation;
-      cancelSnapshot();
       pendingMode = mode;
-      annotations = undefined;
-      editor = undefined;
-      shown?.freeze();                          // what is typed into the version going away would go with it, unsaved
-      let previous;
+      const leave = () => {
+        cancelSnapshot();
+        annotations = undefined;
+        editor = undefined;
+      };
+      if (!guarded) {
+        leave();
+        shown?.freeze();                        // what is typed into the version going away would go with it, unsaved
+      }
+      let previous, put = false;
       try {
         setZoom(zoom);
         const markdown = decode(base64Utf8Markdown);
@@ -765,18 +786,24 @@ function nativeBridge(container) {
           onDecide: (id, action) => post({ type: 'decide', id, action }),
           onSelection: (anchor, rect) => post({ type: 'selection', anchor, rect }),
         });
-        if (loading !== generation) { await next.destroy(); return; }
+        // From here to the swap nothing waits: no key can come between.
+        if (loading !== generation || (guarded && !editor?.holds(from))) {
+          await next.destroy();
+          return false;
+        }
         // Read only now: the reader may have scrolled meanwhile. An emptied page would have gone to its top.
-        previous = shown;
-        const kept = keep && previous ? {
+        const kept = keep && shown ? {
           docScroll: scroller()?.scrollTop ?? 0,
           containerScroll: container.scrollTop,
-          focused: previous.hasFocus(),
-          selected: previous.selected(),
+          focused: shown.hasFocus(),
+          selected: shown.selected(),
           place: placed(),
         } : null;
+        if (guarded) leave();
+        previous = shown;
         container.replaceChildren(mount);
         editor = shown = next;
+        put = true;
         if (pendingMode) editor.setMode(pendingMode);
         if (annotations) editor.setAnnotations(annotations);
         if (kept) {
@@ -790,15 +817,19 @@ function nativeBridge(container) {
         }
         post({ type: 'loaded', lossless: editor.lossless, load });
       } catch (error) {
-        if (loading !== generation) return;
+        if (loading !== generation) return put;
         report(error);
         if (!editor) {                          // the old version cannot be worked on any more
           previous = shown;
           shown = undefined;
         }
       } finally {
-        await previous?.destroy();
+        const gone = (async () => previous?.destroy())().catch(report);
+        // Not waited for with `read`: what is typed from the swap on is this version's, and is not to be told before the
+        // version is said to be in.
+        if (!guarded) await gone;
       }
+      return put;                               // an error after the swap does not undo it
     },
     setZoom,
     setMode(mode) {
@@ -825,7 +856,7 @@ function nativeBridge(container) {
     exec(name) {
       try { editor?.exec(name); } catch (error) { report(error); }
     },
-    save: () => save(),
+    read: () => editor?.lossless ? editor.getMarkdown() : refused,
     flush: () => snapshot(),
   };
   window.addEventListener('pagehide', cancelSnapshot);

@@ -1962,18 +1962,22 @@ public struct DocAutosaveResponse: Codable, Sendable, Equatable {
     public var text: String
     public var conflicts: Int
     public var dropped: [String]
+    /// Whether the save this one asked about (its `save_id`, with the text unchanged) is in; nil: nothing was asked, or an
+    /// older server.
+    public var known: Bool?
 
     public init(said: String = "saved", path: String, sha: String, text: String, conflicts: Int = 0,
-                dropped: [String] = []) {
+                dropped: [String] = [], known: Bool? = nil) {
         self.said = said
         self.path = path
         self.sha = sha
         self.text = text
         self.conflicts = conflicts
         self.dropped = dropped
+        self.known = known
     }
 
-    enum CodingKeys: String, CodingKey { case said, path, sha, text, conflicts, dropped }
+    enum CodingKeys: String, CodingKey { case said, path, sha, text, conflicts, dropped, known }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -1983,6 +1987,7 @@ public struct DocAutosaveResponse: Codable, Sendable, Equatable {
         text = try c.decode(String.self, forKey: .text)
         conflicts = try c.decodeIfPresent(Int.self, forKey: .conflicts) ?? 0
         dropped = try c.decodeIfPresent([String].self, forKey: .dropped) ?? []
+        known = try c.decodeIfPresent(Bool.self, forKey: .known)
     }
 }
 
