@@ -449,17 +449,28 @@ class FileCardTest(test_app_api.AppTest):
         self.assertEqual(outbox.get("wisp", other["id"])["state"], "pending")
 
     def test_a_photo_request_says_whether_it_answers_a_spoken_message(self):
-        spoken = {"role": "user", "content": "example", "ts": "2026-11-03T13:58:41", "via": "voice"}
-        typed = {k: v for k, v in spoken.items() if k != "via"}
-        self.chat([spoken], talks=["api-example"])
-        self.photo()                                        # a cycle, while a spoken conversation is there
+        def running(voiced):
+            return {"started": "2026-11-03T13:58:41", "voiced": voiced}
+
+        self.chat([], talks=["api-example"], state="replying", reply=running(True))
+        self.photo()                                        # a cycle, while a spoken reply is running
         self.assertFalse(self.item()["file_request"]["aloud"])
-        for turns, aloud in (([typed, spoken], True), ([spoken, typed], False)):
-            self.b.counts.clear()
-            self.chat(turns, talks=["api-example"])
-            self.b.talk_id = "api-example"
-            draft = self.photo()
-            self.assertIs(file_card.shown(draft)["aloud"], aloud)
+        for voiced in (True, False):
+            with self.subTest(voiced=voiced):
+                self.b.counts.clear()
+                # The last message, refused meanwhile, is not the one the reply answers.
+                late = {"role": "user", "content": "example", "ts": "2026-11-03T13:58:42",
+                        **({} if voiced else {"via": "voice"})}
+                self.chat([late], talks=["api-example"], state="replying")
+                chat = web_chat.load(test_app_api.CID)
+                web_chat.save({**chat, "reply": running(voiced)})
+                self.b.talk_id = "api-example"
+                self.assertIs(file_card.shown(self.photo())["aloud"], voiced)
+        # The conversation's id reaches the web thread only with the reply's headers.
+        self.b.counts.clear()
+        cid = self.chat([], state="replying", reply=running(True))["id"]
+        with mock.patch("supervisor.api.web_thread_of_talk", return_value=cid):
+            self.assertTrue(file_card.shown(self.photo())["aloud"])
 
     def test_replay_does_not_save_or_show_the_card(self):
         b = broker.ReplayBroker("wisp", self.sup, {}, self.sup / "broker.log", state_root=self.root,

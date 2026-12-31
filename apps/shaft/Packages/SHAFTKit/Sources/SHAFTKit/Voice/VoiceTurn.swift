@@ -404,7 +404,9 @@ public struct VoiceTurn: Sendable {
         case .submit(let at):
             submit(at: at, allowEmpty: hasPhotos, answeringPhoto: answeringPhoto)
         case .photoTaken(let at):
-            let voiced = voicedUntil.map { at - $0 < Self.wordsLateS } ?? false
+            guard answeringPhoto else { return }               // gone already, with the words a mute ended
+            // While it speaks, the microphone does not tell your voice from its own: your words may be on their way.
+            let voiced = state == .speaking || voicedUntil.map { at - $0 < Self.wordsLateS } ?? false
             if !muted, doubt != nil || !heard.isEmpty || voiced { photoTakenAt = at }
             else { submit(at: at, allowEmpty: true, answeringPhoto: true) }
         case .add(let at):

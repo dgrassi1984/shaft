@@ -67,7 +67,7 @@ def propose_photo(broker, show: str, why: str = "") -> str:
     show = show.strip()
     from . import web_chat
     want = {"kind": "photo", "purpose": show, "note": " ".join(why.split()),
-            "aloud": broker.as_of is None and web_chat.asked_aloud(broker.name, broker.talk_id)}
+            "aloud": broker.as_of is None and web_chat.asked_aloud(broker._own_thread())}
     draft = _propose(broker, want, show, show)
     return (f"Request {draft['id']} is waiting on a card. Do not repeat it. End your reply in a sentence. "
             "The photo arrives as the operator's next message.")

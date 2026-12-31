@@ -95,6 +95,7 @@ struct FileRequestTests {
         for aloud in [false, nil] {        // from a cycle, or from the reply to a typed message: only its card
             written.fileRequest?.aloud = aloud
             #expect(TalkPhotoRequest(item: .sent(written), since: item.ts) == nil)
+            #expect(TalkPhotoRequest(answerable: .sent(written))?.file == "q.md")      // which can be answered
         }
         var closed = item
         closed.open = false

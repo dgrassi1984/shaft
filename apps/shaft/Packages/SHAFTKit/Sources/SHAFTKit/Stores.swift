@@ -1611,9 +1611,7 @@ public final class ChatStore {
     /// An ended chat's request can still be answered: the server puts the photo in Main.
     public func canAnswerPhotoRequest(_ file: String) -> Bool {
         guard confirmed, owner?.draftWritesAllowed == true,
-              content?.items.contains(where: {
-                  TalkPhotoRequest(item: $0, since: .distantPast)?.file == file
-              }) == true,
+              content?.items.contains(where: { TalkPhotoRequest(answerable: $0)?.file == file }) == true,
               photoAnswer(to: file) == nil else { return false }
         let pending = questionAnswers.pending[file]
         return pending?.sending != true && pending?.answer == nil && pending?.said == nil

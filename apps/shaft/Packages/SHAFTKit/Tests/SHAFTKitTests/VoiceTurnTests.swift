@@ -262,17 +262,29 @@ struct VoiceTurnTests {
         #expect(photo(&noise, .photoTaken(at: 1.0)) == [])
         _ = photo(&noise, .voiced(until: 5.0))
         #expect(photo(&noise, tick(3.5)) == [])
-        #expect(photo(&noise, tick(3.7)).first == .send(text: ""))
+        #expect(photo(&noise, tick(3.7)).contains(.send(text: "")))
 
         // Silent: at once. Muted while it waits: with the words there are.
         var silent = makeTurn(tuning: VoiceTuning(endpointS: 0.8, autoSend: autoSend))
         _ = silent.handle(.start(at: 0))
-        #expect(photo(&silent, .photoTaken(at: 5)).first == .send(text: ""))
+        #expect(photo(&silent, .photoTaken(at: 5)).contains(.send(text: "")))
         var muted = makeTurn(tuning: VoiceTuning(endpointS: 0.8, autoSend: autoSend))
         _ = muted.run(.start(at: 0), vol("This one", 1.0, 0...1))
         #expect(photo(&muted, .photoTaken(at: 1.1)) == [])
         #expect(photo(&muted, .mute(true, at: 1.2)).contains(.send(text: "This one")))
         #expect(!photo(&muted, tick(4)).contains { if case .send = $0 { true } else { false } })
+
+        // The photo went with the words a mute ended, before the shutter was told: nothing more goes.
+        #expect(muted.handle(.photoTaken(at: 4.1)) == [])
+
+        // Over its answer: the first words, not written down yet, are waited for.
+        var over = makeTurn(tuning: VoiceTuning(endpointS: 0.8, autoSend: autoSend))
+        _ = over.run(.start(at: 0), fin("Look at this", 1.0, 0...1), .submit(at: 1.1), draft("Show me the label. ", 3.0),
+                     started(1, 3.2))
+        #expect(photo(&over, .photoTaken(at: 6)) == [])
+        _ = photo(&over, vol("Now you can read its number", 6.9, 5.8...6.8))
+        let sent = [8.0, 8.8, 9.6].flatMap { photo(&over, tick($0)) }
+        #expect(sent.filter { $0 == .send(text: "Now you can read its number") }.count == 1)
     }
 
     /// Bug (2026-12-19): "Guardo il calendario." was said only when the tool call after it had been written, seconds

@@ -65,16 +65,21 @@ public struct TalkPhotoRequest: Equatable, Sendable {
     public let instruction: String
 
     public init?(item: FeedItem, since: Date) {
-        guard case .sent(let message) = item, message.kind == "question", message.ts >= since,
-              message.open, message.answer == nil, let file = message.file, !file.isEmpty,
+        guard case .sent(let message) = item, message.ts >= since, message.fileRequest?.aloud == true else { return nil }
+        self.init(answerable: item)
+    }
+
+    /// Any photo request still open, wherever it was asked.
+    init?(answerable item: FeedItem) {
+        guard case .sent(let message) = item, message.kind == "question", message.open, message.answer == nil, let file = message.file, !file.isEmpty,
               let request = message.fileRequest, request.kind == "photo", request.state == "pending",
-              request.aloud == true,
               let instruction = request.purpose, !instruction.isEmpty else { return nil }
         self.file = file
         self.instruction = instruction
     }
 
-    /// Where a talk's own requests begin, on the server's clock: after what the chat showed when it opened. Nil when no feed had come yet.
+    /// Where a talk's own requests begin, on the server's clock: after what the chat showed when it opened.
+    /// Nil when no feed had come yet.
     public static func start(in feed: Feed?) -> Date? {
         guard let content = feed?.content else { return nil }
         return content.items.compactMap(\.ts).max()?.addingTimeInterval(0.001) ?? .distantPast

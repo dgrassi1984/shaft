@@ -1591,10 +1591,10 @@ def spoken(chat: dict) -> bool:
     return last.get("via") == "voice"
 
 
-def asked_aloud(name: str, talk: str | None) -> bool:
-    """The conversation `talk` is a web thread whose last message was spoken: what is asked in its reply is heard."""
-    chat = load(cid) if (cid := thread_of_talk(name, talk)) else None
-    return bool(chat and spoken(chat))
+def asked_aloud(cid: str | None) -> bool:
+    """The reply running in the web thread `cid` answers a spoken message: what is asked in it is heard."""
+    chat = load(cid) if cid else None
+    return bool(((chat or {}).get("reply") or {}).get("voiced"))
 
 
 FROM_NOTE = ("This is your main conversation with the operator. It also holds what you sent them from your cycles "
@@ -2259,6 +2259,8 @@ def _run(relay: Relay) -> None:
         untagged = (lambda line: delivery_tags.split(unmarked(line)).shown) if cowork else unmarked
         drafts = tones.Reader(chat["instance"], toned)                         # ... whose sentences it remembers
         tags = delivery_tags.Stream() if cowork and voiced else None
+        chat["reply"]["voiced"] = voiced            # asked_aloud: a message refused meanwhile is not what it answers
+        save(chat)
         sent = chat["reply"].get("interjections", 0)
         relay.upto = len(chat["turns"])             # the turns its request carries (_finish)
         relay.watch_mids = _watch_mids(chat["turns"][k] for k in chat["reply"].get("asked", []))
