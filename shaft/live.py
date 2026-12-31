@@ -149,6 +149,11 @@ def release_notice(name: str) -> bool:
     return name.endswith("-from-supervisor-updates.md")
 
 
+def wait_answer(name: str) -> bool:
+    """What came for a wait of mine, or its deadline: shown whole, with my note, since it is archived after the cycle."""
+    return re.search(r"-from-supervisor-wait-[0-9]+\.md$", name) is not None
+
+
 def queued_left(fields: dict) -> int:
     value = fields.get("Left", "")
     return int(value) if re.fullmatch(r"[0-9]{1,18}", value) else 0
@@ -235,8 +240,8 @@ def operator_entry(name: str, text: str) -> str:
 
 
 def inbox_view(messages: list[tuple[str, str]], budget: int = 0) -> tuple[str, list[str]]:
-    """Always show operator messages, queued work, event preparation and whole release notices. Fit other messages
-    into the budget."""
+    """Always show operator messages, queued work, event preparation and whole release notices and answers to my waits.
+    Fit other messages into the budget."""
     if not messages:
         return "Your inbox is empty.", []
     operator, queued, events, notices, other = [], [], [], [], []
@@ -247,7 +252,7 @@ def inbox_view(messages: list[tuple[str, str]], budget: int = 0) -> tuple[str, l
             queued.append((name, queued_view(name, text)))
         elif event_preparation(name):
             events.append((name, _clip(operator_entry(name, text), 1400)))
-        elif release_notice(name):
+        elif release_notice(name) or wait_answer(name):
             notices.append((name, operator_entry(name, text)))
         else:
             other.append((name, inbox_line(name, text)))
@@ -746,12 +751,14 @@ def run(cfg, state: State, client: Client) -> str:
     if cfg.WORKSPACE == "off":   # recall alone reads none of it, and may wait on the embedding service: over a
         ws, focus = front(cfg, state, inbox, system)   # gigabyte of parsed history is not kept for that
     def task() -> str:   # my first message: what is cheap to read is read again when it is rebuilt (refresh)
-        work_context = broker.work_context()
+        work_context, waits = broker.work_context(), broker.waits()
         return images.with_attached(   # images attached to my messages (PLAN-vision.md)
             prompts.live_instructions(cfg).format(operator=cfg.OPERATOR_NAME, steps=cfg.MAX_STEPS_LIVE, inbox=inbox_shown,
                                 briefing=prompts.briefing(state.root, cfg), handoff=handoff,
                                 slate=candidates)
             + ("\n\n## My work that belongs to the operator's groups\n\n" + work_context if work_context else "")
+            + (prompts.WAITS.format(operator=cfg.OPERATOR_NAME) if "wait_for" in toolbox.remote else "")
+            + ("\n\n" + waits if waits else "")
             + f"\n\nConfidence mode: {mode}. " + {
                 "confirm": "Declare confidence 0-100; confirm it on a later turn if a base rate is shown.",
                 "clauses": "Declare 1-4 clauses with a confidence 0-100 for each. Do not combine them. "
