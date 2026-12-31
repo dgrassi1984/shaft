@@ -139,6 +139,11 @@ def find(p: Page, anchor: dict, own: bool = True) -> Span | None:
     exact, prefix, suffix = anchor["exact"], anchor.get("prefix", ""), anchor.get("suffix", "")
     if not exact.strip():
         return None
+    if prefix and suffix:                             # the usual case, without a look at every equal passage
+        whole_text = prefix + exact + suffix
+        i = p.text.find(whole_text)
+        if i >= 0 and p.text.find(whole_text, i + 1) < 0:
+            return _cover(p, "same", i + len(prefix), i + len(prefix) + len(exact))
     # Inside words too: a selection can begin or end there, and only its context says that it did
     spans, crowded = _spans(p.text, exact)
     if not spans:                                     # drawn with other spaces, or its references were still text
@@ -386,19 +391,14 @@ def _once(old: Page, new: Page, line: tuple[int, int]) -> bool:
 
 def _certain(old: Page, new: Page, at: Span) -> Span | None:
     """The place, when the text itself tells it, however the pages line up:
-      - a long passage, or a whole line of some words, there once before and after;
+      - a long passage there once before and after, unless one much like it is now where it was;
       - else by its landmarks, the nearest word on each side that is there once before and after; past the last one of its
         line, the end of the line. The text from both to the passage is unchanged, and every landmark of its line is still
         in its line and on its side. What is between them is then the passage, what became of it, or nothing."""
     if at.how == "near":
         return None
     words, size = old.words[at.a:at.b], at.b - at.a
-    if _wordy(words) >= LONG and len(_hits(old.words, words)) == 1 and len(hits := _hits(new.words, words)) == 1:
-        return Span(at.how, hits[0], hits[0] + size)
     line = _line(old, at.a)
-    if size and at.b <= line[1] and _wordy(old.words[slice(*line)]) > 1 and _once(old, new, line):
-        to = _where(new, old.words[slice(*line)]) + at.a - line[0]
-        return Span(at.how, to, to + size)
 
     def mark(i: int) -> bool:
         w = old.words[i]
@@ -408,8 +408,6 @@ def _certain(old: Page, new: Page, at: Span) -> Span | None:
     last = last[1] if last else at.b
     left = next((i for i in range(at.a - 1, -1, -1) if mark(i)), None)
     right = next((i for i in range(at.b, len(old.words)) if mark(i)), None)
-    if left is None and right is None:
-        return None
     here = [i for i in (left, right) if i is not None and first <= i < last]
     now = _line(new, new.where[old.words[here[0]]]) if here else None
 
@@ -429,6 +427,12 @@ def _certain(old: Page, new: Page, at: Span) -> Span | None:
         to = j - (i - at.b)
         return to if to >= 0 and old.words[at.b:i] == new.words[to:j] else None
     a, b = begins(), ends()
+    if left is None and right is None:
+        a = b = None
+    if _wordy(words) >= LONG and len(_hits(old.words, words)) == 1 and len(hits := _hits(new.words, words)) == 1:
+        taken = a is not None and b is not None and a < b and not a <= hits[0] < b \
+            and _alike(_bag(words), _bag(new.words[a:b])) >= ALIKE
+        return Span("near" if taken else at.how, hits[0], hits[0] + size)
     if a is None or b is None or a > b:
         return None
     one, two = _line(new, a if first < at.a and a < b else max(0, a - 1)), _line(new, b - 1 if a < b else b)
@@ -439,7 +443,8 @@ def _certain(old: Page, new: Page, at: Span) -> Span | None:
         return Span(at.how, a, b)
     if size and (len(_hits(old.words[left or 0:len(old.words) if right is None else right], words)) > 1
                  or len(_hits(new.words, words)) >= len(_hits(old.words, words))
-                 or any(mark(i) and not a <= new.where[old.words[i]] < b for i in range(at.a, at.b))):
+                 or any(mark(i) and not a <= new.where[old.words[i]] < b for i in range(at.a, at.b))
+                 or _reappear(old, new, words, new.words[a:b])):
         return None                                   # another could be meant, or a part of it is somewhere else now
     if a == b:
         return Span("removed", a, a)
@@ -449,11 +454,18 @@ def _certain(old: Page, new: Page, at: Span) -> Span | None:
     return Span("rewritten", a, b)
 
 
+def _reappear(old: Page, new: Page, words: list, now: list) -> bool:
+    """Whether a third of the words of a passage, or more, are new somewhere else: it can have been moved and edited."""
+    was, put = Counter(w for w in words if w[0].isalnum()), Counter(now)
+    more = sum(min(n, max(0, new.count[w] - put[w] - old.count[w] + n)) for w, n in was.items())
+    return more > 0 and 3 * more >= was.total()
+
+
 def _frame(p: Page, a: int, b: int) -> tuple:
-    """How many lines a stretch is in, and whether it begins and ends one: a paragraph added beside a passage is no
-    part of what it became."""
+    """How many lines and table cells a stretch is in, and whether it begins and ends a line: a paragraph or a column
+    added beside a passage is no part of what it became."""
     lines = [x for x in p.lines if x[0] < b and x[1] > a]
-    return len(lines), a == lines[0][0], b == lines[-1][1]
+    return len(lines), p.text.count("\t", p.tokens[a][0], p.tokens[b - 1][1]), a == lines[0][0], b == lines[-1][1]
 
 
 def _stops(words: list) -> int:
@@ -488,14 +500,13 @@ def _elsewhere(old: Page, new: Page, how: list[Block], at: Span) -> Span | None:
     return Span("near", *best) if share >= ALIKE else None
 
 
-def moved(old: Page, new: Page, anchor: dict, at: Span | None) -> Span | None:
-    """The comment's own words, long enough to be no coincidence and there only once: it is them, wherever they are.
-    Unless the old page had them somewhere else too: then what is left can be the other copy."""
+def moved(old: Page, new: Page, anchor: dict) -> Span | None:
+    """The comment's own words back after its place was lost, long enough to be no coincidence and there only once.
+    Unless the old page had them too: then what is left can be another copy."""
     wanted = _TOKEN.findall(anchor["exact"])
     if _wordy(wanted) < LONG or len(hits := _hits(new.words, wanted)) != 1:
         return None
-    own = at.a if at and at.how == "same" else None
-    if any(i != own for i in _hits(old.words, wanted)):
+    if _hits(old.words, wanted):
         return None
     return Span("same", hits[0], hits[0] + len(wanted))
 
@@ -514,7 +525,8 @@ def follow(at: Span | None, pages: list[Page], anchor: dict, diff=blocks) -> Spa
             here = here._replace(how="same")          # written back as it was
         # The old words somewhere else are no reason to leave a place already known to be rewritten
         settled = here and (here.how == "same" or here.how == at.how == "rewritten")
-        at = here if settled else moved(old, new, anchor, at) or here
+        lost = at is None or at.how in ("near", "removed")
+        at = here if settled or not lost else moved(old, new, anchor) or here
         if at is None and (again := find(new, anchor, own=False)):
             at = again._replace(how="near")           # its words, but nothing says they are the same passage
     return at if pages[-1].words else None

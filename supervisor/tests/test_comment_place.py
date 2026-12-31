@@ -131,7 +131,7 @@ class FollowTest(Base):
     def test_a_short_item_or_row_put_elsewhere_is_followed(self):
         """Bug found in review: too short to be known by its words, it was called removed while it was still there."""
         got = follow("green pear", "- red apple\n- green pear\n- blue plum\n", "- green pear\n- red apple\n- blue plum\n")
-        self.assertEqual((got["how"], got["exact"], got["start"]), ("same", "green pear", 0))
+        self.assertEqual((got["how"], got["exact"], got["start"]), ("near", "green pear", 0))
         table = "| Bed | Crop |\n|---|---|\n| 1 | leeks |\n| 2 | beans |\n| 3 | peas |\n"
         got = follow("beans", table, "| Bed | Crop |\n|---|---|\n| 2 | beans |\n| 1 | leeks |\n| 3 | peas |\n")
         self.assertEqual((got["how"], got["exact"]), ("same", "beans"))
@@ -247,6 +247,22 @@ class FollowTest(Base):
         self.assertEqual(follow("closed", "Oslo: open. Rome: closed.", "Oslo: open. Rome: ready.")["exact"], "ready")
         got = follow("x", "A x\n\nNext one.\n", "A x\n\nChanged one.\n")
         self.assertEqual(got["how"], "same")
+
+    def test_columns_sections_and_deadlines(self):
+        """Bugs found in review: a new column's value was a part of the new cost, a value written under another heading
+        took the comment, and a sentence moved with another deadline was removed."""
+        table = "| City | Cost |\n|---|---|\n| Oslo | 10 |\n"
+        wide = "| City | Cost | Tax |\n|---|---|---|\n| Oslo | 12 | 2 |\n"
+        rent = "The rent for one day here is 10"
+        for exact, before, after in (
+                ("10", table, wide),
+                ("10", "# Oslo\n\nCost 10\n\n# Rome\n\nCost 20\n", "# Oslo\n\nCost 12\n\n# Rome\n\nCost 10\n"),
+                (rent, f"# Oslo\n\n{rent}\n\n# Rome\n\n{rent}0\n", f"# Oslo\n\n{rent}2\n\n# Rome\n\n{rent}\n"),
+                ("Ship by Monday.", "Pack. Ship by Monday.\n\nShip by rail.\n", "Pack.\n\nShip by Tuesday. Ship by rail.\n")):
+            with self.subTest(before=before, after=after):
+                got = follow(exact, before, after)
+                self.assertIn(got and got["how"], (None, "near"))
+        self.assertEqual(follow("10", table, table.replace("10", "12"))["how"], "rewritten")
 
     def test_away_from_its_own_version_a_part_of_a_word_is_nothing(self):
         """Bug found in review: "x" became "tax" with certainty."""
@@ -467,10 +483,12 @@ class StoredTest(Base):
         """Bugs found in review: all the versions at once ended otherwise than one at a time."""
         now = "2030-01-01T00:00:00+00:00"
         for texts, own, exact in ((["so x", "so y", "so x"], 0, "x"), (["so x", "", "so x"], 0, "x"),
-                                  (["A x", "A y", "A x. B z."], None, "x")):
+                                  (["A x", "A y", "A x. B z."], None, "x"),
+                                  (["Cost 10.", "Cost 10", "Cost 12"], 1, "10")):
             with self.subTest(texts=texts):
                 rows = [{"id": i, "sha": text, "at": now} for i, text in enumerate(texts)]
-                thread = {"anchor": anchor(texts[0], exact), "sha": "gone" if own is None else texts[own], "created": now}
+                thread = {"anchor": anchor(texts[own or 0], exact), "sha": "gone" if own is None else texts[own],
+                          "created": "2029-01-01T00:00:00+00:00" if own else now}
                 known = None
                 for upto in range(1, len(rows) + 1):
                     known = comments._followed({**thread, "place": known}, rows[:upto], place.page, place.blocks)

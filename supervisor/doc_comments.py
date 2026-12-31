@@ -699,11 +699,13 @@ def _followed(thread: dict, rows: list[dict], page, diff) -> dict:
         elif old["how"] in comment_place.HOWS:
             at = comment_place.Span(old["how"], old["a"], old["b"])
     if first is None:
-        if made := [i for i, row in enumerate(rows) if row["sha"] == thread["sha"]]:
-            # The text can have come back later: the version it was made on, the first of those of the same second
-            created = datetime.fromisoformat(thread["created"]).astimezone()
-            before = [i for i in made if datetime.fromisoformat(rows[i]["at"]) <= created] or made[:1]
-            first = next(i for i in made if rows[i]["at"] == rows[before[-1]]["at"])
+        # The version it was made on, not its text back later: the first of those of the same second. A history that
+        # begins after the comment begins with it.
+        created = datetime.fromisoformat(thread["created"]).astimezone()
+        made = [i for i, row in enumerate(rows) if row["sha"] == thread["sha"]
+                and (i == 0 or datetime.fromisoformat(row["at"]) <= created)]
+        if made:
+            first = next(i for i in made if rows[i]["at"] == rows[made[-1]]["at"])
             at = comment_place.find(page(rows[first]["sha"]), anchor)
         if at is None:                                # not kept any more: the first version that still held the words
             for i in range(first or 0, len(rows)):
