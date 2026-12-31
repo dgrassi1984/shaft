@@ -1086,6 +1086,25 @@ echo "Successfully logged in"
         self.enterContext(mock.patch.dict(os.environ, env))
         return home.resolve()
 
+    def login_clock(self):
+        class Clock:
+            jump = 0
+            started = None
+
+            def monotonic(self):
+                now = time.monotonic()
+                if self.started is None:
+                    self.started = now
+                return now + self.jump
+
+            def __getattr__(self, name):
+                return getattr(time, name)
+
+        clock = Clock()
+        self.enterContext(mock.patch.object(codexcli, "LOGIN_TIMEOUT_S", 60))
+        self.enterContext(mock.patch.object(codexcli, "time", clock))
+        return clock
+
     def login_json(self, on_row=lambda row: None):
         """`shaft codex login --json` in process: its JSON lines, each handed to `on_row` the moment it is printed."""
         rows: list[dict] = []
@@ -1196,7 +1215,7 @@ echo "Successfully logged in"
                 (home / "warning-seen").touch()
             if "code" in row:
                 (home / "entered").touch()
-        with mock.patch.object(codexcli, "LOGIN_TIMEOUT_S", 2):
+        with mock.patch.object(codexcli, "LOGIN_TIMEOUT_S", 60):
             code, rows = self.login_json(on_row)
         self.assertEqual((code, rows), (0, [
             self.binary_row(), warning, *self.BANNER_ROWS, *self.PROMPT_ROWS, self.CAUTION_ROW, *self.SUCCESS_ROWS,
@@ -1204,13 +1223,15 @@ echo "Successfully logged in"
 
     def test_codex_login_json_streams_bounded_prose_while_the_page_is_missing(self):
         home = self.fake_codex(NOLINK="1")
+        clock = self.login_clock()
         alive_during_output = []
         def on_row(row):
             if "say" in row:
                 os.kill(int((home / "pid").read_text()), 0)
                 alive_during_output.append(row)
-        with mock.patch.object(codexcli, "LOGIN_TIMEOUT_S", 1.5):
-            code, rows = self.login_json(on_row)
+                if len(alive_during_output) == codexcli.SAY_ROWS:
+                    clock.jump = 120
+        code, rows = self.login_json(on_row)
         prose = [{"say": "Preparing device authorization"}, {"say": "x" * 300}, *[{"say": "Still preparing"}] * 198]
         self.assertEqual(alive_during_output, prose)
         self.assertEqual((code, rows), (1, [self.binary_row(), *prose, self.TIMEOUT_ROW]))
@@ -1226,22 +1247,13 @@ echo "Successfully logged in"
     def test_codex_login_json_times_out_and_stops_codex(self):
         """Advance the login clock after the last prompt row to avoid relying on subprocess startup timing."""
         home = self.fake_codex(HANG="1")
-        jump = 0
+        clock = self.login_clock()
 
         def on_row(row):
-            nonlocal jump
             if row == self.CAUTION_ROW:
-                jump = 120
+                clock.jump = 120
 
-        class Clock:
-            def monotonic(self):
-                return time.monotonic() + jump
-
-            def __getattr__(self, name):
-                return getattr(time, name)
-
-        with mock.patch.object(codexcli, "LOGIN_TIMEOUT_S", 60), mock.patch.object(codexcli, "time", Clock()):
-            code, rows = self.login_json(on_row)
+        code, rows = self.login_json(on_row)
         self.assertEqual(code, 1)
         self.assertEqual(rows, [self.binary_row(), *self.BANNER_ROWS, *self.PROMPT_ROWS, self.CAUTION_ROW,
                                 self.TIMEOUT_ROW])
@@ -1254,9 +1266,18 @@ echo "Successfully logged in"
         """Fix round 1: once both streams ended, the wait for Codex had no limit, so one that closed its output and
         kept polling escaped the 10 minutes and the app's quit, and could still log in later."""
         home = self.fake_codex(CLOSE="1")
-        with mock.patch.object(codexcli, "LOGIN_TIMEOUT_S", 1.5):
-            started = time.monotonic()
-            code, rows = self.login_json()
+        clock = self.login_clock()
+        started = None
+
+        def on_row(row):
+            nonlocal started
+            if row == self.CODE_ROW:
+                started = time.monotonic()
+                # Leave 1.5 seconds for both streams to close, even after a slow start.
+                clock.jump = 58.5 - (started - clock.started)
+
+        code, rows = self.login_json(on_row)
+        self.assertIsNotNone(started)
         self.assertLess(time.monotonic() - started, 10)
         self.assertEqual(code, 1)
         self.assertEqual(rows, [self.binary_row(), *self.PROMPT_ROWS, self.TIMEOUT_ROW])
