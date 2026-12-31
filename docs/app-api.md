@@ -3788,7 +3788,7 @@ logged. Returns `200` with the same object as `GET /app/v1/location`.
 
 ### `DELETE /app/v1/location`
 
-Deletes the location fixes and keeps the background-sharing status and last car connection. Returns the `GET` object plus
+Deletes the location fixes and the last car connection, and keeps the background-sharing status. Returns the `GET` object plus
 `forgotten`, the number of reports deleted.
 
 ## 23. Mailbox key

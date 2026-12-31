@@ -752,7 +752,11 @@ def there_now(circle: dict) -> bool:
 
 
 def arrived(report: dict, now: datetime | None = None) -> list[str]:
-    """Check a fresh iPhone fix for arrivals and departures. Return the ids fired."""
+    """Fire the place reminders a report just kept (location.record) answers: arrivals inside a circle, departures
+    from one. Only the iPhone's reports count (a Mac's says where the Mac is), never one sent long after it happened
+    nor one made before the reminder; only for instances that may still see his location. An arrival reminder made
+    while he was there (`wait_leave`) first waits for him to be away; a departure reminder made while he was not
+    (`wait_there`) first waits to see him there. Returns the ids fired."""
     if report.get("source") == "mac":
         return []
     now = now or _now()
@@ -772,7 +776,7 @@ def in_car(at: datetime | str, now: datetime | None = None) -> list[str]:
         at = _parse(at)
     if now - at > CAR_FRESH:
         return []
-    return _fire_moment(at, now)
+    return _fire_moment(min(at, now), now)   # a phone clock ahead never answers a reminder made after he got in
 
 
 def _waiting_on_location(row: dict) -> bool:
@@ -797,7 +801,9 @@ def _fire_moment(at: datetime, now: datetime, report: dict | None = None) -> lis
                     left = report.get("kind") == "left"
                     circle = row["place"]
                     if moment == "leave":
-                        if row.get("wait_there"):
+                        visit = report.get("arrived_at")   # a whole visit: he came and left since the wait began
+                        if row.get("wait_there") and not (left and visit and _parse(visit) >= since
+                                                          and inside(report, circle)):
                             if not left and inside(report, circle):
                                 row.update(wait_there=False, waiting_since=at.isoformat())
                                 changed = True
@@ -829,7 +835,8 @@ def _fire_moment(at: datetime, now: datetime, report: dict | None = None) -> lis
 
 
 def places() -> list[dict]:
-    """The circles the iPhone watches for entrances and exits."""
+    """The circles still waiting for him, of instances that may see his location: what the iPhone app watches (iOS
+    region monitoring), so a crossing is reported when it happens rather than at the next visit or larger move."""
     with _store() as rows:
         return [{"id": r["id"], "moment": _moment(r),
                  **{k: r["place"][k] for k in ("latitude", "longitude", "radius_m")}}

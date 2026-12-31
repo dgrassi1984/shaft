@@ -108,11 +108,14 @@ actor QuestionCategoryRegistry {
     }
 
     static func withFixedCategories(_ categories: Set<UNNotificationCategory>) -> Set<UNNotificationCategory> {
-        let fixed = Set([ReminderNotification.category, ApprovalNotification.category]
+        let fixed = Set([ReminderNotification.category, ApprovalNotification.category, "shaft.message"]
                         + MeetingEndNotification.notificationCategories.map(\.identifier))
         var kept = categories.filter { !fixed.contains($0.identifier) }
         kept.insert(ReminderNotification.notificationCategory)
         kept.insert(ApprovalNotification.notificationCategory)
+        #if os(iOS)
+        kept.insert(NotificationContent.messageNotificationCategory)
+        #endif
         for category in MeetingEndNotification.notificationCategories { kept.insert(category) }
         return kept
     }

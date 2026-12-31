@@ -46,8 +46,6 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         interfaceController.setRootTemplate(list, animated: false) { @Sendable _, _ in }
         if let open = VoiceScreenModel.openModel { show(open) }
         else { reload() }
-        let at = Date()
-        Task { try? await LocationSharing.reportCarConnection(at: at) }
     }
 
     func templateApplicationScene(_ templateApplicationScene: CPTemplateApplicationScene,

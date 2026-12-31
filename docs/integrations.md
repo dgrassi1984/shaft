@@ -1106,7 +1106,8 @@ instance with its own note. The instance may set one on its own and tell the ope
 For a place, give the circle's centre and a radius from 100 to 5000 metres (default 200). Use the operator's last
 reported coordinates for “here.” An arrival uses an inside iPhone fix with accuracy at most twice the radius. If he
 is already there, it waits until he leaves and comes back. A departure waits for the iPhone to show he was there,
-then uses a nearby exit report or a fix whose uncertainty lies entirely outside the circle. Fixes up to 30 minutes
+then uses a nearby exit report or a fix whose uncertainty lies entirely outside the circle. A visit that began and
+ended after the reminder was set counts on its own. Fixes up to 30 minutes
 old can trigger these reminders.
 
 The iPhone watches the nearest 20 waiting circles while **Settings › Location › Share my location** is on with
@@ -1115,7 +1116,8 @@ a restart. If background sharing is off or lacks **Always**, SHAFT warns the ins
 place reminder. The instance should tell the operator how to restore background sharing in the same reply.
 The Mac setup wizard offers **Reminders** and **Your location** in its Access step.
 
-A car reminder uses an iPhone connection reported within ten minutes. If SHAFT has never seen one, the instance
+A car reminder uses an iPhone connection reported within ten minutes. A Shortcuts automation reports it, so it
+works with SHAFT closed. If SHAFT has never seen one, the instance
 should tell the operator to set up **Settings › Location › In the car** in SHAFT on the iPhone. When he is in the
 car, use `send_message` to send a short notification that reads aloud well. Do not start a conversation or include
 links or tables.

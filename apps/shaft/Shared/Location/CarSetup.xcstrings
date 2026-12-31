@@ -1,32 +1,32 @@
 {
   "sourceLanguage": "en",
   "strings": {
-    "1. In Shortcuts, open Automation and add a CarPlay automation.": {
+    "1. In Shortcuts, make a shortcut with the SHAFT action “I got in the car”.": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "1. In Comandi Rapidi, apri Automazione e aggiungi un’automazione CarPlay."
+            "value": "1. In Comandi Rapidi, crea un comando con l’azione di SHAFT «Sono in auto»."
           }
         }
       }
     },
-    "2. Choose Connects and Run Immediately.": {
+    "2. Tap Edit, then Automation, and choose CarPlay, Connects.": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "2. Scegli «Si connette» ed «Esegui immediatamente»."
+            "value": "2. Tocca Modifica, poi Automazione, e scegli CarPlay, quando si connette."
           }
         }
       }
     },
-    "3. Add the SHAFT action “I got in the car”.": {
+    "3. Tap Info, then Privacy, and turn on Allow Running When Locked.": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "3. Aggiungi l’azione SHAFT «Sono in auto»."
+            "value": "3. Tocca Info, poi Privacy, e consenti l’esecuzione con l’iPhone bloccato."
           }
         }
       }
@@ -81,6 +81,16 @@
         }
       }
     },
+    "On iOS 26, use the Automation tab instead: CarPlay, Connects, Run Immediately, then the SHAFT action.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Con iOS 26 usa invece la scheda Automazione: CarPlay, si connette, Esegui subito, poi l’azione di SHAFT."
+          }
+        }
+      }
+    },
     "Open Shortcuts": {
       "localizations": {
         "it": {
@@ -91,22 +101,22 @@
         }
       }
     },
-    "Turn on Share my location": {
-      "localizations": {
-        "it": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Attiva «Condividi la mia posizione»"
-          }
-        }
-      }
-    },
     "To see reminders in the car, turn on Show in CarPlay in Settings › Notifications › SHAFT.": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
             "value": "Per vedere i promemoria in auto, attiva «Mostra in CarPlay» in Impostazioni › Notifiche › SHAFT."
+          }
+        }
+      }
+    },
+    "Turn on Share my location": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attiva «Condividi la mia posizione»"
           }
         }
       }

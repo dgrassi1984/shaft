@@ -125,9 +125,10 @@ struct CarSetupSection: View {
                 Button(String(localized: "Turn on Share my location", table: "CarSetup")) { sharing.setEnabled(true) }
             }
             VStack(alignment: .leading, spacing: Design.Space.s8) {
-                Text(String(localized: "1. In Shortcuts, open Automation and add a CarPlay automation.", table: "CarSetup"))
-                Text(String(localized: "2. Choose Connects and Run Immediately.", table: "CarSetup"))
-                Text(String(localized: "3. Add the SHAFT action “I got in the car”.", table: "CarSetup"))
+                Text(String(localized: "1. In Shortcuts, make a shortcut with the SHAFT action “I got in the car”.", table: "CarSetup"))
+                Text(String(localized: "2. Tap Edit, then Automation, and choose CarPlay, Connects.", table: "CarSetup"))
+                Text(String(localized: "3. Tap Info, then Privacy, and turn on Allow Running When Locked.", table: "CarSetup"))
+                Text(String(localized: "On iOS 26, use the Automation tab instead: CarPlay, Connects, Run Immediately, then the SHAFT action.", table: "CarSetup"))
             }
             Button(String(localized: "Open Shortcuts", table: "CarSetup")) {
                 if let url = URL(string: "shortcuts://") { openURL(url) }

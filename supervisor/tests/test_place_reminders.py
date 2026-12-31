@@ -303,6 +303,33 @@ class PlaceRemindersTest(test_app_api.AppTest):
         self.assertNotIn(str(SHOP["latitude"]), log)
         self.assertNotIn("the shop", log)
 
+    def test_a_whole_visit_since_the_wait_began_is_a_departure(self):
+        """iOS often tells of a visit only once it is over: he was never seen there, yet he came and left."""
+        self.on()
+        made = datetime.now().astimezone() - timedelta(minutes=20)
+        with mock.patch.object(reminders, "_now", return_value=made):
+            row = self.make("reminder_on_leaving")
+        visit = {"kind": "left", "at": now_iso(-timedelta(minutes=1)), "accuracy_m": 30.0}
+        location.record({**visit, **NEAR, "arrived_at": now_iso(-timedelta(minutes=25))}, "phone", "ios")
+        location.record({**visit, **FAR, "arrived_at": now_iso(-timedelta(minutes=10))}, "phone", "ios")
+        self.assertIsNone(reminders.get(row["id"])["fired_for"])
+        location.record({**visit, **NEAR, "at": now_iso(), "arrived_at": now_iso(-timedelta(minutes=10))}, "phone",
+                        "ios")
+        self.assertIsNotNone(reminders.get(row["id"])["fired_for"])
+
+    def test_a_phone_clock_ahead_does_not_fire_a_car_reminder_made_later(self):
+        self.on()
+        now = datetime.now().astimezone()
+        with mock.patch.object(reminders, "_now", return_value=now + timedelta(seconds=30)):
+            self.assertTrue(self.broker.call("reminder_in_car", {"title": "Bring a bag"})["ok"])
+        self.assertEqual(reminders.in_car(now + timedelta(minutes=2), now=now), [])
+
+    def test_forgetting_the_location_forgets_the_car(self):
+        location.set_car(now_iso(), "phone")
+        self.assertIsNotNone(location.car())
+        location.forget()
+        self.assertIsNone(location.car())
+
     def test_car_connection_only_fires_waiting_reminders_made_before_it(self):
         self.on()
         at = datetime.now().astimezone()

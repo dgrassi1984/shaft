@@ -13,6 +13,21 @@ public enum NotificationContent {
         #endif
     }
 
+    /// An instance's ordinary message. CarPlay shows and reads only notifications whose category allows it, and in the
+    /// car an instance speaks with one of these. No category elsewhere.
+    static var messageCategory: String {
+        #if os(iOS)
+        "shaft.message"
+        #else
+        ""
+        #endif
+    }
+
+    static var messageNotificationCategory: UNNotificationCategory {
+        UNNotificationCategory(identifier: "shaft.message", actions: [], intentIdentifiers: [],
+                               options: carPlayCategoryOptions)
+    }
+
     /// The instance a notification is about: the payload's `instance` (PLAN §2.2), for the tap to open its chat.
     /// Nil for an empty one: a push about no instance (a meeting) carries `""`.
     public static func instance(from userInfo: [AnyHashable: Any]) -> String? {
@@ -159,7 +174,7 @@ public enum NotificationContent {
             }
             if let cid { content.userInfo["cid"] = cid }
             if let meeting { content.userInfo["meeting"] = meeting }
-            content.categoryIdentifier = ""
+            content.categoryIdentifier = instance == nil || meeting != nil ? "" : NotificationContent.messageCategory
             if let reminder {
                 content.userInfo["reminder"] = reminder
                 if let reminderAt { content.userInfo["reminder_at"] = reminderAt }
@@ -209,7 +224,7 @@ public final class NotificationDelivery: @unchecked Sendable {
             let filled = await NotificationContent.fetch(instance: instance, cid: cid, meeting: meeting,
                                                          reminder: reminder, approval: approval, event: event,
                                                          store: store, timeout: timeout)
-            if filled?.reminder != nil || filled?.approval != nil {
+            if filled != nil {
                 await QuestionCategoryRegistry.shared.ensureFixedCategories()
             }
             await self.deliverAfterRegistration(filled) { category in

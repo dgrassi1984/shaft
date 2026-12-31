@@ -207,7 +207,7 @@ def record(data, device: str, platform: str = "") -> dict:
 
 
 def forget() -> int:
-    """Delete every report kept, without reading them first (a store it cannot parse is deleted too); how many there
+    """Delete every report kept and the last car connection, without reading them first (a store it cannot parse is deleted too); how many there
     were, when it could count them."""
     with _locked() as folder:
         path = folder / "history.json"
@@ -216,6 +216,7 @@ def forget() -> int:
         except (OSError, ValueError, AttributeError):
             n = 0
         path.unlink(missing_ok=True)
+        (folder / "car.json").unlink(missing_ok=True)
     core.log(f"location: {n} report(s) deleted by the operator")
     return n
 
