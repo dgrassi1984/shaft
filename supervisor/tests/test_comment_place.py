@@ -201,7 +201,7 @@ class FollowTest(Base):
         for before, after, how in (
                 ("- a\n- x\n- x\n", "- a\n- x\n", "near"), ("a\n\nx\n\nx\n", "a\n\nx\n", "near"),
                 ("- x\n- a\n- b\n- y\n", "- y\n- a\n- b\n- x\n", "near"),
-                ("a x b c y d", "a y b c x d", "near"), ("a x", "a y\n\nz", "near"), ("a x", "a y", "rewritten"),
+                ("a x b c y d", "a y b c x d", "near"), ("a x", "a y\n\nz", "rewritten"), ("a x", "a y", "rewritten"),
                 ("- a\n- x\n- x\n", "- new\n- a\n- x\n- x\n", "same")):
             with self.subTest(before=before, after=after):
                 got = follow("x", before, after)
@@ -223,10 +223,30 @@ class FollowTest(Base):
                 if got["how"] != "near":
                     self.assertEqual(got["how"], "same")
                     self.assertFalse(got["prefix"].rstrip().removesuffix(" is").endswith(wrong), got)
-        self.assertEqual(follow("x", "- A x\n- B y\n", "- B y\n- A z\n")["how"], "near")
+        got = follow("x", "- A x\n- B y\n", "- B y\n- A z\n")
+        self.assertEqual((got["how"], got["exact"]), ("rewritten", "z"))
         self.assertEqual(follow("x", "A x", "A y", "B y\n\nA z")["how"], "near")
         self.assertNotEqual(follow("yes", "Paid yes", "Paid ✓")["how"], "removed")
         self.assertEqual(follow("open", "North is open.\n\nSouth is shut.\n", "South is shut.\n\nNorth is open.\n")["how"], "same")
+
+    def test_what_was_added_beside_a_passage_is_not_what_it_became(self):
+        """Bugs found in review: an item put beside a changed one took its comment, a sentence added was a part of the
+        new text, and a sentence moved into another paragraph was removed."""
+        for exact, before, after in (
+                ("x", "A: x. B: y.", "A: z. C: x. B: y."),
+                ("open", "Oslo is open. Rome is closed.", "Oslo is closed. Lima is open. Rome is closed."),
+                ("x", "A: x.", "A: y. B: z."),
+                ("closed", "Oslo: open. Rome: closed.", "Oslo: open. Rome: ready. Lima: pending."),
+                ("Move all crates by Monday.", "Move all crates by Monday.\n\nUpdate:\n", "Update: Move all crates by Tuesday.\n"),
+                ("Bring spare tools to Rome by Monday.",
+                 "Bring spare tools to Rome by Monday.\n\nBring spare tools to Oslo by Monday.\n",
+                 "Bring spare tools to Oslo by Monday. Bring spare tools to Rome by Friday.\n")):
+            with self.subTest(before=before, after=after):
+                got = follow(exact, before, after)
+                self.assertIn(got and got["how"], (None, "near"))
+        self.assertEqual(follow("closed", "Oslo: open. Rome: closed.", "Oslo: open. Rome: ready.")["exact"], "ready")
+        got = follow("x", "A x\n\nNext one.\n", "A x\n\nChanged one.\n")
+        self.assertEqual(got["how"], "same")
 
     def test_away_from_its_own_version_a_part_of_a_word_is_nothing(self):
         """Bug found in review: "x" became "tax" with certainty."""
@@ -442,3 +462,31 @@ class StoredTest(Base):
         a = {"exact": "car", "prefix": "car red ", "suffix": "pet"}
         now = comments._around_now(a, {"exact": "carpet", "prefix": "car blue ", "suffix": " end"})
         self.assertEqual((now["prefix"], now["suffix"]), ("car blue ", "pet end"))
+
+    def test_a_version_back_in_the_same_second_and_one_not_kept(self):
+        """Bugs found in review: all the versions at once ended otherwise than one at a time."""
+        now = "2030-01-01T00:00:00+00:00"
+        for texts, own, exact in ((["so x", "so y", "so x"], 0, "x"), (["so x", "", "so x"], 0, "x"),
+                                  (["A x", "A y", "A x. B z."], None, "x")):
+            with self.subTest(texts=texts):
+                rows = [{"id": i, "sha": text, "at": now} for i, text in enumerate(texts)]
+                thread = {"anchor": anchor(texts[0], exact), "sha": "gone" if own is None else texts[own], "created": now}
+                known = None
+                for upto in range(1, len(rows) + 1):
+                    known = comments._followed({**thread, "place": known}, rows[:upto], place.page, place.blocks)
+                    self.assertEqual(comments._followed(thread, rows[:upto], place.page, place.blocks), known)
+
+    def test_the_copy_of_a_deleted_document_tells_no_place(self):
+        """Bug found in review: it still said what was in the place of the text."""
+        self.comment()
+        self.save(DOC.replace(self.EXACT, self.NEW))
+        copy = self.root / "notes/comments/plan.md"
+        self.assertIn(self.NEW, copy.read_text())
+        docs.remove("wisp", "plan.md", docs.read("wisp", "plan.md")[1])
+        self.assertNotIn(self.NEW, copy.read_text())
+
+    def test_the_text_around_a_passage_drawn_with_other_spaces(self):
+        """Bug found in review: the instance was told the surroundings of before."""
+        a = {"exact": "x y", "prefix": "A ", "suffix": ""}
+        now = {"exact": "x  y", "prefix": "A ", "suffix": "\nB x y"}
+        self.assertEqual(comments._around_now(a, now), now)

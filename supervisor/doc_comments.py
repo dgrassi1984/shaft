@@ -700,12 +700,13 @@ def _followed(thread: dict, rows: list[dict], page, diff) -> dict:
             at = comment_place.Span(old["how"], old["a"], old["b"])
     if first is None:
         if made := [i for i, row in enumerate(rows) if row["sha"] == thread["sha"]]:
-            # The text can have come back later: the version it was made on
+            # The text can have come back later: the version it was made on, the first of those of the same second
             created = datetime.fromisoformat(thread["created"]).astimezone()
-            first = next((i for i in reversed(made) if datetime.fromisoformat(rows[i]["at"]) <= created), made[0])
+            before = [i for i in made if datetime.fromisoformat(rows[i]["at"]) <= created] or made[:1]
+            first = next(i for i in made if rows[i]["at"] == rows[before[-1]]["at"])
             at = comment_place.find(page(rows[first]["sha"]), anchor)
-        if at is None:                                # not kept any more: the last version that still held the words
-            for i in range(len(rows) - 1, (first or 0) - 1, -1):
+        if at is None:                                # not kept any more: the first version that still held the words
+            for i in range(first or 0, len(rows)):
                 if at := comment_place.find(page(rows[i]["sha"]), anchor, own=False):
                     first = i
                     break
@@ -750,6 +751,9 @@ def _follow(name: str, doc: str, rows: list[dict] | None) -> bool:
     with _store(name) as store:
         items = {tid: t for tid, t in store["threads"].items() if t["doc"] == doc and t.get("anchor")}
     if not items:
+        return True
+    if rows and rows[-1]["sha"] == "none":            # deleted: the copy tells no place in it
+        sync_copy(name, doc)
         return True
     rows = [r for r in (doc_history.rows(name, doc) if rows is None else rows) if r["sha"] != "none"]
     if not rows:
@@ -990,7 +994,7 @@ def _around_now(anchor: dict, place: dict) -> dict:
         before, after = whole[:i], whole[i + len(exact):]
         if whole.startswith(exact, i) and anchor["prefix"].endswith(before) and anchor["suffix"].startswith(after):
             return {**anchor, "prefix": (place["prefix"] + before)[-32:], "suffix": (after + place["suffix"])[:32]}
-    return anchor
+    return {**anchor, **{k: place[k] for k in ("exact", "prefix", "suffix")}}      # drawn with other spaces now
 
 
 def word_target(name: str, doc: str) -> str:
@@ -1193,7 +1197,8 @@ def parse_answer(name: str, answer: str, sent_ids: list, started_by: str | None 
     return result
 
 
-def _copy(items: list[dict], doc: str) -> str:
+def _copy(items: list[dict], doc: str, there: bool = True) -> str:
+    """`there`: the document still is, so that its comments have a place in it."""
     out = [f"# Comments on {where(doc)}"]
     if any(t["state"] == "open" for t in items):
         out.append('Every comment of an open thread is here, sent as a message or not. Answer one in your final chat '
@@ -1214,7 +1219,7 @@ def _copy(items: list[dict], doc: str) -> str:
         else:
             out.append("On " + prompt_text.one_line(thread["anchor"]["exact"]) if thread["anchor"]
                        else "On the whole artifact." if is_artifact(doc) else "On the whole document.")
-            if moved := _place_said(thread):
+            if there and (moved := _place_said(thread)):
                 out.append(moved)
         for post in posts:
             how = post.get("turn") or post.get("sent") or "not sent as a message"
@@ -1228,7 +1233,14 @@ def _copy(items: list[dict], doc: str) -> str:
 
 def copy_text(name: str, doc: str) -> str:
     doc = _rel(doc)
-    return _copy(threads(name, doc), doc)
+    return _copy(threads(name, doc), doc, _there(name, doc))
+
+
+def _there(name: str, doc: str) -> bool:
+    try:
+        return is_artifact(doc) or docs.read(name, doc)[0] is not None
+    except (docs.Refused, OSError):
+        return False
 
 
 def sync_copy(name: str, doc: str) -> None:
@@ -1242,6 +1254,6 @@ def sync_copy(name: str, doc: str) -> None:
             rel = copy_path(doc)
             path = core.contained(root, *Path(rel).parts)
             with core.config_lock(path):
-                core.safe_write_bytes(root, rel, _copy(items, doc).encode())
+                core.safe_write_bytes(root, rel, _copy(items, doc, _there(name, doc)).encode())
         except (core.UnsafePath, OSError) as e:
             raise Refused(f"{copy_path(doc)}: {e}") from None

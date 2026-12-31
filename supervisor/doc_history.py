@@ -86,8 +86,7 @@ def record(name: str, rel: str, text: str | None, sha: str, by: str) -> None:
     while len(rows) > 1 and sum({r["sha"]: r["bytes"] for r in rows}.values()) > MAX_BYTES:
         rows.pop(0)
     _write(folder / "index.jsonl", b"".join(json.dumps(r, ensure_ascii=False).encode() + b"\n" for r in rows))
-    if text is not None:
-        _follow_comments(name, rel, known)            # while the texts of the versions just dropped are still there
+    _follow_comments(name, rel, known)                # while the texts of the versions just dropped are still there
     kept = {r["sha"] for r in rows}
     for blob in (folder / "blobs").glob("*"):
         if blob.name not in kept:
