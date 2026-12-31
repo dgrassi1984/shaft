@@ -806,8 +806,7 @@ struct VoiceSessionOrderTests {
         let file = try #require(entry.files.first)
         #expect(entry.files.count == 1)
         #expect(try Data(contentsOf: owner.outbox.fileURL(of: file, in: entry)) == bytes)
-        if held {                                // tried again under the same id: the server takes it once
-            let send = try #require(server.requests.first { $0.path.hasSuffix("/send") })
+        for send in server.requests.filter({ $0.path.hasSuffix("/send") }) {     // one id: the server takes it once
             let form = try ParsedMultipart(body: send.body, contentType: #require(send.header("Content-Type")))
             #expect(form.field("mid") == entry.mid)
         }

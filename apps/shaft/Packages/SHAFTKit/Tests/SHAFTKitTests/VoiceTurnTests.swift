@@ -289,10 +289,9 @@ struct VoiceTurnTests {
         // Bug (2026-12-31): Add, the shutter, then "Stop" not written down for good yet: it went as text with the photo.
         var added = makeTurn(tuning: VoiceTuning(endpointS: 0.8, autoSend: autoSend))
         _ = added.run(.start(at: 0), fin("Look at this", 1.0, 0...1), .submit(at: 1.1), draft("Show me the label. ", 3.0),
-                      started(1, 3.2), .add(at: 4))
+                      started(1, 3.2), .add(at: 4), .voiced(until: 5))
         #expect(photo(&added, .photoTaken(at: 5)) == [])
-        _ = photo(&added, vol("Stop", 5.6, 5.1...5.5))
-        let stopped = [6.5, 7.5].flatMap { photo(&added, tick($0)) }
+        let stopped = photo(&added, vol("Stop", 5.6, 5.1...5.5)) + [6.5, 7.5].flatMap { photo(&added, tick($0)) }
         #expect(stopped.contains(.stopReply))
         #expect(!stopped.contains { action in
             switch action {
