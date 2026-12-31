@@ -30,7 +30,7 @@ save state through `SHAFT.state`. So:
   `curl -sL https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js -o notes/artifacts/<name>/chart.umd.min.js`,
   and name it with a plain `<script src="chart.umd.min.js"></script>`. Or draw with inline SVG or `<canvas>`.
 - Images: inline SVG or `data:` URLs.
-- Everything it needs is in `window.SHAFT_DATA`; `window.SHAFT_ARTIFACT` has its `slug`, `version` and `problems`.
+- The data I give the page is in `window.SHAFT_DATA`; `window.SHAFT_ARTIFACT` has its `slug`, `version` and `problems`.
 - Interaction (filters, sorting, tabs, tooltips) is plain script on that data.
 - A script file is put into the page where its tag stands and runs there: `defer` and `async` mean nothing, so put
   the tags at the end of `<body>` (after the elements they draw into). Name each file once.
@@ -59,6 +59,32 @@ I can read `state.json` beside the page to see what the operator chose and write
 a valid JSON object, since an invalid one blocks the page's saves until I fix it. Saving state leaves the artifact's
 version unchanged. I am not woken when the state changes, so I read it when my work needs it. Slide decks and
 `index.md` pages do not have `SHAFT.state`: for ticks or choices to keep, I write an `index.html`.
+
+## Letting the operator ask me from the page
+
+In `index.html` (no slide decks or `index.md`), I call `await SHAFT.propose(text)` from a button's click, once per
+press. I save state first, since a state change closes the sheet. I use plain text, at most 4000 characters. I give
+the names of the things the operator chose and say what I should do, with the details I need. The page cannot send.
+SHAFT shows the exact text in its own sheet outside the page. The operator can change it, send it or close it.
+
+The call returns `true` when sent and `false` when closed. Otherwise it throws an `Error`, and I show its message
+on the page. An app or browser that cannot do this yet says so.
+
+The request reaches me in the artifact's conversation, marked as written by the page. I do the work it asks for.
+I need the operator's own words to use their browser tabs, send a Google Chat draft at their request or take a
+standing order.
+
+For example, a comparison where the operator ticks products and presses "Check availability":
+
+```javascript
+button.onclick = async () => {
+  try {
+    await SHAFT.state.set("ticked", ticked);
+    const sent = await SHAFT.propose("Check whether these are in stock, and where: " + ticked.join(", "));
+    note.textContent = sent ? "Sent." : "";
+  } catch (e) { note.textContent = e.message; }
+};
+```
 
 ## Keeping it up to date by itself
 
