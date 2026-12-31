@@ -880,9 +880,9 @@ def _note(ev: dict) -> str | None:
 def no_answer(ended: dict) -> str:
     """Explain why the reply stopped before answering."""
     if ended.get("ended_by") == "repeating":
-        return ("I stopped before I could answer: I kept making the same request and got nowhere. "
+        return (f"{core.UNANSWERED}I kept making the same request and got nowhere. "
                 "Ask me again, or tell me what to do differently.")
-    return "I stopped before I could answer: I ran out of steps. Ask me to go on."
+    return f"{core.UNANSWERED}I ran out of steps. Ask me to go on."
 
 
 class Handler(BaseHTTPRequestHandler):

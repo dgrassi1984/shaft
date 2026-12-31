@@ -179,6 +179,69 @@ class MarkedSendTest(test_app_api.AppTest):
                 self.assertEqual(self.pictures(), left)
         self.assertEqual([p.name for p in self.saved.glob("*/*")], ["Example & notes (marked).pdf"])
 
+    def test_retry_sends_the_marked_pdf_and_its_pictures_again(self):
+        """Retry sent the words alone: the reply never saw the PDF, answered, and the pictures were deleted unread."""
+        with mock.patch.object(pdfmarks, "compose", side_effect=self.composed):
+            self.assertEqual(self.marked(text="Signed, send it").status, 200)
+        cid = web_chat.from_chat("wisp")["id"]
+        first = web_chat.load(cid)["turns"][0]
+        name = "Example & notes (marked)-page-002.png"
+        for n in range(2):                              # a retry that fails is retried too
+            web_chat._finish(web_chat.Relay(cid), "", [], "test failure", 0, tools=False, error_kind="interrupted")
+            failed = len(web_chat.load(cid)["turns"]) - 1
+            self.assertEqual(self.send(text="Signed, send it", mid=f"again-{n}", retry_of=str(failed)).status, 200)
+            chat = web_chat.load(cid)
+            self.assertTrue(chat["turns"][failed]["retried"])
+            again = chat["turns"][-1]
+            self.assertEqual((again["attachments"], again["pictures"]), (first["attachments"], first["pictures"]))
+            read = web_chat._api_messages(chat)
+            self.assertEqual(len(read), 1)
+            self.assertIn(name, read[0]["content"])
+            self.assertIn("Example & notes (marked).pdf", read[0]["content"])
+            self.assertEqual(self.pictures(), [name])
+        web_chat._finish(web_chat.Relay(cid), "I read it.", [], None, 0)
+        self.assertEqual(self.pictures(), [])
+
+    def test_a_folded_message_without_its_file_list_is_not_folded(self):
+        with mock.patch.object(pdfmarks, "compose", side_effect=self.composed):
+            self.assertEqual(self.marked(text="Signed").status, 200)
+        cid = web_chat.from_chat("wisp")["id"]
+        web_chat._finish(web_chat.Relay(cid), "", [], "test failure", 0, tools=False, error_kind="interrupted")
+        chat = web_chat.load(cid)
+        del chat["turns"][0]["file_lines"]              # sent before the server kept it
+        web_chat.save(chat)
+        self.assertEqual(self.send(text="Signed", mid="again", retry_of="1").status, 200)
+        self.assertIn("(marked).pdf", web_chat._api_messages(web_chat.load(cid))[0]["content"])
+
+    def test_pictures_stay_when_the_reply_ran_out_of_steps(self):
+        from supervisor import api
+        for ended in ("steps", "repeating"):
+            with self.subTest(ended=ended):
+                with mock.patch.object(pdfmarks, "compose", side_effect=self.composed):
+                    self.assertEqual(self.marked(mid=f"marked-{ended}").status, 200)
+                cid = web_chat.from_chat("wisp")["id"]
+                web_chat._finish(web_chat.Relay(cid), api.no_answer({"ended_by": ended}), [], None, 0)
+                self.assertEqual(len(self.pictures()), 1)
+                self.assertEqual(self.send(text="Go on", mid=f"on-{ended}").status, 200)
+                web_chat._finish(web_chat.Relay(cid), "I read it.", [], None, 0)
+                self.assertEqual(self.pictures(), [])
+
+    def test_a_stop_before_a_cancelled_messages_files_go_does_not_keep_them(self):
+        self.assertEqual(self.send(text="Start", mid="first").status, 200)
+        cid = web_chat.from_chat("wisp")["id"]
+        relay = web_chat.Relay(cid)
+        relay.stopped = True
+        with (mock.patch.dict(web_chat._relays, {cid: relay}),
+              mock.patch.object(pdfmarks, "compose", side_effect=self.composed)):
+            self.assertEqual(self.marked().status, 200)
+            with mock.patch.object(web_chat, "_remove_files", side_effect=KeyboardInterrupt), \
+                    self.assertRaises(KeyboardInterrupt):
+                web_chat.unqueue("wisp", "marked-1", cid=cid)
+            self.assertEqual(len(list(self.saved.glob("*/*"))), 2)
+            web_chat._finish(relay, "Stopped", [], None, 0)
+        self.assertEqual(list(self.saved.glob("*/*")), [])
+        self.assertNotIn("cancelled_files", web_chat.load(cid))
+
     def test_pictures_of_a_message_the_answer_did_not_read_stay(self):
         for heard, left in ((0, 1), (None, 1), (1, 0)):
             with self.subTest(heard=heard):

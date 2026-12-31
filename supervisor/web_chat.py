@@ -39,7 +39,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from . import delivery_tags, surface as screens, tones
-from .core import SUP_DIR, UnsafePath, file_stamp, log
+from .core import SUP_DIR, UNANSWERED, UnsafePath, file_stamp, log
 from .web_md import first_line
 
 SAID_KEEP = 20                     # a running reply's working lines kept for the apps (reply_of `said`), newest
@@ -1410,8 +1410,7 @@ def _flush_queue(chat: dict, beside: list[dict] | None = None) -> bool:
             "shown": "\n\n".join(t.get("shown", "") for t in queued), "ts": _now(),
             "sent_at": min(t.get("ts", "") for t in queued),
             "surface": queued[-1].get("surface") or dict(screens.UNKNOWN),
-            "attachments": [a for t in queued for a in t.get("attachments", [])],
-            **({"pictures": pictures} if (pictures := [p for t in queued for p in t.get("pictures", [])]) else {}),
+            **_files_of(queued),
             **({"model": queued[0]["model"]} if queued[0].get("model") else {})}
     if looking := [t["looking"] for t in queued if "looking" in t]:
         turn["looking"] = looking[0] if len(looking) == 1 else looking
@@ -1999,7 +1998,8 @@ def mark_retried(chat: dict, k: int, text: str, undo: bool = False) -> bool:
     `asked`, _finish): a follow-up's late message sits after the answer it missed, not before the failure (#16: folding
     only the turn before it sent the late message twice). A failure saved without `asked` answered the turn before it.
     False: nothing marked, the message is sent as any other. `undo`: the send it was folded for was refused — the
-    folded turns are unmarked, so nothing the operator wrote leaves the thread."""
+    folded turns are unmarked, so nothing the operator wrote leaves the thread. The files of a folded question go again
+    with its words (_files_of): the instance no longer sees the turn that brought them."""
     turns = chat.get("turns") or []
     if not 0 < k < len(turns):
         return False
@@ -2012,12 +2012,21 @@ def mark_retried(chat: dict, k: int, text: str, undo: bool = False) -> bool:
         return True
     if (failed.get("role") != "assistant" or not failed.get("note_retry") or failed.get("retried")
             or len(asked) != len(idx) or any(t.get("role") != "user" or t.get("retried") for t in asked)
-            or (failed.get("retry_text") or "").strip() != text.strip()):
+            or (failed.get("retry_text") or "").strip() != text.strip()
+            or any(t.get("attachments") and not t.get("file_lines") for t in asked)):   # its files cannot go along
         return False
     failed["retried"] = True
     for t in asked:
         t["retried"] = True
     return True
+
+
+def _files_of(turns: list[dict]) -> dict:
+    """What `turns` attached, for the one turn that carries them on: a queued batch, or a Retry (the files stay where
+    they were saved)."""
+    return {"attachments": [a for t in turns for a in t.get("attachments", [])],
+            **({"file_lines": lines} if (lines := "".join(t.get("file_lines", "") for t in turns)) else {}),
+            **({"pictures": pictures} if (pictures := [p for t in turns for p in t.get("pictures", [])]) else {})}
 
 
 # -- why a reply failed ----------------------------------------------------------------------------------------------
@@ -2879,10 +2888,15 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
         for t in late:
             t["after"] = assistant_index          # read after this answer, by the reply that answers it (_dialogue)
         # The pictures of what this answer covers, earlier turns whose reply failed included. A stopped or failed
-        # reply keeps its own, and so does a message this answer did not read, or may not have (no heard count).
+        # reply keeps its own, and so does one that ran out of steps, or a message this answer did not read, or may
+        # not have (no heard count, or folded by Retry: the turn that sent it again has them).
         unread = late + (accepted if heard is None else [])
-        seen_pictures = [p for t in chat["turns"][:assistant_index] if not any(t is u for u in unread)
-                         for p in t.get("pictures", [])] if ended_well and answer.strip() and not reply.get("waiting") else []
+        answered = ended_well and answer.strip() and not answer.strip().startswith(UNANSWERED) and not reply.get("waiting")
+        seen_pictures = [p for t in chat["turns"][:assistant_index]
+                         if not t.get("retried") and not any(t is u for u in unread)
+                         for p in t.get("pictures", [])] if answered else []
+        # A cancelled message's files, when the server stopped before they went: deleted before the save forgets them.
+        _remove_files(chat["instance"], chat.pop("cancelled_files", []))
         queued = _flush_queue(chat, beside=late)
         if note or unheard or queued or (heard is None and accepted):
             relay.closes_talk = False
@@ -3257,6 +3271,7 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
         if messages.sent_mid(name, mid):          # the same message, sent for its next cycle before its answer was lost
             return c or {}, f"already sent to {name} for its next cycle"
         reopened = folded = False
+        resent = None
         again = _failed_pick(c, text)
         if retry_of.isdigit() and c and c.get("state") != "replying" and not files:
             with _lock(c["id"]):
@@ -3270,6 +3285,7 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
                 elif folded := mark_retried(c, int(retry_of), text):
                     save(c)
                     k = int(retry_of)                  # the words sent again are as unsure as they were
+                    resent = _files_of([c["turns"][i] for i in c["turns"][k].get("asked") or [k - 1]])
                     unsure = unsure or any(UNSURE_NOTE in c["turns"][i].get("content", "")
                                            for i in c["turns"][k].get("asked") or [k - 1])
         if reopened:                              # the welcome asked for again: no message of the operator's
@@ -3280,6 +3296,7 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
             chat, said = _send(name, login, text, files, comment_block=comment_block, comments=comments, mid=mid,
                                voice=voice, cid=cid, looking=looking, manner=manner, surface=surface, unsure=unsure,
                                **({"pictures": pictures, "attachment_note": attachment_note} if pictures else {}),
+                               **({"resent": resent} if resent and resent["attachments"] else {}),
                                **({"again": again} if again else {}))
         except BaseException:
             if folded:                            # the message was not sent: what Retry folded stays in the thread
@@ -3558,10 +3575,12 @@ def unqueue(name: str, mid: str, cid: str = "") -> str:
                         raise Refused(f"already sent: {name} has it now, so it can't be cancelled")
                     return "already cancelled"
                 chat["queued"] = [t for t in chat["queued"] if t.get("mid") != mid]
-                save(chat)
                 if pictures := turn.get("pictures"):       # a marked PDF, perhaps signed: nothing was sent, nothing stays
                     folder = Path(pictures[0]).parent
-                    _remove_files(name, [*pictures, *(str(folder / a["name"]) for a in turn["attachments"])])
+                    chat["cancelled_files"] = [*chat.get("cancelled_files", []), *pictures,
+                                               *(str(folder / a["name"]) for a in turn["attachments"])]
+                save(chat)
+                _remove_files(name, chat.get("cancelled_files", []))      # listed until the next reply ends (_finish)
     return "queued message cancelled"
 
 
@@ -3569,8 +3588,10 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
           comment_block: str = "", comments: list[dict] | None = None, mid: str = "", queued: bool = False,
           voice: bool = False, cid: str = "", looking=None, again: dict | None = None,
           manner: dict | None = None, surface: dict | None = None, unsure: bool = False,
-          pictures: list[tuple[str, Path]] | None = None, attachment_note: str = "") -> tuple[dict, str]:
-    """`again`: the one-message pick of the message a Retry sends again, unless the chat has a pick now."""
+          pictures: list[tuple[str, Path]] | None = None, attachment_note: str = "",
+          resent: dict | None = None) -> tuple[dict, str]:
+    """`again`: the one-message pick of the message a Retry sends again, unless the chat has a pick now. `resent`: the
+    files that message brought (_files_of)."""
     from . import chatmodel, deck, deck_history, manner as spoken_manner, messages, doc_comments, voices
     text = text.strip()
     chat = target(name, cid, login)
@@ -3586,9 +3607,12 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
                                                  **({"pictures": pictures, "note": attachment_note} if pictures else {}))
         except ValueError as e:
             raise Refused(str(e)) from None
+    if resent:
+        lines = resent["file_lines"]
     turn = {"role": "user", "content": (text + lines).strip(), "shown": text, "ts": _now(),
             "surface": surface or dict(screens.UNKNOWN),
-            "attachments": [{k: a[k] for k in ("name", "path", "bytes")} for a in atts]}
+            **(resent or {"attachments": [{k: a[k] for k in ("name", "path", "bytes")} for a in atts],
+                          **({"file_lines": lines} if lines else {})})}
     if pictures:                                  # beside the file; they go once answered (_finish) or cancelled
         turn["pictures"] = [str(Path(atts[0]["rel"]).with_name(n)) for n, _ in pictures]
     if unsure:
