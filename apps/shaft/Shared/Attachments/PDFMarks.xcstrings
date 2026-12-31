@@ -31,12 +31,32 @@
         }
       }
     },
+    "Kept PDF marks are deleted.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le note conservate nei PDF vengono eliminate."
+          }
+        }
+      }
+    },
     "Kept marks stay on this device for 30 days.": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
             "value": "Le note conservate restano su questo dispositivo per 30 giorni."
+          }
+        }
+      }
+    },
+    "Message drafts stay here. Kept PDF marks are deleted. Pairing again needs a new link from `shaft web pair`.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le bozze dei messaggi restano qui. Le note conservate nei PDF vengono eliminate. Per abbinare di nuovo il dispositivo serve un nuovo link da `shaft web pair`."
           }
         }
       }
@@ -106,17 +126,27 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "I segni non si possono inviare: questo dispositivo non ha dove conservarli."
+            "value": "Impossibile inviare le note: questo dispositivo non ha dove conservarle."
           }
         }
       }
     },
-    "The marks kept for page %lld could not be opened.": {
+    "Share Original": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "I segni tenuti per pagina %lld non si possono aprire."
+            "value": "Condividi originale"
+          }
+        }
+      }
+    },
+    "The marks kept for these pages could not be opened: %@.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile aprire le note conservate per queste pagine: %@."
           }
         }
       }
@@ -136,7 +166,7 @@
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "I segni su una pagina cadono fuori dal foglio: non è stato inviato nulla."
+            "value": "Le note su una pagina cadono fuori dal foglio: non è stato inviato nulla."
           }
         }
       }
@@ -157,6 +187,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Impossibile aprire questo PDF"
+          }
+        }
+      }
+    },
+    "This PDF has a digital signature. Your marks may make it invalid.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questo PDF ha una firma digitale. Le tue note potrebbero invalidarla."
           }
         }
       }

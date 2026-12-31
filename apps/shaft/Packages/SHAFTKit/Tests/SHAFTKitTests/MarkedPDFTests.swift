@@ -11,8 +11,14 @@ struct MarkedPDFTests {
         return url
     }
 
-    private func draft(_ directory: URL, sha: String = "aa", cid: String? = "c1") throws -> MarkDraft {
-        try MarkDraft(origin: origin, instance: "example", cid: cid, sha256: sha, directory: directory)
+    private func draft(_ directory: URL, sha: String = "aa", cid: String? = "c1",
+                       source: String = "/app/v1/file/chat/c1/2/0", origin: URL? = nil) throws -> MarkDraft {
+        try MarkDraft(origin: origin ?? self.origin, instance: "example", cid: cid, source: source,
+                      sha256: sha, directory: directory)
+    }
+
+    private func marks(_ directory: URL, origin: URL? = nil) throws -> URL {
+        try LocalFiles.namespaced(directory.appending(path: "marks"), origin: origin ?? self.origin)
     }
 
     @Test func inkIsKeptPerFileUntilCleared() throws {
@@ -52,6 +58,60 @@ struct MarkedPDFTests {
         #expect(try draft(directory, cid: "c1").load() == [1: Data([1])])
     }
 
+    @Test func identicalPDFsFromDifferentSourcesKeepSeparateInk() throws {
+        let directory = try scratch()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try draft(directory, source: "/app/v1/file/chat/c1/2/0").save(Data([1]), page: 1)
+        try draft(directory, source: "/app/v1/file/chat/c1/2/1").save(Data([2]), page: 1)
+        #expect(try draft(directory, source: "/app/v1/file/chat/c1/2/0").load() == [1: Data([1])])
+        #expect(try draft(directory, source: "/app/v1/file/chat/c1/2/1").load() == [1: Data([2])])
+    }
+
+    @Test func marksAreExcludedFromBackupWhenNewAndAtStartup() throws {
+        let directory = try scratch()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try draft(directory).save(Data([1]), page: 1)
+        var all = try marks(directory)
+        #expect(try all.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+        var included = URLResourceValues()
+        included.isExcludedFromBackup = false
+        try all.setResourceValues(included)
+        MarkDraft.pruneAll(directory: directory)
+        #expect(try marks(directory).resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+    }
+
+    @Test func unreadablePagesAreReportedAndSurviveSentPageCleanup() async throws {
+        let directory = try scratch()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let draft = try draft(directory)
+        let ink = [1: Data([1]), 3: Data([3])]
+        for (page, data) in ink { try draft.save(data, page: page) }
+        let folder = try #require(FileManager.default.contentsOfDirectory(at: marks(directory),
+                                                                         includingPropertiesForKeys: nil).first)
+        for page in [2, 4] {
+            try FileManager.default.createDirectory(at: folder.appending(path: "\(page).ink"),
+                                                    withIntermediateDirectories: false)
+        }
+        var unreadable: Set<Int> = []
+        let opened = try draft.load(unreadable: &unreadable)
+        #expect(opened == ink)
+        #expect(unreadable == [2, 4])
+        let sent = [1: try #require(opened[1])]
+        let server = StubServer { _ in .json(200, #"{"said":"sent","chat":"c1"}"#) }
+        let mid = try draft.mid(text: "Signed", ink: sent)
+        _ = try await server.client.sendMarked("example", MarkedPDF(
+            mid: mid, text: "Signed", cid: "c1", source: "/app/v1/file/chat/c1/2/0", sha256: "aa",
+            pageCount: 4, pages: sent))
+        try draft.clear(sentPages: Set(sent.keys))
+        unreadable = []
+        let remaining = try draft.load(unreadable: &unreadable)
+        #expect(remaining == [3: Data([3])])
+        #expect(unreadable == [2, 4])
+        #expect(draft.lastText == nil)
+        try draft.clear()
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+    }
+
     @Test func theInkGoesPageByPageWithWhatItWasDrawnOn() async throws {
         let server = StubServer { _ in .json(200, #"{"said": "sent to example", "chat": "web-1", "file": null}"#) }
         let source = "/app/v1/file/chat/web-1/2/0"
@@ -71,18 +131,45 @@ struct MarkedPDFTests {
     }
 
     /// Ink left behind may be a signature: it is not kept for good.
-    @Test func oldInkIsRemoved() throws {
+    @Test func startupPrunesOldInkAcrossServersAndKeepsRecentInk() throws {
         let directory = try scratch()
         defer { try? FileManager.default.removeItem(at: directory) }
+        let other = URL(string: "https://other.example")!
         try draft(directory, sha: "old").save(Data([1]), page: 1)
+        try draft(directory, sha: "old", origin: other).save(Data([2]), page: 1)
         let files = try #require(FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil))
         for case let file as URL in files where file.pathExtension == "ink" {
             try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -31 * 24 * 3600)],
                                                   ofItemAtPath: file.path)
         }
-        try draft(directory, sha: "new").save(Data([2]), page: 1)
-        #expect(try draft(directory, sha: "old").load().isEmpty)
-        #expect(try draft(directory, sha: "new").load() == [1: Data([2])])
+        // Inspect the folders directly so reopening cannot prune on behalf of the startup sweep.
+        let first = try FileManager.default.contentsOfDirectory(at: marks(directory), includingPropertiesForKeys: nil)
+        let second = try FileManager.default.contentsOfDirectory(at: marks(directory, origin: other),
+                                                                includingPropertiesForKeys: nil)
+        let recent = try #require(first.first).deletingLastPathComponent().appending(path: "recent")
+        try LocalFiles.write(Data([3]), to: recent.appending(path: "1.ink"))
+        MarkDraft.pruneAll(directory: directory)
+        #expect(first.count == 1)
+        #expect(second.count == 1)
+        for folder in first + second { #expect(!FileManager.default.fileExists(atPath: folder.path)) }
+        #expect(try Data(contentsOf: recent.appending(path: "1.ink")) == Data([3]))
+    }
+
+    @Test func pruningKeepsAFolderWhoseAgeCannotBeRead() throws {
+        let directory = try scratch()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try draft(directory).save(Data([1]), page: 1)
+        let all = try marks(directory)
+        let folder = try #require(FileManager.default.contentsOfDirectory(at: all, includingPropertiesForKeys: nil).first)
+        let empty = all.appending(path: "empty")
+        let manager = FileManager.default
+        try manager.createDirectory(at: empty, withIntermediateDirectories: false)
+        try manager.setAttributes([.posixPermissions: 0o000], ofItemAtPath: folder.path)
+        defer { try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+        #expect(throws: CocoaError.self) { try manager.contentsOfDirectory(atPath: folder.path) }
+        MarkDraft.pruneAll(directory: directory)
+        #expect(manager.fileExists(atPath: folder.path))
+        #expect(!manager.fileExists(atPath: empty.path))
     }
 
     @Test func aFileInTheFolderIsNamedAsTheServerReadsIt() {

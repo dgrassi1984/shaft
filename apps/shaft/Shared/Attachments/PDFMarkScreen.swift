@@ -55,7 +55,15 @@ struct PDFMarkScreen: View {
             Button { Task { if await marks.send() { dismiss() } } } label: { Text("Send", tableName: "PDFMarks") }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("You wrote on \(marks.marked.count) of \(marks.document?.pageCount ?? 0) pages.", tableName: "PDFMarks")
+            let summary = String(localized: "You wrote on \(marks.marked.count) of \(marks.document?.pageCount ?? 0) pages.",
+                                 table: "PDFMarks")
+            if marks.hasDigitalSignature {
+                let warning = String(localized: "This PDF has a digital signature. Your marks may make it invalid.",
+                                     table: "PDFMarks")
+                Text(summary + "\n\n" + warning)
+            } else {
+                Text(summary)
+            }
         }
         .alert(marks.problem ?? "", isPresented: Binding(get: { marks.problem != nil },
                                                         set: { if !$0 { marks.problem = nil } })) {
@@ -81,7 +89,7 @@ struct PDFMarkScreen: View {
         ToolbarItem(placement: .cancellationAction) {
             Button("Done") {
                 marks.collect?()
-                if marks.marked.isEmpty { dismiss() } else { askClose = true }
+                if marks.hasMarks { askClose = true } else { dismiss() }
             }
         }
         if marks.document != nil {
@@ -111,11 +119,15 @@ struct PDFMarkScreen: View {
                         Button { marks.undoManager.redo() } label: { Label("Redo", systemImage: "arrow.uturn.forward") }
                             .disabled(!marks.canRedo)
                     }
-                    ShareLink(item: pdf.file)
+                    ShareLink(item: pdf.file) {
+                        Label { Text("Share Original", tableName: "PDFMarks") } icon: {
+                            Image(systemName: "square.and.arrow.up")
+                        }
+                    }
                     Button(role: .destructive) { askClear = true } label: {
                         Label { Text("Remove All Marks", tableName: "PDFMarks") } icon: { Image(systemName: "trash") }
                     }
-                    .disabled(marks.marked.isEmpty)
+                    .disabled(!marks.hasMarks)
                 } label: { Image(systemName: "ellipsis") }
                     .accessibilityLabel("More")
             }
@@ -137,12 +149,15 @@ struct PDFMarkScreen: View {
 @Observable
 final class PDFMarks {
     let document: PDFDocument?
+    let hasDigitalSignature: Bool
     var writing = false
     var problem: String?
     /// The words to send with the marks.
     var note = ""
     private(set) var sending = false
     private(set) var marked: Set<Int> = []
+    private var unreadable: Set<Int> = []
+    var hasMarks: Bool { !marked.isEmpty || !unreadable.isEmpty }
     private(set) var canUndo = false
     private(set) var canRedo = false
     /// One for all pages, so Undo takes back the last stroke wherever it is.
@@ -168,22 +183,33 @@ final class PDFMarks {
         self.instance = instance
         self.cid = cid
         let bytes = (try? Data(contentsOf: pdf.file)) ?? Data()
+        hasDigitalSignature = bytes.range(of: Data("/ByteRange".utf8)) != nil
         sha256 = MarkedPDF.digest(bytes)
         let opened = PDFDocument(data: bytes)
         document = opened?.isLocked == false && opened?.pageCount ?? 0 > 0 ? opened : nil
         do {
-            let draft = try MarkDraft(origin: client.credential.baseURL, instance: instance, cid: cid, sha256: sha256)
+            let draft = try MarkDraft(origin: client.credential.baseURL, instance: instance, cid: cid,
+                                      source: source, sha256: sha256)
             self.draft = draft
             note = draft.lastText ?? ""
-            for (number, data) in draft.load() where number >= 1 && number <= document?.pageCount ?? 0 {
+            for (number, data) in try draft.load(unreadable: &unreadable) {
+                guard number >= 1, number <= document?.pageCount ?? 0 else {
+                    unreadable.insert(number)
+                    continue
+                }
                 do {
                     drawings[number] = try PKDrawing(data: data)
                     ink[number] = data
                 } catch {                        // the other pages are still shown, and can go
-                    problem = String(localized: "The marks kept for page \(number) could not be opened.", table: "PDFMarks")
+                    unreadable.insert(number)
                 }
             }
             marked = Set(drawings.keys)
+            if !unreadable.isEmpty {
+                let pages = unreadable.sorted().map(String.init).joined(separator: ", ")
+                problem = String(localized: "The marks kept for these pages could not be opened: \(pages).",
+                                 table: "PDFMarks")
+            }
         } catch {
             problem = String(localized: "The marks kept on this device could not be opened: \(error.localizedDescription)",
                              table: "PDFMarks")
@@ -203,6 +229,7 @@ final class PDFMarks {
         Task { noteUndo() }                      // Undo and Redo report the change before they count it
         do {
             try draft?.save(ink[number], page: number)
+            unreadable.remove(number)
         } catch {
             problem = String(localized: "These marks could not be kept on this device: \(error.localizedDescription)",
                              table: "PDFMarks")
@@ -217,16 +244,17 @@ final class PDFMarks {
     /// False, with the reason in `problem`, when the kept marks could not be deleted.
     @discardableResult
     func clear() -> Bool {
-        drawings = [:]
-        ink = [:]
-        marked = []
-        undoManager.removeAllActions()
-        noteUndo()
-        redraw?()
         do { try draft?.clear() } catch {
             problem = error.localizedDescription
             return false
         }
+        drawings = [:]
+        ink = [:]
+        marked = []
+        unreadable = []
+        undoManager.removeAllActions()
+        noteUndo()
+        redraw?()
         return true
     }
 
@@ -240,16 +268,17 @@ final class PDFMarks {
         }
         sending = true
         defer { sending = false }
+        var pages: [Int: Data] = [:]
         do {
             let text = note.trimmingCharacters(in: .whitespacesAndNewlines)
-            var pages: [Int: Data] = [:]
             for (number, drawing) in drawings {
                 guard let page = document.page(at: number - 1) else { continue }
                 let (box, turned) = (page.bounds(for: .cropBox).size, page.rotation)
                 pages[number] = try await Task.detached { try Self.picture(drawing, box: box, turned: turned) }.value
             }
             _ = try await client.sendMarked(instance, MarkedPDF(
-                mid: draft.mid(text: text, ink: ink), text: text, cid: cid, source: source, sha256: sha256,
+                mid: draft.mid(text: text, ink: ink.filter { pages[$0.key] != nil }),
+                text: text, cid: cid, source: source, sha256: sha256,
                 pageCount: document.pageCount, pages: pages))
         } catch {
             let failure = APIError.from(error)
@@ -258,7 +287,13 @@ final class PDFMarks {
                 : failure?.message ?? error.localizedDescription
             return false
         }
-        return clear()
+        do {
+            try draft.clear(sentPages: Set(pages.keys).subtracting(unreadable))
+            return true
+        } catch {
+            problem = error.localizedDescription
+            return false
+        }
     }
 
     /// The whole page's ink as the page is shown, on a clear background, black as black whatever the device's

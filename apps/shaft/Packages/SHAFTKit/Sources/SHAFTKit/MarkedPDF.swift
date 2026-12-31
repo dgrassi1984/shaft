@@ -84,41 +84,60 @@ extension APIClient {
     }
 }
 
-/// Ink not sent yet, kept on the device by the file it was drawn on and the chat it goes back to: closing the screen, a call or a crash loses
-/// nothing. It holds what the operator wrote, a signature included, so it goes as soon as the server has the marks,
-/// when they discard it, and after 30 days.
+/// Ink not sent yet, kept on the device by PDF source, contents and chat. Sent pages are removed after delivery.
+/// Discarding, unpairing and expiry remove kept ink, which may include signatures.
 public struct MarkDraft: Sendable {
     private struct Sending: Codable { var mid: String; var digest: String; var text: String }
 
     static let keep: TimeInterval = 30 * 24 * 3600
+    // The startup sweep runs off the main actor. It must see a draft before or after a write.
+    private static let disk = NSLock()
     private let folder: URL
 
-    public init(origin: URL, instance: String, cid: String?, sha256: String, directory: URL? = nil) throws {
+    public init(origin: URL, instance: String, cid: String?, source: String, sha256: String, directory: URL? = nil) throws {
         try LocalFiles.checkInstance(instance)
-        let all = try LocalFiles.namespaced((directory ?? LocalFiles.root()).appending(path: "marks"), origin: origin)
+        let all = try Self.marks(origin: origin, directory: directory)
+        try FileManager.default.createDirectory(at: all, withIntermediateDirectories: true)
+        try Self.excludeFromBackup(all)
         Self.prune(all, before: Date(timeIntervalSinceNow: -Self.keep))
-        folder = all.appending(path: "\(instance)-\(sha256)-\(MarkedPDF.digest(Data((cid ?? "").utf8)).prefix(16))",
+        let chat = cid ?? ""
+        let key = MarkedPDF.digest(Data("\(chat.utf8.count):\(chat)\(source)".utf8)).prefix(16)
+        folder = all.appending(path: "\(instance)-\(sha256)-\(key)",
                                directoryHint: .isDirectory)
     }
 
     /// The ink by page number, as `save` got it.
     public func load() -> [Int: Data] {
-        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        return files.reduce(into: [:]) { pages, file in
-            guard file.pathExtension == "ink", let number = Int(file.deletingPathExtension().lastPathComponent),
-                  let data = try? Data(contentsOf: file) else { return }
-            pages[number] = data
+        var unreadable: Set<Int> = []
+        return (try? load(unreadable: &unreadable)) ?? [:]
+    }
+
+    public func load(unreadable: inout Set<Int>) throws -> [Int: Data] {
+        let files: [URL]
+        do {
+            files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            return [:]
         }
+        var pages: [Int: Data] = [:]
+        for file in files {
+            guard file.pathExtension == "ink", let number = Int(file.deletingPathExtension().lastPathComponent) else { continue }
+            do { pages[number] = try Data(contentsOf: file) }
+            catch { unreadable.insert(number) }
+        }
+        return pages
     }
 
     /// Keep a page's ink; nil when it has none left.
     public func save(_ ink: Data?, page: Int) throws {
+        Self.disk.lock()
+        defer { Self.disk.unlock() }
         let file = folder.appending(path: "\(page).ink")
         guard let ink else {
-            if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+            try Self.remove(file)
             return
         }
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try createFolder()
         #if os(iOS)
         try ink.write(to: file, options: [.atomic, .completeFileProtection])
         #else
@@ -143,23 +162,73 @@ public struct MarkDraft: Sendable {
             hash.update(data: data)
         }
         let digest = hash.finalize().map { String(format: "%02x", $0) }.joined()
+        Self.disk.lock()
+        defer { Self.disk.unlock() }
         if let last, last.digest == digest { return last.mid }
         let next = Sending(mid: OutgoingMessage.newMid(), digest: digest, text: text)
-        try LocalFiles.write(JSONEncoder().encode(next), to: folder.appending(path: "sending.json"))
+        try createFolder()
+        try JSONEncoder().encode(next).write(to: folder.appending(path: "sending.json"), options: .atomic)
         return next.mid
     }
 
     public func clear() throws {
-        if FileManager.default.fileExists(atPath: folder.path) { try FileManager.default.removeItem(at: folder) }
+        try Self.disk.withLock { try Self.remove(folder) }
+    }
+
+    public func clear(sentPages: Set<Int>) throws {
+        try Self.disk.withLock {
+            for number in sentPages { try Self.remove(folder.appending(path: "\(number).ink")) }
+            try Self.remove(folder.appending(path: "sending.json"))
+        }
+    }
+
+    private func createFolder() throws {
+        // An open PDF cannot recreate the server's marks folder after unpairing.
+        do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false) }
+        catch let error as CocoaError where error.code == .fileWriteFileExists {}
+    }
+
+    private static func remove(_ url: URL) throws {
+        do { try FileManager.default.removeItem(at: url) }
+        catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {}
+    }
+
+    private static func marks(origin: URL, directory: URL?) throws -> URL {
+        try LocalFiles.namespaced((directory ?? LocalFiles.root()).appending(path: "marks"), origin: origin)
+    }
+
+    static func removeAll(origin: URL, directory: URL?) throws {
+        try disk.withLock { try remove(marks(origin: origin, directory: directory)) }
+    }
+
+    public static func pruneAll(directory: URL? = nil) {
+        guard let root = try? (directory ?? LocalFiles.root()),
+              let servers = try? FileManager.default.contentsOfDirectory(at: root.appending(path: "servers"),
+                                                                          includingPropertiesForKeys: nil) else { return }
+        let date = Date(timeIntervalSinceNow: -keep)
+        for server in servers {
+            let all = server.appending(path: "marks", directoryHint: .isDirectory)
+            try? excludeFromBackup(all)
+            prune(all, before: date)
+        }
+    }
+
+    private static func excludeFromBackup(_ folder: URL) throws {
+        var folder = folder
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try folder.setResourceValues(values)
     }
 
     private static func prune(_ all: URL, before date: Date) {
+        disk.lock()
+        defer { disk.unlock() }
         let folders = (try? FileManager.default.contentsOfDirectory(at: all, includingPropertiesForKeys: nil)) ?? []
         for folder in folders {
-            let files = (try? FileManager.default.contentsOfDirectory(
-                at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-            let last = files.compactMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }.max()
-            if (last ?? .distantPast) < date { try? FileManager.default.removeItem(at: folder) }
+            guard let files = try? FileManager.default.contentsOfDirectory(
+                at: folder, includingPropertiesForKeys: [.contentModificationDateKey]) else { continue }
+            let dates = files.compactMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
+            if dates.count == files.count, dates.allSatisfy({ $0 < date }) { try? remove(folder) }
         }
     }
 }
