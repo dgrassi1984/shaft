@@ -379,7 +379,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         model.session?.store?.flushDrafts()
         let answer = quit.asked(byMac: Self.askedByMac)
-        if quit.waitsToBegin, heldTimer?.isValid != true { answerIfHeld() }     // ⌘Q held down asks again and again
+        if quit.watched, heldTimer?.isValid != true { answerIfHeld() }     // ⌘Q held down asks again and again
         return switch answer {
         case .now: .terminateNow
         case .later: .terminateLater
@@ -398,7 +398,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
-    /// Looks whether the saving has begun (`AppQuit.held`); after a second and a half it is not waited for.
+    /// Looks whether the saving can go on (`AppQuit.held`), also while an alert keeps every task waiting.
     private func answerIfHeld() {
         heldChecks = 0
         let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] timer in
@@ -411,10 +411,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     private func checkHeld(_ timer: Timer) {
         heldChecks += 1
-        guard quit.waitsToBegin else { return timer.invalidate() }
-        guard heldChecks >= 6 else { return }
-        timer.invalidate()
-        if quit.held() { NSSound.beep() }                       // the alert in front has to be answered first
+        if quit.held(for: .milliseconds(250) * heldChecks) { NSSound.beep() }   // the alert in front is to be answered first
+        if !quit.watched { timer.invalidate() }
     }
 
     private var heldTimer: Timer?

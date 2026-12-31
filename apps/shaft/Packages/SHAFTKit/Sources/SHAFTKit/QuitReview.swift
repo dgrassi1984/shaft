@@ -11,13 +11,23 @@ public enum QuitReview {
         public var settle: @MainActor () async -> String?
         /// The app stays: the page takes typing again. Called again when one still settling is done, which closes it.
         public var reopen: @MainActor () -> Void
+        let turn: Turn
 
-        public init(name: String, settle: @escaping @MainActor () async -> String?,
+        public init(name: String, turn: Turn = Turn(), settle: @escaping @MainActor () async -> String?,
                     reopen: @escaping @MainActor () -> Void) {
+            self.turn = turn
             self.name = name
             self.settle = settle
             self.reopen = reopen
         }
+    }
+
+    /// Whose turn it is with a page, one for as long as the page lives: a window's close may ask it, and then a quit. The
+    /// last to ask says whether it is opened again, also once one that was called off is done with it.
+    @MainActor
+    public final class Turn {
+        fileprivate var outcome: Outcome?
+        public nonisolated init() {}
     }
 
     /// Whether the app may quit. `late`: what is said of a page that gave no answer in time. `attended` is read at the end:
@@ -27,16 +37,17 @@ public enum QuitReview {
         let end = ContinuousClock.now + limit
         var held = pages()
         let outcome = Outcome()
-        var lost = await settle(held, until: end, late: late, outcome)
+        let answers = Answers()
+        var lost = await settle(held, until: end, late: late, outcome, answers)
         if !held.isEmpty {
             // Again: one with nothing to save may have been written in while another was saved, or could not be.
             held = pages()
-            lost = await settle(held, until: max(end, .now + .seconds(1)), late: late, outcome)
+            lost = await settle(held, until: max(end, .now + .seconds(1)), late: late, outcome, answers)
         }
         if lost.isEmpty || !attended() { return true }
         if await ask(lost) { return true }
         outcome.stays = true
-        held.forEach { $0.reopen() }
+        held.forEach(reopen)
         return false
     }
 
@@ -47,21 +58,31 @@ public enum QuitReview {
         return told.isEmpty ? nil : told.joined(separator: " ")
     }
 
-    private final class Outcome { var stays = false }
+    fileprivate final class Outcome { var stays = false }
+    /// What each page last said, by its turn.
+    private final class Answers { var said: [ObjectIdentifier: String] = [:] }
+
+    private static func reopen(_ page: Page) {
+        if page.turn.outcome?.stays == true { page.reopen() }
+    }
 
     private static func settle(_ pages: [Page], until end: ContinuousClock.Instant, late: String,
-                               _ outcome: Outcome) async -> [String] {
-        final class Answers { var given: [Int: String?] = [:] }
-        let answers = Answers()
+                               _ outcome: Outcome, _ answers: Answers) async -> [String] {
+        final class Given { var given: [Int: String?] = [:] }
+        let these = Given()
         for (n, page) in pages.enumerated() {
+            page.turn.outcome = outcome
             Task {
-                answers.given.updateValue(await page.settle(), forKey: n)
-                if outcome.stays { page.reopen() }
+                these.given.updateValue(await page.settle(), forKey: n)
+                reopen(page)
             }
         }
-        while answers.given.count < pages.count, .now < end { try? await Task.sleep(for: .milliseconds(20)) }
+        while these.given.count < pages.count, .now < end { try? await Task.sleep(for: .milliseconds(20)) }
         return pages.enumerated().compactMap { n, page in
-            guard let answer = answers.given[n] else { return "\(page.name): \(late)" }
+            let id = ObjectIdentifier(page.turn)
+            // Not done this time: what it said before tells more.
+            guard let answer = these.given[n] else { return "\(page.name): \(answers.said[id] ?? late)" }
+            answers.said[id] = answer
             return answer.map { "\(page.name): \($0)" }
         }
     }

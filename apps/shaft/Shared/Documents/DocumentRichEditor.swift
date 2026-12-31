@@ -99,6 +99,10 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
     /// How long a page is waited for before it is said that it does not answer.
     static let patience = Duration.seconds(3)
 
+    static var silent: String {
+        String(localized: "The page is not answering, so your last changes could not be read. Try again in a moment.")
+    }
+
     struct DocumentProblem: Error, Equatable { let message: String }
 
     init(markdown: String, zoom: Double, mode: DocumentMode) {
@@ -185,18 +189,24 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
             "text": Data(markdown.utf8).base64EncodedString(), "read": Data(read.utf8).base64EncodedString(),
             "zoom": zoom, "mode": mode.rawValue, "load": loads,
         ]
-        let answer = try? await webView.callAsyncJavaScript(
-            "return await ShaftEditorHost.load(text, zoom, mode, true, load, read)", arguments: arguments, contentWorld: .page)
-        guard answer as? Bool == true else { return false }
-        self.markdown = markdown
-        return true
+        let load = loads
+        // Put in later than it is waited for, the page still holds it: the next text read from it says so.
+        return await within(Self.patience, late: { if $0, load == self.loads { self.markdown = markdown } }) {
+            let answer = try? await webView.callAsyncJavaScript(
+                "return await ShaftEditorHost.load(text, zoom, mode, true, load, read)", arguments: arguments, contentWorld: .page)
+            guard answer as? Bool == true else { return false }
+            self.markdown = markdown
+            return true
+        } ?? false
     }
 
     /// The Markdown to save, or why there is none.
     func save() async -> Answer {
         guard loaded, let webView else { return .refused(String(localized: "The editor is not ready yet.")) }
         // Each asks for itself: two at once are both answered.
-        return Self.answer(try? await webView.callAsyncJavaScript("return ShaftEditorHost.read()", contentWorld: .page))
+        return await within(Self.patience) {
+            Self.answer(try? await webView.callAsyncJavaScript("return ShaftEditorHost.read()", contentWorld: .page))
+        } ?? .refused(Self.silent)
     }
 
     /// Out of Edit: its last text, taken in one step with the page being closed to typing. Refused: still in Edit. nil: no
@@ -523,8 +533,8 @@ struct DocumentSurface: View {
     @State private var told: DocumentAutosaver?
     /// The page is being asked for its last text, on the way out of Edit.
     @State private var closing = false
-    /// How often the page was asked for its last text, which closes it to typing.
-    @State private var lastTexts = 0
+    /// The page's last text, which closes it to typing, as it is asked for.
+    @State private var lastTexts = LatestAsked()
     /// Why the editor's latest change cannot be saved in place (Edit Markdown can).
     @State private var unsavable: String?
 
@@ -722,6 +732,7 @@ struct DocumentSurface: View {
             case nil: break
             }
         }
+        let asked = lastTexts.asked
         // Offline, a save is tried again without end: what is asked is whether it is in, not that it ends.
         var done = false
         Task {
@@ -730,26 +741,24 @@ struct DocumentSurface: View {
         }
         for _ in 0..<60 where !done { try? await Task.sleep(for: .milliseconds(50)) }
         guard unsavable != nil || !done || saver.hasUnsaved else { return nil }
-        bridge.reopenEdit?()
+        if asked == lastTexts.asked { bridge.reopenEdit?() }    // asked again since: that one closed it
         if let unsavable { return unsavable }
         if case .failed(let why) = saver.status { return why }
         return String(localized: "The last changes are not saved yet.")
     }
 
     /// The page's last text, closing it to typing; nil: no page is up. One that does not answer within `patience` is said to,
-    /// and when it does after all, its text is kept and it takes typing again: it was not let go of.
+    /// and when it does after all, its text is kept and it takes typing again: it was not let go of. Asked again since, that
+    /// one has the newer text, and says whether it stays closed.
     private func lastText(for saver: DocumentAutosaver) async -> EditorBridge.Answer? {
-        lastTexts += 1
-        let asked = lastTexts
-        let given = await within(EditorBridge.patience, late: { text in
+        let given = await lastTexts.within(EditorBridge.patience, late: { text in
             if case .markdown(let text)? = text, autosaver === saver || finishing === saver {
                 unsavable = nil
                 saver.edited(text)
             }
-            // Asked again since: that one closed it.
-            if asked == lastTexts { bridge.setMode(mode) }
+            bridge.setMode(mode)
         }, of: { await bridge.leaveEdit() })
-        return given ?? .refused(String(localized: "The page is not answering, so your last changes could not be read. Try again in a moment."))
+        return given ?? .refused(EditorBridge.silent)
     }
 
     /// Out of Edit: the page takes no more typing from the moment its text is read, and opens in the mode chosen once that

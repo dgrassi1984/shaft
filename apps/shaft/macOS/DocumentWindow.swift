@@ -95,7 +95,7 @@ struct DocumentWindow: View {
 
 extension PageGuard {
     var review: QuitReview.Page {
-        QuitReview.Page(name: name, settle: { [self] in await settle?() }, reopen: { [self] in reopen?() })
+        QuitReview.Page(name: name, turn: turn, settle: { [self] in await settle?() }, reopen: { [self] in reopen?() })
     }
 
     /// The one question before what cannot be saved is lost; Return keeps it. On `window` as a sheet: meanwhile the rest of

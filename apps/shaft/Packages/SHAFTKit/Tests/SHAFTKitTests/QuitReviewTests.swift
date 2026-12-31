@@ -127,4 +127,55 @@ struct QuitReviewTests {
         for _ in 0..<200 where slow.unsaved || !slow.open { try? await Task.sleep(for: .milliseconds(10)) }
         #expect(!slow.unsaved && slow.open)
     }
+
+    @MainActor private final class Gate { var stuck = true }
+
+    /// The bug: a review called off, whose page was still at it, opened the page while the next one had closed it.
+    @Test func aReviewCalledOffLeavesThePageToTheNext() async {
+        let turn = QuitReview.Turn()
+        var open = true, saves = 0
+        let gate = Gate()
+        let page = QuitReview.Page(name: "a", turn: turn, settle: {
+            saves += 1
+            if saves <= 2 { while gate.stuck { try? await Task.sleep(for: .milliseconds(5)) } }
+            open = false
+            return nil
+        }, reopen: { open = true })
+        #expect(await !QuitReview.run({ [page] }, limit: .milliseconds(30), late: "late", attended: { true }, ask: { _ in false }))
+        #expect(open)
+        #expect(await QuitReview.run({ [page] }, late: "late", attended: { true }, ask: { _ in false }))
+        gate.stuck = false
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(!open)
+    }
+
+    /// Called off too, the next one opens it again, whichever is done last.
+    @Test func thePageIsOpenOnceBothAreCalledOff() async {
+        let turn = QuitReview.Turn()
+        var open = true
+        let gate = Gate()
+        let page = QuitReview.Page(name: "a", turn: turn, settle: {
+            while gate.stuck { try? await Task.sleep(for: .milliseconds(5)) }
+            open = false
+            return nil
+        }, reopen: { open = true })
+        for _ in 0..<2 {
+            #expect(await !QuitReview.run({ [page] }, limit: .milliseconds(30), late: "late", attended: { true }, ask: { _ in false }))
+        }
+        gate.stuck = false
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(open)
+    }
+
+    /// The bug: what the page had said was lost when it was asked again and did not answer in time.
+    @Test func whatAPageSaidIsToldWhenItDoesNotAnswerAgain() async {
+        var asked = 0, told: [String] = []
+        let page = QuitReview.Page(name: "a", settle: {
+            asked += 1
+            if asked > 1 { try? await Task.sleep(for: .seconds(3)) }
+            return "a comment"
+        }, reopen: {})
+        _ = await QuitReview.run({ [page] }, limit: .milliseconds(30), late: "late", attended: { true }, ask: { told = $0; return true })
+        #expect(told == ["a: a comment"])
+    }
 }

@@ -66,7 +66,10 @@ public final class AppQuit {
         if running {
             guard byMac else { return .no }                     // already on its way
             // The question is up: everything that can be saved is.
-            if asking { return go() }
+            if asking {
+                running = false
+                return go()
+            }
             unattended = true
             owed = true
             return .later
@@ -109,19 +112,22 @@ public final class AppQuit {
         gone = false
     }
 
-    /// A task cannot run while another shows an alert. Not begun by now, the Mac's quit goes on without it, and an ordinary
-    /// one is given up, so that the app does not quit by itself once the alert is answered. True: it was given up.
-    public func held() -> Bool {
-        guard running, !begun else { return false }
+    /// A task cannot run while another shows an alert, `waited` since the quit was asked for. The Mac's quit goes on without
+    /// it, not begun or not done in time. An ordinary one not begun is given up, so that the app does not quit by itself once
+    /// the alert is answered; one that has begun goes on then. True: it was given up.
+    public func held(for waited: Duration) -> Bool {
+        guard watched else { return false }
         if owed {
-            leave()
+            if waited >= (begun ? limit + .seconds(5) : .seconds(1.5)) { leave() }
             return false
         }
+        guard waited >= .seconds(1.5) else { return false }
         running = false
         return true
     }
 
-    public var waitsToBegin: Bool { running && !begun }
+    /// `held` is to be asked again and again.
+    public var watched: Bool { running && (owed || !begun) }
 
     /// No time is left: the Mac's quit cannot be saved for, or the app is going whatever is still being saved.
     public func leave() {
@@ -147,19 +153,34 @@ public final class AppQuit {
 @MainActor
 public func within<T: Sendable>(_ limit: Duration, late: @escaping @MainActor (T) -> Void = { _ in },
                                 of work: @escaping @MainActor () async -> T) async -> T? {
-    let box = Waited<T>()
-    Task {
-        let value = await work()
-        if box.waits { box.value = value } else { late(value) }
+    await withCheckedContinuation { continuation in
+        var waits: CheckedContinuation<T?, Never>? = continuation
+        let end = Task {
+            try? await Task.sleep(for: limit)
+            waits?.resume(returning: nil)
+            waits = nil
+        }
+        Task {
+            let value = await work()
+            guard let waiting = waits else { return late(value) }
+            waits = nil
+            waiting.resume(returning: value)
+            end.cancel()
+        }
     }
-    let end = ContinuousClock.now + limit
-    while box.value == nil, .now < end { try? await Task.sleep(for: .milliseconds(20)) }
-    box.waits = false
-    return box.value
 }
 
+/// The same thing asked more than once: an answer that comes late counts only if nothing was asked since.
 @MainActor
-private final class Waited<T> {
-    var value: T?
-    var waits = true
+public final class LatestAsked {
+    public private(set) var asked = 0
+
+    public init() {}
+
+    public func within<T: Sendable>(_ limit: Duration, late: @escaping @MainActor (T) -> Void,
+                                    of work: @escaping @MainActor () async -> T) async -> T? {
+        asked += 1
+        let mine = asked
+        return await SHAFTKit.within(limit, late: { if mine == self.asked { late($0) } }, of: work)
+    }
 }

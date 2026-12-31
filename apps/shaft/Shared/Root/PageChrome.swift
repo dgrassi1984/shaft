@@ -1,3 +1,4 @@
+import SHAFTKit
 import SwiftUI
 
 /// Where a page over the detail pane puts its title and actions. On the Mac several pages live in one window (its tabs):
@@ -24,6 +25,7 @@ final class PageGuard {
     var settle: (() async -> String?)?
     /// The app stays: the page takes typing again.
     var reopen: (() -> Void)?
+    let turn = QuitReview.Turn()
     /// What a quit calls the page.
     var name = ""
 

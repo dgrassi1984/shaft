@@ -7,6 +7,7 @@ struct AppQuitTests {
     @MainActor final class Fake {
         var unsaved = true
         var saves = true
+        var began = 0
         var holdsSave = false               // the save goes on until it is let go
         var answers: Bool?                  // nil: the question stays up
         var questions: [[String]] = []
@@ -22,6 +23,7 @@ struct AppQuitTests {
             AppQuit(late: "still saving", limit: limit, steps: .init(
                 pages: { [self] in
                     unsaved ? [QuitReview.Page(name: "a", settle: { [self] in
+                        began += 1
                         while holdsSave { try? await Task.sleep(for: .milliseconds(5)) }
                         if saves { unsaved = false }
                         return unsaved ? "not saved" : nil
@@ -63,6 +65,7 @@ struct AppQuitTests {
         fake.holdsSave = true
         let quit = fake.quit()
         #expect(quit.asked(byMac: false) == .no)
+        await until { fake.began > 0 }
         #expect(quit.asked(byMac: false) == .no)
         fake.holdsSave = false
         await until { fake.questions.count == 1 }
@@ -135,6 +138,7 @@ struct AppQuitTests {
         fake.holdsSave = true
         let quit = fake.quit()
         #expect(quit.asked(byMac: false) == .no)
+        await until { fake.began > 0 }
         #expect(quit.asked(byMac: true) == .later)
         fake.holdsSave = false
         await until { fake.replies == [true] }
@@ -149,6 +153,7 @@ struct AppQuitTests {
         await until { !fake.questions.isEmpty }
         #expect(quit.asked(byMac: true) == .now)
         #expect(fake.finished == 1)
+        #expect(!quit.running)                                  // the bug: the app then waited five seconds for nothing
         fake.answers = false
         try? await Task.sleep(for: .milliseconds(50))
         #expect(fake.finished == 1 && fake.replies.isEmpty && fake.quits == 0)
@@ -159,19 +164,20 @@ struct AppQuitTests {
         let fake = Fake()
         let quit = fake.quit()
         #expect(quit.asked(byMac: false) == .no)
-        #expect(quit.held() && !quit.running)
+        #expect(!quit.held(for: .seconds(1)) && quit.running)
+        #expect(quit.held(for: .seconds(1.5)) && !quit.running)
         try? await Task.sleep(for: .milliseconds(50))
         #expect(fake.unsaved && fake.quits == 0 && fake.finished == 0)
         #expect(quit.asked(byMac: false) == .no)
         await until { fake.quits == 1 }
-        #expect(!quit.held())
+        #expect(!quit.held(for: .seconds(9)))
     }
 
     @Test func theMacsQuitThatCannotBeginGoesOn() {
         let fake = Fake()
         let quit = fake.quit()
         _ = quit.asked(byMac: true)
-        #expect(!quit.held())
+        #expect(!quit.held(for: .seconds(1.5)))
         #expect(fake.replies == [true] && fake.finished == 1)
     }
 
@@ -211,5 +217,38 @@ struct AppQuitTests {
         page.holdsSave = false
         await until { late == ["text"] }                        // told then: it can be opened to typing again
         #expect(await ask() == "text" && late == ["text"])
+    }
+
+    /// Another alert comes up once the saving has begun, and nothing goes on: the Mac is not kept waiting for it.
+    @Test func aShutdownThatIsHeldHalfwayGoesOn() async {
+        let fake = Fake()
+        fake.holdsSave = true
+        let quit = fake.quit(limit: .seconds(60))
+        _ = quit.asked(byMac: false)
+        await until { fake.began > 0 }
+        #expect(!quit.watched && !quit.held(for: .seconds(600)) && quit.running)    // one's own goes on afterwards
+        #expect(quit.asked(byMac: true) == .later)
+        #expect(quit.watched && !quit.held(for: .seconds(2)) && quit.running)
+        #expect(!quit.held(for: .seconds(65)) && !quit.running)
+        #expect(fake.replies == [true] && fake.finished == 1)
+        fake.holdsSave = false
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(fake.replies == [true] && fake.finished == 1 && fake.questions.isEmpty)
+    }
+
+    /// The bug: the first answer, come after the second, put the older text back over the newer.
+    @Test func aLateAnswerDoesNotCountOnceAskedAgain() async {
+        let texts = LatestAsked(), page = Fake()
+        page.holdsSave = true
+        var late: [String] = []
+        let first = await texts.within(.milliseconds(30), late: { late.append($0) }) {
+            while page.holdsSave { try? await Task.sleep(for: .milliseconds(5)) }
+            return "older"
+        }
+        #expect(first == nil)
+        #expect(await texts.within(.seconds(2), late: { late.append($0) }) { "newer" } == "newer")
+        page.holdsSave = false
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(late.isEmpty)
     }
 }
