@@ -35,6 +35,9 @@ struct PageMessageSheet: View {
     let cancel: @MainActor () -> Void
     let send: @MainActor (String) -> Void
     @FocusState private var focused: Bool
+    @State private var textHeight: CGFloat = 216
+
+    private let maxEditorHeight: CGFloat = 400
 
     private var title: String { String(localized: "Send to \(instance)?", table: "PageMessage") }
 
@@ -101,13 +104,32 @@ struct PageMessageSheet: View {
             Text("This message was written by the page “\(draft.title)”. Read it, change it if you want, then send it.",
                  tableName: "PageMessage")
                 .font(.footnote).foregroundStyle(Color.textSecondary)
+            if textHeight > maxEditorHeight {
+                HStack(alignment: .firstTextBaseline, spacing: Design.Space.s4) {
+                    Image(systemName: "arrow.down").font(.caption).accessibilityHidden(true)
+                    Text("Long message: it continues below. Scroll to read all of it.", tableName: "PageMessage")
+                }
+                .font(.callout)
+                .foregroundStyle(Color.textPrimary)
+            }
             TextEditor(text: $draft.text)
                 .font(.body)
                 .foregroundStyle(Color.textPrimary)
                 .scrollContentBackground(.hidden)
                 .focused($focused)
                 .accessibilityLabel(Text("Message", tableName: "PageMessage"))
-                .frame(height: 216)
+                .frame(height: min(max(textHeight, 216), maxEditorHeight))
+                .background(alignment: .topLeading) {
+                    // Measure the editor's text insets and keep the last blank line.
+                    Text(verbatim: draft.text + (draft.text.hasSuffix("\n") ? "\u{200B}" : ""))
+                        .font(.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 8)
+                        .hidden()
+                        .accessibilityHidden(true)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { textHeight = $0 }
+                }
                 .padding(Design.Space.s12)
                 .elevatedBlock()
                 .overlay {
