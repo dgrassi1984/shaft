@@ -1,32 +1,32 @@
 {
   "sourceLanguage": "en",
   "strings": {
-    "1. In Shortcuts, make a shortcut with the SHAFT action “I got in the car”.": {
+    "1. In Shortcuts, tap +, then Edit, and add the SHAFT action “I got in the car”.": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "1. In Comandi Rapidi, crea un comando con l’azione di SHAFT «Sono in auto»."
+            "value": "1. In Comandi Rapidi tocca +, poi Modifica, e aggiungi l’azione di SHAFT «Sono in auto»."
           }
         }
       }
     },
-    "2. Tap Edit, then Automation, and choose CarPlay, Connects.": {
+    "2. Tap the search field, then Automation, and choose CarPlay, Connects.": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "2. Tocca Modifica, poi Automazione, e scegli CarPlay, quando si connette."
+            "value": "2. Tocca il campo di ricerca, poi Automazione, e scegli CarPlay, quando si connette."
           }
         }
       }
     },
-    "3. Tap Info, then Privacy, and turn on Allow Running When Locked.": {
+    "3. Tap Info, then Privacy, and check that Allow Running When Locked is on.": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "3. Tocca Info, poi Privacy, e consenti l’esecuzione con l’iPhone bloccato."
+            "value": "3. Tocca Info, poi Privacy, e controlla che l’esecuzione con l’iPhone bloccato sia attiva."
           }
         }
       }
