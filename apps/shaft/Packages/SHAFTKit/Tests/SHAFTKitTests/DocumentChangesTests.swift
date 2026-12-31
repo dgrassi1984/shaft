@@ -89,8 +89,8 @@ struct DocumentChangesTests {
     }
 
     @Test func retainedAndChangedBoldItalicAndCodeKeepTheirStyles() throws {
-        let before = "**Today** bring **rye**, *buns* and `tray A` to the *warm* oven by `slot 1`."
-        let after = "**Today** bring **oat**, *rolls* and `tray B` to the *warm* oven by `slot 1`."
+        let before = "**Today** bring **rye** and *buns* here. Then take `tray A` to the *warm* oven by `slot 1`."
+        let after = "**Today** bring **oat** and *rolls* here. Then take `tray B` to the *warm* oven by `slot 1`."
         let changes = try marked(before, after)
         // Read in the source: Foundation tells no style inside a link, and a mark is one.
         for written in ["**Today** bring ", "[~~**rye**~~](shaft-change:removed)", "[~~**oat**~~](shaft-change:added)",
@@ -732,6 +732,41 @@ struct DocumentChangesTests {
         try expectBothVersions(changes.source, before: before, after: after)
     }
 
+    /// Bug (2026-12-31): words changed in a row in a long sentence were marked in turns, old, new, old, new.
+    @Test func sentencesWithWordsChangedInARowAreShownWholeOneAfterTheOther() throws {
+        let old = ["Every day the baker walks past the red gate, then slowly sweeps clean floors beside the old wall.",
+                   "The garden is quiet.",
+                   "Il cancello vicino al giardino era chiuso presto perché il vento soffiava forte."]
+        let new = ["Every day the baker walks past the red gate, gently washes tables beside the old wall.",
+                   "The garden is quiet.",
+                   "Il cancello vicino al giardino resta aperto fino a tardi perché il vento soffiava forte."]
+        let before = old.joined(separator: " ") + "\n", after = new.joined(separator: " ") + "\n"
+        let changes = try marked(before, after)
+        #expect(changes.source == "[~~\(old[0])~~](shaft-change:removed) [~~\(new[0])~~](shaft-change:added) \(old[1]) "
+            + "[~~\(old[2])~~](shaft-change:removed) [~~\(new[2])~~](shaft-change:added)\n")
+        #expect(changes.count == 2)
+        try expectBothVersions(changes.source, before: before, after: after)
+    }
+
+    @Test func elidedWordsAreOneChangeAndAKeptHyphenIsNone() throws {
+        let elided = try marked("Abbiamo discusso l'esempio di ieri.\n", "Abbiamo discusso un'ipotesi di ieri.\n")
+        #expect(elided.source.contains("[~~l'esempio~~](shaft-change:removed)[~~un'ipotesi~~](shaft-change:added)"))
+        let hyphen = try marked("We bake fresh-milled rye.\n", "We bake - rye.\n")
+        #expect(!hyphen.source.contains("shaft-change:added"))
+    }
+
+    /// The words kept do not meet where the second sentence starts: each is still shown against its own.
+    @Test func asManySentencesOnBothSidesAreShownInPairs() throws {
+        let before = "Oven, oat is hot, a baker rye mint garden oat blue! The **red** gate by the garden stays open all day.\n"
+        let after = "Oven, oat gate the oven, a wall rye baker by garden. A **blue** gate near the garden stays open at night.\n"
+        let changes = try marked(before, after)
+        #expect(changes.count == 2)
+        let first = try #require(changes.source.range(of: "by garden."))
+        let second = try #require(changes.source.range(of: "gate by the garden"))
+        #expect(first.upperBound < second.lowerBound)
+        try expectBothVersions(changes.source, before: before, after: after)
+    }
+
     @Test func aRewrittenSentenceKeepsItsLinkItsBoldAndItsNote() throws {
         let note = "\n\n[^1]: From the ledger.\n"
         let before = "Read the [seed ledger](https://garden.example/seeds) before **dawn** comes.[^1] The gate is red." + note
@@ -800,7 +835,8 @@ struct DocumentChangesTests {
     }
 
     @Test func aSpaceThatDoesNotBreakStaysOneBetweenRewrittenSentences() throws {
-        let changes = try marked("Rye.\u{00A0}Mint. The gate stays open.\n", "Oat.\u{00A0}Sage. The gate stays open.\n")
+        let changes = try marked("We sell dark rye.\u{00A0}Mint grows here now. The gate stays open.\n",
+                                 "They bake sweet oats.\u{00A0}Sage fills each pot. The gate stays open.\n")
         #expect(changes.source.contains("(shaft-change:added)\u{00A0}["))
     }
 

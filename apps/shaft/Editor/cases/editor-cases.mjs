@@ -491,6 +491,22 @@ test('a suggestion is drawn by the cases the server and the apps are held to', a
   assert.deepEqual(wordDiff(long('rye'), long('oats')).map(({ type }) => type), ['equal', 'delete', 'insert', 'equal']);
 });
 
+test('bug: a hundred thousand words at once were too many arguments', async () => {
+  const { wordDiff } = await import('../src/word-diff.js');
+  const many = 'rye '.repeat(150_000);
+  for (const [old, replacement, types] of [
+    ['A b.', `A ${many}b.`, ['equal', 'insert', 'equal']],
+    [`A ${many}b.`, 'A b.', ['equal', 'delete', 'equal']],
+    [`red ${many}`, `blue ${many}`, ['delete', 'insert', 'equal']],
+    [`red ${'- '.repeat(150_000)}flag`, `blue ${'- '.repeat(150_000)}flag`, ['delete', 'insert', 'equal']],
+  ]) {
+    const shown = wordDiff(old, replacement);
+    assert.deepEqual(shown.map(({ type }) => type), types);
+    assert.ok(shown.filter(({ type }) => type !== 'insert').map(({ text }) => text).join('') === old);
+    assert.ok(shown.filter(({ type }) => type !== 'delete').map(({ text }) => text).join('') === replacement);
+  }
+});
+
 test('bug: a sentence mostly rewritten was drawn word by word; it is one suggestion still', () => {
   const kept = 'The garden is quiet.', old = 'The **bakery** sells rye bread and oat cakes to the village.';
   const markdown = `${kept} ${old} The gate is red.`;
@@ -510,6 +526,23 @@ test('bug: a sentence mostly rewritten was drawn word by word; it is one suggest
     assert.deepEqual(decided, [['one', 'accept'], ['one', 'reject']]);
     assert.equal(output(editor), markdown);
   }, { onDecide: (...said) => decided.push(said) });
+});
+
+test('bug: words changed in a row in three sentences were drawn old, new, old, new; each sentence is whole, in its turn', async () => {
+  const cases = JSON.parse(await readFile(new URL('./word-diff.json', import.meta.url), 'utf8'));
+  for (const { old, new: replacement, shown } of cases.filter(({ name }) => name.startsWith('three long sentences'))) {
+    const texts = op => shown.filter(([kind]) => kind === op).map(([, text]) => text);
+    assert.equal(texts('-').length, 3);
+    await edit(old, editor => {
+      editor.setAnnotations({ suggestions: [{ id: 'one', old, new: replacement, applies: true }] });
+      assert.deepEqual([...container.querySelectorAll('.shaft-deleted')].map(node => node.textContent), texts('-'));
+      assert.deepEqual([...container.querySelectorAll('.shaft-suggestion ins')].map(node => node.textContent), texts('+'));
+      const drawn = container.querySelector('.ProseMirror p').textContent.replace(/[✓✗]/g, '');
+      assert.equal(drawn, shown.map(([, text]) => text).join(''));
+      assert.deepEqual([...container.querySelectorAll('.shaft-suggestion button')].map(node => node.textContent), ['✓', '✗']);
+      assert.equal(output(editor), old);
+    });
+  }
 });
 
 test('a suggestion located by blocks keeps the whole-range preview', () => {

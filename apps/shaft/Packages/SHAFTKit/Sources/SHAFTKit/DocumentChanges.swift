@@ -148,6 +148,8 @@ private struct Atom {
     /// A space or a line break: nothing to see when it alone changes.
     var isBlank: Bool { form == .lineBreak || (form == .text && text.allSatisfy(\.isWhitespace)) }
 
+    var isBetween: Bool { isBlank || form == .text && WordDiff.isBetween(text) }
+
     var key: Key {
         form == .footnote ? Key(form: form, text: Array(note.utf8), style: [], link: nil, image: nil)
             : Key(form: form, text: Array(text.utf8), style: isBlank ? [] : style,
@@ -844,7 +846,7 @@ private struct ChangeWriter {
         /// Nil for what both versions have.
         var kind: DocumentChanges.Kind?
         var atoms: [Atom]
-        /// A sentence shown whole, for it was mostly rewritten.
+        /// A sentence shown whole, for more than a word or two changed.
         var whole = false
     }
 
@@ -869,6 +871,11 @@ private struct ChangeWriter {
             }
         }
         return WordDiff.stretches(pieces.map { ($0.kind, $0.now.words) }).flatMap { stretch -> [Run] in
+            if !stretch.pairs.isEmpty {
+                return stretch.pairs.flatMap { pair in
+                    runs(pair.gone.map { pieces[$0].was }, pair.came.map { pieces[$0].now })
+                }
+            }
             let part = pieces[stretch.range]
             guard stretch.whole else { return chained(part) }
             var gone = part.filter { $0.kind != .added }.map(\.was)
@@ -897,7 +904,8 @@ private struct ChangeWriter {
         }
         var joined: [(gone: [Atom], came: [Atom], kept: [Atom])] = []
         for part in parts {
-            if let last = joined.last, last.kept.allSatisfy(\.isBlank), !(last.gone.isEmpty && last.came.isEmpty) {
+            if let last = joined.last, !(last.gone.isEmpty && last.came.isEmpty), last.kept.allSatisfy(\.isBlank)
+                || last.kept.allSatisfy(\.isBetween) && !(last.gone + part.gone).isEmpty && !(last.came + part.came).isEmpty {
                 joined[joined.count - 1].gone += last.kept + part.gone
                 joined[joined.count - 1].came += last.kept + part.came
                 joined[joined.count - 1].kept = part.kept
