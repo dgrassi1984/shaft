@@ -96,7 +96,7 @@ def _superseded(name: str, cid: str, question_at: datetime | None,
         latest = None
         if chat and chat.get("instance") == name:
             for turn in chat.get("turns") or []:
-                if turn.get("role") == "user" and not turn.get("hidden"):
+                if turn.get("role") == "user" and not turn.get("hidden") and not turn.get("page"):
                     ts = _parse_ts(turn.get("ts"))
                     if ts is not None and (latest is None or ts > latest):
                         latest = ts

@@ -358,7 +358,7 @@ struct UXLogTests {
             /threads/*/groups/*/context/question-edit /threads/*/groups/*/context/question-remove
             /threads/*/groups/*/context/replaced-remove /threads/*/groups/*/context/proposal-accept
             /threads/*/groups/*/context/proposal-dismiss /urgent-alerts/* /urgent-alerts/*/cancel
-            /usage/* /voices/* /voices/*/proposals/* /work/* /work/*/* /work-group/*
+            /usage/* /voices/* /voices/*/proposals/* /work/* /work/*/* /work-group/* /waits/*/close
             """
         func check(_ template: String, method: String, query: String = "") {
             let path = "/app/v1" + template.replacingOccurrences(of: "*", with: identifier) + query

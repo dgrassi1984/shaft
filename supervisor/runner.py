@@ -1299,7 +1299,7 @@ def _launch(name: str, root: Path, kind: str, agent_args: list[str], budget: int
         raise RunRefused(f"the supervisor's credentials cannot be read: {err_text(e)}") from None
     broker = Broker(name, PROJECT, credentials, SUP_DIR / "broker.log", max_calls=BROKER_MAX_CALLS)
     check_settings(broker)
-    broker.talk_id = talk_id
+    broker.reply_in(talk_id)
     broker.run_kind = kind
     broker.run_started = datetime.now().isoformat(timespec="seconds")
     broker.start()
@@ -3121,7 +3121,7 @@ def _conversation(name: str, root: Path, kind: str, agent_args: list[str], talk_
         turn.held.close()
         raise
     turn.broker = broker
-    broker.talk_id = talk_id   # record_order: an order heard in this conversation names it as its source
+    broker.reply_in(talk_id)   # record_order: an order heard in this conversation names it as its source
     try:
         proc = _popen(cmd, root, env)
         try:
@@ -3437,7 +3437,7 @@ class Warm:
             _distinct_second(self.name)
             broker, cmd, env = _launch(self.name, self.root, self.kind, self.agent_args, None, code, shared=True,
                                        **({"model": self.model} if self.model else {}))
-        broker.talk_id = self.talk_id   # record_order: an order heard in this conversation names it as its source
+        broker.reply_in(self.talk_id)   # record_order: an order heard in this conversation names it as its source
         if not self.typed:
             broker.live_voice = True
         try:

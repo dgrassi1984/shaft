@@ -642,7 +642,10 @@ struct ArtifactPopout: View {
         VStack(spacing: 0) {
             ArtifactPageView(slug: slug, artifacts: artifacts, commentOnSelection: comments, deck: deck, onDeckMessage: {
                 deck.receive($0, present: { on, _ in presenting = on })
-            }, readOnly: readOnly, covered: covered)
+            }, readOnly: readOnly, covered: covered, beforeOpeningPageChat: {
+                fullScreen = false
+                if !embedded { dismiss() }
+            })
             if comments || artifacts.open?.kind == "deck" {
                 ArtifactComments(slug: slug, artifacts: artifacts, selection: nil, deck: deck, readOnly: readOnly)
             }
@@ -886,6 +889,21 @@ struct ArtifactPageView: View {
     var presenting = false
     var readOnly = false
     var covered = false
+    var beforeOpeningPageChat: (() -> Void)? = nil
+    @Environment(InstancesStore.self) private var instances: InstancesStore?
+    @Environment(\.pageCovered) private var pageCovered
+    @Environment(\.pageChrome) private var pageChrome
+    #if os(iOS)
+    @Environment(AppModel.self) private var appModel: AppModel?
+    #endif
+    @State private var pageDraft: PageMessageDraft?
+    @State private var pendingPageChange: PageChange?
+    @State private var pageChange: PageChange?
+    @State private var sentPageMessage: PageMessageResponse?
+
+    private struct PageChange {
+        let editedText: String?
+    }
     @State private var versionsSupported = false
     @State private var googleSupported = false
     @State private var showingHistory = false
@@ -950,6 +968,114 @@ struct ArtifactPageView: View {
         return "deck"
     }
 
+    private var allowsProposals: Bool { !readOnly && !presenting }
+    private var visibleForProposals: Bool { !covered && !pageCovered && pageChrome != .hidden }
+
+    private func offerPageMessage(_ proposal: ArtifactProposal, page: ArtifactPage) {
+        guard allowsProposals, visibleForProposals, pageDraft == nil,
+              artifacts.open?.slug == page.slug, artifacts.open?.version == page.version else {
+            proposal.finish(sent: false)
+            return
+        }
+        let draft = PageMessageDraft(proposal: proposal, page: page)
+        proposal.onInvalidated = { [weak draft] in
+            if let draft { closePageMessage(draft, changed: true) }
+        }
+        pageDraft = draft
+    }
+
+    private func readPageRevision(_ draft: PageMessageDraft) async {
+        draft.stateError = nil
+        for write in draft.proposal.writes { await write.value }
+        guard !Task.isCancelled, draft.proposal.isPending else { return }
+        do {
+            let state = try await artifacts.artifactState(slug: draft.slug)
+            guard !Task.isCancelled, draft.proposal.isPending else { return }
+            guard let rev = state.rev else {
+                draft.stateError = String(localized: "Update SHAFT on the Mac that runs it to send a message from a page.", table: "PageMessage")
+                return
+            }
+            draft.rev = rev
+        } catch {
+            if !Task.isCancelled { draft.stateError = APIError.from(error)?.message }
+            return
+        }
+        // Another device or the instance can change what the page keeps while he reads.
+        while (try? await Task.sleep(for: .seconds(4))) != nil, draft.proposal.isPending {
+            guard !draft.sending, let now = try? await artifacts.artifactState(slug: draft.slug).rev else { continue }
+            if now != draft.rev, !draft.sending {
+                closePageMessage(draft, changed: true)
+                return
+            }
+        }
+    }
+
+    private func closePageMessage(_ draft: PageMessageDraft, changed: Bool = false) {
+        guard pageDraft === draft, !draft.sending else { return }
+        if changed {
+            pendingPageChange = PageChange(editedText: draft.edited ? draft.text : nil)
+        }
+        draft.proposal.finish(sent: false)
+        pageDraft = nil
+    }
+
+    private func pageDidChange() {
+        sentPageMessage = nil
+        if let pageDraft { closePageMessage(pageDraft, changed: true) }
+    }
+
+    private func sendPageMessage(_ text: String, from draft: PageMessageDraft) {
+        guard draft.proposal.isPending, let rev = draft.rev, draft.ready, !draft.sending else { return }
+        guard artifacts.open?.slug == draft.slug, artifacts.open?.version == draft.version else {
+            closePageMessage(draft, changed: true)
+            return
+        }
+        draft.sending = true
+        draft.sendError = nil
+        let edited = draft.edited
+        Task {
+            do {
+                let sent = try await artifacts.sendPageMessage(slug: draft.slug, version: draft.version, rev: rev,
+                                                               text: text, edited: edited, mid: draft.id)
+                draft.proposal.finish(sent: true)
+                pageDraft = nil
+                sentPageMessage = sent
+            } catch {
+                draft.sending = false
+                let failure = APIError.from(error)
+                if draft.proposal.closedWhileSending || failure?.status == 409 && failure?.code == "stale" {
+                    draft.proposal.finish(sent: false)
+                    closePageMessage(draft, changed: true)
+                } else {
+                    draft.sendError = failure?.message
+                }
+            }
+        }
+    }
+
+    private func pageChatOpener(_ cid: String) -> (() -> Void)? {
+        let instance = artifacts.instance
+        #if os(macOS)
+        guard let main = LinkWindows.main else { return nil }
+        return {
+            Task {
+                await instances?.refreshThreads(instance)
+                main.openInTab(ChatSelection(instance, .thread(cid)))
+                main.bringForward()
+            }
+        }
+        #else
+        guard let appModel else { return nil }
+        return {
+            Task {
+                await instances?.refreshThreads(instance)
+                beforeOpeningPageChat?()
+                appModel.openChat = ChatTarget(instance: instance, cid: cid)
+            }
+        }
+        #endif
+    }
+
     var body: some View {
         let page = artifacts.open.flatMap { $0.slug == slug ? $0 : nil }
         VStack(spacing: 0) {
@@ -991,6 +1117,8 @@ struct ArtifactPageView: View {
                                     return try await artifacts.setArtifactState(slug: slug, op: request.op, key: key,
                                                                                 json: request.op == "set" ? request.json : nil).json
                                 },
+                                onProposal: allowsProposals ? { offerPageMessage($0, page: page) } : nil,
+                                acceptsProposals: visibleForProposals,
                                 onComment: floatsComment ? { commentOnSelected(dictate: false) } : nil,
                                 onDictateComment: floatsComment ? { commentOnSelected(dictate: true) } : nil,
                                 zoom: zoom,
@@ -1006,7 +1134,7 @@ struct ArtifactPageView: View {
                                 onDownload: { deckSaver.save($0, name: $1) },
                                 find: presenting ? nil : find,
                                 places: placeContext(for: page))
-                    .id("\(artifacts.instance)\n\(page.slug)\n\(page.kind)")
+                    .id("\(artifacts.instance)\n\(page.slug)\n\(page.kind)\n\(allowsProposals)")
                     .pageFind(presenting ? nil : find)
                     // Another artifact, or a new version of this one, is another page: its find starts closed.
                     .onChange(of: page.slug) { find.close() }
@@ -1042,6 +1170,21 @@ struct ArtifactPageView: View {
         .uxScreen(uxName, visible: presenting)
         .documentSaver(deckSaver)
         .overlay(alignment: .bottom) {
+            if let sentPageMessage {
+                HStack(spacing: Design.Space.s12) {
+                    Text("Sent. \(artifacts.instance) answers in “\(sentPageMessage.title)”.", tableName: "PageMessage")
+                    if let open = pageChatOpener(sentPageMessage.chat) { Button("Open", action: open) }
+                }
+                .font(.footnote)
+                .padding(Design.Space.s12)
+                .background(.regularMaterial, in: .rect(cornerRadius: Design.Radius.card))
+                .padding(Design.Space.s8)
+                .task(id: sentPageMessage) {
+                    do { try await Task.sleep(for: .seconds(5)) }
+                    catch { return }
+                    self.sentPageMessage = nil
+                }
+            }
             if googleBusy {
                 ProgressView {
                     Text("Exporting to Google Slides…", tableName: "Deck")
@@ -1050,6 +1193,30 @@ struct ArtifactPageView: View {
                 .background(.regularMaterial, in: .rect(cornerRadius: Design.Radius.card))
                 .padding()
             }
+        }
+        .onChange(of: artifacts.open?.slug) { pageDidChange() }
+        .onChange(of: page?.version) { pageDidChange() }
+        .onChange(of: visibleForProposals && allowsProposals) { _, visible in
+            if !visible, let pageDraft { closePageMessage(pageDraft) }
+        }
+        .onDisappear {
+            if let pageDraft { closePageMessage(pageDraft) }
+        }
+        .sheet(item: $pageDraft, onDismiss: {
+            pageChange = pendingPageChange
+            pendingPageChange = nil
+        }) { draft in
+            PageMessageSheet(draft: draft, instance: artifacts.instance, readState: { await readPageRevision(draft) },
+                             cancel: { closePageMessage(draft) }, send: { sendPageMessage($0, from: draft) })
+                .onDisappear { draft.proposal.close() }
+        }
+        .alert(String(localized: "The page changed, so its message was not sent. Press its button again.", table: "PageMessage"),
+               isPresented: Binding(get: { pageChange != nil }, set: { if !$0 { pageChange = nil } }),
+               presenting: pageChange) { change in
+            if let text = change.editedText {
+                Button(String(localized: "Copy My Text", table: "PageMessage")) { Clipboard.copy(text) }
+            }
+            Button("Done", role: .cancel) {}
         }
         .sheet(isPresented: $showingHistory) {
             if let page, let rules {

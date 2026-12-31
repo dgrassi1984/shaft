@@ -917,20 +917,26 @@ def _post(req: Request, dev: str) -> Response:
         except order.Refused as e:
             return _html(400, web_pages.h("<p>{t}</p>", t=str(e)))
         return _html(200, web_pages.h("<p>{t}</p>", t="Pinned to the sidebar." if on else "Unpinned."))
-    if m := re.fullmatch(r"/artifacts/([A-Za-z0-9_-]+)/state", req.path):
+    if m := re.fullmatch(r"/artifacts/([A-Za-z0-9_-]+)/(state|message)", req.path):
         from . import app_api
-        name = m[1]
+        name, action = m.groups()
         if name not in _names():
             return app_api._json(404, {"error": f"No instance named {name}."})
         try:
             data = app_api._body(req)
-            if data.get("op") == "get":
+            if action == "message":
+                result = app_api.artifact_message(name, req.headers["tailscale-user-login"].lower(), data,
+                                                  surface.web(req.headers.get("user-agent", "")))
+            elif data.get("op") == "get":
                 result = app_api.artifact_state(name, "GET", data, {})
             else:
                 result = app_api.artifact_state(name, "POST", {}, data)
         except app_api.Refusal as e:
-            err = json.loads(e.response.body)["error"]["message"]
-            return app_api._json(e.response.status, {"error": err})
+            err = json.loads(e.response.body)["error"]
+            body = {"error": err["message"]}
+            if action == "message":
+                body["code"] = err["code"]
+            return app_api._json(e.response.status, body)
         return app_api._json(200, result)
     if m := re.fullmatch(r"/artifacts/([A-Za-z0-9_-]+)/delete", req.path):
         from . import artifacts
@@ -2691,7 +2697,7 @@ class Handler(BaseHTTPRequestHandler):
         from . import meetings
         from .messages import ATTACH_MAX_BYTES, ATTACH_MAX_TOTAL
         sends = self.path.startswith("/chat/") or re.match(
-            r"/app/v1/(chat/[^/?]+/send|threads/[^/?]+/groups/[^/?]+/context/file)(\?|$)", self.path)
+            r"/app/v1/(chat/[^/?]+/(?:send|marked)|threads/[^/?]+/groups/[^/?]+/context/file)(\?|$)", self.path)
         limit = ATTACH_MAX_TOTAL + DEFAULT_BODY_LIMIT if sends else DEFAULT_BODY_LIMIT   # files go with a chat
         if method == "POST" and re.fullmatch(r"/(?:app/v1/)?docs/[A-Za-z0-9_-]+/suggest", self.path.partition("?")[0]):
             from .doc_comments import MAX_OPERATOR_SUGGESTIONS, MAX_TEXT

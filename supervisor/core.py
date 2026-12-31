@@ -428,6 +428,7 @@ IDLE_MINUTES, IDLE_SRC = knob(
 WAITING_QUESTION_DAYS, WAITING_QUESTION_SRC = knob(
     "SHAFT_WAITING_QUESTION_DAYS", "7", positive_int, "days an unanswered question stays in Waiting for you before "
     "leaving the list on its own", group="Runs and conversations", services=("web",))
+UNANSWERED = "I stopped before I could answer: "      # how a reply that ran out of steps begins (api.no_answer)
 API_TALKS = SUP_DIR / "api_talks.json"
 RESTARTING_SAID = "the server is restarting, try again in a moment"
 

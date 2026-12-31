@@ -255,6 +255,7 @@ class ServerThreadsTest(unittest.TestCase):
 
     def test_launch_sets_broker_talk_before_broker_starts(self):
         b = mock.Mock(unreadable="")
+        b.reply_in.side_effect = lambda talk: setattr(b, "talk_id", talk)
         self.patch(runner, "Broker", return_value=b)
         self.patch(runner, "instance_config", return_value={})
         self.patch(runner.localmodel, "is_service", return_value=False)
@@ -308,6 +309,7 @@ class ServerThreadsTest(unittest.TestCase):
         self.patch(runner, "instance_root", return_value=self.root)
         self.patch(runner, "safe_read_bytes", return_value=b"")
         b = mock.Mock()
+        b.reply_in.side_effect = lambda talk: setattr(b, "talk_id", talk)
         self.patch(runner, "_launch", return_value=(b, [], {}))
         self.patch(runner, "Presence")
         self.patch(runner.threading, "Thread")

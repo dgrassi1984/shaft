@@ -245,11 +245,12 @@ class StateRouteTest(test_app_api.AppTest):
         self.dir = d
 
     def test_the_app_reads_and_keeps_a_pages_state(self):
-        self.assertEqual(self.get("/app/v1/artifacts/wisp/state?slug=wish"), {"slug": "wish", "json": "{}"})
+        self.assertEqual(self.get("/app/v1/artifacts/wisp/state?slug=wish"), {"slug": "wish", "json": "{}", "rev": artifacts.state_digest("{}")})
         r = self.api("/app/v1/artifacts/wisp/state", "POST",
                      {"slug": "wish", "op": "set", "key": "ticked", "json": '["a"]'})
         self.assertEqual(r.status, 200, r.body)
-        self.assertEqual(json.loads(r.body), {"slug": "wish", "json": '{"ticked":["a"]}'})
+        self.assertEqual(json.loads(r.body), {"slug": "wish", "json": '{"ticked":["a"]}',
+                                              "rev": artifacts.state_digest('{"ticked":["a"]}')})
         self.assertEqual(json.loads((self.dir / "state.json").read_text()), {"ticked": ["a"]})
         r = self.api("/app/v1/artifacts/wisp/state", "POST", {"slug": "wish", "op": "remove", "key": "ticked"})
         self.assertEqual(json.loads(r.body)["json"], "{}")
@@ -302,7 +303,7 @@ class WebStateRouteTest(test_app_api.AppTest):
         self.cookie = self.paired()
 
     def state_post(self, instance: str, data, *, cookie=..., csrf=..., origin: str | None = "same-origin",
-                   headers: dict | None = None):
+                   headers: dict | None = None, action="state"):
         if cookie is ...:
             cookie = self.cookie
         if csrf is ...:
@@ -315,22 +316,49 @@ class WebStateRouteTest(test_app_api.AppTest):
         if headers:
             hdrs.update(headers)
         body = data if isinstance(data, bytes) else json.dumps(data).encode()
-        return self.req(f"/artifacts/{instance}/state", "POST", cookie=cookie, body=body, headers=hdrs)
+        return self.req(f"/artifacts/{instance}/{action}", "POST", cookie=cookie, body=body, headers=hdrs)
+
+    def test_web_message_route_requires_csrf_and_pairing(self):
+        body = {"slug": "wish", "version": "v", "rev": "r", "text": "Check these", "mid": "page-1"}
+        with mock.patch("supervisor.app_api.artifact_message") as send:
+            self.assertEqual(self.state_post("wisp", body, action="message", csrf=None).status, 403)
+            self.assertEqual(self.state_post("wisp", body, action="message", cookie=None).status, 403)
+            send.assert_not_called()
+
+    def test_web_message_route_returns_stale_or_the_conversation(self):
+        version = artifacts.summary("wisp", "wish")["version"]
+        body = {"slug": "wish", "version": version, "rev": "old", "text": "Check these", "mid": "page-1"}
+        with mock.patch("supervisor.web_chat._send", return_value=({"id": "test-chat"}, "sent")) as send, \
+                mock.patch("supervisor.web_chat.artifact_thread", return_value={"id": "test-chat"}), \
+                mock.patch("supervisor.web_chat.public_id", return_value="thread-id"):
+            stale = self.state_post("wisp", body, action="message")
+            self.assertEqual(stale.status, 409)
+            self.assertEqual(json.loads(stale.body), {"code": "stale", "error": "the page changed: press its button again"})
+            send.assert_not_called()
+            rev = json.loads(self.state_post("wisp", {"slug": "wish", "op": "get"}).body)["rev"]
+            ok = self.state_post("wisp", {**body, "rev": rev, "surface": {"on": "mac"}}, action="message",
+                                 headers={"user-agent": "Mobile browser"})
+            self.assertEqual(ok.status, 200, ok.body)
+            self.assertEqual(json.loads(ok.body)["chat"], "thread-id")
+            self.assertEqual(send.call_args.kwargs["page"]["text"], body["text"])
+            self.assertEqual(send.call_args.kwargs["surface"]["on"], "web_phone")
 
     def test_web_state_route_round_trip(self):
         r = self.state_post("wisp", {"slug": "wish", "op": "get"})
         self.assertEqual(r.status, 200, r.body)
-        self.assertEqual(json.loads(r.body), {"slug": "wish", "json": "{}"})
+        self.assertEqual(json.loads(r.body), {"slug": "wish", "json": "{}", "rev": artifacts.state_digest("{}")})
         r = self.state_post("wisp", {"slug": "wish", "op": "set", "key": "ticked", "json": '["a"]'})
         self.assertEqual(r.status, 200, r.body)
-        self.assertEqual(json.loads(r.body), {"slug": "wish", "json": '{"ticked":["a"]}'})
+        self.assertEqual(json.loads(r.body), {"slug": "wish", "json": '{"ticked":["a"]}',
+                                              "rev": artifacts.state_digest('{"ticked":["a"]}')})
         self.assertEqual(json.loads((self.dir / "state.json").read_text()), {"ticked": ["a"]})
         r = self.state_post("wisp", {"slug": "wish", "op": "get"})
         self.assertEqual(r.status, 200, r.body)
-        self.assertEqual(json.loads(r.body), {"slug": "wish", "json": '{"ticked":["a"]}'})
+        self.assertEqual(json.loads(r.body), {"slug": "wish", "json": '{"ticked":["a"]}',
+                                              "rev": artifacts.state_digest('{"ticked":["a"]}')})
         r = self.state_post("wisp", {"slug": "wish", "op": "remove", "key": "ticked"})
         self.assertEqual(r.status, 200, r.body)
-        self.assertEqual(json.loads(r.body), {"slug": "wish", "json": "{}"})
+        self.assertEqual(json.loads(r.body), {"slug": "wish", "json": "{}", "rev": artifacts.state_digest("{}")})
 
     def test_web_state_route_refuses_without_csrf_origin_or_paired_cookie(self):
         self.assertEqual(self.state_post("wisp", {"slug": "wish", "op": "get"}, csrf=None).status, 403)
@@ -381,6 +409,8 @@ class WebStateRouteTest(test_app_api.AppTest):
         self.assertIn('data-art-instance="wisp"', body)
         self.assertIn('data-art-slug="wish"', body)
         self.assertNotIn('data-art-kind="deck"', body)
+        version = artifacts.summary("wisp", "wish")["version"]
+        self.assertIn(f'data-art-version="{version}"', body)
 
     @requires_node
     def test_web_js_state_handler_answers_only_its_own_artifact_frame_and_uses_frame_dataset(self):

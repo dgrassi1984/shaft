@@ -2046,6 +2046,7 @@ class SendTest(AppTest):
         self.addCleanup(server.shutdown)
         heads = {}
         for path, size in (("/app/v1/chat/wisp/send", messages.ATTACH_MAX_TOTAL + 2_000_000),
+                           ("/app/v1/chat/wisp/marked", messages.ATTACH_MAX_TOTAL + 2_000_000),
                            ("/app/v1/chat/wisp/seen", 2_000_000)):
             with socket.create_connection(server.server_address, timeout=5) as s:
                 s.sendall(f"POST {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: {size}\r\n\r\n".encode())
@@ -2058,6 +2059,7 @@ class SendTest(AppTest):
             heads[path] = json.loads(body)["error"]
         self.assertEqual(heads["/app/v1/chat/wisp/send"],
                          {"code": "too_large", "message": "Too large: at most 53 MB can be sent at once."})
+        self.assertEqual(heads["/app/v1/chat/wisp/marked"], heads["/app/v1/chat/wisp/send"])
         self.assertEqual(heads["/app/v1/chat/wisp/seen"]["message"], "Too large: at most 1 MB can be sent at once.")
 
     def test_spoken_manner_send_quotes_switch_malformed_and_typed_refusal(self):

@@ -39,7 +39,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from . import delivery_tags, surface as screens, tones
-from .core import SUP_DIR, UnsafePath, file_stamp, log
+from .core import SUP_DIR, UNANSWERED, UnsafePath, file_stamp, log
 from .web_md import first_line
 
 SAID_KEEP = 20                     # a running reply's working lines kept for the apps (reply_of `said`), newest
@@ -819,6 +819,15 @@ def message_item(name: str, m: dict, ratings: dict, pending: set[str] = frozense
             "reactions": reactions.listed(held)}
 
 
+def _said_text(turn: dict) -> str:
+    """A user turn's words in the feed: the operator's, or those a page proposed and he sent."""
+    return turn["page"]["text"] if turn.get("page") else turn.get("shown", turn.get("content", ""))
+
+
+def _page_ref(turn: dict) -> dict:
+    return {k: turn["page"][k] for k in ("slug", "title")}
+
+
 def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: set[str],
                 reacted: dict | None = None) -> list[dict]:
     from . import chatmodel, feedback, maps, reactions, receipts
@@ -844,7 +853,8 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
         if t["role"] == "user":
             listened = t.get("heard") or (listened if t.get("interjected") else None)
             items.append({"key": f"u{k}", "type": "user", "k": k, "ts": t["ts"],
-                          "text": t.get("shown", t.get("content", "")), "mid": t.get("mid") or None,
+                          "text": _said_text(t), "mid": t.get("mid") or None,
+                          **({"page": _page_ref(t)} if t.get("page") else {}),
                           **({"looking": t["looking"]} if t.get("looking") else {}),
                           **({"after": t["after"]} if "after" in t and _watch_mids([t]) else {}),
                           **({"watch_mids": t["watch_mids"]} if "watch_mids" in t else {}),
@@ -968,7 +978,8 @@ def build(name: str, chat: dict | None, sent: list[dict], archived: bool = False
                       **({"model_once": chatmodel.shown(chat["model_once"])} if chat.get("model_once") else {})}
              if chat else None,
              "archived": archived, "earlier": 0, "items": items, "cards": pinned,
-             "queued": [{"key": f"queue-{t['mid']}", "mid": t["mid"], "text": t.get("shown", ""),
+             "queued": [{"key": f"queue-{t['mid']}", "mid": t["mid"], "text": _said_text(t),
+                         **({"page": _page_ref(t)} if t.get("page") else {}),
                          "edited": t.get("edited") or None,
                          **({"model": chatmodel.shown(t["model"])} if t.get("model") else {}),
                          **({"looking": t["looking"]} if t.get("looking") else {}),
@@ -1098,6 +1109,8 @@ def _fork_message(item: dict) -> tuple[str, str] | None:
         return None
     text = item.get("content" if kind == "assistant" else "text")
     if isinstance(text, str) and text.strip():
+        if page := item.get("page"):
+            text = f"(The page «{page['title']}» wrote this and he sent it.)\n{text}"
         return ("operator" if kind in ("user", "later") else "instance", text)
     return None
 
@@ -1397,21 +1410,25 @@ def _flush_queue(chat: dict, beside: list[dict] | None = None) -> bool:
     """#70: the queued messages become one user turn (in order, attachments combined), with the document edits and
     comment notices that were waiting, taken now; the caller starts the reply. True when there was something. One reply
     runs on one model: only the first messages that share theirs go, the others wait for that reply to end. `beside`:
-    messages the same reply answers too; a queue on another model waits for it whole."""
+    messages the same reply answers too; a queue on another model waits for it whole. What a page proposed goes alone: a
+    reply to it never holds words of the operator's written before (page_message.py)."""
     from . import chatmodel, doc_comments, deck_history
     waiting = chat.get("queued") or []
     if not waiting:
         return False
     on = chatmodel.key((beside or waiting)[0].get("model"))
-    queued = list(itertools.takewhile(lambda t: chatmodel.key(t.get("model")) == on, waiting))
+    queued = list(itertools.takewhile(lambda t: chatmodel.key(t.get("model")) == on and not t.get("page"), waiting))
+    if waiting[0].get("page") and not beside:
+        queued = waiting[:1]
     if not queued:
         return False
     turn = {"role": "user", "content": "\n\n".join(t["content"] for t in queued),
             "shown": "\n\n".join(t.get("shown", "") for t in queued), "ts": _now(),
             "sent_at": min(t.get("ts", "") for t in queued),
             "surface": queued[-1].get("surface") or dict(screens.UNKNOWN),
-            "attachments": [a for t in queued for a in t.get("attachments", [])],
-            **({"model": queued[0]["model"]} if queued[0].get("model") else {})}
+            **_files_of(queued),
+            **({"model": queued[0]["model"]} if queued[0].get("model") else {}),
+            **({"page": queued[0]["page"]} if queued[0].get("page") else {})}
     if looking := [t["looking"] for t in queued if "looking" in t]:
         turn["looking"] = looking[0] if len(looking) == 1 else looking
     if mids := _watch_mids(queued):
@@ -1436,6 +1453,10 @@ def _flush_queue(chat: dict, beside: list[dict] | None = None) -> bool:
         from . import manner
         if merged := manner.merge([t.get("manner") for t in queued if t.get("via") == "voice" and t.get("manner")]):
             turn["manner"] = merged
+    if turn.get("page"):                           # what waits of his own goes with his next message
+        chat["turns"].append(turn)
+        chat["queued"] = waiting[len(queued):]
+        return True
     _take_feedback(chat, turn)
     edits, paths, deleted = _take_edits(chat)
     if edits:
@@ -1452,6 +1473,13 @@ def _flush_queue(chat: dict, beside: list[dict] | None = None) -> bool:
     chat["turns"].append(turn)
     chat["queued"] = waiting[len(queued):]
     return True
+
+
+def _answers_page(chat: dict) -> bool:
+    """The reply running answers what a page proposed: nothing of the operator's joins it (page_message.py)."""
+    if chat.get("state") != "replying":
+        return False
+    return any(t.get("page") for t in itertools.takewhile(lambda t: t["role"] != "assistant", reversed(chat["turns"])))
 
 
 def _on_model(turns: list[dict]) -> dict:
@@ -1788,6 +1816,7 @@ REACTION_ONLY_TEXT = "[I answered with a reaction on your message, no words]"
 # Who wrote an item of a conversation (dialogue's senders): its kind — never its name, which an instance chooses (one
 # may be called "setup") — and the name it goes by.
 OPERATOR, SETUP, INSTANCE = "operator", "setup", "instance"   # SETUP: the hidden opening, on the operator's behalf
+PAGE = "page"                # what an artifact's page wrote and the operator sent (page_message.py)
 
 
 def dialogue(chat: dict, history: list[dict] | None = None, *, senders: bool = False) -> list[tuple]:
@@ -1796,8 +1825,8 @@ def dialogue(chat: dict, history: list[dict] | None = None, *, senders: bool = F
     from a cycle (assistant) and the operator's notes for the next cycle (user), each saying so. What a reply's API call
     and read_thread both read, so the thread never has two voices (2026-11-10: a cycle's answer sent at 21:15
     that the replies after it never knew about). `senders`: (ts, role, text, sender) — sender {"kind", "name"}: kind
-    OPERATOR, SETUP (the hidden opening: a user message to the API, but not the operator's) or INSTANCE (name: the
-    instance's); read_thread says who wrote each line by its kind."""
+    OPERATOR, SETUP (the hidden opening: a user message to the API, but not the operator's), PAGE (name: the artifact's
+    slug) or INSTANCE (name: the instance's); read_thread says who wrote each line by its kind."""
     return [(ts, role, text, who) if senders else (ts, role, text) for ts, role, text, _, who in _dialogue(chat, history)]
 
 
@@ -1806,7 +1835,8 @@ def _sender(kind: str, name: str = "") -> dict:
 
 
 def _turn_sender(name: str, t: dict) -> dict:
-    return _sender(INSTANCE, name) if t["role"] != "user" else _sender(SETUP) if t.get("hidden") else _sender(OPERATOR)
+    return _sender(INSTANCE, name) if t["role"] != "user" else _sender(SETUP) if t.get("hidden") else (
+        _sender(PAGE, t["page"]["slug"]) if t.get("page") else _sender(OPERATOR))
 
 
 def _valid_spoken(turn: dict) -> dict | None:
@@ -1981,7 +2011,8 @@ def thread_mark(chat: dict, history: list[dict] | None = None) -> tuple[int, str
     """What the operator has written in the thread so far — (how many, the newest one's time): its turns and the notes
     for the next cycle routed into it. read_thread records it; a send_message into the thread needs it unchanged, so
     an answer from a cycle is written knowing what was said since (broker._conversation_target)."""
-    said = [ts for ts, _, _, who in dialogue(chat, history, senders=True) if who["kind"] == OPERATOR]  # never setup's
+    said = [ts for ts, _, _, who in dialogue(chat, history, senders=True)
+            if who["kind"] in (OPERATOR, PAGE)]                                                # never setup's
     return len(said), max(said, default="")
 
 
@@ -2005,7 +2036,8 @@ def mark_retried(chat: dict, k: int, text: str, undo: bool = False) -> bool:
     `asked`, _finish): a follow-up's late message sits after the answer it missed, not before the failure (#16: folding
     only the turn before it sent the late message twice). A failure saved without `asked` answered the turn before it.
     False: nothing marked, the message is sent as any other. `undo`: the send it was folded for was refused — the
-    folded turns are unmarked, so nothing the operator wrote leaves the thread."""
+    folded turns are unmarked, so nothing the operator wrote leaves the thread. The files of a folded question go again
+    with its words (_files_of): the instance no longer sees the turn that brought them."""
     turns = chat.get("turns") or []
     if not 0 < k < len(turns):
         return False
@@ -2018,12 +2050,21 @@ def mark_retried(chat: dict, k: int, text: str, undo: bool = False) -> bool:
         return True
     if (failed.get("role") != "assistant" or not failed.get("note_retry") or failed.get("retried")
             or len(asked) != len(idx) or any(t.get("role") != "user" or t.get("retried") for t in asked)
-            or (failed.get("retry_text") or "").strip() != text.strip()):
+            or (failed.get("retry_text") or "").strip() != text.strip()
+            or any(t.get("attachments") and not t.get("file_lines") for t in asked)):   # its files cannot go along
         return False
     failed["retried"] = True
     for t in asked:
         t["retried"] = True
     return True
+
+
+def _files_of(turns: list[dict]) -> dict:
+    """What `turns` attached, for the one turn that carries them on: a queued batch, or a Retry (the files stay where
+    they were saved)."""
+    return {"attachments": [a for t in turns for a in t.get("attachments", [])],
+            **({"file_lines": lines} if (lines := "".join(t.get("file_lines", "") for t in turns)) else {}),
+            **({"pictures": pictures} if (pictures := [p for t in turns for p in t.get("pictures", [])]) else {})}
 
 
 # -- why a reply failed ----------------------------------------------------------------------------------------------
@@ -2755,6 +2796,16 @@ def reaction_only(chat: dict, reply: dict, answer: str) -> str | None:
     return None
 
 
+def _remove_files(name: str, rels: list[str]) -> None:
+    """Delete files of the instance's folder. One already gone is fine; one that cannot go is logged, never raised."""
+    from .core import instance_root, unlink_beneath
+    for rel in rels:
+        try:
+            unlink_beneath(instance_root(name), rel)
+        except OSError as e:
+            log(f"{name}: could not delete {rel}: {e}")
+
+
 def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard: int | None, *,
             status: int | None = None, posted: bool = True, exc: BaseException | None = None,
             tools: bool | None = None, timing: dict | None = None, marked: str = "",
@@ -2874,6 +2925,16 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
                 t.pop("deck_notice_block", None)
         for t in late:
             t["after"] = assistant_index          # read after this answer, by the reply that answers it (_dialogue)
+        # The pictures of what this answer covers, earlier turns whose reply failed included. A stopped or failed
+        # reply keeps its own, and so does one that ran out of steps, or a message this answer did not read, or may
+        # not have (no heard count, or folded by Retry: the turn that sent it again has them).
+        unread = late + (accepted if heard is None else [])
+        answered = ended_well and answer.strip() and not answer.strip().startswith(UNANSWERED) and not reply.get("waiting")
+        seen_pictures = [p for t in chat["turns"][:assistant_index]
+                         if not t.get("retried") and not any(t is u for u in unread)
+                         for p in t.get("pictures", [])] if answered else []
+        # A cancelled message's files, when the server stopped before they went: deleted before the save forgets them.
+        _remove_files(chat["instance"], chat.pop("cancelled_files", []))
         queued = _flush_queue(chat, beside=late)
         if note or unheard or queued or (heard is None and accepted):
             relay.closes_talk = False
@@ -2890,6 +2951,7 @@ def _finish(relay: Relay, answer: str, activity: list, error: str | None, heard:
                                                         **_on_model([chat["turns"][i] for i in asked]),
                                                         "turn_start": len(chat["turns"])}
         _save_after_queue(chat, queued)
+        _remove_files(chat["instance"], seen_pictures)
         if renew_talk:
             _renew_talk(cid)
         if relay.position is not None:
@@ -3132,6 +3194,39 @@ def send_comment(name: str, login: str, pid: str, cid: str = "", *, surface: dic
     return chat, said
 
 
+class Stale(Refused):
+    """The page, or what he chose in it, is not what he saw when it proposed its message."""
+
+
+def send_page_message(name: str, login: str, slug: str, version: str, rev: str, text: str, *, mid: str,
+                      edited: bool = False, surface: dict | None = None) -> tuple[dict, str]:
+    """Send what an artifact's page proposed, once the operator pressed Send on its text (page_message.py), to the
+    artifact's own conversation. `version` and `rev`: the page and its saved state when he was asked."""
+    from . import artifacts, page_message
+    text = page_message.clean(text)
+    if not text:
+        raise Refused("an empty message is not sent")
+    if len(text) > page_message.LIMIT:
+        raise Refused(f"a page's message is at most {page_message.LIMIT} characters ({len(text)})")
+    with _inst_lock(name):
+        for c in chats(name):                          # sent (or cancelled since), and its answer was lost: whatever the
+            if _in_chat(c, mid) or _sent_in(c, mid):   # page is now, it is not sent again
+                return c, f"already sent to {name}"
+        try:
+            now = artifacts.summary(name, slug)
+            if now is None:
+                raise Refused(f"the artifact {slug} is gone")
+            if now["kind"] != "page" or "word" in now:
+                raise Refused("only an artifact's own page proposes messages")
+            if now["version"] != version or artifacts.state_digest(artifacts.state(name, slug)) != rev:
+                raise Stale("the page changed: press its button again")
+        except artifacts.Refused as e:
+            raise Refused(str(e)) from None
+        page = {"slug": slug, "title": now.get("title") or slug, "version": version, "text": text, "edited": edited}
+        return _send(name, login, "", [], comment_block=page_message.block(page), page=page, mid=mid, queued=True,
+                     cid=artifact_thread(name, login, slug)["id"], surface=surface)
+
+
 def _in_chat(chat: dict | None, mid: str) -> bool:
     """The page's message id is already in this chat: sent as a turn, or queued for after the reply."""
     return bool(mid and chat and (mid in (chat.get("mids") or []) or any(t.get("mid") == mid for t in chat.get("queued", []))))
@@ -3246,7 +3341,8 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
          comment_block: str = "", comments: list[dict] | None = None, retry_of: str = "",
          voice: bool = False, cid: str = "", quoted: bool = True, looking=None,
          manner: dict | None = None, surface: dict | None = None, unsure: bool = False,
-         codes: dict[int, list[tuple[str, str, bool]]] | None = None) -> tuple[dict, str]:
+         codes: dict[int, list[tuple[str, str, bool]]] | None = None,
+         pictures: list[tuple[str, Path]] | None = None, attachment_note: str = "") -> tuple[dict, str]:
     """A message from the operator: a new reply if none is running, an interjection otherwise. (chat, what to say)
     `mid`: the page's id for this message — sent again after an answer that never arrived, it is not sent twice.
     `retry_of`: the index of the failed reply this sends again (Retry): it and its question fold (mark_retried).
@@ -3268,6 +3364,7 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
         if messages.sent_mid(name, mid):          # the same message, sent for its next cycle before its answer was lost
             return c or {}, f"already sent to {name} for its next cycle"
         reopened = folded = False
+        resent = None
         again = _failed_pick(c, text)
         if retry_of.isdigit() and c and c.get("state") != "replying" and not files:
             with _lock(c["id"]):
@@ -3281,6 +3378,7 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
                 elif folded := mark_retried(c, int(retry_of), text):
                     save(c)
                     k = int(retry_of)                  # the words sent again are as unsure as they were
+                    resent = _files_of([c["turns"][i] for i in c["turns"][k].get("asked") or [k - 1]])
                     unsure = unsure or any(UNSURE_NOTE in c["turns"][i].get("content", "").split("\n")   # not in a photo's code
                                            for i in c["turns"][k].get("asked") or [k - 1])
         if reopened:                              # the welcome asked for again: no message of the operator's
@@ -3290,7 +3388,10 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
         try:
             chat, said = _send(name, login, text, files, comment_block=comment_block, comments=comments, mid=mid,
                                voice=voice, cid=cid, looking=looking, manner=manner, surface=surface, unsure=unsure,
-                               codes=codes, **({"again": again} if again else {}))
+                               codes=codes,
+                               **({"pictures": pictures, "attachment_note": attachment_note} if pictures else {}),
+                               **({"resent": resent} if resent and resent["attachments"] else {}),
+                               **({"again": again} if again else {}))
         except BaseException:
             if folded:                            # the message was not sent: what Retry folded stays in the thread
                 with _lock(c["id"]):
@@ -3514,6 +3615,11 @@ def _sent_in(chat: dict, mid: str) -> bool:
     return bool(mid) and any(mid in _turn_mids(t) or mid in (t.get("mids") or []) for t in chat.get("turns", []))
 
 
+def sent_chat(name: str, mid: str) -> dict | None:
+    """Find a send even after the chat ends or its recent mids list rolls over."""
+    return next((c for c in _all_chats(name) if _in_chat(c, mid) or _sent_in(c, mid)), None)
+
+
 def _queued_of(name: str, mid: str, cid: str) -> tuple[dict | None, dict | None]:
     """(chat, its queued turn with `mid`) under the chat's lock, which the caller holds; the turn None once gone."""
     chat = target(name, cid, writing=False)
@@ -3539,6 +3645,8 @@ def requeue(name: str, mid: str, text: str, cid: str = "") -> str:
                 if _sent_in(chat, mid):
                     raise Refused(f"already sent: {name} has it now, so it can't be edited")
                 raise Refused("this message is no longer queued (cancelled)")
+            if turn.get("page"):          # its words would read as his
+                raise Refused("a page wrote this message: cancel it and press the page's button again")
             new = _edited_text(text, turn.get("attachments"))
             if new == turn.get("shown", ""):
                 return "queued message unchanged"
@@ -3564,7 +3672,12 @@ def unqueue(name: str, mid: str, cid: str = "") -> str:
                         raise Refused(f"already sent: {name} has it now, so it can't be cancelled")
                     return "already cancelled"
                 chat["queued"] = [t for t in chat["queued"] if t.get("mid") != mid]
+                if pictures := turn.get("pictures"):       # a marked PDF, perhaps signed: nothing was sent, nothing stays
+                    folder = Path(pictures[0]).parent
+                    chat["cancelled_files"] = [*chat.get("cancelled_files", []), *pictures,
+                                               *(str(folder / a["name"]) for a in turn["attachments"])]
                 save(chat)
+                _remove_files(name, chat.get("cancelled_files", []))      # listed until the next reply ends (_finish)
     return "queued message cancelled"
 
 
@@ -3572,8 +3685,11 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
           comment_block: str = "", comments: list[dict] | None = None, mid: str = "", queued: bool = False,
           voice: bool = False, cid: str = "", looking=None, again: dict | None = None,
           manner: dict | None = None, surface: dict | None = None, unsure: bool = False,
-          codes: dict[int, list[tuple[str, str, bool]]] | None = None) -> tuple[dict, str]:
-    """`again`: the one-message pick of the message a Retry sends again, unless the chat has a pick now."""
+          codes: dict[int, list[tuple[str, str, bool]]] | None = None,
+          pictures: list[tuple[str, Path]] | None = None, attachment_note: str = "",
+          resent: dict | None = None, page: dict | None = None) -> tuple[dict, str]:
+    """`again`: the one-message pick of the message a Retry sends again, unless the chat has a pick now. `resent`: the
+    files that message brought (_files_of). `page`: what a page proposed (send_page_message)."""
     from . import chatmodel, deck, deck_history, manner as spoken_manner, messages, doc_comments, voices
     text = text.strip()
     chat = target(name, cid, login)
@@ -3585,12 +3701,18 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
     atts, lines = ([], "")
     if files:
         try:
-            atts, lines = messages.from_operator(name, files, "web", codes=codes)
+            atts, lines = messages.from_operator(name, files, "web", codes=codes,
+                                                 **({"pictures": pictures, "note": attachment_note} if pictures else {}))
         except ValueError as e:
             raise Refused(str(e)) from None
+    if resent:
+        lines = resent["file_lines"]
     turn = {"role": "user", "content": (text + lines).strip(), "shown": text, "ts": _now(),
             "surface": surface or dict(screens.UNKNOWN),
-            "attachments": [{k: a[k] for k in ("name", "path", "bytes")} for a in atts]}
+            **(resent or {"attachments": [{k: a[k] for k in ("name", "path", "bytes")} for a in atts],
+                          **({"file_lines": lines} if lines else {})})}
+    if pictures:                                  # beside the file; they go once answered (_finish) or cancelled
+        turn["pictures"] = [str(Path(atts[0]["rel"]).with_name(n)) for n, _ in pictures]
     if unsure:
         turn["content"] += "\n\n" + UNSURE_NOTE
     context, block = deck.looking(name, looking)
@@ -3601,6 +3723,8 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
         turn["content"] = (turn["content"] + "\n\n" + comment_block).strip()
     if comments:
         turn["comments"] = comments
+    if page:
+        turn["page"] = page
     if mid:
         turn["mid"] = mid
     if voice:
@@ -3615,13 +3739,15 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
     # A reply keeps the model it started with: a message sent for another waits for a reply of its own. A document
     # comment or a saved document (no words, no files) is never "the next message" of a one-message pick, and joins the
     # reply running, whatever its model.
+    # What he writes while it answers a page waits too: heard by that reply, his words would stand for the page's.
     comment = bool(comment_block or comments) or not (text or files)
     with _lock(cid):
         chat = load(cid)
         picked = (None if comment else chat.get("model_once") or again) or chat.get("model")
         other = (not comment and chat["state"] == "replying"
                  and chatmodel.key(picked) != chatmodel.key(chat["reply"].get("model")))
-    if queued or stopping or other:                  # #70: kept raw; edits and notices go with it when it is sent
+        behind_page = not comment and _answers_page(chat)
+    if queued or stopping or other or behind_page:                  # #70: kept raw; edits and notices go with it when it is sent
         with _lock(cid):
             chat = load(cid)
             if chat["state"] == "replying":
@@ -3639,17 +3765,19 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
                               else f"queued — {chatmodel.shown(picked)['name'] if picked else 'its own model'} answers "
                                    "it when this reply ends" if other
                               else "queued — sent when this reply ends")
-    notices = doc_comments.take_notices(name)
-    taken = {}
+    # Beside what a page proposed goes nothing of the operator's: his edits, comments and feedback wait for his message.
+    notices = [] if page else doc_comments.take_notices(name)
+    deck_notices, taken = [], {}
     try:
-        deck_notices, taken = deck_history.take_notices(name)
-        waiting = doc_comments.waiting(name, exclude=mid)
+        if not page:
+            deck_notices, taken = deck_history.take_notices(name)
+        waiting = "" if page else doc_comments.waiting(name, exclude=mid)
         with _lock(cid):                               # the relay's last save takes it too: the chat's state is the truth
             chat = load(cid)
             chat["login"] = login
             if mid:
                 chat["mids"] = ((chat.get("mids") or []) + [mid])[-MIDS_KEPT:]
-            edits, paths, deleted = _take_edits(chat)
+            edits, paths, deleted = ("", [], []) if page else _take_edits(chat)
             if edits:
                 turn["content"] = (turn["content"] + "\n\n" + edits).strip()
                 if paths:
@@ -3694,7 +3822,8 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
                 turn["model"] = picked
             if not comment:
                 chat.pop("model_once", None)
-            _take_feedback(chat, turn)
+            if not page:
+                _take_feedback(chat, turn)
             chat["turns"].append(turn)
             last_answer = max((i for i, t in enumerate(chat["turns"]) if t["role"] == "assistant"), default=-1)
             asked = [k for k in range(last_answer + 1, len(chat["turns"]))
@@ -3933,13 +4062,14 @@ def clear(name: str, cid: str) -> str:
         " · it starts fresh; what came before is under Show earlier messages"
 
 
-def parse_multipart(content_type: str, body: bytes) -> tuple[dict, list[tuple[str, bytes]]]:
+def parse_multipart(content_type: str, body: bytes, *, keep_empty: bool = False) -> tuple[dict, list[tuple[str, bytes]]]:
     """(text fields, [(file name, bytes)]) of a multipart/form-data body."""
-    fields, files, _ = multipart_parts(content_type, body)
+    fields, files, _ = multipart_parts(content_type, body, keep_empty=keep_empty)
     return fields, files
 
 
-def multipart_parts(content_type: str, body: bytes) -> tuple[dict, list[tuple[str, bytes]], dict[int, int]]:
+def multipart_parts(content_type: str, body: bytes, *, keep_empty: bool = False,
+                    ) -> tuple[dict, list[tuple[str, bytes]], dict[int, int]]:
     """Also map original file part indices to stored indices. Empty files have no stored index."""
     from email.parser import BytesParser
     from email.policy import HTTP
@@ -3952,8 +4082,8 @@ def multipart_parts(content_type: str, body: bytes) -> tuple[dict, list[tuple[st
         name = part.get_param("name", header="content-disposition")
         filename = part.get_filename()
         data = part.get_payload(decode=True) or b""
-        if filename:
-            if data:
+        if filename or (keep_empty and filename is not None):
+            if data or keep_empty:
                 indices[index] = len(files)
                 files.append((filename, data))
             index += 1

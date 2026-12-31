@@ -165,6 +165,9 @@ nav .unpair button { font-size: .8rem; color: var(--dim); width: 100%; }
          background: var(--text); color: var(--bg); padding: .55rem .9rem; border-radius: 8px; opacity: 0;
          pointer-events: none; transition: opacity .2s; }
 #toast.show { opacity: 1; }
+#page-message-heading:focus { outline: none; }          /* focused only so that neither Send nor the text is */
+#toast.show .toast-action { pointer-events: auto; }
+#toast a.toast-action { color: inherit; text-decoration: underline; }
 #toast.bad { background: #b42318; color: #fff; }        /* a dark red in both schemes: white on light red failed */
 
 @media (max-width: 720px), (pointer: coarse) and (max-height: 520px) {
@@ -1164,6 +1167,9 @@ main { container: page / inline-size; }
 .feedback-sheet::backdrop { background: #0008; }
 .feedback-sheet label { display: block; margin-bottom: .6rem; }
 .feedback-sheet textarea { width: 100%; resize: vertical; }
+#page-message-text { max-height: min(calc(18lh + .8rem + 2px), calc(var(--vvh, 100dvh) * .5)); }
+#page-message-overflow { margin: 0 0 .4rem; color: var(--text); }
+#page-message-overflow span { font-size: .85em; }
 .feedback-actions { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: .8rem; }
 .feedback-actions button { min-height: 44px; }
 .feedback-actions .primary { background: var(--accent); color: var(--bg); border-color: var(--accent); }

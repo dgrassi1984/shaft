@@ -3,7 +3,7 @@ import json
 from datetime import timedelta
 from unittest import mock
 
-from supervisor import doc_comments, feedback, outcomes, pushes, reply_links
+from supervisor import doc_comments, feedback, outcomes, page_message, pushes, reply_links
 from supervisor.tests.test_idle_exit import IsolatedCase, NOW
 
 SENT = NOW - timedelta(days=3)
@@ -37,6 +37,17 @@ class DeliveriesTest(IsolatedCase):
             ("message", "app/web", ""), ("document", "app/web", ""),
             ("message", "telegram", ""), ("document", "telegram", ""),
         ])
+
+    def test_what_a_page_quotes_is_not_the_operators_answer(self):
+        """A page's message is quoted line by line: one that repeated a delivery counted as the operator's reply."""
+        self.write(self.sup / "messages.jsonl", [message("talk.md")])
+        stamp = (SENT + timedelta(hours=1)).isoformat()
+        for content, outcome in ((page_message.block({"slug": "k", "text": BODY, "edited": False}), False),
+                                 ("> " + BODY, True)):
+            self.write(self.root / "memory/episodes/2026-11-08.jsonl", [
+                {"kind": "talk", "role": "user", "ts": stamp, "talk_id": "chat-1", "content": content}])
+            row, = outcomes.records("ember", NOW)
+            self.assertEqual(row["evidence"] == f"quote:talk:chat-1@{stamp}", outcome, row)
 
     def test_issue_6_use_source_preserves_each_evidence_kind(self):
         """Without source attribution, explicit replies, quotes, thumbs and comments lose their labels."""

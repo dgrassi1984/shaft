@@ -217,6 +217,9 @@ running. Set `--idle-hours` to change the timeout or use `--idle-hours 0` to dis
 Use one of the seeded names for `<name>`; `act` defaults to the first when the name is omitted.
 Use `act ... work <name>` to seed waiting, stuck, scheduled, delivered and open work, and an upkeep task.
 The records link to a fixture promise, document and messages, so the real Work API serves the list and details.
+Use `act ... pdf <name>` for a message with a PDF to mark on an iPhone or iPad.
+Unsent marks stay on the device and are excluded from backups. The app removes drafts older than
+30 days at launch and deletes a server's kept PDF marks when the operator unpairs or forgets it.
 Use `act ... word <name>` for a message with a Word file; `DevServer/mac-word.drive` opens it from its chip.
 Use `act ... meeting filed` to seed a transcribed meeting already filed, with voices to name.
 The fixture has work filing switched off (`SHAFT_WORK_MODEL=none`).
@@ -330,7 +333,8 @@ own snapshot leaves an out-of-process page blank).
 save panel. File preview Download writes there too. Dragging a chat attachment copies its file or fulfils its file promise
 there instead of beginning a system drag. Print writes `<slug>-print.pdf` there without opening the print panel.
 The driver's `webjs <script>` step runs script in the window's web view (a window that is not in front gives
-its page no clicks).
+its page no clicks); `webclick <x> <y>` hands the page a real click all the same. While the screen is locked the page
+sleeps: a `webjs return 1` after the click wakes it.
 `SHAFT_DEV_FRAMES=<file>` adds a line per second of frames drawn and frames late (`Shared/Support/FrameMeter.swift`).
 
 A chat that opens blank until scrolled: run `DevServer/mac-feed-blank.drive` on that seed; its `feedgeom` lines log

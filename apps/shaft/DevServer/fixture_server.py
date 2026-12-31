@@ -2196,6 +2196,30 @@ def _run(web_chat, relay) -> None:
 
 
 # -- the seed -----------------------------------------------------------------------------------------------------------
+def _pdf(path: Path) -> int:
+    """A three-page form to write on; its last page is stored turned, as scans often are."""
+    kids, objects = [], [b"<</Type/Catalog/Pages 2 0 R>>", b"", b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"]
+    for k, (title, turn) in enumerate((("Supply agreement", 0), ("Terms", 0), ("Site plan", 90)), 1):
+        lines = "".join(f"0 -28 Td (Clause {k}.{n}: an invented line to read and mark.) Tj " for n in range(1, 13))
+        text = (f"BT /F 24 Tf 60 760 Td ({title}) Tj /F 12 Tf {lines}ET 60 120 m 300 120 l S "
+                "BT /F 10 Tf 60 104 Td (Signature) Tj ET").encode()
+        objects.append(b"<</Length %d>>stream\n%s\nendstream" % (len(text), text))
+        objects.append(b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Rotate %d/Contents %d 0 R"
+                       b"/Resources<</Font<</F 3 0 R>>>>>>" % (turn, len(objects)))
+        kids.append(b"%d 0 R" % len(objects))
+    objects[1] = b"<</Type/Pages/Count %d/Kids[%s]>>" % (len(kids), b" ".join(kids))
+    data, at = b"%PDF-1.7\n", []
+    for number, body in enumerate(objects, 1):
+        at.append(len(data))
+        data += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    table = b"".join(b"%010d 00000 n \n" % offset for offset in at)
+    data += (b"xref\n0 %d\n0000000000 65535 f \n%strailer\n<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n"
+             % (len(at) + 1, table, len(at) + 1, len(data)))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return len(data)
+
+
 def _png(path: Path) -> int:
     """A real 320x200 PNG (a gradient) made with the stdlib, so the app's thumbnail has something to show."""
     import zlib
@@ -2437,7 +2461,9 @@ def seed(base: Path, web, web_chat, messages) -> None:
     # Spaces distinguish the raw sent.file identity from the URL-encoded feed key.
     files = [{"name": "totals.csv", "path": "instances/tundra/attachments/totals.csv", "bytes": 51},
              {"name": "report.md", "path": "instances/tundra/attachments/report.md", "bytes": len(report)},
-             {"name": "ci-run.png", "path": "instances/tundra/attachments/ci-run.png", "bytes": size}]
+             {"name": "ci-run.png", "path": "instances/tundra/attachments/ci-run.png", "bytes": size},
+             {"name": "agreement.pdf", "path": "instances/tundra/attachments/agreement.pdf",
+              "bytes": _pdf(inst / "tundra" / "attachments" / "agreement.pdf")}]
     # The broker logs the text with its file list appended: no client may show those paths.
     msg(ts(14), "seed from tundra m.md", "The totals, as a file:" + messages.attachment_lines(files, "path"), "tundra",
         "operator", True, attachments=files)
@@ -2697,7 +2723,7 @@ def _check_work_paths(base: Path, name: str, now: datetime, *, include_setup=Fal
     for minutes in (5, 15):
         at = now - timedelta(minutes=minutes)
         paths.append(sup / "operator-inbox" / f"{at:%Y%m%d-%H%M%S}-000000-from-{name}.md")
-    for folder in ("work", "web/thread-groups", "web/work-groups"):
+    for folder in ("work", "waits", "web/thread-groups", "web/work-groups"):
         path = sup / folder / f"{name}.json"
         paths += [path, path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}")]
         if folder != "web/thread-groups":
@@ -2725,7 +2751,7 @@ def _check_work_paths(base: Path, name: str, now: datetime, *, include_setup=Fal
 
 def _act_work(base: Path, name: str, *, now=None) -> None:
     """File example outcomes against the same ledger and message history the API reads."""
-    from supervisor import core, thread_groups, work, work_groups
+    from supervisor import core, thread_groups, waits, work, work_groups
 
     now = now or datetime.now().replace(microsecond=0)
     _check_work_paths(base, name, now)
@@ -2805,6 +2831,21 @@ def _act_work(base: Path, name: str, *, now=None) -> None:
         group = thread_groups.create(name, "Example work")
     work_groups.link(name, "promise:" + pid, group["id"], "operator")
 
+    with waits._edit(name) as data:
+        what = "Confirmation of the delivery date"
+        if not any(row["state"] == "open" and row["what"] == what for row in data["waits"].values()):
+            wid = f"wait-{data['next']}"
+            data["next"] += 1
+            stamp = waits._iso(now)
+            data["waits"][wid] = {
+                "id": wid, "what": what, "source": "mail", "person": "Morgan Example",
+                "handle": "", "talk": "from", "note": "The example report is ready to send.",
+                "state": "open", "created_at": stamp, "since": stamp, "times": 1,
+                "until": waits._iso(now + timedelta(days=1)), "event": None, "file": None,
+                "delivered_at": None, "woken_at": None, "received_at": None,
+                "ended_at": None, "ended_by": None, "why": "",
+            }
+
 
 def _word_brief(base: Path, name: str) -> dict:
     """An invented Word file among the instance's attachments, with one comment in it; its entry in a message."""
@@ -2859,17 +2900,22 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
             _write_json(path, {"error": text or "The fixture restart failed."})
         else:
             raise SystemExit("server-restart needs fail [message], missing, or nothing")
-    elif what in ("message", "word", "question", "choice", "choices"):
+    elif what in ("message", "word", "pdf", "question", "choice", "choices"):
         file = f"{datetime.now():%Y%m%d-%H%M%S-%f}-from-{name}.md"
         text = text or {"question": "Should I archive the September notes?",
                         "choice": "When should I run the October reconciliation?",
                         "choices": "Which accounts go in the weekly summary?",
-                        "word": "The brief, as a Word file:"}.get(what, "The nightly report is ready.")
+                        "word": "The brief, as a Word file:",
+                        "pdf": "The agreement to read and sign:"}.get(what, "The nightly report is ready.")
         # a message from a cycle, as the broker records one: `talk` null (no conversation), so it shows in From
-        row = {"ts": now, "from": name, "to": "operator", "kind": "message" if what in ("message", "word") else "question",
+        row = {"ts": now, "from": name, "to": "operator", "kind": "message" if what in ("message", "word", "pdf") else "question",
                "file": file, "text": text, "talk": None}
         if what == "word":                             # with a .docx that already holds a comment
             row["attachments"] = [_word_brief(base, name)]
+        elif what == "pdf":                            # three pages to mark; the last one is turned
+            path = f"instances/{name}/attachments/agreement.pdf"
+            row["attachments"] = [{"name": "agreement.pdf", "path": path, "bytes": _pdf(base / path)}]
+        if row.get("attachments"):
             row["text"] = text = text + messages.attachment_lines(row["attachments"], "path")
         if what in ("choice", "choices"):              # as send_message's choices records them (supervisor/questions.py)
             from supervisor import questions
