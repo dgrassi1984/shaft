@@ -234,21 +234,27 @@ class PageScriptTest(unittest.TestCase):
 
     @requires_node
     def test_the_script_reads_a_page_as_the_server_expects(self):
-        """Its walk on a small tree: lines, cells and white space, with nothing of scripts and styles."""
+        """Its walk on a small tree: lines, cells and white space, with nothing of scripts and styles. A span the style
+        draws as its own line ends a word: two such labels once read as one word, and their comment was never found."""
         js = """
         const text = data => ({nodeType: 3, data, length: data.length});
         const el = (tagName, ...childNodes) => ({nodeType: 1, tagName, childNodes});
+        const drawn = (display, node) => ({...node, display});
         globalThis.window = globalThis;
+        globalThis.getComputedStyle = node => ({display: node.display || 'inline'});
         globalThis.document = {body: el('BODY', el('SCRIPT', text('var x')), text('\\n  '), el('H2', text('Costs')),
           el('UL', el('LI', text(' Rent \\n is '), el('B', text(' 900')))),
           el('TABLE', el('TR', el('TH', text('A')), el('TH', text('B'))), el('TR', el('TD', text('1')), el('TD', text('2')))),
-          el('PRE', text('a  b\\n c')))};
+          el('PRE', text('a  b\\n c')),
+          el('P', drawn('block', el('SPAN', text('Paid'))), drawn('block', el('SPAN', text('monthly'))),
+             el('B', text('in')), el('I', text('line'))))};
         """ + artifacts.PLACES_JS + "\nconsole.log(JSON.stringify(shaftPlaces.read()));"
         out = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=NODE_TIMEOUT_S)
         self.assertEqual(out.returncode, 0, out.stderr)
         told = json.loads(out.stdout)
         page_places._checked(told["text"], told["marks"])
-        self.assertEqual([x for x in told["text"].split("\n") if x.strip()], ["Costs", "Rent is 900", "A\tB", "1\t2", "a  b", " c"])
+        self.assertEqual([x for x in told["text"].split("\n") if x.strip()], ["Costs", "Rent is 900", "A\tB", "1\t2", "a  b", " c",
+                                                                          "Paid", "monthly", "inline"])
         page = comment_place.shown_page(told["text"], [tuple(m) for m in told["marks"]])
         self.assertEqual([o[0] for o in page.over][:4], ["h2", "li1", "table", "tr"])
 

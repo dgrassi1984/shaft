@@ -186,7 +186,7 @@ class ArtifactsTest(unittest.TestCase):
         self.assertEqual((page["title"], page["source"], page["kind"], page["version"]),
                          ("Three books", "index.md", "page", listed["version"]))
         self.assertTrue(page["html"].startswith('<!doctype html><meta http-equiv="Content-Security-Policy"'))
-        self.assertEqual(page["html"].count("<script"), 2)                  # the supervisor's own
+        self.assertEqual(page["html"].count("<script"), 3)                  # the supervisor's own
         digest = hashlib.sha256(b"index.md\0" + (d / "index.md").read_bytes()).hexdigest()[:16]
         self.assertEqual(page["version"], digest)
         self.assertLess(page["html"].index(artifacts.PRINT_CSS), page["html"].index(artifacts.TEXT_CSS))
@@ -237,7 +237,7 @@ class ArtifactsTest(unittest.TestCase):
         data = re.search(r"window\.SHAFT_DATA=(.*?);window\.SHAFT_ARTIFACT=", doc)[1]
         self.assertNotIn("<", data)
         self.assertEqual(json.loads(data)["note"], "</script><script>alert(1)</script>")
-        self.assertEqual(doc.count("</script>"), 5)        # the head's four and lib.js's: nothing the data opened
+        self.assertEqual(doc.count("</script>"), 6)        # the head's five and lib.js's: nothing the data opened
 
     def test_print_defaults_precede_the_pages_rules_without_changing_the_version(self):
         source = '<html><head><style>@media print{body{color:green}}</style></head><body>Board</body></html>'

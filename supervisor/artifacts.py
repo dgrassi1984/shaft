@@ -197,6 +197,8 @@ PLACES_JS = r"""(() => {
     const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TEXTAREA', 'SELECT', 'TITLE', 'DESC', 'METADATA']);
     const BLOCK = new Set(('P DIV SECTION ARTICLE HEADER FOOTER MAIN NAV ASIDE UL OL LI DL DT DD H1 H2 H3 H4 H5 H6 PRE TR ' +
         'BLOCKQUOTE BR FIGURE FIGCAPTION TABLE CAPTION DETAILS SUMMARY HR FORM FIELDSET LEGEND BUTTON TEXT').split(' '));
+    const CELLS = new Set(['TD', 'TH', 'THEAD', 'TBODY', 'TFOOT', 'BODY']);
+    const LINES = /^(block|flex|grid|flow-root|list-item)$/;
     const MAX = 400000;                 // a request holds a megabyte
     const white = c => c === ' ' || c === '\n' || c === '\t' || c === '\r' || c === '\f';
 
@@ -219,7 +221,8 @@ PLACES_JS = r"""(() => {
             }
             const tag = node.nodeType === 1 ? node.tagName.toUpperCase() : '';
             if (!tag || SKIP.has(tag)) return;
-            const block = BLOCK.has(tag), list = tag === 'UL' || tag === 'OL';
+            // A span the page draws as a line of its own ends a word, as it does in the selection's text
+            const block = BLOCK.has(tag) || (!CELLS.has(tag) && LINES.test(getComputedStyle(node).display)), list = tag === 'UL' || tag === 'OL';
             if (list) depth++;
             if (block) line(/^H[1-6]$/.test(tag) ? tag.toLowerCase() : tag === 'LI' ? 'li' + Math.max(1, depth)
                 : tag === 'TR' ? (table ? 'table' : 'tr') : 'p');
