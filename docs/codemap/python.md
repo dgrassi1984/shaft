@@ -116,7 +116,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/httpserver.py` | `LocalServer`, `SerialLocalServer` | — |
 | `supervisor/idle.py` | — | `path`, `rows`, `record`, `revoke`, `standing`, `exits`, `stats_lines` |
 | `supervisor/install.py` | `StepFailed` | `run` |
-| `supervisor/jobs.py` | — | `entry`, `jobs_off`, `set_jobs_off`, `uncommitted`, `declared`, `report_problems`, `interval`, `due`, `mark_fixed`, `run`, `request_wake`, `take_wake`, `pending_wakes`, `quiet_jobs`, `inbox_can_wake`, `results_since`, `tick`, `listing`, `describe` |
+| `supervisor/jobs.py` | — | `entry`, `jobs_off`, `set_jobs_off`, `uncommitted`, `declared`, `report_problems`, `interval`, `due`, `mark_fixed`, `run`, `request_wake`, `take_wake`, `drop_wake`, `pending_wakes`, `quiet_jobs`, `inbox_can_wake`, `results_since`, `tick`, `listing`, `describe` |
 | `supervisor/jsonl.py` | — | `jsonl_lines`, `append`, `append_locked`, `rows` |
 | `supervisor/judge.py` | `JudgeError`, `NoJudgeLeft` | `spoken`, `same_model`, `pick`, `independence`, `rotation`, `unavailable`, `available`, `ask`, `second_available`, `normalize_anticipated`, `ask_second` |
 | `supervisor/judge_probe.py` | — | `records`, `plant`, `plant_missed`, `run`, `prepare`, `line` |
@@ -168,6 +168,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/page_seen.py` | `Missing` | `record_import`, `forget_import`, `imported`, `openings`, `baseline`, `changed`, `listing`, `mark`, `operator_saved`, `forget` |
 | `supervisor/panel.py` | — | `cached`, `jsonl`, `judge_usd`, `codex_rate`, `claude_rate`, `costs`, `judgments`, `traits`, `template_merges`, `journal_heading`, `instance_detail`, `probation_events`, `changes`, `trials`, `trial_progress`, `battery_status`, `evals`, `surprise_summary`, `log_tail`, `services_detail`, `scheduled_runs`, `extras`, `pause_alert`, `provider_alerts`, `alerts`, `model_down_problem`, `log_alert_id`, `transcripts`, `transcript_summary`, `transcript_lines`, `dismissed`, `dismiss` |
 | `supervisor/perturbation.py` | — | `enabled_path`, `check`, `request`, `chat`, `detection`, `run`, `adapter_swap`, `scores` |
+| `supervisor/photo_location.py` | — | `without_location` |
 | `supervisor/pinned_cards.py` | `Refused` | `store_lock`, `pin`, `close`, `reopen`, `to_artifact`, `active`, `closed`, `close_all`, `public`, `prompt_block` |
 | `supervisor/planbridge.py` | — | `relay`, `serve`, `main` |
 | `supervisor/planchannel.py` | `ChannelFailure`, `ChannelClosed`, `ChannelSecurity`, `ProviderState`, `Step`, `Channel` | `provider`, `prefix`, `serves`, `efforts`, `models`, `channel_for`, `label`, `backend_label`, `fallback_model`, `sees_images`, `vendor`, `unprefix`, `outage`, `rate_limit`, `weekly_cap_reason`, `saved_rate`, `report_failure`, `report_success`, `save_rate`, `asked_mark` |
@@ -468,6 +469,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_pause_notice.py` | `PauseNoticeTest` | — |
 | `supervisor/tests/test_people_models.py` | `PeopleModelsTest` | — |
 | `supervisor/tests/test_personality.py` | `LayerWriterTest`, `CorePaceTest` | — |
+| `supervisor/tests/test_photo_location.py` | `PhotoLocationTest` | `tiff`, `clean_tiff`, `tiff_with_strip`, `app1`, `jpeg`, `png_chunk`, `webp_chunk`, `webp`, `box`, `heif` |
 | `supervisor/tests/test_pinned_cards.py` | `BrokerToolContractTest`, `PinnedCardsTest` | — |
 | `supervisor/tests/test_place_reminders.py` | `PlaceRemindersTest` | `now_iso` |
 | `supervisor/tests/test_planbridge.py` | `BridgeTest` | `require_sockets` |
@@ -563,7 +565,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_use_regrade.py` | `UseRegradeTest`, `UncappedTest` | `call` |
 | `supervisor/tests/test_ux_log.py` | `UXLogTest`, `UXReportTest` | `event`, `batch` |
 | `supervisor/tests/test_version.py` | `VersionTest`, `RecordRaceTest` | `done` |
-| `supervisor/tests/test_vision.py` | `FakeModels`, `Case`, `CapabilityTest`, `PrepareTest`, `DescribeTest`, `ReplayAttachmentsTest`, `JudgeNoteTest`, `TemplateTest`, `AnswerEndToEndTest` | `png`, `image_part` |
+| `supervisor/tests/test_vision.py` | `FakeModels`, `Case`, `CapabilityTest`, `PrepareTest`, `CropTest`, `DescribeTest`, `ReplayAttachmentsTest`, `JudgeNoteTest`, `TemplateTest`, `AnswerEndToEndTest` | `png_chunk`, `png`, `image_part` |
 | `supervisor/tests/test_voice_api.py` | `InterruptedWarmReplyTest`, `VoiceApiTest`, `SpokenTurnJudgeTest`, `CoworkIdleTest` | `untimed`, `event` |
 | `supervisor/tests/test_voice_position.py` | `PositionTest`, `VoicePositionStreamTest`, `ChangedWarmRunnerTest` | `report` |
 | `supervisor/tests/test_voice_session.py` | `WarmFixture`, `WarmRunTest`, `FakeAgentLifetimeTest`, `WarmTargetsTest`, `TypedPreparationTest`, `VoiceApiSessionTest`, `StoppedWarmTurnTest`, `DeleteAndUpdateTest`, `UpdateEndsWarmTest` | `alive`, `wait_for` |
@@ -572,6 +574,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_voice_turn_template.py` | `VoiceTurnTest`, `VoiceConfigTest` | — |
 | `supervisor/tests/test_voices.py` | `VoicesTest` | `voice` |
 | `supervisor/tests/test_waiting.py` | `WaitingTest` | — |
+| `supervisor/tests/test_waits.py` | `WaitCase`, `EventTest`, `DeadlineTest`, `ConversationsTest`, `DeliveryTest`, `RecordTest`, `ToolTest` | — |
 | `supervisor/tests/test_wake_gate.py` | `GateTest`, `FactsTest`, `StateCase`, `RecordTest`, `EventWakeTest`, `CycleClockTest`, `ServeTest`, `PauseDeadlineTest`, `StderrTest` | `nothing` |
 | `supervisor/tests/test_wakereasons.py` | `WakeReasonsTest` | — |
 | `supervisor/tests/test_watch.py` | `FakeGoogle`, `WatchCase`, `MailWatchTest`, `CalendarWatchTest`, `OptInTest`, `FailureTest`, `TickTest`, `KeysTest`, `ChatWatchTest` | `message` |
@@ -653,11 +656,12 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/ux_log.py` | — | `valid_row`, `append`, `read`, `clear` |
 | `supervisor/ux_report.py` | — | `summarize`, `format_report` |
 | `supervisor/version.py` | — | `supervisor_commit`, `shown_commit`, `changelog`, `commit_describe`, `service_version`, `record_service`, `service`, `instance`, `describe` |
-| `supervisor/vision.py` | `VisionError` | `sees_images`, `sees_images_or_no`, `sniff`, `prepare_bytes`, `attachment_preview`, `data_url`, `split_data_url`, `count`, `prepare`, `without_images` |
+| `supervisor/vision.py` | `VisionError` | `sees_images`, `sees_images_or_no`, `sniff`, `validate_zone`, `prepare_bytes`, `attachment_preview`, `data_url`, `split_data_url`, `count`, `prepare`, `without_images` |
 | `supervisor/voices.py` | `Refused` | `report`, `available`, `get`, `assign`, `clear`, `speed`, `set_speed`, `set_emotion`, `emotion`, `set_hears_manner`, `hears_manner`, `tones_wanted`, `said_as`, `self_settings`, `change_self_setting`, `propose`, `proposals`, `decide` |
 | `supervisor/waiting.py` | — | `ignore_items`, `ignore`, `items`, `count_items`, `counts` |
+| `supervisor/waits.py` | `Refused`, `Missing`, `Source` | `now_at`, `path`, `rows`, `listing`, `record`, `close`, `command`, `wrote`, `fits`, `take`, `off`, `sweep`, `already`, `summary` |
 | `supervisor/wakereasons.py` | — | `reasons`, `due`, `mark` |
-| `supervisor/watch.py` | — | `on_off`, `mode`, `meeting_ready`, `run_pass`, `busy`, `tick` |
+| `supervisor/watch.py` | — | `on_off`, `mode`, `wait_warning`, `wait_sources`, `meeting_ready`, `told`, `run_pass`, `busy`, `tick` |
 | `supervisor/watchdog.py` | — | `heartbeat`, `check`, `catch_up` |
 | `supervisor/web.py` | `MailboxUnpaired`, `Request`, `Response`, `DocStale`, `DocRefused`, `Handler` | `allowed_logins`, `tailnet_hosts`, `record_hosts`, `allowed_hosts`, `local_hosts`, `url`, `new_pairing`, `add_device`, `devices`, `unpair`, `mailbox_key`, `mailbox_send`, `set_mailbox`, `device_from_cookie`, `paired_device`, `csrf_token`, `overview`, `respond`, `feedback_action`, `save_doc`, `autosave_doc`, `restore_doc`, `suggestion_action`, `delete_doc`, `comment_action`, `activity`, `attachment_path`, `serve`, `restart`, `command` |
 | `supervisor/web_actions.py` | `Refused` | `pause_resume`, `run`, `page_wait`, `server_limit`, `post_attrs`, `button`, `instance_buttons`, `message_forms`, `tool_switches`, `alert_line`, `tool_row`, `saved_row`, `alert_buttons`, `service_buttons`, `guarded`, `autonomy_button` |
