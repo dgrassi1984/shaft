@@ -354,6 +354,7 @@ struct InstanceKeySheet: View {
         #if os(macOS)
         .frame(minWidth: 460, idealWidth: 520, minHeight: 360, idealHeight: 420)
         #endif
+        .staysThroughQuit()
     }
 
     /// A grouped form draws a field's title on the Mac only: on iOS the placeholder alone would look like a value.

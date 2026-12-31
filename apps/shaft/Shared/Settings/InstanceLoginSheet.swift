@@ -21,6 +21,7 @@ struct InstanceLoginSheet: View {
                 loginPage
             }
         }
+        .staysThroughQuit()
         .onDisappear { form.clearSecret() }
     }
 
