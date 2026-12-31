@@ -46,6 +46,15 @@ class MessageRecallTest(unittest.TestCase):
         self.assertIn("cone six", line)
         self.assertLess(len(line), 520)
 
+    def test_every_piece_of_what_a_page_wrote_says_so(self):
+        """Only the first piece held the line that says it: the others read as the operator's own words."""
+        said = (memory.PAGE_WROTE + "notes/artifacts/kettles/, read the message it proposed and sent it to you.]\n"
+                + "\n".join(["> Orchard talk. " * 5] * 60 + ["> The kiln fires at cone six."]))
+        self.said(("user", said), ("user", "The kiln is mine."))
+        labels = [label for label, _ in memory.corpus(self.root) if label.startswith("conversation")]
+        self.assertGreater(len(labels), 3)
+        self.assertEqual([("a page of mine" in label) for label in labels], [True] * (len(labels) - 1) + [False])
+
     def test_pieces_lose_nothing_and_a_short_message_is_one(self):
         self.assertEqual(memory._pieces("short\n\nmessage"), ["short\n\nmessage"])
         for text in ("word " * 3000, "x" * 5000, "First.\n\n" + "a b " * 900 + "\n\nLast."):
