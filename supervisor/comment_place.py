@@ -68,6 +68,7 @@ class Change(NamedTuple):
     """What became of one version in the next, worked out once for all the comments on them."""
     blocks: list
     marks: list                    # the landmarks: tokens of the old page whose word is there once in both
+    same: bool                     # the same words in the same lines, under the same ones
 
 
 def page(markdown: str) -> Page:
@@ -379,7 +380,8 @@ def blocks(old: Page, new: Page) -> list[Block]:
 
 
 def compare(old: Page, new: Page) -> Change:
-    return Change(blocks(old, new), sorted(i for w, i in old.where.items() if w[0].isalnum() and w in new.where))
+    return Change(blocks(old, new), sorted(i for w, i in old.where.items() if w[0].isalnum() and w in new.where),
+                  old.words == new.words and old.lines == new.lines and old.over == new.over)
 
 
 def _marks_only(words: list) -> bool:
@@ -580,7 +582,7 @@ def follow(at: Span | None, pages: list[Page], anchor: dict, diff=compare) -> Sp
         if old is new:
             continue
         change = diff(old, new)
-        if len(change.blocks) == 1 and change.blocks[0].kept:      # the same words, drawn otherwise
+        if change.same:
             continue
         if not new.words:
             at = None
