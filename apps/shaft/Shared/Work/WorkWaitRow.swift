@@ -58,7 +58,7 @@ struct WorkWaitRow: View {
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(Color.textPrimary)
             HStack(spacing: Design.Space.s8) {
-                Image(systemName: wait.source == "mail" ? "envelope" : "bubble.left")
+                Image(systemName: ["mail": "envelope", "drive": "doc.text"][wait.source] ?? "bubble.left")
                     .accessibilityHidden(true)
                 if !wait.person.isEmpty { Text(wait.person) }
                 if wait.due <= now {
