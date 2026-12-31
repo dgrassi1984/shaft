@@ -57,6 +57,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/cloudllm.py` | `CloudError` | `fallback_label`, `custom_price`, `daily_cap`, `billed`, `usd`, `prompt_size`, `spent_today`, `to_anthropic`, `claude_thinking`, `from_anthropic`, `complete`, `openrouter_reasoning`, `decide`, `openrouter_stream`, `custom_stream`, `as_sse`, `efforts` |
 | `supervisor/coder.py` | `CoderError` | `spent_today`, `write`, `check_targets`, `test_in_scratch`, `delegate` |
 | `supervisor/codexcli.py` | `CodexFailure`, `CodexClosed`, `CodexSecurity`, `Channel`, `LoginStopped` | `serves`, `find_bin`, `bin_source`, `bin_error`, `login_env`, `models`, `rate_limit`, `outage`, `report_failure`, `report_success`, `device_login`, `efforts` |
+| `supervisor/comment_place.py` | `Page`, `Span`, `Block`, `Change` | `page`, `find`, `blocks`, `compare`, `step`, `moved`, `follow`, `shown` |
 | `supervisor/commitments.py` | — | `operator_inbox`, `recorded`, `ledger`, `operator_message`, `coming_due`, `overdue_reminders`, `source_episodes`, `verify`, `section`, `report`, `broken_notice`, `tell_broken` |
 | `supervisor/compression.py` | — | `score`, `probes`, `assay`, `report` |
 | `supervisor/consult.py` | `ConsultError` | `daily_cap`, `spent_today`, `editing_lock`, `menu`, `worst_price`, `envelope`, `complete` |
@@ -81,9 +82,9 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/dictate_worker.py` | — | `one_pass`, `decode`, `main` |
 | `supervisor/dictation.py` | `Refused` | `hints`, `check_clip`, `warm`, `was_unsure`, `transcribe` |
 | `supervisor/display_names.py` | — | `names`, `set_title` |
-| `supervisor/doc_comments.py` | `Refused`, `Stale` | `is_artifact`, `where`, `copy_path`, `take_suggestions`, `word_diff`, `shown_suggestions`, `accepted_text`, `decision_lock`, `decide`, `add_thread`, `add_suggestions`, `decide_operator_suggestion`, `reply`, `delivered`, `edit`, `delete`, `mark_sent`, `set_state`, `close_threads`, `take_notices`, `put_back_notices`, `threads`, `waiting`, `revisions`, `open_counts`, `get_post`, `word_target`, `block`, `parse_answer`, `copy_text`, `sync_copy` |
+| `supervisor/doc_comments.py` | `Refused`, `Stale` | `is_artifact`, `where`, `copy_path`, `take_suggestions`, `word_diff`, `shown_suggestions`, `accepted_text`, `decision_lock`, `decide`, `add_thread`, `add_suggestions`, `decide_operator_suggestion`, `reply`, `delivered`, `edit`, `delete`, `mark_sent`, `set_state`, `close_threads`, `placed`, `follow`, `follow_soon`, `settle`, `shown_place`, `shown_threads`, `take_notices`, `put_back_notices`, `threads`, `waiting`, `revisions`, `open_counts`, `get_post`, `word_target`, `block`, `parse_answer`, `copy_text`, `sync_copy` |
 | `supervisor/doc_favorites.py` | `Missing` | `favorites`, `set_favorite`, `forget` |
-| `supervisor/doc_history.py` | — | `lock`, `record`, `record_best_effort`, `observe`, `versions`, `version`, `deliver_cycle` |
+| `supervisor/doc_history.py` | — | `lock`, `record`, `trim`, `rows`, `text`, `record_best_effort`, `follow_comments`, `observe`, `versions`, `version`, `deliver_cycle` |
 | `supervisor/docexport.py` | `ConversionError` | `docx` |
 | `supervisor/docs.py` | `Refused`, `Missing` | `folder`, `sha`, `merge3`, `read`, `sharing_source`, `raw`, `shown_title`, `rename`, `forget_title`, `digest`, `listing`, `snapshot`, `changed`, `write`, `remove`, `command` |
 | `supervisor/docs_card.py` | `Unknown` | `card_text`, `propose`, `of_message`, `apply`, `decline`, `said`, `told`, `shown` |
@@ -292,6 +293,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_coder_providers.py` | `Loopback`, `Case`, `OpenAIToolsTest`, `CodexTest`, `CredentialTest` | `openai_reply` |
 | `supervisor/tests/test_codex_wiring.py` | `Case`, `BrokerTest`, `ModelsTest`, `AccountingTest`, `CLITest` | `reply`, `iter_stream` |
 | `supervisor/tests/test_codexcli.py` | `CodexDiscoveryTest`, `CodexLogRetentionTest`, `RateLimitsTest`, `ChannelTest` | `body`, `assistant` |
+| `supervisor/tests/test_comment_place.py` | `FollowTest`, `StoredTest`, `UnchangedTest` | `anchor`, `follow` |
 | `supervisor/tests/test_comments_js.py` | `CommentsJsTest` | — |
 | `supervisor/tests/test_commit.py` | `CommitStateTest`, `IgnoredFileTest`, `ConfigMergeTest`, `HistoryToolTest`, `RecordToolTest`, `UpdateCase`, `UpdateNoteTest`, `QueuedUpdateTest`, `LateUpdateTest`, `UpdateSharedFailureTest`, `UpdateKeepsUncommittedWorkTest` | `git` |
 | `supervisor/tests/test_commitments.py` | `CommitmentsTest` | `episode` |
@@ -664,7 +666,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/web_experiments.py` | — | `has_results`, `cards` |
 | `supervisor/web_google.py` | — | `setup`, `route` |
 | `supervisor/web_icons.py` | — | `png`, `launch_png`, `main` |
-| `supervisor/web_md.py` | — | `esc`, `render`, `linkify`, `inline`, `points`, `plain`, `first_line`, `plain_lines`, `footnotes`, `fenced` |
+| `supervisor/web_md.py` | — | `esc`, `render`, `linkify`, `inline`, `points`, `plain`, `first_line`, `plain_lines`, `anchor_text`, `footnotes`, `fenced` |
 | `supervisor/web_pages.py` | `Html` | `esc`, `h`, `join`, `etag`, `icon`, `page`, `thread_rows`, `page_dot`, `pinned_rows`, `rail`, `heartbeat_rows`, `nav`, `changelog_body`, `pagebar`, `message_page`, `manifest`, `service_worker`, `offline_page`, `unpaired_page`, `pair_page`, `state_class`, `instance_card`, `message_line`, `overview`, `overview_page` |
 | `supervisor/web_seen.py` | — | `shared_mark`, `seen`, `seen_until`, `unread_feeds`, `unread_items`, `conversation_chats`, `unread_conversations`, `unread`, `badge`, `forget` |
 | `supervisor/web_settings.py` | — | `listing`, `run`, `status`, `page_body` |
