@@ -32,8 +32,8 @@ struct PageMessageSheet: View {
     @Bindable var draft: PageMessageDraft
     let instance: String
     let readState: @MainActor () async -> Void
-    let cancel: () -> Void
-    let send: (String) -> Void
+    let cancel: @MainActor () -> Void
+    let send: @MainActor (String) -> Void
     @FocusState private var focused: Bool
 
     private var title: String { String(localized: "Send to \(instance)?", table: "PageMessage") }
