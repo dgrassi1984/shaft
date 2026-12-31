@@ -29,7 +29,7 @@ public struct TextChanges {
         self.new = new as NSString
         for lines in Self.runs(Self.lines(self.old), Self.lines(Array(new.utf16)), at: 0) {
             let before = Self.words(Array(lines.before.joined())), after = Self.words(Array(lines.after.joined()))
-            changes += Self.runs(before, after, at: lines.at).flatMap(Self.byLine).flatMap(Self.changes)
+            changes += Self.runs(before, after, at: lines.at).flatMap(Self.changes)
         }
     }
 
@@ -239,59 +239,121 @@ public struct TextChanges {
     /// Also a character of two units, an emoji: no space and no sign.
     private static func speaks(_ unit: UInt16) -> Bool { isLetter(unit) || UTF16.isSurrogate(unit) }
 
-    /// A run of several lines in which nothing is the same, or too much to compare: line by line, as they come, so that a
-    /// caret stays about where it was.
+    /// Line by line, as they come, so that a caret stays about where it was; then the lines one has more than the other.
     private static func byLine(_ run: Run) -> [Run] {
         let before = lines(Array(run.before.joined())), after = lines(Array(run.after.joined()))
         guard before.count > 1, after.count > 1 else { return [run] }
         var found: [Run] = [], at = run.at
         for (one, other) in zip(before, after) {
-            found += runs(words(Array(one)), words(Array(other)), at: at)
-            at += one.count
+            let one = words(Array(one)), other = words(Array(other))
+            found.append(Run(before: one[...], after: other[...], at: at))
+            at += one.reduce(0) { $0 + $1.count }
         }
         let paired = min(before.count, after.count)
         if before.count != after.count { found.append(Run(before: before[paired...], after: after[paired...], at: at)) }
         return found
     }
 
-    /// What a run changes: without the parts both begin and end with, and of the words there that are only touched up,
-    /// without their letters that stay.
-    private static func changes(_ run: Run) -> [Change] {
+    /// Without the parts both begin and end with.
+    private static func replaced(_ run: Run) -> Change? {
         var before = run.before, after = run.after, at = run.at
-        var first: [Change] = [], last: [Change] = []
-        while let one = before.first, let other = after.first {
-            if one != other {
-                guard let change = touchedUp(one, other, at: at) else { break }
-                first.append(change)
-            }
+        while let one = before.first, one == after.first {
             at += one.count
             before.removeFirst()
             after.removeFirst()
         }
-        var end = at + before.reduce(0) { $0 + $1.count }
-        while let one = before.last, let other = after.last {
-            if one != other {
-                guard let change = touchedUp(one, other, at: end - one.count) else { break }
-                last.append(change)
-            }
-            end -= one.count
+        while let one = before.last, one == after.last {
             before.removeLast()
             after.removeLast()
         }
-        if !before.isEmpty || !after.isEmpty {
-            first.append(Change(range: NSRange(location: at, length: end - at),
-                                text: String(decoding: Array(after.joined()), as: UTF16.self), word: nil))
-        }
-        return first + last.reversed()
+        guard !before.isEmpty || !after.isEmpty else { return nil }
+        return Change(range: NSRange(location: at, length: before.reduce(0) { $0 + $1.count }), text: text(after), word: nil)
     }
 
-    /// A word in place of another that is much the same.
-    private static func touchedUp(_ one: Part, _ other: Part, at: Int) -> Change? {
-        guard one.contains(where: isLetter), other.contains(where: isLetter) else { return nil }
-        let head = zip(one, other).prefix { $0 == $1 }.count
-        let tail = min(zip(one.reversed(), other.reversed()).prefix { $0 == $1 }.count, min(one.count, other.count) - head)
-        guard (head + tail) * 2 >= max(one.count, other.count) else { return nil }
-        return Change(range: NSRange(location: at + head, length: one.count - head - tail),
-                      text: String(decoding: other.dropFirst(head).dropLast(tail), as: UTF16.self), word: at..<(at + one.count))
+    /// What a run changes: its words that are only touched up keep their letters, wherever they went, and what is between
+    /// two of these is replaced line by line. With too much to compare each line is compared with the one in its place.
+    private static func changes(_ run: Run) -> [Change] {
+        let before = Array(run.before), after = Array(run.after)
+        guard before.count * after.count <= 250_000 else {
+            let each = byLine(run)
+            guard each.count > 1 else { return [replaced(run)].compactMap { $0 } }
+            return each.flatMap { runs(Array($0.before), Array($0.after), at: $0.at) }.flatMap(changes)
+        }
+        var changes: [Change] = [], i = 0, j = 0, at = run.at
+        func between(_ a: Int, _ b: Int) {
+            guard i < a || j < b else { return }
+            changes += byLine(Run(before: before[i..<a], after: after[j..<b], at: at)).compactMap(replaced)
+            at += before[i..<a].reduce(0) { $0 + $1.count }
+        }
+        for pair in alike(before, after) {
+            between(pair.before.lowerBound, pair.after.lowerBound)
+            let one = before[pair.before.lowerBound], other = after[pair.after.lowerBound]
+            if pair.after.count > 1 {
+                changes.append(Change(range: NSRange(location: at + other.count, length: 0), text: text(after[pair.after].dropFirst().dropLast()),
+                                      word: at..<(at + one.count)))
+            } else if pair.before.count > 1 {
+                let gone = before[pair.before].dropFirst().dropLast().reduce(0) { $0 + $1.count }
+                changes.append(Change(range: NSRange(location: at + one.count, length: gone), text: "", word: nil))
+            } else if one != other {
+                let (head, tail) = shared(one, other)
+                changes.append(Change(range: NSRange(location: at + head, length: one.count - head - tail),
+                                      text: text([other.dropFirst(head).dropLast(tail)]), word: at..<(at + one.count)))
+            }
+            at += before[pair.before].reduce(0) { $0 + $1.count }
+            (i, j) = (pair.before.upperBound, pair.after.upperBound)
+        }
+        between(before.count, after.count)
+        return changes
     }
+
+    /// The words of the one that are words of the other, touched up, split in two or put together: in order, and of all the
+    /// ways to pair them the one that keeps the most.
+    private static func alike(_ old: [Part], _ new: [Part]) -> [(before: Range<Int>, after: Range<Int>)] {
+        let width = new.count + 1
+        guard !old.isEmpty, !new.isEmpty else { return [] }
+        let spoken = new.map { $0.contains(where: isLetter) }
+        // What is kept at best from here on, and with what step.
+        var best = [Int](repeating: 0, count: (old.count + 1) * width), step = [(Int, Int)](repeating: (0, 0), count: best.count)
+        /// How many parts of `parts`, from `n`, are `word` with something put in it.
+        func split(_ word: Part, _ parts: [Part], _ n: Int) -> Int? {
+            guard parts[n].count < word.count, word.starts(with: parts[n]) else { return nil }
+            let rest = word.dropFirst(parts[n].count)
+            return (3...5).first { n + $0 <= parts.count && parts[n + $0 - 1] == rest }
+        }
+        for i in old.indices.reversed() {
+            let one = old[i], speaks = one.contains(where: isLetter)
+            for j in new.indices.reversed() {
+                let here = i * width + j
+                func take(_ kept: Int, _ a: Int, _ b: Int) {
+                    let all = kept + best[here + a * width + b]
+                    if all > best[here] { (best[here], step[here]) = (all, (a, b)) }
+                }
+                take(0, 1, 0)
+                take(0, 0, 1)
+                guard speaks, spoken[j] else { continue }
+                let (head, tail) = shared(one, new[j]), longer = max(one.count, new[j].count)
+                if (head + tail) * 2 >= longer { take((head + tail) * 2 - longer + 1, 1, 1) }
+                if let parts = split(one, new, j) { take(one.count, 1, parts) }
+                if let parts = split(new[j], old, i) { take(new[j].count, parts, 1) }
+            }
+        }
+        var pairs: [(before: Range<Int>, after: Range<Int>)] = [], i = 0, j = 0
+        while i < old.count, j < new.count, best[i * width + j] > 0 {
+            let (a, b) = step[i * width + j]
+            if a > 0, b > 0 { pairs.append((i..<(i + a), j..<(j + b))) }
+            (i, j) = (i + a, j + b)
+        }
+        return pairs
+    }
+
+    /// How much of two words is the same at their beginning, and at their end after that.
+    private static func shared(_ one: Part, _ other: Part) -> (head: Int, tail: Int) {
+        let most = min(one.count, other.count)
+        var head = 0, tail = 0
+        while head < most, one[one.startIndex + head] == other[other.startIndex + head] { head += 1 }
+        while tail < most - head, one[one.endIndex - 1 - tail] == other[other.endIndex - 1 - tail] { tail += 1 }
+        return (head, tail)
+    }
+
+    private static func text(_ parts: some Sequence<Part>) -> String { String(decoding: Array(parts.joined()), as: UTF16.self) }
 }

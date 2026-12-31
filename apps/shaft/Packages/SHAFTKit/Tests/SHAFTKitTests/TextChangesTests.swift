@@ -142,6 +142,19 @@ struct TextChangesTests {
         #expect(selected("cafe", "cafe", "cafe\u{301} now") == "cafe\u{301}")
     }
 
+    /// The bugs a third look found: a word that was split sent the caret back into it, and one much like the selected word,
+    /// put in before it, was selected instead.
+    @Test func ofSeveralWordsTheOneMostAlikeIsIt() {
+        #expect(TextChanges(from: "cannot", to: "can not").moved(6) == 7)
+        #expect(TextChanges(from: "he cannot go", to: "she can not go").moved(9) == 11)
+        #expect(TextChanges(from: "cat", to: "ca\u{1F642}t").moved(3) == 5)
+        #expect(TextChanges(from: "can not", to: "cannot").moved(5) == 4)
+        #expect(selected("cannot", "cannot", "can not") == "can not")
+        #expect(selected("cafe", "cafe", "cake cafe\u{301}") == "cafe\u{301}")
+        #expect(selected("cafe", "cafe", "cafe\u{301} cake") == "cafe\u{301}")
+        #expect(selected("cafe", "a cafe here", "the cake or cafe\u{301} there") == "cafe\u{301}")
+    }
+
     /// Whatever is changed around and in it, a selection begins and ends with words that were in it, all that are left.
     @Test func manyRandomSelections() {
         for round in 0..<4000 {
@@ -153,7 +166,7 @@ struct TextChangesTests {
             let spaces = [" ", " ", " ", "\n", "\n\n", ", "]
             let words = (0..<Int.random(in: 1...30)).map { _ in (word: word(), space: spaces.randomElement()!) }
             let first = Int.random(in: 0..<words.count), last = Int.random(in: first..<words.count)
-            var old = "", new = "", start = 0, end = 0, left: [String] = []
+            var old = "", new = "", start = 0, end = 0, left: [(was: String, now: String)] = []
             for (n, item) in words.enumerated() {
                 if n == first { start = old.utf16.count }
                 old += item.word
@@ -161,20 +174,21 @@ struct TextChangesTests {
                 old += item.space
                 for _ in 0..<[0, 0, 0, 1, 2].randomElement()! { new += word() + spaces.randomElement()! }
                 if Int.random(in: 0..<5) > 0 {
-                    new += item.word + (Int.random(in: 0..<8) == 0 ? spaces.randomElement()! : item.space)
-                    if (first...last).contains(n) { left.append(item.word) }
+                    let now = item.word + (Int.random(in: 0..<8) == 0 ? "\u{301}" : "")      // touched up
+                    new += now + (Int.random(in: 0..<8) == 0 ? spaces.randomElement()! : item.space)
+                    if (first...last).contains(n) { left.append((item.word, now)) }
                 }
             }
             let changes = TextChanges(from: old, to: new)
             if let word = left.randomElement() {                // a caret in a word that stays keeps its letter
                 let within = Int.random(in: 1..<7)
-                #expect(changes.moved((old as NSString).range(of: word).location + within) == (new as NSString).range(of: word).location + within)
+                #expect(changes.moved((old as NSString).range(of: word.was).location + within) == (new as NSString).range(of: word.now).location + within)
             }
             let range = changes.moved(NSRange(location: start, length: end - start))
             let edges = CharacterSet(charactersIn: " ,\n")               // what was between two of them may stay
             let got = (new as NSString).substring(with: range).trimmingCharacters(in: edges)
             let whole = left.isEmpty ? "" : (new as NSString).substring(with: NSUnionRange(
-                (new as NSString).range(of: left.first!), (new as NSString).range(of: left.last!)))
+                (new as NSString).range(of: left.first!.now), (new as NSString).range(of: left.last!.now)))
             if left.isEmpty { #expect(range.length == 0) }
             #expect(got == whole, "round \(round): \(old.debugDescription) [\(start)..<\(end)] \(new.debugDescription)")
             if got != whole { return }
