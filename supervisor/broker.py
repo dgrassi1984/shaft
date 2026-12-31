@@ -3602,7 +3602,7 @@ class Broker:
 
     def _request_turns(self, tool, require_words=True):
         from . import superseded, web_chat
-        if self.run_kind in ("live", "sleep") or not self.talk_id or not (cid := self._own_thread()):
+        if not self.talk_id or not (cid := self._own_thread()):
             raise PermissionError(f"{tool} requires the chat you are replying in")
         chat = web_chat.load(cid)
         if not chat or chat.get("instance") != self.name or not chat.get("reply"):
@@ -3623,7 +3623,7 @@ class Broker:
         """This reply answers a message a page proposed, and the operator has written nothing beside it: no permission
         that rests on his asking holds (page_message.py)."""
         from . import web_chat
-        if self.run_kind in ("live", "sleep") or not self.talk_id or not (cid := self._own_thread()):
+        if not self.talk_id or not (cid := self._own_thread()):
             return False
         chat = web_chat.load(cid)
         turns = (chat or {}).get("turns") or []
