@@ -813,8 +813,7 @@ def serve(poll_s: int = 30) -> int:
     drain: dict | None = None   # the drain-restart under way (drain_tick)
     _scheduler_heartbeat(first=True)
     broker_log = SUP_DIR / "broker.log"
-    rotate_after = model_log_after = 0.0
-    photo_pruned_on = None
+    rotate_after = model_log_after = photos_after = 0.0
     while True:
         _scheduler_heartbeat()
         if time.monotonic() >= rotate_after:
@@ -838,11 +837,10 @@ def serve(poll_s: int = 30) -> int:
             except Exception as e:
                 with contextlib.suppress(OSError):
                     log(f"scheduler: the model server's log was not rotated: {e}")
-        now = datetime.now()
-        if photo_pruned_on != now.date():
-            photo_pruned_on = now.date()
+        if time.monotonic() >= photos_after:
+            photos_after = time.monotonic() + 3600    # prune_daily does one pass a day
             try:
-                photo_originals.prune_daily(now)
+                photo_originals.prune_daily()
             except Exception as e:
                 with contextlib.suppress(OSError):
                     log(f"scheduler: photo original retention failed: {e}")
