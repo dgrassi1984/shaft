@@ -97,8 +97,15 @@ public final class DocumentAutosaver {
     /// The editor holds what the server does, however it came to: what is changed next is made from that. Told from an older
     /// text, a word both had written and the operator then deleted would come back.
     private func meet() {
-        guard running == nil, unanswered == nil, pending == saved else { return }
-        base = saved
+        guard running == nil, unanswered == nil, let pending, pending == saved else { return }
+        base = pending                                          // as the editor writes it: an accent has two ways
+    }
+
+    /// The editor's text as it is typed, before it is handed over (`edited`): it may be the server's for a moment only.
+    public func typing(_ text: String) {
+        guard running == nil, unanswered == nil, text == saved else { return }
+        pending = text
+        meet()
     }
 
     /// The instance's changes that the editor refused when they came, put in now that nothing is being typed.
@@ -194,7 +201,7 @@ public final class DocumentAutosaver {
             let asks = unanswered.map { $0.asked || $0.text != (pending ?? saved) } ?? false
             if asks { unanswered?.asked = true }
             guard let text = asks ? base : unanswered?.text ?? typed ?? (behind == nil ? nil : base) else {
-                if pending == saved { base = saved }            // as `meet`
+                if let pending, pending == saved { base = pending }     // as `meet`
                 return
             }
             let id = unanswered?.id ?? (text == base ? "" : UUID().uuidString)

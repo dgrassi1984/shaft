@@ -119,6 +119,29 @@ struct TextChangesTests {
         #expect(TextChanges(from: "cafe", to: "cafe\u{301}").moved(4) == 5)
     }
 
+    /// The bugs a second look found: an emoji put at the edge of a selected word was taken for a part of it, and with every
+    /// selected word gone the line end after them stayed selected.
+    @Test func onlyWordsThatWereSelectedAre() {
+        #expect(selected("cat", "cat", "cat\u{1F642}") == "cat")
+        #expect(selected("cat", "cat", "\u{1F642}cat") == "cat")
+        #expect(selected("\u{1F642}", "a \u{1F642}\n", "a \u{1F642}\u{1F680}\n") == "\u{1F642}")
+        #expect(selected("one\n", "one\n", "red\n") == "")
+        #expect(selected(", one,", "a, one, b", "a, red, b") == "")
+        #expect(selected(", ", "a, b", "a, c") == ", ")
+    }
+
+    /// The bug: with not one word left as it was, the caret of a long document went hundreds of lines away.
+    @Test func withEveryWordTouchedTheCaretKeepsItsLine() {
+        let words = (10001...18000).map { "w\($0)" }
+        let old = words.joined(separator: "\n") + "\n"
+        #expect(after("w15001", old, words.map { $0 + "s" }.joined(separator: "\n") + "\n").hasPrefix("w15001s"))
+        let other = (1...8000).map { "\(90000 - $0) other" }
+        #expect(after("w15001", old, other.joined(separator: "\n") + "\n").hasPrefix(other[5000]))
+        #expect(TextChanges(from: "cafe", to: "cafe\u{301} now").moved(4) == 5)
+        #expect(TextChanges(from: "cafe", to: "now cafe\u{301}").moved(4) == 9)
+        #expect(selected("cafe", "cafe", "cafe\u{301} now") == "cafe\u{301}")
+    }
+
     /// Whatever is changed around and in it, a selection begins and ends with words that were in it, all that are left.
     @Test func manyRandomSelections() {
         for round in 0..<4000 {
@@ -152,6 +175,7 @@ struct TextChangesTests {
             let got = (new as NSString).substring(with: range).trimmingCharacters(in: edges)
             let whole = left.isEmpty ? "" : (new as NSString).substring(with: NSUnionRange(
                 (new as NSString).range(of: left.first!), (new as NSString).range(of: left.last!)))
+            if left.isEmpty { #expect(range.length == 0) }
             #expect(got == whole, "round \(round): \(old.debugDescription) [\(start)..<\(end)] \(new.debugDescription)")
             if got != whole { return }
         }

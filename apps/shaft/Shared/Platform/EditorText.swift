@@ -35,7 +35,14 @@ final class EditorText {
         let selected = changes.moved(view.selectedRange)
         let before = caret(in: view)
         storage.beginEditing()
-        for change in changes.changes.reversed() { storage.replaceCharacters(in: change.range, with: change.text) }
+        if changes.changes.count > 1000, let first = changes.changes.first, let last = changes.changes.last {
+            // One by one these take seconds; the caret goes by each all the same.
+            let new = text as NSString, start = first.range.location, after = storage.length - last.range.upperBound
+            storage.replaceCharacters(in: NSRange(location: start, length: last.range.upperBound - start),
+                                      with: new.substring(with: NSRange(location: start, length: new.length - after - start)))
+        } else {
+            for change in changes.changes.reversed() { storage.replaceCharacters(in: change.range, with: change.text) }
+        }
         storage.endEditing()
         view.selectedRange = selected
         // Undo told from the old text would change other words.

@@ -844,6 +844,7 @@ struct DocumentEditor: View {
                     }
                 }
                 .safeAreaBar(edge: .bottom) { AutosaveStatus(autosaver: autosaver) }
+                .onChange(of: text) { autosaver.typing(text) }
                 .task(id: text) {
                     // A moment after the typing stops.
                     do { try await Task.sleep(for: .milliseconds(700)) } catch { return }

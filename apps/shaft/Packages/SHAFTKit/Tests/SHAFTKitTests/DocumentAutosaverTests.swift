@@ -234,6 +234,40 @@ struct DocumentAutosaverTests {
         }
     }
 
+    /// The bug: written and deleted again before it was handed over (the typing never stopped), it came back.
+    @Test func whatBothWroteIsNoticedAsItIsTyped() async {
+        let server = Server("caf"), editor = Editor("caf")
+        let saver = saver(server, editor: editor)
+        editor.composing = true
+        server.text = "caf\u{e9}"
+        server.sha = 1
+        await saver.remote(text: server.text, sha: "s1")
+        editor.composing = false
+        for text in ["caf\u{e9}", "caf"] {
+            editor.text = text
+            saver.typing(text)
+        }
+        saver.edited(editor.text)
+        await saver.flush()
+        #expect(server.text == "caf" && editor.text == "caf")
+    }
+
+    /// The bug: an accent the editor writes another way than the server passed for a change of the operator's.
+    @Test func anAccentWrittenAnotherWayIsNoChange() async {
+        for noticed in [false, true] {
+            let server = Server("cafe\n"), editor = Editor("cafe\n")
+            let saver = saver(server, editor: editor)
+            editor.composing = true
+            server.text = "caf\u{e9}\n"
+            server.sha = 1
+            await saver.remote(text: server.text, sha: "s1")
+            editor.composing = false
+            editor.text = "cafe\u{301}\n"
+            if noticed { saver.typing(editor.text) } else { saver.edited(editor.text) }
+            #expect(Array(saver.base.utf16) == Array(editor.text.utf16))
+        }
+    }
+
     /// The editor cannot give its text (a change it cannot save in place): it is not replaced, and nothing is sent.
     @Test func textThatCannotBeReadIsNotReplaced() async {
         let server = Server("one\n")

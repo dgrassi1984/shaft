@@ -12,7 +12,7 @@ public struct TextChanges {
         let word: Range<Int>?
     }
 
-    /// In order, apart from each other.
+    /// In order, none over another; put in from the last to the first.
     public private(set) var changes: [Change] = []
     private let old: [UInt16]
     private let new: NSString
@@ -29,7 +29,7 @@ public struct TextChanges {
         self.new = new as NSString
         for lines in Self.runs(Self.lines(self.old), Self.lines(Array(new.utf16)), at: 0) {
             let before = Self.words(Array(lines.before.joined())), after = Self.words(Array(lines.after.joined()))
-            changes += Self.runs(before, after, at: lines.at).compactMap(Self.change)
+            changes += Self.runs(before, after, at: lines.at).flatMap(Self.byLine).flatMap(Self.changes)
         }
     }
 
@@ -42,9 +42,28 @@ public struct TextChanges {
     /// of them left it is a caret.
     public func moved(_ range: NSRange) -> NSRange {
         guard range.length > 0 else { return NSRange(location: moved(range.location), length: 0) }
-        let start = boundary(shifted(range.location, .start)), end = boundary(shifted(range.upperBound, .end))
+        guard let kept = kept(range) else { return NSRange(location: moved(range.location), length: 0) }
+        let start = boundary(shifted(kept.location, .start)), end = boundary(shifted(kept.upperBound, .end))
         guard start < end else { return NSRange(location: moved(range.location), length: 0) }
         return NSRange(location: start, length: end - start)
+    }
+
+    /// From the first to the last of the words in it that are still there, touched up or not, with the signs beside them;
+    /// all of it if it had no words, nil if none is left. What came in place of the others is not what was selected.
+    private func kept(_ range: NSRange) -> NSRange? {
+        guard old[range.location..<range.upperBound].contains(where: Self.speaks) else { return range }
+        var at = range.location, first: Int?, last = at
+        func piece(to end: Int) {
+            guard at < end, old[at..<end].contains(where: Self.speaks) else { return }
+            first = first ?? at
+            last = end
+        }
+        for change in changes where change.word == nil && change.range.location < range.upperBound {
+            piece(to: change.range.location)
+            at = max(at, change.range.upperBound)
+        }
+        piece(to: range.upperBound)
+        return first.map { NSRange(location: $0, length: last - $0) }
     }
 
     private enum Side { case caret, start, end }
@@ -120,7 +139,7 @@ public struct TextChanges {
             let part = line.last == carriageReturn ? line.dropLast() + [newline] : part
             if let number = numbers[part] { return number }
             numbers[part] = speaks.count
-            speaks.append(part.contains(where: isLetter))
+            speaks.append(part.contains(where: Self.speaks))
             return speaks.count - 1
         }
         let x = old.map(number), y = new.map(number)
@@ -201,12 +220,12 @@ public struct TextChanges {
         return lines
     }
 
-    /// Letters and digits together, with the accents on them; anything else by itself.
+    /// Letters and digits together, with the accents on them; anything else by itself, a character of two units whole.
     private static func words(_ text: [UInt16]) -> [Part] {
         var words: [Part] = [], start = 0, joins = false
         for (n, unit) in text.enumerated() {
             let letter = isLetter(unit)
-            if n > start, !(letter && joins) {
+            if n > start, !(letter && joins), !UTF16.isTrailSurrogate(unit) {
                 words.append(text[start..<n])
                 start = n
             }
@@ -216,34 +235,63 @@ public struct TextChanges {
         return words
     }
 
-    /// Also half of a character of two.
-    private static func isLetter(_ unit: UInt16) -> Bool { Unicode.Scalar(unit).map { letters.contains($0) } ?? true }
+    private static func isLetter(_ unit: UInt16) -> Bool { Unicode.Scalar(unit).map(letters.contains) ?? false }
+    /// Also a character of two units, an emoji: no space and no sign.
+    private static func speaks(_ unit: UInt16) -> Bool { isLetter(unit) || UTF16.isSurrogate(unit) }
 
-    /// Without the parts both begin and end with; of a word that is only touched up, without its letters that stay, never
-    /// cutting a character of two units in half.
-    private static func change(_ run: Run) -> Change? {
+    /// A run of several lines in which nothing is the same, or too much to compare: line by line, as they come, so that a
+    /// caret stays about where it was.
+    private static func byLine(_ run: Run) -> [Run] {
+        let before = lines(Array(run.before.joined())), after = lines(Array(run.after.joined()))
+        guard before.count > 1, after.count > 1 else { return [run] }
+        var found: [Run] = [], at = run.at
+        for (one, other) in zip(before, after) {
+            found += runs(words(Array(one)), words(Array(other)), at: at)
+            at += one.count
+        }
+        let paired = min(before.count, after.count)
+        if before.count != after.count { found.append(Run(before: before[paired...], after: after[paired...], at: at)) }
+        return found
+    }
+
+    /// What a run changes: without the parts both begin and end with, and of the words there that are only touched up,
+    /// without their letters that stay.
+    private static func changes(_ run: Run) -> [Change] {
         var before = run.before, after = run.after, at = run.at
-        while let one = before.first, one == after.first {
+        var first: [Change] = [], last: [Change] = []
+        while let one = before.first, let other = after.first {
+            if one != other {
+                guard let change = touchedUp(one, other, at: at) else { break }
+                first.append(change)
+            }
             at += one.count
             before.removeFirst()
             after.removeFirst()
         }
-        while let one = before.last, one == after.last {
+        var end = at + before.reduce(0) { $0 + $1.count }
+        while let one = before.last, let other = after.last {
+            if one != other {
+                guard let change = touchedUp(one, other, at: end - one.count) else { break }
+                last.append(change)
+            }
+            end -= one.count
             before.removeLast()
             after.removeLast()
         }
-        guard !before.isEmpty || !after.isEmpty else { return nil }
-        let one = Array(before.joined()), other = Array(after.joined())
-        if before.count == 1, after.count == 1, one.contains(where: isLetter), other.contains(where: isLetter) {
-            var head = zip(one, other).prefix { $0 == $1 }.count
-            if head > 0, UTF16.isLeadSurrogate(one[head - 1]) { head -= 1 }
-            var tail = min(zip(one.reversed(), other.reversed()).prefix { $0 == $1 }.count, min(one.count, other.count) - head)
-            if tail > 0, UTF16.isTrailSurrogate(one[one.count - tail]) { tail -= 1 }
-            if (head + tail) * 2 >= max(one.count, other.count) {
-                return Change(range: NSRange(location: at + head, length: one.count - head - tail),
-                              text: String(decoding: other[head..<(other.count - tail)], as: UTF16.self), word: at..<(at + one.count))
-            }
+        if !before.isEmpty || !after.isEmpty {
+            first.append(Change(range: NSRange(location: at, length: end - at),
+                                text: String(decoding: Array(after.joined()), as: UTF16.self), word: nil))
         }
-        return Change(range: NSRange(location: at, length: one.count), text: String(decoding: other, as: UTF16.self), word: nil)
+        return first + last.reversed()
+    }
+
+    /// A word in place of another that is much the same.
+    private static func touchedUp(_ one: Part, _ other: Part, at: Int) -> Change? {
+        guard one.contains(where: isLetter), other.contains(where: isLetter) else { return nil }
+        let head = zip(one, other).prefix { $0 == $1 }.count
+        let tail = min(zip(one.reversed(), other.reversed()).prefix { $0 == $1 }.count, min(one.count, other.count) - head)
+        guard (head + tail) * 2 >= max(one.count, other.count) else { return nil }
+        return Change(range: NSRange(location: at + head, length: one.count - head - tail),
+                      text: String(decoding: other.dropFirst(head).dropLast(tail), as: UTF16.self), word: at..<(at + one.count))
     }
 }
