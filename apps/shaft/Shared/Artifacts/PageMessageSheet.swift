@@ -36,6 +36,9 @@ struct PageMessageSheet: View {
     let send: @MainActor (String) -> Void
     @FocusState private var focused: Bool
     @State private var textHeight: CGFloat = 216
+    #if os(iOS)
+    @State private var detent = PresentationDetent.medium
+    #endif
 
     private let maxEditorHeight: CGFloat = 400
 
@@ -86,7 +89,9 @@ struct PageMessageSheet: View {
             }
             .background { sendShortcut }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.medium, .large], selection: $detent)
+        // Half a screen would cut a taller box at the sheet's edge, where nothing says that it goes on.
+        .onChange(of: textHeight > 216) { _, tall in if tall { detent = .large } }
         .interactiveDismissDisabled(draft.sending)
         .task(id: draft.stateAttempt) { await readState() }
         .task { await enableAfterDelay() }
