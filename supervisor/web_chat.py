@@ -3160,7 +3160,7 @@ def operator_attachment(name: str, mid: str, index: int) -> str | None:
 def background(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: str = "", *,
                comment_block: str = "", comments: list[dict] | None = None, cid: str = "",
                in_reply_to: str | None = None, quoted: bool = True, looking=None,
-               codes: dict[int, list[tuple[str, str]]] | None = None) -> tuple[str, str]:
+               codes: dict[int, list[tuple[str, str, bool]]] | None = None) -> tuple[str, str]:
     """Next cycle: the message goes to the instance's inbox now and is read in
     its next cycle — no chat turn, no reply, nothing holds the instance. Its answer, if any, is a send_message: a card
     in the chat. Files and a quoted question as send()'s. (inbox file, what to say). `cid`: the thread it was written
@@ -3246,7 +3246,7 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
          comment_block: str = "", comments: list[dict] | None = None, retry_of: str = "",
          voice: bool = False, cid: str = "", quoted: bool = True, looking=None,
          manner: dict | None = None, surface: dict | None = None, unsure: bool = False,
-         codes: dict[int, list[tuple[str, str]]] | None = None) -> tuple[dict, str]:
+         codes: dict[int, list[tuple[str, str, bool]]] | None = None) -> tuple[dict, str]:
     """A message from the operator: a new reply if none is running, an interjection otherwise. (chat, what to say)
     `mid`: the page's id for this message — sent again after an answer that never arrived, it is not sent twice.
     `retry_of`: the index of the failed reply this sends again (Retry): it and its question fold (mark_retried).
@@ -3281,7 +3281,7 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
                 elif folded := mark_retried(c, int(retry_of), text):
                     save(c)
                     k = int(retry_of)                  # the words sent again are as unsure as they were
-                    unsure = unsure or any(UNSURE_NOTE in c["turns"][i].get("content", "")
+                    unsure = unsure or any(UNSURE_NOTE in c["turns"][i].get("content", "").split("\n")   # not in a photo's code
                                            for i in c["turns"][k].get("asked") or [k - 1])
         if reopened:                              # the welcome asked for again: no message of the operator's
             _start(c["id"])
@@ -3309,7 +3309,7 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
 def queue(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: str = "",
           voice: bool = False, cid: str = "", *, looking=None, manner: dict | None = None,
           surface: dict | None = None, unsure: bool = False,
-          codes: dict[int, list[tuple[str, str]]] | None = None) -> tuple[dict, str]:
+          codes: dict[int, list[tuple[str, str, bool]]] | None = None) -> tuple[dict, str]:
     """Keep a message for the next reply; an idle chat sends it now."""
     from . import messages
     with _inst_lock(name):
@@ -3572,7 +3572,7 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
           comment_block: str = "", comments: list[dict] | None = None, mid: str = "", queued: bool = False,
           voice: bool = False, cid: str = "", looking=None, again: dict | None = None,
           manner: dict | None = None, surface: dict | None = None, unsure: bool = False,
-          codes: dict[int, list[tuple[str, str]]] | None = None) -> tuple[dict, str]:
+          codes: dict[int, list[tuple[str, str, bool]]] | None = None) -> tuple[dict, str]:
     """`again`: the one-message pick of the message a Retry sends again, unless the chat has a pick now."""
     from . import chatmodel, deck, deck_history, manner as spoken_manner, messages, doc_comments, voices
     text = text.strip()

@@ -6,6 +6,11 @@ import Vision
 public struct PhotoCode: Codable, Sendable, Equatable {
     public let type: String
     public let value: String
+    /// The code is longer: `value` is only its start.
+    public var cut: Bool?
+
+    /// What the server takes of one code.
+    static let limit = 1000
 }
 
 public enum PhotoCodes {
@@ -82,7 +87,8 @@ public enum PhotoCodes {
         for result in request.results ?? [] {
             guard let value = result.payloadStringValue, !value.isEmpty else { continue }
             let kind = name(result.symbology)
-            let code = PhotoCode(type: kind, value: String(value.unicodeScalars.prefix(1000)))
+            let code = PhotoCode(type: kind, value: String(value.unicodeScalars.prefix(PhotoCode.limit)),
+                                 cut: value.unicodeScalars.count > PhotoCode.limit ? true : nil)
             if !codes.contains(code) { codes.append(code) }
             if codes.count == 8 { break }
         }
@@ -119,10 +125,11 @@ public enum PhotoCodes {
         }
     }
 
-    /// Vision can still be inside a synchronous request when the deadline passes.
+    /// Nil when the reading did not finish in time, so a photo sent again is read again. Vision can still be inside a
+    /// synchronous request when the deadline passes.
     static func before(_ deadline: ContinuousClock.Instant, read: @escaping @Sendable () async -> [PhotoCode])
-        async -> [PhotoCode] {
-        guard ContinuousClock.now < deadline, !Task.isCancelled else { return [] }
+        async -> [PhotoCode]? {
+        guard ContinuousClock.now < deadline, !Task.isCancelled else { return nil }
         let (results, result) = AsyncStream<[PhotoCode]>.makeStream()
         let work = Task.detached(priority: .userInitiated) {
             let codes = await read()
@@ -138,7 +145,7 @@ public enum PhotoCodes {
             timeout.cancel()
         }
         var next = results.makeAsyncIterator()
-        return await next.next() ?? []
+        return await next.next()
     }
 }
 
@@ -147,7 +154,7 @@ extension OutgoingMessage {
     public mutating func readPhotoCodes() async {
         let deadline = ContinuousClock.now + .milliseconds(500)
         let unread = files.enumerated().filter { $0.element.needsPhotoCodes }
-        await withTaskGroup(of: (Int, [PhotoCode]).self) { group in
+        await withTaskGroup(of: (Int, [PhotoCode]?).self) { group in
             for (index, file) in unread {
                 group.addTask {
                     let codes = await PhotoCodes.before(deadline) { await PhotoCodes.readFile(file.fileURL) }

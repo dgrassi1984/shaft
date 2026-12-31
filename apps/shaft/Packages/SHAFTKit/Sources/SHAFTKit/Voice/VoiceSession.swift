@@ -45,7 +45,7 @@ public final class VoiceSession {
     }
     @ObservationIgnored private var originals: [URL: Original] = [:]
     @ObservationIgnored var readPhotoCodes: @Sendable (Data) async -> [PhotoCode] = PhotoCodes.read
-    @ObservationIgnored private var codeReads: [URL: Task<[PhotoCode], Never>] = [:]
+    @ObservationIgnored private var codeReads: [URL: Task<[PhotoCode]?, Never>] = [:]
     private var shutterOpen = false
     /// Hold a pause while the shutter's photo is being processed, so it joins the words being said.
     public var takingPhoto: Bool {

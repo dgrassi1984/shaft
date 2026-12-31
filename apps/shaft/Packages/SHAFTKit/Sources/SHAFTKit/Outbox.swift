@@ -245,7 +245,6 @@ public final class Outbox {
         do {
             if message.files.contains(where: \.needsPhotoCodes) {
                 await message.readPhotoCodes()
-                try Task.checkCancellation()           // a scan cut short is not "no codes": a retry reads again
                 guard let index = entries.firstIndex(where: { $0.mid == mid }) else {
                     return .failure(.decoding(path: "outbox", message: "the message left the outbox"))
                 }

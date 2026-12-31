@@ -488,9 +488,10 @@ public final class APIClient: Sendable {
             let j: Int
             let type: String
             let value: String
+            let cut: Bool?
         }
         let codes = message.files.enumerated().flatMap { j, file in
-            (file.photoCodes ?? []).map { Code(j: j, type: $0.type, value: $0.value) }
+            (file.photoCodes ?? []).map { Code(j: j, type: $0.type, value: $0.value, cut: $0.cut) }
         }.prefix(32)
         if !codes.isEmpty {
             form.addField("codes", String(decoding: try Self.encode(Array(codes), path: path), as: UTF8.self))

@@ -1632,10 +1632,11 @@ class LongPollTest(AppTest):
 class SendTest(AppTest):
     def test_photo_code_limits(self):
         code = {"j": 1, "type": "X" * 40, "value": "a" * 1000}
-        self.assertEqual(app_api._photo_codes(json.dumps([code] * 32), {1: 0}), {0: [(code["type"], code["value"])] * 32})
+        self.assertEqual(app_api._photo_codes(json.dumps([code] * 32), {1: 0}), {0: [(code["type"], code["value"], False)] * 32})
+        self.assertEqual(app_api._photo_codes(json.dumps([{**code, "cut": True}]), {1: 0})[0][0][2], True)
         for bad in ([code] * 33, code, [{**code, "j": True}], [{**code, "j": -1}], [{**code, "j": 0}],
                     [{**code, "type": "X" * 41}], [{**code, "type": "QR\n"}], [{**code, "type": "<QR>"}],
-                    [{**code, "value": "a" * 1001}], [{**code, "value": 7}], [{**code, "value": ""}]):
+                    [{**code, "value": "a" * 1001}], [{**code, "value": 7}], [{**code, "cut": 1}], [{**code, "extra": 1}], [{**code, "value": ""}]):
             with self.subTest(bad=str(bad)[:70]), self.assertRaises(ValueError):
                 app_api._photo_codes(json.dumps(bad), {1: 0})
 
@@ -1664,6 +1665,15 @@ class SendTest(AppTest):
                 self.assertIn("Scan this", page)
                 self.assertNotIn("fake.jpg", page)
                 log.assert_not_called()
+
+    def test_a_cut_photo_code_says_so(self):
+        for cut in (True, False):
+            self.chat([])
+            raw = json.dumps([{"j": 0, "type": "QR", "value": "https://example.com/a", "cut": cut}])
+            self.send("now", text="Scan", mid=f"cut-{cut}", cid=CID, codes=raw, files=[("a.png", PNG)])
+            content = web_chat.load(CID)["turns"][0]["content"]
+            self.assertIn('"https://example.com/a"', content)
+            self.assertEqual("only the first 21 characters" in content, cut)
 
     def test_photo_codes_follow_their_files_in_a_combined_queue_turn(self):
         self.chat([], state="replying", reply={"started": "2026-11-03T13:58:40"})

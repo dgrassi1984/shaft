@@ -28,6 +28,23 @@ struct PhotoCodesTests {
         #expect(barcodes == [PhotoCode(type: "Code 128", value: "Example-128")])
     }
 
+    @Test func aLongCodeIsCutAndSaysSo() async throws {
+        let qr = CIFilter.qrCodeGenerator()
+        qr.message = Data(String(repeating: "a", count: 1200).utf8)
+        let image = try #require(qr.outputImage).transformed(by: .init(scaleX: 8, y: 8))
+        let white = CIImage(color: .white).cropped(to: image.extent.insetBy(dx: -32, dy: -32))
+        let codes = await PhotoCodes.read(try png(image.composited(over: white)))
+        #expect(codes == [PhotoCode(type: "QR", value: String(repeating: "a", count: 1000), cut: true)])
+    }
+
+    @Test func aReadingThatIsLateIsNotNoCodes() async {
+        let late = await PhotoCodes.before(.now + .milliseconds(50)) {
+            try? await Task.sleep(for: .milliseconds(300))
+            return []
+        }
+        #expect(late == nil)
+    }
+
     @Test func noCodesAndUnreadableData() async throws {
         let blank = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 200, height: 200))
         let blankCodes = await PhotoCodes.read(try png(blank))
