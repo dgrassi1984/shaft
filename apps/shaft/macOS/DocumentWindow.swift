@@ -94,8 +94,11 @@ struct DocumentWindow: View {
 }
 
 extension PageGuard {
-    var review: QuitReview.Page {
-        QuitReview.Page(name: name, turn: turn, settle: { [self] in await settle?() }, reopen: { [self] in reopen?() })
+    var review: QuitReview.Page { review(in: nil) }
+
+    func review(in window: NSWindow?) -> QuitReview.Page {
+        let sheet = namesSheet() ? window.map { QuitReview.Sheet(over: ObjectIdentifier($0), named: true) } : nil
+        return QuitReview.Page(name: name, turn: turn, sheet: sheet, settle: { [self] in await settle?() }, reopen: { [self] in reopen?() })
     }
 
     /// The one question before what cannot be saved is lost; Return keeps it. On `window` as a sheet: meanwhile the rest of
@@ -143,10 +146,10 @@ final class PageCloseDelegate: NSObject, NSWindowDelegate {
     }
 
     /// The document windows that hold something.
-    static var holding: [PageGuard] {
+    static var holding: [(page: PageGuard, window: NSWindow)] {
         NSApp.windows.compactMap { window in
             guard let page = window.delegate as? PageCloseDelegate, !page.tabs, page.asks.holds() else { return nil }
-            return page.asks
+            return (page.asks, window)
         }
     }
 

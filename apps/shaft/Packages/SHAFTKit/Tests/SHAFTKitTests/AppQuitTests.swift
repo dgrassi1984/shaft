@@ -5,6 +5,7 @@ import Testing
 @MainActor
 struct AppQuitTests {
     @MainActor final class Fake {
+        let turn = QuitReview.Turn()
         var unsaved = true
         var saves = true
         var began = 0
@@ -12,6 +13,7 @@ struct AppQuitTests {
         var answers: Bool?                  // nil: the question stays up
         var questions: [[String]] = []
         var talking = false
+        var typesDuringTalk = false
         var talkLimit: Duration?
         var keptTalk = 0
         var finished = 0
@@ -22,7 +24,7 @@ struct AppQuitTests {
         func quit(limit: Duration = .seconds(5)) -> AppQuit {
             AppQuit(late: "still saving", limit: limit, steps: .init(
                 pages: { [self] in
-                    unsaved ? [QuitReview.Page(name: "a", settle: { [self] in
+                    unsaved ? [QuitReview.Page(name: "a", turn: turn, settle: { [self] in
                         began += 1
                         while holdsSave { try? await Task.sleep(for: .milliseconds(5)) }
                         if saves { unsaved = false }
@@ -39,6 +41,7 @@ struct AppQuitTests {
                     return { [self] limit in
                         talkLimit = limit
                         talking = false
+                        if typesDuringTalk { unsaved = true }
                     }
                 },
                 keepTalk: { [self] in keptTalk += 1; talking = false }, finish: { [self] in finished += 1 },
@@ -229,7 +232,7 @@ struct AppQuitTests {
         #expect(!quit.watched && !quit.held(for: .seconds(600)) && quit.running)    // one's own goes on afterwards
         #expect(quit.asked(byMac: true) == .later)
         #expect(quit.watched && !quit.held(for: .seconds(2)) && quit.running)
-        #expect(!quit.held(for: .seconds(65)) && !quit.running)
+        #expect(!quit.held(for: .seconds(68)) && !quit.running)
         #expect(fake.replies == [true] && fake.finished == 1)
         fake.holdsSave = false
         try? await Task.sleep(for: .milliseconds(100))
@@ -278,5 +281,48 @@ struct AppQuitTests {
             _ = await asks.ask { true }
             try? await Task.sleep(for: .milliseconds(150))
         })
+    }
+
+    /// The bug: a talk may take ten seconds to close, and what was typed in the meantime was lost without a question.
+    @Test func whatIsTypedWhileTheTalkClosesIsSavedToo() async {
+        for saves in [true, false] {
+            let fake = Fake()
+            fake.unsaved = false
+            fake.saves = saves
+            fake.talking = true
+            fake.typesDuringTalk = true
+            fake.answers = false
+            let quit = fake.quit()
+            _ = quit.asked(byMac: false)
+            await until { !quit.running }
+            #expect(fake.began > 0)
+            #expect(fake.questions == (saves ? [] : [["a: not saved"]]))
+            #expect(fake.quits == (saves ? 1 : 0))
+        }
+    }
+
+    /// What Quit Anyway was said to is not asked about again once the talk is closed, and that look too has an end.
+    @Test func theLookAfterTheTalkAsksOnlyWhatIsNewAndEnds() async {
+        let fake = Fake()
+        fake.saves = false
+        fake.talking = true
+        fake.answers = true
+        let quit = fake.quit()
+        _ = quit.asked(byMac: false)
+        await until { fake.quits == 1 }
+        #expect(fake.questions == [["a: not saved"]])
+
+        let stuck = Fake()
+        stuck.unsaved = false
+        stuck.talking = true
+        stuck.typesDuringTalk = true
+        stuck.holdsSave = true
+        stuck.answers = true
+        let other = stuck.quit(limit: .milliseconds(50))
+        let began = ContinuousClock.now
+        _ = other.asked(byMac: false)
+        await until { stuck.quits == 1 }
+        #expect(ContinuousClock.now - began < .seconds(2) && stuck.questions == [["a: still saving"]])
+        stuck.holdsSave = false
     }
 }

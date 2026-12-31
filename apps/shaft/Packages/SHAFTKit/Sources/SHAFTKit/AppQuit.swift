@@ -87,12 +87,13 @@ public final class AppQuit {
     private func run(_ quit: Int) async {
         guard running, quits == quit else { return }            // answered without it
         begun = true
-        let goes = await QuitReview.run(steps.pages, limit: limit, late: late, attended: { !unattended }, ask: { lost in
-            asking = true
-            defer { asking = false }
-            return await steps.ask(lost)
-        })
-        if goes, let close = steps.talk() { await close(.seconds(unattended ? 3 : 10)) }
+        let accepted = QuitReview.Accepted()
+        var goes = await review(limit, accepted)
+        if goes, !gone, let close = steps.talk() {
+            await close(.seconds(unattended ? 3 : 10))
+            // Something may have been typed meanwhile, in a page opened since too. No talk is waited for after this.
+            if !gone { goes = await review(min(limit, .seconds(2)), accepted) }
+        }
         guard !gone else { return }
         running = false
         unattended = false
@@ -104,6 +105,14 @@ public final class AppQuit {
             cleared = true
             steps.quit()
         }
+    }
+
+    private func review(_ limit: Duration, _ accepted: QuitReview.Accepted) async -> Bool {
+        await QuitReview.run(steps.pages, limit: limit, late: late, accepted: accepted, attended: { !unattended }, ask: { lost in
+            asking = true
+            defer { asking = false }
+            return await steps.ask(lost)
+        })
     }
 
     /// The quit asked for by `steps.quit` did not happen: the next one starts afresh.
@@ -118,7 +127,7 @@ public final class AppQuit {
     public func held(for waited: Duration) -> Bool {
         guard watched else { return false }
         if owed {
-            if waited >= (begun ? limit + .seconds(5) : .seconds(1.5)) { leave() }
+            if waited >= (begun ? limit + .seconds(8) : .seconds(1.5)) { leave() }
             return false
         }
         guard waited >= .seconds(1.5) else { return false }

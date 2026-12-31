@@ -25,6 +25,8 @@ final class PageGuard {
     var settle: (() async -> String?)?
     /// The app stays: the page takes typing again.
     var reopen: (() -> Void)?
+    /// It says itself what is being written in the sheet open over it.
+    var namesSheet: () -> Bool = { false }
     let turn = QuitReview.Turn()
     /// What a quit calls the page.
     var name = ""

@@ -330,7 +330,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     /// What each quit is answered, and what is saved and asked before the app goes.
     private lazy var quit = AppQuit(late: String(localized: "The last changes are not saved yet."), steps: .init(
-        pages: { [unowned self] in holding.map(\.review) + Self.sheets },
+        pages: { [unowned self] in holding.map { $0.page.review(in: $0.window) } + Self.sheets },
         ask: { await PageGuard.goesAnyway(String(localized: "Quit and lose what is not saved?"), stay: String(localized: "Don't Quit"),
                                           go: String(localized: "Quit Anyway"), losing: $0) },
         talk: {
@@ -346,14 +346,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         reply: { NSApp.reply(toApplicationShouldTerminate: $0) },
         quit: { [unowned self] in quitNow() }))
 
-    private var holding: [PageGuard] {
-        (state.store == nil ? [] : state.tabs.holding) + PageCloseDelegate.holding
+    private var holding: [(page: PageGuard, window: NSWindow?)] {
+        let main = PageCloseDelegate.main
+        return (state.store == nil ? [] : state.tabs.holding.map { ($0, main) }) + PageCloseDelegate.holding.map { ($0.page, $0.window) }
     }
 
-    /// What is open over a window, whatever it is: a quit cannot save it, and says so.
+    /// What is open over a window, whatever it is: a quit cannot save it, and says so, unless the page under it does.
     private static var sheets: [QuitReview.Page] {
         NSApp.windows.filter { $0.attachedSheet != nil }.map {
-            QuitReview.Page(name: $0.title, settle: { String(localized: "A panel is open over this window: what is written in it would be lost.") }, reopen: {})
+            QuitReview.Page(name: $0.title, sheet: .init(over: ObjectIdentifier($0), named: false), settle: { String(localized: "A panel is open over this window: what is written in it would be lost.") }, reopen: {})
         }
     }
 
@@ -393,7 +394,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             MainActor.assumeIsolated {
                 NSApp.terminate(nil)
                 quit.stayed()                                   // refused by AppKit: the pages take typing again
-                holding.forEach { $0.reopen?() }
+                holding.forEach { $0.page.reopen?() }
             }
         }
     }

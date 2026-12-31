@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import SHAFTKit
 
@@ -177,5 +178,18 @@ struct QuitReviewTests {
         }, reopen: {})
         _ = await QuitReview.run({ [page] }, limit: .milliseconds(30), late: "late", attended: { true }, ask: { told = $0; return true })
         #expect(told == ["a: a comment"])
+    }
+
+    /// The bug: a comment being written was told twice, by its document and as a panel over the window.
+    @Test func aSheetItsPageTellsOfIsToldOnce() async {
+        let one = NSObject(), other = NSObject()
+        func panel(_ window: NSObject) -> QuitReview.Page {
+            .init(name: "window", sheet: .init(over: ObjectIdentifier(window), named: false), settle: { "a panel is open" }, reopen: {})
+        }
+        let page = QuitReview.Page(name: "a", sheet: .init(over: ObjectIdentifier(one), named: true), settle: { "a comment" }, reopen: {})
+        let quiet = QuitReview.Page(name: "b", settle: { nil }, reopen: {})
+        var told: [String] = []
+        _ = await QuitReview.run({ [page, quiet, panel(one), panel(other)] }, late: "late", attended: { true }, ask: { told = $0; return true })
+        #expect(told == ["a: a comment", "window: a panel is open"])
     }
 }
