@@ -41,17 +41,72 @@ struct WorkTests {
     }
     """#
 
+    nonisolated private static let waitsList = #"""
+    {"waits":[{"id":"wait-1","what":"Delivery confirmation","source":"mail","person":"Jo Example",
+               "since":"2026-12-22T18:00:00+01:00","due":"2026-12-24T12:00:00+01:00","cid":"from"}]}
+    """#
+
     @Test func serverFixturesDecode() throws {
         let decoder = SHAFTJSON.decoder()
         let list = try decoder.decode(InstanceWork.self, from: DecodingTests.fixture("work"))
         let detail = try decoder.decode(WorkDetail.self, from: DecodingTests.fixture("work-detail"))
         let waiting = try decoder.decode(WaitingResponse.self, from: DecodingTests.fixture("waiting"))
+        let wait = try #require(list.waits.first)
+        #expect(wait.id == "wait-1")
+        #expect(wait.what == "Alice's answer about the lease")
+        #expect(wait.source == "mail" && wait.person == "Alice Example")
+        #expect(wait.since == SHAFTJSON.parseStamp("2026-11-03T15:00:00+01:00"))
+        #expect(wait.due == SHAFTJSON.parseStamp("2026-11-06T18:00:00+01:00"))
+        #expect(wait.cid == "from")
         #expect(list.now?.work == detail.id)
         #expect(list.works.first?.knownState == .waiting)
         #expect(detail.events.count == 2 && detail.results.count == 2)
         #expect(detail.promises.first?.promise == "Check figures")
         #expect(waiting.items.map(\.knownKind) == [.ask, .draft])
         #expect(waiting.items.allSatisfy { $0.work?.id == detail.id })
+    }
+
+    @Test func missingAndMalformedWaitsDecodeIndependently() throws {
+        let decoder = SHAFTJSON.decoder()
+        for json in ["{}", #"{"waits":{}}"#, #"{"waits":null}"#] {
+            #expect(try decoder.decode(InstanceWork.self, from: Data(json.utf8)).waits.isEmpty)
+        }
+        let mixed = #"""
+        {"waits":[
+          {"id":"wait-1","what":"Review","source":"mail","due":"bad"},
+          null, 3, {},
+          {"id":"wait-2","what":"Booking","source":"future_kind","person":"","due":"2026-12-24T12:00:00Z","cid":null}
+        ]}
+        """#
+        let waits = try decoder.decode(InstanceWork.self, from: Data(mixed.utf8)).waits
+        #expect(waits.map(\.id) == ["wait-2"])
+        #expect(waits.first?.source == "future_kind")
+        #expect(waits.first?.person == "")
+        #expect(waits.first?.cid == nil)
+    }
+
+    @Test func waitsAreGroupedFilteredAndSortedByDeadline() throws {
+        let page = try SHAFTJSON.decoder().decode(InstanceWork.self, from: Data(Self.waitsList.utf8))
+        let first = try #require(page.waits.first)
+        var earlier = first
+        earlier.what = "Booking"
+        earlier.person = ""
+        earlier.due = first.due.addingTimeInterval(-60)
+        let waits = [WorkWaitItem(instance: "example", wait: first), WorkWaitItem(instance: "other", wait: earlier)]
+
+        func sections(instance: String? = nil, query: String = "") -> WorkSections {
+            WorkPage.sections(works: [], waiting: [], waits: waits, live: [], routines: [], fallbackPromises: [],
+                              ownPromises: [], upkeep: [], upkeepCount: 0, instance: instance, query: query)
+        }
+
+        let all = sections()
+        #expect(all.waits.map(\.id) == ["other/wait-1", "example/wait-1"])
+        #expect(all.waiting.isEmpty && all.meetings.isEmpty && all.changedCount == 0)
+        #expect(!all.isEmpty)
+        #expect(sections(instance: "example").waits.map(\.wait) == [first])
+        #expect(sections(query: "  JO EXAMPLE ").waits.map(\.wait) == [first])
+        #expect(sections(query: "book").waits.map(\.wait) == [earlier])
+        #expect(sections(instance: "example", query: "book").isEmpty)
     }
 
     @Test func decodesLenientlyWithMissingKeysUnknownStatesAndUnknownKinds() throws {
@@ -191,7 +246,7 @@ struct WorkTests {
         let works = rows.map { WorkEntry(instance: "example", row: $0) }
         let sections = WorkPage.sections(works: works, waiting: [], live: [], routines: [],
             fallbackPromises: [], upkeep: [], upkeepCount: 0, instance: nil, query: "", now: Self.now)
-        #expect(WorkSectionKind.allCases == [.waiting, .meetings, .inProgress, .stuck, .open, .scheduled, .delivered])
+        #expect(WorkSectionKind.allCases == [.waiting, .meetings, .waits, .inProgress, .stuck, .open, .scheduled, .delivered])
         #expect(sections.waiting.compactMap(\.linkedWork).map(\.row.id) == ["waiting"])
         #expect(sections.inProgress.map(\.row.id) == ["working"])
         #expect(sections.stuckWorks.map(\.row.id) == ["stuck"])
@@ -693,6 +748,105 @@ struct WorkTests {
         #expect(store.detail?.row.title == "New")
     }
 
+    @Test(arguments: [200, 404, 409, 500])
+    func closingWaitIsOptimisticAndRestoresOnlyOnFailure(status: Int) async throws {
+        let gate = WorkReplyGate()
+        let server = StubServer { request in
+            request.path == "/app/v1/work/example"
+                ? .json(200, Self.waitsList, headers: ["ETag": "before-close"])
+                : .json(200, "{}")
+        }
+        let store = WorkStore(client: server.client)
+        await store.refresh(instances: ["example"])
+        let item = try #require(store.sections(instance: nil, query: "").waits.first)
+        server.setAnswer { request in
+            if request.path == "/app/v1/waits/example/close", request.method == "POST" {
+                let body = status == 200 ? #"{"ok":true}"# : #"{"error":{"code":"refused","message":"Close failed"}}"#
+                var response = StubServer.Response.json(status, body)
+                response.beforeReply = { await gate.hold() }
+                return response
+            }
+            return request.path == "/app/v1/work/example" ? .json(200, #"{"waits":[]}"#) : .json(200, "{}")
+        }
+
+        let mutation = Task { await store.closeWait(item.key) }
+        defer { mutation.cancel(); Task { await gate.release() } }
+        try #require(await eventually { await gate.entered })
+        #expect(store.sections(instance: nil, query: "").waits.isEmpty)
+        let post = try #require(server.requests.last { $0.method == "POST" })
+        #expect(post.json as? [String: String] == ["id": "wait-1"])
+        await gate.release()
+        #expect(await mutation.value == (status != 500))
+        let rows = store.sections(instance: nil, query: "").waits
+        if status == 500 {
+            #expect(rows == [item])
+            #expect(store.actionError == "Close failed")
+        } else {
+            #expect(rows.isEmpty)
+            #expect(store.actionError == nil)
+            let reads = server.requests.filter { $0.path == "/app/v1/work/example" }
+            #expect(reads.count == 2)
+            #expect(reads.last?.header("If-None-Match") == nil)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func staleWorkRefreshCannotResurrectClosedWait(duringPost: Bool) async throws {
+        let postGate = WorkReplyGate()
+        let readGate = WorkReplyGate()
+        defer { Task { await postGate.release(); await readGate.release() } }
+        let server = StubServer { request in
+            request.path == "/app/v1/work/example" ? .json(200, Self.waitsList) : .json(200, "{}")
+        }
+        let store = WorkStore(client: server.client)
+        await store.refresh(instances: ["example"])
+        let item = try #require(store.sections(instance: nil, query: "").waits.first)
+        server.setAnswer { request in
+            switch request.path {
+            case "/app/v1/waits/example/close":
+                var response = StubServer.Response.json(200, #"{"ok":true}"#)
+                response.beforeReply = { await postGate.hold() }
+                return response
+            case "/app/v1/work/example":
+                var response = StubServer.Response.json(200, Self.waitsList)
+                response.beforeReply = { await readGate.hold() }
+                return response
+            default:
+                return .json(200, "{}")
+            }
+        }
+
+        let mutation: Task<Bool, Never>
+        let stale: Task<Void, Never>
+        if duringPost {
+            mutation = Task { await store.closeWait(item.key) }
+            try #require(await eventually { await postGate.entered })
+            stale = Task { await store.refresh(instances: ["example"]) }
+        } else {
+            stale = Task { await store.refresh(instances: ["example"]) }
+            try #require(await eventually { await readGate.entered })
+            mutation = Task { await store.closeWait(item.key) }
+        }
+        defer {
+            mutation.cancel()
+            stale.cancel()
+        }
+        try #require(await eventually { await postGate.entered })
+        try #require(await eventually { await readGate.entered })
+        if duringPost {
+            await readGate.release()
+            await stale.value
+            #expect(store.sections(instance: nil, query: "").waits.isEmpty)
+        }
+
+        server.setAnswer { _ in .json(200, "{}") }
+        await postGate.release()
+        #expect(await mutation.value)
+        await readGate.release()
+        await stale.value
+        #expect(store.sections(instance: nil, query: "").waits.isEmpty)
+    }
+
     @Test func waitingRefreshDuringMutationCannotResurrectItem() async throws {
         let gate = WorkReplyGate()
         let item = #"{"items":[{"kind":"question","id":"q","title":"Question"}]}"#
@@ -1105,6 +1259,11 @@ struct WorkTests {
         #expect(!sections.delivered.isEmpty)
         #expect(!sections.routines.isEmpty)
         #expect(sections.upkeepCount > 0)
+
+        let wait = try #require(sections.waits.first)
+        #expect(wait.instance == "tundra")
+        #expect(await store.closeWait(wait.key))
+        #expect(store.sections(instance: nil, query: "").waits.isEmpty)
 
         // Detail, seen, merge, and stop all work end-to-end against DemoServer.
         let buildKey = WorkKey(instance: "tundra", id: "w-build01")

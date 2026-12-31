@@ -552,6 +552,7 @@ struct WorkScreen: View {
             }
             waitingSection("Waiting for you", rows: sections.waiting, section: .waiting)
             waitingSection("Meetings to name or file", rows: sections.meetings, section: .meetings)
+            waitsSection(sections.waits)
             if sections.inProgressCount > 0 {
                 let shownLive = capped(sections.liveUnfiled, section: .inProgress)
                 let remainingBudget = expandedSections.contains(.inProgress)
@@ -711,6 +712,7 @@ struct WorkScreen: View {
                 }
                 waitingSection("Waiting for you", rows: sections.waiting, section: .waiting)
                 waitingSection("Meetings to name or file", rows: sections.meetings, section: .meetings)
+                waitsSection(sections.waits)
                 if sections.inProgressCount > 0 {
                     let shownLive = capped(sections.liveUnfiled, section: .inProgress)
                     let remainingBudget = expandedSections.contains(.inProgress)
@@ -792,10 +794,10 @@ struct WorkScreen: View {
     }
 
     private func macSection<Content: View>(
-        _ title: LocalizedStringKey, count: Int, @ViewBuilder content: () -> Content
+        _ title: LocalizedStringKey, count: Int, table: String? = nil, @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(alignment: .leading, spacing: Design.Space.s4) {
-            sectionHeader(title, count: count)
+            sectionHeader(title, count: count, table: table)
             VStack(alignment: .leading, spacing: 2) {
                 content()
             }
@@ -853,9 +855,53 @@ struct WorkScreen: View {
         }
     }
 
-    private func sectionHeader(_ title: LocalizedStringKey, count: Int) -> some View {
+    @ViewBuilder
+    private func waitsSection(_ rows: [WorkWaitItem]) -> some View {
+        if !rows.isEmpty {
+            #if os(iOS)
+            Section {
+                waitRows(rows)
+            } header: {
+                sectionHeader("Waiting for others", count: rows.count, table: "Waits")
+            }
+            #else
+            macSection("Waiting for others", count: rows.count, table: "Waits") {
+                waitRows(rows)
+            }
+            #endif
+        }
+    }
+
+    @ViewBuilder
+    private func waitRows(_ rows: [WorkWaitItem]) -> some View {
+        let shown = capped(rows, section: .waits)
+        ForEach(shown) { item in
+            WorkWaitRow(
+                wait: item.wait,
+                instance: showInstance ? item.instance : nil,
+                open: item.wait.cid.map { cid in
+                    { openThread(ChatSelection(item.instance, WorkChat(cid: cid).ref)) }
+                },
+                close: { Task { await store.closeWait(item.key) } }
+            )
+            #if os(iOS)
+            .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            #endif
+        }
+        if rows.count > shown.count {
+            showAllButton(total: rows.count, section: .waits)
+                #if os(iOS)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                #endif
+        }
+    }
+
+    private func sectionHeader(_ title: LocalizedStringKey, count: Int, table: String? = nil) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
-            Text(title)
+            Text(title, tableName: table)
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Color.textSecondary)
             Text("\(count)")
@@ -1038,7 +1084,7 @@ struct WorkScreen: View {
     @ViewBuilder
     private func workGlyph(kind: WorkSectionKind, paused: Bool) -> some View {
         switch kind {
-        case .waiting, .meetings:
+        case .waiting, .meetings, .waits:
             Circle().fill(Color.warning).frame(width: 7, height: 7)
         case .inProgress:
             if paused {
