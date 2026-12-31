@@ -47,6 +47,13 @@ struct WatchVoiceUpload: Sendable {
 
     mutating func end() { ended = true }
 
+    /// The conversation closes: it ends here and is sent by whoever took it over. The answer to a part on its way goes
+    /// to nobody, so then all of it is sent again.
+    mutating func endAtClose() {
+        ended = true
+        if sending { restart() }
+    }
+
     /// It had ended, and you go on. The iPhone may already hold it as whole, so it becomes a new utterance there.
     mutating func goOn() {
         guard ended else { return }

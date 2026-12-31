@@ -308,6 +308,47 @@ final class VoiceSessionEndToEndTests: XCTestCase {
         print("e2e barge while thinking:", log.all.map { String(format: "%.2f %@", $0.at - log.all[0].at, $0.what) })
     }
 
+    /// Bug (#663): End pressed right after the last word, before the transcriber wrote it down, lost it or left the turn
+    /// unanswered. It is sent whole, once, and answered in writing.
+    func testEndRightAfterTheLastWordSendsItAndTheAnswerIsOnlyWritten() async throws {
+        let log = Log()
+        let (session, client) = try await session([(try spokenFile("Please describe the garden and the lantern."), at: 0.5)],
+                                                  log: log)
+        try await wait(20, "the first words") { session.transcript.split(separator: " ").count >= 3 }
+        await session.end()
+        await session.waitUntilClosed()
+        XCTAssertEqual(session.state, .ended)
+        var answers: [AssistantItem] = []
+        for _ in 0..<100 where answers.isEmpty {
+            try await Task.sleep(for: .milliseconds(100))
+            guard case .value(let feed, _) = try await client.feed("tundra") else { continue }
+            answers = (feed.content?.items ?? []).compactMap { if case .assistant(let a) = $0 { a } else { nil } }
+        }
+        let turns = try await spokenTurns(client)
+        XCTAssertEqual(turns.count, 1, "\(turns.map(\.text))")
+        XCTAssertTrue(turns.first?.text.lowercased().hasPrefix("please describe") ?? false, "\(turns.first?.text ?? "")")
+        XCTAssertEqual(answers.map(\.content), ["The garden gate is open. The lantern is beside the door."])
+        XCTAssertNil(answers.first?.failure)
+        XCTAssertFalse(log.all.contains { $0.what.hasPrefix("queue ") }, "nothing is said once it closed")
+    }
+
+    /// #664: the instance takes its leave, and the conversation closes by itself once the goodbye was said.
+    func testTheInstancesGoodbyeClosesTheConversationOnceItWasSaid() async throws {
+        let log = Log()
+        let (session, client) = try await session([(try spokenFile("All right, bye, good night."), at: 0.5)], log: log)
+        var hungUp: TimeInterval?
+        session.onHangUp = { hungUp = VoiceClock.now() }
+        defer { Task { await session.end() } }
+        try await wait(40, "the conversation to close") { hungUp != nil }
+        let said = try XCTUnwrap(log.first("finish Good night, until tomorrow."), "\(log.all.map(\.what))")
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(hungUp) - said, 1.4, "time to say something more")
+        XCTAssertFalse(log.all.contains { $0.what.contains("end talk") })
+        guard case .value(let feed, _) = try await client.feed("tundra") else { return XCTFail("no feed") }
+        let answers = (feed.content?.items ?? []).compactMap { if case .assistant(let a) = $0 { a } else { nil } }
+        XCTAssertEqual(answers.map(\.content), ["Good night, until tomorrow."])
+        XCTAssertEqual(answers.first?.closesTalk, true)
+    }
+
     /// Barge-in: while a long answer is spoken, you talk; its speech and the reply itself stop at once (the server
     /// is asked to stop, after the send that started the reply), your words go in as a spoken turn of their own, and
     /// the new reply answering it is followed and spoken — whether the send landed while the stop was still under way

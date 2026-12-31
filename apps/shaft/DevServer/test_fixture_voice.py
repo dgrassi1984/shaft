@@ -76,6 +76,11 @@ class FixtureVoiceTest(unittest.TestCase):
         self.assertEqual(events[-2]["text"], fixture.VOICE_ANSWER)
         self.assertGreaterEqual(rows[-1][1] - rows[0][1], 0.45)
 
+    def test_good_night_gets_a_goodbye_that_closes_the_conversation(self):
+        self.send("All right, good night")
+        end = self.check_reply(list(self.events()))[-1]
+        self.assertEqual((end["type"], end["text"], end["closes_talk"]), ("end", "Good night, until tomorrow.", True))
+
     def test_tools_take_interjection_at_next_step(self):
         self.send("Use a tool")
         rows = []

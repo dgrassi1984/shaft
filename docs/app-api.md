@@ -672,6 +672,7 @@ Native apps normalize this only for drawing; Copy and Reply keep the source.
 | `activity` | list of str | what it did during the reply ("what it did (n)"), oldest first, at most 200 |
 | `model` | object | optional: `{model, name, effort, once?, fallback?}` when this reply ran on a picked model (`chatmodel.shown`). `name` is the display name, `effort` is the chosen effort or null, `once` is `true` for a one-message pick, and `fallback` is the display name of the model that answered when the picked plan channel was unavailable. Absent when the instance answered on its own model |
 | `timing` | object | where the reply's time went, when the API measured it (absent on older answers): `whole` ("2m 01s", from the send to the saved answer) and `lines`, its phases longest first ("1m 10s model, 9 calls, first token 3.2s"), shown as they are under "⏱ <whole>", collapsed; also the numbers they come from (`total_s`, `waited_s`, `waited`, `startup_s`, `prompt_s`, `memory_s`, `model_s`, `model_calls`, `first_token_s`, `first_token_median_s`, `tools_s`, `tools`, `finish_s`, `other_s`, `web_s`) |
+| `closes_talk` | bool | optional, true when the reply was a goodbye that ends Talk (§6.1). The Apple Watch reads its replies here |
 | `spoken` | object | optional, when interrupted aloud (§6.5): `{chars, exact, why, line}`. `chars` is the offset in `content` where speech stopped, or null when unknown. `exact` is true between sentences, false within one. `line` is a short description to show under the answer |
 | `incomplete` | bool | a partial answer that then failed (content and a failure both) |
 | `failure` | object or null | why it failed and how to recover (below); null for a reply that ended normally |
@@ -1230,10 +1231,12 @@ Every event:
 | `tool_start` | `name`: str | a tool call started: start the working sound |
 | `tool_end` | `name`: str, `ok`: bool | it finished |
 | `answer` | `text`: str, optional `aloud`: str | the reply ended. `text` is the `assistant` item's `content`, empty when none and partial when it failed. Use `aloud` for speech when present; `""` means say nothing |
-| `end` | `failure`: str or null | the last event. null: the reply ended normally. Else the reply's note: `"stopped by you"`, or `"error: …"` |
+| `end` | `failure`: str or null, optional `closes_talk`: true | the last event. null failure means the reply ended normally. Else the reply's note is `"stopped by you"` or `"error: …"`. The server sends `closes_talk` only when the instance asks to end Talk after a successful spoken reply outside Co-work |
 
 A typed reply can carry `status` as well as `answer` and `end`. The relay handles `started` internally.
 `draft`, `step_end`, `tool_start` and `tool_end` are for spoken replies. A field the API left out is `null`.
+When `end` carries `closes_talk`, the app finishes playing the goodbye, then closes Talk and releases the microphone.
+If the operator speaks again before playback finishes, the app keeps Talk open.
 
 ```text
 GET /app/v1/chat/example/stream?after=0

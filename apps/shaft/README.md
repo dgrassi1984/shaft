@@ -425,7 +425,19 @@ on-device speech model of its language (English or Italian). A missing model is 
 screen, a system download that runs only on that tap. The Talk button shows for an instance whose `voice_mode` is `on`
 (its Settings → Voice). The fixture server's voice replies are scripted: a question containing "tool" runs two tools
 first (the working sound), one containing "slow" thinks 4.5 s in silence first (the waiting sound), one containing
-"long" gets a long answer (room for a barge-in), anything else a short one.
+"long" gets a long answer (room for a barge-in), one containing "good night" a goodbye that closes the conversation,
+anything else a short one.
+
+End stops the microphone and the voice at once. What you had just said is still your last turn: the transcriber writes
+down the rest of it, it is sent once, and the reply comes in writing in the same thread. A reply under way goes on at the
+server and is only written. Words said over the reply that nothing had settled yet are added to it and do not stop it;
+"stop" said alone still does. Where only Send sends (Send automatically off), and when you switch language, the words go to
+the message box instead. On the iPhone a background task keeps the app awake until they are sent.
+
+The instance closes the conversation too, when you take your leave: it writes `[end talk]` at the end of its goodbye, the
+server takes the mark out and sends `closes_talk` with the reply's `end` (docs/app-api.md §6.1), and a second and a half after
+the goodbye was heard the voice screen, or CarPlay's, closes and lets the microphone go. Anything you say before then keeps
+the conversation open. On the Watch it is the same.
 
 Debug builds take two test hooks from the environment (`Shared/Voice/VoiceSetup.swift`, read when a session starts):
 
@@ -563,7 +575,8 @@ or the iCloud mailbox.
 
 **Conversation** on the talk screen goes on turn after turn without a touch: talk, wait for the reply, talk again. It
 needs the iPhone in reach and [Listen](../../docs/meetings.md) on the server, which writes down what you say (watchOS
-has no speech recognizer). The microphone stays on until you press End, start a meeting or leave the talk, and for at
+has no speech recognizer). The microphone stays on until you press End, start a meeting, leave the talk or are told goodbye,
+and what you were saying then is still sent, with its reply only written. It stays on for at
 most five minutes in which nobody speaks, the wait for a reply included. A turn ends after a second and a half of quiet. Talk over a reply and it holds
 its breath: if your voice goes on, or what was heard is not the reply's own words, the reply stops and yours is the next
 turn; otherwise it goes on from where it was. "Stop" or "basta" alone only stops it. What you say while the instance is

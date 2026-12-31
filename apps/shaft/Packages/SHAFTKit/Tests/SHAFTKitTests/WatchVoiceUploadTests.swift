@@ -57,6 +57,18 @@ struct WatchVoiceUploadTests {
         #expect(upload.answered(again, WatchVoiceAnswer(text: "words")) == .words("words"))
     }
 
+    /// Bug (#663): End threw away what was being said. A part on its way then answers nobody, so all of it goes again.
+    @Test(arguments: [false, true])
+    func closingSendsAllThatWasSaid(partOnItsWay: Bool) throws {
+        var upload = WatchVoiceUpload(pcm: sound(1, 4), over: false), clips = WatchVoiceClips()
+        let first = try next(&upload)
+        #expect(clips.take(first, at: now) == .more)
+        if !partOnItsWay { #expect(upload.answered(first, WatchVoiceAnswer()) == .taken) }
+        upload.endAtClose()
+        #expect(deliver(&upload, to: &clips) == sound(1, 4))
+        #expect(upload.answered(first, WatchVoiceAnswer()) == .stale)
+    }
+
     @Test func goingOnAfterTheEndSendsAllOfItOnce() throws {
         var upload = WatchVoiceUpload(pcm: sound(1, 1), over: false), clips = WatchVoiceClips()
         upload.end()

@@ -178,7 +178,10 @@ class VoiceApiTest(unittest.TestCase):
                 self.chat(channel=channel)
                 self.assertEqual(note(), api.INTERIM_NOTE)
                 self.chat(channel=channel, voice=True)
-                self.assertEqual(note(), api.VOICE_STEP_NOTE)
+                self.assertTrue(note().startswith(api.VOICE_STEP_NOTE))
+                self.assertEqual("[end talk]" in note(), channel == "web")
+        self.chat(channel="web", voice=True, cowork=True)
+        self.assertEqual(note(), api.VOICE_STEP_NOTE)
         self.chat()
         self.assertEqual(note(), api.LAST_STEP_NOTE)
         self.assertIn("first write one short, natural sentence", api.INTERIM_NOTE)
@@ -192,7 +195,9 @@ class VoiceApiTest(unittest.TestCase):
             with self.subTest(channel=channel):
                 self.chat(voice=True, **({"channel": channel} if channel else {}))
                 notes = [m["content"] for m in base.fake_run_agent.request["messages"] if m["role"] == "system"]
-                self.assertEqual([n for n in notes if n.startswith("[SHAFT, about how")], [api.VOICE_STEP_NOTE])
+                self.assertEqual(len(notes), 1)
+                self.assertTrue(notes[0].startswith(api.VOICE_STEP_NOTE))
+                self.assertEqual("[end talk]" in notes[0], channel == "web")
         self.assertNotIn("never shown", api.VOICE_STEP_NOTE)
         for rule in ("do not greet him again", "read alone in the chat", "holds the whole answer", "say plainly that you correct"):
             self.assertIn(rule, api.VOICE_STEP_NOTE)

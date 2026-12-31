@@ -30,6 +30,8 @@ struct WatchVoiceTurn: Sendable {
         case drop
         case holdSpeech, resumeSpeech, stopSpeech
         case send(String)
+        /// The instance's goodbye was heard and you said nothing more: close the conversation.
+        case close
     }
 
     private(set) var state = State.listening
@@ -55,6 +57,8 @@ struct WatchVoiceTurn: Sendable {
     private var doubtful = false
     /// It began over the reply; and the reply ended meanwhile, so there is nothing to go on with.
     private(set) var overReply = false
+    /// The reply read to its end then was a goodbye.
+    private var goodbyeAt: TimeInterval?
     private var replyOver = false
     /// The reply's last sentences said aloud.
     private var spoken: [String] = []
@@ -80,6 +84,8 @@ struct WatchVoiceTurn: Sendable {
     /// The held reply still sounds this long (the way out, the room); a voice for this long after it is yours.
     static let tail: TimeInterval = 0.25
     static let yours: TimeInterval = 0.3
+    /// After the goodbye, this long to say something more.
+    static let goodbye: TimeInterval = 1.2
     /// The server transcribes up to two minutes: a longer turn is sent as it is here, and the rest is not taken.
     static let longest: TimeInterval = 100
 
@@ -104,7 +110,9 @@ struct WatchVoiceTurn: Sendable {
             if deaf { return [] }
             guard voice, !over || level > overSpeech else {
                 if began != nil, at - last > Self.gap { forget() }
-                return []
+                guard !over, began == nil, let goodbyeAt, at - goodbyeAt >= Self.goodbye else { return [] }
+                self.goodbyeAt = nil
+                return [.close]
             }
             note(level, at: at)
             guard voiced >= (over ? Self.onsetOverSpeech : Self.onset) else { return [] }
@@ -130,6 +138,18 @@ struct WatchVoiceTurn: Sendable {
             state = .understanding
             return [.finish]
         }
+    }
+
+    /// The conversation closes: what you were saying ends here, and its words are still yours (`heard`). So is what you
+    /// had gone on to say while the iPhone was still writing the rest down.
+    mutating func closed() -> [Action] {
+        if state == .understanding { unanswered = true }
+        var actions: [Action] = state == .understanding ? goOn(after: 0) : []
+        guard state == .hearing else { return actions }
+        doubtful = heldAt != nil
+        state = .understanding
+        actions.append(.finish)
+        return actions
     }
 
     /// The iPhone did not answer. False when what was said may be no speech at all: the held reply does not wait for that.
@@ -170,6 +190,7 @@ struct WatchVoiceTurn: Sendable {
     mutating func refused() -> [Action] {
         guard state == .hearing else { return [] }
         let stop: [Action] = held ? [.stopSpeech] : []
+        goodbyeAt = nil                 // you said something, though it is lost
         next = nil
         forget()
         state = .listening
@@ -203,6 +224,7 @@ struct WatchVoiceTurn: Sendable {
             return [.resumeSpeech]
         }
         next = nil
+        if text == nil || !words.isEmpty { goodbyeAt = nil }          // it was no noise: you go on
         let stop: [Action] = held ? [.stopSpeech] : []
         guard let text, !words.isEmpty, !(overReply && Self.stopWords.contains(words.joined(separator: " "))) else {
             state = .listening
@@ -216,14 +238,17 @@ struct WatchVoiceTurn: Sendable {
     mutating func speaks(_ sentence: String) {
         if state == .waiting || state == .listening {
             forget()
+            goodbyeAt = nil
             spoken = []
             state = .speaking
         }
         spoken = spoken.suffix(1) + [sentence]
     }
 
-    /// The reply was read to its end, or there is none to read: your turn again. An utterance under way goes on.
-    mutating func speechEnded() {
+    /// The reply was read to its end, or there is none to read: your turn again. An utterance under way goes on. After a
+    /// `goodbye` the conversation closes, unless you say something.
+    mutating func speechEnded(goodbye: Bool = false) {
+        goodbyeAt = goodbye ? now : nil
         switch state {
         case .waiting, .speaking:
             if state == .speaking { deafUntil = now + Self.tail }

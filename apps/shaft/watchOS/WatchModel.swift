@@ -81,6 +81,10 @@ final class WatchModel: NSObject {
     private var sceneActive = false
     private var openTalk: String?
     private var deferredSpeech: [String: (reply: WatchReplyPayload, sent: Date)] = [:]
+    /// The turn said last in the open conversation, when the last one closed, and the turns whose reply is only written.
+    private var spokenMid: [String: String] = [:]
+    private var onlyWritten = UserDefaults.standard.stringArray(forKey: WatchModel.onlyWrittenKey) ?? []
+    private static let onlyWrittenKey = "watchOnlyWritten"
     private static let waitingKey = "watchWaitingTurns"
     private static let deferredSpeechKey = "watchDeferredSpeech"
 
@@ -88,7 +92,13 @@ final class WatchModel: NSObject {
         speaker = WatchSpeaker()
         voice = WatchVoiceSession(speaker: speaker)
         super.init()
-        voice.onSend = { [weak self] text, instance in self?.send(text, to: instance) }
+        voice.onSend = { [weak self] text, instance in
+            guard let self else { return }
+            self.send(text, to: instance)
+            self.spokenMid[instance] = self.lastSent[instance]?.mid
+        }
+        voice.onLastSend = { [weak self] in self?.sendLastWords($0, to: $1, closed: $2) }
+        voice.onClosed = { [weak self] in self?.conversationClosed($0) }
         voice.onResumed = { [weak self] in self?.speakDeferred($0) }
         voice.onOpenChanged = { [weak self] in
             self?.startChecks()
@@ -438,11 +448,40 @@ final class WatchModel: NSObject {
     }
     #endif
 
+    /// The conversation closed: the reply still to come, or kept while a call had the sound, is written and not read.
+    private func conversationClosed(_ instance: String) {
+        guard let mid = spokenMid.removeValue(forKey: instance) else { return }
+        onlyWrite(mid)
+        if deferredSpeech[instance]?.reply.mid == mid {
+            deferredSpeech[instance] = nil
+            saveDeferredSpeech()
+        }
+    }
+
+    private func onlyWrite(_ mid: String) {
+        onlyWritten = onlyWritten.suffix(19) + [mid]
+        UserDefaults.standard.set(onlyWritten, forKey: Self.onlyWrittenKey)
+    }
+
+    /// What you said as the conversation closed. Something you sent since stays the turn this screen follows: these words
+    /// then only go to the chat.
+    private func sendLastWords(_ text: String, to instance: String, closed: Date) {
+        if let sent = lastSent[instance]?.sent, sent > closed {
+            ask(.send(instance: instance, text: text, mid: "watch-" + UUID().uuidString.lowercased())) { [weak self] in
+                if let error = $0.error { self?.voice.lastWordsFailed(error) }
+            }
+            return
+        }
+        send(text, to: instance)
+        if let mid = lastSent[instance]?.mid { onlyWrite(mid) }
+    }
+
     func send(_ text: String, to instance: String) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         let mid = "watch-" + UUID().uuidString.lowercased()
         lastSent[instance] = (text, mid, Date())
+        spokenMid[instance] = nil
         transmit(text, mid: mid, to: instance)
     }
 
@@ -520,6 +559,7 @@ final class WatchModel: NSObject {
             if voice.instance == instance { voice.replyFailed() }
             return
         }
+        if let mid = reply.mid, onlyWritten.contains(mid) { return }
         if voice.instance == instance, !voice.paused {
             voice.speak(reply)
         } else if foreground, openTalk == instance, !meetings.recordingAudio, !voice.isOpen {

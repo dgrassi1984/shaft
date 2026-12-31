@@ -370,6 +370,172 @@ struct VoiceSessionOrderTests {
         #expect(!server.requests.contains { $0.path.hasSuffix("/send") })
     }
 
+    private func closingSession(_ server: StubServer, _ source: PushedTranscriber, _ speech: LoggedSpeech = LoggedSpeech(),
+                                _ sounds: any VoiceSounds = NoSounds()) -> VoiceSession {
+        VoiceSession(client: server.client, instance: "example", cid: "web-1", instanceName: "Example", language: .en,
+                     tuning: VoiceTuning(endpointS: 30), transcriber: source, speech: speech, sounds: sounds)
+    }
+
+    /// Bug (#663): End pressed before the final transcript put the last words in the message box: nobody answered them.
+    @Test func endBeforeTheFinalTranscriptSendsTheTurnOnceThenSaysItIsOver() async throws {
+        let server = StubServer { request in
+            request.path.hasSuffix("/send") ? .json(200, #"{"said":"sent","chat":"web-1","file":null}"#)
+                : .json(202, #"{"warming":false}"#)
+        }
+        let source = PushedTranscriber(finalOnFinish: "send it tomorrow morning"), speech = LoggedSpeech()
+        let session = closingSession(server, source, speech)
+        try await session.start()
+        source.say("send it tomorrow", isFinal: false)
+        try await waitFor("words") { session.transcript == "send it tomorrow" }
+        async let first: Void = session.end()
+        async let second: Void = session.end()               // End twice, or End and the screen closing
+        _ = await (first, second)
+        await session.waitUntilClosed()
+        let sends = server.requests.filter { $0.path.hasSuffix("/send") }
+        try #require(sends.count == 1)
+        let form = try ParsedMultipart(body: sends[0].body, contentType: try #require(sends[0].header("Content-Type")))
+        #expect(form.field("text") == "send it tomorrow morning")
+        #expect(form.field("cid") == "web-1")
+        #expect(form.field("voice") == "1")
+        // Written, not said: the reply is not followed, nothing is stopped, and "over" comes after the turn.
+        #expect(!server.requests.contains { $0.path.hasSuffix("/stream") || $0.path.hasSuffix("/stop") })
+        #expect(speech.said.isEmpty)
+        let sent = try #require(server.requests.firstIndex { $0.path.hasSuffix("/send") })
+        let over = try #require(server.requests.firstIndex {
+            $0.path.hasSuffix("/voice/warm") && String(decoding: $0.body, as: UTF8.self).contains("\"over\"")
+        })
+        #expect(sent < over)
+        #expect(session.state == .ended)
+    }
+
+    @Test func endWhileTheReplyIsThoughtOfOrReadStopsOnlyTheVoice() async throws {
+        for reading in [false, true] {
+            let gate = Gate()
+            let server = StubServer { request in
+                if request.path.hasSuffix("/send") { return .json(200, #"{"said":"sent","chat":"web-1","file":null}"#) }
+                if request.path.hasSuffix("/stream") {
+                    var answer = events("aaaaaaaaaaaaaaaa", "A long answer.")
+                    if !reading { answer.beforeReply = { await gate.wait() } }
+                    return answer
+                }
+                return .json(404, "{}")
+            }
+            defer { gate.release() }
+            let source = PushedTranscriber(), speech = LoggedSpeech(finishes: false)
+            let session = closingSession(server, source, speech)
+            try await session.start()
+            source.say("what is the plan")
+            try await waitFor("words") { session.transcript == "what is the plan" }
+            session.submit()
+            try await waitFor("the reply") { server.requests.contains { $0.path.hasSuffix("/stream") } }
+            if reading { try await waitFor("speech") { session.state == .speaking } }
+            await session.end()
+            await session.waitUntilClosed()
+            #expect(server.requests.filter { $0.path.hasSuffix("/send") }.count == 1)
+            #expect(!server.requests.contains { $0.path.hasSuffix("/stop") })
+            #expect(speech.stopCount > 0)
+        }
+    }
+
+    /// Bug (Codex review of #663): the final words come while End drains the microphone and a reply is on its way.
+    @Test func lastWordsDuringAReplyJoinItAndDoNotStopIt() async throws {
+        let gate = Gate()
+        let server = StubServer { request in
+            if request.path.hasSuffix("/send") { return .json(200, #"{"said":"sent","chat":"web-1","file":null}"#) }
+            if request.path.hasSuffix("/stream") {
+                var answer = events("aaaaaaaaaaaaaaaa", "A long answer.")
+                answer.beforeReply = { await gate.wait() }
+                return answer
+            }
+            return .json(404, "{}")
+        }
+        defer { gate.release() }
+        let source = PushedTranscriber(finalOnFinish: "and bring the red folder")
+        let session = closingSession(server, source)
+        try await session.start()
+        source.say("what is the plan")
+        try await waitFor("words") { session.transcript == "what is the plan" }
+        session.submit()
+        try await waitFor("the reply") { server.requests.contains { $0.path.hasSuffix("/stream") } }
+        await session.end()
+        await session.waitUntilClosed()
+        let texts = try server.requests.filter { $0.path.hasSuffix("/send") }.map {
+            try ParsedMultipart(body: $0.body, contentType: $0.header("Content-Type") ?? "").field("text")
+        }
+        #expect(texts == ["what is the plan", "and bring the red folder"])
+        #expect(!server.requests.contains { $0.path.hasSuffix("/stop") })
+    }
+
+    @Test("Send automatically switched off, or Send pressed, right before End", arguments: [false, true])
+    func theLastTapBeforeEndCounts(send: Bool) async throws {
+        let server = StubServer { request in
+            request.path.hasSuffix("/send") ? .json(200, #"{"said":"sent","chat":"web-1","file":null}"#) : .json(404, "{}")
+        }
+        let source = PushedTranscriber()
+        let session = closingSession(server, source)
+        try await session.start()
+        source.say("send it tomorrow")
+        try await waitFor("words") { session.transcript == "send it tomorrow" }
+        session.setAutoSend(false)
+        if send { session.submit() }
+        await session.end()
+        await session.waitUntilClosed()
+        #expect(server.requests.filter { $0.path.hasSuffix("/send") }.count == (send ? 1 : 0))
+    }
+
+    /// A language switch closes the session too, but it is no End: half a sentence is kept, not sent.
+    @Test func closingWithoutSendingKeepsTheWordsInTheDraft() async throws {
+        let server = StubServer { _ in .json(404, "{}") }
+        let folder = try temporaryFolder("voice-switch-draft")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let owner = InstancesStore(client: server.client, outbox: try Outbox(directory: folder.appending(path: "o")),
+                                   drafts: DraftStore(directory: folder.appending(path: "d")))
+        let source = PushedTranscriber()
+        let session = closingSession(server, source)
+        session.draftOwner = owner
+        try await session.start()
+        source.say("half a sentence")
+        try await waitFor("words") { session.transcript == "half a sentence" }
+        await session.end(sending: false)
+        #expect(owner.chat("example", .thread("web-1")).draft.text == "half a sentence")
+        #expect(!server.requests.contains { $0.path.hasSuffix("/send") })
+    }
+
+    @Test("The instance's goodbye closes the conversation once it was said (#664)", arguments: [false, true])
+    func goodbyeHangsUp(closes: Bool) async throws {
+        let server = StubServer { request in
+            if request.path.hasSuffix("/send") { return .json(200, #"{"said":"sent","chat":"web-1","file":null}"#) }
+            if request.path.hasSuffix("/stream") {
+                let mark = closes ? #","closes_talk":true"# : ""
+                return .events("""
+                    id: 1
+                    data: {"seq":1,"type":"draft","reply":"aaaaaaaaaaaaaaaa","text":"Good night."}
+
+                    id: 2
+                    data: {"seq":2,"type":"step_end","reply":"aaaaaaaaaaaaaaaa","answer":true}
+
+                    id: 3
+                    data: {"seq":3,"type":"end","reply":"aaaaaaaaaaaaaaaa","failure":null\(mark)}
+
+
+                    """)
+            }
+            return .json(404, "{}")
+        }
+        let source = PushedTranscriber(), speech = LoggedSpeech()
+        let session = closingSession(server, source, speech)
+        var hungUp = 0
+        session.onHangUp = { hungUp += 1 }
+        try await session.start()
+        source.say("all right bye good night")
+        try await waitFor("words") { !session.transcript.isEmpty }
+        session.submit()
+        try await waitFor("the goodbye") { speech.said == ["Good night."] }
+        if closes { try await waitFor("hang up") { hungUp == 1 } } else { try await Task.sleep(for: .seconds(2)) }
+        #expect(hungUp == (closes ? 1 : 0))
+        await session.end()
+    }
+
     @Test("CarPlay spoke en-US instead of the instance's en-GB voice (2026-12-02). A failed lookup uses the last assignment.",
           arguments: [false, true])
     func failedLookupKeepsAssignment(reopen: Bool) async throws {
@@ -630,6 +796,32 @@ struct VoiceSessionOrderTests {
         #expect(sends.count == 1)
         let send = try #require(sends.first)
         #expect(String(decoding: send.body, as: UTF8.self).contains("\r\n\r\nsend this now\r\n"))
+    }
+
+    /// Bug (Codex review of #663): Send, then End, both while Mute was still flushing: the words went to the message box.
+    @Test func sendThenEndDuringMuteFlush() async throws {
+        let server = StubServer { request in
+            request.path.hasSuffix("/send") ? .json(200, #"{"said":"sent","chat":"web-1","file":null}"#) : .json(404, "{}")
+        }
+        let gate = Gate()
+        defer { gate.release() }
+        let transcriber = PushedTranscriber(finalOnFinish: "send this now", finishGate: gate)
+        let session = VoiceSession(client: server.client, instance: "example", instanceName: "Example", language: .en,
+                                   tuning: VoiceTuning(autoSend: false), transcriber: transcriber,
+                                   speech: LoggedSpeech(), sounds: NoSounds())
+        try await session.start()
+        transcriber.say("send this", isFinal: false)
+        try await waitFor("partial transcript") { session.transcript == "send this" }
+        let mute = Task { await session.setMuted(true) }
+        try await waitFor("flush to begin") { transcriber.captureCalls.contains("finish-began") }
+        session.submit()
+        let end = Task { await session.end() }
+        try await Task.sleep(for: .milliseconds(50))
+        gate.release()
+        await mute.value
+        await end.value
+        await session.waitUntilClosed()
+        #expect(server.requests.filter { $0.path.hasSuffix("/send") }.count == 1)
     }
 
     @Test("Unmute during the flush starts the new capture only after the flush")

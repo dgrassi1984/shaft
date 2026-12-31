@@ -10,7 +10,11 @@ import WatchKit
 final class WatchVoiceSession {
     /// Whom you are talking with, nil while closed.
     private(set) var instance: String? {
-        didSet { if instance != oldValue { onOpenChanged?() } }
+        didSet {
+            guard instance != oldValue else { return }
+            if let oldValue { onClosed?(oldValue) }
+            onOpenChanged?()
+        }
     }
     private(set) var state = WatchVoiceTurn.State.listening
     private(set) var starting = false
@@ -30,11 +34,14 @@ final class WatchVoiceSession {
     private(set) var full = false
 
     var isOpen: Bool { instance != nil }
-    /// Send what was said, by the way every message goes.
+    /// Send what was said, by the way every message goes. Its reply is read aloud only while the conversation is open.
     @ObservationIgnored var onSend: ((String, String) -> Void)?
+    /// Your last words, said as the conversation closed: their reply is only written.
+    @ObservationIgnored var onLastSend: ((String, String, Date) -> Void)?
     /// It goes on after a pause: read what came meanwhile.
     @ObservationIgnored var onResumed: ((String) -> Void)?
     @ObservationIgnored var onOpenChanged: (() -> Void)?
+    @ObservationIgnored var onClosed: ((String) -> Void)?
 
     @ObservationIgnored private let speaker: WatchSpeaker
     @ObservationIgnored private var audio: WatchVoiceAudio?
@@ -52,6 +59,8 @@ final class WatchVoiceSession {
     @ObservationIgnored private var unread: WatchReplyPayload?
     /// What you are saying, sent to the iPhone while you say it.
     @ObservationIgnored private var utterance: WatchVoiceUpload?
+    /// The last words of a closed conversation are on their way: the iPhone takes one utterance at a time.
+    @ObservationIgnored private var lastWordsUnderway = false
     /// Asking the iPhone again, after it did not answer.
     @ObservationIgnored private var retry: Task<Void, Never>?
     @ObservationIgnored private var opening = 0
@@ -60,6 +69,8 @@ final class WatchVoiceSession {
     /// Nobody talks for this long: the microphone does not stay open by oversight.
     private static let idle: TimeInterval = 300
     private static let retryAfter: Duration = .seconds(2)
+    /// What you said as it closed is sent for this long; after that it would answer nothing you still ask.
+    private static let lastWordsFor: TimeInterval = 600
 
     init(speaker: WatchSpeaker) { self.speaker = speaker }
 
@@ -156,15 +167,17 @@ final class WatchVoiceSession {
         if let unread { speak(unread) } else { onResumed?(instance) }
     }
 
-    func end() {
+    /// The microphone and the voice stop at once. What you were just saying is still your turn, answered in writing.
+    func end(sending: Bool = true) {
         opening += 1
         starting = false
-        guard isOpen else { return }
+        guard let instance else { return }
+        if sending { sendLastWords(to: instance) }
         speaker.stop()
         speaker.output = nil
         audio?.stop()
         audio = nil
-        instance = nil
+        self.instance = nil
         paused = false
         reopening = false
         unread = nil
@@ -185,7 +198,7 @@ final class WatchVoiceSession {
             self?.unread = nil
             self?.turn.speaks($0)
             self?.show()
-        }, finished: { [weak self] in self?.speechEnded() })
+        }, finished: { [weak self] in self?.speechEnded(goodbye: reply.closesTalk) })
     }
 
     /// Stop the reply by hand: it is your turn.
@@ -198,9 +211,9 @@ final class WatchVoiceSession {
     /// The turn has no reply to read: it could not be sent, or failed.
     func replyFailed() { if isOpen { speechEnded() } }
 
-    private func speechEnded() {
+    private func speechEnded(goodbye: Bool = false) {
         unread = nil
-        turn.speechEnded()
+        turn.speechEnded(goodbye: goodbye)
         show()
     }
 
@@ -220,6 +233,7 @@ final class WatchVoiceSession {
                     : Data((recent + frame).suffix(Int(WatchVoiceAudio.micRate * turn.before) * 2))
             }
             act(turn.level(Self.level(frame), at: time))
+            guard isOpen else { return }                         // that was the goodbye
             if turn.state == .speaking { spokeAt = time }
         }
         send()
@@ -227,7 +241,7 @@ final class WatchVoiceSession {
         if turn.state == .speaking { lastTurn = time } else if let voicedAt = turn.voicedAt { lastTurn = max(lastTurn, voicedAt) }
         if time - lastTurn > Self.idle {
             let unsent = utterance != nil
-            end()
+            end(sending: false)
             problem = "The conversation closed after five quiet minutes."
                 + (unsent ? " Your iPhone never got the last thing you said." : "")
         }
@@ -259,6 +273,7 @@ final class WatchVoiceSession {
             case .send(let text):
                 said = text
                 if let instance { onSend?(text, instance) }
+            case .close: end()
             }
         }
         show()
@@ -315,7 +330,7 @@ final class WatchVoiceSession {
 
     /// The next part of the utterance, once the one before was taken.
     private func send() {
-        guard retry == nil, let instance, let part = utterance?.next(for: instance) else { return }
+        guard retry == nil, !lastWordsUnderway, let instance, let part = utterance?.next(for: instance) else { return }
         Task {
             let answer = await Self.ask(part)
             // Closed, or begun again: the answer is to nothing that is still being sent.
@@ -371,6 +386,57 @@ final class WatchVoiceSession {
             self?.askAgain()
         }
         act(actions)
+    }
+
+    /// What you were saying when the conversation closed goes on to the iPhone by itself: a new conversation may begin
+    /// meanwhile. A cough, the reply's own voice or "stop" is no turn, as always.
+    private func sendLastWords(to instance: String) {
+        guard var upload = utterance else { return }
+        var turn = turn
+        if turn.closed().contains(.goOn) { upload.goOn() }
+        guard turn.state == .understanding else { return }
+        upload.endAtClose()
+        let closed = Date(), until = closed.addingTimeInterval(Self.lastWordsFor)
+        Task {
+            var why = "Your iPhone never got the last thing you said.", mine = false
+            @MainActor func letGo() {
+                guard mine else { return }
+                mine = false
+                lastWordsUnderway = false
+                send()
+            }
+            defer { letGo() }
+            sending: while Date() < until {
+                if !mine, utterance != nil || lastWordsUnderway {           // what you are saying now goes first
+                    try? await Task.sleep(for: .milliseconds(200))
+                    continue
+                }
+                (mine, lastWordsUnderway) = (true, true)
+                guard let part = upload.next(for: instance) else { break }
+                switch upload.answered(part, await Self.ask(part)) {
+                case .taken, .again: continue
+                case .unanswered:
+                    letGo()
+                    try? await Task.sleep(for: Self.retryAfter)
+                case .words(let text):
+                    for case .send(let text) in turn.heard(text) {
+                        if !isOpen { said = text }
+                        onLastSend?(text, instance, closed)
+                    }
+                    return
+                case .refused(let reason):
+                    why = reason
+                    break sending
+                case .stale: break sending
+                }
+            }
+            lastWordsFailed(why)
+        }
+    }
+
+    func lastWordsFailed(_ why: String) {
+        problem = why
+        WKInterfaceDevice.current().play(.failure)
     }
 
     private func forgetUtterance() {

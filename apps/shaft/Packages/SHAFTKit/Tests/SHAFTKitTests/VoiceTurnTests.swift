@@ -270,6 +270,188 @@ struct VoiceTurnTests {
         #expect(!turn.handle(tick(200)).contains(.hangUp))                 // a long reply is not a silence
     }
 
+    // MARK: The end of the conversation (#663, #664)
+
+    /// Bug (#663): End pressed right after the last word left it in the message box, and nothing answered it.
+    @Test func endSendsWhatYouJustSaidOnce() {
+        var turn = makeTurn(.it)
+        _ = turn.run(.start(at: 0), vol("mandala domani", 1.0, 0...1))
+        let actions = turn.endTurn(at: 1.1, sending: true)
+        #expect(actions.filter { $0 == .send(text: "mandala domani") }.count == 1)
+        #expect(turn.endTurn(at: 1.2, sending: true) == [])
+        #expect(turn.takeUnsentText() == "")
+        #expect(turn.handle(.end(at: 1.3)).last == .state(.ended))
+    }
+
+    @Test func endLeavesWordsForTheMessageBoxWhereOnlySendSends() {
+        var turn = makeTurn(.it, tuning: VoiceTuning(autoSend: false))
+        _ = turn.run(.start(at: 0), fin("mandala domani", 1.0, 0...1))
+        #expect(turn.endTurn(at: 1.1, sending: false) == [])
+        #expect(turn.takeUnsentText() == "mandala domani")
+    }
+
+    /// Bug (Codex review of #663): the transcriber writes the last words down after End. Taken for an interruption, they
+    /// stopped the reply under way.
+    @Test(arguments: [false, true])
+    func wordsWrittenDownAfterEndDoNotStopTheReply(sending: Bool) {
+        for var turn in [thinkingTurn(), speakingTurn()] {
+            turn.beginClosing()
+            let actions = turn.handle(fin("and bring the red folder", 5)) + turn.endTurn(at: 5.1, sending: sending)
+            #expect(!actions.contains(.stopReply))
+            #expect(actions.contains(.sendAddition(text: "and bring the red folder")) == sending)
+            #expect(turn.takeUnsentText() == (sending ? "" : "and bring the red folder"))
+        }
+        var stop = speakingTurn()
+        stop.beginClosing()
+        #expect((stop.handle(fin("Stop.", 5)) + stop.endTurn(at: 5.1, sending: true)).contains(.stopReply))
+        // The transcriber may end a sentence after its first word: "stop" was then not all of it.
+        var more = speakingTurn()
+        more.beginClosing()
+        let actions = more.run(fin("Stop", 5), fin("the timer in the kitchen", 5.1)) + more.endTurn(at: 5.2, sending: true)
+        #expect(!actions.contains(.stopReply) && actions.contains(.sendAddition(text: "Stop the timer in the kitchen")))
+    }
+
+    /// Bug (Codex review of #663): End breaks the speech off, and that dropped the words still in doubt over it, or took
+    /// those after a sentence for an interruption of the reply.
+    @Test(arguments: [2.0, 4.4])
+    func theSpeechBreakingOffAtEndNeitherDropsYourWordsNorStopsTheReply(from: Double) {
+        var turn = speakingTurn()
+        turn.beginClosing()
+        let actions = turn.run(vol("bring the red folder", 4.9, from + 0.1...4.8), finished(1, 5),
+                               fin("bring the red folder", 5.1, from + 0.1...4.8)) + turn.endTurn(at: 5.2, sending: true)
+        #expect(!actions.contains(.stopReply))
+        #expect(actions.filter { $0 == .sendAddition(text: "bring the red folder") }.count == 1, "\(actions)")
+
+        var word = speakingTurn()
+        word.beginClosing()
+        #expect((word.run(finished(1, 5), fin("aspetta", 5.1, 4.4...4.9)) + word.endTurn(at: 5.2, sending: true))
+            .contains(.sendAddition(text: "aspetta")))
+    }
+
+    /// End is no "stop": a reply being thought of or read goes on at the server.
+    @Test func endNeverStopsTheReply() {
+        var thinking = thinkingTurn()
+        #expect(thinking.endTurn(at: 3, sending: true) == [])
+        #expect(!thinking.handle(.end(at: 3)).contains(.stopReply))
+
+        var speaking = speakingTurn()
+        #expect(speaking.endTurn(at: 5, sending: true) == [])
+        #expect(!speaking.handle(.end(at: 5)).contains(.stopReply))
+
+        // A word over the speech, not settled when End is pressed: it goes to that reply, which is not cut short.
+        var unsure = speakingTurn()
+        #expect(unsure.handle(vol("grazie", 4.6)).contains(.holdSpeaking(true)))
+        let actions = unsure.endTurn(at: 4.7, sending: true)
+        #expect(actions.contains(.sendAddition(text: "grazie")))
+        #expect(!actions.contains(.stopReply))
+
+        var cough = speakingTurn()
+        _ = cough.handle(vol("ehm", 4.6))
+        #expect(!cough.endTurn(at: 4.7, sending: true).contains { if case .sendAddition = $0 { true } else { false } })
+    }
+
+    @Test func stopSaidJustBeforeEndStillStops() {
+        var turn = speakingTurn()
+        _ = turn.handle(vol("stop", 4.6))
+        let actions = turn.endTurn(at: 4.7, sending: true)
+        #expect(actions.contains(.stopReply))
+        #expect(!actions.contains { if case .send = $0 { true } else { false } })
+    }
+
+    /// "A long reply." being read, from 3.5 on.
+    private func speakingTurn() -> VoiceTurn {
+        var turn = thinkingTurn()
+        let actions = turn.run(draft("A long reply.", 3), started(1, 3.5))
+        precondition(actions.contains(.state(.speaking)), "\(actions)")
+        return turn
+    }
+
+    /// One reply read to its end, which said goodbye.
+    private func goodbyeTurn(closes: Bool? = true, failure: String? = nil) -> VoiceTurn {
+        var turn = speakingTurn()
+        var over = event(.end, r1, failure: failure)
+        over.closesTalk = closes
+        _ = turn.run(stepEnd(answer: true, 4.6), .stream(over, at: 4.7))
+        return turn
+    }
+
+    @Test func aGoodbyeClosesTheConversationOnceItWasHeard() {
+        var turn = goodbyeTurn()
+        #expect(!turn.handle(tick(8)).contains(.hangUp))              // still being said
+        #expect(turn.handle(finished(1, 9)).contains(.state(.listening)))
+        #expect(turn.isGoodbye)
+        #expect(turn.handle(tick(9.1)) == [])
+        #expect(turn.handle(tick(10.5)) == [])
+        #expect(turn.handle(tick(10.7)) == [.hangUp])
+        #expect(turn.handle(tick(10.8)) == [])                        // once
+    }
+
+    @Test(arguments: [nil, false] as [Bool?])
+    func anyOtherReplyLeavesItOpen(closes: Bool?) {
+        var turn = goodbyeTurn(closes: closes)
+        _ = turn.run(finished(1, 9), tick(9.1))
+        #expect(!turn.isGoodbye)
+        #expect(turn.handle(tick(20)) == [])
+    }
+
+    @Test func aGoodbyeThatFailedLeavesItOpen() {
+        var turn = goodbyeTurn(failure: "error: example")
+        _ = turn.run(finished(1, 9), tick(9.1))
+        #expect(turn.handle(tick(20)) == [])
+    }
+
+    @Test func talkingOverTheGoodbyeOrRightAfterItKeepsTheConversationOpen() {
+        var over = goodbyeTurn()
+        #expect(over.handle(fin("wait one more thing", 6)).contains(.state(.userTalking)))
+        #expect(over.handle(tick(7.5)).contains(.send(text: "wait one more thing")))
+        #expect(!over.handle(tick(30)).contains(.hangUp))
+
+        // The voice is heard before its words are written down.
+        var after = goodbyeTurn()
+        _ = after.run(finished(1, 9), tick(9.1), .voiced(until: 9.9), tick(10.0))
+        #expect(after.handle(tick(10.7)) == [])
+        #expect(after.handle(vol("aspetta", 10.9, 9.5...10.8)).contains(.state(.userTalking)))
+        #expect(after.handle(tick(13)).contains(.send(text: "aspetta")))
+        #expect(!after.handle(tick(30)).contains(.hangUp))
+    }
+
+    /// Bug (Grok review of #664): one word said over the end of the goodbye and written down after it was dropped as a
+    /// piece of the speech, and the conversation closed on you. One in Italian may be written down seconds later.
+    @Test func oneLateWordKeepsTheConversationOpen() {
+        var over = goodbyeTurn()
+        _ = over.run(finished(1, 9), tick(9.1))
+        #expect(over.handle(fin("aspetta", 10, 8.5...8.9)).contains(.state(.userTalking)))
+        #expect(!over.handle(tick(30)).contains(.hangUp))
+
+        var late = goodbyeTurn()
+        _ = late.run(finished(1, 9), tick(9.1), .voiced(until: 9.9))
+        #expect(late.handle(tick(13)) == [])
+        #expect(late.handle(fin("aspetta", 13.5, 9.4...9.8)).contains(.state(.userTalking)))
+    }
+
+    @Test func aNoiseAfterTheGoodbyeDoesNotHoldTheMicrophone() {
+        var once = goodbyeTurn()
+        _ = once.run(finished(1, 9), tick(9.1), .voiced(until: 9.8))
+        #expect(once.handle(tick(14.2)) == [])
+        #expect(once.handle(tick(14.4)) == [.hangUp])
+
+        var always = goodbyeTurn()
+        _ = always.run(finished(1, 9), tick(9.1))
+        var closedAt: TimeInterval?
+        for tenth in 92...200 where closedAt == nil {
+            let at = Double(tenth) / 10
+            if always.run(.voiced(until: at), tick(at)).contains(.hangUp) { closedAt = at }
+        }
+        #expect(closedAt.map { abs($0 - 17.1) < 0.15 } == true)
+
+        // A cough over it: the goodbye goes on, and then closes.
+        var cough = goodbyeTurn()
+        #expect(cough.handle(vol("ehm", 6)).contains(.holdSpeaking(true)))
+        #expect(cough.handle(tick(6.8)).contains(.holdSpeaking(false)))
+        _ = cough.run(finished(1, 9), tick(9.1))
+        #expect(cough.handle(tick(10.7)) == [.hangUp])
+    }
+
     /// Bug guarded: a turn cut off at "…e poi" while you look for the next word.
     @Test func aSentenceLeftHangingWaitsLonger() {
         var turn = makeTurn(.it, tuning: VoiceTuning())

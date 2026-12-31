@@ -178,6 +178,8 @@ public struct WatchReplyPayload: Equatable, Sendable {
     public var speechFollows: Bool
     /// Nothing of the reply is to be said, only shown: it failed or was stopped while it wrote only a note.
     public var silent = false
+    /// It is a goodbye: a conversation aloud closes once it was heard. An older app leaves it out, or ignores it.
+    public var closesTalk = false
     public var map: WatchMapPayload? = nil
 
     public init(instance: String, mid: String?, text: String, spoken: [String], language: String, voice: String?,
@@ -246,6 +248,7 @@ public struct WatchReplyPayload: Equatable, Sendable {
         if let speech { out["speech"] = speech }
         if speechFollows { out["speechFollows"] = true }
         if silent { out["silent"] = true }
+        if closesTalk { out["closesTalk"] = true }
         if let map { out["map"] = map.dictionary }
         return out
     }
@@ -281,6 +284,7 @@ public struct WatchReplyPayload: Equatable, Sendable {
         var best = self
         best.text = suffix
         best.spoken = []
+        best.closesTalk = false                 // its goodbye is not among what is said
         best.speech = nil // Embedded clips may no longer match the shortened sentences.
         while lower <= upper {
             let count = lower + (upper - lower) / 2
@@ -288,6 +292,7 @@ public struct WatchReplyPayload: Equatable, Sendable {
             var candidate = self
             candidate.text = Self.wordPrefix(text, count: Int(Double(textCount) * fraction)) + suffix
             candidate.spoken = []
+            candidate.closesTalk = false
             candidate.speech = nil
             var remaining = Int(Double(spokenCount) * fraction)
             for (sentence, size) in zip(spoken, sentenceCounts) {
@@ -338,6 +343,7 @@ public struct WatchReplyPayload: Equatable, Sendable {
         speech = dictionary["speech"] as? [Data]
         speechFollows = dictionary["speechFollows"] as? Bool ?? false
         silent = dictionary["silent"] as? Bool ?? false
+        closesTalk = dictionary["closesTalk"] as? Bool ?? false
         map = (dictionary["map"] as? [String: Any]).flatMap(WatchMapPayload.decode)
     }
 }

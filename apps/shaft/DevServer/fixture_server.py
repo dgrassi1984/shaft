@@ -2120,7 +2120,8 @@ class _VoiceAPI:
                 yield event("tool_end", name=name, ok=True)
             heard = take_interjections()
         tone = "[tone: happy] " if self.body.get("tones") else ""   # its voice can express emotion: the first sentence
-        answer = said + tone + (VOICE_LONG if "long" in ask else VOICE_ANSWER)
+        answer = said + tone + ("Good night, until tomorrow. [end talk]" if "good night" in ask  # closes the conversation
+                                else VOICE_LONG if "long" in ask else VOICE_ANSWER)
         pieces = [answer[i:i + 8] for i in range(0, len(answer), 8)]
         delay = 6 / (len(pieces) - 1) if "long" in ask else 0.08
         for i, piece in enumerate(pieces):
