@@ -241,14 +241,40 @@ struct AppQuitTests {
         let texts = LatestAsked(), page = Fake()
         page.holdsSave = true
         var late: [String] = []
-        let first = await texts.within(.milliseconds(30), late: { late.append($0) }) {
+        let first = await texts.within(.milliseconds(30), asked: texts.next(), late: { late.append($0) }) {
             while page.holdsSave { try? await Task.sleep(for: .milliseconds(5)) }
             return "older"
         }
         #expect(first == nil)
-        #expect(await texts.within(.seconds(2), late: { late.append($0) }) { "newer" } == "newer")
+        #expect(await texts.within(.seconds(2), asked: texts.next(), late: { late.append($0) }) { "newer" } == "newer")
         page.holdsSave = false
         try? await Task.sleep(for: .milliseconds(60))
         #expect(late.isEmpty)
+    }
+
+    /// The bug: after its last text the page was waited for again, without end. What it is asked still counts when it comes.
+    @Test func aPageThatFallsSilentIsLeftAndItsAnswerStillCounts() async {
+        let asks = PageAsks(patience: .milliseconds(60)), page = Fake()
+        page.holdsSave = true
+        var put = false, late = 0
+        #expect(await !asks.answers(late: { late += 1 }) {
+            put = await asks.ask {
+                while page.holdsSave { try? await Task.sleep(for: .milliseconds(5)) }
+                return true
+            }
+        })
+        #expect(asks.silent && !put && late == 0)
+        page.holdsSave = false
+        await until { late == 1 }
+        #expect(put && !asks.silent)
+    }
+
+    /// Offline the save takes long, but the page is not silent: that is waited for.
+    @Test func aLongSaveIsNotASilentPage() async {
+        let asks = PageAsks(patience: .milliseconds(30))
+        #expect(await asks.answers {
+            _ = await asks.ask { true }
+            try? await Task.sleep(for: .milliseconds(150))
+        })
     }
 }

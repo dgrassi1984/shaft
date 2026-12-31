@@ -177,10 +177,50 @@ public final class LatestAsked {
 
     public init() {}
 
-    public func within<T: Sendable>(_ limit: Duration, late: @escaping @MainActor (T) -> Void,
-                                    of work: @escaping @MainActor () async -> T) async -> T? {
+    /// The number of the request about to be made, to tell afterwards whether it is still the last (`asked`).
+    public func next() -> Int {
         asked += 1
-        let mine = asked
-        return await SHAFTKit.within(limit, late: { if mine == self.asked { late($0) } }, of: work)
+        return asked
+    }
+
+    public func within<T: Sendable>(_ limit: Duration, asked mine: Int, late: @escaping @MainActor (T) -> Void,
+                                    of work: @escaping @MainActor () async -> T) async -> T? {
+        await SHAFTKit.within(limit, late: { if mine == self.asked { late($0) } }, of: work)
+    }
+}
+
+/// What is waited for from a page that may have stopped answering. The wait itself has no limit, as its answer says what the
+/// page holds and has to be taken in whenever it comes; whoever goes on without it is told that it is silent.
+@MainActor
+public final class PageAsks {
+    private var since: [Int: ContinuousClock.Instant] = [:]
+    private var asks = 0
+    private let patience: Duration
+
+    public init(patience: Duration) { self.patience = patience }
+
+    public func ask<T>(_ work: @MainActor () async -> T) async -> T {
+        asks += 1
+        let ask = asks
+        since[ask] = .now
+        defer { since[ask] = nil }
+        return await work()
+    }
+
+    public var silent: Bool { since.values.contains { $0 + patience < .now } }
+
+    /// Whether `work` was done before the page fell silent; however long it takes otherwise (a save tried again offline).
+    /// It goes on by itself all the same, and then `late` is told.
+    public func answers(late: @escaping @MainActor () -> Void = {}, during work: @escaping @MainActor () async -> Void) async -> Bool {
+        final class State { var done = false, left = false }
+        let state = State()
+        Task {
+            await work()
+            state.done = true
+            if state.left { late() }
+        }
+        while !state.done, !silent { try? await Task.sleep(for: .milliseconds(20)) }
+        state.left = !state.done
+        return state.done
     }
 }
