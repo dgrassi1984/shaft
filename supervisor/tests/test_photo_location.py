@@ -157,6 +157,20 @@ class PhotoLocationTest(unittest.TestCase):
                 self.assertEqual(len(clean), len(original))
                 self.assertTrue(clean.endswith(app1(XMP + CLEAN_XML) + b"\xff\xd9"))
 
+    def test_a_broken_preview_directory_or_tag_does_not_keep_the_location_in(self):
+        # IFD0's next link points at a preview directory with an offset and no size.
+        preview = struct.pack("<HHHIII", 1, 513, 4, 1, 8, 0)
+        original = tiff()[:34] + struct.pack("<I", len(tiff())) + tiff()[38:] + preview
+        clean, bad = photo_location._scrub(jpeg(EXIF + original))
+        self.assertTrue(bad)
+        self.assertNotIn(struct.pack("<6I", 12, 1, 34, 1, 56, 1), clean)
+        self.assertIn(preview, clean)
+        # A maker's tag whose value lies outside the block, in the place of the orientation.
+        original = tiff()[:10] + struct.pack("<HHII", 0x112, 7, 9999, 9999) + tiff()[22:]
+        clean, bad = photo_location._scrub(jpeg(EXIF + original))
+        self.assertFalse(bad)
+        self.assertNotIn(struct.pack("<6I", 12, 1, 34, 1, 56, 1), clean)
+
     def test_non_photo_is_unchanged(self):
         data = b"Notes about a photo\n" + EXIF + tiff() + XML
         self.assertEqual(photo_location.without_location(data), data)
@@ -211,12 +225,15 @@ class PhotoLocationTest(unittest.TestCase):
             header = b"Raw profile type " + name + b"\0"
             original.append(png_chunk(b"tEXt", header + raw(name, payload)))
             expected.append(png_chunk(b"tEXt", header + raw(name, clean)))
-            compressed = header + b"\0" + zlib.compress(raw(name, payload))
-            original.append(png_chunk(b"zTXt", compressed))
-            expected.append(png_chunk(b"prVt", b"\0" * len(compressed)))
-        compressed = keyword + b"\1\0en\0XMP\0" + zlib.compress(XML)
-        original.append(png_chunk(b"iTXt", compressed))
-        expected.append(png_chunk(b"prVt", b"\0" * len(compressed)))
+            compressed_header = header + b"\0"
+            compressed = zlib.compress(raw(name, payload), 0)
+            original_chunk = PNG + png_chunk(b"zTXt", compressed_header + compressed) + png_chunk(b"IEND", b"")
+            scrubbed, bad = photo_location._scrub(original_chunk)
+            self.assertFalse(bad)
+            self.assertEqual(len(scrubbed), len(original_chunk))
+            start = 16 + len(compressed_header)
+            self.assertEqual(zlib.decompress(scrubbed[start:start + len(compressed)]), raw(name, clean))
+
         clean = png_chunk(b"zTXt", keyword + b"\0" + zlib.compress(b'<rdf Model="GPSLatitude"/>'))
         end = png_chunk(b"IEND", b"")
         self.assertEqual(photo_location._scrub(PNG + b"".join(original) + clean + end),
@@ -224,6 +241,104 @@ class PhotoLocationTest(unittest.TestCase):
         for damaged in (b"truncated", zlib.compress(b" " * (4 * 1024 * 1024 + 1))):
             broken = PNG + png_chunk(b"zTXt", keyword + b"\0" + damaged) + end
             self.assertEqual(photo_location._scrub(broken), (broken, True))
+
+    def test_png_compressed_orientation_and_exif_fallback(self):
+        def raw(payload):
+            return b"\nexif\n%8d\n" % len(payload) + payload.hex().encode() + b"\n"
+
+        keyword = b"Raw profile type exif\0"
+        end = png_chunk(b"IEND", b"")
+        for kind, header, payload, expected in (
+                (b"zTXt", keyword + b"\0", raw(tiff()), raw(clean_tiff())),
+                (b"iTXt", keyword + b"\1\0en\0Exif\0", raw(tiff(">")), raw(clean_tiff(">"))),
+                (b"iTXt", b"XML:com.adobe.xmp\0\1\0en\0XMP\0",
+                 b'<rdf Orientation="8" GPSLatitude="+12.34"/>',
+                 b'<rdf Orientation="8" GPSLatitude="      "/>')):
+            with self.subTest(kind=kind, header=header):
+                # A stored stream gives the level-9 result room for DEFLATE padding.
+                compressed = zlib.compress(payload, 0)
+                original = PNG + png_chunk(kind, header + compressed) + end
+                clean, bad = photo_location._scrub(original)
+                self.assertFalse(bad)
+                self.assertEqual(len(clean), len(original))
+                self.assertEqual(clean[8:16 + len(header)], original[8:16 + len(header)])
+                encoded = clean[16 + len(header):16 + len(header) + len(compressed)]
+                self.assertNotEqual(encoded, compressed)
+                decoder = zlib.decompressobj()
+                self.assertEqual(decoder.decompress(encoded), expected)
+                self.assertTrue(decoder.eof)
+                self.assertEqual(decoder.unused_data, b"")
+                self.assertEqual(clean, PNG + png_chunk(kind, header + encoded) + end)
+
+        # The repeated bytes compress well before scrubbing and leave too little room after it.
+        compressed = keyword + b"\0" + zlib.compress(raw(tiff() + tiff()[8:] * 3), 9)
+        chunk = png_chunk(b"zTXt", compressed)
+        orientation = clean_tiff()[:26]
+        exif = png_chunk(b"eXIf", orientation)
+        filler = png_chunk(b"prVt", b"\0" * (len(chunk) - len(exif) - 12))
+        self.assertEqual(photo_location._scrub(PNG + chunk + end), (PNG + exif + filler + end, False))
+        self.assertEqual(photo_location._scrub(PNG + chunk + exif + end),
+                         (PNG + png_chunk(b"prVt", b"\0" * len(compressed)) + exif + end, True))
+
+    def test_png_compressed_text_shares_one_inflate_budget(self):
+        header = b"XML:com.adobe.xmp\0\0"
+        limit = 4 * 1024 * 1024
+        packet = b"<rdf/>"
+        chunk = png_chunk(b"zTXt", header + zlib.compress(packet.ljust(limit - 128)))
+        skipped = png_chunk(b"zTXt", header + zlib.compress(XML.ljust(1024)))
+        text = b"XML:com.adobe.xmp\0"
+        end = png_chunk(b"IEND", b"")
+        prefix = PNG + chunk * 4 + skipped * 2
+        with mock.patch.object(zlib, "decompressobj", wraps=zlib.decompressobj) as inflaters:
+            result = photo_location._scrub(prefix + png_chunk(b"tEXt", text + XML) + end)
+        self.assertEqual(inflaters.call_count, 5)
+        self.assertEqual(result, (prefix + png_chunk(b"tEXt", text + CLEAN_XML) + end, True))
+
+    def test_tiff_scrubs_later_pages_and_subifds_with_pixel_protection(self):
+        def ifd(entries, link=0):
+            return struct.pack("<H", len(entries)) + b"".join(
+                struct.pack("<HHII", *entry) for entry in entries) + struct.pack("<I", link)
+
+        # Page zero has no GPS of its own. Its strip can overlap the SubIFD GPS payload.
+        for strip in (158, 134):
+            storage = [(273, 4, 1, strip), (279, 4, 1, 24), (330, 13, 1, 68)]
+            first = b"II*\0" + struct.pack("<I", 8) + ifd(storage, 50)
+            page = ifd([(0x8825, 4, 1, 86)])
+            subifd = ifd([(0x8825, 4, 1, 116)])
+            gps = ifd([(2, 5, 3, 134)])
+            coords = struct.pack("<6I", 12, 1, 34, 1, 56, 1)
+            original = first + page + subifd + gps + b"\0" * 12 + gps + coords + b"p" * 24
+            self.assertEqual(original[134:158], coords)
+            expected = (first + b"\0" * 84 + (coords if strip == 134 else b"\0" * 24) + b"p" * 24)
+            self.assertEqual(photo_location._scrub(original), (expected, strip == 134))
+
+    def test_motion_movie_scrubs_loci_and_track_udta(self):
+        where = b"+12.34-056.78/"
+        loci = b"\0" * 6 + b"Example\0" + where
+        xyz = struct.pack(">HH", len(where), 0) + where
+
+        def movie(location, track_xyz):
+            return (box(b"ftyp", b"isom\0\0\0\0")
+                    + box(b"moov", box(b"udta", box(b"loci", location))
+                          + box(b"trak", box(b"udta", box(b"loci", location)
+                                             + box(b"\xa9xyz", track_xyz) + box(b"name", b"Example")))))
+
+        self.assertEqual(photo_location._scrub(jpeg() + movie(loci, xyz)),
+                         (jpeg() + movie(b"\0" * len(loci), b"\0" * len(xyz)), False))
+
+    def test_tiff_photoshop_tag_uses_resource_walker(self):
+        def resource(tag, payload):
+            return b"8BIM" + struct.pack(">HHI", tag, 0, len(payload)) + payload + b"\0" * (len(payload) % 2)
+
+        def tagged(iim, exif, xml):
+            resources = (resource(0x0404, iim) + resource(0x0422, EXIF + exif)
+                         + resource(0x0424, xml) + resource(0x0405, b"keep"))
+            return (b"II*\0\x08\0\0\0" + struct.pack("<HHHII", 1, 34377, 1, len(resources), 26)
+                    + b"\0" * 4 + resources)
+
+        iim = b"\x1c\x02Z\0\x03"
+        self.assertEqual(photo_location._scrub(tagged(iim + b"ABC", tiff(), XML)),
+                         (tagged(iim + b"   ", clean_tiff(), CLEAN_XML), False))
 
     def test_xmp_location_names_leave_namespaces_and_well_formed_xml(self):
         declared = b'<rdf xmlns:gps="urn:gps" xmlns:rdf="urn:rdf" xmlns:iptc="urn:iptc"'
