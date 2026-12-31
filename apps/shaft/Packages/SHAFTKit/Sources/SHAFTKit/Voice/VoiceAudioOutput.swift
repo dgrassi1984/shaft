@@ -30,13 +30,17 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     }
 
     private let graph: VoiceAudioGraph
-    private let synthesizer = AVSpeechSynthesizer()
+    /// Made when first needed, and again after a reset: never before the resets are followed, or one in between would leave
+    /// a dead one.
+    private var synthesizer: AVSpeechSynthesizer?
     /// Every piece of state, the synthesizer and the speech player are used on this queue only.
     private let queue = DispatchQueue(label: "shaft.voice.speech")
     private let callbacks = DispatchQueue(label: "shaft.voice.speech.callbacks")
     private var items: [Item] = []
     /// Ids of the buffers on the player, in play order; each buffer's completion pops the first.
     private var onPlayer: [(id: Int, frames: AVAudioFrameCount, drops: Int)] = []
+    /// The graph's `resets` this speech is for.
+    private var resets = 0
     private var converter: PCMStreamConverter?
     private var voice: AVSpeechSynthesisVoice?
     private var generation = 0
@@ -80,6 +84,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
         self.client = client
         self.serverPatience = serverPatience
         standsIn = true
+        followResets()
     }
 
     /// Speaks in `server`'s voice, with `standIn` for what it cannot say.
@@ -90,7 +95,48 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
         standsIn = standIn != nil
         self.server = server
         voice = standIn
+        followResets()
     }
+
+    private func followResets() {
+        let before = graph.addResetHandler { [weak self] count in
+            guard let self else { return }
+            queue.async { self.beginAnew(count) }
+        }
+        queue.sync { resets = max(resets, before) }          // a reset since may have been told already
+    }
+
+    /// The system restarted its audio services: what was on the player went with it, and the synthesizer is as dead as the
+    /// engine. Waiting for either would hold every later sentence back. The sentence under way ends there, lost; those not
+    /// begun yet are rendered again. A new generation: whatever the old engine, synthesizer or server request still sends is late.
+    /// Told once the new engine runs, or cannot. `count` is that reset's own number: after another one the engine is not
+    /// running yet, and what waits would be tried on it and lost, so it stays stale until that one is told.
+    private func beginAnew(_ count: Int) {
+        guard count > resets else { return }
+        resets = count
+        generation += 1
+        onPlayer.removeAll()
+        graph.dropSpeech()
+        serverTask?.cancel()
+        serverTask = nil
+        converter = nil
+        synthesizer = nil
+        for index in items.indices {
+            items[index].rendering = false
+            items[index].rendered = items[index].started
+            items[index].lost = items[index].started
+            items[index].scheduled = 0
+            items[index].played = 0
+            items[index].framesScheduled = 0
+            items[index].framesPlayed = 0
+        }
+        settle()
+        renderNext()
+    }
+
+    /// The engine was made anew and `beginAnew` is on its way: until then nothing begins, ends or is counted, or a sentence
+    /// not begun would pass for lost.
+    private var isStale: Bool { graph.resets != resets }
 
     /// The voice speaking now (nil: the system default).
     public var voiceIdentifier: String? { queue.sync { voice?.identifier } }
@@ -167,7 +213,8 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
             converter = nil
             serverTask?.cancel()
             serverTask = nil
-            synthesizer.stopSpeaking(at: .immediate)
+            // One from before a reset is dead: a call on it may never return.
+            if isStale { synthesizer = nil } else { synthesizer?.stopSpeaking(at: .immediate) }
             graph.dropSpeech()
             for item in dropped { callbacks.async { item.onFinish(item.id) } }
         }
@@ -181,6 +228,9 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
             if !on { settle() }                // an utterance rendered meanwhile begins now
         }
     }
+
+    /// Tests: the one in use, if any was needed yet.
+    var currentSynthesizer: AVSpeechSynthesizer? { queue.sync { synthesizer } }
 
     public var position: SpeechPosition? {
         queue.sync {
@@ -203,7 +253,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
 
     /// Render the next utterance, if none is rendering.
     private func renderNext() {
-        if items.contains(where: { $0.rendering }) { return }
+        if isStale || items.contains(where: { $0.rendering }) { return }
         guard let index = items.firstIndex(where: { !$0.rendered }), index < Self.ahead else { return }
         items[index].rendering = true
         converter = nil
@@ -264,7 +314,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
 
     /// The server's last word on an utterance. With nothing heard of it, this device says it; one cut short ends there.
     private func serverEnded(_ item: Item, failed: Bool, generation: Int) {
-        guard generation == self.generation, rendersOnServer(item.id) else { return }
+        guard generation == self.generation, !isStale, rendersOnServer(item.id) else { return }
         serverTask = nil
         serverFailures = failed ? serverFailures + 1 : 0
         if serverFailures >= 2 { serverRestsUntil = VoiceClock.now() + Self.serverRest }
@@ -280,7 +330,8 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     private func renderHere(_ item: Item) {
         setRenderer(voice?.identifier ?? "default", of: item.id)
         let utterance = AVSpeechUtterance(item.text, spokenBy: voice)
-        let current = generation
+        let current = generation, synthesizer = synthesizer ?? AVSpeechSynthesizer()
+        self.synthesizer = synthesizer
         synthesizer.write(utterance) { [weak self] buffer in
             guard let self else { return }
             // A copy goes to the queue, so nothing depends on whether the synthesizer reuses its buffers.
@@ -295,7 +346,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
 
     /// One buffer from the synthesizer: an empty one ends the utterance.
     private func received(_ buffer: AVAudioBuffer, generation: Int) {
-        guard generation == self.generation, let index = items.firstIndex(where: { $0.rendering }) else { return }
+        guard generation == self.generation, !isStale, let index = items.firstIndex(where: { $0.rendering }) else { return }
         if let pcm = buffer as? AVAudioPCMBuffer, pcm.frameLength > 0 {
             if converter == nil || converter?.from != pcm.format {
                 converter = PCMStreamConverter(from: pcm.format, to: VoiceAudioGraph.playerFormat)
@@ -321,11 +372,12 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     private func enqueue(_ pcm: AVAudioPCMBuffer, index: Int, generation: Int) {
         items[index].scheduled += 1
         items[index].framesScheduled += Double(pcm.frameLength)
-        let drops = graph.queueSpeech(pcm, count: onPlayer.count + 1, held: held) { [weak self] in
+        let drops = graph.queueSpeech(pcm, count: onPlayer.count + 1, held: held, resets: resets) { [weak self] in
             guard let self else { return }
             self.queue.async { self.played(generation: generation) }
         }
         guard let drops else {
+            if isStale { return }
             items[index].played += 1
             items[index].lost = true
             return
@@ -352,7 +404,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     }
 
     private func played(generation: Int) {
-        guard generation == self.generation, !onPlayer.isEmpty else { return }
+        guard generation == self.generation, !isStale, !onPlayer.isEmpty else { return }
         playedBuffer = true
         let buffer = onPlayer.removeFirst()
         if let index = items.firstIndex(where: { $0.id == buffer.id }) {
@@ -373,7 +425,7 @@ public final class EngineSpeechOutput: SpeechOutput, @unchecked Sendable {
     /// Fire what is now true, in queue order: the head starts when its first buffer is first on the player (or it
     /// rendered to nothing), and finishes when it is rendered and all its buffers have played.
     private func settle() {
-        while let head = items.first {
+        while !isStale, let head = items.first {
             if !head.started {
                 let firstOnPlayer = onPlayer.first?.id == head.id
                 // Rendered to nothing, or while the engine was down: there is nothing of it left to play.
@@ -466,17 +518,15 @@ public final class GeneratedVoiceSounds: VoiceSounds, @unchecked Sendable {
     /// stopped under it): queued again.
     private func reconcile() {
         let want: Loop? = workingOn ? .working : (waitingOn ? .waiting : nil)
-        let player = graph.workingPlayer
         guard let want else {
-            if playing != nil { player.stop() }
+            if playing != nil { graph.workingPlayer.stop() }
             playing = nil
             return
         }
-        if want == playing && player.isPlaying { return }
-        playing = want
-        player.volume = gain
-        player.scheduleBuffer(want == .working ? loop : waitingTicks, at: nil, options: [.loops, .interrupts])
-        player.play()
+        if want == playing && graph.workingPlayer.isPlaying { return }
+        // Not taken during a call: `resumeLoops` queues it after.
+        playing = graph.queueSound(want == .working ? loop : waitingTicks, on: \.workingPlayer,
+                                   options: [.loops, .interrupts], volume: gain) ? want : nil
     }
 
     public func duckWorking(_ ducked: Bool) {
@@ -499,9 +549,7 @@ public final class GeneratedVoiceSounds: VoiceSounds, @unchecked Sendable {
         guard let buffer = Self.earconBuffer(state, sampleRate: VoiceAudioGraph.playerFormat.sampleRate),
               (try? graph.start()) != nil else { return }
         queue.sync {
-            let player = graph.earconPlayer
-            player.scheduleBuffer(buffer, at: nil, options: [.interrupts])
-            if !player.isPlaying { player.play() }
+            _ = graph.queueSound(buffer, on: \.earconPlayer, options: [.interrupts])
             reconcile()             // a loop switched on while the graph could not start plays now
         }
     }

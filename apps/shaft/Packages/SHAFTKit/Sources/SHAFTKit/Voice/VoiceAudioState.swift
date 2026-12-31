@@ -32,7 +32,7 @@ public struct VoiceAudioState: Sendable, Equatable, Encodable {
 /// A row of the voice log that is about the audio itself: it began or changed, or an answer was said to its end.
 public struct VoiceAudioRow: Sendable, Equatable, Encodable {
     public enum Why: String, Sendable, Encodable {
-        case start, restart, route, interruption, repair, spoken, trial
+        case start, restart, route, interruption, reset, repair, spoken, trial
     }
 
     public private(set) var kind = "audio"

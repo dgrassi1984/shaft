@@ -137,7 +137,7 @@ public final class EchoTrial {
             graph.onAudioChange = { why in
                 switch why {
                 case .restart, .repair: heard.lose()
-                case .interruption: heard.fail()
+                case .interruption, .reset: heard.fail()
                 case .route: if !Self.isOnSpeaker { heard.fail() }        // headphones, in the middle of a sentence too
                 case .start, .spoken, .trial: break
                 }

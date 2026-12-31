@@ -56,7 +56,7 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
         }
     }
 
-    private let synthesizer = AVSpeechSynthesizer()
+    private var synthesizer = AVSpeechSynthesizer()
     private var pending: [AVSpeechUtterance] = []
     public var speed: Double = VoiceSpeed.normal
     /// A reading in a voice of the server's: what plays it, and how many utterances it has left.
@@ -114,6 +114,8 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
         #if os(iOS)
         NotificationCenter.default.addObserver(self, selector: #selector(interrupted(_:)),
                                                name: AVAudioSession.interruptionNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(servicesRestarted(_:)),
+                                               name: AVAudioSession.mediaServicesWereResetNotification, object: nil)
         #endif
     }
 
@@ -137,6 +139,26 @@ public final class SystemReadAloudSynth: NSObject, ReadAloudSynth, AVSpeechSynth
             } else if !self.pending.isEmpty || self.output != nil {
                 self.stop()
             }
+        }
+    }
+
+    /// The system restarted its audio services: what was read is cut short as by a call.
+    @objc private nonisolated func servicesRestarted(_ notification: Notification) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            // Let go of first: a call on what died with the services may never return, and this is the main thread.
+            let wasReading = !pending.isEmpty || output != nil, hadClip = clip != nil
+            let output = output, graph = graph
+            self.output = nil
+            self.graph = nil
+            clip = nil
+            DispatchQueue.global(qos: .utility).async {      // not the session's queue: the next reading needs it
+                output?.stopAll()
+                graph?.stop()
+            }
+            synthesizer = AVSpeechSynthesizer()
+            synthesizer.delegate = self
+            if hadClip { finish(clipSucceeded: starting == nil) } else if wasReading { stop() }
         }
     }
     #endif
