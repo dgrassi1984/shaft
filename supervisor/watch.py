@@ -207,7 +207,7 @@ def _mail_watched(name: str) -> list[dict]:
 def _mail(name: str, g: dict, acct, st: dict, labels: dict, now: datetime) -> tuple[list[dict], dict]:
     from email.utils import parseaddr
     from html import unescape
-    from . import mail
+    from . import google, mail
     alias, where = g["account"], _where("mail", g)
     if alias not in labels:
         labels[alias] = mail.labels(acct)
@@ -217,15 +217,20 @@ def _mail(name: str, g: dict, acct, st: dict, labels: dict, now: datetime) -> tu
         core.log(f"watch: {name} mail {where}: watching from now")
         return [], {**base, "from": _stamp(now), "history_id": mail.history_now(acct)}
     try:
-        found, history_id = mail.history(acct, lid, str(st["history_id"]))
+        found, history_id, whole = mail.history(acct, lid, str(st["history_id"]))
     except mail.HistoryExpired:
         core.log(f"watch: {name} mail {where}: Gmail no longer has the history from {st['history_id']}; watching "
                  "from now (what arrived in between is not listed)")
         return [], {**base, "from": _stamp(now), "history_id": mail.history_now(acct)}
+    if not whole:                       # the rest comes with the next pass: nothing is read up to now yet
+        base["behind"] = True
+    awaited = {}
     if lid != mail.ALL:
-        awaited, base["hidden"] = _awaited(name, acct, lid)
-        for tid, added_ids in awaited.items():
-            found.setdefault(tid, set()).update(added_ids)
+        awaited, told = _awaited(name, acct, lid, where, st)
+        base.update(told)
+        awaited = {tid: ids for tid, ids in awaited.items() if tid not in found}
+        found.update(awaited)
+    own = google.operator_addresses() | {acct.address.casefold()}
     rows = []
     for tid, added_ids in found.items():
         try:
@@ -240,35 +245,45 @@ def _mail(name: str, g: dict, acct, st: dict, labels: dict, now: datetime) -> tu
                     and parseaddr(mail.header(m, "from"))[1].casefold() != acct.address.casefold()]
         match = [" ".join((mail.header(m, "from"), mail.header(m, "subject"), unescape(str(m.get("snippet") or ""))))
                  for m in incoming]
-        rows.append({"handle": f"{alias}/{tid}", "at": int(added[-1].get("internalDate") or 0),
-                     "match": match, "people": [mail.header(m, "from") for m in incoming],
+        rows.append({"handle": f"{alias}/{tid}", "at": int(added[-1].get("internalDate") or 0), "match": match,
+                     "people": [mail.header(m, "from") for m in incoming       # his other accounts are him too
+                                if parseaddr(mail.header(m, "from"))[1].casefold() not in own],
+                     "awaited": tid in awaited,         # for its wait alone: no news of the label
                      "text": f"{alias}/{tid} · from {_short(mail.header(added[-1], 'from')) or '?'} · "
                              f"{_short(mail.header(msgs[0], 'subject')) or '(no subject)'}"})
     rows.sort(key=lambda r: r["at"])
     return rows, {**base, "history_id": history_id}
 
 
-def _awaited(name: str, acct, lid: str) -> tuple[dict[str, set[str]], list[str]]:
-    """The threads under the label `lid` that an open wait names -> what others wrote there since the wait began (read
-    until the wait takes it, so once), and the handles of those not under this label."""
-    from email.utils import parseaddr
+def _awaited(name: str, acct, lid: str, where: str, st: dict) -> tuple[dict[str, set[str]], dict[str, list[str]]]:
+    """The threads under the label `lid` that an open wait names: what was written there since the wait began (Gmail
+    gives a reply no label, so the history of the label never lists it), read until the wait takes it; and for the
+    state the handles read (awaited), not under this label (hidden) and not readable now (failing). One that fails costs the label's own mail nothing."""
     from . import mail, waits
-    out, hidden = {}, []
-    for w in waits.listing(name):
-        alias, _, tid = w["handle"].partition("/")
-        if w["source"] != "mail" or alias != acct.alias or not tid:
-            continue
+    out, told = {}, {"awaited": [], "hidden": [], "failing": []}
+    try:
+        named = [] if waits.off(name) else [w for w in waits.listing(name) if w["source"] == "mail"
+                                            and w["handle"].startswith(f"{acct.alias}/")]
+    except (RuntimeError, OSError):     # waits.sweep logs it
+        named = []
+    for w in named:
+        tid = w["handle"].partition("/")[2]
         try:
             msgs = mail.get_thread(acct, {lid}, tid)
         except mail.NotVisible:         # not under this label, or a draft not sent yet
-            hidden.append(w["handle"])
+            told["hidden"].append(w["handle"])
             continue
+        except Exception as e:
+            told["failing"].append(w["handle"])
+            if w["handle"] not in (st.get("failing") or []):
+                core.log(f"watch: {name} mail {where}: an awaited thread was not read ({type(e).__name__}: {e})"[:500])
+            continue
+        told["awaited"].append(w["handle"])
         since = datetime.fromisoformat(w["since"]).timestamp() * 1000
         if ids := {m["id"] for m in msgs if int(m.get("internalDate") or 0) >= since
-                   and "SENT" not in (m.get("labelIds") or [])
-                   and parseaddr(mail.header(m, "from"))[1].casefold() != acct.address.casefold()}:
-            out[tid] = ids
-    return out, hidden
+                   and "SENT" not in (m.get("labelIds") or [])}:
+            out.setdefault(tid, set()).update(ids)
+    return out, told
 
 
 def _calendar(name: str, g: dict, acct, st: dict, labels: dict, now: datetime) -> tuple[list[dict], dict]:
@@ -381,6 +396,8 @@ def _messenger(name: str, g: dict, acct, st: dict, labels: dict, now: datetime) 
     before = set(st.get("chats") or [])
     watched = [cid for cid, c in names.items() if messengers.ALL in before or c.key in before]
     msgs, top = found.arrived(watched, mark, messengers.recent(now))
+    # Older than `recent` is never news: after a longer stop, what came at its beginning is not told.
+    late = bool(st.get("read_at")) and datetime.fromisoformat(st["read_at"]).timestamp() < messengers.recent(now)
     if mark is None:
         core.log(f"watch: {name} messenger {app}: watching from now")
     elif top < mark:
@@ -394,7 +411,18 @@ def _messenger(name: str, g: dict, acct, st: dict, labels: dict, now: datetime) 
                      "line": messengers.line(replace(m, text=text)),
                      "key": names[m.conversation].key})
     return rows, {"account": app, "mark": top, "chats": sorted(g["chats"]),
-                  **({"from": _stamp(now)} if mark is None or top < mark else {})}
+                  "hidden": _hidden(name, app, names), **({"behind": True} if len(msgs) >= messengers.ARRIVED_MAX else {}),
+                  **({"from": _stamp(now)} if mark is None or top < mark or late else {})}
+
+
+def _hidden(name: str, app: str, names) -> list[str]:
+    """The conversations of `app` an open wait names that are not granted, or not there, now."""
+    from . import waits
+    try:
+        return [w["handle"] for w in waits.listing(name) if w["source"] == "messenger"
+                and w["handle"].startswith(f"{app}/") and w["handle"].partition("/")[2] not in names]
+    except (RuntimeError, OSError):     # waits.sweep logs it
+        return []
 
 
 def _messenger_still(name: str, rows: list[dict]) -> list[dict]:
@@ -405,12 +433,18 @@ def _messenger_still(name: str, rows: list[dict]) -> list[dict]:
     return [r for r in rows if (r["app"], ALL) in held or (r["app"], r["key"]) in held]
 
 
+def _still(name: str, kind: str, rows: list[dict]) -> list[dict]:
+    """`rows` that came through a grant still watched: one revoked while the pass read delivers nothing."""
+    held = {_key(kind, g) for g in _grants(name, kind)}
+    return [r for r in rows if r["grants"] & held]
+
+
 def _changes(name: str, kind: str, secrets: dict, now: datetime) -> tuple[list[dict], list]:
     """(rows, the cursor saves to make once the rows are delivered) over every grant of `kind`. A grant whose call
     fails is logged when its error is new and skipped; the others go on."""
     from . import google
     scopes = tuple(getattr(google, s) for s in _KIND[kind].scopes)
-    rows, commits, seen, labels = [], [], set(), {}
+    rows, commits, seen, labels = [], [], {}, {}
     for g in _grants(name, kind):
         path, where = _dir(name) / f"{_key(kind, g)}.json", _where(kind, g)
         st = _load(path)
@@ -427,10 +461,15 @@ def _changes(name: str, kind: str, secrets: dict, now: datetime) -> tuple[list[d
             core.log(f"watch: {name} {kind} {where}: working again")
         for r in got:
             if r["handle"] not in seen:
-                seen.add(r["handle"])
-                rows.append(r)
-        new = {"from": st.get("from", ""), **new, "read_at": _stamp(now)}
-        commits.append(lambda path=path, new=new: _save(path, new))
+                seen[r["handle"]] = {**r, "grants": set()}
+                rows.append(seen[r["handle"]])
+            seen[r["handle"]]["grants"].add(path.stem)
+            seen[r["handle"]]["awaited"] = seen[r["handle"]].get("awaited", False) and r.get("awaited", False)
+        # What a wait's deadline goes by: read without a hole from `from` up to `read_at`.
+        new = {"from": st.get("from", ""), "read_at": _stamp(now), **new}
+        if new.pop("behind", False):
+            new["read_at"] = st.get("read_at", "")
+        commits.append(lambda path=path, new=new, **hole: _save(path, {**new, **hole}))
     return rows, commits
 
 
@@ -529,20 +568,29 @@ def _wait_problem(name: str, kind: str, wait: dict) -> str:
     return ""
 
 
+def _wait_places(name: str, kind: str, wait: dict) -> list[str]:
+    return sorted(_where(kind, g) for g in _wait_grants(name, kind, wait))
+
+
 def _wait_unread(name: str, kind: str, wait: dict) -> str:
     """Why the places `wait` could be answered in were not all read from its start to its deadline ("": they were)."""
     since, until = (datetime.fromisoformat(wait[k]) for k in ("since", "until"))
-    unseen = []
-    for g in _wait_grants(name, kind, wait):
-        st, where = _load(_dir(name) / f"{_key(kind, g)}.json"), _where(kind, g)
-        if not st.get("read_at") or datetime.fromisoformat(st["read_at"]) < until:
-            last = f"last read {st['read_at'][:16].replace('T', ' ')}" if st.get("read_at") else "never read"
-            return f"{where} was not read up to then ({last}" + (f"; {st['error']}" if st.get("error") else "") + ")"
-        if st.get("from") and datetime.fromisoformat(st["from"]) > since + timedelta(seconds=2 * EVERY_S):
-            return f"{where} was watched only from {st['from'][:16].replace('T', ' ')}"
-        unseen.append(wait["handle"] in (st.get("hidden") or []))
-    if unseen and all(unseen):
-        return "that conversation is under none of the labels watched for you"
+    if gone := sorted(set(wait["places"]) - set(_wait_places(name, kind, wait))):
+        return f"{', '.join(gone)} is no longer watched for you"
+    states = [(g, _load(_dir(name) / f"{_key(kind, g)}.json")) for g in _wait_grants(name, kind, wait)]
+    late = [(g, st) for g, st in states if not st.get("read_at") or datetime.fromisoformat(st["read_at"]) < until]
+    if wait["handle"] and any(wait["handle"] in (st.get("awaited") or []) for g, st in states if (g, st) not in late):
+        return ""                                 # the thread itself was read, back to the wait's start
+    for g, st in late:
+        last = f"last read {st['read_at'][:16].replace('T', ' ')}" if st.get("read_at") else "never read"
+        return f"{_where(kind, g)} was not read up to then ({last}" + ("; reading it fails" if st.get("error") else "") + ")"
+    if wait["handle"] and all(wait["handle"] in (st.get("hidden") or []) for _, st in states):
+        return "that conversation is not among those watched for you"
+    if wait["handle"] and any("awaited" in st for _, st in states):
+        return "that conversation could not be read"
+    for g, st in states:
+        if not st.get("from") or datetime.fromisoformat(st["from"]) > since:
+            return f"{_where(kind, g)} was watched without a break only from {(st.get('from') or st['read_at'])[:16].replace('T', ' ')}"
     return ""
 
 
@@ -571,7 +619,8 @@ def wait_sources() -> dict:
     parsers = {"mail": thread, "gchat": conversation(gchat.parse_handle, "gchat"),
                "messenger": conversation(messengers.parse_handle, "messenger")}
     return {kind: Source(parsers[kind], lambda n, w, kind=kind: _wait_problem(n, kind, w),
-                         lambda n, w, kind=kind: _wait_unread(n, kind, w), look) for kind, look in looks.items()}
+                         lambda n, w, kind=kind: _wait_unread(n, kind, w), look,
+                         places=lambda n, w, kind=kind: _wait_places(n, kind, w)) for kind, look in looks.items()}
 
 
 def _deliver(name: str, kind: str, rows: list[dict], how: str, now: datetime, urgent=()) -> str:
@@ -662,14 +711,15 @@ def _one(name: str, modes: dict[str, str], now: datetime, secrets: dict) -> None
             if modes[kind] == "off":
                 continue
             rows, commits = _changes(name, kind, secrets, now)
+            hole = {}
             with core.messenger_lock(name) if kind == "messenger" and rows else contextlib.nullcontext():
-                rows = _messenger_still(name, rows) if kind == "messenger" else rows
+                rows = _messenger_still(name, rows) if kind == "messenger" else _still(name, kind, rows)
                 if rows:
                     from . import jobs, urgent_alerts, waits
-                    matched = []
+                    matched, news = [], [r for r in rows if not r.get("awaited")]
                     if kind in ("mail", "gchat", "messenger"):
                         try:
-                            matched = urgent_alerts.matches(urgent_alerts.listing(name), rows)
+                            matched = urgent_alerts.matches(urgent_alerts.listing(name), news)
                         except Exception as e:
                             core.log(f"watch: {name}: urgent alerts unreadable ({type(e).__name__}: {e})")
                     handles = {h for _, group in matched for h in group}
@@ -677,9 +727,9 @@ def _one(name: str, modes: dict[str, str], now: datetime, secrets: dict) -> None
                         taken = waits.take(name, kind, rows, lambda mine: "\n".join(
                             [*_KIND[kind].body(name, mine), _KIND[kind].tail]), now)
                     except Exception as e:      # the wait stays open and the row is told as any other
-                        taken = set()
+                        taken, hole = set(), {"from": _stamp(now)}   # and none may say later that nothing came
                         core.log(f"watch: {name}: waits not checked ({type(e).__name__}: {e})")
-                    rows = [r for r in rows if r["handle"] not in taken - handles]
+                    rows = [r for r in news if r["handle"] not in taken - handles]
                 if rows:
                     lines = [f'Matches your urgent alert {a["id"]} ({a["event"]}): {", ".join(handles)}. '
                              f'If it is news of it, tell him now: send_message(..., urgent_alert="{a["id"]}").'
@@ -695,7 +745,7 @@ def _one(name: str, modes: dict[str, str], now: datetime, secrets: dict) -> None
                     if modes[kind] == "wake" and any(not r.get("own") and r["handle"] not in handles for r in rows):
                         new.append((kind, file))
             for commit in commits:   # only now: a crash before this repeats the line next pass, never loses it
-                commit()
+                commit(**hole)
         if "wake" in modes.values():
             _wake(name, modes, new, now)
     except (Exception, SystemExit) as e:   # SystemExit: instance_root of an instance deleted mid-pass

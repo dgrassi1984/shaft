@@ -16,8 +16,8 @@ operator wrote himself)} and whatever its `body` needs. Nothing here asks a mode
 One store per instance, .supervisor/waits/<name>.json, outside its reach, changed under a lock. States: open; met,
 expired and lost (the grant or the watch it relied on is gone), which mean a message was delivered; closed (by the
 instance or the operator). Only an open wait takes an event, so an answer seen twice resumes the work once. A delivered
-message counts as received once it has left the inbox or a cycle began after it; until then `sweep`, on every pass of
-the scheduler, asks again for a wake that was dropped (an instance paused meanwhile)."""
+message counts as received once it has left the inbox: a cycle that began and failed has read nothing. Until then
+`sweep`, on every pass of the scheduler, asks for the wake again, less and less often."""
 from __future__ import annotations
 
 import fcntl
@@ -38,7 +38,8 @@ NOTE_CHARS = 2000
 DAYS_MAX = 90
 KEPT = 200                              # ended waits kept, the newest: what the measure of their use reads
 GRACE = timedelta(minutes=10)           # past the deadline, for a last look at a place not read up to it yet
-WAKE_AGAIN = timedelta(minutes=15)      # between two wakes for one delivered message nobody has read
+WAKE_AGAIN = timedelta(minutes=15)      # before a second wake for a delivered message nobody has read; then it doubles
+WAKE_AGAIN_MAX = timedelta(hours=12)
 SHOWN = 10                              # open waits named in the tool's description; the rest are counted
 DELIVERED = ("met", "expired", "lost")
 
@@ -57,6 +58,7 @@ class Source(NamedTuple):
     unread: Callable[[str, dict], str]  # (instance, wait) -> why its place was not read up to the deadline ("" when it was)
     look: str                           # the call that lets the instance look for itself
     people: bool = True                 # a wait can name who it expects to hear from
+    places: Callable[[str, dict], list[str]] = lambda name, wait: []   # where it is looked for: one lost is told
 
 
 SOURCES: dict[str, Source] = {}         # sources outside the watch
@@ -168,8 +170,8 @@ def record(name: str, *, now: datetime | None = None, **fields) -> dict:
     which an ended wait needs anew."""
     with _edit(name) as data:
         row, old = _recorded(name, data, _aware(now or now_at()), **fields)
-        if old:
-            _unsend(name, old)
+    if old:                             # once the store is written: a crash leaves a message too many, never none
+        _unsend(name, old)
     core.log(f"waits: {name}: {row['id']} open until {row['until'][:16]} ({row['source']})")
     return row
 
@@ -205,6 +207,7 @@ def _recorded(name: str, data: dict, now: datetime, *, what: str = "", until: st
         row["talk"] = talk
     if problem := known[row["source"]].problem(name, row):
         raise Refused(f"nothing would notice it: {problem}")
+    row["places"] = known[row["source"]].places(name, row)
     others = [w for w in data["waits"].values() if w["state"] == "open" and w["id"] != row["id"]]
     if twin := next((w for w in others if _same(w, row)), None):
         raise Refused(f"{twin['id']} already waits for this ({twin['what']}): change it with id=\"{twin['id']}\"")
@@ -212,7 +215,8 @@ def _recorded(name: str, data: dict, now: datetime, *, what: str = "", until: st
         raise Refused(f"already {OPEN_MAX} open waits: close one first (wait_close)")
     if not old:
         data["next"] += 1
-    row.pop("due_seen_at", None)
+    for k in ("due_seen_at", "gap", "wakes", "closed_at"):
+        row.pop(k, None)
     if not old or old["state"] != "open":
         row.update(state="open", since=_iso(now), times=row["times"] + 1, event=None, file=None, delivered_at=None,
                    woken_at=None, received_at=None, ended_at=None, ended_by=None, why="")
@@ -235,27 +239,24 @@ def close(name: str, wid: str, by: str, why: str = "", now: datetime | None = No
         raise ValueError("a wait is closed by the operator or the instance")
     with _edit(name) as data:
         row = _get(data, wid)
-        if row["state"] == "closed":
+        if row.get("closed_at"):
             raise Refused(f"{wid} is closed already")
-        unread = _unsend(name, row)
-        if row["state"] == "open" or unread:
-            row.update(ended_at=_iso(now or now_at()), ended_by=by)
-        if row["state"] == "open":
-            row["state"] = "closed"
-        row.update(why=" ".join(str(why).split())[:300], received_at=row["received_at"] or (
-            _iso(now or now_at()) if row["file"] else None))
-        out = dict(row)
+        out, at = dict(row), _iso(now or now_at())
+        if row["state"] == "open":          # else what became of it stays on record
+            row.update(state="closed", ended_at=at, ended_by=by)
+        row.update(why=" ".join(str(why).split())[:300], closed_at=at,
+                   received_at=row["received_at"] or (at if row["file"] else None))
+    _unsend(name, out)
     core.log(f"waits: {name}: {wid} closed by the {by}")
     return out
 
 
-def _unsend(name: str, row: dict) -> bool:
-    """Take back the message about a wait while it is unread, with the wake it asked for; whether it was there."""
+def _unsend(name: str, row: dict) -> None:
+    """Take back the message about a wait while it is unread, with the wake it asked for."""
     from . import jobs
-    if not row.get("file"):
-        return False
-    jobs.drop_wake(name, _why(row))
-    return core.unlink_beneath(core.instance_root(name), f"inbox/{row['file']}")
+    if row.get("file"):
+        jobs.drop_wake(name, _why(row))
+        core.unlink_beneath(core.instance_root(name), f"inbox/{row['file']}")
 
 
 def command(name: str, action: str | None, value: list[str]) -> int:
@@ -284,14 +285,16 @@ def _words(text: str) -> list[str]:
 
 def wrote(person: str, who: str) -> bool:
     """Whether `who` (a From header, or a chat's display name) is the person waited for: the same address when one was
-    given, everyone at a domain for "@example.com", else a name that holds every word given."""
-    address = parseaddr(who)[1].casefold()
+    given, everyone at a domain for "@example.com", else a display name that holds every word given (a name is only what
+    the sender calls himself: the message that resumes the work tells the instance to check)."""
+    shown, address = parseaddr(who)
+    address = address.casefold()
     wanted = parseaddr(person)[1].casefold() if "@" in person else ""
     if "@" in person:
         wanted = wanted if "@" in wanted else person.casefold()
         return address.endswith(wanted) if wanted.startswith("@") else address == wanted
     words = _words(person)
-    return bool(words) and set(words) <= set(_words(who))
+    return bool(words) and set(words) <= set(_words((shown or address.partition("@")[0]) if "@" in address else who))
 
 
 def fits(wait: dict, row: dict) -> bool:
@@ -384,13 +387,13 @@ def _deliver(name: str, wait: dict, state: str, body: str, now: datetime, handle
 _errors: dict[str, str] = {}            # the last error per instance, logged once
 
 
-def sweep(now: datetime, names: list[str], cycles: dict[str, str], waking=lambda name: False) -> None:
-    """Deadlines, waits that can no longer be noticed, and wakes that were dropped. `cycles`: when each instance's last
-    cycle began; `waking`: whether one is starting."""
+def sweep(now: datetime, names: list[str], awake=lambda name: False) -> None:
+    """Deadlines, waits that can no longer be noticed, and messages nobody has read. `awake`: whether a run of the
+    instance is starting or going on (it may be reading them)."""
     for name in names:
         try:
-            if path(name).exists() and not off(name):
-                _sweep(name, _aware(now), cycles.get(name), waking(name))
+            if path(name).exists():
+                _sweep(name, _aware(now), awake, off(name))
             _errors.pop(name, None)
         except (Exception, SystemExit) as e:   # SystemExit: instance_root of an instance deleted meanwhile
             if _errors.get(name) != (err := f"{type(e).__name__}: {e}"):
@@ -398,11 +401,17 @@ def sweep(now: datetime, names: list[str], cycles: dict[str, str], waking=lambda
                 core.log(f"waits: {name}: {err}")
 
 
-def _sweep(name: str, now: datetime, cycle: str | None, waking: bool) -> None:
+def _sweep(name: str, now: datetime, awake, off: bool) -> None:
     if not any(w["state"] == "open" or w["file"] and not w["received_at"] for w in _load(name)["waits"].values()):
         return
     from . import jobs
     known = _sources()
+    if off:                             # nothing is taken meanwhile: a deadline after it may not say that nothing came
+        with _edit(name) as data:
+            for w in data["waits"].values():
+                if w["state"] == "open":
+                    w["gap"] = "your waits were switched off for a time"
+        return
     with _edit(name) as data:
         for w in data["waits"].values():
             if w["state"] == "open":
@@ -414,17 +423,16 @@ def _sweep(name: str, now: datetime, cycle: str | None, waking: bool) -> None:
                 elif now >= until:
                     # From when it is first seen past: after a pause or an outage the place is read again first.
                     seen = w.setdefault("due_seen_at", _iso(now))
-                    unread = src.unread(name, w)
+                    unread = src.unread(name, w) or w.get("gap", "")
                     if not unread or now >= datetime.fromisoformat(seen) + GRACE:
                         _deliver(name, w, "expired", _expired(w, unread, src.look), now)
             elif w["file"] and not w["received_at"]:
-                began = _aware(datetime.fromisoformat(cycle)) if cycle else None
-                if (began and began > datetime.fromisoformat(w["delivered_at"])
-                        or w["file"] not in core.list_beneath(core.instance_root(name), "inbox")):
+                if w["file"] not in core.list_beneath(core.instance_root(name), "inbox"):
                     w["received_at"] = _iso(now)
-                elif (not waking and not core.paused(name)
-                      and now - datetime.fromisoformat(w["woken_at"]) >= WAKE_AGAIN):
-                    w["woken_at"] = _iso(now)
+                elif (now - datetime.fromisoformat(w["woken_at"]) >= min(WAKE_AGAIN * 2 ** min(w.get("wakes", 0), 10),
+                                                                         WAKE_AGAIN_MAX)
+                      and not core.paused(name) and not awake(name)):
+                    w.update(woken_at=_iso(now), wakes=w.get("wakes", 0) + 1)
                     if name not in jobs.pending_wakes():   # else the one asked for still stands
                         jobs.request_wake(name, _why(w))
 

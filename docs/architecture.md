@@ -845,18 +845,20 @@ instance's own note, the source, a conversation or a person, and a deadline (alw
 are open. `wait_for` opens one, or waits again on an earlier one with its `id`; `wait_close` ends it. No model runs.
 
 `watch.py` offers its rows to `waits.take` before it writes the ordinary inbox message. A row that answers a wait is
-delivered with the note as a message `From: supervisor (waits)` and left out of the ordinary one. It asks for a wake
+delivered with the note as a message `From: supervisor (waits)` and left out of the ordinary one, unless it also
+matches an urgent alert. It asks for a wake
 whatever the watch's mode is, and a running cycle hears of it through `urgent_alerts.note`. The operator's own messages
 never answer a wait. Mail replies carry no label, so on an account watched by label the watch also reads the awaited
-threads themselves, with the same label check as `mail_read`.
+threads themselves, with the same label check as `mail_read`. What they hold is for the wait alone.
 
-`autonomy.tick` calls `waits.sweep`. Past the deadline it says that nothing arrived only when every watched place was
+`autonomy.serve` calls `waits.sweep`. Past the deadline it says that nothing arrived only when every watched place was
 read from the wait's start to its deadline (`from` and `read_at` in each watch state file). Otherwise it tries for ten
 more minutes, then says what could not be checked. A grant, a watch or an account that goes away ends the wait as
-`lost`, with the reason. A wake that was dropped is asked for again until a cycle has begun after the delivery.
+`lost`, with the reason; one of several that goes away is named at the deadline. While the message stays in the inbox,
+its wake is asked for again, less and less often.
 
 Another source joins by an entry in `waits.SOURCES` (how to read a handle, why it cannot be noticed, whether it was
-read up to a deadline) and by calling `waits.take(name, source, rows)` when something happens. Replays record waits in
+read up to a deadline) and by calling `waits.take(name, source, rows, body)` when something happens. Replays record waits in
 memory only.
 
 

@@ -919,8 +919,8 @@ def serve(poll_s: int = 30) -> int:
             message_wakes(now, st, names, children)
             from . import waits
             commitment_wakes(now, st, names, children, commitment_errors)   # started by jobs.tick, once it is idle
-            waits.sweep(now, [n for n in names if f"battery {n}" not in children], st.get("cycles") or {},
-                        lambda n: f"wake {n}" in children)
+            waits.sweep(now, [n for n in names if f"battery {n}" not in children],
+                        lambda n: f"wake {n}" in children or bool(_awake(n)))
             from . import jobs   # the instances' own plugins on their timers, and the wakes those jobs asked for
             jobs.tick(children, now, _start, instance_names(),
                       lambda n: "waking already" if f"wake {n}" in children else

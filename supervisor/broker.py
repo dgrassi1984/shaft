@@ -3729,6 +3729,10 @@ class Broker:
     def _wait_record(self, **fields) -> dict:
         from . import waits
         if self.as_of is None:
+            if fields["source"] == "messenger" and fields["handle"]:
+                self._messenger_conversation(fields["handle"])      # one that is not granted would never be noticed
+            elif fields["source"] == "gchat" and fields["handle"]:
+                self._gchat_conversation(*self._gchat_handle(fields["handle"])[:2])
             return waits.record(self.name, **fields)
         self._tag("simulated: not saved")        # a replay's waits live in the replay
         held = self.__dict__.setdefault("_sim_waits", {"next": 1, "waits": {}})

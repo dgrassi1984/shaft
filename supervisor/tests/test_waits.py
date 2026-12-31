@@ -6,7 +6,7 @@ import unittest
 from datetime import timedelta
 from unittest import mock
 
-from supervisor import battery, core, jobs, messages, urgent_alerts, waits, watch
+from supervisor import battery, core, google, jobs, mail, messages, urgent_alerts, waits, watch
 from supervisor.tests import test_idle_exit as ledgers
 from supervisor.tests.test_watch import ME, SECRETS, T0, TAG, WatchCase, message
 
@@ -28,9 +28,8 @@ class WaitCase(WatchCase):
                  "until": self.at(600).isoformat(), "source": "mail", "handle": "work/aaa111", **fields}
         return waits.record("wisp", now=self.at(minutes), **given)
 
-    def sweep(self, minutes: float, cycle: float | None = None) -> None:
-        cycles = {} if cycle is None else {"wisp": (T0 + timedelta(minutes=cycle)).isoformat(timespec="seconds")}
-        waits.sweep(self.at(minutes), ["wisp"], cycles)
+    def sweep(self, minutes: float, awake: bool = False) -> None:
+        waits.sweep(self.at(minutes), ["wisp"], lambda name: awake)
 
     def state(self, wid: str = "wait-1") -> str:
         return next(w["state"] for w in waits.rows("wisp") if w["id"] == wid)
@@ -71,6 +70,7 @@ class EventTest(WaitCase):
 
     def test_who_wrote_it(self):
         for person, who, expected in (("alice example", ALICE, True), ("alice", "Alicent <a@example.com>", False),
+                                      ("example", "Bob <bob@example.com>", False), ("alice", "alice@example.com", True),
                                       ("@example.com", ALICE, True), ("@example.com", "x@notexample.com", False),
                                       ("Alice <alice@example.com>", "alice@example.com", True), ("Bob", "Bob", True)):
             with self.subTest(person=person, who=who):
@@ -89,20 +89,80 @@ class EventTest(WaitCase):
         self.assertEqual(self.state(), "met")
 
     def test_a_failure_of_the_waits_costs_no_ordinary_message(self):
-        self.wait()
+        self.wait(handle="", person="Alice")
         self.g.add("m1", "aaa111", [TAG], ALICE, "Re: Lease")
         with mock.patch.object(waits, "take", side_effect=RuntimeError("broken store")):
             self.run_pass(1)
         [msg] = self.inbox()
         self.assertIn("supervisor (mail watch)", msg)
         self.assertIn("broken store", self.logged())
+        self.run_pass(601)
+        self.sweep(601)
+        self.sweep(612)                                   # and the deadline does not claim that nothing came
+        self.assertIn("could not check", self.inbox()[-1])
+
+    def test_an_awaited_thread_makes_up_for_a_failure(self):
+        """The thread is read back to the wait's start on every pass, so the answer still resumes the work."""
+        self.wait()
+        self.g.add("m1", "aaa111", [TAG], ALICE, "Re: Lease")
+        with mock.patch.object(waits, "take", side_effect=RuntimeError("broken store")):
+            self.run_pass(1)
+        self.run_pass(2)
+        self.assertEqual(self.state(), "met")
 
     def test_switched_off_by_the_operator_it_takes_nothing(self):
-        self.wait()
+        self.wait(handle="", person="Alice")
         self.g.add("m1", "aaa111", [TAG], ALICE, "Re: Lease")
         with mock.patch.object(core, "tool_access", return_value=({"wait_for"}, {})):
             self.run_pass(1)
             self.sweep(700)
+            self.assertEqual(self.state(), "open")
+        self.run_pass(701)
+        self.sweep(701)
+        self.sweep(712)
+        self.assertIn("switched off for a time", self.inbox()[-1])
+
+    def test_an_answer_from_someone_else_is_not_told_every_minute(self):
+        """An unlabelled reply that does not fit the wait is read on every pass: it is never news of the label."""
+        self.g.threads["aaa111"] = [message("m0", "aaa111", [TAG], ALICE, "Lease"),
+                                    message("m1", "aaa111", ["INBOX"], "Bob <bob@example.com>", "Re: Lease")]
+        self.wait(person="alice@example.com")
+        self.g.threads["aaa111"][0]["internalDate"] = "1"
+        for minute in (1, 2, 3):
+            self.run_pass(minute)
+        self.assertEqual((self.inbox(), self.wakes(), self.state()), ([], {}, "open"))
+
+    def test_an_awaited_thread_that_fails_costs_the_label_nothing(self):
+        self.wait()
+        self.g.fail["gmail:threads/aaa111"] = 500
+        self.g.add("m1", "bbb222", [TAG], ALICE, "Something else")
+        self.run_pass(1)
+        self.run_pass(601)
+        [msg] = self.inbox()
+        self.assertIn("work/bbb222", msg)
+        self.assertEqual(self.logged().count("an awaited thread was not read"), 1)
+        self.sweep(601)
+        self.sweep(612)
+        self.assertIn("that conversation could not be read", self.inbox()[-1])
+
+    def test_a_label_revoked_while_the_pass_reads_delivers_nothing(self):
+        self.wait()
+        self.g.add("m1", "aaa111", [TAG], ALICE, "Re: Lease")
+        changes = watch._changes
+
+        def revoked(*args):
+            got = changes(*args)
+            core.set_mail_grants("wisp", [{"account": "work", "label": "Other"}])
+            return got
+        with mock.patch.object(watch, "_changes", revoked):
+            self.run_pass(1)
+        self.assertEqual((self.inbox(), self.state()), ([], "open"))
+
+    def test_the_operators_other_account_is_the_operator(self):
+        with mock.patch.object(google, "operator_addresses", return_value={"me@example.org"}):
+            self.wait()
+            self.g.add("m1", "aaa111", [TAG], "Operator <me@example.org>", "Re: Lease")
+            self.run_pass(1)
         self.assertEqual(self.state(), "open")
 
 
@@ -133,14 +193,43 @@ class DeadlineTest(WaitCase):
         self.assertNotIn("had arrived by", msg)
 
     def test_a_hole_in_the_watch_is_told(self):
-        self.wait()
+        self.wait(handle="", person="Alice")
         self.g.oldest = self.g.hid + 5                    # Gmail forgot the history: the watch starts over
         self.g.hid += 10
         self.run_pass(300)
         self.run_pass(601)
         self.sweep(601)
         self.sweep(612)
-        self.assertIn("was watched only from", self.inbox()[0])
+        self.assertIn("watched without a break only from", self.inbox()[0])
+
+    def test_an_awaited_thread_is_read_across_a_hole(self):
+        """The thread itself is read back to the wait's start, so there the answer cannot have been missed."""
+        self.g.threads["aaa111"] = [message("m0", "aaa111", [TAG, "SENT"], f"Operator <{ME}>", "Lease")]
+        self.wait()
+        self.g.oldest = self.g.hid + 5
+        self.g.hid += 10
+        self.run_pass(300)
+        self.run_pass(601)
+        self.sweep(601)
+        self.assertIn("Nothing you were waiting for had arrived", self.inbox()[0])
+
+    def test_mail_still_to_be_read_is_not_silence(self):
+        self.wait(handle="", person="Alice")
+        with mock.patch.object(mail, "history", return_value=({}, "1001", False)):
+            self.run_pass(601)
+        self.sweep(601)
+        self.sweep(612)
+        self.assertIn("was not read up to then", self.inbox()[0])
+
+    def test_one_of_two_labels_taken_away_is_named(self):
+        core.set_mail_grants("wisp", [{"account": "work", "label": label} for label in ("AssistantAccess", "Other")])
+        self.run_pass(0)
+        self.wait(handle="", person="Alice")
+        core.set_mail_grants("wisp", [{"account": "work", "label": "AssistantAccess"}])
+        self.run_pass(601)
+        self.sweep(601)
+        self.sweep(612)
+        self.assertIn("work/Other is no longer watched", self.inbox()[0])
 
     def test_a_conversation_under_no_watched_label_is_told(self):
         self.g.threads["bbb222"] = [message("m0", "bbb222", ["INBOX"], ALICE, "Hidden")]
@@ -148,7 +237,7 @@ class DeadlineTest(WaitCase):
         self.run_pass(601)
         self.sweep(601)
         self.sweep(612)
-        self.assertIn("under none of the labels", self.inbox()[0])
+        self.assertIn("not among those watched", self.inbox()[0])
 
     def test_an_answer_that_came_during_a_pause_wins_over_the_deadline(self):
         """After the pause the deadline is long past, but the mailbox is read again before anything is said."""
@@ -176,7 +265,8 @@ class DeliveryTest(WaitCase):
     def received(self):
         return waits.rows("wisp")[0]["received_at"]
 
-    def test_a_dropped_wake_is_asked_again_until_a_cycle_has_seen_it(self):
+    def test_a_dropped_wake_is_asked_again_until_the_message_is_read(self):
+        """A cycle that began and failed has read nothing: only the inbox says that it was read."""
         self.met()
         jobs.take_wake("wisp")                            # dropped: the instance was paused
         self.sweep(5)
@@ -184,7 +274,14 @@ class DeliveryTest(WaitCase):
         self.sweep(20)
         self.assertEqual(self.wakes()["wisp"]["by"], ["wait-1 met"])
         jobs.take_wake("wisp")
-        self.sweep(40, cycle=21)
+        self.sweep(45)                                    # less and less often
+        self.sweep(60, awake=True)                        # a cycle that may be reading it
+        self.assertEqual(self.wakes(), {})
+        self.sweep(60)
+        self.assertEqual(self.wakes()["wisp"]["by"], ["wait-1 met"])
+        jobs.take_wake("wisp")
+        next((self.project / "instances/wisp/inbox").glob("*.md")).unlink()
+        self.sweep(600)
         self.assertEqual(self.wakes(), {})
         self.assertIsNotNone(self.received())
 
@@ -194,6 +291,15 @@ class DeliveryTest(WaitCase):
         self.assertEqual(self.inbox(), [])
         self.assertEqual(self.wakes(), {})
         self.assertEqual(self.state(), "met")             # what became of it stays on record
+        with self.assertRaisesRegex(waits.Refused, "closed already"):
+            waits.close("wisp", "wait-1", "operator")
+
+    def test_a_store_that_cannot_be_written_keeps_the_message(self):
+        self.met()
+        with mock.patch("supervisor.order._write", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            waits.record("wisp", id="wait-1", until=self.at(900).isoformat(), now=self.at(2))
+        self.assertEqual(len(self.inbox()), 1)
+        self.assertEqual(self.wakes()["wisp"]["by"], ["wait-1 met"])
 
     def test_another_reason_to_wake_survives_a_close(self):
         self.met()
@@ -283,6 +389,14 @@ class ToolTest(ledgers.IsolatedCase):
         self.assertIn("read_thread(id=\"api-example\")", waits._met(waits.listing("ember")[0], "x"))
         self.assertTrue(b.call("wait_close", {"id": "wait-1"})["ok"])
         self.assertEqual(waits.listing("ember"), [])
+
+    def test_a_replay_never_sees_the_waits_of_today(self):
+        self.box().call("wait_for", self.ARGS)
+        live, replay = self.box(), self.box(replay=True)
+        live.grants_allowed = replay.grants_allowed = True
+        self.assertIn("wait-1", str(live.tool_specs()))
+        self.assertEqual(replay.open_waits(), "")
+        self.assertNotIn("wait-1", str(replay.tool_specs()))
 
     def test_a_replay_answers_alike_and_saves_nothing(self):
         live, replay = self.box().call("wait_for", self.ARGS), self.box(replay=True)
