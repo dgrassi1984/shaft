@@ -826,6 +826,18 @@ public final class APIClient: Sendable {
         try await get("/app/v1/artifacts/\(instance)/page", query: [URLQueryItem(name: "slug", value: slug)])
     }
 
+    public func artifactPlaces(_ instance: String, slug: String, version: String, text: String,
+                               marks: [PageMark]) async throws -> ArtifactPlaces {
+        struct Body: Encodable {
+            let slug: String
+            let version: String
+            let text: String
+            let marks: [PageMark]
+        }
+        return try await post("/app/v1/artifacts/\(instance)/places",
+                              json: Body(slug: slug, version: version, text: text, marks: marks))
+    }
+
     public func openWord(_ instance: String, attachment: String) async throws -> WordArtifact {
         try await post("/app/v1/artifacts/\(instance)/word", json: ["attachment": attachment])
     }

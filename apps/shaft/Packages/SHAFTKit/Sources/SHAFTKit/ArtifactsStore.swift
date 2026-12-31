@@ -44,6 +44,9 @@ public final class ArtifactsStore: CommentWriting {
     @ObservationIgnored private var listWriteRevision = 0
     @ObservationIgnored private var followTask: Task<Void, Never>?
     @ObservationIgnored private var needsFollow = false
+    @ObservationIgnored private var pagePlaces: [String: CommentPlace?] = [:]
+    @ObservationIgnored private var serverPlaces: [String: CommentThread.Placement] = [:]
+    @ObservationIgnored private var placeReport = 0
 
     public init(client: APIClient, instance: String, cid: String? = nil) {
         self.client = client
@@ -134,6 +137,7 @@ public final class ArtifactsStore: CommentWriting {
         if requestedSlug != slug {
             generation += 1
             requestedSlug = slug
+            clearPlaces()
             open = nil
             deckState = nil
             deckHTMLVersion = nil
@@ -216,7 +220,15 @@ public final class ArtifactsStore: CommentWriting {
         }
     }
 
-    private func setPage(_ page: ArtifactPage) {
+    private func setPage(_ response: ArtifactPage) {
+        var page = response
+        if page.kind != "page" || page.slug != open?.slug || page.version != open?.version {
+            clearPlaces()
+        }
+        if page.kind == "page" {
+            serverPlaces = page.threads.reduce(into: [:]) { $0[$1.id] = $1.place }
+            applyPlaces(to: &page)
+        }
         deckHTMLVersion = page.kind == "deck" ? page.version : nil
         deckState = nil
         if page.kind == "deck",
@@ -235,10 +247,55 @@ public final class ArtifactsStore: CommentWriting {
         pending = nil
         stale = nil
         requestedSlug = nil
+        clearPlaces()
         open = nil
         deckState = nil
         deckHTMLVersion = nil
         error = nil
+    }
+
+    @discardableResult
+    public func reportPlaces(slug: String, version: String, text: String, marks: [PageMark]) async -> Bool {
+        guard open?.kind == "page", open?.slug == slug, open?.version == version, !Task.isCancelled else {
+            return false
+        }
+        placeReport += 1
+        let report = placeReport
+        guard let answer = try? await client.artifactPlaces(instance, slug: slug, version: version,
+                                                           text: text, marks: marks),
+              !Task.isCancelled, report == placeReport, answer.slug == slug, answer.version == version,
+              var page = open, page.kind == "page", page.slug == slug, page.version == version else { return false }
+        pagePlaces = answer.places
+        applyPlaces(to: &page)
+        if open != page { open = page }
+        return true
+    }
+
+    public func markPlaceMissing(thread id: String, slug: String, version: String) {
+        guard var page = open, page.kind == "page", page.slug == slug, page.version == version,
+              let index = page.threads.firstIndex(where: { $0.id == id && $0.anchor?.isPageText == true }) else { return }
+        pagePlaces.updateValue(nil, forKey: id)
+        if page.threads[index].place != .missing {
+            page.threads[index].place = .missing
+            open = page
+        }
+    }
+
+    private func clearPlaces() {
+        pagePlaces = [:]
+        serverPlaces = [:]
+        placeReport += 1
+    }
+
+    private func applyPlaces(to page: inout ArtifactPage) {
+        for index in page.threads.indices {
+            let id = page.threads[index].id
+            if let place = pagePlaces[id] {
+                page.threads[index].place = place.map { .found($0) } ?? .missing
+            } else if let place = serverPlaces[id] {
+                page.threads[index].place = place
+            }
+        }
     }
 
     public func follow() async {

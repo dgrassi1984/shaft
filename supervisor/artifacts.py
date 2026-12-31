@@ -356,7 +356,7 @@ PLACES_JS = r"""(() => {
         for (let up = el; up; up = up.parentElement) if (up.tagName === 'DETAILS') up.open = true;
         while (el && !el.getClientRects().length) el = el.parentElement;       // in a closed tab: the nearest thing on show
         (el || document.body).scrollIntoView({block: 'center', inline: 'nearest'});
-        if (drawn()) {
+        if (drawn() && !place.loose) {                  // approximate: gone to, not pointed at
             style();
             CSS.highlights.set('shaft-comment-active', new Highlight(...found));
             clearTimeout(flashing);

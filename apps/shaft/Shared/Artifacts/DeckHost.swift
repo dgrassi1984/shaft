@@ -231,10 +231,15 @@ final class DeckHost {
     private(set) var modeRevision = UUID()
     @ObservationIgnored weak var bridge: ArtifactWebView.Coordinator?
     @ObservationIgnored weak var printer: ArtifactWebView.Coordinator?
+    let pagePlaces: (any ArtifactPagePlaces)?
     var printProblem: String?
     private var leaving = false
     private var pendingExit: (() -> Void)?
     private(set) var exitProblem: String?
+
+    init(pagePlaces: (any ArtifactPagePlaces)? = nil) {
+        self.pagePlaces = pagePlaces
+    }
 
     var canPrint: Bool { mode == .edit || mode == .grid }
 

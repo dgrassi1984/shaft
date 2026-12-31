@@ -60,7 +60,7 @@ private struct PinnedArtifact: View {
     @Environment(\.windowTitle) private var windowTitle
     private var canRename: Bool { artifacts.list?.canRename == true && !archived }
     @Environment(\.openWindow) private var openWindow
-    @State private var deck = DeckHost()
+    @State private var deck = DeckHost(pagePlaces: PagePlaces())
     @State private var saver = DocumentSaver()
     #endif
 

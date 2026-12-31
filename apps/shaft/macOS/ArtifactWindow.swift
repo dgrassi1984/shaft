@@ -20,7 +20,7 @@ struct ArtifactWindow: View {
     @State private var renameTarget: PageRenameTarget?
     @State private var artifacts: ArtifactsStore
     @State private var saver = DocumentSaver()
-    @State private var deck = DeckHost()
+    @State private var deck = DeckHost(pagePlaces: PagePlaces())
     @State private var session: DeckPresentation
     @State private var window: NSWindow?
     @State private var closeDelegate: DeckWindowCloseDelegate?

@@ -397,7 +397,7 @@ private struct ArtifactDetail: View {
     @Environment(InstancesStore.self) private var store
     /// What is selected in the page now (its script reports it): Comment on the selection.
     @State private var selection: CommentAnchor?
-    @State private var deck = DeckHost()
+    @State private var deck = DeckHost(pagePlaces: PagePlaces())
     @State private var saver = DocumentSaver()
     @State private var deleteTarget: ArtifactDeleteTarget?
     @State private var renameTarget: PageRenameTarget?
@@ -558,7 +558,7 @@ struct ArtifactPopout: View {
     private var canRename: Bool { artifacts.list?.canRename == true && !readOnly }
     @State private var fullScreen = false
     @State private var presenting = false
-    @State private var deck = DeckHost()
+    @State private var deck = DeckHost(pagePlaces: PagePlaces())
     @State private var fullScreenPage = DeckHost()
     @State private var saver = DocumentSaver()
 
@@ -758,7 +758,7 @@ struct ArtifactComments: View {
                                                   },
                                                   edit: { post in composing = CommentDraft(editing: post) },
                                                   quoteHeading: thread.anchor.flatMap(quoteHeading),
-                                                  showAnchor: thread.anchor.flatMap(jumpAction))
+                                                  showAnchor: page.flatMap { jumpAction(thread, on: $0) })
                                     .id(thread.id)
                             }
                         }
@@ -783,6 +783,9 @@ struct ArtifactComments: View {
         }
         .onChange(of: pending.map(\.pid)) { old, new in
             if new.contains(where: { !old.contains($0) }) { expanded = true }
+        }
+        .onChange(of: expanded) { _, shown in
+            if shown { deck?.pagePlaces?.commentsExpanded() }
         }
         .onChange(of: deck?.comment) {
             guard let deck, let anchor = deck.comment else { return }
@@ -842,8 +845,13 @@ struct ArtifactComments: View {
         return [slideLabel, title, kind].compactMap { $0 }.joined(separator: " · ")
     }
 
-    private func jumpAction(_ anchor: CommentAnchor) -> (() -> Void)? {
-        guard let slide = anchor.slide, let deck else { return nil }
+    private func jumpAction(_ thread: CommentThread, on page: ArtifactPage) -> (() -> Void)? {
+        guard let anchor = thread.anchor, let deck else { return nil }
+        if page.kind == "page", anchor.isPageText, let places = deck.pagePlaces {
+            let slug = page.slug, version = page.version
+            return { places.reveal(thread.id, slug: slug, version: version) }
+        }
+        guard let slide = anchor.slide else { return nil }
         return { deck.jump = DeckJump(slide: slide, el: anchor.el) }
     }
 }
@@ -902,6 +910,12 @@ struct ArtifactPageView: View {
     /// work on, not presented or read only.
     private var floatsComment: Bool {
         commentOnSelection && !readOnly && !presenting && deck != nil
+    }
+
+    private func placeContext(for page: ArtifactPage) -> (bridge: any ArtifactPagePlaces, store: ArtifactsStore)? {
+        guard page.kind == "page", commentOnSelection, !presenting, !covered,
+              let bridge = deck?.pagePlaces else { return nil }
+        return (bridge, artifacts)
     }
 
     /// The page reports a selection a quarter second after it settles, so a quick tap waits briefly for it.
@@ -985,7 +999,8 @@ struct ArtifactPageView: View {
                                 deckFile: saveDeckFile, deckFailure: { deckSaver.problem = $0 },
                                 fetchDeckImage: { try await artifacts.deckImage(slug: slug, path: $0) },
                                 onDownload: { deckSaver.save($0, name: $1) },
-                                find: presenting ? nil : find)
+                                find: presenting ? nil : find,
+                                places: placeContext(for: page))
                     .id("\(artifacts.instance)\n\(page.slug)\n\(page.kind)")
                     .pageFind(presenting ? nil : find)
                     // Another artifact, or a new version of this one, is another page: its find starts closed.
