@@ -928,6 +928,11 @@ public struct VoiceTurn: Sendable {
             guard at - min(max(voicedUntil ?? taken, taken), taken + Self.wordsLateS) >= Self.wordsLateS else { return }
         } else {
             guard hasPaused(at: at) else { return }
+            if !heard.volatile.isEmpty { promoteVolatile() }
+            if heard.interrupting && Self.isStopWord(heard.finalText) {
+                stop(at: at)                               // the photo goes by itself after it
+                return
+            }
             if !heard.visible { heard = Heard() }          // a noise or echo while it replied: not sent
         }
         submit(at: at, allowEmpty: true, answeringPhoto: true)

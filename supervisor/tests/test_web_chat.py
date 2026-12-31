@@ -340,6 +340,20 @@ class RelayTest(ChatTest):
         self.wait_idle(b["id"])
         self.assertNotEqual(self.api.chats()[0][1]["X-Shaft-Conversation"], self.api.chats()[1][1]["X-Shaft-Conversation"])
 
+    def test_a_typed_reply_told_something_aloud_asks_aloud(self):
+        """Bug guarded (2026-12-31): a photo asked after a spoken interjection stayed on its card, as the reply had begun
+        from a typed message. One the reply refused is not heard by it."""
+        for status, voice, aloud in ((202, True, True), (202, False, False), (409, True, False)):
+            with self.subTest(status=status, voice=voice):
+                self.api.hold.set()
+                self.api.interject_status = status
+                chat, _ = say("start", [])
+                time.sleep(0.3)
+                say("and also this", [], voice=voice)
+                self.assertIs(web_chat.asked_aloud(chat["id"]), aloud)
+                self.api.hold.clear()
+                self.wait_idle(chat["id"], 15)
+
     def test_a_message_during_the_reply_is_an_interjection_and_one_heard_too_late_gets_its_own_reply(self):
         self.api.hold.set()
         chat, _ = say("start", [])

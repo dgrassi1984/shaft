@@ -285,6 +285,23 @@ struct VoiceTurnTests {
         _ = photo(&over, vol("Now you can read its number", 6.9, 5.8...6.8))
         let sent = [8.0, 8.8, 9.6].flatMap { photo(&over, tick($0)) }
         #expect(sent.filter { $0 == .send(text: "Now you can read its number") }.count == 1)
+
+        // Bug (2026-12-31): Add, the shutter, then "Stop" not written down for good yet: it went as text with the photo.
+        var added = makeTurn(tuning: VoiceTuning(endpointS: 0.8, autoSend: autoSend))
+        _ = added.run(.start(at: 0), fin("Look at this", 1.0, 0...1), .submit(at: 1.1), draft("Show me the label. ", 3.0),
+                      started(1, 3.2), .add(at: 4))
+        #expect(photo(&added, .photoTaken(at: 5)) == [])
+        _ = photo(&added, vol("Stop", 5.6, 5.1...5.5))
+        let stopped = [6.5, 7.5].flatMap { photo(&added, tick($0)) }
+        #expect(stopped.contains(.stopReply))
+        #expect(!stopped.contains { action in
+            switch action {
+            case .send(let text), .sendAddition(let text): !text.isEmpty
+            default: false
+            }
+        })
+        let alone = stopped + photo(&added, tick(9))
+        #expect(alone.filter { $0 == .send(text: "") }.count == 1)       // the photo, by itself
     }
 
     /// Bug (2026-12-19): "Guardo il calendario." was said only when the tool call after it had been written, seconds

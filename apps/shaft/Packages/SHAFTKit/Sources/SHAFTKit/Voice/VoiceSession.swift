@@ -58,6 +58,19 @@ public final class VoiceSession {
         set { shutterOpen = newValue }
     }
 
+    /// Reading a chosen photo takes a moment: until `attach` returns, a pause does not send the words without it. One
+    /// that takes longer than `limit` follows them.
+    public func holdingTurn(upTo limit: Duration = .seconds(5), _ attach: @MainActor () async -> Void) async {
+        takingPhoto = true
+        let release = Task { [weak self] in
+            do { try await Task.sleep(for: limit) } catch { return }
+            self?.takingPhoto = false
+        }
+        await attach()
+        release.cancel()
+        takingPhoto = false
+    }
+
     public var canAttachPhoto: Bool {
         !ended && pendingPhotos.count + sendingPhotoCount < Draft.photoSelectionLimit
     }
@@ -234,7 +247,7 @@ public final class VoiceSession {
     /// decided. A stop decided while your turn's send is still on its way stops the reply that send starts (else
     /// "no reply is running", and the reply you talked over went on), and your next turn goes after the stop.
     private var serverStep: Task<Void, Never>?
-    private var pendingSends: [(mid: String, text: String)] = []
+    private var pendingSends: [OutgoingMessage] = []
     /// Counts each send and stop as it is decided. A send whose answer comes after a later one was decided is
     /// superseded: it starts no follow (the stop decided after it already left its reply, whose events would be taken
     /// for the next turn's reply) and its failure is not the turn now awaited (Codex review).
@@ -545,6 +558,7 @@ public final class VoiceSession {
             try? await client.voiceOver(instance, cid: cid)
         }
         sendSoundRows()
+        keepTriedPhotos(reason: "Voice mode closed before the photo was sent.")
         for file in pendingPhotos { discardPhoto(file) }
         photos.removeAll()
         failedPhotos.removeAll()
@@ -602,8 +616,10 @@ public final class VoiceSession {
     /// Called at the quit deadline, including sends queued behind a reply that has not answered.
     public func preservePendingSendsForQuit() {
         keptForQuit = true
-        for send in pendingSends { saveUnsent(send.text, announce: false) }
+        let reason = "The app closed before the send finished."
+        for send in pendingSends where !keepInChat(send, reason: reason) { saveUnsent(send.text, announce: false) }
         pendingSends.removeAll()
+        keepTriedPhotos(reason: reason)
         if !ended { saveUnsent(turn.takeUnsentText(), announce: false) }
         stopClosingSpeech()
     }
@@ -825,7 +841,7 @@ public final class VoiceSession {
         if shownInCar { message.surface = .carplay }
         UXLog.shared.beginSend(message, instance: instance, server: client.credential.baseURL,
                               surface: shownInCar ? .carplay : nil)
-        pendingSends.append((message.mid, text))
+        pendingSends.append(message)
         if !adding {
             sent = message.mid
             sentAt = VoiceClock.now()
@@ -855,6 +871,9 @@ public final class VoiceSession {
             let photos = message.files
             message.replyTarget = photos.lazy.compactMap { self.photoReplyTargets[$0.fileURL] }.first
             let outgoing = message
+            if let index = self.pendingSends.firstIndex(where: { $0.mid == message.mid }) {
+                self.pendingSends[index] = outgoing            // with the photos of the send that failed before it
+            }
             defer { self.sendingPhotoCount -= photos.count }
             do {
                 let answer: SendResponse
@@ -896,13 +915,17 @@ public final class VoiceSession {
                 // followed takes this turn as an interjection, or a later stop or send superseded it.
                 if !self.ended, !self.ending, self.follow == nil, mine == self.decided { self.followReply(fresh: true) }
             } catch {
-                if message.text.isEmpty {
+                let waiting = self.pendingSends.contains { $0.mid == message.mid }
+                if waiting, self.ended || self.ending, self.keepInChat(message, reason: Self.describe(error)) {
+                    self.tell(self.language == .en ? "I could not send that. It is in the chat, to send again."
+                              : "Non sono riuscito a inviarlo. È nella chat, da inviare di nuovo.", announce: true)
+                } else if message.text.isEmpty {
                     self.statusLine = Self.describe(error)
-                } else if self.pendingSends.contains(where: { $0.mid == message.mid }) {
+                } else if waiting {
                     self.saveUnsent(message.text, announce: true)
                 }
                 self.pendingSends.removeAll { $0.mid == message.mid }
-                if self.ended || self.ending {
+                if self.ended || self.ending || self.keptForQuit {
                     for file in photos { self.discardPhoto(file) }
                 } else {
                     self.failedPhotos.insert(contentsOf: photos, at: 0)
@@ -930,6 +953,28 @@ public final class VoiceSession {
         return try await client.send(instance, message)
     }
 
+    /// A photo is not lost with the conversation: its message, words and request included, waits in the chat as not sent.
+    /// False when there is no photo, or no place to keep it. The session's own copies are left to the caller.
+    private func keepInChat(_ message: OutgoingMessage, reason: String) -> Bool {
+        guard !message.files.isEmpty, let draftOwner, draftOwner.draftWritesAllowed else { return false }
+        var message = message
+        message.replyTarget = message.replyTarget ?? message.files.lazy.compactMap { self.photoReplyTargets[$0.fileURL] }.first
+        do {
+            try draftOwner.outbox.keep(message, to: instance, reason: reason)
+            return true
+        } catch {
+            statusLine = Self.describe(error)
+            return false
+        }
+    }
+
+    /// The photos left by a send that failed, and one taken for a request. A photo never sent is dropped at End.
+    private func keepTriedPhotos(reason: String) {
+        let tried = failedPhotos + photos.filter { photoReplyTargets[$0.fileURL] != nil }
+        guard keepInChat(OutgoingMessage(text: "", files: tried, voice: true, cid: cid), reason: reason) else { return }
+        for file in tried { removePhoto(file) }
+    }
+
     private func saveUnsent(_ text: String, announce: Bool) {
         guard !text.isEmpty else { return }
         let line: String
@@ -948,8 +993,12 @@ public final class VoiceSession {
             line = language == .en ? "I could not save these words: " + text
                 : "Non sono riuscito a salvare queste parole: " + text
         }
+        tell(line, announce: shouldAnnounce)
+    }
+
+    private func tell(_ line: String, announce: Bool) {
         statusLine = line
-        guard shouldAnnounce else { return }
+        guard announce else { return }
         if ending {
             closingNotices.append(line)
         } else if ended {

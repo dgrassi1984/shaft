@@ -164,6 +164,12 @@ public final class Outbox {
         }
     }
 
+    /// Keep a message something else tried to send, with the `mid` it was tried with: it shows as not sent, with Retry.
+    func keep(_ message: OutgoingMessage, to instance: String, reason: String) throws(APIError) {
+        try enqueue(message, to: instance)
+        markNotSent(message.mid, reason: reason)
+    }
+
     /// Send an entry `enqueue` put in the outbox.
     @discardableResult
     public func deliver(_ mid: String) async -> Result<SendResponse, APIError> {

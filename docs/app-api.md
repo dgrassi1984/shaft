@@ -754,7 +754,7 @@ states may come: show an unknown kind as its `text`, and an unknown state as clo
 is null until the return sets it to a boolean.
 
 For `kind: "photo"`, `purpose` is the framing instruction shown over the camera, `note` is the reason, and
-`name` is empty. `aloud` is true when the request came in the reply to a spoken message: only then does the app
+`name` is empty. `aloud` is true when the request came in a reply that answers, or was told, a spoken message: only then does the app
 show it in Talk and open the camera. The card has no attachment. Its choices are Take photo and Not now. Send the photo with
 `/send` using the card's `sent.file` as `in_reply_to`. A new photo request replaces the pending request for
 the same conversation. Outside a conversation it replaces a pending request with the same purpose.
