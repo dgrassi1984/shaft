@@ -173,6 +173,21 @@ struct FileRequestTests {
         #expect(try draft.mid(text: "Done", ink: ink, signed: false) != signedFirst)
     }
 
+    /// A signature kept for a card came back when the same PDF was opened from the closed card, and went out without it.
+    @Test func inkForACardStaysWithThatCard() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "marks-card-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        func draft(_ card: String?) throws -> MarkDraft {
+            try MarkDraft(origin: origin, instance: "example", cid: "web-1", source: "/app/v1/file/message/q.md/0",
+                          sha256: "aa", card: card, directory: directory)
+        }
+        try draft("q.md").save(Data([1]), page: 1)
+        #expect(try draft("q.md").load() == [1: Data([1])])
+        #expect(try draft(nil).load().isEmpty)
+        #expect(try draft("other.md").load().isEmpty)
+    }
+
     @Test @MainActor func recordAnswerSettlesCardWithoutWaitingForFeed() throws {
         let answers = QuestionAnswers()
         let ts = try #require(SHAFTJSON.parseStamp("2026-12-30T11:05:00+01:00"))

@@ -208,7 +208,7 @@ final class PDFMarks {
         writing = request != nil && document != nil
         do {
             let draft = try MarkDraft(origin: client.credential.baseURL, instance: instance, cid: cid,
-                                      source: source, sha256: sha256)
+                                      source: source, sha256: sha256, card: request?.card)
             self.draft = draft
             note = draft.lastText ?? ""
             for (number, data) in try draft.load(unreadable: &unreadable) {

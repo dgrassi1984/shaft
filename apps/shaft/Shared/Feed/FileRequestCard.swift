@@ -19,7 +19,7 @@ struct FileRequestCard: View {
 
     /// What the server says to a second press, until the feed brings how the first one ended.
     private var answeredElsewhere: String? {
-        pending?.answer == nil ? nil : pending?.error?.message
+        pending?.answer != nil || pending?.error?.code == "closed" ? pending?.error?.message : nil
     }
 
     private var targetAttachment: Attachment? {
@@ -155,6 +155,7 @@ struct FileRequestCard: View {
                 .quietHitArea()
         }
         .buttonStyle(.plain)
+        .disabled(!screen.chat.confirmed || screen.chat.chatID == nil)
         .accessibilityHint(Text("Declines this request for now", tableName: "PDFMarks"))
     }
 

@@ -175,13 +175,14 @@ final class FilePreview {
     }
 
     func open(_ attachment: Attachment, client: APIClient, request: PDFMarkRequest? = nil) {
-        guard !downloadingLink else { return }
+        guard !downloadingLink, pdf == nil else { return }
         loading = attachment.name
         Task {
             do {
-                show(try await AttachmentLoader.shared.file(attachment.url, name: attachment.name, client: client),
-                     source: attachment.url, request: request)
+                let file = try await AttachmentLoader.shared.file(attachment.url, name: attachment.name, client: client)
                 error = nil
+                // A slow download must not take the place of a PDF opened meanwhile, which may have ink on it.
+                if pdf == nil { show(file, source: attachment.url, request: request) }
             } catch {
                 // The pairing changed and the loader dropped its files (it throws a cancellation): nothing failed.
                 if let failure = APIError.from(error) { self.error = "Could not open \(attachment.name): \(failure.message)" }

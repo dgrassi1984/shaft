@@ -102,14 +102,17 @@ public struct MarkDraft: Sendable {
     private static let disk = NSLock()
     private let folder: URL
 
-    public init(origin: URL, instance: String, cid: String?, source: String, sha256: String, directory: URL? = nil) throws {
+    public init(origin: URL, instance: String, cid: String?, source: String, sha256: String, card: String? = nil,
+                directory: URL? = nil) throws {
         try LocalFiles.checkInstance(instance)
         let all = try Self.marks(origin: origin, directory: directory)
         try FileManager.default.createDirectory(at: all, withIntermediateDirectories: true)
         try Self.excludeFromBackup(all)
         Self.prune(all, before: Date(timeIntervalSinceNow: -Self.keep))
         let chat = cid ?? ""
-        let key = MarkedPDF.digest(Data("\(chat.utf8.count):\(chat)\(source)".utf8)).prefix(16)
+        // A card's ink is its own: opened later from the closed card, the PDF must not bring back a signature.
+        let asked = card.map { "\u{0}\($0)" } ?? ""
+        let key = MarkedPDF.digest(Data("\(chat.utf8.count):\(chat)\(source)\(asked)".utf8)).prefix(16)
         folder = all.appending(path: "\(instance)-\(sha256)-\(key)",
                                directoryHint: .isDirectory)
     }
@@ -165,7 +168,7 @@ public struct MarkDraft: Sendable {
     /// is on disk: a page that could not be kept would pass for sent.
     public func mid(text: String, ink: [Int: Data], signed: Bool = false) throws -> String {
         var hash = SHA256()
-        hash.update(data: Data("\(text.utf8.count):\(text)\u{0}\(signed ? "1" : "0")\u{0}".utf8))
+        hash.update(data: Data("\(text)\u{0}\(signed ? "signed\u{0}" : "")".utf8))
         for (number, data) in ink.sorted(by: { $0.key < $1.key }) {
             hash.update(data: Data("\(number):\(data.count):".utf8))
             hash.update(data: data)
