@@ -68,31 +68,35 @@ function whitespacePattern(text) {
 const trimPlaceStart = text => text.replace(/^\p{White_Space}+/u, '');
 const trimPlaceEnd = text => text.replace(/\p{White_Space}+(?![\s\S])/u, '');
 
-function placedOccurrence(text, place) {
-  function locate(exact, prefix, suffix, start, tolerant = false) {
-    const pattern = tolerant ? whitespacePattern(trimPlaceEnd(trimPlaceStart(exact))) : escapeRegex(exact);
-    const matches = new RegExp(pattern, tolerant ? 'gu' : 'g');
-    const pre = tolerant ? trimPlaceStart(prefix) : prefix;
-    const post = tolerant ? trimPlaceEnd(suffix) : suffix;
-    const before = tolerant && pre ? new RegExp(whitespacePattern(pre) + '(?![\\s\\S])', 'u') : null;
-    const after = tolerant && post ? new RegExp('^' + whitespacePattern(post), 'u') : null;
-    // A long document can hold many matches: only the text beside each is searched for the context
+export function placedOccurrence(text, place) {
+  function locate(quote, prefix, suffix, start) {
+    const exact = trimPlaceEnd(trimPlaceStart(quote));
+    if (!exact) return null;
+    const matches = new RegExp(whitespacePattern(exact), 'gu');
+    const pre = trimPlaceStart(prefix), post = trimPlaceEnd(suffix);
+    const before = pre ? new RegExp(whitespacePattern(pre) + '(?![\\s\\S])', 'u') : null;
+    const after = post ? new RegExp('^' + whitespacePattern(post), 'u') : null;
     const preWindow = pre.length * 4 + 64, postWindow = post.length * 4 + 64;
-    let nearest, contextual;
-    let match;
+    let best, fitting = 0, match;
     while ((match = matches.exec(text)) !== null) {
       const from = match.index, to = from + match[0].length;
-      matches.lastIndex = from + (tolerant && text.codePointAt(from) > 0xffff ? 2 : 1);
-      const range = { from, to };
+      matches.lastIndex = from + (text.codePointAt(from) > 0xffff ? 2 : 1);
+      const fits = (!before || before.test(text.slice(Math.max(0, from - preWindow), from))) &&
+                   (!after || after.test(text.slice(to, to + postWindow)));
+      if (fits) fitting++;
+      const literal = match[0] === exact;
+      const literalContext = fits && text.slice(Math.max(0, from - pre.length), from) === pre &&
+                             text.startsWith(post, to);
+      const rank = literal && literalContext ? 3 : fits ? 2 : literal ? 1 : 0;
       const distance = Math.abs(from - start);
-      if (!nearest || distance < Math.abs(nearest.from - start)) nearest = range;
-      const fits = tolerant
-        ? (!before || before.test(text.slice(Math.max(0, from - preWindow), from)))
-          && (!after || after.test(text.slice(to, to + postWindow)))
-        : text.slice(Math.max(0, from - pre.length), from) === pre && text.startsWith(post, to);
-      if (fits && (!contextual || distance < Math.abs(contextual.from - start))) contextual = range;
+      if (!best || rank > best.rank || (rank === best.rank && distance < best.distance)) {
+        best = { from, to, rank, distance };
+      }
     }
-    return contextual ?? nearest;
+    if (!best) return null;
+    const { from, to, rank } = best;
+    const sure = fitting === 1 ? 'one' : rank === 3 && from === start ? 'start' : null;
+    return { from, to, sure };
   }
 
   const { exact, prefix = '', suffix = '', start } = place;
@@ -102,8 +106,8 @@ function placedOccurrence(text, place) {
     return from < 0 ? null : { from, to: from + exact.length };
   }
 
-  if (!exact || !trimPlaceEnd(trimPlaceStart(exact))) return null;
-  const found = locate(exact, prefix, suffix, start) ?? locate(exact, prefix, suffix, start, true);
+  if (!exact) return null;
+  const found = locate(exact, prefix, suffix, start);
   if (found) return found;
   if (!/[\r\n\v\f\u0085\u2028\u2029]/.test(exact)) return null;
   let longest;
@@ -119,8 +123,8 @@ function placedOccurrence(text, place) {
     };
   }
   if (!longest) return null;
-  const args = [longest.text, longest.prefix, longest.suffix, start + longest.offset];
-  return locate(...args) ?? locate(...args, true);
+  const line = locate(longest.text, longest.prefix, longest.suffix, start + longest.offset);
+  return line && { ...line, sure: null };
 }
 
 function decorateText(runs, from, to, attrs, out) {
@@ -316,12 +320,14 @@ export function decorations(doc, loaded, source, annotations, mode, parse, onDec
   for (const thread of annotations.threads ?? []) {
     const range = placedOccurrence(text, thread);
     if (!range) continue;
+    const mark = thread.start != null && range.sure !== 'one' && !thread.loose
+      ? { ...thread, loose: true } : thread;
     for (const run of runs) {
       const from = Math.max(range.from, run.offset), to = Math.min(range.to, run.offset + run.value.length);
       if (from >= to) continue;
       for (const [pos, add] of [[from, true], [to, false]]) {
         if (!threadsAt.has(pos)) threadsAt.set(pos, []);
-        threadsAt.get(pos).push([thread, add]);
+        threadsAt.get(pos).push([mark, add]);
       }
     }
   }

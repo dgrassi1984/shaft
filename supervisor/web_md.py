@@ -355,6 +355,14 @@ def _text_lines(lines: list[str]) -> Iterator[str]:
 
 
 
+def anchor_text(text: str) -> tuple[str, list[tuple[int, str]]]:
+    """The text comments.js reads from the page, and where each heading, list item and table row begins in it."""
+    walker = _AnchorText()
+    walker.feed(str(render(text)))
+    walker.close()
+    return "".join(walker.text), walker.marks
+
+
 class _AnchorText(HTMLParser):
     """Read the rendered text with the same separators as comments.js."""
     def __init__(self):
@@ -362,6 +370,13 @@ class _AnchorText(HTMLParser):
         self.text: list[str] = []
         self.skip = ""
         self.cell = False
+        self.size = 0
+        self.depth = 0                 # of lists
+        self.marks: list[tuple[int, str]] = []       # "h2", "li1", "tr" or "p", from its line break on
+
+    def _add(self, data: str) -> None:
+        self.text.append(data)
+        self.size += len(data)
 
     def handle_starttag(self, tag, attrs):
         if self.skip:
@@ -371,21 +386,26 @@ class _AnchorText(HTMLParser):
             if (tag, cls) in (("sup", "fnref"), ("a", "fnback")):
                 self.skip = tag
         if tag in {"p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "pre", "tr", "blockquote", "br"}:
-            self.text.append("\n")
+            self.marks.append((self.size, tag if tag[0] == "h" or tag == "tr" else f"li{self.depth}" if tag == "li" else "p"))
+            self._add("\n")
+        if tag in ("ul", "ol"):
+            self.depth += 1
         if tag == "tr":
             self.cell = False
         if tag in ("th", "td"):
             if self.cell:
-                self.text.append("\t")
+                self._add("\t")
             self.cell = True
 
     def handle_endtag(self, tag):
         if tag == self.skip:
             self.skip = ""
+        elif not self.skip and tag in ("ul", "ol"):
+            self.depth -= 1
 
     def handle_data(self, data):
         if not self.skip:
-            self.text.append(data)
+            self._add(data)
 
 def _code_text(s: str) -> str:
     s = s.replace("\n", " ")

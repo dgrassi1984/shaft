@@ -296,7 +296,8 @@ class CommentViewsTest(unittest.TestCase):
                 t["place"] = {"how": how, "exact": now, "prefix": "", "suffix": "", "start": 0}
                 out = str(threads_list("ada", "plan.md", "new", [t]))
                 self.assertIn("<q>quoted line</q>", out)
-                self.assertIn(f'<p class="dim place-note">{note}</p><q class="place-quote">{now}</q>', out)
+                near = ' data-near="This text changed or moved. Approximate place:"' if how == "rewritten" else ""
+                self.assertIn(f'<p class="dim place-note"{near}>{note}</p><q class="place-quote">{now}</q>', out)
                 self.assertNotIn("data-detached-note", out)
                 self.assertNotIn("the document changed since this comment", out)
 
@@ -304,7 +305,8 @@ class CommentViewsTest(unittest.TestCase):
         same["place"] = {"how": "same", "exact": "quoted line", "prefix": "pre", "suffix": "suf", "start": 4}
         same_moved = str(threads_list("ada", "plan.md", "new", [same]))
         self.assertIn("<q>quoted line</q>", same_moved)
-        self.assertNotIn("place-note", same_moved)
+        self.assertIn('<p class="dim place-note" hidden data-near="This text changed or moved. Approximate place:"></p>',
+                      same_moved)
         self.assertNotIn("place-quote", same_moved)
         self.assertNotIn("data-detached-note", same_moved)
         self.assertIn('<p class="dim">the document changed since this comment</p>', same_moved)

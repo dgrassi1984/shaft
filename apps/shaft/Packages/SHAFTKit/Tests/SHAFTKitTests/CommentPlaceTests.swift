@@ -64,7 +64,9 @@ struct CommentPlaceTests {
         item.place = .found(CommentPlace(how: "same", exact: "copy", prefix: "Second ", suffix: ".", start: 0))
         #expect(Anchoring.locate(item, in: text)?.range == second)
         item.place = .found(CommentPlace(how: "same", exact: "copy", prefix: "Old text ", suffix: "!", start: second.location))
-        #expect(Anchoring.locate(item, in: text)?.range == second)
+        let found = try #require(Anchoring.locate(item, in: text))
+        #expect(found.range == second)
+        #expect(found.loose)
     }
 
     @Test func equallyContextualPassagesUseStart() throws {

@@ -35,12 +35,15 @@ class CommentsTest(unittest.TestCase):
         self.serial += 1
         return f"p-{self.serial:016x}"
 
-    def add(self, text="Question", doc="plan.md", anchor=None, sent=True, name="wisp"):
+    def add(self, text="Question", doc="plan.md", anchor=None, sent=True, name="wisp", sha="old-sha"):
         pid = self.pid()
-        tid = comments.add_thread(name, pid, doc, anchor, "old-sha", text)
+        tid = comments.add_thread(name, pid, doc, anchor, sha, text)
         if sent:
             comments.mark_sent(name, pid, "web-x#4")
         return tid, pid
+
+    def sha(self):
+        return docs.read("wisp", "plan.md")[1]
 
     def thread(self, tid="c1"):
         return next(t for t in comments.threads("wisp") if t["id"] == tid)
@@ -345,16 +348,16 @@ class CommentsTest(unittest.TestCase):
 
     def test_block_ambiguous_and_on_screen_use_current_raw_document(self):
         anchor = {"exact": "aa", "prefix": "before", "suffix": "after", "start": 3}
-        tid, pid = self.add(anchor=anchor)
-        self.doc("aaa")                         # overlapping occurrences still ambiguous
+        self.doc("aa aa")
+        tid, pid = self.add(anchor=anchor, sha=self.sha())
         block = comments.block("wisp", tid, pid)
         self.assertIn('[It occurs more than once; this one is between "before" and "after".]', block)
         # Neighbours that span blocks stay on one line (JSON-escaped), not two more fenced quotes (2026-10-20)
-        tid2, pid2 = self.add(anchor={"exact": "aa", "prefix": "end.\nNext", "suffix": "x\ny", "start": 0})
+        tid2, pid2 = self.add(anchor={"exact": "aa", "prefix": "end.\nNext", "suffix": "x\ny", "start": 0}, sha=self.sha())
         self.assertIn('between "end.\\nNext" and "x\\ny".]', comments.block("wisp", tid2, pid2))
         self.assertNotIn("```", comments.block("wisp", tid2, pid2).split("[Answer it")[0])
         self.doc("**a**a")
-        tid3, pid3 = self.add(anchor={"exact": "aa", "prefix": "", "suffix": "", "start": 0})
+        tid3, pid3 = self.add(anchor={"exact": "aa", "prefix": "", "suffix": "", "start": 0}, sha=self.sha())
         self.assertIn("text as shown on screen", comments.block("wisp", tid3, pid3))
 
     def test_parser_one_two_none_unknown_and_unsent(self):

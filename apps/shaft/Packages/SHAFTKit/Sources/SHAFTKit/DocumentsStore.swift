@@ -595,20 +595,17 @@ public enum Anchoring {
         case .missing:
             return nil
         case .found(let place):
-            guard !place.exact.unicodeScalars.allSatisfy({ $0.properties.isWhitespace }),
-                  let range = locatePlace(place.anchor, in: rendered)
-                    ?? locateLongestLine(place, in: rendered) else { return nil }
-            return (range, place.loose)
+            guard let match = locatePlace(place, in: rendered) else { return nil }
+            return (match.range, place.loose || match.sure != "one")
         }
     }
 
-    private static func locatePlace(_ anchor: CommentAnchor, in rendered: String) -> NSRange? {
-        locatePlace(anchor, in: rendered, tolerant: false) ?? locatePlace(anchor, in: rendered, tolerant: true)
+    static func locatePlace(_ place: CommentPlace, in rendered: String) -> (range: NSRange, sure: String?)? {
+        findPlace(place.anchor, in: rendered) ?? locateLongestLine(place, in: rendered).map { ($0, nil) }
     }
 
-    private static func locatePlace(_ anchor: CommentAnchor, in rendered: String, tolerant: Bool) -> NSRange? {
+    private static func findPlace(_ anchor: CommentAnchor, in rendered: String) -> (range: NSRange, sure: String?)? {
         func pattern(_ text: String) -> String {
-            guard tolerant, !text.isEmpty else { return NSRegularExpression.escapedPattern(for: text) }
             let scalars = text.unicodeScalars
             let space = #"\p{White_Space}+"#
             let words = scalars.split { $0.properties.isWhitespace }
@@ -618,32 +615,43 @@ public enum Anchoring {
                 + (scalars.last?.properties.isWhitespace == true ? space : "")
         }
 
-        let quote = tolerant ? trimPlaceWhitespace(anchor.exact) : anchor.exact
-        let pre = tolerant ? trimPlaceWhitespace(anchor.prefix, edges: #"\A\p{White_Space}+"#) : anchor.prefix
-        let post = tolerant ? trimPlaceWhitespace(anchor.suffix, edges: #"\p{White_Space}+\z"#) : anchor.suffix
-        guard let exact = try? NSRegularExpression(pattern: pattern(quote)) else { return nil }
+        let quote = trimPlaceWhitespace(anchor.exact)
+        let pre = trimPlaceWhitespace(anchor.prefix, edges: #"\A\p{White_Space}+"#)
+        let post = trimPlaceWhitespace(anchor.suffix, edges: #"\p{White_Space}+\z"#)
+        guard !quote.isEmpty, let exact = try? NSRegularExpression(pattern: pattern(quote)) else { return nil }
+        let prefix = pre.isEmpty ? nil : try? NSRegularExpression(pattern: pattern(pre) + #"\z"#)
+        let suffix = post.isEmpty ? nil : try? NSRegularExpression(pattern: #"\A"# + pattern(post))
+        let preLength = pre.utf16.count, postLength = post.utf16.count
+        let preWindow = preLength * 4 + 64, postWindow = postLength * 4 + 64
 
         let text = rendered as NSString
-        var matches: [NSRange] = []
+        let offset = max(0, anchor.start)
+        var best: (range: NSRange, rank: Int, distance: Int)?
+        var fitting = 0
         var from = 0
         while from < text.length,
               let match = exact.firstMatch(in: rendered, range: NSRange(location: from, length: text.length - from)) {
-            matches.append(match.range)
-            let first = text.character(at: match.range.location)
-            from = match.range.location + ((0xD800...0xDBFF).contains(first) ? 2 : 1)
-        }
-        let prefix = pre.isEmpty ? nil : try? NSRegularExpression(pattern: pattern(pre) + #"\z"#)
-        let suffix = post.isEmpty ? nil : try? NSRegularExpression(pattern: #"\A"# + pattern(post))
-        // A long document can hold many matches: only the text beside each is searched for the context
-        let preWindow = pre.utf16.count * 4 + 64, postWindow = post.utf16.count * 4 + 64
-        return nearest(matches, to: anchor.start) { range in
-            let end = NSMaxRange(range)
-            let before = min(range.location, preWindow), after = min(text.length - end, postWindow)
-            return (prefix == nil || prefix?.firstMatch(in: rendered,
-                range: NSRange(location: range.location - before, length: before)) != nil)
+            let range = match.range, start = range.location, end = NSMaxRange(range)
+            let first = text.character(at: start)
+            from = start + ((0xD800...0xDBFF).contains(first) ? 2 : 1)
+            let before = min(start, preWindow), after = min(text.length - end, postWindow)
+            let fits = (prefix == nil || prefix?.firstMatch(in: rendered,
+                range: NSRange(location: start - before, length: before)) != nil)
                 && (suffix == nil || suffix?.firstMatch(in: rendered,
                     range: NSRange(location: end, length: after)) != nil)
+            if fits { fitting += 1 }
+            let literal = text.substring(with: range).utf16.elementsEqual(quote.utf16)
+            let literalContext = fits && preLength <= before && postLength <= after
+                && text.substring(with: NSRange(location: start - preLength, length: preLength)).utf16.elementsEqual(pre.utf16)
+                && text.substring(with: NSRange(location: end, length: postLength)).utf16.elementsEqual(post.utf16)
+            let rank = literal && literalContext ? 3 : fits ? 2 : literal ? 1 : 0
+            let distance = abs(start - offset)
+            if let best, best.rank > rank || (best.rank == rank && best.distance <= distance) { continue }
+            best = (range, rank, distance)
         }
+        guard let best else { return nil }
+        let sure = fitting == 1 ? "one" : best.rank == 3 && best.range.location == anchor.start ? "start" : nil
+        return (best.range, sure)
     }
 
     private static func trimPlaceWhitespace(_ text: String, edges: String = #"\A\p{White_Space}+|\p{White_Space}+\z"#)
@@ -663,6 +671,6 @@ public enum Anchoring {
         let start = min(place.start, Int.max - offset) + offset
         let anchor = CommentAnchor(exact: trimmed[index], prefix: index == 0 ? place.prefix : "",
                                    suffix: index == lines.count - 1 ? place.suffix : "", start: start)
-        return locatePlace(anchor, in: rendered)
+        return findPlace(anchor, in: rendered)?.range
     }
 }

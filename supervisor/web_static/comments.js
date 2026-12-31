@@ -89,35 +89,35 @@
   }
   const trimStart = s => s.replace(/^\p{White_Space}+/u, "");
   const trimEnd = s => s.replace(/\p{White_Space}+(?![\s\S])/u, "");
-  function locateFlex(text, target) {
+  function findPlace(text, target) {
     const exact = trimEnd(trimStart(target.exact));
     if (!exact) return { detached: true };
     const re = new RegExp(flexPattern(exact), "gu");
-    const hits = [];
-    let m;
+    const pre = trimStart(target.prefix || ""), post = trimEnd(target.suffix || "");
+    const before = pre ? new RegExp(flexPattern(pre) + "(?![\\s\\S])", "u") : null;
+    const after = post ? new RegExp("^" + flexPattern(post), "u") : null;
+    const preWindow = pre.length * 4 + 64, postWindow = post.length * 4 + 64;
+    const offset = Number.isFinite(target.start) ? target.start : 0;
+    let best, fitting = 0, m;
     while ((m = re.exec(text)) !== null) {
-      hits.push({ start: m.index, end: m.index + m[0].length });
-      re.lastIndex = m.index + (text.codePointAt(m.index) > 0xffff ? 2 : 1);
+      const start = m.index, end = start + m[0].length;
+      re.lastIndex = start + (text.codePointAt(start) > 0xffff ? 2 : 1);
+      const fits = (!before || before.test(text.slice(Math.max(0, start - preWindow), start))) &&
+                   (!after || after.test(text.slice(end, end + postWindow)));
+      if (fits) fitting++;
+      const literal = m[0] === exact;
+      const literalContext = fits && text.slice(Math.max(0, start - pre.length), start) === pre &&
+                             text.startsWith(post, end);
+      const rank = literal && literalContext ? 3 : fits ? 2 : literal ? 1 : 0;
+      const distance = Math.abs(start - offset);
+      if (!best || rank > best.rank || (rank === best.rank && distance < best.distance)) {
+        best = { start, end, rank, distance };
+      }
     }
-    if (!hits.length) return { detached: true };
-    if (hits.length === 1) return hits[0];
-    const preStr = trimStart(target.prefix || ""), sufStr = trimEnd(target.suffix || "");
-    const preRe = preStr ? new RegExp(flexPattern(preStr) + "(?![\\s\\S])", "u") : null;
-    const sufRe = sufStr ? new RegExp("^" + flexPattern(sufStr), "u") : null;
-    // A long document can hold many matches: only the text beside each is searched for the context
-    const preWin = preStr.length * 4 + 64, sufWin = sufStr.length * 4 + 64;
-    const neighbours = hits.filter(hit =>
-      (!preRe || preRe.test(text.slice(Math.max(0, hit.start - preWin), hit.start))) &&
-      (!sufRe || sufRe.test(text.slice(hit.end, hit.end + sufWin))));
-    if (neighbours.length === 1) return neighbours[0];
-    const candidates = neighbours.length ? neighbours : hits;
-    const start = Number.isFinite(target.start) ? target.start : 0;
-    let best = null, distance = Infinity;
-    for (const hit of candidates) {
-      const delta = Math.abs(hit.start - start);
-      if (delta < distance) { best = hit; distance = delta; }
-    }
-    return best;
+    if (!best) return { detached: true };
+    const { start, end, rank } = best;
+    const sure = fitting === 1 ? "one" : rank === 3 && start === target.start ? "start" : null;
+    return { start, end, sure };
   }
   function decodePlace(thread) {
     if (!thread || !Object.prototype.hasOwnProperty.call(thread, "place")) return { kind: "absent" };
@@ -131,12 +131,7 @@
   }
   function locatePlace(text, place) {
     const { exact, prefix, suffix, start } = place;
-    if (!trimEnd(trimStart(exact))) return { detached: true };
-    function find(target) {
-      const literal = locateLiteral(text, target, true);
-      return literal.detached ? locateFlex(text, target) : literal;
-    }
-    const found = find(place);
+    const found = findPlace(text, place);
     if (!found.detached) return found;
     if (!/[\r\n\v\f\u0085\u2028\u2029]/.test(exact)) return found;
     let longest;
@@ -152,7 +147,9 @@
         start: Number.isFinite(start) ? start + offset : start,
       };
     }
-    return longest ? find(longest) : found;
+    if (!longest) return found;
+    const line = findPlace(text, longest);
+    return line.detached ? line : { ...line, sure: null };
   }
   function locateThread(text, thread) {
     if (!thread || !thread.anchor) return { detached: true };
@@ -163,7 +160,9 @@
     }
     if (info.kind === "null") return { detached: true };
     const m = locatePlace(text, info.place);
-    return m.detached ? m : { start: m.start, end: m.end, loose: info.loose, how: info.how };
+    if (m.detached) return m;
+    const loose = info.loose || m.sure === null;
+    return { ...m, loose, how: loose && !info.loose ? "near" : info.how };
   }
   // An anchor on text[start, end): its exact text (at most 2000), and up to 32 around it. Offsets are UTF-16, so a
   // cut can fall inside a character an emoji is two of: half of one is not text — the anchor could not be stored
@@ -278,6 +277,15 @@
           if (note) {
             note.hidden = !(match.detached || match.ambiguous);
             note.textContent = match.ambiguous ? "text found more than once" : "text no longer in the document";
+          }
+        }
+        if (info.kind === "place" && !info.loose) {
+          const note = article?.querySelector("p[data-near]");
+          if (note) {
+            note.dataset.original ??= note.textContent;
+            const near = match.how === "near";
+            note.textContent = near ? note.dataset.near : note.dataset.original;
+            note.hidden = !near && info.how === "same";
           }
         }
         if (match.detached || match.ambiguous) {

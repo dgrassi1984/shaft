@@ -419,43 +419,47 @@ process.stdout.write(JSON.stringify(shown));
              "one\ntarget\nfirst\n\ntwo\ntarget\nsecond",
              {"anchor": {"exact": "target", "prefix": "old\n", "suffix": "\nold", "start": 0},
               "place": {"how": "same", "exact": "target", "prefix": "two\n", "suffix": "\nsecond", "start": 22}},
-             {"start": 22, "end": 28, "loose": False, "how": "same"}),
+             {"start": 22, "end": 28, "loose": False, "how": "same", "sure": "one"}),
+            ("same without matching context is near",
+             "new quote after", {"anchor": {"exact": "quote", "start": 4},
+              "place": {"how": "same", "exact": "quote", "prefix": "old ", "suffix": " before", "start": 4}},
+             {"start": 4, "end": 9, "loose": True, "how": "near", "sure": None}),
             ("rewritten locates new text as non-loose",
              "before rewritten text after",
              {"anchor": {"exact": "original text", "prefix": "before ", "suffix": " after", "start": 7},
               "place": {"how": "rewritten", "exact": "rewritten text", "prefix": "before ", "suffix": " after", "start": 7}},
-             {"start": 7, "end": 21, "loose": False, "how": "rewritten"}),
+             {"start": 7, "end": 21, "loose": False, "how": "rewritten", "sure": "one"}),
             ("removed is loose",
              "kept paragraph here",
              {"anchor": {"exact": "deleted words", "start": 0},
               "place": {"how": "removed", "exact": "kept paragraph", "prefix": "", "suffix": " here", "start": 0}},
-             {"start": 0, "end": 14, "loose": True, "how": "removed"}),
+             {"start": 0, "end": 14, "loose": True, "how": "removed", "sure": "one"}),
             ("near is loose",
              "nearby context sentence",
              {"anchor": {"exact": "gone words", "start": 0},
               "place": {"how": "near", "exact": "nearby context", "prefix": "", "suffix": "", "start": 0}},
-             {"start": 0, "end": 14, "loose": True, "how": "near"}),
+             {"start": 0, "end": 14, "loose": True, "how": "near", "sure": "one"}),
             ("unknown how is treated as near (loose)",
              "nearby context sentence",
              {"anchor": {"exact": "gone words", "start": 0},
               "place": {"how": "future-how", "exact": "nearby context", "prefix": "", "suffix": "", "start": 0}},
-             {"start": 0, "end": 14, "loose": True, "how": "near"}),
+             {"start": 0, "end": 14, "loose": True, "how": "near", "sure": "one"}),
             ("whitespace tolerance across block breaks and regex metacharacters",
              "\nCost ($5.00 + [tax]*)\nSecond  line",
              {"anchor": {"exact": "old", "start": 0},
               "place": {"how": "rewritten", "exact": "Cost ($5.00 + [tax]*)\n\nSecond line", "prefix": "", "suffix": "", "start": 0}},
-             {"start": 1, "end": 35, "loose": False, "how": "rewritten"}),
+             {"start": 1, "end": 35, "loose": False, "how": "rewritten", "sure": "one"}),
             ("whitespace-tolerant prefix and suffix disambiguate equal passages",
              "\nFirst block\nfoo  bar\nEnd one\nSecond block\nfoo  bar\nEnd two",
              {"anchor": {"exact": "old", "start": 0},
               "place": {"how": "same", "exact": "foo bar", "prefix": "Second block\n\n", "suffix": "\n\nEnd two", "start": 0}},
-             {"start": 43, "end": 51, "loose": False, "how": "same"}),
+             {"start": 43, "end": 51, "loose": False, "how": "same", "sure": "one"}),
             ("longest line fallback when whole exact does not match",
              "\nIntro\nThis middle sentence is the longest line here.\nOutro",
              {"anchor": {"exact": "old", "start": 0},
               "place": {"how": "near", "exact": "Short changed head\nThis middle sentence is the longest line here.\nChanged tail",
                         "prefix": "", "suffix": "", "start": 0}},
-             {"start": 7, "end": 53, "loose": True, "how": "near"}),
+             {"start": 7, "end": 53, "loose": True, "how": "near", "sure": None}),
             ("fallback failure returns detached",
              "\nCompletely different document",
              {"anchor": {"exact": "old", "start": 0},
@@ -487,10 +491,12 @@ process.stdout.write(JSON.stringify(cases.map(([text, thread]) =>
 const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
 const context = { window: {} };
 vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), context);
-for (const { name, text, place, want } of JSON.parse(fs.readFileSync(0, "utf8"))) {
+for (const { name, text, place, want, sure } of JSON.parse(fs.readFileSync(0, "utf8"))) {
   const anchor = { exact: "old quote", prefix: "", suffix: "", start: 0 };
   const match = context.window.shaftComments.locateThread(text, { anchor, place });
   assert.deepEqual(match.detached ? null : [match.start, match.end], want, name);
+  assert.equal(match.sure ?? null, sure, name);
+  if (!match.detached) assert.equal(match.loose, sure === null || !["same", "rewritten"].includes(place.how), name);
 }
 """
         result = subprocess.run(
@@ -579,6 +585,7 @@ function makeEl(tagName, opts = {}) {
         if (part === "article[data-thread].active") return this.tagName === "ARTICLE" && this.dataset.thread !== undefined && this.classList.contains("active");
         if (part === "button[data-quote-go]") return this.tagName === "BUTTON" && this.dataset.quoteGo !== undefined;
         if (part === "[data-quote-go]") return this.dataset.quoteGo !== undefined;
+        if (part === "p[data-near]") return this.tagName === "P" && this.dataset.near !== undefined;
         if (part === "p[data-detached-note]") return this.tagName === "P" && this.dataset.detachedNote !== undefined;
         return false;
       });
@@ -626,21 +633,26 @@ const tResolved = makeText("resolved passage text");
 const p7 = makeEl("P", { children: [tResolved] });
 const md = makeEl("DIV", { className: "docmd", children: [p1, p2, p3, p4, p5, p6, p7] });
 
-function makeArticle(id, { secondQuote = null, noteText = null, legacyDetached = false } = {}) {
+const nearLabel = "This text changed or moved. Approximate place:";
+const rewrittenLabel = "This text changed. In its place there is now:";
+function makeArticle(id, { secondQuote = null, noteText = null, canBeNear = false, legacyDetached = false } = {}) {
   const children = [makeEl("Q", { textContent: "orig " + id })];
-  if (noteText) children.push(makeEl("P", { className: "dim place-note", textContent: noteText }));
+  if (noteText || canBeNear) children.push(makeEl("P", {
+    className: "dim place-note", textContent: noteText, hidden: !noteText,
+    dataset: canBeNear ? { near: nearLabel } : {},
+  }));
   if (secondQuote) children.push(makeEl("Q", { className: "place-quote", textContent: secondQuote }));
   if (legacyDetached) children.push(makeEl("P", { className: "dim detached", hidden: true, dataset: { detachedNote: "" } }));
   return makeEl("ARTICLE", { className: "thread", dataset: { thread: id }, children });
 }
 
-const aSame = makeArticle("c1");
-const aRew = makeArticle("c2", { noteText: "This text changed. In its place there is now:", secondQuote: "freshly rewritten words" });
+const aSame = makeArticle("c1", { canBeNear: true });
+const aRew = makeArticle("c2", { noteText: rewrittenLabel, canBeNear: true, secondQuote: "freshly rewritten words" });
 const aRem = makeArticle("c3", { noteText: "This text was removed. It was next to:", secondQuote: "paragraph after deletion" });
 const aNear = makeArticle("c4", { noteText: "This text is gone. Approximate place:", secondQuote: "nearby neighbourhood text" });
 const aUnk = makeArticle("c5", { noteText: "This text is gone. Approximate place:", secondQuote: "nearby neighbourhood text" });
 const aNull = makeArticle("c6");
-const aMiss = makeArticle("c7", { noteText: "This text changed. In its place there is now:", secondQuote: "not in doc" });
+const aMiss = makeArticle("c7", { noteText: rewrittenLabel, canBeNear: true, secondQuote: "not in doc" });
 const aLegacy = makeArticle("c8", { legacyDetached: true });
 const aResolved = makeArticle("c9");
 const detailsOpen = makeEl("DETAILS", { children: [aSame, aRew, aRem, aNear, aUnk, aNull, aMiss, aLegacy] });
@@ -729,7 +741,7 @@ assert.equal(aLegacy.querySelector("p[data-detached-note]").hidden, false);
 assert.equal(aNull.querySelectorAll("button[data-quote-go]").length, 0);
 assert.equal(aMiss.querySelectorAll("button[data-quote-go]").length, 0);
 assert.equal(aMiss.querySelectorAll("q").length, 2);
-assert.equal(aMiss.childNodes[1].textContent, "This text changed. In its place there is now:");
+assert.equal(aMiss.querySelector("p[data-near]").textContent, rewrittenLabel);
 assert.equal(aLegacy.querySelectorAll("button[data-quote-go]").length, 0);
 
 // Located threads (open normal, open loose, AND resolved) have button-wrapped quotes.
@@ -776,8 +788,29 @@ assert.deepEqual(p7.scrolled.map(s => s.block), ["center"]);
 assert.equal(highlights.get("comment-active").ranges.length, 0);
 assert.equal(highlights.get("comment-loose-active").ranges.length, 0);
 
-// Running rebuildHighlights again via shaft:swapped does not double-wrap quote buttons.
-for (const fn of handlers["shaft:swapped"] || []) fn({ target: panel });
+const sameNote = aSame.querySelector("p[data-near]"), rewrittenNote = aRew.querySelector("p[data-near]");
+assert.equal(sameNote.hidden, true);
+assert.equal(rewrittenNote.textContent, rewrittenLabel);
+function rebuild() {
+  view.dataset.threads = JSON.stringify(threads);
+  for (const fn of handlers["shaft:swapped"] || []) fn({ target: panel });
+}
+threads[0].place.suffix = " third";
+threads[1].place.suffix = " tomorrow";
+rebuild();
+assert.equal(sameNote.hidden, false);
+assert.equal(sameNote.textContent, nearLabel);
+assert.equal(rewrittenNote.textContent, nearLabel);
+assert.deepEqual(highlights.get("comment-open").ranges, []);
+assert.deepEqual(highlights.get("comment-loose").ranges.map(r => r.startContainer),
+                 [tSecondRepeat, tRew, tRem, tNear, tNear]);
+
+threads[0].place.suffix = " second";
+threads[1].place.suffix = "";
+rebuild();
+assert.equal(sameNote.hidden, true);
+assert.equal(rewrittenNote.textContent, rewrittenLabel);
+assert.equal(rewrittenNote.hidden, false);
 assert.equal(aRew.querySelectorAll("button[data-quote-go]").length, 2);
 assert.equal(aResolved.querySelectorAll("button[data-quote-go]").length, 1);
 assert.equal(aNull.querySelectorAll("button[data-quote-go]").length, 0);

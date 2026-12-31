@@ -1741,12 +1741,13 @@ def _threads_list(name: str, doc: str, sha: str, threads: list[dict], active: st
                 has_place_note = True
                 detached = Html('<p class="dim detached">text no longer in the document</p>')
             elif place["how"] == "same":
-                detached = Html("")
+                detached = h('<p class="dim place-note" hidden data-near="{near}"></p>', near=_PLACE_NOTES["near"])
             else:
                 has_place_note = True
                 note = _PLACE_NOTES.get(place["how"], _PLACE_NOTES["near"])
                 now = h('<q class="place-quote">{t}</q>', t=_cut(place["exact"])) if place["exact"] else Html("")
-                detached = h('<p class="dim place-note">{note}</p>{now}', note=note, now=now)
+                near = h(' data-near="{near}"', near=_PLACE_NOTES["near"]) if place["how"] == "rewritten" else Html("")
+                detached = h('<p class="dim place-note"{near}>{note}</p>{now}', near=near, note=note, now=now)
         changed = (h('<p class="dim">the {noun} changed since this comment</p>', noun=noun)
                    if t["sha"] != sha and not has_place_note else Html(""))
         refs = join(h('<p class="dim"><a href="#" data-chat-turn="{ref}">answered in the chat, without a section '

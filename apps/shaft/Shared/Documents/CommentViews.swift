@@ -41,6 +41,7 @@ struct CommentThreadView: View {
     var showAnchor: (() -> Void)? = nil
     var documentArchived: Bool? = nil
     @Environment(ChatScreenModel.self) private var screen: ChatScreenModel?
+    @Environment(\.looseCommentPlaces) private var looseCommentPlaces: Set<String>
     @State private var deleting: CommentPost?
 
     private var archived: Bool { documentArchived ?? screen?.archived ?? false }
@@ -53,7 +54,8 @@ struct CommentThreadView: View {
     private var placeNote: (label: LocalizedStringKey, quote: String)? {
         guard !artifact, case .found(let place) = thread.place,
               !place.exact.allSatisfy(\.isWhitespace) else { return nil }
-        switch place.how {
+        let how = looseCommentPlaces.contains(thread.id) && !place.loose ? "near" : place.how
+        switch how {
         case "same": return nil
         case "rewritten": return ("This text changed. In its place there is now:", place.exact)
         case "removed": return ("This text was removed. It was next to:", place.exact)
@@ -299,6 +301,7 @@ struct QuotedPassage: View {
 }
 
 extension EnvironmentValues {
+    @Entry var looseCommentPlaces: Set<String> = []
     @Entry var openCommentDocument: (@MainActor @Sendable (String) -> Void)? = nil
 }
 

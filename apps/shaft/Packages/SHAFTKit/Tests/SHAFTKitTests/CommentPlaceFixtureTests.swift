@@ -8,6 +8,7 @@ struct CommentPlaceFixtureTests {
         let text: String
         let place: CommentPlace
         let want: [Int]?
+        let sure: String?
     }
 
     @Test func sharedCommentPlaces() throws {
@@ -23,8 +24,13 @@ struct CommentPlaceFixtureTests {
             let thread = CommentThread(id: "example", doc: "example.md", by: "operator", state: "open",
                                        created: Date(timeIntervalSince1970: 0), anchor: nil, docChanged: true,
                                        posts: [], unsectioned: [], place: .found(fixture.place))
-            let actual = Anchoring.locate(thread, in: fixture.text).map { [$0.range.location, NSMaxRange($0.range)] }
-            #expect(actual == fixture.want, "\(fixture.name)")
+            let placed = Anchoring.locatePlace(fixture.place, in: fixture.text)
+            #expect(placed?.sure == fixture.sure, "\(fixture.name)")
+            let actual = Anchoring.locate(thread, in: fixture.text)
+            #expect(actual.map { [$0.range.location, NSMaxRange($0.range)] } == fixture.want, "\(fixture.name)")
+            if let actual {
+                #expect(actual.loose == (fixture.place.loose || fixture.sure != "one"), "\(fixture.name)")
+            }
         }
     }
 }

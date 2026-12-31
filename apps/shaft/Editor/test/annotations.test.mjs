@@ -22,7 +22,7 @@ if (deps.some(url => !existsSync(url))) {
   window.Range.prototype.getClientRects = () => [];
 
   const { create } = await import('../src/editor.js');
-  const { decorations } = await import('../src/annotations.js');
+  const { decorations, placedOccurrence } = await import('../src/annotations.js');
   const { Schema } = await import('@milkdown/kit/prose/model');
   const container = document.querySelector('main');
 
@@ -32,13 +32,14 @@ if (deps.some(url => !existsSync(url))) {
     paragraph: { content: 'text*' },
     text: {},
   } });
-  for (const { name, text, place, want } of cases) {
+  for (const { name, text, place, want, sure } of cases) {
     test('shared comment place: ' + name, () => {
       // One text node keeps the fixture's whitespace and starts at ProseMirror position 1.
       const doc = schema.node('doc', null, [schema.node('paragraph', null, text ? schema.text(text) : null)]);
       const threads = [{ id: 'example', ...place }];
       const marks = decorations(doc, doc, null, { threads }, 'view').find();
       assert.deepEqual(marks.map(({ from, to }) => [from - 1, to - 1]), want ? [want] : []);
+      assert.equal(placedOccurrence(text, place)?.sure ?? null, sure);
     });
   }
 
@@ -70,13 +71,13 @@ if (deps.some(url => !existsSync(url))) {
     } finally { await editor.destroy(); }
   });
 
-  test('a new place picks the equal occurrence nearest its start when context changed', async () => {
+  test('a same place without fitting context marks the nearest occurrence as loose', async () => {
     const editor = await create(container, { markdown: 'First copy.\n\nSecond copy.', mode: 'view' });
     try {
       editor.setAnnotations({ threads: [
         { id: 'same', exact: 'copy', prefix: 'Old ', suffix: '!', start: 19, loose: false },
       ] });
-      const marks = [...container.querySelectorAll('.shaft-thread')];
+      const marks = [...container.querySelectorAll('.shaft-thread-loose')];
       assert.equal(marks.length, 1);
       assert.equal(marks[0].closest('p').textContent, 'Second copy.');
     } finally { await editor.destroy(); }
@@ -90,7 +91,7 @@ if (deps.some(url => !existsSync(url))) {
           editor.setAnnotations({ threads: [
             { id: 'same', exact, prefix, suffix, start: paragraph.length + 3 },
           ] });
-          const marks = [...container.querySelectorAll('.shaft-thread')];
+          const marks = [...container.querySelectorAll('.shaft-thread-loose')];
           assert.equal(marks.length, 1);
           assert.equal(marks[0].closest('p'), container.querySelectorAll('p')[1]);
         }
@@ -103,7 +104,7 @@ if (deps.some(url => !existsSync(url))) {
       const editor = await create(container, { markdown, mode: 'view' });
       try {
         editor.setAnnotations({ threads: [{ id: 'same', exact, start }] });
-        const mark = container.querySelector('.shaft-thread');
+        const mark = container.querySelector('.shaft-thread-loose');
         assert.ok(mark);
         const before = document.createRange();
         before.setStart(mark.closest('p'), 0);

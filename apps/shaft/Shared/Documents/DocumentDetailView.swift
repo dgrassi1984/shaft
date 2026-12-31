@@ -65,7 +65,7 @@ struct DocumentDetailView: View {
     /// The answer of a write made on this page, while it shows.
     @State private var said: String?
     @State private var rendered: (source: String, text: String)?
-    @State private var placementCache: (key: CommentPlacementKey, ranges: [String: NSRange])?
+    @State private var placementCache: (key: CommentPlacementKey, ranges: [String: NSRange], loose: Set<String>)?
     /// The pop out's comments beside the page (`CommentsSidebar`), when its window is wide enough for both.
     @AppStorage("documents.commentsSidebar") private var sidebarChosen = true
     @State private var outerWidth: CGFloat = 0
@@ -218,7 +218,8 @@ struct DocumentDetailView: View {
         let placementKey = page.flatMap { doc in
             rendered.flatMap { $0.source == doc.text ? CommentPlacementKey(doc: doc, rendered: $0.text) : nil }
         }
-        let locations = placementCache.flatMap { $0.key == placementKey ? $0.ranges : nil }
+        let placement = placementCache.flatMap { $0.key == placementKey ? $0 : nil }
+        let locations = placement?.ranges
         HStack(spacing: 0) {
         if popout, let doc = page, let bridge {
             surface(doc, bridge: bridge)
@@ -423,12 +424,14 @@ struct DocumentDetailView: View {
             guard let placementKey, let page, placementCache?.key != placementKey else { return }
             let threads = page.threads
             let rendered = placementKey.rendered
-            let ranges = await Task.detached(priority: .userInitiated) {
-                threads.reduce(into: [String: NSRange]()) { ranges, thread in
-                    ranges[thread.id] = Anchoring.locate(thread, in: rendered)?.range
+            let (ranges, loose) = await Task.detached(priority: .userInitiated) {
+                threads.reduce(into: ([String: NSRange](), Set<String>())) { result, thread in
+                    let match = Anchoring.locate(thread, in: rendered)
+                    result.0[thread.id] = match?.range
+                    if match?.loose == true { result.1.insert(thread.id) }
                 }
             }.value
-            if !Task.isCancelled { placementCache = (placementKey, ranges) }
+            if !Task.isCancelled { placementCache = (placementKey, ranges, loose) }
         }
         .refreshable {
             UXLog.shared.record(.control, "refresh", at: UXPlace(file: #fileID, line: #line, function: #function))
@@ -509,6 +512,7 @@ struct DocumentDetailView: View {
             try? await Task.sleep(for: .seconds(6))
             if !Task.isCancelled { said = nil }
         }
+        .environment(\.looseCommentPlaces, placement?.loose ?? [])
         .marksPageRead(instance: docs.instance, page: .document(path: path), version: seenVersion,
                        covered: !active || history || poppedOutOnPhone)
     }

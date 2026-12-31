@@ -28,9 +28,9 @@
       "place": {
         "how": "same",
         "exact": "rounded once, at the end",
-        "prefix": "Ledger\nNet daily totals are ",
+        "prefix": "\nLedger\nNet daily totals are ",
         "suffix": ".",
-        "start": 28
+        "start": 29
       },
       "unsectioned": [],
       "posts": [
