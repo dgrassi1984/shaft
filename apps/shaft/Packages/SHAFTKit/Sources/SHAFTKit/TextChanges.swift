@@ -254,6 +254,20 @@ public struct TextChanges {
         return found
     }
 
+    /// One line too long to compare: so many words of the one with as many of the other, as they come.
+    private static func inStretches(_ run: Run) -> [Run] {
+        let size = 400
+        var found: [Run] = [], before = run.before, after = run.after, at = run.at
+        while !before.isEmpty, !after.isEmpty {
+            found.append(Run(before: before.prefix(size), after: after.prefix(size), at: at))
+            at += before.prefix(size).reduce(0) { $0 + $1.count }
+            before = before.dropFirst(size)
+            after = after.dropFirst(size)
+        }
+        if !before.isEmpty || !after.isEmpty { found.append(Run(before: before, after: after, at: at)) }
+        return found
+    }
+
     /// Without the parts both begin and end with.
     private static func replaced(_ run: Run) -> Change? {
         var before = run.before, after = run.after, at = run.at
@@ -276,8 +290,7 @@ public struct TextChanges {
         let before = Array(run.before), after = Array(run.after)
         guard before.count * after.count <= 250_000 else {
             let each = byLine(run)
-            guard each.count > 1 else { return [replaced(run)].compactMap { $0 } }
-            return each.flatMap { runs(Array($0.before), Array($0.after), at: $0.at) }.flatMap(changes)
+            return each.count == 1 ? inStretches(run).flatMap(changes) : each.flatMap { runs(Array($0.before), Array($0.after), at: $0.at) }.flatMap(changes)
         }
         var changes: [Change] = [], i = 0, j = 0, at = run.at
         func between(_ a: Int, _ b: Int) {
@@ -289,8 +302,7 @@ public struct TextChanges {
             between(pair.before.lowerBound, pair.after.lowerBound)
             let one = before[pair.before.lowerBound], other = after[pair.after.lowerBound]
             if pair.after.count > 1 {
-                changes.append(Change(range: NSRange(location: at + other.count, length: 0), text: text(after[pair.after].dropFirst().dropLast()),
-                                      word: at..<(at + one.count)))
+                changes.append(Change(range: NSRange(location: at + other.count, length: 0), text: text(after[pair.after].dropFirst().dropLast()), word: nil))
             } else if pair.before.count > 1 {
                 let gone = before[pair.before].dropFirst().dropLast().reduce(0) { $0 + $1.count }
                 changes.append(Change(range: NSRange(location: at + one.count, length: gone), text: "", word: nil))

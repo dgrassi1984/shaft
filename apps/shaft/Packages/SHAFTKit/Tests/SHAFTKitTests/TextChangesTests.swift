@@ -155,6 +155,19 @@ struct TextChangesTests {
         #expect(selected("cafe", "a cafe here", "the cake or cafe\u{301} there") == "cafe\u{301}")
     }
 
+    /// The bugs a fourth look found: what was put into a split word got into a selection of half of it, and in one line of
+    /// hundreds of words, each touched up, the place was lost.
+    @Test func halfAWordAndAVeryLongLine() {
+        for (half, at) in [("can", 0), ("not", 3)] {
+            let new = "can really not"
+            #expect((new as NSString).substring(with: TextChanges(from: "cannot", to: new).moved(NSRange(location: at, length: 3))) == half)
+        }
+        let old = Array(repeating: "cat", count: 1500).joined(separator: " "), new = Array(repeating: "cats", count: 1500).joined(separator: " ")
+        let changes = TextChanges(from: old, to: new)
+        #expect(changes.moved(4001) == 5001)
+        #expect(changes.moved(NSRange(location: 4000, length: 3)) == NSRange(location: 5000, length: 4))
+    }
+
     /// Whatever is changed around and in it, a selection begins and ends with words that were in it, all that are left.
     @Test func manyRandomSelections() {
         for round in 0..<4000 {
