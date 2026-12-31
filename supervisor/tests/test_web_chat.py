@@ -210,6 +210,26 @@ class RelayTest(ChatTest):
                 self.wait_idle(chat["id"], 15)
                 self.assertFalse(web_chat.asked_aloud(chat["id"]))      # nothing is running
 
+    def test_reply_completes_when_saving_voiced_fails(self):
+        """Bug guarded: a disk-full error saving the voiced flag left the chat stuck replying."""
+        real_save = web_chat.save
+        failed = False
+
+        def save_once_fails(chat):
+            nonlocal failed
+            if not failed and "voiced" in (chat.get("reply") or {}):
+                failed = True
+                raise OSError(28, "No space left on device")
+            return real_save(chat)
+
+        with mock.patch.object(web_chat, "save", side_effect=save_once_fails):
+            chat, _ = say("che etichetta?", [], voice=True)
+            c = self.wait_idle(chat["id"], 15)
+
+        self.assertTrue(failed)
+        self.assertEqual(c["state"], "idle")
+        self.assertEqual(c["turns"][-1]["content"], "Answer 1.")
+
     def running(self, events: list, shown) -> dict:
         """A chat whose reply sent `events` and is held, once `shown(reply)` is true."""
         self.api.events = events

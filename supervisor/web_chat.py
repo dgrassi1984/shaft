@@ -22,6 +22,7 @@ The feed and rail share last_from; their internal last_count distinguishes insta
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import http.client
 import bisect
@@ -2260,7 +2261,9 @@ def _run(relay: Relay) -> None:
         drafts = tones.Reader(chat["instance"], toned)                         # ... whose sentences it remembers
         tags = delivery_tags.Stream() if cowork and voiced else None
         chat["reply"]["voiced"] = voiced            # asked_aloud: a message refused meanwhile is not what it answers
-        save(chat)
+        # If this save fails, keep replying without automatically opening the camera for photo requests.
+        with contextlib.suppress(OSError):
+            save(chat)
         sent = chat["reply"].get("interjections", 0)
         relay.upto = len(chat["turns"])             # the turns its request carries (_finish)
         relay.watch_mids = _watch_mids(chat["turns"][k] for k in chat["reply"].get("asked", []))
