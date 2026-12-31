@@ -15,7 +15,7 @@ from email.message import EmailMessage
 from pathlib import Path
 from unittest import mock
 
-from supervisor import broker, core, file_card, mail, mail_card, messages, outbox, pdfmarks, questions, waiting
+from supervisor import broker, core, file_card, mail, mail_card, messages, outbox, pdfmarks, questions, telegram, waiting
 from supervisor import web_alerts, web_chat, web_views
 from supervisor.tests import test_app_api, test_pdfmarks
 
@@ -238,6 +238,8 @@ class FileCardTest(test_app_api.AppTest):
             self.assertEqual(messages.answer_quoted("wisp", f"> {quote}\n\nWhich page?"), [])
         with mock.patch.object(messages, "_deliver", return_value=box):
             messages.reply("wisp", "Which page?")
+        with mock.patch.object(telegram, "load", return_value={"questions": {"wisp:101": self.file}}):
+            telegram.answer_question("wisp", 101)
         self.assertTrue(box.exists())
         self.assertEqual(self.marked().status, 200)
 
