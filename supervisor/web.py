@@ -2234,6 +2234,9 @@ def _instance_page(name: str, tab: str, qs: dict, names: list[str], csrf: str,
         return _html(200, v.instance_frame(name, "chat", "Archived threads", body, names, csrf))
     if tab == "from":                  # From became Main, the instance's own page (2026-11-11): old links land there
         return Response(302, b"", {"Location": f"/i/{name}/chat" + ("?all=1" if qs.get("all") == "1" else "")})
+    if tab == "chat":
+        from . import app_api
+        app_api.settle_files(name)
     if tab == "chat" and not qs.get("id"):     # the instance's own page: Main
         from . import web_chat
         past = web_chat.archived_chats(name)

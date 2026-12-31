@@ -2,13 +2,14 @@
 
 "marks" asks for a PDF to be signed or annotated. "photo" asks for a photo framed as described on the card.
 
-States: pending, then returned, declined, withdrawn (a newer request for the same file in the same conversation) or
+States: pending, then returned, declined, withdrawn (a newer request replaced it, _replaces) or
 failed (never shown)."""
 from __future__ import annotations
 
 import contextlib
 import hashlib
 import re
+from pathlib import PurePosixPath
 
 from . import outbox, pdfmarks, questions
 
@@ -36,7 +37,7 @@ def propose(broker, path: str, purpose: str, note: str = "", pages: list | None 
         raise ValueError("give one path in your folder and a text note")
     if not path.isprintable():
         raise ValueError("path must be one line, with no control characters")   # it is quoted in the operator's answer
-    path, note = path.strip(), " ".join(note.split())
+    path, note = PurePosixPath(path.strip()).as_posix(), " ".join(note.split())
     if len(note) > 300:
         raise ValueError("note is at most 300 characters")
     if pages is not None and (not isinstance(pages, list) or len(pages) > 20
@@ -92,23 +93,49 @@ def settle(name: str, draft: dict, state: str, **fields) -> dict:
     return outbox.update(name, draft["id"], state=state, **fields)
 
 
+def _replaces(new: dict, old: dict) -> bool:
+    """Whether `new` asks again for what `old` waits for: the same PDF, or any photo, in the same conversation. Cycles
+    share one conversation, so there a photo replaces only one with the same words."""
+    a, b = new["want"], old["want"]
+    if a["kind"] != b["kind"] or new.get("talk") != old.get("talk"):
+        return False
+    return a["path"] == b["path"] if a["kind"] == "marks" else bool(new.get("talk")) or a["purpose"] == b["purpose"]
+
+
 def withdraw_older(name: str, new: dict) -> None:
     """Close waiting requests that `new` replaces. Leave any whose answer has been sent to its settlement."""
     from . import messages, web_chat
-    want = new["want"]
     with questions.lock():
         for d in outbox.files(name):
             if d["id"] == new["id"]:
                 break
-            previous = d["want"]
-            if (d["state"] == "pending" and previous["kind"] == want["kind"] and d.get("talk") == new.get("talk")
-                    and (previous["path"] == want["path"] if want["kind"] == "marks"
-                         else new.get("talk") or previous["purpose"] == want["purpose"])
+            if (d["state"] == "pending" and _replaces(new, d)
                     and not web_chat.sent_chat(name, (d.get("return_attempt") or {}).get("mid", ""))):
                 settle(name, d, "withdrawn")
                 if d.get("card"):
                     with contextlib.suppress(OSError):
                         messages._archive(messages.OPERATOR_INBOX / d["card"], "reply")
+
+
+def reopen(name: str, mid: str) -> bool:
+    """The operator cancelled the queued message `mid`: a request it had answered waits again, unless a newer one
+    took its place (_replaces). The caller holds questions.lock."""
+    from . import apns, messages
+    draft = next((d for d in outbox.files(name) if (d.get("return_attempt") or {}).get("mid") == mid), None)
+    if not draft:
+        return False
+    stored = dict(questions.answers())
+    if stored.pop(draft["card"], None):
+        questions.save_answers(stored)
+    rows = outbox.files(name)
+    newer = any(d["state"] == "pending" and _replaces(d, draft)
+                for d in rows[[d["id"] for d in rows].index(draft["id"]) + 1:])
+    if not newer:
+        with contextlib.suppress(FileNotFoundError):      # still there when a crash came before it was archived
+            (messages.OPERATOR_INBOX / "read" / draft["card"]).replace(messages.OPERATOR_INBOX / draft["card"])
+    settle(name, draft, "withdrawn" if newer else "pending", return_attempt=None, returned=None, signed=None, marked=None)
+    apns.refresh_widgets()
+    return True
 
 
 def told(draft: dict, signed: bool | None) -> str:

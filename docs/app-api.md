@@ -1116,6 +1116,8 @@ persist in `.supervisor/question-answers.json`, keyed by question file, under a 
 For a file request (`file_request`), send marked PDFs through `/marked` and photos through `/send`. A `picked: [0]` answer to
 `/answer` returns `409 not_sent` with instructions to open the card in the iPhone or iPad app.
 `picked: [1]` or words in `other` decline the request and tell the instance. A failed delivery leaves it open.
+Cancelling a queued return (`unqueue`) makes the request `pending` and `open` again, or `withdrawn` if a newer
+request for the same file is waiting. A message that quotes the card does not answer it.
 
 The web form posts to `/chat/<n>/answer` and calls the same answer logic. It uses `picked` for a radio button or
 repeated `picked[]` fields for checkboxes, plus `cid`, `file`, `other`, and `mid`. Google Chat draft cards also post `text`.
@@ -1189,7 +1191,7 @@ To answer a pending photo request from this instance, set `in_reply_to` to its `
 images in `now` or `queue` mode. Typed and spoken sends both support empty text with images. The instance gets
 the request reference with the attachments. The response includes `answer` as on `/marked`. Retry with the
 same `mid` to get the same answer without sending twice. The card settles when the message is accepted,
-including when it is queued. A queued photo answer cannot be cancelled. Background sends, sends without
+including when it is queued. Cancelling the queued photo opens the card again and frees its `mid`. Background sends, sends without
 files or with any non-image file, and new sends to closed cards follow the ordinary message path.
 
 A Reply card keeps its optional `in_reply_to` through draft and outbox persistence;

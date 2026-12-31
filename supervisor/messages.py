@@ -600,7 +600,7 @@ def reply(name: str, text: str, question: str | None = None) -> int:
     else:
         targets = quoted_questions(name, text)
         if not targets:
-            targets = open_q[:1]
+            targets = [m for m in open_q if not _asks_file(name, m["path"].name)][:1]
             quoted = f"> {targets[0]['body'][:600]}\n\n" if targets else ""
     ref = targets[0]["path"].name if targets else None
     path = _deliver(name, quoted + text, "reply" if ref else "message", ref)
@@ -628,9 +628,14 @@ def answer_quoted(name: str, text: str) -> list[str]:
     return done
 
 
+def _asks_file(name: str, file: str) -> bool:
+    """A request for a file (file_card.py): only the file or its own card answers it, never words about it."""
+    from . import outbox
+    return (outbox.of_card(name, file) or {}).get("app") == "file"
+
+
 def quoted_questions(name: str, text: str) -> list[dict]:
     """The open questions from `name` that the operator's message quotes (answer_quoted), still in the inbox."""
-    from . import file_card
     blocks, block = [], []
     for line in text.splitlines() + [""]:
         if line.startswith(">"):
@@ -640,7 +645,8 @@ def quoted_questions(name: str, text: str) -> list[dict]:
             block = []
     if not any(blocks):
         return []
-    questions = [m for m in pending() if m["from"] == name and m["kind"] == "question"]
+    questions = [m for m in pending() if m["from"] == name and m["kind"] == "question"
+                 and not _asks_file(name, m["path"].name)]
     if not questions:
         return []
     try:
@@ -649,12 +655,6 @@ def quoted_questions(name: str, text: str) -> list[dict]:
         rows = []
     words = {r["file"]: " ".join(text_without_attachments(r).split())
              for r in rows if r.get("from") == name and r.get("to") == "operator"}
-    # A photo card is answered through the card, even when an ordinary send quotes its words.
-    pending_files = {m["path"].name for m in questions}
-    photo_cards = {r["file"] for r in rows if r.get("from") == name and r.get("kind") == "question"
-                   and r["file"] in pending_files
-                   and (draft := file_card.of_message(name, r)) and draft["want"]["kind"] == "photo"}
-    questions = [m for m in questions if m["path"].name not in photo_cards]
     # The placeholder identifies a file-only question only when there is one open from this instance.
     file_only = [m for m in questions if words.get(m["path"].name) == ""]
     found = []

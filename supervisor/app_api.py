@@ -767,6 +767,7 @@ def _poll(req: Request, n: str, build, watch_cid, cid: str | None = None) -> Res
 
 def _feed(req: Request, n: str, cid: str | None = None) -> Response:
     from . import web_chat
+    settle_files(n)
     return _poll(req, n, lambda whole: web_chat.feed(n, cid, whole),
                  lambda model: (model.get("chat") or {}).get("id"), cid)
 
@@ -1341,22 +1342,44 @@ def _delivered(n: str, mid: str) -> bool:
     return bool(web_chat.sent_chat(n, mid) or messages.sent_mid(n, mid))
 
 
-def _file_declined(n: str, question: dict, draft: dict, stored: dict, client: str, source: str) -> tuple[dict, dict | None]:
-    """(the request, its kept answer), after finishing a decline a crash cut short: one that reached the instance
-    settles, one that never did is dropped and the card still waits. The caller holds questions.lock."""
-    from . import file_card, messages, questions
+def _file_settled(n: str, question: dict, draft: dict, stored: dict, client: str, source: str) -> tuple[dict, dict | None]:
+    """(the request, its kept answer), after finishing what a crash cut short: a return or a decline that reached the
+    instance settles, a decline that never did is dropped and the card still waits. The caller holds questions.lock."""
+    from . import file_card, messages, questions, web_chat
     file = question["file"]
-    old = stored.get(file)
-    if old and draft["state"] == "pending":
+    old, attempt = stored.get(file), draft.get("return_attempt")
+    if draft["state"] == "pending" and attempt and web_chat.sent_chat(n, attempt["mid"]):
+        draft = file_card.settle(n, draft, "returned", returned=attempt["answer"]["ts"], signed=attempt["signed"],
+                                 marked=attempt["marked"])
+    elif draft["state"] == "pending" and old:
         if not _delivered(n, old["mid"]):
             del stored[file]
             questions.save_answers(stored)
             return draft, None
         draft = file_card.settle(n, draft, "declined")
-    if old and draft["state"] == "declined" and (messages.OPERATOR_INBOX / file).exists():
-        said = old["said"] or f"sent to {n}"
-        _finish_answer(n, file, old["mid"], old["answer"], said, stored, client, source, missing_ok=True)
+    if draft["state"] == "returned" and not old:
+        old = {"mid": attempt["mid"], "said": "", "answer": attempt["answer"]}
+    if old and draft["state"] in ("returned", "declined") and (
+            file not in stored or (messages.OPERATOR_INBOX / file).exists()):
+        _finish_answer(n, file, old["mid"], old["answer"], old["said"] or f"already sent to {n}", stored, client, source,
+                       missing_ok=True)
     return draft, stored.get(file)
+
+
+def settle_files(n: str) -> None:
+    """Settle the file requests whose answer was delivered but not recorded, whoever looks first. It waits only while
+    one is being answered."""
+    from . import outbox, questions
+    def cut(d):
+        return d.get("card") and d["state"] == "pending" and (d.get("return_attempt") or d["card"] in questions.answers())
+    if not any(map(cut, outbox.files(n))):
+        return
+    try:
+        with questions.lock():
+            for d in list(filter(cut, outbox.files(n))):
+                _file_settled(n, _question(n, d["card"]), d, dict(questions.answers()), "app", "")
+    except (OSError, Refusal, outbox.Refused) as e:            # the chat still opens; the next look tries again
+        log(f"{n}: a file request's answer could not be settled: {e}")
 
 
 def _file_answer(n: str, question: dict, mid: str, receipt_source: str, *, photo: bool = False, signed: bool = False,
@@ -1378,41 +1401,34 @@ def _file_answer(n: str, question: dict, mid: str, receipt_source: str, *, photo
         if signed and draft["want"]["purpose"] != "signature":
             raise Refusal(400, "bad_request", "Only a signature request accepts signed.")
         stored = dict(questions.answers())
-        draft, old = _file_declined(n, question, draft, stored, "app", receipt_source)
+        draft, old = _file_settled(n, question, draft, stored, "app", receipt_source)
         attempt = draft.get("return_attempt") or {}
-        sent = web_chat.sent_chat(n, attempt.get("mid", ""))
-        repair = bool(sent and attempt["mid"] == mid)
-        if repair and signed != attempt["signed"]:
-            raise Refusal(409, "closed", "This request already has a different answer.")
-        if (draft["state"] != "pending" or old or file not in messages._unread("operator") or sent) and not repair:
+        if draft["state"] == "returned" and old and attempt.get("mid") == mid and attempt["signed"] == signed:
+            sent = web_chat.sent_chat(n, mid)
+            return _said(old["said"], chat=web_chat.public_id(n, sent["id"]) if sent else None, file=None,
+                         **attempt["extra"], answer={**old["answer"], "ts": stamp(old["answer"]["ts"])})
+        if draft["state"] != "pending" or old or file not in messages._unread("operator"):
             if photo:
                 return None
             raise Refusal(409, "closed", "This request was already answered or closed.")
-        if old and repair:
-            return _said(old["said"], chat=web_chat.public_id(n, sent["id"]), file=None, **attempt["extra"],
-                         answer={**old["answer"], "ts": stamp(old["answer"]["ts"])})
-        if repair:
-            said = f"already sent to {n}"
-        else:
-            if _delivered(n, mid):
-                if photo:
-                    return None
-                raise Refusal(409, "closed", "This message id was already used.")
-            if send is None:
+        if _delivered(n, mid):
+            if photo:
                 return None
-            attempt = {"mid": mid, "signed": signed, "marked": copy, "extra": extra or {},
-                       "answer": questions.validate_answer(question["choices"], {"picked": [0]})}
-            # Keep the answer and any marked copy's identity across a crash between send and settlement.
-            outbox.update(n, draft["id"], return_attempt=attempt)
-            try:
-                sent, said = send(file_card.told(draft, signed))
-            except BaseException:
-                if not web_chat.sent_chat(n, mid):
-                    outbox.update(n, draft["id"], return_attempt=None)
-                raise
+            raise Refusal(409, "closed", "This message id was already used.")
+        if send is None:
+            return None
+        attempt = {"mid": mid, "signed": signed, "marked": copy, "extra": extra or {},
+                   "answer": questions.validate_answer(question["choices"], {"picked": [0]})}
+        # Keep the delivered bytes' identity across a crash between send and settlement.
+        outbox.update(n, draft["id"], return_attempt=attempt)
+        try:
+            sent, said = send(file_card.told(draft, signed))
+        except BaseException:
+            if not web_chat.sent_chat(n, mid):
+                outbox.update(n, draft["id"], return_attempt=None)
+            raise
         answer = attempt["answer"]
-        fields = {} if photo else {"signed": signed, "marked": attempt["marked"]}
-        file_card.settle(n, draft, "returned", returned=answer["ts"], **fields)
+        file_card.settle(n, draft, "returned", returned=answer["ts"], signed=signed, marked=attempt["marked"])
         result = _finish_answer(n, file, mid, answer, said, stored, "app", receipt_source, missing_ok=True)
         return _said(said, chat=web_chat.public_id(n, sent["id"]), file=None, **attempt["extra"],
                      answer=result["answer"])
@@ -1555,9 +1571,9 @@ def _finish_answer(n: str, file: str, mid: str, answer: dict, said: str, stored:
         if not missing_ok:
             raise
     reply_links.record(n, file, f"send:{n}:{mid}", client=client)
-    receipts.note(n, {"file": file}, source, "answer")
     stored[file] = {"mid": mid, "said": said, "answer": answer}
     questions.save_answers(stored)
+    receipts.note(n, {"file": file}, source, "answer")
     apns.refresh_widgets()
     return {"said": said, "answer": {**answer, "ts": stamp(answer["ts"])}}
 
@@ -1592,9 +1608,8 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
         old = stored.get(file)
         file_request = draft and draft["app"] == "file"
         if file_request:
-            draft, old = _file_declined(n, question, draft, stored, client, source)
-        if file_request and (draft["state"] != "pending" or old
-                             or web_chat.sent_chat(n, (draft.get("return_attempt") or {}).get("mid", ""))):
+            draft, old = _file_settled(n, question, draft, stored, client, source)
+        if file_request and (draft["state"] != "pending" or old):
             if old and old["mid"] == mid and draft["state"] == "declined":
                 return {"said": old["said"], "answer": {**old["answer"], "ts": stamp(old["answer"]["ts"])}}
             raise Refusal(409, "closed", "This request was already answered or closed.")

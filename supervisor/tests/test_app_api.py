@@ -1673,7 +1673,7 @@ class SendTest(AppTest):
         feed = self.get(f"/app/v1/chat/wisp/{CID}")
         self.assertNotIn("This answers your request", json.dumps(feed))
 
-    def test_queued_photo_answer_repairs_after_send_and_cannot_be_cancelled(self):
+    def test_queued_photo_answer_repairs_after_send(self):
         from supervisor import file_card, outbox
         self.chat([], state="replying", reply={"started": "2026-11-03T13:58:40"})
         file, request = self.photo_request()
@@ -1686,12 +1686,37 @@ class SendTest(AppTest):
         self.assertEqual(response.status, 200, response.body)
         self.assertEqual(json.loads(response.body)["answer"]["picked"], [0])
         self.assertEqual(outbox.get("wisp", request)["state"], "returned")
-        self.error(self.api("/app/v1/chat/wisp/unqueue", "POST", {"mid": "queued-photo", "cid": CID}), 409, "refused")
         chat = web_chat.load(CID)
         self.assertEqual(len(chat["queued"]), 1)
         self.assertTrue(web_chat._flush_queue(chat))
         self.assertIn(f"This answers your request {request}", chat["turns"][-1]["content"])
         self.assertEqual(len(reply_links.records()), 1)
+
+    def test_a_cancelled_queued_photo_opens_its_card_again(self):
+        from supervisor import outbox
+        self.chat([], state="replying", reply={"started": "2026-11-03T13:58:40"})
+        file, request = self.photo_request()
+        fields = dict(mode="queue", mid="queued-photo", cid=CID, in_reply_to=file, files=[("photo.png", PNG)])
+        self.assertEqual(self.send(**fields).status, 200)
+        self.assertNotIn(file, messages._unread("operator"))
+        self.get("/app/v1/chat/wisp/unqueue", method="POST", data={"mid": "queued-photo", "cid": CID})
+        self.assertEqual(web_chat.load(CID)["queued"], [])
+        self.assertEqual(outbox.get("wisp", request)["state"], "pending")
+        self.assertIn(file, messages._unread("operator"))
+        self.assertIn("answer", json.loads(self.send(**fields).body))          # the same photo, under the same id
+        self.assertEqual(outbox.get("wisp", request)["state"], "returned")
+
+    def test_a_photo_answer_cut_by_a_restart_settles_when_the_chat_is_looked_at(self):
+        from supervisor import file_card, outbox
+        self.chat([], state="replying", reply={"started": "2026-11-03T13:58:40"})
+        file, request = self.photo_request()
+        with mock.patch.object(file_card, "settle", side_effect=OSError("example")):
+            self.assertEqual(self.send(mode="queue", mid="cut-photo", cid=CID, in_reply_to=file,
+                                       files=[("photo.png", PNG)]).status, 500)
+        self.assertEqual(outbox.get("wisp", request)["state"], "pending")
+        self.get(f"/app/v1/chat/wisp/{CID}")
+        self.assertEqual(outbox.get("wisp", request)["state"], "returned")
+        self.assertNotIn(file, messages._unread("operator"))
 
     def test_other_sends_deliver_without_answering_photo_card(self):
         from supervisor import outbox

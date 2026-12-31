@@ -208,6 +208,11 @@ public final class QuestionAnswers {
         if mailEdits[file] != nil { mailEdits.removeValue(forKey: file) }
     }
 
+    func forget(file: String) {
+        guard pending[file]?.sending == false else { return }
+        pending.removeValue(forKey: file)
+    }
+
     func receiveAnswer(file: String, answer: ChoiceAnswer) {
         if let entry = pending[file], entry.answer != answer {
             pending[file]?.answer = answer

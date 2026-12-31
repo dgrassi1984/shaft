@@ -67,7 +67,7 @@ struct FileRequestCard: View {
                 Text(verbatim: said)
                     .font(.callout).foregroundStyle(Color.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-            } else if open, !screen.archived, request.state == "pending", pending?.answer == nil,
+            } else if open, request.state == "pending", pending?.answer == nil,
                       isMarks, let file {
                 actions(file: file)
             } else if isMarks {

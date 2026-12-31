@@ -3670,9 +3670,10 @@ def requeue(name: str, mid: str, text: str, cid: str = "") -> str:
 
 
 def unqueue(name: str, mid: str, cid: str = "") -> str:
-    """Cancel a message queued for after the reply, unless it has gone already or answers a photo card."""
-    from . import outbox
-    with _inst_lock(name):
+    """Cancel a message queued for after the reply. Refused, saying so, when it has gone already (the reply ended).
+    A file request it answered waits again (file_card.reopen)."""
+    from . import file_card, questions
+    with questions.lock(), _inst_lock(name):
         chat = target(name, cid, writing=False)
         if chat:
             with _lock(chat["id"]):
@@ -3681,10 +3682,9 @@ def unqueue(name: str, mid: str, cid: str = "") -> str:
                     if _sent_in(chat, mid):
                         raise Refused(f"already sent: {name} has it now, so it can't be cancelled")
                     return "already cancelled"
-                if any(d["want"]["kind"] == "photo" and (d.get("return_attempt") or {}).get("mid") == mid
-                       for d in outbox.files(name)):
-                    raise Refused("This queued photo answers a request and can't be cancelled.")
                 chat["queued"] = [t for t in chat["queued"] if t.get("mid") != mid]
+                if file_card.reopen(name, mid):           # the same file may be sent again, under the same id
+                    chat["mids"] = [m for m in chat.get("mids") or [] if m != mid]
                 if pictures := turn.get("pictures"):       # a marked PDF, perhaps signed: nothing was sent, nothing stays
                     folder = Path(pictures[0]).parent
                     chat["cancelled_files"] = [*chat.get("cancelled_files", []), *pictures,

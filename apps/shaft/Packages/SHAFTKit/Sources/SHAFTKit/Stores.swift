@@ -1524,7 +1524,10 @@ public final class ChatStore {
             if !questionAnswers.edits.isEmpty || !questionAnswers.mailEdits.isEmpty || !questionAnswers.pending.isEmpty {
                 for case .sent(let message) in feed.content?.items ?? [] {
                     guard let file = message.file else { continue }
-                    if let answer = message.answer {
+                    if let request = message.fileRequest, request.state != "pending" {
+                        // The feed says it all from here: cancelling a queued return opens the card again.
+                        questionAnswers.forget(file: file)
+                    } else if let answer = message.answer {
                         questionAnswers.receiveAnswer(file: file, answer: answer)
                     } else if let draft = message.mailDraft {
                         questionAnswers.reconcileMail(file: file, draft: draft)
