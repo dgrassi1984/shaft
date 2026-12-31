@@ -803,7 +803,10 @@ def message_item(name: str, m: dict, ratings: dict, pending: set[str] = frozense
     doc = docs_card.of_message(name, m) if m.get("choices") else None
     opened = opened and not (doc and doc["state"] != "pending")
     file_request = file_card.of_message(name, m) if m.get("choices") else None
-    opened = opened and not (file_request and file_request["state"] != "pending")
+    if file_request:
+        if file_request["state"] == "pending":
+            answer = None   # kept before it is delivered: a decline that never got there leaves the card open
+        opened = m.get("kind") == "question" and not m.get("read") and file_request["state"] == "pending"
     re_chat = load(m["re"]) if m.get("re") else None
     target = {"kind": "message", "file": m["file"]}
     read = receipts.read_marks(name).get(feedback.key(target))

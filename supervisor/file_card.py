@@ -29,6 +29,8 @@ def propose(broker, path: str, purpose: str, note: str = "", pages: list | None 
         raise ValueError("purpose must be signature or notes")
     if not isinstance(path, str) or not path.strip() or not isinstance(note, str):
         raise ValueError("give one path in your folder and a text note")
+    if not path.isprintable():
+        raise ValueError("path must be one line, with no control characters")   # it is quoted in the operator's answer
     path, note = path.strip(), " ".join(note.split())
     if len(note) > 300:
         raise ValueError("note is at most 300 characters")
@@ -68,11 +70,12 @@ def settle(name: str, draft: dict, state: str, **fields) -> dict:
 
 def withdraw_older(name: str, new: dict) -> None:
     """Close the waiting requests that `new` replaces: the same file, asked in the same conversation. One whose file is
-    being delivered is left to its answer."""
-    from . import messages
+    already delivered is left to its answer."""
+    from . import messages, web_chat
     with questions.lock():
         for d in outbox.files(name):
-            if (d["id"] != new["id"] and d["state"] == "pending" and not d.get("return_attempt")
+            if (d["id"] != new["id"] and d["state"] == "pending" 
+                    and not web_chat.sent_chat(name, (d.get("return_attempt") or {}).get("mid", ""))
                     and d["want"]["path"] == new["want"]["path"] and d.get("talk") == new.get("talk")):
                 settle(name, d, "withdrawn")
                 if d.get("card"):

@@ -1274,13 +1274,39 @@ def _file_question(n: str, file: str) -> dict:
     return question
 
 
-def _marked_answer(n: str, login: str, fields: dict, question: dict, receipt_source: str, *,
-                   composed: tuple | None = None) -> Response | None:
-    """Check before composing, then check again and deliver under the answer lock."""
-    from . import file_card, messages, outbox, questions, surface, web_chat
+def _delivered(n: str, mid: str) -> bool:
+    from . import messages, web_chat
+    return bool(web_chat.sent_chat(n, mid) or messages.sent_mid(n, mid))
 
-    file, mid = question["file"], fields["mid"]
-    signed = fields.get("signed") == "1"
+
+def _file_declined(n: str, question: dict, draft: dict, stored: dict, client: str, source: str) -> tuple[dict, dict | None]:
+    """(the request, its kept answer), after finishing a decline a crash cut short: one that reached the instance
+    settles, one that never did is dropped and the card still waits. The caller holds questions.lock."""
+    from . import file_card, messages, questions
+    file = question["file"]
+    old = stored.get(file)
+    if old and draft["state"] == "pending":
+        if not _delivered(n, old["mid"]):
+            del stored[file]
+            questions.save_answers(stored)
+            return draft, None
+        draft = file_card.settle(n, draft, "declined")
+    if old and draft["state"] == "declined" and (messages.OPERATOR_INBOX / file).exists():
+        said = old["said"] or f"sent to {n}"
+        _finish_answer(n, file, old["mid"], old["answer"], said, stored, client, source, missing_ok=True)
+    return draft, stored.get(file)
+
+
+def _file_answer(n: str, question: dict, mid: str, receipt_source: str, *, signed: bool = False,
+                 copy: dict | None = None, extra: dict | None = None, send=None) -> Response | None:
+    """Answer a file request with the file that comes back, whatever its kind and the route it came by.
+
+    `send(told)` delivers it in the operator's words, live, and returns web_chat.send's (chat, said). `copy` is the
+    delivered file's {name, sha256} and `extra` goes back to the app. Without `send` it only checks: None means the
+    request still waits. The same mid settles a delivery that a crash left unsettled."""
+    from . import file_card, messages, outbox, questions, web_chat
+
+    file = question["file"]
     with questions.lock(), web_chat._inst_lock(n):
         draft = file_card.of_message(n, question)
         if not draft:
@@ -1288,47 +1314,38 @@ def _marked_answer(n: str, login: str, fields: dict, question: dict, receipt_sou
         if signed and draft["want"]["purpose"] != "signature":
             raise Refusal(400, "bad_request", "Only a signature request accepts signed.")
         stored = dict(questions.answers())
-        old = stored.get(file)
+        draft, old = _file_declined(n, question, draft, stored, "app", receipt_source)
         attempt = draft.get("return_attempt") or {}
         sent = web_chat.sent_chat(n, attempt.get("mid", ""))
         repair = bool(sent and attempt["mid"] == mid)
-        if repair and (signed != attempt["signed"] or fields.get("sha256") != draft["want"]["sha256"]):
+        if repair and signed != attempt["signed"]:
             raise Refusal(409, "closed", "This request already has a different answer.")
         if (draft["state"] != "pending" or old or file not in messages._unread("operator") or sent) and not repair:
             raise Refusal(409, "closed", "This request was already answered or closed.")
         if old and repair:
-            return _said(old["said"], chat=web_chat.public_id(n, sent["id"]), file=None, save=attempt["save"],
+            return _said(old["said"], chat=web_chat.public_id(n, sent["id"]), file=None, **attempt["extra"],
                          answer={**old["answer"], "ts": stamp(old["answer"]["ts"])})
-        if not repair:
-            if web_chat.sent_chat(n, mid) or messages.sent_mid(n, mid):
+        if repair:
+            said = f"already sent to {n}"
+        else:
+            if _delivered(n, mid):
                 raise Refusal(409, "closed", "This message id was already used.")
-            if composed is None:
+            if send is None:
                 return None
-            filename, pdf, pictures, note, save = composed
-            cid = fields.get("cid") or "from"
-            if cid != "from":
-                chat = _chat_of(n, cid)
-                if chat["state"] == "ended" or web_chat.is_from(chat):
-                    cid = "from"
-            answer = questions.validate_answer(question["choices"], {"picked": [0]})
-            attempt = {"mid": mid, "signed": signed, "marked": {"name": filename, "sha256": hashlib.sha256(pdf).hexdigest()},
-                       "save": save, "answer": answer}
+            attempt = {"mid": mid, "signed": signed, "marked": copy, "extra": extra or {},
+                       "answer": questions.validate_answer(question["choices"], {"picked": [0]})}
             # Keep the delivered bytes' identity across a crash between send and settlement.
             outbox.update(n, draft["id"], return_attempt=attempt)
             try:
-                sent, said = web_chat.send(n, login, fields.get("text", ""), [(filename, pdf)], mid=mid,
-                                          cid=cid, quoted=False, surface=surface.parse(fields.get("surface")),
-                                          pictures=pictures, attachment_note=note + " " + file_card.told(draft, signed))
+                sent, said = send(file_card.told(draft, signed))
             except BaseException:
                 if not web_chat.sent_chat(n, mid):
                     outbox.update(n, draft["id"], return_attempt=None)
                 raise
-        else:
-            said = f"already sent to {n}"
         answer = attempt["answer"]
         file_card.settle(n, draft, "returned", returned=answer["ts"], signed=signed, marked=attempt["marked"])
         result = _finish_answer(n, file, mid, answer, said, stored, "app", receipt_source, missing_ok=True)
-        return _said(said, chat=web_chat.public_id(n, sent["id"]), file=None, save=attempt["save"],
+        return _said(said, chat=web_chat.public_id(n, sent["id"]), file=None, **attempt["extra"],
                      answer=result["answer"])
 
 
@@ -1358,7 +1375,7 @@ def _marked(req: Request, n: str) -> Response:
         if fields.get("source") != file_url(f"message/{card}/0"):
             raise Refusal(400, "bad_request", "Send the URL of this request's PDF.")
         device = receipts.device_source(_platform(req))
-        if sent := _marked_answer(n, login, fields, question, device):
+        if sent := _file_answer(n, question, mid, device, signed=signed == "1"):
             return sent
 
     def already_sent():
@@ -1408,8 +1425,18 @@ def _marked(req: Request, n: str) -> Response:
                     "Handwriting can be misread. Check figures and dates with the operator. "
                     "Look at them before you answer: they are deleted after your answer, and the marked PDF stays.")
             if question:
-                return _marked_answer(n, login, fields, question, device,
-                                      composed=(marked_name(".pdf"), pdf, pictures, note, save))
+                name = marked_name(".pdf")
+
+                def deliver(told):
+                    to = cid or "from"
+                    if to != "from" and ((chat := _chat_of(n, to))["state"] == "ended" or web_chat.is_from(chat)):
+                        to = "from"
+                    return web_chat.send(n, login, fields.get("text", ""), [(name, pdf)], mid=mid, cid=to, quoted=False,
+                                         surface=surface.parse(fields.get("surface")), pictures=pictures,
+                                         attachment_note=f"{note} {told}")
+
+                return _file_answer(n, question, mid, device, signed=signed == "1", extra={"save": save}, send=deliver,
+                                    copy={"name": name, "sha256": hashlib.sha256(pdf).hexdigest()})
             note += " The marks alone do not declare the document signed or finished."
             with web_chat._inst_lock(n):
                 if sent := already_sent():
@@ -1495,6 +1522,8 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
             raise Refusal(400, "bad_answer", f"{label} cannot include extra text.")
         old = stored.get(file)
         file_request = draft and draft["app"] == "file"
+        if file_request:
+            draft, old = _file_declined(n, question, draft, stored, client, source)
         if file_request and (draft["state"] != "pending" or old
                              or web_chat.sent_chat(n, (draft.get("return_attempt") or {}).get("mid", ""))):
             if old and old["mid"] == mid and draft["state"] == "declined":

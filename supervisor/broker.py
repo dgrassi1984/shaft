@@ -3143,7 +3143,7 @@ class Broker:
             if tool == "action_approved" and (not self._can_redeem_action() or not (shortcuts or apple_grants)
                                               or tool in self.unavailable):
                 continue
-            if tool == "ask_marks" and tool in self.unavailable:
+            if tool == "ask_marks" and tool in getattr(self, "unavailable", {}):
                 continue
             if tool == "doc_suggestion" and (self.as_of is not None or tool in getattr(self, "unavailable", {})):
                 continue

@@ -85,7 +85,7 @@ The operator's Apply goes through `app_api._doc_answered` to `docs_card.apply`.
 `google.Account.edit_google_doc`.
 
 `Broker._ask_marks` uses `file_card.propose` to check a PDF with the isolated `pdfmarks_worker` and put those
-bytes on a question card. `app_api._marked_answer` delivers the marked copy live before settling the card under
+bytes on a question card. `app_api._file_answer` delivers the marked copy live before settling the card under
 the question answer lock. A retry of the same message ID can finish settling a delivered reply.
 `mail_card.shown` uses `file_card.signed_copy` to recognize signed attachments by their bytes.
 

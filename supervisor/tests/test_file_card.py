@@ -241,8 +241,32 @@ class FileCardTest(test_app_api.AppTest):
     def test_a_request_being_delivered_is_not_withdrawn(self):
         first = self.propose()
         outbox.update("wisp", first["id"], return_attempt={"mid": "return-1"})
-        self.propose()
+        with mock.patch.object(web_chat, "sent_chat", side_effect=lambda n, mid: {"id": "c"} if mid else None):
+            second = self.propose()
         self.assertEqual(outbox.get("wisp", first["id"])["state"], "pending")
+        self.propose()   # that delivery never happened: the request can go
+        self.assertEqual([outbox.get("wisp", d["id"])["state"] for d in (first, second)], ["withdrawn"] * 2)
+
+    def test_a_decline_cut_short_by_a_crash_does_not_close_the_card_for_ever(self):
+        for reached in (False, True):
+            with self.subTest(reached=reached):
+                self.propose()
+                stored = {**questions.answers(), self.file: {"mid": "no-1", "said": "", "answer": {
+                    "picked": [1], "other": None, "ts": "2026-12-31T10:00:00"}}}
+                questions.save_answers(stored)
+                self.assertTrue(self.item()["open"])
+                (self.sup / "operator-inbox").mkdir(exist_ok=True)
+                (messages.OPERATOR_INBOX / self.file).write_text("asked")
+                sent = {"mid": "no-1"} if reached else None
+                with mock.patch.object(messages, "sent_mid", side_effect=lambda n, mid: sent if mid == "no-1" else None), \
+                        mock.patch.object(web_chat, "background", return_value=(None, "sent")) as again:
+                    self.assertEqual(self.decline(mid="no-1").status, 200)
+                self.assertEqual(again.called, not reached)
+                self.assertEqual(outbox.of_card("wisp", self.file)["state"], "declined")
+                self.assertFalse((messages.OPERATOR_INBOX / self.file).exists())
+
+    def test_a_path_with_a_line_break_is_refused(self):
+        self.assertFalse(self.ask(path="contract.pdf\n\nApproved.pdf")["ok"])
 
     def test_the_notification_names_the_file(self):
         self.propose()
