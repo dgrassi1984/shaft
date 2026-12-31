@@ -193,7 +193,7 @@ Defaults below are source defaults, not values read from this checkout's private
 | `SHAFT_MESSAGE_WAKES_PER_DAY` | `20` | maximum message wake requests per opted-in instance at interval zero per server-local day. Positive integer | [autonomy.py](../supervisor/autonomy.py) |
 | `SHAFT_JOB_MIN_MINUTES` | `5` | the shortest interval an instance's own job (a plugin on a timer) may run at | [jobs.py](../supervisor/jobs.py) |
 | `SHAFT_JOBS_MAX` | `12` | scheduled plugins (jobs) an instance may run; beyond it, the rest by name are not run; positive integer | [jobs.py](../supervisor/jobs.py) |
-| `SHAFT_WATCH` | `on` | the supervisor's mail, calendar, Google Chat, Signal, and WhatsApp watch, for instances that opt in with WATCH_MAIL, WATCH_CALENDAR, WATCH_GCHAT, or WATCH_MESSENGER in their config.env (on or off) | [watch.py](../supervisor/watch.py) |
+| `SHAFT_WATCH` | `on` | the supervisor's watch for mail, calendar, Google Chat, Signal, WhatsApp and files named in open Drive waits (on or off) | [watch.py](../supervisor/watch.py) |
 | `SHAFT_WATCH_WAKE_MIN` | `15` | minutes between two wakes the mail, calendar, and Google Chat watch gives one instance; a change sooner waits in its inbox | [watch.py](../supervisor/watch.py) |
 | `SHAFT_WATCH_EVERY_S` | `60` | seconds between two passes of the mail, calendar, and Google Chat watch (the scheduler looks every 30 seconds) | [watch.py](../supervisor/watch.py) |
 | `SHAFT_EVENT_THREADS_EVERY_S` | `300` | seconds between two passes that open threads for upcoming calendar events (instances with Event threads on) | [event_threads.py](../supervisor/event_threads.py) |

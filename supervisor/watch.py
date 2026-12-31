@@ -28,6 +28,8 @@ Signal and WhatsApp (messengers.py) are read on this Mac: the mark is the archiv
 what arrived while the Mac was off counts as new, and what is older than two days does not (an app linked again brings
 months at once). Each app is one grant here, over the conversations granted in it now.
 
+Drive waits (wait_files.py) check only the files named in open waits and need no per-instance watch setting.
+
 One message per instance per kind per pass, at most MAX_ROWS lines (CHAT_ROWS message lines for Chat, the rest
 counted per conversation). With `wake`, the wake goes through the jobs' wake path (jobs.request_wake, plugin
 "watch-mail" / "watch-calendar" / "watch-gchat" / "watch-messenger": it starts once the instance is idle, never while it is paused), at
@@ -74,7 +76,8 @@ def on_off(s: str) -> bool:
 
 WATCH_ON, _ = knob(
     "SHAFT_WATCH", "on", on_off, "the supervisor's mail, calendar, Google Chat, Signal and WhatsApp watch, for instances that "
-    "opt in with WATCH_MAIL, WATCH_CALENDAR, WATCH_GCHAT or WATCH_MESSENGER in their config.env (on or off)", group="Inbox and benchmarks", services=("scheduler",))
+    "opt in with WATCH_MAIL, WATCH_CALENDAR, WATCH_GCHAT or WATCH_MESSENGER, and the watch for open Drive waits (on or off)",
+    group="Inbox and benchmarks", services=("scheduler",))
 WAKE_MIN, _ = knob(
     "SHAFT_WATCH_WAKE_MIN", "15", positive_int, "minutes between two wakes the mail, calendar and Chat watch gives one "
     "instance; a change sooner waits in its inbox", group="Inbox and benchmarks", services=("scheduler",))
@@ -809,17 +812,23 @@ def _one(name: str, modes: dict[str, str], now: datetime, secrets: dict) -> None
             _wake(name, modes, new, now)
     except (Exception, SystemExit) as e:   # SystemExit: instance_root of an instance deleted mid-pass
         core.log(f"watch: {name}: {type(e).__name__}: {e}")
+    from . import wait_files
+    try:
+        wait_files.check(name, now, secrets)
+    except (Exception, SystemExit) as e:
+        core.log(f"watch: {name}: Drive waits not checked ({type(e).__name__})")
 
 
 def run_pass(now: datetime, names: list[str], secrets: dict | None = None) -> list[str]:
-    """One pass over `names`: the instances watched (opted in to a kind they hold a grant for)."""
+    """One pass over instances with a watched grant or Drive waits to check."""
+    from . import wait_files
     todo = []
     for name in names:
         try:
             cfg = core.instance_config(name)
             modes = {kind: mode(name, kind, cfg) for kind in KINDS}
             _tidy(name, modes)
-            if any(modes[k] != "off" and _grants(name, k) for k in KINDS):
+            if any(modes[k] != "off" and _grants(name, k) for k in KINDS) or wait_files.pending(name):
                 todo.append((name, modes))
         except (Exception, SystemExit) as e:   # SystemExit: instance_config of an instance deleted since listed
             core.log(f"watch: {name}: {type(e).__name__}: {e}")

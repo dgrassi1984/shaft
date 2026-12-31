@@ -105,7 +105,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/gchat.py` | `NotVisible`, `Gone`, `Refused` | `marking`, `attachment`, `is_handle`, `parse_handle`, `spaces`, `get_space`, `me`, `conversation_name`, `search`, `get_message`, `send`, `time_key`, `newer`, `page`, `render` |
 | `supervisor/gdoc_edit.py` | `Refused`, `Stale`, `Unsure`, `Part`, `Doc` | `parse_id`, `parse`, `read`, `render`, `check_edits`, `plan`, `apply`, `check_file`, `add` |
 | `supervisor/gdocs.py` | — | `accounts`, `export` |
-| `supervisor/gdrive.py` | `Refused`, `NotVisible` | `member_drives`, `workspace_domain`, `visible`, `get_file`, `search`, `check_servable`, `text_of`, `fetch`, `render` |
+| `supervisor/gdrive.py` | `Refused`, `NotVisible` | `member_drives`, `workspace_domain`, `visible`, `get_file`, `search`, `check_servable`, `reader`, `text_of`, `fetch`, `render` |
 | `supervisor/google.py` | `ForbiddenWrite`, `AccountError`, `ApiError`, `Account` | `check_gmail_write`, `check_drive_write`, `accounts_dir`, `old_accounts_dir`, `unmigrated`, `account`, `accounts`, `scopes`, `scope_text`, `login_command`, `console_url`, `fix`, `missing_scope_message`, `save_new_account`, `migrate`, `client_keys`, `clients`, `client_write_lock`, `client_from_json`, `save_client`, `refresh`, `operator_addresses`, `login`, `instance_key_login`, `consent`, `pick_request`, `picked`, `pick_documents` |
 | `supervisor/google_export.py` | — | `accounts`, `upload` |
 | `supervisor/grokcli.py` | `Channel` | `serves`, `models`, `child_env`, `efforts` |
@@ -573,6 +573,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_voice_stream.py` | `ScriptApi`, `VoiceTest`, `VoiceWarmAdmissionTest`, `VoiceWarmTest`, `VoiceFlagTest`, `StreamTest`, `StreamServerTest`, `Refused`, `VoicesTest`, `InstanceRowTest`, `CoworkTest` | `chunk`, `event`, `voice_turn`, `read_events`, `sse_events` |
 | `supervisor/tests/test_voice_turn_template.py` | `VoiceTurnTest`, `VoiceConfigTest` | — |
 | `supervisor/tests/test_voices.py` | `VoicesTest` | `voice` |
+| `supervisor/tests/test_wait_files.py` | `RevisionDrive`, `DriveWaitTest` | — |
 | `supervisor/tests/test_waiting.py` | `WaitingTest` | — |
 | `supervisor/tests/test_waits.py` | `WaitCase`, `EventTest`, `DeadlineTest`, `ConversationsTest`, `DeliveryTest`, `RecordTest`, `ToolTest` | — |
 | `supervisor/tests/test_wake_gate.py` | `GateTest`, `FactsTest`, `StateCase`, `RecordTest`, `EventWakeTest`, `CycleClockTest`, `ServeTest`, `PauseDeadlineTest`, `StderrTest` | `nothing` |
@@ -658,8 +659,9 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/version.py` | — | `supervisor_commit`, `shown_commit`, `changelog`, `commit_describe`, `service_version`, `record_service`, `service`, `instance`, `describe` |
 | `supervisor/vision.py` | `VisionError` | `sees_images`, `sees_images_or_no`, `sniff`, `validate_zone`, `prepare_bytes`, `attachment_preview`, `data_url`, `split_data_url`, `count`, `prepare`, `without_images` |
 | `supervisor/voices.py` | `Refused` | `report`, `available`, `get`, `assign`, `clear`, `speed`, `set_speed`, `set_emotion`, `emotion`, `set_hears_manner`, `hears_manner`, `tones_wanted`, `said_as`, `self_settings`, `change_self_setting`, `propose`, `proposals`, `decide` |
+| `supervisor/wait_files.py` | — | `pending`, `check` |
 | `supervisor/waiting.py` | — | `ignore_items`, `ignore`, `items`, `count_items`, `counts` |
-| `supervisor/waits.py` | `Refused`, `Missing`, `Source` | `now_at`, `path`, `rows`, `listing`, `record`, `close`, `command`, `wrote`, `fits`, `take`, `off`, `sweep`, `already`, `summary` |
+| `supervisor/waits.py` | `Refused`, `Missing`, `Source` | `now_at`, `path`, `rows`, `listing`, `drive_handle`, `record`, `close`, `command`, `wrote`, `fits`, `take`, `off`, `sweep`, `already`, `summary` |
 | `supervisor/wakereasons.py` | — | `reasons`, `due`, `mark` |
 | `supervisor/watch.py` | — | `on_off`, `mode`, `wait_warning`, `wait_sources`, `meeting_ready`, `told`, `run_pass`, `busy`, `tick` |
 | `supervisor/watchdog.py` | — | `heartbeat`, `check`, `catch_up` |

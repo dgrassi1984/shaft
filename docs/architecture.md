@@ -851,8 +851,12 @@ whatever the watch's mode is, and a running cycle hears of it through `urgent_al
 never answer a wait. Mail replies carry no label, so on an account watched by label the watch also reads the awaited
 threads themselves, with the same label check as `mail_read`. What they hold is for the wait alone.
 
-`autonomy.serve` calls `waits.sweep`. Past the deadline it says that nothing arrived only when every watched place was
-read from the wait's start to its deadline (`from` and `read_at` in each watch state file). Otherwise it tries for ten
+`wait_files.py` checks the metadata and revisions of Drive files named in open waits. It checks each file at most
+every five minutes, with a final check when a deadline passes. A successful check at or after the deadline
+establishes that nothing arrived, even if the watch was interrupted, when the file did not change since the wait began.
+
+`autonomy.serve` calls `waits.sweep`. For message waits, the deadline says that nothing arrived only when all watched
+places were read from the wait's start to its deadline. When coverage is missing, the supervisor tries for ten
 more minutes, then says what could not be checked. A grant, a watch or an account that goes away ends the wait as
 `lost`, with the reason; one of several that goes away is named at the deadline. While the message stays in the inbox,
 its wake is asked for again, less and less often.

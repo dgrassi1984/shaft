@@ -353,23 +353,23 @@ SPECS = {
                           ["event", "words"]),
     "urgent_alert_end": _spec("urgent_alert_end", "End an urgent alert when the operator asks or the event is over.",
                               {"id": S}, ["id"]),
-    "wait_for": _spec("wait_for", "Put work down until someone answers. Before you end a run with \"waiting for…\", record "
-                      "it here: the supervisor watches for the answer and gives you back your note with what came, or "
-                      "tells you when the deadline passes with nothing. Do not poll for it meanwhile. It works for "
-                      "mail, Google Chat (gchat) and Signal/WhatsApp (messenger) you are granted and watch. The "
-                      "operator's own message is never the answer. With id, wait again on an earlier wait: what you "
-                      "leave out is kept.",
+    "wait_for": _spec("wait_for", "Put work down until someone answers or edits a Drive file. Before you end a run "
+                      "with \"waiting for…\", record it here. The supervisor wakes you with your note when it arrives or the deadline passes. Works for granted and watched mail, "
+                      "Google Chat (gchat) and Signal/WhatsApp (messenger), and for granted Drive files. Only edits "
+                      "count on Drive; comments do not count. The operator's own messages and edits do not count. "
+                      "Do not poll meanwhile. To wait again, give the earlier id. Omitted fields keep their values.",
                       {"what": {"type": "string", "description": "one line the operator can read: what you wait for, "
                                                                  "from whom"},
                        "until": {"type": "string", "description": "the deadline, local ISO date or date-time"},
                        "note": {"type": "string", "description": "how far you got and what to do once it arrives: all "
                                                                  "you will need to go on"},
-                       "source": {"type": "string", "enum": ["mail", "gchat", "messenger"]},
-                       "handle": {"type": "string", "description": "the conversation it should come in: account/thread "
-                                                                   "of a mail (a draft's Thread line works before it is "
-                                                                   "sent), or a chat's handle"},
-                       "person": {"type": "string", "description": "who should write: an address, @domain or a name; "
-                                                                   "alone, any conversation counts"},
+                       "source": {"type": "string", "enum": ["mail", "gchat", "messenger", "drive"]},
+                       "handle": {"type": "string", "description": "mail account/thread (a draft's Thread line works "
+                                                                   "before it is sent), chat handle, or the required "
+                                                                   "Drive account/file-id from drive_search"},
+                       "person": {"type": "string", "description": "who should write or edit: an address, @domain or "
+                                                                   "a name. For messages, a person alone can match "
+                                                                   "any watched conversation."},
                        "id": {"type": "string", "description": "an earlier wait to go on with"}}, []),
     "wait_close": _spec("wait_close", "Close a wait: you no longer need it, or you went on with the work already.",
                         {"id": S, "why": {"type": "string", "description": "one line"}}, ["id"]),
@@ -3736,6 +3736,8 @@ class Broker:
                 self._messenger_conversation(fields["handle"])      # one that is not granted would never be noticed
             elif fields["source"] == "gchat" and fields["handle"]:
                 self._gchat_conversation(*self._gchat_handle(fields["handle"])[:2])
+            elif handle := waits.drive_handle(self.name, fields["source"], fields["handle"], fields["id"]):
+                self._drive_file(handle)                           # here, not under the store's lock: Google may be slow
             return waits.record(self.name, **fields)
         self._tag("simulated: not saved")        # a replay's waits live in the replay
         held = self.__dict__.setdefault("_sim_waits", {"next": 1, "waits": {}})
