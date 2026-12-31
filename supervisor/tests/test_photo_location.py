@@ -90,6 +90,22 @@ class PhotoLocationTest(unittest.TestCase):
     def test_xmp_attributes_and_elements_in_jpeg(self):
         self.assert_scrubbed(jpeg(XMP + XML), jpeg(XMP + CLEAN_XML))
 
+    def test_xmp_gps_under_any_prefix(self):
+        for name in (b"drone-dji:GpsLatitude", b"gps:GPSLatitude"):
+            with self.subTest(name=name):
+                packet = XMP + b'<rdf ' + name + b'="+12.34" a:Model="gps"><' + name + b'>+12.34</' + name + b'></rdf>'
+                self.assert_scrubbed(jpeg(packet), jpeg(packet.replace(b"+12.34", b" " * 6)))
+
+    def test_extended_xmp_slice_that_names_gps_is_blanked(self):
+        more = b"http://ns.adobe.com/xmp/extension/\0"
+        plain, gps = b"0" * 40 + b"depth map", b"0" * 40 + b"<exif:GPSLatitude>12,34.56N"
+        self.assert_scrubbed(jpeg(more + plain, more + gps), jpeg(more + plain, more + b" " * len(gps)))
+
+    def test_avif_is_read_like_heif(self):
+        def avif(data):
+            return data.replace(b"heic", b"avif", 1).replace(b"mif1", b"avif", 1)
+        self.assert_scrubbed(avif(heif(tiff(), XML)), avif(heif(clean_tiff(), CLEAN_XML)))
+
     def test_utf16_xmp_preserves_byte_order_and_length(self):
         for encoding, bom in (("utf-16-le", b"\xff\xfe"), ("utf-16-be", b"\xfe\xff")):
             with self.subTest(encoding=encoding):

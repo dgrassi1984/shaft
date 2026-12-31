@@ -10,7 +10,8 @@ from . import vision
 
 _EXIF = b"Exif\0\0"
 _XMP = b"http://ns.adobe.com/xap/1.0/\0"
-_HEIF_BRANDS = {b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1"}
+_XMP_MORE = b"http://ns.adobe.com/xmp/extension/\0"
+_HEIF_BRANDS = {b"avif", b"avis", b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1"}
 _TIFF_TYPES = (0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8, 4)
 
 
@@ -84,6 +85,11 @@ _XML_TAG = re.compile(rb"""(?:[^<>'"]|"[^"]*"|'[^']*')*>""")
 _XML_ATTR = re.compile(rb"""([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 
 
+def _is_gps(name):
+    """A drone writes drone-dji:GpsLatitude, and a file may give the Exif namespace any prefix."""
+    return name.rpartition(":")[2].lower().startswith("gps")
+
+
 def _xml(data, out, start, end):
     packet = data[start:end]
     encoding = "utf-8"
@@ -111,10 +117,10 @@ def _xml(data, out, start, end):
         _require(tag is not None)
         attrs = index + 1 + len(name.encode(encoding)) // unit
         for attr in _XML_ATTR.finditer(syntax, attrs, tag.end()):
-            if attr[1].startswith(b"exif:GPS"):
+            if _is_gps(attr[1].decode("latin-1")):
                 value = 2 if attr[2] is not None else 3
                 blank(*attr.span(value))
-        is_gps = gps_start is None and name.startswith("exif:GPS") and syntax[tag.end() - 2] != ord("/")
+        is_gps = gps_start is None and _is_gps(name) and syntax[tag.end() - 2] != ord("/")
         elements.append(is_gps)
         if is_gps:
             gps_start = tag.end()
@@ -171,6 +177,11 @@ def _jpeg(photo):
                     photo.packet(_tiff, at + 2, end)
                 elif data.startswith(_XMP, at + 2, end):
                     photo.packet(_xml, at + 2 + len(_XMP), end)
+                elif data.startswith(_XMP_MORE, at + 2, end):
+                    # One slice of a longer packet, so it cannot be parsed alone: a slice that names GPS goes whole.
+                    start = at + 2 + len(_XMP_MORE)
+                    if b"gps" in data[start:end].lower():
+                        photo.out[start:end] = b" " * (end - start)
             scan = kind == 0xda
             if scan:
                 header = False
@@ -194,7 +205,9 @@ def _png(photo):
             flag = start + len(b"XML:com.adobe.xmp\0")
             if flag + 2 > end or data[flag:flag + 2] not in (b"\0\0", b"\1\0"):
                 photo.bad = True
-            elif data[flag] == 0:
+            elif data[flag]:
+                photo.bad = True   # compressed: not read
+            else:
                 language = data.find(b"\0", flag + 2, end)
                 translated = data.find(b"\0", language + 1, end) if language >= 0 else -1
                 if translated == -1:
