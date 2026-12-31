@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 
 /// One voice conversation with an instance: the conductor that runs `VoiceTurn` and carries out
 /// its actions with the audio (transcriber, speech, sounds) and the server (send with `voice=1`, the reply stream).
@@ -36,6 +37,13 @@ public final class VoiceSession {
     private var photos: [OutgoingFile] = []
     private var failedPhotos: [OutgoingFile] = []
     private var sendingPhotoCount = 0
+    @ObservationIgnored public var photoOriginals: PhotoOriginals?
+    private enum Original {
+        case preparing
+        case ready(URL)
+        case accepted(mid: String, index: Int)
+    }
+    @ObservationIgnored private var originals: [URL: Original] = [:]
     /// Hold a pause while the shutter's photo is being processed, so it joins the words being said.
     public var takingPhoto = false
 
@@ -57,11 +65,64 @@ public final class VoiceSession {
         }
     }
 
+    @discardableResult
+    public func attachPhoto(data: Data, name: String, original: @escaping @Sendable () async -> Data?) -> Bool {
+        guard attachPhoto(data: data, name: name) else { return false }
+        guard let photoOriginals, let light = photos.last?.fileURL else { return true }
+        originals[light] = .preparing
+        let file = light.appendingPathExtension("original")
+        let lightSize = data.count
+        let release = photoOriginals.holdAwake()
+        let prepare = Task.detached(priority: .utility) {
+            guard let jpeg = await original() else {
+                PhotoOriginals.log.error("Could not encode a voice photo original")
+                return false
+            }
+            guard jpeg.count > lightSize else { return false }
+            do {
+                try PhotoOriginals.write(jpeg, to: file)
+                return true
+            } catch {
+                PhotoOriginals.log.error("Could not stage a voice photo original")
+                return false
+            }
+        }
+        Task {
+            defer { release?() }
+            guard await prepare.value else {
+                originals[light] = nil
+                return
+            }
+            switch originals[light] {
+            case .preparing:
+                originals[light] = .ready(file)
+            case .accepted(let mid, let index):
+                originals[light] = nil
+                enqueueOriginal(file, mid: mid, index: index)
+            default:
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+        return true
+    }
+
+    private func enqueueOriginal(_ file: URL, mid: String, index: Int) {
+        defer { try? FileManager.default.removeItem(at: file) }
+        photoOriginals?.enqueue(file, client: client, instance: instance, mid: mid, index: index)
+    }
+
+    private func discardPhoto(_ file: OutgoingFile) {
+        try? FileManager.default.removeItem(at: file.fileURL)
+        if case .ready(let original) = originals.removeValue(forKey: file.fileURL) {
+            try? FileManager.default.removeItem(at: original)
+        }
+    }
+
     public func removePhoto(_ file: OutgoingFile) {
         guard pendingPhotos.contains(file) else { return }
         photos.removeAll { $0 == file }
         failedPhotos.removeAll { $0 == file }
-        try? FileManager.default.removeItem(at: file.fileURL)
+        discardPhoto(file)
     }
     public let language: VoiceLanguage
     public let instance: String
@@ -434,7 +495,7 @@ public final class VoiceSession {
             try? await client.voiceOver(instance, cid: cid)
         }
         sendSoundRows()
-        for file in pendingPhotos { try? FileManager.default.removeItem(at: file.fileURL) }
+        for file in pendingPhotos { discardPhoto(file) }
         photos.removeAll()
         failedPhotos.removeAll()
         follow?.cancel()
@@ -727,7 +788,11 @@ public final class VoiceSession {
         serverStep = Task { [client, instance] in      // on the main actor, as this method
             await before?.value
             // The app quits and kept these words in the message box while they waited behind another send.
-            if self.keptForQuit, !self.pendingSends.contains(where: { $0.mid == message.mid }) { return }
+            if self.keptForQuit, !self.pendingSends.contains(where: { $0.mid == message.mid }) {
+                for file in message.files { self.discardPhoto(file) }
+                self.sendingPhotoCount -= message.files.count
+                return
+            }
             var message = message
             // A preceding send may have failed while this turn was already waiting to send.
             message.files.insert(contentsOf: self.failedPhotos, at: 0)
@@ -745,7 +810,17 @@ public final class VoiceSession {
                     answer = try await Self.deliver(message, to: instance, client)
                 }
                 self.pendingSends.removeAll { $0.mid == message.mid }
-                for file in photos { try? FileManager.default.removeItem(at: file.fileURL) }
+                for (index, file) in photos.enumerated() {
+                    try? FileManager.default.removeItem(at: file.fileURL)
+                    switch self.originals[file.fileURL] {
+                    case .preparing:
+                        self.originals[file.fileURL] = .accepted(mid: message.mid, index: index)
+                    case .ready(let original):
+                        self.originals[file.fileURL] = nil
+                        self.enqueueOriginal(original, mid: message.mid, index: index)
+                    default: break
+                    }
+                }
                 if !adding, mine == self.decided { self.mark("taken_s") }
                 if let chat = answer.chat { self.chat = chat }
                 post.yield(.sendAnswered(said: answer.said, at: VoiceClock.now()))
@@ -768,7 +843,7 @@ public final class VoiceSession {
                 }
                 self.pendingSends.removeAll { $0.mid == message.mid }
                 if self.ended || self.ending {
-                    for file in photos { try? FileManager.default.removeItem(at: file.fileURL) }
+                    for file in photos { self.discardPhoto(file) }
                 } else {
                     self.failedPhotos.insert(contentsOf: photos, at: 0)
                 }

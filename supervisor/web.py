@@ -2689,7 +2689,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _serve(self, method: str) -> None:
         from . import meetings
-        from .messages import ATTACH_MAX_TOTAL
+        from .messages import ATTACH_MAX_BYTES, ATTACH_MAX_TOTAL
         sends = self.path.startswith("/chat/") or re.match(
             r"/app/v1/(chat/[^/?]+/send|threads/[^/?]+/groups/[^/?]+/context/file)(\?|$)", self.path)
         limit = ATTACH_MAX_TOTAL + DEFAULT_BODY_LIMIT if sends else DEFAULT_BODY_LIMIT   # files go with a chat
@@ -2711,18 +2711,22 @@ class Handler(BaseHTTPRequestHandler):
             from .app_api import TRANSCRIBE_LIMIT
             limit = TRANSCRIBE_LIMIT
         chunk = method == "PUT" and re.fullmatch("/app/v1" + meetings.CHUNK_ROUTE, self.path.partition("?")[0])
+        photo = method == "PUT" and re.fullmatch(r"/app/v1/chat/[A-Za-z0-9_-]+/photo-original",
+                                                 self.path.partition("?")[0])
+        if photo:
+            limit = ATTACH_MAX_BYTES
         raw_length = self.headers.get("Content-Length")
         if chunk:
             limit = meetings.MAX_CHUNK_SIZE + 65_536
             # The route reads the stream after authentication. Close even if it refuses before reading.
             self.close_connection = True
-        if (chunk or browser_answer) and (self.headers.get("Transfer-Encoding") is not None
+        if (chunk or browser_answer or photo) and (self.headers.get("Transfer-Encoding") is not None
                                           or len(self.headers.get_all("Content-Length", [])) != 1
                                           or not re.fullmatch(r"[0-9]{1,20}", raw_length or "")):
             from . import app_api
-            subject = "A chunk" if chunk else "An answer"
+            subject = "A chunk" if chunk else "A photo original" if photo else "An answer"
             r = _secured(app_api.error(400, "bad_request", f"{subject} needs one valid Content-Length header."))
-            if browser_answer:
+            if browser_answer or photo:
                 r.headers["Connection"] = "close"
                 self.close_connection = True
         elif (length := int(raw_length or 0)) > limit:

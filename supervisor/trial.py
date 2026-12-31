@@ -388,6 +388,17 @@ def link_env(dest: Path, real: Path) -> None:
             (dest / d).symlink_to(real / d, target_is_directory=True)
 
 
+def _came_later(src: Path, batch: str, before: datetime, rel: str) -> bool:
+    """Whether rel, in the batch folder, is the full-size copy of a photo that arrived at `before` or after: it follows
+    the light copy in its own time, so the original cycle may have had only the light one."""
+    if not rel.startswith("original/"):
+        return False
+    try:
+        return os.lstat(src / batch / rel).st_mtime >= before.timestamp()
+    except OSError:
+        return True
+
+
 def copy_attachments(src: Path, dest: Path, before: datetime) -> int:
     """Files sent to the instance before `before` (attachments/<from-who>/<YYYYmmdd-HHMMSS…>/): they are versioned
     nowhere (not in git, not in the mind store), and a replay must see the photo the original cycle could look at.
@@ -402,7 +413,9 @@ def copy_attachments(src: Path, dest: Path, before: datetime) -> int:
             if stamp >= before:
                 continue
             try:   # through descriptors: nothing reached through a link is copied (core.copy_beneath)
-                copied += copy_beneath(src, dest / "attachments" / who / batch, rel=f"attachments/{who}/{batch}")
+                rel = f"attachments/{who}/{batch}"
+                copied += copy_beneath(src, dest / rel, rel=rel,
+                                       skip=lambda path, rel=rel: _came_later(src, rel, before, path))
             except (FileNotFoundError, FileExistsError, UnsafePath):
                 continue
     return copied

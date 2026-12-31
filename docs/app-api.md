@@ -52,9 +52,11 @@ whatever `Host` it names, and must pass all three checks as above. Such a device
 ### 1.3 Requests
 
 - **Bodies.** `POST` bodies are JSON (`Content-Type: application/json`). Chat send uses `multipart/form-data` for
-  attachments. Meeting chunk uploads use `PUT` with `application/octet-stream` (§20.2).
+  attachments. Photo originals use `PUT` with `image/jpeg` (§6). Meeting chunk uploads use `PUT` with
+  `application/octet-stream` (§20.2).
 - **Size.** Chat send admits `ATTACH_MAX_TOTAL + 1_000_000` bytes. The meeting chunk route admits 8,454,144 bytes at
-  the HTTP gate and accepts up to 8,388,608 bytes of audio per chunk. All other bodies are limited to 1,000,000 bytes.
+  the HTTP gate and accepts up to 8,388,608 bytes of audio per chunk. A photo original admits 20 MiB.
+  The default body limit is 1,000,000 bytes.
   The server returns `413 too_large` before reading a body over its limit.
 - **Names:** `<n>` is an instance name (`[A-Za-z0-9_-]+`, one of `instance_names()`), `<cid>` a web chat id
   (`web-` + 16 hex). An unknown one, or a chat of another instance: `404 not_found`.
@@ -1187,6 +1189,20 @@ These links have no grade, probation or reward consumers.
 // mode=now, text="Rerun it", quotes=[{"quote":"Should the nightly report keep the per-account lines?","answer":"Yes","doc":""}]
 {"said": "sent to example · answers its question", "chat": "web-3f9a1c0d7e2b4a65", "file": null}
 ```
+
+### `PUT /app/v1/chat/<n>/photo-original?mid=<message id>&j=<file index>`
+
+In Talk, the app sends a light copy of a photo with the message so the instance can reply while the full photo
+uploads. After `/send` succeeds, upload the original as raw bytes with `Content-Type: image/jpeg` and the usual
+app headers. Use the send's `mid` and the zero-based index `j` in that message's file parts. The limit is 20 MiB.
+
+The response is `200 {"stored": true}`. A repeat keeps the first copy. The original goes in `original/` beside
+the light copy with the same filename. The chat continues to show one attachment with the light copy's size.
+The same lookup works for queued, live, archived and next-cycle messages.
+
+`400 bad_request` means an invalid `mid` or `j`, bytes without a JPEG, PNG, WebP or GIF signature, or a light
+copy that is not an image. `404 not_found` means the server cannot identify that file for the instance or the
+light copy is unavailable. The app can give up on that upload. `413 too_large` means the upload exceeds the limit.
 
 ### 6.1 `GET /app/v1/chat/<n>/stream` — the reply as it streams
 
