@@ -3068,6 +3068,10 @@ def _main(argv: list[str]) -> int:
     p.add_argument("names", nargs="*")
     p = sub.add_parser("work", help="list autonomous work for an instance (all by default)")
     p.add_argument("names", nargs="*")
+    p = sub.add_parser("waits", help="what NAME is waiting for from others; close ID")
+    p.add_argument("name")
+    p.add_argument("action", nargs="?")
+    p.add_argument("ids", nargs="*")
     p = sub.add_parser("alerts", help="control panel alerts (dismiss ID…); NAME [list|cancel ID] for urgent alerts")
     p.add_argument("action", nargs="?", help="dismiss, or the instance name")
     p.add_argument("ids", nargs="*")
@@ -3731,6 +3735,9 @@ def _dispatch(args, parser) -> int:
     if args.cmd == "work":
         from . import work
         return work.command(args.names)
+    if args.cmd == "waits":
+        from . import waits
+        return waits.command(args.name, args.action, args.ids)
     if args.cmd == "alerts":
         if args.action is None or (args.action == "dismiss" and not args.json
                                    and (not args.ids or args.ids[0] not in ("list", "cancel"))):

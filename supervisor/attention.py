@@ -44,6 +44,7 @@ TOOL_SOURCES = {
     "calendar_events": ("calendar",), "calendar_event": ("calendar",), "calendar_create": ("calendar",),
     "calendar_move": ("calendar",), "calendar_respond": ("calendar",), "record": ("record",), "history": ("record",),
     "delegate_coding": ("coder",), "job_fixed": ("jobs",), "work_done": ("works",),
+    "wait_for": ("waits",), "wait_close": ("waits",),
     **{t: ("apple_reminders",) for t in ("apple_reminders_read", "apple_reminders_add",
                                          "apple_reminders_update", "apple_reminders_delete")},
     "cloud_read": ("devices",), "cloud_command": ("devices",),
@@ -70,7 +71,7 @@ SYNONYMS = {"apple reminders": ("apple_reminders",), "internet": ("web",), "emai
             "other instance": ("instance",), "instances": ("instance",), "the operator": ("operator",)}
 VOCAB = frozenset({"web", "memory", "mail", "calendar", "drive", "gchat", "maps", "messenger", "notion", "shortcuts", "ssh", "reminders", "apple_reminders",
                    "record", "coder", "operator", "instance",
-                   "plugin", "jobs", "works", "run", "notes", "self", "skills", "shaft", "plugins", "tests", "inbox", "attachments",
+                   "plugin", "jobs", "works", "waits", "run", "notes", "self", "skills", "shaft", "plugins", "tests", "inbox", "attachments",
                    *SYNONYMS, *TOOL_SOURCES})
 _PATH = re.compile(r"(?:\.{1,2}/|/|~/)?[\w.@+~*-]+(?:(?:/[\w.@+~*-]+)+/?|/)")
 _FILE = re.compile(r"(?<![\w/.-])[\w.-]*\w\.(?:py|md|json|jsonl|txt|sh|log|csv|tsv|html|ya?ml|toml|xml|pdf)\b")

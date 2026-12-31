@@ -113,6 +113,8 @@ OFF_IN_JOBS = {"link_to_group": "in a scheduled job (link work in a conversation
                "set_config": "in a scheduled job (your config is changed in a cycle)",
                "nothing_to_do": "in a scheduled job (a job is not a cycle)",
                "urgent_alert": "in a scheduled job (only at the operator's request in chat)",
+               "wait_for": "in a scheduled job (put work down in a cycle or conversation)",
+               "wait_close": "in a scheduled job (close a wait in a cycle or conversation)",
                "drop_order": "in a scheduled job (only at the operator's request in chat)",
                "record_order": "in a scheduled job (an order is recorded by the cycle or conversation that heard it)"}
 
@@ -789,6 +791,18 @@ def take_wake(name: str) -> dict | None:
     with _editing_state() as st:
         req = st.get("wake", {}).pop(name, None)
     return req
+
+
+def drop_wake(name: str, plugin: str) -> None:
+    """Take back one asker's request; the wake stays while another asked for it too."""
+    if plugin not in (pending_wakes().get(name) or {}).get("by", []):
+        return
+    with _editing_state() as st:
+        req = st.get("wake", {}).get(name)
+        if req and plugin in req["by"]:
+            req["by"].remove(plugin)
+            if not req["by"]:
+                del st["wake"][name]
 
 
 def pending_wakes() -> dict[str, dict]:

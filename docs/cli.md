@@ -742,6 +742,7 @@ shaft recap [names]
 shaft work [name]
 shaft work file <name>
 shaft alerts [dismiss ID…]
+shaft waits <name> [close <id>]
 shaft docs <name> [show PATH | set PATH --file F --expect-sha SHA]
 shaft docs <name> rm PATH --expect-sha SHA
 shaft docs <name> comments [PATH] [--sync]
@@ -783,6 +784,8 @@ alerts or dismisses the given IDs.
 The JSON answer includes alerts in force, up to 20 ended alerts and the paired iOS devices' Time Sensitive settings
 ([app API](app-api.md#1863-urgent-alerts)). Ask the instance in chat to arm an alert for a specific event.
 In the SHAFT app, open the chat's ⋯ menu → Settings for <instance> → Urgent alerts to cancel it.
+
+`shaft waits <name>` lists what an instance waits for from others, with its deadlines; `close <id>` ends one.
 
 `shaft work [name]` lists filed autonomous work and filing errors (all instances by default).
 `shaft work file <name>` files pending cycles and operator promises using `SHAFT_WORK_MODEL`. The supervisor

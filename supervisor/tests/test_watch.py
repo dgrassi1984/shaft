@@ -825,7 +825,7 @@ class ChatWatchTest(WatchCase):
         self.run_pass(0)
         [state] = (self.sup / "watch" / "wisp").glob("gchat-*.json")
         before = json.loads(state.read_text())
-        self.assertEqual(set(before), {"account", "address", "me", "since", "marks"})
+        self.assertEqual(set(before), {"account", "address", "me", "since", "marks", "from", "read_at"})
         self.post("AAA", "must not be lost")
         with mock.patch.object(watch, "_deliver", side_effect=OSError("disk full")):
             self.run_pass(1)

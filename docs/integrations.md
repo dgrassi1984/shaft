@@ -359,6 +359,15 @@ No model runs in the watch. The instance checks whether the match is actual news
 `send_message(..., urgent_alert="u1")` to ask for a Time Sensitive notification. The supervisor checks that send.
 A Focus may hold notifications if Time Sensitive Notifications are off for SHAFT or that Focus.
 
+**Waiting for an answer.** An instance that stops because someone has to answer records it with `wait_for`: what it
+waits for, until when, its own note, and the conversation or the person. It works for mail, Google Chat and
+Signal/WhatsApp that are granted and watched (`inbox` is enough), and is refused at once where nothing would notice the
+answer. Two cases are recorded with a warning: a mail thread under no watched label (it may be a draft not sent yet), and
+a person alone where mail is watched by label, since Gmail gives a reply no label. For the second the deadline never
+says that nothing came. An answer that came while the instance was still working counts too, or is pointed out. When the answer comes, the instance is woken with its note and the message's handle. When the deadline passes,
+it is told that nothing arrived, or that SHAFT could not check. It never chases anyone: it prepares a draft and the
+operator sends it. `shaft waits <name>` lists the waits and `shaft waits <name> close wait-1` ends one.
+
 
 Source: [mail grants and reads](../supervisor/mail.py).
 
@@ -901,11 +910,14 @@ also close or reopen work. A later record with something new brings it back. [Wo
 Instances can see images. There are two ways:
 - **Native.** If the instance's model accepts images, a photo you attach on Telegram reaches its model with your
   message, and its `view_image` tool shows it an image file in its folder (`attachments/`, `mail/`, `shared/<folder>/`).
-- **Described.** Every instance has the supervisor tool `describe_image(path, question)`. A vision model
+- **Described.** Every instance has the supervisor tool `describe_image(path, question, zone)`. A vision model
   (`SHAFT_DESCRIBE_MODEL`, default `claude-haiku-5-5`; any model the supervisor can call: Claude, OpenRouter, a priced
   `custom/` model or a `codex/` plan model) answers in text, marked as described rather than seen. This
   is how an instance whose model cannot see images (an instance on Bonsai) learns what is in one, and the cost counts
   toward its daily cloud cap. At most 10 calls per run.
+
+Both tools take an optional `zone` of `[x, y, width, height]` as fractions of the upright image, starting at its top
+left. The supervisor crops the original with a little margin before downscaling, so the instance can read finer detail.
 
 Which models see images is learned, not listed:
 - Claude models do. Codex, Grok, Claude, and Antigravity plan channels accept images through `planchannel.sees_images`.

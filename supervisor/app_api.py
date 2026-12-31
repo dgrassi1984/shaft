@@ -614,11 +614,38 @@ def _work(req: Request, n: str, wid: str | None = None) -> Response:
             return _json(200, {"ok": True})
         out = (work.listing(n, all_rows=req.query.get("all") == "1", background=True)
                if wid is None else work.detail(n, wid))
+        if wid is None:
+            out.update(_waits(n, out["error"]))
         return _etagged(req, _work_stamps(out))
     except work.Missing as e:
         raise Refusal(404, "not_found", str(e)) from None
     except work.Refused as e:
         raise Refusal(409, "refused", str(e)) from None
+
+
+def _waits(n: str, error: str) -> dict:
+    """What the instance waits for from others, beside its works; a store that cannot be read shows in `error`."""
+    from . import waits
+    try:
+        return {"waits": [{"id": w["id"], "what": w["what"], "source": w["source"], "person": w["person"],
+                           "since": w["since"], "due": w["until"], "cid": w["talk"] or None} for w in waits.listing(n)]}
+    except RuntimeError as e:
+        return {"waits": [], "error": "\n".join(filter(None, (error, str(e))))}
+
+
+def _wait_close(req: Request, n: str) -> Response:
+    from . import waits
+    data = _body(req)
+    wid = _str(data, "id")
+    if set(data) != {"id"} or not waits.ID.fullmatch(wid):
+        raise Refusal(400, "bad_request", "A valid wait id is required.")
+    try:
+        waits.close(n, wid, "operator")
+    except waits.Missing as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except (waits.Refused, RuntimeError) as e:
+        raise Refusal(409, "refused", str(e)) from None
+    return _json(200, {"ok": True})
 
 
 def _work_group(req: Request, n: str) -> Response:
@@ -5067,6 +5094,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/work/{N}", {"GET": _work, "POST": _work}),
     (rf"/work/{N}/(?P<wid>[^/]+)", {"GET": _work, "POST": _work}),
     (rf"/work-group/{N}", {"POST": _work_group}),
+    (rf"/waits/{N}/close", {"POST": _wait_close}),
     (rf"/cycles/{N}", {"GET": _cycles}),
     (rf"/cycles/{N}/(?P<ts>\d{{4}}-\d{{2}}-\d{{2}}T\d{{2}}:\d{{2}}:\d{{2}})", {"GET": _cycle}),
     (rf"/settings/{N}", {"GET": _get_settings, "POST": _set_settings}),

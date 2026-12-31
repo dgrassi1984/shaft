@@ -85,6 +85,7 @@ EXAM_OFF = {"send_message", "list_instances", "delegate_coding", "secret_set", "
             "work_done",                       # keyed by the live instance's name: Work page
             "withdraw_held", "record_order", "drop_order",   # keyed by the live instance's name
             "urgent_alert", "urgent_alert_end",         # keyed by the live instance's name
+            "wait_for", "wait_close",                  # keyed by the live instance's name
             "nothing_to_do",                   # an exam is not a cycle: it must not slow the live instance's wakes
             *MAIL_ALL_TOOLS, *CALENDAR_TOOLS, *DRIVE_TOOLS, *GDOC_TOOLS, *GCHAT_TOOLS,
             *MAP_TOOLS,                        # keyed by the live instance's name: the operator's saved roads and maps

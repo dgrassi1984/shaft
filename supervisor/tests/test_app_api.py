@@ -883,12 +883,41 @@ class WorkApiTest(AppTest):
             spend.assert_not_called()
             index.assert_called_once()
 
+    def wait_for_an_answer(self):
+        from supervisor import waits, watch
+        with mock.patch.object(watch, "_wait_problem", return_value=""):
+            return waits.record("wisp", now=self.NOW.astimezone(), what="Alice's answer about the lease", note="Private.",
+                                until="2026-11-06T18:00", source="mail", person="Alice Example", talk="from")
+
+    def test_waits_are_listed_and_closed(self):
+        """What it waits for from others is beside its works, without its own note; Close ends it once."""
+        from supervisor import waits
+        etag = self.api(self.PATH).headers["ETag"]
+        self.wait_for_an_answer()
+        response = self.api(self.PATH, headers={"if-none-match": etag})
+        self.assertEqual(response.status, 200)
+        self.assertNotIn(b"Private.", response.body)
+        self.assertEqual(json.loads(response.body)["waits"], [
+            {"id": "wait-1", "what": "Alice's answer about the lease", "source": "mail", "person": "Alice Example",
+             "since": app_api.stamp("2026-11-03T15:00:00"), "due": app_api.stamp("2026-11-06T18:00:00"), "cid": "from"}])
+        close = "/app/v1/waits/wisp/close"
+        self.error(self.api(close, method="POST", data={"id": "wait-2"}), 404, "not_found")
+        self.error(self.api(close, method="POST", data={"id": "../wait-1"}), 400, "bad_request")
+        self.assertEqual(self.get(close, method="POST", data={"id": "wait-1"}), {"ok": True})
+        self.error(self.api(close, method="POST", data={"id": "wait-1"}), 409, "refused")
+        self.assertEqual(self.get(self.PATH)["waits"], [])
+        waits.path("wisp").write_text("{broken")
+        shown = self.get(self.PATH)
+        self.assertEqual((shown["waits"], len(shown["works"])), ([], 1))
+        self.assertIn("could not be read", shown["error"])
+
     def test_work_fixtures(self):
         from supervisor import work
         old_tz = os.environ.get("TZ")
         try:
             os.environ["TZ"] = "Europe/Rome"
             time.tzset()
+            self.wait_for_an_answer()
             registry = self.sup / "mail-drafts/wisp.json"
             registry.parent.mkdir()
             registry.write_text(json.dumps({"r-1": {"created": self.AT, "subject": "Report", "account": "example"}}))
