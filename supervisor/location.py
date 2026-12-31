@@ -8,8 +8,8 @@ a report came from the Mac, which may sit at home while he is out. One superviso
 (an expired row is never shown, in a replay either), all of it deleted when he turns sharing off (DELETE
 /app/v1/location) or runs `shaft location forget`.
 
-A report that puts him inside a place reminder's circle fires it (reminders.arrived, from `record`).
-The latest iPhone background-sharing status is kept separately from the reports in background.json.
+Reports can fire arrival and departure reminders. Car connections can fire car reminders.
+The latest iPhone background-sharing status and car connection are stored separately from location fixes.
 
 An instance sees it only while the operator's switch for it is on (core.location_enabled, `shaft location <n> on`, the
 apps' Access settings), and only as context: the broker's GET /location (not a tool, it costs no call) answers `text()`,
@@ -66,7 +66,7 @@ def _locked():
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        for prefix in (".history-", ".background-"):
+        for prefix in (".history-", ".background-", ".car-"):
             for stale in folder.glob(prefix + "*"):
                 stale.unlink(missing_ok=True)
         yield folder
@@ -171,7 +171,7 @@ def check(data) -> dict:
         raise Refused(f"at {at.isoformat(timespec='minutes')} is in the future")
     if at < now - timedelta(days=DAYS):
         raise Refused(f"at {at.isoformat(timespec='minutes')} is older than the {DAYS} days kept")
-    row = {"kind": kind, "at": at.isoformat(timespec="seconds"),
+    row = {"kind": kind, "at": at.isoformat(),
            "latitude": round(_number(data, "latitude", -90, 90), 6),
            "longitude": round(_number(data, "longitude", -180, 180), 6),
            "accuracy_m": round(_number(data, "accuracy_m", 0, 100_000), 1)}
@@ -250,6 +250,42 @@ def background(as_of: datetime | None = None) -> dict | None:
     return row if as_of is None or at <= _aware(as_of) else None
 
 
+def set_car(at: str, device: str) -> None:
+    """Keep the latest iPhone car connection and check the reminders waiting for it."""
+    from . import reminders
+    now = _now()
+    connected = _time(at, "at")
+    if connected > now + AHEAD:
+        raise Refused("at is more than 5 minutes in the future")
+    if not isinstance(device, str) or not device:
+        raise Refused("a paired device name is required")
+    with _locked() as folder:
+        previous = car()
+        if previous and connected <= _instant(previous["at"]):
+            return
+        _write(folder / "car.json", {"at": connected.isoformat(), "device": device})
+    try:
+        reminders.in_car(connected, now)
+    except Exception as e:
+        core.log(f"location: car reminders not checked: {type(e).__name__}")
+
+
+def car(as_of: datetime | None = None) -> dict | None:
+    """The latest connection or None if unknown."""
+    try:
+        row = json.loads((_dir() / "car.json").read_text())
+        if not isinstance(row, dict) or row.keys() != {"at", "device"} \
+                or not isinstance(row["device"], str) or not row["device"]:
+            raise ValueError("invalid car connection")
+        at = _time(row["at"], "at")
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        core.log(f"location: car connection unreadable: {type(e).__name__}")
+        return None
+    return row if as_of is None or at <= _aware(as_of) else None
+
+
 def reports(as_of: datetime | None = None) -> list[dict]:
     """The unexpired reports (received within DAYS of now) as known at `as_of` (received by then, within DAYS of it;
     default now), in the order they happened (`at`): a visit the phone sent late sits where it belongs."""
@@ -261,18 +297,17 @@ def reports(as_of: datetime | None = None) -> list[dict]:
 
 
 def state(instances: list[str]) -> dict:
-    """What the apps show: the last report, the instances that see it, the days kept, the background-sharing status,
-    and the places whose reminders wait for him (reminders.places), which the iPhone app watches for arrivals."""
+    """The apps' location state and the events the iPhone should watch."""
     from . import reminders
     kept = reports()
     try:
-        places = reminders.places()
+        places, car_waiting = reminders.places(), reminders.car_waiting()
     except (OSError, RuntimeError, ValueError, KeyError, TypeError) as e:   # a broken store never breaks sharing
-        core.log(f"location: places not read: {type(e).__name__}: {e}")
-        places = []
+        core.log(f"location: waiting reminders not read: {type(e).__name__}")
+        places, car_waiting = [], False
     return {"last": kept[-1] if kept else None,
             "instances": [n for n in instances if core.location_enabled(n)], "days": DAYS, "places": places,
-            "background": background()}
+            "background": background(), "car": car(), "car_waiting": car_waiting}
 
 
 def _where(row: dict) -> str:

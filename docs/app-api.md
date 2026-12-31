@@ -3684,13 +3684,15 @@ in newest-created order. Finished rows come last, newest first.
 | `title`, `body` | Plain text in which clients make HTTP and HTTPS addresses openable. The body may be empty. |
 | `due_at`, `snoozed_until`, `fire_at`, `due` | Due time or null, snooze time or null, effective fire time or null (null exactly when `due_at` is), and whether the active reminder has reached its fire time. |
 | `status` | `open`, `snoozed`, `done`, or `cancelled`. |
-| `notify_operator` | Read-only boolean. True for all new reminders. Older reminders may store false. |
+| `notify_operator` | Read-only boolean. A false value on a moment reminder makes it the instance's own note. |
 | `created_by`, `created_at`, `updated_at` | Creator type (`operator` or `instance`) and timestamps. |
 | `completed_by`, `completed_at`, `note` | Who finished it, when, and any reason. These fields may be null. |
 | `source`, `rev`, `fired_for` | Optional creation metadata, integer revision, and the last fire time claimed by the scheduler, if any. |
 | `thread_id` | ID of the associated open thread, or null. |
 | `group`, `group_by` | Resolved group and author as in §16.1a, both null for an unassigned reminder. Each reminder action returns these fields too. |
-| `place`, `arrived_at` | A place reminder's circle `{label, latitude, longitude, radius_m}` and when his arrival there was reported, or null. A place reminder has no `due_at` until he arrives: then `due_at` is the arrival's receipt time and it fires as any other. Before that, `snooze` and a new `due_at` are refused with `409 refused`. With `notify_operator` false it is its instance's own note for that moment. |
+| `moment` | `null` for timed and arrival reminders, `"leave"` for a departure, `"car"` for a car connection. |
+| `place` | The circle `{label, latitude, longitude, radius_m}` for arrival and departure reminders. Null otherwise. |
+| `arrived_at` | When the phone observed the event, or null until firing. The server sets `due_at` to the receipt time and fires the reminder. Before firing, snooze and a new `due_at` return `409 refused`. |
 
 ### `POST /app/v1/reminders`
 
@@ -3736,15 +3738,18 @@ deletion blocks these reports.
 
 ### `GET /app/v1/location`
 
-Returns `{last, instances, days, places, background}` with the last report kept (or `null`), the instances whose
-switch is on, the days kept, and the circles `{id, latitude, longitude, radius_m}` of the place reminders still
-waiting for his arrival (only those of instances whose switch is on). The iPhone app watches the nearest 20 circles
-with iOS region monitoring and sends a `moved` report when iOS reports entry, using the circle's centre with its radius
-as the accuracy. iOS typically reports entry within a few minutes, not at once, and after a
-restart only once the iPhone has been unlocked.
+Returns `{last, instances, days, places, background, car, car_waiting}`. `last` is the latest report or null.
+`instances` lists the instances whose location switch is on. `days` is the report retention period.
 
-`background` is `null` if no status is known. Otherwise it is `{state, at, device}` from the last iPhone to post
-its status. `at` is the server's receipt time in ISO-8601 with an offset, and `device` is the paired device's name.
+`places` lists waiting circles for instances with location access. Each is `{id, latitude, longitude, radius_m, moment}`
+with `moment` set to `"arrive"` or `"leave"`. The iPhone watches the nearest 20 circles with iOS region monitoring.
+It reports entry as `moved` and exit as `left`, using the circle's centre and radius as the fix and accuracy.
+iOS typically reports a crossing within a few minutes and resumes monitoring after the first unlock following a restart.
+
+`background` is null until an iPhone posts its status. It then holds `{state, at, device}`, where `at` is the
+server's receipt time and `device` is the paired device's name. `car` is null until the first car connection and
+then holds the latest `{at, device}`. `car_waiting` is true if an instance with location access has a waiting
+car reminder.
 
 ### `POST /app/v1/location`
 
@@ -3761,9 +3766,10 @@ One report. Any other field returns `400 bad_request` naming it.
 
 Returns `200` with the `GET` object; the stored row adds `received_at`, `device` (the paired device's name) and
 `source` (`iphone`, or `mac` for a device paired as the Mac app). An instance is told when a report is the Mac's.
-An iPhone report (`arrived` or `moved`, observed within the last 30 minutes, accuracy at most twice the radius) inside
-a waiting place reminder's circle fires it. A place reminder made while his last iPhone report was inside fires only
-after a departure or a report surely outside.
+Only iPhone fixes observed within the last 30 minutes can fire place reminders. An `arrived` or `moved` fix
+inside the circle fires an arrival reminder. If the operator was already there when it was set, he must leave
+first. A departure reminder first needs an inside fix other than `left`, which can be the last fix at creation.
+It then fires on a `left` fix in or near the circle or any fix whose uncertainty lies entirely outside it.
 
 ### `POST /app/v1/location/background`
 
@@ -3772,9 +3778,17 @@ location permission is **Always**, `"off"` when sharing is switched off, or `"pe
 and **Always** permission is missing. Any other body or paired platform returns `400 bad_request`. Returns
 `200` with the same object as `GET /app/v1/location`.
 
+### `POST /app/v1/location/car`
+
+Accepts exactly `{"at": "..."}` from a device paired as `ios`. Use the connection time in ISO-8601 with an offset.
+Invalid bodies, other paired platforms and times over five minutes ahead return `400 bad_request`.
+The server keeps the latest connection. A new connection within ten minutes fires waiting car reminders created
+before it for instances with location access. Reposts and older connections leave the saved connection alone. A firing error is
+logged. Returns `200` with the same object as `GET /app/v1/location`.
+
 ### `DELETE /app/v1/location`
 
-Deletes every location report and keeps the background-sharing status. Returns the `GET` object plus
+Deletes the location fixes and keeps the background-sharing status and last car connection. Returns the `GET` object plus
 `forgotten`, the number of reports deleted.
 
 ## 23. Mailbox key

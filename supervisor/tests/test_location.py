@@ -246,7 +246,8 @@ class LocationTest(test_app_api.AppTest):
     # -- the apps' API ------------------------------------------------------------------------------------------------
     def test_app_reports_reads_and_forgets(self):
         self.assertEqual(self.get("/app/v1/location"),
-                         {"last": None, "instances": [], "days": location.DAYS, "places": [], "background": None})
+                         {"last": None, "instances": [], "days": location.DAYS, "places": [], "background": None,
+                          "car": None, "car_waiting": False})
         r = self.api("/app/v1/location", "POST", report())
         self.assertEqual(r.status, 200, r.body)
         got = json.loads(r.body)
@@ -274,6 +275,35 @@ class LocationTest(test_app_api.AppTest):
             got = self.get("/app/v1/location")
             self.assertEqual(json.loads(r.body), got)
             self.assertEqual((got["background"]["state"], got["background"]["device"]), (state, "iphone-app"))
+
+    def test_app_car_route_requires_an_ios_pairing_and_exactly_an_offset_time(self):
+        path = "/app/v1/location/car"
+        at = iso()
+        for data in ({}, {"at": at, "extra": 1}, {"at": "bad"}, {"at": "2026-12-31T12:00:00"},
+                     {"at": None}, {"at": iso(timedelta(minutes=6))}, []):
+            with self.subTest(data=data):
+                self.error(self.api(path, "POST", data), 400, "bad_request")
+        self.error(self.api(path, "POST", {"at": at}, bearer=False), 401, "unpaired")
+        mac, secret = self.pair_app("mac-app", platform="macos")
+        self.error(self.api(path, "POST", {"at": at}, bearer=f"Bearer {mac}.{secret}"), 400, "bad_request")
+        self.assertIsNone(self.get("/app/v1/location")["car"])
+
+    def test_app_car_route_keeps_the_connection_even_if_firing_fails(self):
+        path = "/app/v1/location/car"
+        at = iso()
+        with mock.patch("supervisor.reminders.in_car", side_effect=RuntimeError("test failure")) as fire:
+            result = self.api(path, "POST", {"at": at})
+            repeated = self.api(path, "POST", {"at": at})
+        self.assertEqual(result.status, 200, result.body)
+        self.assertEqual(repeated.status, 200, repeated.body)
+        fire.assert_called_once()
+        self.assertEqual(fire.call_args.args[0], datetime.fromisoformat(at))
+        state = self.get("/app/v1/location")
+        self.assertEqual(json.loads(result.body), state)
+        self.assertEqual(state["car"], {"at": at, "device": "iphone-app"})
+        self.assertTrue(any("car reminders not checked" in line for line in self.logged))
+        self.api(path, "POST", {"at": iso(-timedelta(minutes=1))})
+        self.assertEqual(self.get("/app/v1/location"), state)
 
     def test_a_mac_report_is_the_macs_position_never_his(self):
         """2026-12-04: the Mac app shares its location too, and a Mac can sit at home while he is out. Review finding: a

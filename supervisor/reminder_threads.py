@@ -76,7 +76,7 @@ def _tell(name: str, row: dict, cid: str) -> None:
     title = row["title"]
     at = datetime.fromisoformat(row["fired_for"]).astimezone()
     text = reminders._instance_note(row, threaded=row["notify_operator"])
-    if row["notify_operator"]:
+    if row["notify_operator"] and not (row.get("moment") == "car" and reminders._moment_firing(row)):
         text += ("\n\nDo your part first with the tools you have. "
                  f"Read the thread with read_thread(id='{cid}'), then send_message(to='operator', conversation='{cid}') "
                  "only when you add something he needs: what you found or prepared, or what only he can do. "

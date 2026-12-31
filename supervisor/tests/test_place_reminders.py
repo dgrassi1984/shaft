@@ -1,8 +1,8 @@
-"""Place reminders: an instance's reminder (or note to itself) that fires when the operator's iPhone reports him
-arriving inside a circle, only while that instance may see his location."""
+"""Arrival, departure and car reminders fire for the instance while it has location access."""
 from __future__ import annotations
 
 import io
+import json
 import threading
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta
@@ -41,9 +41,9 @@ class PlaceRemindersTest(test_app_api.AppTest):
     def offered(self) -> set[str]:
         return {s["function"]["name"] for s in self.broker.tool_specs()}
 
-    def make(self, **kw) -> dict:
+    def make(self, tool="reminder_on_arrival", **kw) -> dict:
         args = {"title": "Buy milk", "place": "the shop", **SHOP, **kw}
-        r = self.broker.call("reminder_on_arrival", args)
+        r = self.broker.call(tool, args)
         self.assertTrue(r["ok"], r)
         return reminders.listing(INSTANCE)[0]
 
@@ -53,13 +53,20 @@ class PlaceRemindersTest(test_app_api.AppTest):
 
     # -- the switches ----------------------------------------------------------------------------------------------
     def test_offered_only_with_reminders_and_location_both_on(self):
-        self.on(reminders_on=True, location_on=False)
-        self.assertNotIn("reminder_on_arrival", self.offered())
-        r = self.broker.call("reminder_on_arrival", {"title": "x", "place": "y", **SHOP})
-        self.assertFalse(r["ok"])
-        self.assertIn("location", r["error"])
-        self.on()
-        self.assertIn("reminder_on_arrival", self.offered())
+        for reminders_on, location_on in ((True, False), (False, True), (True, True)):
+            self.on(reminders_on, location_on)
+            self.broker.counts.clear()
+            for tool in broker.LOCATION_REMINDER_TOOLS:
+                with self.subTest(tool=tool, reminders_on=reminders_on, location_on=location_on):
+                    enabled = reminders_on and location_on
+                    self.assertEqual(tool in self.offered(), enabled)
+                    if not enabled:
+                        args = {"title": "x"}
+                        if tool in broker.PLACE_REMINDER_TOOLS:
+                            args.update(place="the shop", **SHOP)
+                        result = self.broker.call(tool, args)
+                        self.assertFalse(result["ok"])
+                        self.assertIn("location" if reminders_on else "switched on", result["error"])
 
     def test_checks_the_circle(self):
         self.on()
@@ -112,6 +119,14 @@ class PlaceRemindersTest(test_app_api.AppTest):
             self.assertEqual("cannot detect arrivals now" in replay._reminder_on_arrival("x", "the shop", **SHOP),
                              warning)
             self.assertEqual("cannot detect arrivals now" in replay._reminder_list(), warning)
+        left = replay.call("reminder_on_leaving", {"title": "x", "place": "the shop", **SHOP})
+        car = replay.call("reminder_in_car", {"title": "x", "for_operator": False})
+        self.assertTrue(left["ok"], left)
+        self.assertTrue(car["ok"], car)
+        self.assertIn("fires when he leaves the shop", left["result"])
+        self.assertIn("cannot detect departures", left["result"])
+        self.assertIn("fires when he gets in the car", car["result"])
+        self.assertIn("In the car", car["result"])
         self.assertEqual(len(reminders.listing(INSTANCE)), 1)
 
     # -- firing --------------------------------------------------------------------------------------------------------
@@ -239,6 +254,127 @@ class PlaceRemindersTest(test_app_api.AppTest):
                                              {"title": f"x{i}", "place": "p", **SHOP})["ok"])
         r = self.broker.call("reminder_create", {"title": "y", "due_at": now_iso(timedelta(hours=1))})
         self.assertFalse(r["ok"])
+
+    def test_departure_when_he_is_already_there(self):
+        self.on()
+        self.report(NEAR, at=now_iso(-timedelta(minutes=2)))
+        made = datetime.now().astimezone() - timedelta(minutes=1)
+        with mock.patch.object(reminders, "_now", return_value=made):
+            row = self.make("reminder_on_leaving")
+        self.assertEqual(row["moment"], "leave")
+        self.assertEqual([p["moment"] for p in reminders.places()], ["leave"])
+        self.report(NEAR, kind="moved")
+        self.report(NEAR, kind="left", platform="macos")
+        self.report(NEAR, kind="left", at=now_iso(-timedelta(minutes=2)))
+        self.assertIsNone(reminders.get(row["id"])["fired_for"])
+        self.shaft("location", INSTANCE, "off")
+        self.report(NEAR, kind="left")
+        self.assertIsNone(reminders.get(row["id"])["fired_for"])
+        self.shaft("location", INSTANCE, "on")
+        event = self.report(NEAR, kind="left")
+        fired = reminders.get(row["id"])
+        self.assertEqual(fired["arrived_at"], event["at"])
+        self.assertEqual(fired["due_at"], fired["fired_for"])
+        self.assertIn("he left the shop", reminders._instance_note(fired))
+        self.report(FAR, kind="left")
+        webpush.notify.assert_called_once()
+        self.assertEqual(reminders.places(), [])
+
+    def test_departure_waits_to_see_him_there_then_a_distant_fix_can_confirm_he_left(self):
+        self.on()
+        made = datetime.now().astimezone() - reminders.ARRIVAL_FRESH - timedelta(minutes=2)
+        with mock.patch.object(reminders, "_now", return_value=made):
+            row = self.make("reminder_on_leaving", for_operator=False)
+        self.report(FAR, kind="left")
+        self.report(NEAR, kind="left")
+        self.report(NEAR, platform="macos")
+        self.report(NEAR, at=now_iso(-reminders.ARRIVAL_FRESH - timedelta(minutes=1)))
+        self.report(FAR, kind="left")
+        self.assertIsNone(reminders.get(row["id"])["fired_for"])
+        self.report(NEAR, at=now_iso(-timedelta(minutes=1)))
+        self.report(FAR, kind="left", at=now_iso(-timedelta(minutes=2)))
+        self.report(FAR, kind="left", accuracy=4000.0)
+        self.assertIsNone(reminders.get(row["id"])["fired_for"])
+        self.report(FAR, kind="left")
+        self.assertIn("Your note to yourself", reminders._instance_note(reminders.get(row["id"])))
+        webpush.notify.assert_not_called()
+        log = (self.sup / "broker.log").read_text()
+        self.assertIn("reminder_on_leaving", log)
+        self.assertNotIn(str(SHOP["latitude"]), log)
+        self.assertNotIn("the shop", log)
+
+    def test_car_connection_only_fires_waiting_reminders_made_before_it(self):
+        self.on()
+        at = datetime.now().astimezone()
+        with mock.patch.object(reminders, "_now", return_value=at - timedelta(seconds=2)):
+            result = self.broker.call("reminder_in_car", {"title": "Bring a bag"})
+            before = reminders.listing(INSTANCE)[0]
+        self.assertIn("Settings › Location › In the car", result["result"])
+        with mock.patch.object(reminders, "_now", return_value=at + timedelta(seconds=1)):
+            result = self.broker.call("reminder_in_car", {"title": "Check the route", "for_operator": False})
+            after = next(r for r in reminders.listing(INSTANCE) if r["id"] != before["id"])
+        self.assertIsNone(before["place"])
+        self.assertIsNone(before["due_at"])
+        self.assertEqual(before["moment"], "car")
+        self.assertEqual(reminders.places(), [])
+        self.assertTrue(reminders.car_waiting())
+        self.shaft("location", INSTANCE, "off")
+        self.assertFalse(reminders.car_waiting())
+        self.assertEqual(reminders.in_car(at, now=at), [])
+        self.shaft("location", INSTANCE, "on")
+        self.assertEqual(reminders.in_car(at, now=at + timedelta(minutes=11)), [])
+        path = "/app/v1/location/car"
+        for _ in range(2):
+            response = self.api(path, "POST", {"at": at.isoformat()})
+            self.assertEqual(response.status, 200, response.body)
+            self.assertTrue(json.loads(response.body)["car_waiting"])
+        self.assertEqual(reminders.in_car(at, now=at), [])
+        self.assertIsNone(reminders.get(after["id"])["fired_for"])
+        fired = reminders.get(before["id"])
+        self.assertEqual(fired["due_at"], fired["fired_for"])
+        self.assertEqual(fired["arrived_at"], at.isoformat())
+        note = reminders._instance_note(fired)
+        self.assertIn("got in the car", note)
+        self.assertIn("send_message", note)
+        self.assertIn("short notification", note)
+        webpush.notify.assert_called_once()
+        result = self.broker.call("reminder_in_car", {"title": "Check the directions"})
+        self.assertTrue(result["ok"], result)
+        self.assertNotIn("In the car", result["result"])
+
+    def test_new_moments_refuse_time_changes_while_waiting_and_reopen_waiting(self):
+        self.on()
+        made = datetime.now().astimezone() - timedelta(minutes=1)
+        with mock.patch.object(reminders, "_now", return_value=made):
+            leave = self.make("reminder_on_leaving")
+            result = self.broker.call("reminder_in_car", {"title": "Bring a bag"})
+            self.assertTrue(result["ok"], result)
+        car = next(r for r in reminders.listing(INSTANCE) if r["moment"] == "car")
+        for row, phrase in ((leave, "fires when he leaves the shop"), (car, "fires when he gets in the car")):
+            rid = row["id"]
+            self.assertIn(phrase, self.broker.call("reminder_list", {})["result"])
+            with self.assertRaisesRegex(reminders.Refused, phrase):
+                reminders.snooze(rid, by="operator", preset="1h")
+            with self.assertRaisesRegex(reminders.Refused, phrase):
+                reminders.update(rid, by="operator", due_at=now_iso(timedelta(hours=1)))
+            reminders.finish(rid, "done", by="operator")
+            again = reminders.reopen(rid, by="operator")
+            self.assertIsNone(again["due_at"])
+            self.assertIsNone(again["arrived_at"])
+        self.assertEqual(reminders.in_car(made + timedelta(seconds=1)), [])
+
+    def test_legacy_rows_have_no_moment_and_still_fire(self):
+        self.on()
+        arrival = self.make()
+        timed = reminders.create(INSTANCE, "Buy bread", now_iso(timedelta(hours=1)), by=INSTANCE)
+        with reminders._store(True) as rows:
+            for row in rows.values():
+                row.pop("moment")
+        self.assertEqual([p["moment"] for p in reminders.places()], ["arrive"])
+        self.assertIsNone(reminders.get(timed["id"])["moment"])
+        self.report(NEAR)
+        self.assertIsNotNone(reminders.get(arrival["id"])["fired_for"])
+        self.assertIsNone(reminders.get(timed["id"])["fired_for"])
 
     def test_thread_note_for_a_place_names_it(self):
         self.on()
