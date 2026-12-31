@@ -269,6 +269,8 @@ final class VoiceSessionEndToEndTests: XCTestCase {
                                              log: log)
         defer { Task { await session.end() } }
         try await wait(40, "the answer to be spoken") { log.first("start The garden gate is open.") != nil }
+        // Its second sentence can be queued after the first has started (seen missing in a full run, 2026-12-31).
+        try await wait(15, "the rest of the answer") { log.first("queue The lantern is beside the door.") != nil }
 
         let queued = log.all.map(\.what).filter { $0.hasPrefix("queue ") }
         XCTAssertEqual(queued, ["queue The garden gate is open.", "queue The lantern is beside the door."],
