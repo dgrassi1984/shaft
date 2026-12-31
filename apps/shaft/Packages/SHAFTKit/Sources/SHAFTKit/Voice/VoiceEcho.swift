@@ -83,6 +83,10 @@ struct SpokenTimeline: Sendable {
         /// The one word outside is its own, misheard (`isMisheard`).
         var misheard = false
 
+        /// The words outside sound like the ones due there, also first or last, or more than one: its own voice, or you
+        /// saying nearly the same with it. Words alone do not tell which.
+        var isAlike = false
+
         /// Its own voice: every word matched, but for one misheard.
         var isEcho: Bool { matched > 0 && !endsInCommand && (matched == words || misheard) }
     }
@@ -242,14 +246,32 @@ struct SpokenTimeline: Sendable {
         match.others.reverse()
         match.otherIndices.reverse()
         let names = SpokenValues.names(in: text)
-        let isYours = heard.indices.map { names[$0] || Self.isYoursAlways(heard[$0]) }
+        let isYours = heard.indices.map {
+            names[$0] || Self.isYoursAlways(heard[$0]) || Self.halfOfDay(heard, $0) != nil
+        }
         // Not where the words around it are also played one right after the other: it may have been added between them.
         if match.otherIndices.count == 1, let word = match.otherIndices.first, !isYours[word], word > 0, word < heard.count - 1,
            !played.indices.dropLast().contains(where: { canBe(word - 1, played[$0]) && canBe(word + 1, played[$0 + 1]) }) {
             match.misheard = Self.isMisheard(heard[word], as: played, after: pairs[word - 1], before: pairs[word + 1]) {
-                played[$0].isHeard(in: moment(word))
+                $0.isHeard(in: moment(word))
             }
         }
+        match.isAlike = match.matched > 0 && !match.others.isEmpty && !match.isEcho
+            && !match.otherIndices.contains { isYours[$0] }
+            && Self.runs(match.otherIndices).allSatisfy { run in
+                // A word played twice then ("il") may be either: what was due is looked for next to both.
+                func places(_ word: Int) -> [Int?] {
+                    pairs[word] == nil ? [nil] : played.indices.filter { canBe(word, played[$0]) }
+                }
+                let due = places(run.lowerBound - 1).flatMap { after in
+                    places(run.upperBound + 1).flatMap { Self.due(after: after, before: $0, of: played.count) }
+                }
+                return due.contains { due in
+                    Self.areMisheard(heard[run].joined(), as: played[due]) {
+                        $0.isHeard(in: min(moment(run.lowerBound).lowerBound, moment(run.upperBound).lowerBound)...moment(run.upperBound).upperBound)
+                    }
+                }
+            }
         var run = 0, last = -2
         for index in match.otherIndices {
             run = index == last + 1 ? run + 1 : 1
@@ -285,13 +307,41 @@ struct SpokenTimeline: Sendable {
     /// With nothing of its own after it, it is yours: a correction comes last. So it is where nothing was due, and where a
     /// word that changes what is said is heard or due (`isYoursAlways`: "martedì" over "mercoledì").
     private static func isMisheard(_ word: String, as played: [Played], after: Int?, before: Int?,
-                                   inTime: (_ played: Int) -> Bool) -> Bool {
+                                   inTime: (Played) -> Bool) -> Bool {
         guard let after, let before, before - after > 1 else { return false }
-        let due = after + 1..<before, own = played[due].map(\.text).joined()
+        return areMisheard(word, as: played[after + 1..<before], inTime: inTime)
+    }
+
+    /// `word` (or a few, joined) sounds like `due`, played then, and nothing there changes what is said.
+    private static func areMisheard(_ word: String, as due: ArraySlice<Played>, inTime: (Played) -> Bool) -> Bool {
+        let own = due.map(\.text).joined()
         // Only its beginning differs: "impossibile" over "possibile".
         guard !word.hasSuffix(own), !own.hasSuffix(word) else { return false }
-        return !played[due].contains(where: \.isValue) && due.allSatisfy(inTime)
+        return !due.contains(where: \.isValue) && due.allSatisfy(inTime)
             && areAlike(letters([word]), letters([own]))
+    }
+
+    /// `word` is `other`, or `other` heard a little otherwise; never one that is surely yours.
+    static func isSame(_ word: String, _ other: String) -> Bool {
+        word == other || !isYoursAlways(word) && areAlike(letters([word]), letters([other]))
+    }
+
+    /// The words due between two matched ones; one to three of them next to the only one there is.
+    private static func due(after: Int?, before: Int?, of count: Int) -> [Range<Int>] {
+        switch (after, before) {
+        case (let after?, let before?): before - after > 1 ? [after + 1..<before] : []
+        case (let after?, nil): (1...3).map { after + 1..<after + 1 + $0 }.filter { $0.upperBound <= count }
+        case (nil, let before?): (1...3).map { before - $0..<before }.filter { $0.lowerBound >= 0 }
+        case (nil, nil): []
+        }
+    }
+
+    /// `indices`, in order, as runs of consecutive ones.
+    private static func runs(_ indices: [Int]) -> [ClosedRange<Int>] {
+        indices.reduce(into: []) { runs, index in
+            if let last = runs.last, last.upperBound + 1 == index { runs[runs.count - 1] = last.lowerBound...index }
+            else { runs.append(index...index) }
+        }
     }
 
     private static func isYoursAlways(_ word: String) -> Bool {
@@ -310,7 +360,9 @@ struct SpokenTimeline: Sendable {
     private static func halfOfDay(_ heard: [String], _ index: Int) -> String? {
         let first = heard[index] == "m" ? index - 1 : index
         guard first > 0, first + 1 < heard.count, ["a", "p"].contains(heard[first]), heard[first + 1] == "m",
-              SpokenValues.isValue(heard[first - 1]) else { return nil }       // not "andiamo a m…"
+              heard[first - 1].contains(where: \.isNumber) || SpokenValues.isNumber(heard[first - 1]) else {
+            return nil                                                       // not "andiamo a m…", nor "domani a m…"
+        }
         return heard[first] + "m"
     }
 
