@@ -59,4 +59,22 @@ struct TextChangesTests {
         let changes = TextChanges(from: "the green gate", to: "the red gate")
         #expect(changes.moved(8) == 7 && changes.moved(10) == 8)
     }
+
+    /// A paragraph is one line: with words changed before and after the caret, it stays by its own.
+    @Test func betweenTwoChangesInALineItStays() {
+        #expect(after("cat", "red the cat green\n", "orange the cat blue\n") == "cat blue\n")
+    }
+
+    @Test func neverWithinACharacter() {
+        #expect(TextChanges(from: "a12b", to: "a\u{1F600}b").moved(2) == 1)
+        #expect(TextChanges(from: "a12b", to: "a\r\nb").moved(2) == 1)
+    }
+
+    /// Everything rewritten in a long document: told as one change rather than compared for minutes.
+    @Test func aLongRewriteDoesNotTakeLong() {
+        let old = String(repeating: "a\n", count: 100_000), new = String(repeating: "b\n", count: 100_000)
+        let began = ContinuousClock.now
+        #expect(applied(old, new) == new)
+        #expect(ContinuousClock.now - began < .seconds(5))
+    }
 }

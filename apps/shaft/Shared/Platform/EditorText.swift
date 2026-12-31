@@ -29,7 +29,8 @@ final class EditorText {
         let storage = view.textStorage
         view.inputDelegate?.textWillChange(view)
         #endif
-        let changes = TextChanges(from: read, to: text)
+        // From its own text: an accent may be written in two ways that compare as equal.
+        let changes = TextChanges(from: storage.string, to: text)
         let selected = view.selectedRange
         let start = changes.moved(selected.location), end = changes.moved(selected.upperBound)
         let before = caret(in: view)

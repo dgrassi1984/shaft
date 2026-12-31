@@ -98,4 +98,11 @@ struct EditorTextTests {
         try await sheet.settle()
         #expect(abs(place() - before) < 2)
     }
+
+    /// The two ways to write an accent compare as equal and are not as long: the places are those of the field's own text.
+    @Test func anAccentWrittenTheOtherWay() async throws {
+        let sheet = try await Sheet("caf\u{e9}\n", caretAfter: "caf")
+        #expect(sheet.editor.replace("cafe\u{301}\n", with: "cafe\u{301}\nnext\n") == true)
+        #expect(sheet.view.string == "cafe\u{301}\nnext\n")
+    }
 }
