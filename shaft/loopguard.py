@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from . import surprises
+from . import images, surprises
 from .notices import LOOP_NOTE
 from .tools import STATE_CHANGING
 
@@ -117,7 +117,13 @@ def same_result(before: str | None, now: str) -> bool:
 
 def target(tool: str, args: dict) -> str:
     if "path" in args:
-        return posixpath.normpath(str(args["path"]))
+        path = posixpath.normpath(str(args["path"]))
+        if tool in {"view_image", "describe_image"} and args.get("zone") is not None:
+            try:
+                return images.named(path, images.validate_zone(args["zone"]))
+            except ValueError:
+                pass  # An invalid zone is a failed look at this path.
+        return path
     if "url" in args:
         try:
             url = urlsplit(str(args["url"]))

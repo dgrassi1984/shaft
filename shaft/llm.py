@@ -174,6 +174,14 @@ class Client:
               on_content=None, on_reasoning=None, on_progress=None, think=True, on_tool_text=None,
               reasoning_effort="", stopped="", fresh=False) -> Reply:
         body = {"model": self.model, "messages": images.for_model(messages), "max_tokens": max_tokens}
+        if not self.broker_token:
+            for message in body["messages"]:
+                if isinstance(message.get("content"), list):
+                    message["content"] = [
+                        {"type": "text", "text": "[The image zone needs the SHAFT model proxy. "
+                                                 "Use describe_image with zone.]"}
+                        if isinstance(part, dict) and "shaft_zone" in part else part
+                        for part in message["content"]]
         if self.presence_penalty:   # Qwen's advice for quantized models: curbs endless repetition
             body["presence_penalty"] = self.presence_penalty
         # Bonsai's template settings (my local server, or a self-hosted one through the broker); for an OpenRouter
