@@ -878,7 +878,7 @@ def _place_said(thread: dict) -> str:
     if place["how"] == "removed":
         sides = [f"{word} {line(place[k])}" for word, k in (("after", "before"), ("before", "after")) if place[k]]
         return f"That text was removed since. It was {' and '.join(sides)}."
-    return ("That text changed or moved since. Its place is only approximate, near "
+    return ("That text or the text around it changed since. Its place is only approximate, near "
             f"{line(place['exact'])}: check it before you rely on it.")
 
 

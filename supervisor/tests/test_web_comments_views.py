@@ -287,8 +287,8 @@ class CommentViewsTest(unittest.TestCase):
         cases = [
             ("rewritten", "This text changed. In its place there is now:", "new words here"),
             ("removed", "This text was removed. It was next to:", "paragraph after the cut"),
-            ("near", "This text changed or moved. Approximate place:", "neighbouring paragraph"),
-            ("future-kind", "This text changed or moved. Approximate place:", "unknown how falls back to near"),
+            ("near", "This text or the text around it changed. Approximate place:", "neighbouring paragraph"),
+            ("future-kind", "This text or the text around it changed. Approximate place:", "unknown how falls back to near"),
         ]
         for how, note, now in cases:
             with self.subTest(how=how):
@@ -296,7 +296,7 @@ class CommentViewsTest(unittest.TestCase):
                 t["place"] = {"how": how, "exact": now, "prefix": "", "suffix": "", "start": 0}
                 out = str(threads_list("ada", "plan.md", "new", [t]))
                 self.assertIn("<q>quoted line</q>", out)
-                near = ' data-near="This text changed or moved. Approximate place:"' if how == "rewritten" else ""
+                near = ' data-near="This text or the text around it changed. Approximate place:"' if how == "rewritten" else ""
                 self.assertIn(f'<p class="dim place-note"{near}>{note}</p><q class="place-quote">{now}</q>', out)
                 self.assertNotIn("data-detached-note", out)
                 self.assertNotIn("the document changed since this comment", out)
@@ -305,7 +305,7 @@ class CommentViewsTest(unittest.TestCase):
         same["place"] = {"how": "same", "exact": "quoted line", "prefix": "pre", "suffix": "suf", "start": 4}
         same_moved = str(threads_list("ada", "plan.md", "new", [same]))
         self.assertIn("<q>quoted line</q>", same_moved)
-        self.assertIn('<p class="dim place-note" hidden data-near="This text changed or moved. Approximate place:"></p>',
+        self.assertIn('<p class="dim place-note" hidden data-near="This text or the text around it changed. Approximate place:"></p>',
                       same_moved)
         self.assertNotIn("place-quote", same_moved)
         self.assertNotIn("data-detached-note", same_moved)

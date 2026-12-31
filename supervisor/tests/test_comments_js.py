@@ -633,7 +633,7 @@ const tResolved = makeText("resolved passage text");
 const p7 = makeEl("P", { children: [tResolved] });
 const md = makeEl("DIV", { className: "docmd", children: [p1, p2, p3, p4, p5, p6, p7] });
 
-const nearLabel = "This text changed or moved. Approximate place:";
+const nearLabel = "This text or the text around it changed. Approximate place:";
 const rewrittenLabel = "This text changed. In its place there is now:";
 function makeArticle(id, { secondQuote = null, noteText = null, canBeNear = false, legacyDetached = false } = {}) {
   const children = [makeEl("Q", { textContent: "orig " + id })];
