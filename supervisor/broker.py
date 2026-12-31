@@ -5930,7 +5930,7 @@ class Broker:
             last = [r for r in location.reports(self.as_of) if r.get("source") != "mac"][-1:]
         except (OSError, RuntimeError, ValueError, KeyError, TypeError):
             return ""
-        if last and last[0]["kind"] != "left" and reminders.inside(last[0], circle):
+        if last and reminders.puts_him_in(last[0], circle):
             return (" His last report puts him there already: it fires only when he comes back after leaving.")
         return ""
 
@@ -8217,6 +8217,8 @@ class ReplayBroker(Broker):
             raise reminders.Refused(f"reminder {row['id']} "
                                     f"{reminders._moment_text(row, hidden=self._moment_hidden(row))}: "
                                     "cancel it and set a timed one instead")
+        if due_at and reminders._moment(row) and not row["notify_operator"]:
+            raise reminders.Refused(reminders.OWN_NOTE_TIME.format(row["id"]))
         if due_at is not None:
             row = {**row, "fire_at": reminders._due_stamp(due_at, timezone or None, self.as_of.astimezone())}
         self._tag("simulated: not saved")

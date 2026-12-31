@@ -60,6 +60,8 @@ CAR_FRESH = timedelta(minutes=10)
 WAKE_GAP = timedelta(minutes=30)        # an instance's own notes: one wake per same moment in this long
 WAKES_A_DAY = 10                        # and this many in any 24 hours, over all its moments
 GROUPED_PUSH_CHARS = 600
+OWN_NOTE_TIME = ("reminder {} is your own note for a moment and takes no time: complete it, or set a new one for the "
+                 "next moment")
 
 
 class Refused(ValueError):
@@ -249,7 +251,7 @@ def _create(instance, title, due_at, *, body, tz=None, by, source, at_place, not
                                         for r in rows.values()) >= ACTIVE_PER_INSTANCE:
             raise Refused(f"{instance} has {ACTIVE_PER_INSTANCE} active reminders already: complete or cancel some")
         if event:
-            _wait_again(row, now)
+            _wait_again(row, now, rows)
         rows[row["id"]] = row
         _prune(rows, now)
     _audit(row, "create", by)
@@ -327,7 +329,7 @@ def counts(instance: str | None = None) -> dict:
 
 
 def _change(rid: str, by: str, instance: str | None, expect_rev: int | None, op: str, note: str, apply) -> dict:
-    """Apply `apply(row, now)` to one reminder under the lock. An instance (`instance` given) changes only its own."""
+    """Apply `apply(row, now, rows)` to one reminder under the lock. An instance (`instance` given) changes only its own."""
     now = _now()
     with _store(True) as rows:
         row = rows.get(str(rid or "").strip())
@@ -335,7 +337,7 @@ def _change(rid: str, by: str, instance: str | None, expect_rev: int | None, op:
             raise Refused(f"no reminder {str(rid)[:40]!r}" + (" of yours" if instance is not None else ""))
         if expect_rev is not None and int(expect_rev) != row["rev"]:
             raise Refused(f"reminder {row['id']} changed meanwhile (now at revision {row['rev']}): reload it")
-        apply(row, now)
+        apply(row, now, rows)
         row["rev"] += 1
         row["updated_at"] = now.isoformat(timespec="seconds")
         saved = dict(row)
@@ -357,7 +359,7 @@ def update(rid: str, *, by: str, instance: str | None = None, expect_rev: int | 
     if title is None and body is None and due_at is None:
         raise Refused("nothing to change: give title, body or due_at")
 
-    def apply(row, now):
+    def apply(row, now, rows):
         _active(row)
         if instance is not None and row["created_by"] == "operator":
             raise Refused("the operator made this reminder: only he changes it")
@@ -365,6 +367,8 @@ def update(rid: str, *, by: str, instance: str | None = None, expect_rev: int | 
             hidden = instance is not None and not core.location_enabled(instance)
             raise Refused(f"reminder {row['id']} {_moment_text(row, hidden=hidden)}: "
                           "cancel it and set a timed one instead")
+        if due_at and _moment(row) and not row["notify_operator"]:    # a way round the wake limit
+            raise Refused(OWN_NOTE_TIME.format(row["id"]))
         if title is not None:
             row["title"] = _text(title, "title", TITLE_CHARS, True)
         if body is not None:
@@ -378,7 +382,7 @@ def update(rid: str, *, by: str, instance: str | None = None, expect_rev: int | 
                 row.update(fired_for=None, told_for=None, delivered_for=None, pushed_for=None, pushed_at=None,
                            push_claimed_at=None, push_claimed_for=None)
                 if _moment(row):
-                    _wait_again(row, now)
+                    _wait_again(row, now, rows)
     return _change(rid, by, instance, expect_rev, "update", "", apply)
 
 
@@ -406,7 +410,7 @@ def snooze(rid: str, *, by: str, until=None, preset: str | None = None, tz: str 
            instance: str | None = None, expect_rev: int | None = None, fired_for: str | None = None) -> dict:
     """Fire again at `until` or use 15m, 1h, 3h, 3d, 1w, tomorrow, evening, saturday, or monday.
     The 3d and 1w presets keep the current local time. An undated reminder gets the new time as its due time."""
-    def apply(row, now):
+    def apply(row, now, rows):
         _active(row)
         _same_firing(row, fired_for)
         if instance is not None and row["created_by"] == "operator":
@@ -445,7 +449,7 @@ def finish(rid: str, status: str, *, by: str, note: str = "", instance: str | No
         raise Refused("status must be done or cancelled")
     note = _text(note, "note", REASON_CHARS, required=instance is not None)
 
-    def apply(row, now):
+    def apply(row, now, rows):
         _active(row)
         _same_firing(row, fired_for)
         if instance is not None and row["created_by"] == "operator":
@@ -465,7 +469,7 @@ def _same_firing(row: dict, fired_for: str | None) -> None:
 
 def reopen(rid: str, *, by: str, expect_rev: int | None = None) -> dict:
     """The operator's undo of Done/Cancel: open again; one past its time fires again at once."""
-    def apply(row, now):
+    def apply(row, now, rows):
         if row["status"] in ACTIVE:
             raise Refused(f"reminder {row['id']} is {row['status']} already")
         # fired_for too: one past its time fires again at once, as this promises
@@ -473,7 +477,7 @@ def reopen(rid: str, *, by: str, expect_rev: int | None = None) -> dict:
                    fired_for=None, told_for=None, delivered_for=None, pushed_for=None, pushed_at=None,
                    push_claimed_at=None, push_claimed_for=None)
         if _moment(row) and row.get("moment_for", "") is not None:   # one moved to a time keeps that time
-            _wait_again(row, now)
+            _wait_again(row, now, rows)
     return _change(rid, by, None, expect_rev, "reopen", "", apply)
 
 
@@ -648,8 +652,8 @@ def _instance_note(row: dict, *, threaded: bool = False) -> str:
     elif not row["notify_operator"] and _moment(row):
         lines.append("Tell him only if it helps him now.")
     if row["created_by"] != "operator":
-        lines.append("Use reminder_complete when it is done, reminder_update to change its time, "
-                     "or reminder_cancel if it is no longer needed.")
+        move = "reminder_update to change its time, " if row["notify_operator"] or not _moment(row) else ""
+        lines.append(f"Use reminder_complete when it is done, {move}or reminder_cancel if it is no longer needed.")
     return "\n\n".join(lines)
 
 
@@ -748,16 +752,16 @@ def _moment_firing(row: dict) -> bool:
                 and row["status"] != "snoozed")
 
 
-def _wait_again(row: dict, now: datetime) -> None:
+def _wait_again(row: dict, now: datetime, rows: dict) -> None:
     moment = _moment(row)
     row.update(due_at=None, arrived_at=None)
     row.pop("moment_for", None)
     if moment == "arrive":
-        row["wait_leave"] = there_now(row["place"])
+        row["wait_leave"] = there_now(row["place"], rows)
     elif moment == "leave":
-        row["wait_there"] = not there_now(row["place"])
-    if moment != "arrive":  # a queued report from before this wait cannot fire it
-        row["waiting_since"] = now.isoformat()
+        row["wait_there"] = not there_now(row["place"], rows)
+    # A queued report from before this wait cannot fire it. A fix's time has whole seconds: an arrival may share one.
+    row["waiting_since"] = now.isoformat(timespec="seconds" if moment == "arrive" else "auto")
 
 
 def distance_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -811,15 +815,15 @@ def _was_inside(report: dict, circle: dict, crossed: dict | None) -> bool:
 
 
 def _went_out(report: dict, circle: dict, crossed: dict | None) -> bool:
-    """He is out of the circle. Leaving one circle, or ending a visit, does not take him out of a larger one around it:
-    that one's own edge, or a fix beyond it, does."""
+    """He is out of the circle. Leaving one circle does not take him out of a larger one around it, nor does ending a
+    visit out of one wider than DEFAULT_RADIUS_M: that one's own edge, or a fix beyond it, does."""
     if outside(report, circle):
         return True
     if report.get("kind") != "left":
         return False
     if crossed:
         return _within(circle, crossed)
-    return inside(report, circle) and circle["radius_m"] <= max(_off(report, circle)[1], DEFAULT_RADIUS_M)
+    return inside(report, circle) and circle["radius_m"] <= DEFAULT_RADIUS_M
 
 
 def _same_moment(row: dict, other: dict) -> bool:
@@ -846,7 +850,15 @@ def _may_wake(row: dict, before: list[tuple[dict, datetime]], fired: list[dict],
         now - at < WAKE_GAP and _same_moment(row, r) for r, at in mine)
 
 
-def there_now(circle: dict) -> bool:
+def puts_him_in(report: dict, circle: dict, rows: dict | None = None) -> bool:
+    """An iPhone report, his last one, that has him in the circle. `rows`: the store's, when its lock is held."""
+    if rows is None:
+        with _store() as rows:
+            return puts_him_in(report, circle, rows)
+    return report["kind"] != "left" and _was_inside(report, circle, _crossed(report, rows))
+
+
+def there_now(circle: dict, rows: dict) -> bool:
     """His last iPhone report puts him inside the circle (and is not a departure): a place reminder made now fires
     only after he has left and come back."""
     from . import location
@@ -854,7 +866,7 @@ def there_now(circle: dict) -> bool:
         last = [r for r in location.reports() if r.get("source") != "mac"][-1:]
     except (OSError, RuntimeError, ValueError, KeyError, TypeError):
         return False
-    return bool(last) and last[0]["kind"] != "left" and inside(last[0], circle)
+    return bool(last) and puts_him_in(last[0], circle, rows)
 
 
 def arrived(report: dict, now: datetime | None = None) -> list[str]:
@@ -924,7 +936,8 @@ def _fire_moment(at: datetime, now: datetime, report: dict | None = None) -> lis
                             continue
                     elif row.get("wait_leave"):
                         if _went_out(report, circle, crossed):
-                            row["wait_leave"], changed = False, True
+                            row.update(wait_leave=False, waiting_since=at.isoformat())
+                            changed = True
                         continue
                     elif left or not _was_inside(report, circle, crossed):
                         continue
@@ -933,7 +946,7 @@ def _fire_moment(at: datetime, now: datetime, report: dict | None = None) -> lis
                         if moment == "leave":           # this time is missed: it waits for the next one
                             row.update(wait_there=True, waiting_since=at.isoformat())
                         elif moment == "arrive":
-                            row["wait_leave"] = True
+                            row.update(wait_leave=True, waiting_since=at.isoformat())
                         changed = True
                         core.log(f"reminders: {rid} not fired for {row['instance']}: past its wake limit, waits on")
                         continue

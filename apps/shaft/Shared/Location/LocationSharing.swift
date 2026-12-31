@@ -138,20 +138,20 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         guard let client, client === pairedClient(), isEnabled, !deletionPending else { return }
         pendingCar = at
         defaults.set(at, forKey: preferenceKey(client) + ".pendingCar")
-        for wait in [0.5, 3, 6, 10] {
-            retryPending()
-            try? await Task.sleep(for: .seconds(wait))
-            guard pendingCar == at, !Task.isCancelled else { return }
-        }
         keepTryingCar(at)
+        for _ in 0..<40 where pendingCar == at {     // iOS keeps the app running while the action does
+            guard (try? await Task.sleep(for: .seconds(0.5))) != nil else { return }
+        }
     }
 
     /// While the app runs, until it is sent or too old (`sendCar` drops it). Suspended, it goes on at the next wake.
+    /// A task of its own: iOS may cancel the action.
     private func keepTryingCar(_ at: Date) {
         Task { [weak self] in
+            var waits = [0.5, 3, 6, 10][...]
             while let self, pendingCar == at {
                 retryPending()
-                try? await Task.sleep(for: .seconds(30))
+                try? await Task.sleep(for: .seconds(waits.popFirst() ?? 30))
             }
         }
     }

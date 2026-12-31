@@ -3855,7 +3855,7 @@ first. A departure reminder first needs an inside fix other than `left`, which c
 It then fires on a `left` fix in or near the circle or any fix whose uncertainty lies entirely outside it.
 A `left` or `moved` fix equal to a stored circle (centre and radius) is that circle's own edge: leaving it leaves
 only the circles inside it, and entering it enters only the circles around it. The end of a visit does not leave a
-circle wider than 200 metres or the fix's accuracy. That circle's own edge, or a fix beyond it, does.
+circle wider than 200 metres. That circle's own edge, or a fix beyond it, does.
 A report observed before the last deletion returns `200` and is dropped.
 
 ### `POST /app/v1/location/background`

@@ -492,6 +492,66 @@ class PlaceRemindersTest(test_app_api.AppTest):
         due = reminders.get(row["id"])["due_at"]
         self.assertEqual(reminders.reopen(row["id"], by="operator")["due_at"], due)
 
+    def test_regression_its_own_note_cannot_be_moved_to_a_time(self):
+        """PR 683, second review: moved a minute ahead after each firing, one note woke it 20 more times uncounted."""
+        self.on()
+        self.clock()
+        row = self.note()
+        location.set_car(self.later(minutes=1), "phone")
+        self.assertNotIn("reminder_update", reminders._instance_note(reminders.get(row["id"])))
+        due = (self.t + timedelta(minutes=1)).isoformat(timespec="seconds")
+        r = self.broker.call("reminder_update", {"id": row["id"], "due_at": due})
+        self.assertFalse(r["ok"])
+        self.assertIn("takes no time", r["error"])
+        self.assertTrue(self.broker.call("reminder_update", {"id": row["id"], "title": "Check again"})["ok"])
+
+    def test_regression_made_after_entering_a_larger_circle_he_is_not_yet_in_the_small_one(self):
+        self.on()
+        self.clock()
+        outer = self.note("reminder_on_arrival", place="block", **SHOP, radius_m=200, for_operator=True)
+        self.later(minutes=1)
+        self.report(SHOP, kind="moved", at=self.t.isoformat(), accuracy=200.0)
+        self.assertTrue(self.fires(outer))
+        self.later(seconds=1)
+        leave = self.note("reminder_on_leaving", place="home", **SHOP, radius_m=100, for_operator=True)
+        arrive = self.note("reminder_on_arrival", place="home", **SHOP, radius_m=100, for_operator=True)
+        self.later(minutes=1)
+        self.report(SHOP, kind="left", at=self.t.isoformat(), accuracy=200.0)
+        self.assertFalse(self.fires(leave))
+        self.later(minutes=1)
+        self.report(SHOP, kind="moved", at=self.t.isoformat(), accuracy=100.0)
+        self.assertTrue(self.fires(arrive))
+        self.later(minutes=1)
+        self.report(SHOP, kind="left", at=self.t.isoformat(), accuracy=100.0)
+        self.assertTrue(self.fires(leave))
+
+    def test_regression_a_coarse_visit_end_does_not_leave_a_circle_over_200_m(self):
+        self.on()
+        self.clock()
+        self.report(SHOP, at=self.t.isoformat())
+        self.later(seconds=1)
+        rows = [self.note("reminder_on_leaving", place="x", **SHOP, radius_m=r, for_operator=True)
+                for r in (200, 300, 500)]
+        self.later(minutes=1)
+        location.record({"kind": "left", "at": self.t.isoformat(), "accuracy_m": 300.0, **NEAR,
+                         "arrived_at": (self.t - timedelta(minutes=30)).isoformat()}, "phone", "ios")
+        self.assertEqual([self.fires(r) for r in rows], [True, False, False])
+
+    def test_regression_a_late_fix_from_before_he_left_is_not_an_arrival(self):
+        self.on()
+        self.clock()
+        self.report(SHOP, at=self.t.isoformat())
+        self.later(seconds=1)
+        row = self.note("reminder_on_arrival", place="home", **SHOP, for_operator=True)
+        inside = self.later(minutes=1)
+        self.later(minutes=1)
+        self.report(SHOP, kind="left", at=self.t.isoformat())
+        self.report(SHOP, kind="moved", at=inside)
+        self.assertFalse(self.fires(row))
+        self.later(minutes=1)
+        self.report(SHOP, at=self.t.isoformat())
+        self.assertTrue(self.fires(row))
+
     def test_with_location_off_a_snoozed_reminder_since_done_does_not_show_its_moment(self):
         self.on()
         self.clock()

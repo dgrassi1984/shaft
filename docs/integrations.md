@@ -1115,7 +1115,7 @@ the next car connection. Each waits without a due time and fires once. Only the 
 note, and it fires only while that instance's location switch is on. With `for_operator` false, it wakes the
 instance with its own note. The instance may set one on its own and tell the operator when it helps. Its own notes
 wake it at most once in 30 minutes for the same place or the car, and 10 times in 24 hours. Past that, a note waits for
-the next time. The operator's reminders have no such limit.
+the next time, and none can be moved to a set time. The operator's reminders have no such limit.
 
 If its location switch is turned off after a reminder fired and before the instance was told, it is not told. While the
 switch is off, `reminder_list` shows neither the place nor when he was there. Waiting reminders count again once it is on.
