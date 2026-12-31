@@ -469,7 +469,7 @@ class FileCardTest(test_app_api.AppTest):
         self.assertEqual(self.marked(signed="1").status, 200)
         marked = outbox.get("wisp", self.draft["id"])["marked"]["name"]
         photo = self.photo()
-        outbox.update("wisp", photo["id"], state="returned")
+        outbox.update("wisp", photo["id"], state="declined")
         msg = EmailMessage()
         msg.set_content("Example")
         for name, data in (("renamed.pdf", MARKED), (marked, b"changed"), (marked, PDF), ("example.pdf", b"unknown")):
