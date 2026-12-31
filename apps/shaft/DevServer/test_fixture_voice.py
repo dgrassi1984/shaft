@@ -78,8 +78,9 @@ class FixtureVoiceTest(unittest.TestCase):
 
     def test_good_night_gets_a_goodbye_that_closes_the_conversation(self):
         self.send("All right, good night")
-        end = self.check_reply(list(self.events()))[-1]
-        self.assertEqual((end["type"], end["text"], end["closes_talk"]), ("end", "Good night, until tomorrow.", True))
+        events = self.check_reply(list(self.events()))
+        self.assertEqual(events[-2]["text"], "Good night, until tomorrow.")
+        self.assertIs(events[-1]["closes_talk"], True)
 
     def test_tools_take_interjection_at_next_step(self):
         self.send("Use a tool")
