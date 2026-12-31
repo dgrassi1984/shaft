@@ -140,7 +140,7 @@ public final class Outbox {
                                                  name: file.name)
                 let bytes = (try? copied.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
                 entry.files.append(DraftAttachment(id: id, name: copied.lastPathComponent, mimeType: file.mimeType,
-                                                   bytes: bytes))
+                                                   bytes: bytes, photoCodes: file.photoCodes))
             }
         } catch {
             try? FileManager.default.removeItem(at: filesURL(entry.mid))
@@ -235,10 +235,23 @@ public final class Outbox {
         }
         var message = OutgoingMessage(
             mid: entry.mid, text: entry.text, mode: entry.mode, quotes: entry.quotes, retryOf: entry.retryOf,
-            files: entry.files.map { OutgoingFile(name: $0.name, mimeType: $0.mimeType, fileURL: fileURL(of: $0, in: entry)) },
+            files: entry.files.map {
+                var file = OutgoingFile(name: $0.name, mimeType: $0.mimeType, fileURL: fileURL(of: $0, in: entry))
+                file.photoCodes = $0.photoCodes
+                return file
+            },
             cid: entry.cid)
         message.looking = entry.looking
         do {
+            if message.files.contains(where: \.needsPhotoCodes) {
+                await message.readPhotoCodes()
+                try Task.checkCancellation()           // a scan cut short is not "no codes": a retry reads again
+                guard let index = entries.firstIndex(where: { $0.mid == mid }) else {
+                    return .failure(.decoding(path: "outbox", message: "the message left the outbox"))
+                }
+                for j in message.files.indices { entries[index].files[j].photoCodes = message.files[j].photoCodes }
+                savePersisting()
+            }
             let answer: SendResponse
             if let messageLocation {
                 answer = try await messageLocation.send(to: entry.instance) {

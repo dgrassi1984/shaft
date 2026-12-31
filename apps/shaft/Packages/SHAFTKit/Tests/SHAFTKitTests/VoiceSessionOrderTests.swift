@@ -699,6 +699,46 @@ struct VoiceSessionOrderTests {
         #expect(secondUpload.query("j") == (firstFails ? "1" : "0"))
     }
 
+    @Test(arguments: [false, true])
+    func photoCodeReaderUsesTheShotAndHasASendDeadline(slow: Bool) async throws {
+        let server = StubServer { request in
+            if request.path.hasSuffix("/send") { return .json(200, #"{"said":"sent","chat":"web-1","file":null}"#) }
+            if request.path.hasSuffix("/stream") { return events("aaaaaaaaaaaaaaaa", "Answer.") }
+            return .json(404, "{}")
+        }
+        let session = VoiceSession(client: server.client, instance: "example", instanceName: "Example", language: .en,
+                                   tuning: VoiceTuning(autoSend: false), transcriber: PushedTranscriber(),
+                                   speech: LoggedSpeech(), sounds: NoSounds())
+        let shot = Data("camera original".utf8)
+        let gate = Gate()
+        session.readPhotoCodes = { data in
+            if slow { await Task.detached { await gate.wait() }.value }
+            return data == shot ? [PhotoCode(type: "QR", value: "from the original")] : []
+        }
+        try await session.start()
+        defer {
+            gate.release()
+            Task { await session.end() }
+        }
+        let started = ContinuousClock.now
+        try #require(session.attachPhoto(data: Data("light copy".utf8), name: "photo.jpg", shot: shot,
+                                         original: { shot }))
+        #expect(session.takingPhoto)
+        session.submit()
+        try await waitFor("photo send") { server.requests.contains { $0.path.hasSuffix("/send") } }
+        let elapsed = started.duration(to: .now)
+        #expect(elapsed < .seconds(1))
+        let request = try #require(server.requests.first { $0.path.hasSuffix("/send") })
+        let form = try ParsedMultipart(body: request.body, contentType: try #require(request.header("Content-Type")))
+        #expect(form.parts.first { $0.filename == "photo.jpg" }?.data == Data("light copy".utf8))
+        if slow {
+            #expect(elapsed >= .milliseconds(500))
+            #expect(form.field("codes") == nil)
+        } else {
+            #expect(form.field("codes")?.contains("from the original") == true)
+        }
+    }
+
     @Test func photoAloneWaitsForSendAndEndDropsPendingPhotos() async throws {
         let server = StubServer { request in
             if request.path.hasSuffix("/send") { return .json(200, #"{"said":"sent","chat":"web-1","file":null}"#) }

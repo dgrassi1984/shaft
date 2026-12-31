@@ -165,10 +165,13 @@ struct APIClientTests {
         let server = StubServer { _ in
             .json(200, #"{"said": "sent to tundra · answers its question", "chat": "web-3f9a1c0d7e2b4a65", "file": null}"#)
         }
+        var photo = OutgoingFile(name: "ci-run.png", mimeType: "image/png", fileURL: png)
+        photo.photoCodes = [PhotoCode(type: "QR", value: "example")]
+        let first = OutgoingFile(name: "first.bin", mimeType: "application/octet-stream", fileURL: png)
         let message = OutgoingMessage(
             mid: "0b8e6c3a-5d1f-4c2e-9a7b-2f4d6e8a1c3b", text: "Rerun it", mode: .queue,
             quotes: [Quote(quote: "Should the nightly report keep the per-account lines?", answer: "Yes")],
-            files: [OutgoingFile(name: "ci-run.png", mimeType: "image/png", fileURL: png)])
+            files: [first, photo])
         let answer = try await server.client.send("tundra", message)
         #expect(answer.said == "sent to tundra · answers its question")
 
@@ -185,8 +188,12 @@ struct APIClientTests {
         #expect(form.field("in_reply_to") == nil)
         let quotes = try JSONSerialization.jsonObject(with: Data(try #require(form.field("quotes")).utf8)) as? [[String: String]]
         #expect(quotes == [["quote": "Should the nightly report keep the per-account lines?", "answer": "Yes", "doc": ""]])
-        let file = try #require(form.parts.first { $0.filename != nil })
-        #expect(file.filename == "ci-run.png")
+        struct Reading: Decodable, Equatable { let j: Int; let type: String; let value: String }
+        let codes = try #require(form.field("codes"))
+        #expect(try JSONDecoder().decode([Reading].self, from: Data(codes.utf8)) ==
+                [Reading(j: 1, type: "QR", value: "example")])
+        #expect(form.parts.compactMap(\.filename) == ["first.bin", "ci-run.png"])
+        let file = try #require(form.parts.first { $0.filename == "ci-run.png" })
         #expect(file.contentType == "image/png")
         #expect(file.data == bytes)
     }
@@ -198,6 +205,7 @@ struct APIClientTests {
         let request = try #require(server.requests.first)
         let form = try ParsedMultipart(body: request.body, contentType: try #require(request.header("Content-Type")))
         #expect(form.field("quotes") == nil)
+        #expect(form.field("codes") == nil)
         #expect(form.field("retry_of") == "3")
         #expect(form.field("mode") == "now")
     }

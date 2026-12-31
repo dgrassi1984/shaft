@@ -68,15 +68,22 @@ struct OutboxTests {
         try Data([1, 2, 3]).write(to: picked)
         let sender = RecordingSender(down: true)
         let outbox = try Outbox(directory: folder.appending(path: "outbox"), sender: sender)
-        let message = OutgoingMessage(text: "look", files: [OutgoingFile(name: "a.png", mimeType: "image/png", fileURL: picked)])
+        var png = OutgoingFile(name: "a.png", mimeType: "image/png", fileURL: picked)
+        png.photoCodes = [PhotoCode(type: "QR", value: "example")]
+        let unread = OutgoingFile(name: "b.png", mimeType: "image/png", fileURL: picked)
+        let message = OutgoingMessage(text: "look", files: [png, unread])
         await outbox.send(message, to: "tundra")
+        let readings = sender.sent.first?.message.files.map(\.photoCodes)
+        #expect(readings == [png.photoCodes, []])
 
         sender.down = false
-        let result = try #require(await outbox.retry(message.mid))
+        let reopened = try Outbox(directory: outbox.directory, sender: sender)
+        let result = try #require(await reopened.retry(message.mid))
         guard case .success = result else { Issue.record("the retry failed"); return }
         #expect(sender.sent.map(\.message.mid) == [message.mid, message.mid])
-        #expect(sender.sent.last?.fileBytes == [Data([1, 2, 3])])
-        #expect(outbox.entries.isEmpty)
+        #expect(sender.sent.last?.fileBytes == [Data([1, 2, 3]), Data([1, 2, 3])])
+        #expect(sender.sent.last?.message.files.map(\.photoCodes) == readings)
+        #expect(reopened.entries.isEmpty)
         // Its files went with it.
         let files = folder.appending(path: "outbox/files/\(message.mid)")
         #expect(!FileManager.default.fileExists(atPath: files.path))

@@ -3159,7 +3159,8 @@ def operator_attachment(name: str, mid: str, index: int) -> str | None:
 
 def background(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: str = "", *,
                comment_block: str = "", comments: list[dict] | None = None, cid: str = "",
-               in_reply_to: str | None = None, quoted: bool = True, looking=None) -> tuple[str, str]:
+               in_reply_to: str | None = None, quoted: bool = True, looking=None,
+               codes: dict[int, list[tuple[str, str]]] | None = None) -> tuple[str, str]:
     """Next cycle: the message goes to the instance's inbox now and is read in
     its next cycle — no chat turn, no reply, nothing holds the instance. Its answer, if any, is a send_message: a card
     in the chat. Files and a quoted question as send()'s. (inbox file, what to say). `cid`: the thread it was written
@@ -3182,7 +3183,7 @@ def background(name: str, login: str, text: str, files: list[tuple[str, bytes]],
         atts, lines = [], ""
         if files:
             try:
-                atts, lines = messages.from_operator(name, files, "web")
+                atts, lines = messages.from_operator(name, files, "web", codes=codes)
             except ValueError as e:
                 raise Refused(str(e)) from None
         asked = messages.quoted_questions(name, text)
@@ -3244,7 +3245,8 @@ def send_comment_background(name: str, login: str, pid: str, cid: str = "") -> s
 def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: str = "", *,
          comment_block: str = "", comments: list[dict] | None = None, retry_of: str = "",
          voice: bool = False, cid: str = "", quoted: bool = True, looking=None,
-         manner: dict | None = None, surface: dict | None = None, unsure: bool = False) -> tuple[dict, str]:
+         manner: dict | None = None, surface: dict | None = None, unsure: bool = False,
+         codes: dict[int, list[tuple[str, str]]] | None = None) -> tuple[dict, str]:
     """A message from the operator: a new reply if none is running, an interjection otherwise. (chat, what to say)
     `mid`: the page's id for this message — sent again after an answer that never arrived, it is not sent twice.
     `retry_of`: the index of the failed reply this sends again (Retry): it and its question fold (mark_retried).
@@ -3288,7 +3290,7 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
         try:
             chat, said = _send(name, login, text, files, comment_block=comment_block, comments=comments, mid=mid,
                                voice=voice, cid=cid, looking=looking, manner=manner, surface=surface, unsure=unsure,
-                               **({"again": again} if again else {}))
+                               codes=codes, **({"again": again} if again else {}))
         except BaseException:
             if folded:                            # the message was not sent: what Retry folded stays in the thread
                 with _lock(c["id"]):
@@ -3306,21 +3308,22 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
 
 def queue(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: str = "",
           voice: bool = False, cid: str = "", *, looking=None, manner: dict | None = None,
-          surface: dict | None = None, unsure: bool = False) -> tuple[dict, str]:
+          surface: dict | None = None, unsure: bool = False,
+          codes: dict[int, list[tuple[str, str]]] | None = None) -> tuple[dict, str]:
     """Keep a message for the next reply; an idle chat sends it now."""
     from . import messages
     with _inst_lock(name):
         chat = target(name, cid, login)
         if not chat or chat["state"] != "replying":
             return send(name, login, text, files, mid=mid, voice=voice, cid=cid, manner=manner,
-                        surface=surface, unsure=unsure,
+                        surface=surface, unsure=unsure, codes=codes,
                         **({"looking": looking} if looking is not None else {}))
         if messages.sent_mid(name, mid):
             return chat, f"already sent to {name} for its next cycle"
         if found := next((t for t in open_chats(name) if _in_chat(t, mid)), None):
             return found, f"already sent to {name}"
         return _send(name, login, text, files, mid=mid or secrets.token_hex(16), queued=True, voice=voice, cid=chat["id"],
-                     looking=looking, manner=manner, surface=surface, unsure=unsure)
+                     looking=looking, manner=manner, surface=surface, unsure=unsure, codes=codes)
 
 
 def takes_back(row: dict) -> bool:
@@ -3568,7 +3571,8 @@ def unqueue(name: str, mid: str, cid: str = "") -> str:
 def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
           comment_block: str = "", comments: list[dict] | None = None, mid: str = "", queued: bool = False,
           voice: bool = False, cid: str = "", looking=None, again: dict | None = None,
-          manner: dict | None = None, surface: dict | None = None, unsure: bool = False) -> tuple[dict, str]:
+          manner: dict | None = None, surface: dict | None = None, unsure: bool = False,
+          codes: dict[int, list[tuple[str, str]]] | None = None) -> tuple[dict, str]:
     """`again`: the one-message pick of the message a Retry sends again, unless the chat has a pick now."""
     from . import chatmodel, deck, deck_history, manner as spoken_manner, messages, doc_comments, voices
     text = text.strip()
@@ -3581,7 +3585,7 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
     atts, lines = ([], "")
     if files:
         try:
-            atts, lines = messages.from_operator(name, files, "web")
+            atts, lines = messages.from_operator(name, files, "web", codes=codes)
         except ValueError as e:
             raise Refused(str(e)) from None
     turn = {"role": "user", "content": (text + lines).strip(), "shown": text, "ts": _now(),
@@ -3931,19 +3935,28 @@ def clear(name: str, cid: str) -> str:
 
 def parse_multipart(content_type: str, body: bytes) -> tuple[dict, list[tuple[str, bytes]]]:
     """(text fields, [(file name, bytes)]) of a multipart/form-data body."""
+    fields, files, _ = multipart_parts(content_type, body)
+    return fields, files
+
+
+def multipart_parts(content_type: str, body: bytes) -> tuple[dict, list[tuple[str, bytes]], dict[int, int]]:
+    """Also map original file part indices to stored indices. Empty files have no stored index."""
     from email.parser import BytesParser
     from email.policy import HTTP
     msg = BytesParser(policy=HTTP).parsebytes(b"Content-Type: " + content_type.encode() + b"\r\n\r\n" + body)
     if not msg.is_multipart():
         raise Refused("expected a multipart form")
-    fields, files = {}, []
+    fields, files, indices = {}, [], {}
+    index = 0
     for part in msg.iter_parts():
         name = part.get_param("name", header="content-disposition")
         filename = part.get_filename()
         data = part.get_payload(decode=True) or b""
         if filename:
             if data:
+                indices[index] = len(files)
                 files.append((filename, data))
+            index += 1
         elif name:
             fields[name] = data.decode(errors="replace")
-    return fields, files
+    return fields, files, indices

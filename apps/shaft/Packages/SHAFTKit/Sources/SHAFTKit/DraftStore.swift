@@ -23,6 +23,7 @@ public struct DraftAttachment: Codable, Sendable, Equatable, Identifiable {
     public var name: String
     public var mimeType: String
     public var bytes: Int
+    var photoCodes: [PhotoCode]? = nil
 }
 
 /// A draft per conversation that survives a quit (PLAN §1): `<drafts>/<instance>.json` for the current chat (where a
@@ -91,7 +92,10 @@ public struct DraftStore: Sendable {
     /// The draft's files as a send takes them.
     public func outgoingFiles(_ draft: Draft, for instance: String, cid: String? = nil) -> [OutgoingFile] {
         draft.attachments.map {
-            OutgoingFile(name: $0.name, mimeType: $0.mimeType, fileURL: fileURL(of: $0, for: instance, cid: cid))
+            var file = OutgoingFile(name: $0.name, mimeType: $0.mimeType,
+                                    fileURL: fileURL(of: $0, for: instance, cid: cid))
+            file.photoCodes = $0.photoCodes
+            return file
         }
     }
 

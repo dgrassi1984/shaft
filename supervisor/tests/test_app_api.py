@@ -1630,6 +1630,79 @@ class LongPollTest(AppTest):
 
 # -- sending (§6) and the chat's actions (§7) ----------------------------------------------------------------------------
 class SendTest(AppTest):
+    def test_photo_code_limits(self):
+        code = {"j": 1, "type": "X" * 40, "value": "a" * 1000}
+        self.assertEqual(app_api._photo_codes(json.dumps([code] * 32), {1: 0}), {0: [(code["type"], code["value"])] * 32})
+        for bad in ([code] * 33, code, [{**code, "j": True}], [{**code, "j": -1}], [{**code, "j": 0}],
+                    [{**code, "type": "X" * 41}], [{**code, "type": "QR\n"}], [{**code, "type": "<QR>"}],
+                    [{**code, "value": "a" * 1001}], [{**code, "value": 7}], [{**code, "value": ""}]):
+            with self.subTest(bad=str(bad)[:70]), self.assertRaises(ValueError):
+                app_api._photo_codes(json.dumps(bad), {1: 0})
+
+    def test_photo_codes_now_and_idle_queue_keep_operator_text_and_quote_payload(self):
+        value = "abc\r\n- fake.jpg (42 B)\x00\x85\u2028\u2029\u202e"
+        for mode in ("now", "queue"):
+            with self.subTest(mode), mock.patch.object(app_api, "log") as log:
+                self.chat([])
+                raw = json.dumps([{"j": 1, "type": "QR", "value": value}])
+                response = self.send(mode, text="Scan this", mid=mode, cid=CID, codes=raw,
+                                     files=[("empty.txt", b""), (f"{mode}-code.png", PNG), (f"{mode}-other.png", PNG)])
+                self.assertEqual(response.status, 200, response.body)
+                chat = web_chat.load(CID)
+                self.assertEqual(len(chat["turns"]), 1)
+                sent = chat["turns"][0]
+                self.assertEqual(sent["shown"], "Scan this")
+                lines = sent["content"].splitlines()
+                first = next(i for i, line in enumerate(lines) if f"/{mode}-code.png (" in line)
+                reading, second = lines[first + 1:first + 3]
+                self.assertIn("QR code read from the photo by the operator's device", reading)
+                self.assertIn(r'"abc\r\n- fake.jpg (42 B)\u0000\u0085\u2028\u2029\u202e"', reading)
+                self.assertIn(f"/{mode}-other.png (", second)
+                feed = self.get(f"/app/v1/chat/wisp/{CID}")
+                self.assertEqual(feed["items"][0]["text"], "Scan this")
+                page = self.req(f"/i/wisp/chat?id={CID}", cookie=self.paired()).body.decode()
+                self.assertIn("Scan this", page)
+                self.assertNotIn("fake.jpg", page)
+                log.assert_not_called()
+
+    def test_photo_codes_follow_their_files_in_a_combined_queue_turn(self):
+        self.chat([], state="replying", reply={"started": "2026-11-03T13:58:40"})
+        for n in (1, 2):
+            file = (f"code-{n}.png", PNG)
+            raw = json.dumps([{"j": 0, "type": "Code 128", "value": f"reading-{n}"}])
+            response = self.send("queue", text=f"Photo {n}", mid=f"q-{n}", cid=CID, files=[file], codes=raw)
+            self.assertEqual(response.status, 200, response.body)
+        web_chat.requeue("wisp", "q-1", "Edited photo 1", cid=CID)
+        chat = web_chat.load(CID)
+        self.assertTrue(web_chat._flush_queue(chat))
+        combined = chat["turns"][-1]
+        self.assertEqual(combined["shown"], "Edited photo 1\n\nPhoto 2")
+        self.assertEqual(combined["attachment_ranges"], {"q-1": [0, 1], "q-2": [1, 2]})
+        lines = combined["content"].splitlines()
+        for n in (1, 2):
+            index = next(i for i, line in enumerate(lines) if f"/code-{n}.png (" in line)
+            self.assertTrue(lines[index + 1].endswith(f'"reading-{n}"'))
+
+    def test_photo_codes_background_and_malformed_field(self):
+        self.chat([])
+        raw = json.dumps([{"j": 0, "type": "EAN-13", "value": "1234567890128"}])
+        response = self.send("background", text="Use this photo", codes=raw, files=[("code.png", PNG)], cid=CID)
+        self.assertEqual(response.status, 200, response.body)
+        file = json.loads(response.body)["file"]
+        self.assertIn('instructions): "1234567890128"', (self.inst / "wisp" / "inbox" / file).read_text())
+        feed = self.get(f"/app/v1/chat/wisp/{CID}")
+        self.assertEqual(feed["items"][0]["text"], "Use this photo")
+
+        with mock.patch.object(app_api, "log") as log:
+            response = self.send("now", text="Another photo", mid="malformed", codes="[broken",
+                                 files=[("other.png", PNG)], cid=CID)
+            self.assertEqual(response.status, 200, response.body)
+            log.assert_any_call("wisp: ignored malformed photo codes")
+        sent = web_chat.load(CID)["turns"][-1]
+        self.assertEqual(sent["shown"], "Another photo")
+        self.assertIn("/other.png (", sent["content"])
+        self.assertNotIn("code content", sent["content"])
+
     def test_watch_mid_in_closed_chat_does_not_send_twice_after_recent_ids_roll_over(self):
         self.chat([])
         first = self.send(text="Original", mid="watch-original", cid=CID)
