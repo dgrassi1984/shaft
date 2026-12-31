@@ -148,6 +148,8 @@ private struct Atom {
     /// A space or a line break: nothing to see when it alone changes.
     var isBlank: Bool { form == .lineBreak || (form == .text && text.allSatisfy(\.isWhitespace)) }
 
+    var isBetween: Bool { isBlank || form == .text && WordDiff.isBetween(text) }
+
     var key: Key {
         form == .footnote ? Key(form: form, text: Array(note.utf8), style: [], link: nil, image: nil)
             : Key(form: form, text: Array(text.utf8), style: isBlank ? [] : style,
@@ -902,7 +904,7 @@ private struct ChangeWriter {
         }
         var joined: [(gone: [Atom], came: [Atom], kept: [Atom])] = []
         for part in parts {
-            if let last = joined.last, last.kept.allSatisfy(\.isBlank), !(last.gone.isEmpty && last.came.isEmpty) {
+            if let last = joined.last, last.kept.allSatisfy(\.isBetween), !(last.gone.isEmpty && last.came.isEmpty) {
                 joined[joined.count - 1].gone += last.kept + part.gone
                 joined[joined.count - 1].came += last.kept + part.came
                 joined[joined.count - 1].kept = part.kept

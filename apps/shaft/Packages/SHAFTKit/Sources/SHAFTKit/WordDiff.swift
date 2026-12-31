@@ -100,9 +100,8 @@ public enum WordDiff {
         var gone: [[Int]] = [], came: [[Int]] = []              // the pieces of each sentence, before and after
         func close(_ end: Int) {
             if end > start {
-                let whole = !changedLittle(pieces[start..<end])
-                out.append(Stretch(range: start..<end, whole: whole,
-                                   pairs: whole && gone.count > 1 && gone.count == came.count
+                out.append(Stretch(range: start..<end, whole: !changedLittle(pieces[start..<end]),
+                                   pairs: gone.count > 1 && gone.count == came.count
                                        ? zip(gone, came).map { ($0, $1) } : []))
             }
             start = end
@@ -155,7 +154,13 @@ public enum WordDiff {
         return (kept, gone, came, places)
     }
 
-    /// Changes with only a space kept between them as one: what went, then what came, never in turns.
+    /// Within a word, or between two.
+    static func isBetween(_ text: String) -> Bool {
+        text.allSatisfy { $0.isWhitespace || $0 == "'" || $0 == "’" || $0 == "-" }
+    }
+
+    /// Changes with only a space, an apostrophe or a hyphen kept between them as one: what went, then what came, never in
+    /// turns.
     private static func joined(_ pieces: ArraySlice<(kind: Kind, text: String)>) -> [(kind: Kind, text: String)] {
         var out: [(kind: Kind, text: String)] = []
         var run: [(kind: Kind, text: String)] = []
@@ -172,7 +177,7 @@ public enum WordDiff {
             run = []
         }
         for piece in pieces {
-            if piece.kind != .same || !run.isEmpty && piece.text.allSatisfy(\.isWhitespace) {
+            if piece.kind != .same || !run.isEmpty && isBetween(piece.text) {
                 run.append(piece)
             } else {
                 close()
@@ -193,7 +198,8 @@ public enum WordDiff {
             guard let before = Range(match.range(at: 1), in: text), let sign = Range(match.range(at: 2), in: text),
                   let end = Range(match.range, in: text)?.upperBound else { continue }
             let word = text[before].filter(\.isLetter).lowercased()
-            if text[sign] == ".", shortened.contains(word) || word.count == 1 && word.allSatisfy(\.isASCII) { continue }
+            let last = text[before].split(whereSeparator: { "'’".contains($0) }).last?.filter(\.isLetter).lowercased() ?? ""
+            if text[sign] == ".", shortened.contains(last) || word.count == 1 && word.allSatisfy(\.isASCII) { continue }
             if text[end...].first(where: { !openers.contains($0) })?.isLowercase != true { starts.insert(NSMaxRange(match.range)) }
         }
         return starts

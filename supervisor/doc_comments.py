@@ -280,6 +280,7 @@ def _place(text: str, one: dict) -> tuple[int, int, str] | None:
 
 _WORDS = 1_000_000                 # words of one side times the other's: past it a diff is by line
 _WORD = re.compile(r"[\w\u0300-\u036f]+")
+_BETWEEN = re.compile(r"[\s'’-]*")            # within a word, or between two
 _TOKEN = re.compile(r"\s+|[\w\u0300-\u036f]+|[^\w\s]")
 _SENTENCE_END = re.compile(r"""([^\s.!?…]{0,12})(?<![.!?…])([.!?…]+)(?:[)\]"'»”’*_~`]|\[\^[^\]\s]{1,60}\])*\s+""")
 _OPENERS = "«“‘\"'([*_~`"
@@ -291,8 +292,8 @@ def _sentence_starts(text: str) -> set[int]:
     that a small letter follows."""
     starts = {0} | {m.end() for m in re.finditer(r"\n\s*", text)}
     for m in _SENTENCE_END.finditer(text):
-        word = "".join(c for c in m[1] if c.isalpha()).lower()
-        if m[2] == "." and (word in _SHORTENED or re.fullmatch("[a-z]", word)):
+        word, last = ("".join(c for c in w if c.isalpha()).lower() for w in (m[1], re.split("['’]", m[1])[-1]))
+        if m[2] == "." and (last in _SHORTENED or re.fullmatch("[a-z]", word)):             # "l'art. 12"
             continue
         at = m.end()
         while at < len(text) and text[at] in _OPENERS:
@@ -328,7 +329,8 @@ def _side(op: str, some: list[tuple[str, str]]) -> str:
 
 
 def _joined(pieces: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    """Changes with only a space kept between them as one: what went, then what came, never in turns."""
+    """Changes with only a space, an apostrophe or a hyphen kept between them as one: what went, then what came, never
+    in turns."""
     out: list[tuple[str, str]] = []
     run: list[tuple[str, str]] = []
 
@@ -342,19 +344,13 @@ def _joined(pieces: list[tuple[str, str]]) -> list[tuple[str, str]]:
         out.extend(run[end:])
         run.clear()
     for op, text in pieces:
-        if op != "=" or run and not text.strip():
+        if op != "=" or run and _BETWEEN.fullmatch(text):
             run.append((op, text))
         else:
             close()
             out.append((op, text))
     close()
     return out
-
-
-def _sentences(text: str, starts: set[int], start: int, end: int) -> list[str]:
-    """The text from `start` to `end`, cut where a sentence starts."""
-    cuts = [start, *sorted(at for at in starts if start < at < end), end]
-    return [text[a:b] for a, b in itertools.pairwise(cuts)]
 
 
 def _by_sentence(pieces: list[tuple[str, str]], words: bool = True) -> list[tuple[str, str]]:
@@ -364,32 +360,33 @@ def _by_sentence(pieces: list[tuple[str, str]], words: bool = True) -> list[tupl
     (WordDiff.swift) have the same rule, held together by Editor/cases/word-diff.json. `words`: the
     pieces are words, not lines of a text too long for that."""
     groups: list[list[tuple[str, str]]] = [[]]
+    sides: list[tuple[list[list[str]], list[list[str]]]] = [([], [])]      # each group's sentences, before and after
     whole = _replaced(pieces)
     if whole:
         groups = [pieces]
     else:
         # A sentence of one version stands against one of the other where both start at once; one that was split or
         # joined stands with its parts.
-        old, new = _side("-", pieces), _side("+", pieces)
-        before, after = _sentence_starts(old), _sentence_starts(new)
+        before, after = _sentence_starts(_side("-", pieces)), _sentence_starts(_side("+", pieces))
         i = j = 0
         for op, text in pieces:
             if i in before and j in after and groups[-1]:
                 groups.append([])
+                sides.append(([], []))
             groups[-1].append((op, text))
+            for sign, at, starts, some in (("-", i, before, sides[-1][0]), ("+", j, after, sides[-1][1])):
+                if op in ("=", sign):
+                    if not some or at in starts:
+                        some.append([])
+                    some[-1].append(text)
             i += len(text) * (op != "+")
             j += len(text) * (op != "-")
     out: list[tuple[str, str]] = []
-    i = j = 0
-    for group in groups:
-        if not whole and words:
-            start, i = i, i + len(_side("-", group))
-            begin, j = j, j + len(_side("+", group))
-            was, now = _sentences(old, before, start, i), _sentences(new, after, begin, j)
-            # As many sentences on both sides, though the words kept do not meet where they start: each against its own.
-            if len(was) == len(now) > 1 and not _changed_little(group):
-                out += [part for pair in zip(was, now) for part in word_diff(*pair)]
-                continue
+    for group, (was, now) in zip(groups, sides):
+        # As many sentences on both sides, though the words kept do not meet where they start: each against its own.
+        if words and len(was) == len(now) > 1:
+            out += [part for a, b in zip(was, now) for part in word_diff("".join(a), "".join(b))]
+            continue
         if not whole and _changed_little(group):
             out += _joined(group)
             continue

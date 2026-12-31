@@ -6,6 +6,7 @@
 
 const TOKEN = /\s+|[\p{L}\p{N}_\u0300-\u036f]+|[^\s\p{L}\p{N}_\u0300-\u036f]/gu;
 const WORD = /[\p{L}\p{N}_\u0300-\u036f]+/gu;
+const BETWEEN = /^[\s'’-]*$/;                              // within a word, or between two
 const STOP = /[.!?…]+/g;
 const CLOSE = /(?:[)\]"'»”’*_~`]|\[\^[^\]\s]{1,60}\])*\s+/y;
 const OPENERS = '«“‘"\'([*_~`';
@@ -22,8 +23,9 @@ function sentenceStarts(text) {
     CLOSE.lastIndex = index + sign.length;
     if (!CLOSE.test(text)) continue;
     const start = CLOSE.lastIndex;
-    const word = text.slice(Math.max(0, index - 12), index).match(/[^\s.!?…]*$/)[0].replace(/[^\p{L}]/gu, '').toLowerCase();
-    if (sign === '.' && (SHORTENED.has(word) || /^[a-z]$/.test(word))) continue;
+    const word = text.slice(Math.max(0, index - 12), index).match(/[^\s.!?…]*$/)[0].toLowerCase();
+    const letters = some => some.replace(/[^\p{L}]/gu, '');
+    if (sign === '.' && (SHORTENED.has(letters(word.replace(/^.*['’]/, ''))) || /^[a-z]$/.test(letters(word)))) continue;
     let at = start;
     while (at < text.length && OPENERS.includes(text[at])) at++;
     if (!/^\p{Lowercase}/u.test(text.slice(at, at + 2))) starts.add(start);
@@ -57,7 +59,7 @@ function changedLittle(pieces) {
 
 const side = (pieces, without) => pieces.filter(({ type }) => type !== without).map(({ text }) => text).join('');
 
-// Changes with only a space kept between them as one: what went, then what came, never in turns.
+// Changes with only a space, an apostrophe or a hyphen kept between them as one: what went, then what came, never in turns.
 function joined(pieces) {
   const out = [];
   let run = [];
@@ -74,7 +76,7 @@ function joined(pieces) {
     run = [];
   };
   for (const piece of pieces) {
-    if (piece.type !== 'equal' || (run.length && !piece.text.trim())) {
+    if (piece.type !== 'equal' || (run.length && BETWEEN.test(piece.text))) {
       run.push(piece);
     } else {
       close();
@@ -85,12 +87,6 @@ function joined(pieces) {
   return out;
 }
 
-// The text from `from` to `to`, cut where a sentence starts.
-function sentences(text, starts, from, to) {
-  const cuts = [...starts].filter(at => at > from && at < to).sort((a, b) => a - b);
-  return [from, ...cuts].map((at, i) => text.slice(at, cuts[i] ?? to));
-}
-
 function bySentence(pieces) {
   let groups = [[]];
   const whole = replaced(pieces);
@@ -99,17 +95,15 @@ function bySentence(pieces) {
   } else {
     // A sentence of one version stands against one of the other where both start at once; one that was split or
     // joined stands with its parts.
-    const old = side(pieces, 'insert'), replacement = side(pieces, 'delete');
-    const before = sentenceStarts(old), after = sentenceStarts(replacement);
-    let i = 0, j = 0, from = 0, start = 0;
+    const before = sentenceStarts(side(pieces, 'insert')), after = sentenceStarts(side(pieces, 'delete'));
+    let i = 0, j = 0, was = [], now = [];                   // the group's sentences, before and after
     // As many sentences on both sides, though the words kept do not meet where they start: each against its own.
     const close = () => {
-      const was = sentences(old, before, from, i), now = sentences(replacement, after, start, j);
-      if (was.length > 1 && was.length === now.length && !changedLittle(groups.at(-1))) {
+      if (was.length > 1 && was.length === now.length) {
         groups.splice(-1, 1, ...was.map((text, k) => ({ compared: wordDiff(text, now[k]) })));
       }
-      from = i;
-      start = j;
+      was = [];
+      now = [];
     };
     for (const piece of pieces) {
       if (before.has(i) && after.has(j) && groups.at(-1).length) {
@@ -117,8 +111,16 @@ function bySentence(pieces) {
         groups.push([]);
       }
       groups.at(-1).push(piece);
-      if (piece.type !== 'insert') i += piece.text.length;
-      if (piece.type !== 'delete') j += piece.text.length;
+      if (piece.type !== 'insert') {
+        if (!was.length || before.has(i)) was.push('');
+        was[was.length - 1] += piece.text;
+        i += piece.text.length;
+      }
+      if (piece.type !== 'delete') {
+        if (!now.length || after.has(j)) now.push('');
+        now[now.length - 1] += piece.text;
+        j += piece.text.length;
+      }
     }
     close();
   }
