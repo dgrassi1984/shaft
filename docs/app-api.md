@@ -649,6 +649,7 @@ Mac's clock was set back between them; the other items go among them by time.
 | `ts` | timestamp | |
 | `text` | str | what the operator wrote (`shown`), `""` for a turn that is only a comment or a document edit. Not Markdown: lines starting `> ` are a quote block, a fenced code block (```) is code, the rest is plain text with its line breaks (`web_views._my_text`) |
 | `mid` | str or null | its message id |
+| `page` | object | absent unless an artifact's page wrote `text` and the operator sent it (§10.8.1a): `{slug, title}`. The app says so on the message |
 | `interjected` | bool | sent while a reply ran ("· during its reply") |
 | `via` | str or null | `"voice"`: spoken and transcribed on the device (sent with `voice=1`, §6; the HTML says "· spoken"), so it may hold recognition errors; null: typed |
 | `attachments` | list | files sent with it: `{name, bytes, image, text, url}` (below) |
@@ -871,6 +872,7 @@ or `watch_mids` if it combines queued Watch messages.
 |---|---|---|
 | `key` | str | `queue-<mid>` |
 | `mid` | str | |
+| `page` | object | as on a sent message; such a message has no Edit |
 | `text` | str | as `user.text` |
 | `edited` | str or null | when the operator last edited it |
 | `model` | object | optional: `{model, name, effort, once?}` when this queued message will run on a picked model (for example, a message sent for another model while a reply runs); absent for the instance's own model |
@@ -2066,11 +2068,35 @@ the app adds which artifact it shows and calls this route, and answers the page 
 text, handed over as it came) or refuses with the error's message. In the web UI the page posts the same message, with
 an `id`, to its frame parent, which answers `{shaft: "state-reply", id, json}` or `{shaft: "state-reply", id, error}`.
 
-`GET ?slug=<slug>` answers `{slug, json}`. `POST {"slug", "op": "set", "key", "json"}` keeps the value; `POST {"slug",
+`GET ?slug=<slug>` answers `{slug, json, rev}`; `rev` is a digest of `json` (§10.8.1a; absent from an older server). `POST {"slug", "op": "set", "key", "json"}` keeps the value; `POST {"slug",
 "op": "remove", "key"}` drops the key; both answer the state after it, as `GET` does. A key is 1–128 characters with no
 control characters; at most 256 keys and 256 KB in all. `400 bad_request` for a bad slug, op, key or value, or a state
 over the limits; `404 not_found` when there is no such artifact; `409 refused` for a deck, a Word artifact, or a `state.json` that is not
 one JSON object (the instance can write it too: it is never read as empty and overwritten).
+
+### 10.8.1a `POST /app/v1/artifacts/<n>/message`
+
+A message the page proposed with `SHAFT.propose(text)`, once the operator pressed Send. The page only proposes: it calls
+the reply handler `shaftPropose` (main frame only) with `{shaft: "propose", text}`, answered `{sent: true}` when he sent
+it, `{sent: false}` when he closed the sheet, or refused with an error's message. In the web UI it posts the same message
+with an `id` to its frame parent, which answers `{shaft: "propose-reply", id, sent}` or `{…, id, error}`.
+
+The host shows the exact text in a sheet outside the page, always, where he can change it. It takes a proposal only just
+after a real touch on the page, one sheet at a time, with a pause after each. The native apps use one touch per proposal.
+The browser requires active user activation in the frame parent. The page must also be in sight, with no other dialog open. The sheet shows the text
+cleaned as the server cleans it (`page_message.clean`: nothing invisible, no runs of blank space), at most 4000 code
+points, never cut. The sheet closes when the page's `version` or its state's `rev` changes.
+
+`POST {"slug", "version", "rev", "text", "edited", "mid", "surface"}`: `version` of the page and `rev` of its state
+(§10.8.1) as the sheet opened, `edited` when he changed the text, `mid` as in §4.1, `surface` optional. It answers
+`{said, chat, title}`: the conversation of that artifact, as its comments use, which is made if there is none. The same
+`mid` again sends nothing, even if he cancelled it meanwhile, and answers the same conversation. What waits for his next
+message (saved documents, comments, feedback, a one-message model pick) stays for a message of his own. `400 bad_request` for a bad slug or `mid`; `409 stale` when the page or its
+state is not what he saw, nothing sent; `409 refused` for an empty or too long text, or an artifact that is not a page.
+
+The instance reads it as a request to work on that a page wrote. It never counts as the operator's own words where those
+are needed (acting in his browser tabs, sending a Chat draft on his word, a standing order), and it has a reply of its own:
+sent while a reply runs, it waits for its end, and what he sends while it is answered waits too (`queued`).
 
 ### 10.8.2 `POST|GET /app/v1/artifacts/<n>/word`
 

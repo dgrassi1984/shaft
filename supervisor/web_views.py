@@ -2596,8 +2596,15 @@ def _looking_chips(name: str, looking) -> Html:
     return join(chips)
 
 
+def _page_line(page: dict) -> Html:
+    """A message a page proposed and the operator sent (page_message.py): never shown as typed by him."""
+    return h(' <span class="dim">· written by the page “{t}”</span>', t=page["title"])
+
+
 def _user_item(name: str, it: dict, archived: bool = False, cid: str = "", gid: str = "") -> Html:
     tag = h(' <span class="dim">· during its reply</span>') if it["interjected"] else Html("")
+    if it.get("page"):
+        tag = join([tag, _page_line(it["page"])])
     if it.get("via") == "voice":                 # transcribed speech: it may hold recognition errors
         tag = join([tag, h(' <span class="dim" title="spoken, transcribed on the device">· spoken</span>')])
     if it["edits"]:
@@ -2767,6 +2774,7 @@ def feed_html(model: dict, from_feed: bool = False) -> Html:
                                   {"cid": chat["id"]}, cls="small")))
     for t in model["queued"]:
         cancel = Html("") if archived else join([
+            Html("") if t.get("page") else
             _edit_form(f"/chat/{q(name)}/requeue", f"edit-{t['key']}", t["text"], {"mid": t["mid"], "cid": chat["id"]},
                        post_attrs("the chat (is it still queued?)")),
             h('<form class="act" data-post="/chat/{n}/unqueue"{a}><input type="hidden" name="mid" value="{mid}">'
@@ -2774,10 +2782,11 @@ def feed_html(model: dict, from_feed: bool = False) -> Html:
               '<button type="submit" class="act small">Cancel</button></form>', n=q(name), mid=t["mid"], cid=chat["id"],
               a=post_attrs("the chat (is it still queued?)"))])
         feed.append(h('<div class="turn me" data-k="{key}"{dm}><div class="who">you '
-                      '<span class="dim">queued — sent when this reply ends{edited}</span>{looking}</div>{text}{atts}'
+                      '<span class="dim">queued — sent when this reply ends{edited}</span>{page}{looking}</div>{text}{atts}'
                       '{cancel}</div>', edited=" · edited" if t.get("edited") else "",
                       key=t["key"], dm=_mid_attr(t["mid"]), text=_my_text(t["text"]), cancel=cancel,
                       looking=_looking_chips(name, t.get("looking")),
+                      page=_page_line(t["page"]) if t.get("page") else Html(""),
                       atts=join(h('<p class="dim">📎 {n}</p>', n=a["name"]) for a in t["attachments"])))
     for p in model["pending_feedback"]:
         feed.append(h('<div class="turn me" data-k="{key}">'

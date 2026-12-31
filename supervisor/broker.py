@@ -1750,6 +1750,7 @@ class Broker:
     # A self-hosted model server that cannot be reached (gpu is off) is replaced by the local Bonsai: selfhosted.py.
     local_fallback = True
     plan_wait_failure: tuple[datetime, str] | None = None
+    page_reply = False       # what this reply answers was written by a page (reply_in, new_reply)
 
     def __init__(self, name: str, project: Path, secrets_env: dict[str, str], log_path: Path,
                  max_calls: int = 60, root: Path | None = None, usage_name: str | None = None,
@@ -1833,6 +1834,12 @@ class Broker:
         self.network = network       # False: its proxy refuses everything (the battery keeps its exams offline)
         self.egress = self._make_egress()
 
+    def reply_in(self, talk_id: str | None) -> None:
+        """The conversation this run replies in. Whether a page wrote what it answers is settled now: after a Stop the
+        chat can go on to the operator's next message while this run is still ending."""
+        self.talk_id, self.page_reply = talk_id, False
+        self.page_reply = self._only_a_page_asked()
+
     def new_reply(self, retry_plan: bool = False) -> None:
         """Another reply of a process kept between replies (runner.Warm): it has a run's limits and starts with nothing
         read, as one in a process of its own. Without this a long spoken conversation had one reply's 30 mail calls and
@@ -1847,6 +1854,7 @@ class Broker:
                      self.drive_domains, self.browser_reads):
             kept.clear()
         self.turn = secrets.token_hex(8)         # a new operator turn: a draft of an earlier one may be sent
+        self.reply_in(self.talk_id)
         if retry_plan and self.channel_down is not None:
             with self._channel_lock:
                 failed, self.channel, self.channel_down = self.channel, None, None
@@ -3242,13 +3250,14 @@ class Broker:
             # Each line names who wrote it: the setup's opening of a new instance is not the operator's.
             lines = [f"operator ({ts}): {text}" if who["kind"] == web_chat.OPERATOR else
                      f"setup, on the operator's behalf ({ts}): {text}" if who["kind"] == web_chat.SETUP else
+                     f"page {who['name']}, sent by the operator ({ts}): {text}" if who["kind"] == web_chat.PAGE else
                      f"{who['name']} ({ts}): " + (text if len(text) <= READ_THREAD_ITEM_CHARS else
                                                 text[:READ_THREAD_ITEM_CHARS]
                                                 + f" … [{len(text) - READ_THREAD_ITEM_CHARS} more characters cut]")
                      + (f" [{who['id']}]" if who.get("id") else "")          # what record(kind="receipts") takes
                      for ts, role, text, who in items]
             out = "\n\n".join(lines)
-            said = [k for k, (_, _, _, who) in enumerate(items) if who["kind"] == web_chat.OPERATOR]
+            said = [k for k, (_, _, _, who) in enumerate(items) if who["kind"] in (web_chat.OPERATOR, web_chat.PAGE)]
             keep = len("\n\n".join(lines[said[-1]:])) if said else 0
             block = pinned_cards.prompt_block(self.name, chat["id"])
             self.thread_reads[chat["id"]] = web_chat.thread_mark(chat, history)
@@ -3619,6 +3628,8 @@ class Broker:
     def _record_order(self, text: str = "", source: str = "") -> str:
         """Record an order from the operator."""
         from . import orders
+        if self._only_a_page_asked():
+            raise PermissionError("not recorded: a page wrote the message you are answering, not the operator. Ask him")
         source = self._order_source(source)
         order, new = orders.add(self.name, text, "instance", source)
         return (f"recorded standing order {order['id']}" if new else f"already standing order {order['id']}") + (
@@ -3627,7 +3638,7 @@ class Broker:
 
     def _request_turns(self, tool, require_words=True):
         from . import superseded, web_chat
-        if self.run_kind in ("live", "sleep") or not self.talk_id or not (cid := self._own_thread()):
+        if not self.talk_id or not (cid := self._own_thread()):
             raise PermissionError(f"{tool} requires the chat you are replying in")
         chat = web_chat.load(cid)
         if not chat or chat.get("instance") != self.name or not chat.get("reply"):
@@ -3638,11 +3649,26 @@ class Broker:
         # A message this reply answers can sit before the last answer in the store (one that answer did not hear).
         answered = (chat["reply"].get("asked") or [])
 
-        own = [t for i, t in enumerate(turns) if i >= clear and superseded.is_his(t)
-               and (i > last or (i in answered and t.get("after") == last)) and superseded.lines(t["shown"], False)]
+        now = [t for i, t in enumerate(turns) if i >= clear and (i > last or (i in answered and t.get("after") == last))]
+        # A reply to what a page proposed rests on no words of his, even ones that reached it (page_message.py).
+        own = [] if self.page_reply or any(t.get("page") for t in now) else [
+            t for t in now if superseded.is_his(t) and superseded.lines(t["shown"], False)]
         if require_words and not own:
             raise PermissionError("the operator has written no words of his own in this reply")
         return cid, chat, own
+
+    def _only_a_page_asked(self) -> bool:
+        """This reply answers a message a page proposed: no permission that rests on the operator's asking holds
+        (page_message.py), whatever else he writes meanwhile: that waits for a reply of its own (web_chat._send)."""
+        from . import web_chat
+        if self.page_reply:
+            return True
+        if not self.talk_id or not (cid := self._own_thread()):
+            return False
+        chat = web_chat.load(cid)
+        turns = (chat or {}).get("turns") or []
+        last = max((i for i, t in enumerate(turns) if t["role"] == "assistant"), default=-1)
+        return any(t.get("page") for t in turns[last + 1:])
 
     def _request_context(self, chat, since):
         from . import superseded
@@ -6998,6 +7024,8 @@ class Broker:
         control = tabs.controls(self.name).get(tab, {})
         same_origin = control.get("host") == list(browser_act.origin(row["url"]))
         recent = time.time() - control.get("at", 0) < 1800 and control.get("talk") == self.talk_id
+        # A page's message brings no request of his to this reply: his own tab stays his, one opened here can be used.
+        recent = recent and bool(own or not self._only_a_page_asked())
         permitted = same_origin and (recent or control.get("opened") and row.get("shaft") is True)
         if action == "show" or not permitted:
             def plain(text):
@@ -7326,6 +7354,9 @@ class Broker:
     def _gchat_send(self, id: str) -> str:   # noqa: A002
         from . import gchat, google, messages, outbox
         draft = self._outbox_get(id)
+        if self._only_a_page_asked():
+            raise outbox.Refused("not sent: a page wrote the message you are answering, not the operator. He sends the "
+                                 "draft from its card")
         if why := outbox.sendable(draft, self.talk_id, self.turn):
             note = outbox.edited_note(self.name, draft) if draft["state"] == "sent" else ""
             raise outbox.Refused(f"not sent: {why}" + ("\n\n" + note if note else ""))

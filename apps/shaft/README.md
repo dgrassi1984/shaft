@@ -330,7 +330,8 @@ own snapshot leaves an out-of-process page blank).
 save panel. File preview Download writes there too. Dragging a chat attachment copies its file or fulfils its file promise
 there instead of beginning a system drag. Print writes `<slug>-print.pdf` there without opening the print panel.
 The driver's `webjs <script>` step runs script in the window's web view (a window that is not in front gives
-its page no clicks).
+its page no clicks); `webclick <x> <y>` hands the page a real click all the same. While the screen is locked the page
+sleeps: a `webjs return 1` after the click wakes it.
 `SHAFT_DEV_FRAMES=<file>` adds a line per second of frames drawn and frames late (`Shared/Support/FrameMeter.swift`).
 
 A chat that opens blank until scrolled: run `DevServer/mac-feed-blank.drive` on that seed; its `feedgeom` lines log

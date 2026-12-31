@@ -2381,7 +2381,7 @@ def _artifact_word(req: Request, n: str) -> Response:
 def artifact_state(n: str, method: str, query: dict, data: dict) -> dict:
     """§10.8.1: what a page kept with SHAFT.state (artifacts.STATE_JS). GET ?slug= answers it; POST {slug, op: "set",
     key, json} keeps the JSON text `json` under `key`, {slug, op: "remove", key} drops it. Either way the answer is
-    {slug, json}: the whole state as JSON text, which the host hands the page as it is. Shared with the web UI's frame
+    {slug, json, rev}: the whole state as JSON text, which the host hands the page as it is, and its digest. Shared with the web UI's frame
     parent (web.py)."""
     from . import artifacts
     s = (query.get("slug", "") if method == "GET" else data.get("slug", "")) or ""
@@ -2401,7 +2401,31 @@ def artifact_state(n: str, method: str, query: dict, data: dict) -> dict:
         raise Refusal(400, "bad_request", str(e)) from None
     except artifacts.Refused as e:
         raise Refusal(409, "refused", str(e)) from None
-    return {"slug": s, "json": text}
+    return {"slug": s, "json": text, "rev": artifacts.state_digest(text)}
+
+
+def artifact_message(n: str, login: str, data: dict, surface: dict) -> dict:
+    """§10.8.1a: the operator pressed Send on what a page proposed. Shared with the web UI (web.py)."""
+    from . import artifacts, web_chat
+    s, mid = _str(data, "slug"), _str(data, "mid")
+    if not artifacts.SLUG.fullmatch(s):
+        raise Refusal(400, "bad_request", "Name the artifact: slug=<folder in notes/artifacts/>.")
+    if not MID.fullmatch(mid):
+        raise Refusal(400, "bad_request", "mid is required: 1–64 letters, digits, - or _ (a UUID).")
+    try:
+        chat, said = web_chat.send_page_message(n, login, s, _str(data, "version"), _str(data, "rev"), _str(data, "text"),
+                                                mid=mid, edited=data.get("edited") is True, surface=surface)
+    except web_chat.Stale as e:
+        raise Refusal(409, "stale", str(e)) from None
+    except web_chat.Refused as e:
+        raise Refusal(409, "refused", str(e)) from None
+    return {"said": said, "chat": web_chat.public_id(n, chat["id"]), "title": web_chat.title(chat)}
+
+
+def _artifact_message(req: Request, n: str) -> Response:
+    from . import surface
+    data = _body(req)
+    return _json(200, artifact_message(n, _login(req), data, surface.parse(data.get("surface"))))
 
 
 def _artifact_state(req: Request, n: str) -> Response:
@@ -5075,6 +5099,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/artifacts/{N}/places", {"POST": _artifact_places}),
     (rf"/artifacts/{N}/word", {"GET": _artifact_word, "POST": _artifact_word}),
     (rf"/artifacts/{N}/state", {"GET": _artifact_state, "POST": _artifact_state}),
+    (rf"/artifacts/{N}/message", {"POST": _artifact_message}),
     (rf"/artifacts/{N}/deck", {"GET": deck_route, "POST": deck_route}),
     (rf"/artifacts/{N}/deck/(?P<action>versions|version)", {"GET": deck_route}),
     (rf"/artifacts/{N}/deck/(?P<action>restore)", {"POST": deck_route}),
