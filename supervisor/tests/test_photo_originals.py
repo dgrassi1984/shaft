@@ -121,7 +121,7 @@ class UploadTest(test_app_api.AppTest):
         scrubber = mock.Mock(without_location=mock.Mock(return_value=JPEG + b"scrubbed"))
         with mock.patch.object(photo_originals, "photo_location", scrubber):
             self.stored(self.put())
-        scrubber.without_location.assert_called_once_with(FULL)
+        self.assertEqual(scrubber.without_location.call_args.args[0], FULL)
         original, = self.root.glob("attachments/from-operator/*/original/photo.jpg")
         self.assertEqual(original.read_bytes(), JPEG + b"scrubbed")
 
@@ -140,6 +140,20 @@ class UploadTest(test_app_api.AppTest):
         handler.end_headers = mock.Mock()
         handler.do_PUT()
         return handler.send_response.call_args.args[0], json.loads(handler.wfile.getvalue())
+
+    def test_a_cut_upload_is_refused_and_the_whole_photo_stored_when_sent_again(self):
+        self.send_photo()
+        for data, expected in ((FULL[:-2], 408), (FULL, 200)):
+            status, _ = self.http_put(ROUTE + "?mid=m-1&j=0", len(FULL), io.BytesIO(data))
+            self.assertEqual(status, expected)
+            originals = [p.read_bytes() for p in core.INSTANCES.rglob("original/*")]
+            self.assertEqual(originals, [FULL] if expected == 200 else [])
+
+    def test_unreadable_metadata_is_logged(self):
+        self.send_photo()
+        with mock.patch.object(core, "location_enabled", return_value=False), mock.patch.object(core, "log") as log:
+            self.assertEqual(self.put().status, 200)
+        self.assertRegex(log.call_args.args[0], r"^Could not read all photo metadata: attachments/.*/original/")
 
     def test_body_limit_is_raised_only_for_photo_original(self):
         self.send_photo()

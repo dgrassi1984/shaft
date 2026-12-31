@@ -166,7 +166,7 @@ public final class PhotoOriginals: NSObject {
                 task.cancel()
                 continue
             }
-            guard entries[id] != nil, uploading == nil else {
+            guard entries[id] != nil, uploading == nil, !Self.givesWay(id, in: entries, at: date) else {
                 ignoredCompletions.insert(task.taskIdentifier)
                 task.cancel()
                 continue
@@ -198,6 +198,12 @@ public final class PhotoOriginals: NSObject {
         task.taskDescription = next.key.uuidString
         if configuration.identifier != nil { task.earliestBeginDate = entry.retryAt }
         task.resume()
+    }
+
+    /// iOS keeps a task that waits for its next try, and that wait can be an hour: a photo that is ready goes first.
+    private static func givesWay(_ id: UUID, in entries: [UUID: Entry], at date: Date) -> Bool {
+        guard let retryAt = entries[id]?.retryAt, retryAt > date else { return false }
+        return entries.values.contains { ($0.retryAt ?? $0.created) <= date }
     }
 
     private func ended(_ task: URLSessionTask, error: (any Error)?) {

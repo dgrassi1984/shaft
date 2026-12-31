@@ -7,7 +7,7 @@ import zlib
 from bisect import bisect_right
 from xml.parsers import expat
 
-from . import vision
+from . import core, vision
 
 _EXIF = b"Exif\0\0"
 _XMP = b"http://ns.adobe.com/xap/1.0/\0"
@@ -1122,6 +1122,10 @@ def _scrub(data: bytes) -> tuple[bytes, bool]:
     return bytes(photo.out), photo.bad
 
 
-def without_location(data: bytes) -> bytes:
-    """Blank location metadata where readable, preserving the original file length."""
-    return _scrub(data)[0]
+def without_location(data: bytes, name: str = "") -> bytes:
+    """Blank location metadata where readable, preserving the original file length. The log names a photo (`name`) that
+    could not be read in full."""
+    data, unreadable = _scrub(data)
+    if unreadable and name:
+        core.log(f"Could not read all photo metadata: {name}")
+    return data

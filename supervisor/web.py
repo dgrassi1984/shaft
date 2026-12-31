@@ -2721,8 +2721,8 @@ class Handler(BaseHTTPRequestHandler):
             # The route reads the stream after authentication. Close even if it refuses before reading.
             self.close_connection = True
         if (chunk or browser_answer or photo) and (self.headers.get("Transfer-Encoding") is not None
-                                          or len(self.headers.get_all("Content-Length", [])) != 1
-                                          or not re.fullmatch(r"[0-9]{1,20}", raw_length or "")):
+                                                   or len(self.headers.get_all("Content-Length", [])) != 1
+                                                   or not re.fullmatch(r"[0-9]{1,20}", raw_length or "")):
             from . import app_api
             subject = "A chunk" if chunk else "A photo original" if photo else "An answer"
             r = _secured(app_api.error(400, "bad_request", f"{subject} needs one valid Content-Length header."))
@@ -2750,7 +2750,14 @@ class Handler(BaseHTTPRequestHandler):
             req = Request(method, self.path, dict(self.headers.items()), body)
             if req.path == "/app/v1/speech":
                 req.client_gone = lambda: _client_gone(self.connection)
-            r = respond(req)
+            if photo and len(body) < length:
+                # The connection dropped: half a photo still looks like one, and once stored it would stay. The app
+                # sends it again after a 408.
+                from . import app_api
+                r = _secured(app_api.error(408, "incomplete", "The photo original arrived incomplete."))
+                self.close_connection = True
+            else:
+                r = respond(req)
         if chunk:
             r.headers["Connection"] = "close"
         _compress(r, self.headers.get("Accept-Encoding", ""))

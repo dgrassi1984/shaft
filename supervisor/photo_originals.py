@@ -52,7 +52,7 @@ def store(name: str, path: str, data: bytes) -> None:
     if original_of(root, str(rel)) is not None:
         return
     if not core.location_enabled(name):
-        data = photo_location.without_location(data)
+        data = photo_location.without_location(data, str(original))
     fd = core.dir_beneath(root, original.parent.parts, make=True)
     staged = ".upload-" + secrets.token_hex(16)
     try:
