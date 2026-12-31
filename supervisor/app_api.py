@@ -720,6 +720,7 @@ def _poll(req: Request, n: str, build, watch_cid, cid: str | None = None) -> Res
     is the conversation watched — a callable over the model (a thread's chat id) or a literal ("from"); `cid` names it
     in a 404 (From never 404s: web_chat.from_feed always builds)."""
     from . import web_chat
+    settle_files(n)
     # blank values kept: `live=` is the revision of no reply running (web.Request.query drops them)
     qs = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlsplit(req.target).query,
                                                      keep_blank_values=True).items()}
@@ -767,7 +768,6 @@ def _poll(req: Request, n: str, build, watch_cid, cid: str | None = None) -> Res
 
 def _feed(req: Request, n: str, cid: str | None = None) -> Response:
     from . import web_chat
-    settle_files(n)
     return _poll(req, n, lambda whole: web_chat.feed(n, cid, whole),
                  lambda model: (model.get("chat") or {}).get("id"), cid)
 
@@ -1346,13 +1346,17 @@ def _delivered(n: str, mid: str) -> bool:
 
 def _file_settled(n: str, question: dict, draft: dict, stored: dict, client: str, source: str) -> tuple[dict, dict | None]:
     """(the request, its kept answer), after finishing what a crash cut short: a return or a decline that reached the
-    instance settles, a decline that never did is dropped and the card still waits. The caller holds questions.lock."""
+    instance settles, one that never did is dropped and the card still waits; a closed request leaves the operator's
+    inbox. The caller holds questions.lock."""
     from . import file_card, messages, questions, web_chat
     file = question["file"]
     old, attempt = stored.get(file), draft.get("return_attempt")
-    if draft["state"] == "pending" and attempt and web_chat.sent_chat(n, attempt["mid"]):
-        draft = file_card.settle(n, draft, "returned", returned=attempt["answer"]["ts"], signed=attempt["signed"],
-                                 marked=attempt["marked"])
+    if draft["state"] == "pending" and attempt:
+        if web_chat.sent_chat(n, attempt["mid"]):
+            draft = file_card.settle(n, draft, "returned", returned=attempt["answer"]["ts"], signed=attempt["signed"],
+                                     marked=attempt["marked"])
+        else:
+            draft = file_card.settle(n, draft, "pending", return_attempt=None)
     elif draft["state"] == "pending" and old:
         if not _delivered(n, old["mid"]):
             del stored[file]
@@ -1365,15 +1369,23 @@ def _file_settled(n: str, question: dict, draft: dict, stored: dict, client: str
             file not in stored or (messages.OPERATOR_INBOX / file).exists()):
         _finish_answer(n, file, old["mid"], old["answer"], old["said"] or f"already sent to {n}", stored, client, source,
                        missing_ok=True)
+    elif draft["state"] != "pending":                  # replaced by a newer request, or never shown
+        with contextlib.suppress(FileNotFoundError):
+            messages._archive(messages.OPERATOR_INBOX / file, "reply")
     return draft, stored.get(file)
 
 
 def settle_files(n: str) -> None:
-    """Settle the file requests whose answer was delivered but not recorded, whoever looks first. It waits only while
-    one is being answered."""
-    from . import outbox, questions
+    """Settle the file requests whose answer a crash left half recorded, whoever looks first. It waits only while one is
+    being answered."""
+    from . import messages, outbox, questions
     def cut(d):
-        return d.get("card") and d["state"] == "pending" and (d.get("return_attempt") or d["card"] in questions.answers())
+        if not (card := d.get("card")):
+            return False
+        answered = card in questions.answers()
+        if d["state"] == "pending":
+            return d.get("return_attempt") or answered
+        return (messages.OPERATOR_INBOX / card).exists() or d["state"] == "returned" and not answered
     if not any(map(cut, outbox.files(n))):
         return
     try:
