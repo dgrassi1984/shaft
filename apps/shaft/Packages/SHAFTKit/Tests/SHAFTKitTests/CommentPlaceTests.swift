@@ -57,6 +57,31 @@ struct CommentPlaceTests {
         }
     }
 
+    /// Bug found in review: the server's text has a sign before a picture's words, the app's has not, so the text around
+    /// the right passage did not fit and that around another could.
+    @Test func aPictureBesideAPassageIsTheSameInBothTexts() throws {
+        var item = try thread()
+        let tail = String(repeating: "r", count: 31)
+        for (source, exact, prefix, suffix, words) in [
+            ("left ![cat](url) red fox \(tail)\n\nother left dog red fox \(tail)", "red fox", "\nleft 🖼 cat ", " " + tail, "red fox"),
+            ("left ![ ](url) red fox\n\nother left dog red fox", "red fox", "\nleft 🖼 image ", "", "red fox"),
+            ("left ![](url) red fox\n\nother left dog red fox", "red fox", "\nleft 🖼 image ", "", "red fox"),
+            ("left ![images of](url), red fox\n\nother red fox", "red fox", "\nleft 🖼 images of, ", "", "red fox"),
+            ("left ![cat](url) red fox\n\ncat red fox", "left 🖼 cat red", "\n", " fox", "left cat red"),
+            ("red fox ![cat](url)\n\nred fox dog", "red fox", "\n", " 🖼 cat", "red fox"),
+        ] {
+            let rendered = RenderedText.plain(source)
+            item.place = .found(CommentPlace(how: "same", exact: exact, prefix: prefix, suffix: suffix, start: 90))
+            let found = try #require(Anchoring.locate(item, in: rendered), "\(source)")
+            #expect((rendered as NSString).substring(with: found.range) == words)
+            #expect(found.range.location == (rendered as NSString).range(of: words).location, "\(source)")
+        }
+        // Drawn as in the server's text somewhere else, both fit: the page says approximate
+        item.place = .found(CommentPlace(how: "same", exact: "red fox", prefix: "\nleft 🖼 cat ", suffix: " " + tail, start: 12))
+        let two = RenderedText.plain("left ![cat](url) red fox \(tail)\n\nother left 🖼 cat red  fox \(tail)")
+        #expect(try #require(Anchoring.locate(item, in: two)).loose)
+    }
+
     @Test func equalPassagesUseContextThenStart() throws {
         var item = try thread()
         let text = "First copy. Second copy."

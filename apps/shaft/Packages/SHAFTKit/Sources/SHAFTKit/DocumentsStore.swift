@@ -610,8 +610,25 @@ public enum Anchoring {
             let space = #"\p{White_Space}+"#
             let words = scalars.split { $0.properties.isWhitespace }
             guard !words.isEmpty else { return space }
-            return (scalars.first?.properties.isWhitespace == true ? space : "")
-                + words.map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: space)
+            // The server's text has "🖼 " before a picture's words, "🖼 image" when it has none; here (RenderedText)
+            // there are only its words, or a space or U+FFFC. Either is taken for the other
+            var inner = "", k = 0
+            while k < words.count {
+                var word = String(words[k])
+                k += 1
+                if word == "🖼" {
+                    guard k < words.count else { inner += "🖼?"; break }
+                    guard words[k].starts(with: "image".unicodeScalars) else {
+                        inner += "(?:🖼\(space))?"
+                        continue
+                    }
+                    inner += #"(?:(?:🖼\#(space))?image|\x{FFFC}|)"#
+                    word = String(String.UnicodeScalarView(words[k].dropFirst(5)))
+                    k += 1
+                }
+                inner += NSRegularExpression.escapedPattern(for: word) + (k < words.count ? space : "")
+            }
+            return (scalars.first?.properties.isWhitespace == true ? space : "") + inner
                 + (scalars.last?.properties.isWhitespace == true ? space : "")
         }
 

@@ -38,6 +38,7 @@ THREAD = re.compile(r"c[1-9][0-9]*")
 _locks: dict[str, threading.Lock] = {}
 _locks_lock = threading.Lock()
 FOLLOW_WAIT_S = 2.0                # how long a page waits for the places of its comments
+FOLLOW_SAVE_S = 0.2                # and a save, or whoever records a version
 _following: dict[tuple[str, str], threading.Thread] = {}
 _following_lock = threading.Lock()
 
@@ -693,7 +694,7 @@ def close_threads(name: str, doc: str) -> int:
 # -- where a passage is now --------------------------------------------------------------------------------------------
 def _followed(thread: dict, rows: list[dict], page, diff) -> dict:
     """The thread's place in the last of these versions."""
-    anchor, old = thread["anchor"], thread.get("place") or {}
+    anchor, old = thread["anchor"], _stored(thread) or {}
     made = next((i for i in reversed(range(len(rows))) if rows[i]["sha"] == thread["sha"]), None)
     at, first = None, next((i for i, row in enumerate(rows) if _at(old, row)), None)
     if first is not None and (old["how"] == "unread" or made is not None and made > first
@@ -724,6 +725,21 @@ def _followed(thread: dict, rows: list[dict], page, diff) -> dict:
             **({"a": at.a, "b": at.b, **comment_place.shown(now, at, anchor)} if at else {})}
 
 
+def _stored(thread: dict) -> dict | None:
+    """The stored place, None when there is none or it is damaged: it is then worked out again."""
+    place = thread.get("place")
+    if not isinstance(place, dict) or not isinstance(place.get("sha"), str) or not isinstance(place.get("id"), int) \
+            or not isinstance(place.get("page"), str) or "how" not in place:
+        return None
+    if place["how"] in (None, "unread"):
+        return place
+    if place["how"] not in comment_place.HOWS or not all(isinstance(place.get(k), int) for k in ("a", "b", "start")) \
+            or not all(isinstance(place.get(k), str) for k in ("exact", "prefix", "suffix")
+                       + (("before", "after") if place["how"] == "removed" else ())):
+        return None
+    return place
+
+
 def _at(place: dict | None, row: dict) -> bool:
     """Whether a place is the one in this version. Its text alone does not tell: it can come back later."""
     return bool(place) and place.get("id") == row["id"] and place["sha"] == row["sha"]
@@ -734,15 +750,25 @@ def _digest(page) -> str:
     return hashlib.sha256(page.text.encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
-def follow(name: str, doc: str, rows: list[dict] | None = None) -> None:
-    """Bring the places on a document to its last recorded version, and its copy of the comments with them. `rows`: the
-    versions with their texts still there, from doc_history.record, which may be about to drop some."""
+def placed(name: str, doc: str) -> bool:
+    """Whether a document has comments on a passage."""
+    with _store(name) as store:
+        return any(t["doc"] == doc and t.get("anchor") for t in store["threads"].values())
+
+
+def follow(name: str, doc: str) -> None:
+    """Bring the places on a document to its last recorded version, and its copy of the comments with them. Then the
+    versions doc_history kept for this can go."""
+    from . import doc_history
     for _ in range(3):                                # again when a save and a reader followed at the same moment
+        rows = doc_history.rows(name, _rel(doc))
         if _follow(name, doc, rows):
+            if rows and rows[-1]["sha"] != "none":
+                doc_history.trim(name, _rel(doc), rows[-1]["id"])
             return
 
 
-def _follow(name: str, doc: str, rows: list[dict] | None) -> bool:
+def _follow(name: str, doc: str, rows: list[dict]) -> bool:
     """False when another follower wrote some of the places meanwhile, perhaps for an older version."""
     from . import doc_history
     doc = _rel(doc)
@@ -755,9 +781,6 @@ def _follow(name: str, doc: str, rows: list[dict] | None) -> bool:
     if rows and rows[-1]["sha"] == "none":            # deleted: the copy tells no place in it
         sync_copy(name, doc)
         return True
-    if rows is None:                                  # not between a save that drops versions and its own following
-        with doc_history.lock(name, doc):
-            rows = doc_history.rows(name, doc)
     rows = [r for r in rows if r["sha"] != "none"]
     if not rows:
         return True
@@ -775,14 +798,14 @@ def _follow(name: str, doc: str, rows: list[dict] | None) -> bool:
         return diffs[key]
     found = {}
     for tid, thread in items.items():
-        if _at(thread.get("place"), rows[-1]):
+        if _at(_stored(thread), rows[-1]):
             continue
         try:
             found[tid] = _followed(thread, rows, page, diff)
         except Exception as e:                        # noqa: BLE001: one thread stored wrong never costs the others
             core.log(f"{name}: could not follow {tid} on {doc}: {type(e).__name__}: {e}")
     # `copy`: the instance's copy does not tell this place yet, also when writing it failed the last time
-    late = {tid for tid, t in items.items() if (t.get("place") or {}).get("copy") is False}
+    late = {tid for tid, t in items.items() if (_stored(t) or {}).get("copy") is False}
     alone = True
     if found:
         with _store(name, True) as store:
@@ -802,7 +825,7 @@ def _follow(name: str, doc: str, rows: list[dict] | None) -> bool:
         sync_copy(name, doc)
         with _store(name, True) as store:
             for tid in late:
-                place = (store["threads"].get(tid) or {}).get("place") or {}
+                place = _stored(store["threads"].get(tid) or {}) or {}
                 if place == (found.get(tid) or items[tid].get("place")):
                     place.pop("copy", None)
     return alone
@@ -826,10 +849,22 @@ def _follow_for(name: str, doc: str, seconds: float) -> None:
             if thread is None:
                 thread = _following[name, doc] = threading.Thread(target=run, daemon=True)
                 mine = True
-                thread.start()
+                try:
+                    thread.start()
+                except BaseException:                 # or the document would wait for it for ever
+                    del _following[name, doc]
+                    raise
         thread.join(max(0.0, until - time.monotonic()))
         if mine or thread.is_alive():                 # another's can have begun before the version this caller recorded
             return
+
+
+def follow_soon(name: str, doc: str) -> None:
+    """After a version was recorded. In the background past a moment; what is not done when this process ends is done
+    by the next that shows or tells the comments."""
+    doc = _rel(doc)
+    if not is_artifact(doc) and placed(name, doc):
+        _follow_for(name, doc, FOLLOW_SAVE_S)
 
 
 def settle(name: str, doc: str) -> str:
@@ -854,7 +889,7 @@ def shown_place(thread: dict, sha: str) -> dict:
     """{"place": …} for a client that shows the version `sha`, null when the versions do not tell where the passage is;
     {} when it is the version the comment was made on, which the client's own search knows best, when the thread was not
     followed to it, or when its words were in none that is kept."""
-    place = thread.get("place")
+    place = _stored(thread)
     if not thread.get("anchor") or not place or place["sha"] != sha or sha == thread["sha"] or place["how"] == "unread":
         return {}
     return {"place": {k: place[k] for k in ("how", "exact", "prefix", "suffix", "start")} if place["how"] else None}
@@ -868,7 +903,7 @@ def shown_threads(name: str, doc: str, sha: str) -> list[dict]:
 
 def _place_said(thread: dict) -> str:
     """What the instance is told of a passage whose words changed; empty when they are still there."""
-    place, line = thread.get("place"), prompt_text.one_line
+    place, line = _stored(thread), prompt_text.one_line
     if not thread.get("anchor") or not place or place["how"] in ("same", "unread") or place["sha"] == thread["sha"]:
         return ""
     if place["how"] is None:
@@ -1043,7 +1078,7 @@ def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
             raise Refused("post belongs to another thread")
         prior = thread["posts"][:thread["posts"].index(post)]
     # Not what was true of a version before this one, or of a document since deleted
-    moved = _place_said(thread) if sha and (thread.get("place") or {}).get("sha") == sha else ""
+    moved = _place_said(thread) if sha and (_stored(thread) or {}).get("sha") == sha else ""
     who = "The operator" if post["by"] == "operator" else post["by"]
     word = word_target(name, thread["doc"])
     on = f"{word or where(thread['doc'])} ({tid})"
@@ -1074,7 +1109,7 @@ def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
                       f"and {prompt_text.one_line(anchor['suffix'])}: it may come from its data, not "
                       "from its page file as written.]")
         else:
-            place = thread.get("place") or {}
+            place = _stored(thread) or {}
             if place.get("sha") == sha and place["how"] == "same":
                 anchor = _around_now(anchor, place)
             intro += f"\n[{moved}]" if moved else _where_in_doc(name, thread["doc"], anchor)

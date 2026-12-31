@@ -8,15 +8,17 @@ function blocks(doc) {
 }
 
 // Keep plain text offsets tied to ProseMirror positions, including across marks.
-function plain(node, start = 0) {
+function plain(node, start = 0, includeImages = true) {
   let text = '';
   const runs = [];
   node.descendants((child, raw) => {
     const pos = start + raw;
     if (child.isTextblock && text && !text.endsWith('\n')) text += '\n';
-    const value = child.isText ? child.text : child.type.name === 'hardbreak' ? '\n' : '';
+    const image = includeImages && child.type.name === 'image';
+    const value = image ? '🖼 ' + (child.attrs.alt.trim() ? child.attrs.alt : 'image')
+      : child.isText ? child.text : child.type.name === 'hardbreak' ? '\n' : '';
     if (!value) return;
-    runs.push({ pos, end: pos + child.nodeSize, offset: text.length, value });
+    runs.push({ pos, end: pos + child.nodeSize, offset: text.length, value, image });
     text += value;
   });
   return { text, runs };
@@ -36,8 +38,8 @@ export function selectionAnchor(doc, selection) {
   const first = runs.find(run => run.end > selection.from);
   const last = runs.findLast(run => run.pos < selection.to);
   if (!first || !last) return null;
-  const from = first.offset + Math.max(0, selection.from - first.pos);
-  const to = last.offset + Math.min(last.value.length, selection.to - last.pos);
+  const from = first.offset + (first.image ? 0 : Math.max(0, selection.from - first.pos));
+  const to = last.offset + (last.image ? last.value.length : Math.min(last.value.length, selection.to - last.pos));
   return from < to ? anchor(text, from, to) : null;
 }
 
@@ -130,11 +132,15 @@ export function placedOccurrence(text, place) {
 function decorateText(runs, from, to, attrs, out) {
   let end;
   for (const run of runs) {
-    const start = run.pos + Math.max(0, from - run.offset);
-    const stop = run.pos + Math.min(run.value.length, to - run.offset);
-    if (stop > start) {
-      out.push(Decoration.inline(start, stop, attrs));
-      end = stop;
+    const start = Math.max(0, from - run.offset);
+    const stop = Math.min(run.value.length, to - run.offset);
+    if (stop <= start) continue;
+    if (run.image) {
+      out.push(Decoration.node(run.pos, run.end, attrs));
+      end = run.end;
+    } else {
+      end = run.pos + stop;
+      out.push(Decoration.inline(run.pos + start, end, attrs));
     }
   }
   return end;
@@ -142,7 +148,7 @@ function decorateText(runs, from, to, attrs, out) {
 
 function stripMarkdown(markdown, parse) {
   try {
-    return plain(parse(markdown).doc).text || markdown;
+    return plain(parse(markdown).doc, 0, false).text || markdown;
   } catch {
     return markdown;
   }
@@ -215,7 +221,7 @@ export function trackedSuggestions(loaded, current, original, saved, markdown, b
   const matches = matchingBlocks(loaded, current);
   const before = (list, i) => list[i]?.to ?? 0;
   const after = (list, i, length) => list[i]?.from ?? length;
-  const oldText = plain(loaded);
+  const oldText = plain(loaded, 0, false);
   const originalNodes = blocks(loaded);
 
   // Absorb the previous block for an insertion, or the next at the start.
@@ -325,7 +331,9 @@ export function decorations(doc, loaded, source, annotations, mode, parse, onDec
     for (const run of runs) {
       const from = Math.max(range.from, run.offset), to = Math.min(range.to, run.offset + run.value.length);
       if (from >= to) continue;
-      for (const [pos, add] of [[from, true], [to, false]]) {
+      const start = run.image ? run.offset : from;
+      const end = run.image ? run.offset + run.value.length : to;
+      for (const [pos, add] of [[start, true], [end, false]]) {
         if (!threadsAt.has(pos)) threadsAt.set(pos, []);
         threadsAt.get(pos).push([mark, add]);
       }
@@ -369,7 +377,7 @@ export function decorations(doc, loaded, source, annotations, mode, parse, onDec
     const decide = action => onDecide?.(item.id, action);
     let end;
     if (first === final) {
-      const content = plain(first.node, first.pos + 1);
+      const content = plain(first.node, first.pos + 1, false);
       const old = stripMarkdown(item.old, parse);
       const relative = Math.max(0, at - inBlock.from);
       const expected = stripMarkdown(source.source.slice(inBlock.from, inBlock.from + relative), parse).length;
@@ -412,7 +420,7 @@ export function decorations(doc, loaded, source, annotations, mode, parse, onDec
         widget(pos, () => {
           const element = document.createElement('del');
           element.className = 'shaft-original';
-          element.textContent = plain(block.node).text;
+          element.textContent = plain(block.node, 0, false).text;
           return element;
         }, out);
       }

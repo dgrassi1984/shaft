@@ -11,8 +11,10 @@ A place says how sure it is:
   near       only the neighbourhood is known
 and there is none (None) when the versions do not tell. A weaker answer is never given as a stronger one. Only the text
 itself makes a place certain (_certain): landmarks, words there once in both versions, still on both sides of the passage,
-and the same headings over it. How the two versions line up is a guess, and gives `near`. Each version is compared with the one before it and nothing else, so
-that following one save at a time and all of them together end the same.
+and the same headings over it. At an edge of its line the edge stands for the landmark of that side, for a rewritten
+passage too ("Budget 10" to "Budget 12"). How the two versions line up is a guess, and gives `near`. Each version is
+compared with the one before it and nothing else, so that following one save at a time and all of them together end the
+same.
 """
 from __future__ import annotations
 
@@ -44,7 +46,7 @@ class Page(NamedTuple):
     tokens: list                   # (start, end) in text
     words: list                    # the tokens' text
     lines: list                    # (first token, past the last) of each line with any
-    over: list                     # what each line is and stands under: its headings, the items its list is in, what is before
+    over: list                     # what each line is and stands under: (kind, its headings, the items its list is in, what is before
     count: Counter                 # how often each word is there
     rows: Counter                  # how often each line is, as its words
     where: dict                    # the token of each word there once
@@ -94,21 +96,22 @@ def page(markdown: str) -> Page:
             if kind[0] == "h":
                 level = int(kind[1])
                 heads = [h for h in heads if h[0] < level]
-                over.append((kind, *(h[1] for h in heads)))
+                over.append((kind, tuple(h[1] for h in heads)))
                 heads.append((level, own))
                 items, lead = [], ()
             elif kind[:2] == "li":
                 depth = int(kind[2:])
                 items = [x for x in items if x[0] < depth]
-                over.append((kind, *(h[1] for h in heads), lead, *(x[1] for x in items)))
+                over.append((kind, tuple(h[1] for h in heads), lead, *(x[1] for x in items)))
                 items.append((depth, own))
-            elif kind == "tr":
-                over.append((kind, *(h[1] for h in heads), lead, titles))
+            elif kind in ("table", "tr"):
+                titles = () if kind == "table" else titles
+                over.append((kind, tuple(h[1] for h in heads), lead, titles))
                 titles = titles or own
             else:                                     # a line before it that ends no sentence can be its title
-                over.append((kind, *(h[1] for h in heads), () if lead[-1:] in ((".",), ("!",), ("?",)) else lead))
+                over.append((kind, tuple(h[1] for h in heads), () if lead[-1:] in ((".",), ("!",), ("?",)) else lead))
                 items, lead = [], own
-            if kind != "tr":
+            if kind not in ("table", "tr"):
                 titles = ()
             bounds.append((first, len(tokens)))
         at += len(line) + 1
@@ -213,9 +216,9 @@ def find(p: Page, anchor: dict, own: bool = True) -> Span | None:
         return abs(_utf16(wide, s[0]) - start)
 
     def fits(s: tuple[int, int]) -> bool:
-        before = "".join(p.text[max(0, s[0] - 4 * AROUND):s[0]].split())
-        after = "".join(p.text[s[1]:s[1] + 4 * AROUND].split())
-        was, then = "".join(prefix.split()), "".join(suffix.split())
+        # Without the sign of a picture, which the apps' text does not have
+        before, after, was, then = ("".join(x.replace("🖼", "").split()) for x in (
+            p.text[max(0, s[0] - 4 * AROUND):s[0]], p.text[s[1]:s[1] + 4 * AROUND], prefix, suffix))
         return before.endswith(was) and after.startswith(then) and (own or bool(was or not before) and bool(then or not after))
 
     if len(spans) > HITS:
@@ -440,7 +443,8 @@ def _certain(old: Page, new: Page, marks: list[int], at: Span) -> Span | None:
     """The place the text itself tells, however the pages line up. It goes by the landmarks: the nearest on each side, or
     past the last one of the passage's line, the end of the line. The text from both to the passage is unchanged, every
     landmark of its line is still in its line and on its side, and the line is under the same headings, titles and list
-    items. What is between them is then the passage, what became of it, or nothing."""
+    items. What is between them is then the passage, what became of it, or nothing. So a passage at an edge of its line has
+    a landmark on one side only."""
     if at.how == "near":
         return None
     words, size = old.words[at.a:at.b], at.b - at.a
@@ -509,6 +513,14 @@ def _certain(old: Page, new: Page, marks: list[int], at: Span) -> Span | None:
     return Span("rewritten", a, b)
 
 
+def _heads(p: Page, i: int) -> tuple:
+    """The headings of the section a token is in; a heading is in its own."""
+    if i < 0:
+        return ()
+    k = bisect_right(p.lines, i, key=lambda x: x[0]) - 1
+    return p.over[k][1] + ((tuple(p.words[slice(*p.lines[k])]),) if p.over[k][0][0] == "h" else ())
+
+
 def _under(p: Page, i: int) -> tuple | None:
     k = bisect_right(p.lines, i, key=lambda x: x[0]) - 1
     return p.over[k] if k >= 0 else None
@@ -566,13 +578,17 @@ def _elsewhere(old: Page, new: Page, how: list[Block], at: Span) -> Span | None:
     return Span("near", *best) if share >= ALIKE else None
 
 
-def moved(old: Page, new: Page, anchor: dict) -> Span | None:
+def moved(old: Page, new: Page, anchor: dict, at: Span | None) -> Span | None:
     """The comment's own words back after its place was lost, long enough to be no coincidence and there only once.
-    Unless the old page had them too: then what is left can be another copy."""
+    Unless the old page had them too: then what is left can be another copy. Only in the section they were removed from
+    are they certain."""
     wanted = _TOKEN.findall(anchor["exact"])
     if _wordy(wanted) < LONG or len(_hits(new.words, wanted)) != 1 or _hits(old.words, wanted):
         return None
-    return find(new, anchor, own=False)
+    back = find(new, anchor, own=False)
+    if back and not (at and at.how == "removed" and _heads(old, at.a - 1) == _heads(new, back.a)):
+        return back._replace(how="near")
+    return back
 
 
 def follow(at: Span | None, pages: list[Page], anchor: dict, diff=compare) -> Span | None:
@@ -593,7 +609,7 @@ def follow(at: Span | None, pages: list[Page], anchor: dict, diff=compare) -> Sp
         # The old words somewhere else are no reason to leave a place already known to be rewritten
         settled = here and (here.how == "same" or here.how == at.how == "rewritten")
         lost = at is None or at.how in ("near", "removed")
-        at = here if settled or not lost else moved(old, new, anchor) or here
+        at = here if settled or not lost else moved(old, new, anchor, at) or here
         if at is None and (again := find(new, anchor, own=False)):
             at = again._replace(how="near")           # its words, but nothing says they are the same passage
     return at if pages[-1].words else None

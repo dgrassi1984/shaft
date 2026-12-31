@@ -22,15 +22,16 @@ if (deps.some(url => !existsSync(url))) {
   window.Range.prototype.getClientRects = () => [];
 
   const { create } = await import('../src/editor.js');
-  const { decorations, placedOccurrence } = await import('../src/annotations.js');
+  const { decorations, placedOccurrence, selectionAnchor } = await import('../src/annotations.js');
   const { Schema } = await import('@milkdown/kit/prose/model');
   const container = document.querySelector('main');
 
   const cases = JSON.parse(readFileSync(new URL('../cases/comment-place.json', import.meta.url), 'utf8'));
   const schema = new Schema({ nodes: {
     doc: { content: 'paragraph' },
-    paragraph: { content: 'text*' },
-    text: {},
+    paragraph: { content: 'inline*' },
+    text: { group: 'inline' },
+    image: { inline: true, group: 'inline', atom: true, attrs: { alt: {} } },
   } });
   for (const { name, text, place, want, sure } of cases) {
     test('shared comment place: ' + name, () => {
@@ -42,6 +43,68 @@ if (deps.some(url => !existsSync(url))) {
       assert.equal(placedOccurrence(text, place)?.sure ?? null, sure);
     });
   }
+
+  test('an image label places the comment on the first of two matching passages', async () => {
+    const tail = 'r'.repeat(35);
+    const markdown = `left ![cat](url) red fox ${tail}\n\nother left 🖼 cat red  fox ${tail}`;
+    const shown = `\nleft 🖼 cat red fox ${tail}\nother left 🖼 cat red  fox ${tail}`;
+    const editor = await create(container, { markdown, mode: 'view' });
+    try {
+      const start = shown.indexOf('red fox');
+      for (const prefix of [shown.slice(1, start), shown.slice(0, start)]) {
+        editor.setAnnotations({ threads: [{
+          id: 'example', exact: 'red fox', prefix, suffix: ' ' + 'r'.repeat(31), start,
+        }] });
+        const marks = [...container.querySelectorAll('[data-shaft-threads]')];
+        assert.deepEqual(marks.map(mark => mark.textContent), ['red fox']);
+        assert.equal(marks[0].closest('p'), container.querySelector('p'));
+        // Both fit but for the white space, which the editor can draw otherwise: the right one, as approximate
+        assert.ok(marks[0].classList.contains('shaft-thread-loose'));
+      }
+      editor.setAnnotations({ threads: [{
+        id: 'only', exact: 'red fox', prefix: '\nleft 🖼 cat ', suffix: ' ' + 'r'.repeat(31), start: 0,
+      }] });
+      assert.equal(container.querySelector('[data-shaft-threads]').closest('p'), container.querySelector('p'));
+    } finally { await editor.destroy(); }
+    const one = await create(container, { markdown: `left ![cat](url) red fox\n\nother left cat red fox`, mode: 'view' });
+    try {
+      one.setAnnotations({ threads: [{ id: 'one', exact: 'red fox', prefix: 'left 🖼 cat ', suffix: '', start: 12 }] });
+      const [mark] = one && [...container.querySelectorAll('.shaft-thread')];
+      assert.equal(mark.closest('p'), container.querySelector('p'));
+    } finally { await one.destroy(); }
+  });
+
+  test('comments cover a whole image when the passage includes any of its label', async () => {
+    const markdown = 'left ![ ](url "title") right';
+    const shown = '\nleft 🖼 image right';
+    const clicks = [];
+    const editor = await create(container, { markdown, mode: 'view', onThreads: ids => clicks.push(ids) });
+    try {
+      editor.setAnnotations({ threads: [
+        { id: 'after', exact: 'right', prefix: 'left 🖼 image ', start: shown.indexOf('right') },
+        { id: 'across', exact: 'left 🖼 image', suffix: ' right', start: 1 },
+        { id: 'part', exact: 'age', prefix: 'left 🖼 im', suffix: ' right', start: shown.indexOf('age') },
+      ] });
+      const marks = [...container.querySelectorAll('.shaft-thread')];
+      assert.deepEqual(marks.map(mark => mark.textContent), ['left ', '🖼 image', 'right']);
+      const image = container.querySelector('.shaft-image');
+      assert.equal(marks[1], image);
+      image.click();
+      assert.deepEqual(clicks, [['across', 'part']]);
+    } finally { await editor.destroy(); }
+  });
+
+  test('a selection across or ending at an image includes its full label', () => {
+    const doc = schema.node('doc', null, [schema.node('paragraph', null, [
+      schema.text('left '), schema.node('image', { alt: 'cat' }), schema.text(' right'),
+    ])]);
+    assert.deepEqual(selectionAnchor(doc, { from: 4, to: 10, empty: false }), {
+      exact: 't 🖼 cat ri', prefix: 'lef', suffix: 'ght',
+    });
+    assert.deepEqual(selectionAnchor(doc, { from: 6, to: 7, empty: false }), {
+      exact: '🖼 cat', prefix: 'left ', suffix: ' right',
+    });
+  });
 
   test('a rewritten place matches whitespace across blocks and a loose place can be clicked and revealed', async () => {
     const markdown = 'First (draft)\n\nbudget stop.\n\nSecond (draft)\n\nbudget end.\n\nThe nearby paragraph.';

@@ -371,13 +371,13 @@ class CommentViewsTest(unittest.TestCase):
         self.assertIsNotNone(am)
         ann = json.loads(html.unescape(am.group(1)))["threads"]
         self.assertEqual(ann, [
-            {"id": "c1", **t_absent["anchor"]},
+            {"id": "c1", "exact": "quoted line", "prefix": "pre", "suffix": "suf"},
             {"id": "c2", "exact": "same now", "prefix": "p", "suffix": "s", "start": 10},
             {"id": "c3", "exact": "rew now", "prefix": "p2", "suffix": "s2", "start": 20},
             {"id": "c4", "exact": "rem now", "prefix": "p3", "suffix": "s3", "start": 30, "loose": True},
             {"id": "c5", "exact": "near now", "prefix": "p4", "suffix": "s4", "start": 40, "loose": True},
             {"id": "c6", "exact": "unk now", "prefix": "p5", "suffix": "s5", "start": 50, "loose": True},
-            {"id": "c9", **t_bad["anchor"]},
+            {"id": "c9", "exact": "quoted line", "prefix": "pre", "suffix": "suf"},
         ])
 
     def test_hostile_place_text_never_appears_unescaped(self):

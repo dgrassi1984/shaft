@@ -174,7 +174,7 @@ class FollowTest(Base):
         gone = DOC.replace("Check the soil before each round. ", "")
         self.assertIsNone(follow("Check the soil before each round.", DOC, gone, ""))
         self.assertIsNone(follow("Check the soil before each round.", DOC, gone, "\n\n"))
-        self.assertEqual(follow("Check the soil before each round.", DOC, gone, "", DOC)["how"], "same")
+        self.assertEqual(follow("Check the soil before each round.", DOC, gone, "", DOC)["how"], "near")
 
     def test_text_that_repeats_itself_does_not_hold_a_save_up(self):
         """Bug found in review: 48 s and 16 s with the document locked. The ceilings are wide, for a busy machine."""
@@ -283,6 +283,28 @@ class FollowTest(Base):
         self.assertEqual(follow("10", rows, rows.replace("|Oslo", "|Bari|5|5|\n|Oslo"))["how"], "same")
         self.assertEqual(follow("10", rows, rows.replace("10", "12"))["how"], "rewritten")
 
+    def test_a_second_table_has_its_own_header(self):
+        """Bug found in review: it was under the header of the table before it, so its own could change."""
+        first, row = "|Crop|Beds|\n|---|---|\n|leeks|3|\n\n", "|---|---|\n|Oslo|10|\n"
+        got = follow("10", first + "|City|Rent|\n" + row, first + "|City|Tax|\n" + row)
+        self.assertEqual(got["how"], "near")
+        self.assertEqual(follow("10", first + "|City|Rent|\n" + row, first.replace("3", "4") + "|City|Rent|\n" + row)["how"], "same")
+
+    def test_words_back_under_another_heading_are_approximate(self):
+        """Bug found in review: they were certain wherever they came back."""
+        words = "Pay the rent before the fifth day."
+        doc = "# Oslo\n\nOne line here.\n\n{}# Rome\n\nOther line there.\n\n{}"
+        full, gone, other = doc.format(words + "\n\n", ""), doc.format("", ""), doc.format("", words + "\n")
+        self.assertEqual(follow(words, full, gone)["how"], "removed")
+        self.assertEqual(follow(words, full, gone, other)["how"], "near")
+
+    def test_words_back_where_they_were_removed_are_certain(self):
+        words = "Pay the rent before the fifth day."
+        text = f"# Oslo\n\nOne line here. {words} And one more.\n\n# Rome\n\nOther line there.\n"
+        gone = text.replace(words + " ", "")
+        self.assertEqual(follow(words, text, gone)["how"], "removed")
+        self.assertEqual(follow(words, text, gone, text + "\nMore.\n")["how"], "same")
+
     def test_away_from_its_own_version_a_part_of_a_word_is_nothing(self):
         """Bug found in review: "x" became "tax" with certainty."""
         a = anchor("a x", "x")
@@ -341,13 +363,14 @@ class StoredTest(Base):
 
     def test_its_version_no_longer_kept(self):
         self.comment()
-        with mock.patch.object(comments, "follow"), mock.patch.object(history, "MAX_VERSIONS", 2):
+        with mock.patch.object(comments, "follow"), mock.patch.object(history, "MAX_VERSIONS", 1):
             self.save(DOC + "\nMore.\n")
             self.save(DOC.replace(self.EXACT, self.NEW) + "\nMore.\n")
         self.assertEqual(self.shown()["place"]["exact"], self.NEW)
         with mock.patch.object(comments, "follow"), mock.patch.object(history, "MAX_VERSIONS", 1):
             self.comment(exact="Never water at noon.", n=2)
             self.save(DOC.replace("Never water at noon.", "Mornings only."))
+            history.trim("wisp", "plan.md", history.rows("wisp", "plan.md")[-1]["id"])
         # In no version kept: the clients search for the words themselves, as before
         self.assertNotIn("place", comments.shown_threads("wisp", "plan.md", docs.read("wisp", "plan.md")[1])[1])
 
@@ -547,22 +570,78 @@ class StoredTest(Base):
                             {"exact": "ok", "prefix": "Lines: ", "suffix": ", ok", "start": 8}, "gone", "Why?")
         self.assertEqual(self.shown()["place"]["how"], "near")
 
-    def test_a_reader_between_a_trimmed_history_and_its_following_waits(self):
-        """Bug found in review: it read the versions left, found no words, and what replaced them was lost for good."""
+    def test_versions_stay_until_the_comments_are_followed_through_them(self):
+        """Bug found in review: a reader between the drop and the following found no words, and what replaced them was
+        lost for good."""
         self.comment()
-        seen, real = [], history._follow_comments
+        with mock.patch.object(history, "MAX_VERSIONS", 1):
+            with mock.patch.object(comments, "follow_soon"):       # the process ended before it was done
+                self.save(DOC.replace(self.EXACT, self.NEW))
+            self.assertEqual(len(history.rows("wisp", "plan.md")), 2)
+            shown = self.shown()["place"]
+            self.assertEqual(len(history.rows("wisp", "plan.md")), 1)
+        self.assertEqual((shown["how"], shown["exact"]), ("rewritten", self.NEW))
+        with mock.patch.object(history, "MAX_VERSIONS", 2), mock.patch.object(comments, "follow_soon"):
+            for n in range(9):
+                self.save(f"Line {n}.\n")
+            self.assertEqual(len(history.rows("wisp", "plan.md")), 4)       # never followed: bounded all the same
 
-        def meanwhile(name, rel, known):
-            t = threading.Thread(target=lambda: seen.append(self.shown()), daemon=True)
-            t.start()
-            t.join(0.3)
-            real(name, rel, known)
-            seen.append(t)
-        with mock.patch.object(history, "MAX_VERSIONS", 1), mock.patch.object(history, "_follow_comments", meanwhile):
+    def test_who_records_a_version_does_not_wait_for_the_comments(self):
+        """Bug found in review: the reader that recorded the new version, and every other, waited for the comparison."""
+        self.comment()
+        go, real, waited = threading.Event(), comments.comment_place.compare, []
+
+        def slow(*args):
+            go.wait(20)
+            return real(*args)
+        with mock.patch.object(comments, "FOLLOW_WAIT_S", 0.3), mock.patch.object(comments, "FOLLOW_SAVE_S", 0.05), \
+                mock.patch.object(comments.comment_place, "compare", slow):
+            self.doc(DOC.replace(self.EXACT, self.NEW))             # the instance's own write: a reader records it
+
+            def read():
+                start = time.monotonic()
+                history.observe("wisp", docs.snapshot("wisp"))
+                waited.append((self.shown(), time.monotonic() - start))
+            readers = [threading.Thread(target=read) for _ in range(6)]
+            for t in readers:
+                t.start()
+            for t in readers:
+                t.join(15)
+            start = time.monotonic()
+            self.save(DOC.replace(self.EXACT, self.NEW) + "\nMore.\n")
+            waited.append(({}, time.monotonic() - start))
+            running = list(comments._following.values())
+            go.set()
+            for t in running:
+                t.join(10)
+        self.assertEqual(len(waited), 7)
+        self.assertLess(max(seconds for _, seconds in waited), 5)
+        self.assertFalse(any("place" in thread for thread, _ in waited))
+        self.assertEqual(self.shown()["place"]["exact"], self.NEW)
+
+    def test_a_following_that_cannot_start_is_tried_again(self):
+        """Bug found in review: the document's comments waited for it until a restart."""
+        self.comment()
+        with mock.patch.object(comments.threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
             self.save(DOC.replace(self.EXACT, self.NEW))
-            next(t for t in seen if isinstance(t, threading.Thread)).join(10)
-        self.assertEqual((self.shown()["place"]["how"], self.shown()["place"]["exact"]), ("rewritten", self.NEW))
+            self.assertNotIn("place", self.shown())
+        self.assertEqual(comments._following, {})
+        self.assertEqual(self.shown()["place"]["exact"], self.NEW)
 
+    def test_a_damaged_place_is_worked_out_again(self):
+        """Bug found in review: the page of a document with one failed."""
+        self.comment()
+        self.save(DOC.replace(self.EXACT, self.NEW))
+        good = self.shown()["place"]
+        for damage in ("text", {}, {"how": "same"}, {"sha": docs.read("wisp", "plan.md")[1], "how": "same"},
+                       {**comments.threads("wisp", "plan.md")[0]["place"], "exact": None}):
+            with self.subTest(damage=damage):
+                with comments._store("wisp", True) as store:
+                    thread = next(iter(store["threads"].values()))
+                    thread["place"] = damage
+                    self.assertEqual(comments.shown_place(thread, docs.read("wisp", "plan.md")[1]), {})
+                    self.assertEqual(comments._place_said(thread), "")
+                self.assertEqual(self.shown()["place"], good)
 
     def test_a_page_does_not_wait_for_a_long_history(self):
         """Bug found in review: old comments went through every version while their document opened."""

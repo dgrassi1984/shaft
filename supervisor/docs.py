@@ -359,6 +359,7 @@ def write(name: str, path: str, text: str, expect_sha: str) -> dict:
         if old is not None:                           # what they replace, if it was never seen
             doc_history.record_best_effort(name, rel, old, now, name)
         doc_history.record_best_effort(name, rel, data.decode(), sha(data), "operator")
+    doc_history.follow_comments(name, rel)
     log(f"{name}: {DIR}/{rel} {'created' if old is None else 'edited'} by the operator")
     return {"path": rel, "old": old, "sha": sha(data)}
 
@@ -385,6 +386,7 @@ def remove(name: str, path: str, expect_sha: str) -> dict:
             raise Refused(f"{DIR}/{rel}: {e}") from None
         doc_history.record_best_effort(name, rel, old, now, name)
         doc_history.record_best_effort(name, rel, None, "none", "operator")
+    doc_history.follow_comments(name, rel)
     log(f"{name}: {DIR}/{rel} deleted by the operator")
     return {"path": rel, "old": old, "sha": "none"}
 

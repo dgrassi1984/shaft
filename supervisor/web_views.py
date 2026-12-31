@@ -1639,7 +1639,9 @@ def _doc_annotation_thread(t: dict) -> dict | None:
         if place["how"] not in ("same", "rewritten"):
             entry["loose"] = True
         return entry
-    return {"id": t["id"], **t["anchor"]}
+    anchor = t["anchor"]
+    return {"id": t["id"], "exact": anchor["exact"],
+            "prefix": anchor.get("prefix", ""), "suffix": anchor.get("suffix", "")}
 
 
 def threads_list(name: str, doc: str, sha: str, threads: list[dict], active: str = "", *,

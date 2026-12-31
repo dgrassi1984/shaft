@@ -594,18 +594,18 @@ final class MessageNSView: NSView {
     /// Scrolls to the comment link and shows a Find indicator for the passage itself.
     func reveal(thread: CommentThread) {
         layoutSubtreeIfNeeded()
-        var found: NSRange?
+        var found: NSRange?, loose = false
         storage.enumerateAttribute(.link, in: NSRange(location: 0, length: storage.length)) { value, range, stop in
             let url = (value as? URL) ?? (value as? String).flatMap { URL(string: $0) }
             if CommentHighlight.threads(in: url)?.contains(thread.id) == true {
                 found = found.map { NSUnionRange($0, range) } ?? range
+                loose = loose || CommentHighlight.isLoose(url)      // as it is drawn: the app can be less sure than the server
             } else if found != nil {
                 stop.pointee = true
             }
         }
         if let found {
-            let loose: Bool
-            if case .found(let place) = thread.place { loose = place.loose } else { loose = false }
+            if case .found(let place) = thread.place, place.loose { loose = true }
             reveal(range: found, indicator: !loose)
         } else if let place = Anchoring.locate(thread, in: storage.string) {
             reveal(range: place.range, indicator: !place.loose)

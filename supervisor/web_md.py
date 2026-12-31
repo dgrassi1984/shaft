@@ -372,7 +372,8 @@ class _AnchorText(HTMLParser):
         self.cell = False
         self.size = 0
         self.depth = 0                 # of lists
-        self.marks: list[tuple[int, str]] = []       # "h2", "li1", "tr" or "p", from its line break on
+        self.marks: list[tuple[int, str]] = []       # "h2", "li1", "table" (its first row), "tr" or "p", from its line break on
+        self.table = False
 
     def _add(self, data: str) -> None:
         self.text.append(data)
@@ -386,12 +387,13 @@ class _AnchorText(HTMLParser):
             if (tag, cls) in (("sup", "fnref"), ("a", "fnback")):
                 self.skip = tag
         if tag in {"p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "pre", "tr", "blockquote", "br"}:
-            self.marks.append((self.size, tag if tag[0] == "h" or tag == "tr" else f"li{self.depth}" if tag == "li" else "p"))
+            self.marks.append((self.size, "table" if tag == "tr" and self.table else tag if tag[0] == "h" or tag == "tr"
+                               else f"li{self.depth}" if tag == "li" else "p"))
             self._add("\n")
         if tag in ("ul", "ol"):
             self.depth += 1
-        if tag == "tr":
-            self.cell = False
+        if tag in ("table", "tr"):
+            self.table, self.cell = tag == "table", False
         if tag in ("th", "td"):
             if self.cell:
                 self._add("\t")
