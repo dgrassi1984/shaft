@@ -104,26 +104,27 @@ class Element {
   querySelector(sel) { return this.parts[sel]; }
   addEventListener(type, fn) { this.events[type] = fn; }
   fire(type, props = {}) { return this.events[type]({preventDefault(){}, stopPropagation(){}, ...props}); }
-  showModal() { dialog = this; }
-  close() { dialog = null; }
+  showModal() { dialog = this; this.open = true; }
+  close() { dialog = null; this.open = false; }
   remove() {}
   focus() { document.activeElement = this; }
 }
 const page = {postMessage: (msg, origin) => { assert.equal(origin, "*"); replies.push(msg); }};
 const other = {postMessage: () => assert.fail("foreign reply")};
-const frame = {contentWindow: page, isConnected: true, title: '<script>title</script>',
+let shown = true, otherDialog = null;
+const frame = {contentWindow: page, isConnected: true, getClientRects: () => shown ? [1] : [], title: '<script>title</script>',
   src: "/i/example/artifact?a=wish&v=v1", getAttribute(name){return name === "src" ? this.src : this.dataset.artVersion;},
   dataset: {artInstance: "example", artSlug: "wish", artVersion: "v1"}};
 const deck = {contentWindow: other, dataset: {artKind: "deck"}};
 const navigator = {};
 document = {readyState: "loading", body: {appendChild(el){if (el.id) nodes.set(el.id, el);}}, addEventListener(){},
-  createElement: tag => new Element(tag), querySelector: () => null, getElementById: id => nodes.get(id),
+  createElement: tag => new Element(tag), querySelector: s => s === "dialog[open]" ? otherDialog : null, getElementById: id => nodes.get(id),
   querySelectorAll: sel => sel === "iframe.artifact" ? [frame, deck] : []};
 const response = (status, data) => ({status, ok: status === 200, json: async () => data, headers: new Map()});
 let state = () => response(200, {rev, json: "{}"});
 const flush = () => new Promise(resolve => setImmediate(resolve));
 vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), {
-  document, navigator, window: {addEventListener(type, fn){if (type === "message") handlers.push(fn);}},
+  document, navigator, AbortController, window: {innerWidth: 800, innerHeight: 600, addEventListener(type, fn){if (type === "message") handlers.push(fn);}},
   performance: {now: () => now}, crypto: {randomUUID: () => `mid-${++uuids}`},
   MutationObserver: class {constructor(fn){observer = fn;} observe(){} disconnect(){}},
   setInterval(){}, setTimeout(fn, delay){timers.set(++serial, {fn, at: now + delay}); return serial;},
@@ -131,7 +132,8 @@ vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), {
   fetch: async (url, opts) => {
     const body = JSON.parse(opts.body);
     requests.push({url, body});
-    return url.endsWith("/state") ? state() : respond();
+    return Promise.race([url.endsWith("/state") ? state() : respond(), new Promise((_, no) =>
+      opts.signal?.addEventListener("abort", () => no(new Error("aborted"))))]);
   }
 });
 async function dispatch(source, data) { for (const fn of handlers) await fn({source, data}); await flush(); }
@@ -241,11 +243,17 @@ assert.equal(toast.children[0].textContent, "“<img>”");
     def test_stale_closes_and_preserves_edits(self):
         self.run_sheet(r"""
 navigator.userActivation = {isActive: true};
-for (const cause of ["rev", "server", "state-write", "src", "removed", "version"]) {
+for (const cause of ["rev", "deleted", "server", "state-write", "src", "removed", "version"]) {
   await ask("Original text");
   const area = part("textarea");
   area.value = "<img> edited"; area.fire("input");
   if (cause === "rev") { rev = "r2"; await tick(4000); }
+  if (cause === "deleted") {
+    const before = state;
+    state = () => response(404, {error: "not there"});
+    await tick(4000);
+    state = before;
+  }
   if (cause === "server") {
     respond = () => response(409, {code: "stale", error: "changed"});
     await tick(600);
@@ -263,6 +271,45 @@ for (const cause of ["rev", "server", "state-write", "src", "removed", "version"
   frame.isConnected = true;
   await tick(2000);
 }
+""")
+
+    def test_a_page_out_of_sight_or_under_a_dialog_cannot_use_a_touch_made_elsewhere(self):
+        self.run_sheet(r"""
+navigator.userActivation = {isActive: true};
+shown = false;
+await ask("hidden");
+shown = true; otherDialog = {};
+await ask("covered");
+otherDialog = null;
+assert.match(sent(1)[0], /Press a button/);
+assert.match(sent(2)[0], /Press a button/);
+assert.equal(requests.length, 0);
+""")
+
+    def test_a_dialog_the_browser_closed_or_a_dead_connection_never_leaves_it_stuck(self):
+        self.run_sheet(r"""
+navigator.userActivation = {isActive: true};
+await ask("one");
+dialog.fire("close");
+assert.deepEqual(sent(1), [false]);
+await tick(2000);
+await ask("two");
+await tick(600);
+respond = () => new Promise(() => {});
+const sending = part(".primary").fire("click"), sheet = dialog;
+sheet.close(); sheet.fire("close");
+assert.deepEqual(sent(2), []);
+await tick(30000);
+await sending;
+assert.equal(dialog, sheet);
+assert.match(part('[role="status"]').textContent, /did not answer/);
+assert.equal(part("[data-page-cancel]").disabled, false);
+respond = () => response(200, {});
+await part(".primary").fire("click");
+const mids = requests.filter(r => r.url.endsWith("/message")).map(r => r.body.mid);
+assert.equal(mids.length, 2);
+assert.equal(mids[0], mids[1]);
+assert.deepEqual(sent(2), [true]);
 """)
 
 

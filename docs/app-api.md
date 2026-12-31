@@ -2062,7 +2062,7 @@ with an `id` to its frame parent, which answers `{shaft: "propose-reply", id, se
 
 The host shows the exact text in a sheet outside the page, always, where he can change it. It takes a proposal only just
 after a real touch on the page, one sheet at a time, with a pause after each. The native apps use one touch per proposal.
-The browser requires active user activation in the frame parent. The sheet shows the text
+The browser requires active user activation in the frame parent. The page must also be in sight, with no other dialog open. The sheet shows the text
 cleaned as the server cleans it (`page_message.clean`: nothing invisible, no runs of blank space), at most 4000 code
 points, never cut. The sheet closes when the page's `version` or its state's `rev` changes.
 

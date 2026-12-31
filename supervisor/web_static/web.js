@@ -4812,11 +4812,11 @@
   const pageStateWrites = new WeakMap();
   let pageMessage = null, pageMessageClosed = -Infinity;
 
-  function postArtifact(instance, action, body) {
+  function postArtifact(instance, action, body, signal) {
     return fetch(`/artifacts/${encodeURIComponent(instance)}/${action}`, {
       method: "POST", credentials: "same-origin", cache: "no-store",
       headers: { "X-CSRF-Token": csrf(), "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify(body), signal,
     });
   }
 
@@ -4908,6 +4908,16 @@
     area.value = initial;
     const mid = crypto.randomUUID();                 // the same on a retry: sent once
     let rev, ready = false, sending = false, changed = false, closed = false, poll, delay, failure = "";
+    let asking = null;                              // the request in flight; a dead connection ends in a retry
+    const post = async (action, body) => {
+      const ctl = asking = new AbortController(), limit = setTimeout(() => ctl.abort(), 30000);
+      try {
+        const r = await postArtifact(instance, action, body, ctl.signal);
+        return [r, await r.json().catch(e => { if (ctl.signal.aborted) throw e; return null; })];
+      } catch (e) {
+        throw ctl.signal.aborted ? new Error("SHAFT did not answer. Try again.") : e;
+      } finally { clearTimeout(limit); }
+    };
     let cleaned = initial;
     const refresh = () => {
       const invalid = pageMessageError(cleaned);
@@ -4923,12 +4933,14 @@
       pageMessageClosed = performance.now();
       clearTimeout(poll);
       clearTimeout(delay);
+      asking?.abort();
       observer.disconnect();
       dialog.close();
       dialog.remove();
       syncSheets();
       reply(answer);
       if (!stale) return;
+      if (document.fullscreenElement) document.exitFullscreen().catch(() => {});       // it would hide what follows
       toast("The page changed, so its message was not sent. Press its button again.", true);
       if (area.value !== initial) {
         const copy = document.createElement("button");
@@ -4954,10 +4966,10 @@
       if (!current()) { invalidate(); return; }
       try {
         if (sending) return;
-        const r = await postArtifact(instance, "state", { slug, op: "get" });
-        const data = await r.json().catch(() => null);
+        const [r, data] = await post("state", { slug, op: "get" });
         if (closed || sending) return;
         if (pairAgain(r)) throw new Error("Pair this browser again to send a message.");
+        if (rev && [400, 404, 409].includes(r.status)) { invalidate(); return; }      // deleted, or no longer a page
         if (!r.ok || typeof data?.rev !== "string" || !data.rev)
           throw new Error(data?.error || "Could not read the page’s state.");
         if (rev && rev !== data.rev) { invalidate(); return; }
@@ -4980,9 +4992,8 @@
       refresh();
       let data;
       try {
-        const r = await postArtifact(instance, "message", { slug, version, rev, text: cleaned,
-          edited: area.value !== initial, mid });
-        data = await r.json().catch(() => null);
+        let r;
+        [r, data] = await post("message", { slug, version, rev, text: cleaned, edited: area.value !== initial, mid });
         if (r.status !== 200) {
           if (data?.code === "stale") changed = true;
           if (pairAgain(r)) throw new Error("Pair this browser again to send a message.");
@@ -4993,6 +5004,7 @@
         if (changed || !current()) { invalidate(); return; }
         failure = e?.message || "Could not reach SHAFT.";
         refresh();
+        if (!dialog.open) dialog.showModal();
         return;
       }
       finish({ sent: true });
@@ -5011,6 +5023,8 @@
       ev.preventDefault();
       if (!sending) finish({ sent: false });
     });
+    // The browser closes a dialog on a second Escape whatever `cancel` says; while sending, the answer settles it.
+    dialog.addEventListener("close", () => { if (!sending) finish({ sent: false }); });
     dialog.addEventListener("keydown", ev => {
       ev.stopPropagation();
       if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) {
@@ -5046,6 +5060,8 @@
     const refuse = error => reply({ error });
     if (!navigator.userActivation?.isActive) return refuse("Press a button on the page first.");
     if (pageMessage) return refuse("A message is already open for review.");
+    // The touch may have been elsewhere in the web UI: a page out of sight or under another dialog had none.
+    if (!pageOnScreen(frame) || document.querySelector("dialog[open]")) return refuse("Press a button on the page first.");
     if (performance.now() - pageMessageClosed < 2000) return refuse("Wait a moment and press the page button again.");
     if (!frame.dataset.artInstance || !frame.dataset.artSlug || !frame.dataset.artVersion)
       return refuse("The page is not ready to send a message.");
@@ -5951,7 +5967,7 @@
   });
   document.addEventListener("keydown", (ev) => {
     if (ev.key !== "Escape" || !fullStage || document.fullscreenElement === fullStage
-        || document.getElementById("comment-box") || ev.target.closest?.("dialog.deck-dialog")) return;
+        || document.getElementById("comment-box") || ev.target.closest?.("dialog")) return;
     ev.preventDefault();
     setStageFullscreen(fullStage, false);
   }, true);
