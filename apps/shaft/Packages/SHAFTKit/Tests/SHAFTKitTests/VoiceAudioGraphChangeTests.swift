@@ -250,7 +250,7 @@ final class VoiceAudioGraphChangeTests: XCTestCase {
         let old = graph.speechPlayer
         old.pause()                                // its completions never come
         graph.mediaServicesReset()
-        let ended = await eventually(within: .seconds(2)) { told.values.contains("finish 1") }
+        let ended = await eventually { told.values.contains("finish 1") }
         XCTAssertTrue(ended, "it was waited for: \(told.values)")
         let next = await eventually { told.values.last == "finish 2" }
         XCTAssertTrue(next)

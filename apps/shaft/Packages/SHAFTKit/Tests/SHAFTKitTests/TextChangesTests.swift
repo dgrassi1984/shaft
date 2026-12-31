@@ -172,9 +172,10 @@ struct TextChangesTests {
     @Test func manyRandomSelections() {
         for round in 0..<4000 {
             var fresh = 0
-            func word() -> String {
+            func word(uppercase: Bool = false) -> String {
                 fresh += 1
-                return String((0..<7).map { _ in "abcdefghijklmnopqrstuvwxyz".randomElement()! }) + "\(fresh)"
+                let letters = uppercase ? "ABCDEFGHIJKLMNOPQRSTUVWXYZ" : "abcdefghijklmnopqrstuvwxyz"
+                return String((0..<7).map { _ in letters.randomElement()! }) + "\(fresh)"
             }
             let spaces = [" ", " ", " ", "\n", "\n\n", ", "]
             let words = (0..<Int.random(in: 1...30)).map { _ in (word: word(), space: spaces.randomElement()!) }
@@ -185,7 +186,9 @@ struct TextChangesTests {
                 old += item.word
                 if n == last { end = old.utf16.count }
                 old += item.space
-                for _ in 0..<[0, 0, 0, 1, 2].randomElement()! { new += word() + spaces.randomElement()! }
+                // In capitals, so that no new word is by chance like one that went: "xqyamqp16" was rightly taken for
+                // "xqyacum6" touched up, and the test failed about once in 190 runs.
+                for _ in 0..<[0, 0, 0, 1, 2].randomElement()! { new += word(uppercase: true) + spaces.randomElement()! }
                 if Int.random(in: 0..<5) > 0 {
                     let now = item.word + (Int.random(in: 0..<8) == 0 ? "\u{301}" : "")      // touched up
                     new += now + (Int.random(in: 0..<8) == 0 ? spaces.randomElement()! : item.space)

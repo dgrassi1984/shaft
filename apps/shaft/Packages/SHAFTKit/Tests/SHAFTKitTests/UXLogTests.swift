@@ -213,7 +213,7 @@ struct UXLogTests {
         let fixture = UXFixture(on: true)
         let log = fixture.makeLog()
         log.record(.notice, "widget")
-        #expect(await eventually(within: .seconds(5)) { (try? fixture.files().count) == 1 })
+        #expect(await eventually { (try? fixture.files().count) == 1 })
         #expect(try fixture.rows().count == 2)
     }
 

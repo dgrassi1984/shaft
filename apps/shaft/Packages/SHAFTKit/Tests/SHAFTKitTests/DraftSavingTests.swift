@@ -49,7 +49,7 @@ struct DraftSavingTests {
             try await Task.sleep(for: .milliseconds(225))
         }
         #expect(!(try store.drafts.load("example", cid: "from")).isEmpty)
-        try await waitUntil(timeout: .seconds(2)) {
+        try await waitUntil {
             (try? store.drafts.load("example", cid: "from").text) == "Typing 9"
         }
     }
