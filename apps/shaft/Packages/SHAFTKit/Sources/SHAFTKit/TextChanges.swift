@@ -107,8 +107,9 @@ public struct TextChanges {
     public func moved(_ position: Int) -> Int {
         let at = shifted(position)
         guard at > 0, at < new.length else { return at }
-        if new.character(at: at) == Self.newline, new.character(at: at - 1) == 13 { return at - 1 }     // CR LF
-        return new.rangeOfComposedCharacterSequence(at: at).location
+        let start = new.rangeOfComposedCharacterSequence(at: at).location
+        let inLineEnd = start > 0 && new.character(at: start) == Self.newline && new.character(at: start - 1) == 13     // CR LF
+        return inLineEnd ? start - 1 : start
     }
 
     private func shifted(_ position: Int) -> Int {

@@ -68,6 +68,7 @@ struct TextChangesTests {
     @Test func neverWithinACharacter() {
         #expect(TextChanges(from: "a12b", to: "a\u{1F600}b").moved(2) == 1)
         #expect(TextChanges(from: "a12b", to: "a\r\nb").moved(2) == 1)
+        #expect(TextChanges(from: "a123b", to: "a\r\n\u{301}b").moved(3) == 1)
     }
 
     /// Everything rewritten in a long document: told as one change rather than compared for minutes.
