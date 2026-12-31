@@ -573,6 +573,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_voice_stream.py` | `ScriptApi`, `VoiceTest`, `VoiceWarmAdmissionTest`, `VoiceWarmTest`, `VoiceFlagTest`, `StreamTest`, `StreamServerTest`, `Refused`, `VoicesTest`, `InstanceRowTest`, `CoworkTest` | `chunk`, `event`, `voice_turn`, `read_events`, `sse_events` |
 | `supervisor/tests/test_voice_turn_template.py` | `VoiceTurnTest`, `VoiceConfigTest` | — |
 | `supervisor/tests/test_voices.py` | `VoicesTest` | `voice` |
+| `supervisor/tests/test_wait_files.py` | `RevisionDrive`, `DriveWaitTest` | — |
 | `supervisor/tests/test_waiting.py` | `WaitingTest` | — |
 | `supervisor/tests/test_waits.py` | `WaitCase`, `EventTest`, `DeadlineTest`, `ConversationsTest`, `DeliveryTest`, `RecordTest`, `ToolTest` | — |
 | `supervisor/tests/test_wake_gate.py` | `GateTest`, `FactsTest`, `StateCase`, `RecordTest`, `EventWakeTest`, `CycleClockTest`, `ServeTest`, `PauseDeadlineTest`, `StderrTest` | `nothing` |
@@ -658,8 +659,9 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/version.py` | — | `supervisor_commit`, `shown_commit`, `changelog`, `commit_describe`, `service_version`, `record_service`, `service`, `instance`, `describe` |
 | `supervisor/vision.py` | `VisionError` | `sees_images`, `sees_images_or_no`, `sniff`, `validate_zone`, `prepare_bytes`, `attachment_preview`, `data_url`, `split_data_url`, `count`, `prepare`, `without_images` |
 | `supervisor/voices.py` | `Refused` | `report`, `available`, `get`, `assign`, `clear`, `speed`, `set_speed`, `set_emotion`, `emotion`, `set_hears_manner`, `hears_manner`, `tones_wanted`, `said_as`, `self_settings`, `change_self_setting`, `propose`, `proposals`, `decide` |
+| `supervisor/wait_files.py` | — | `pending`, `check` |
 | `supervisor/waiting.py` | — | `ignore_items`, `ignore`, `items`, `count_items`, `counts` |
-| `supervisor/waits.py` | `Refused`, `Missing`, `Source` | `now_at`, `path`, `rows`, `listing`, `record`, `close`, `command`, `wrote`, `fits`, `take`, `off`, `sweep`, `already`, `summary` |
+| `supervisor/waits.py` | `Refused`, `Missing`, `Source` | `now_at`, `path`, `rows`, `listing`, `drive_handle`, `record`, `close`, `command`, `wrote`, `fits`, `take`, `off`, `sweep`, `already`, `summary` |
 | `supervisor/wakereasons.py` | — | `reasons`, `due`, `mark` |
 | `supervisor/watch.py` | — | `on_off`, `mode`, `wait_warning`, `wait_sources`, `meeting_ready`, `told`, `run_pass`, `busy`, `tick` |
 | `supervisor/watchdog.py` | — | `heartbeat`, `check`, `catch_up` |
