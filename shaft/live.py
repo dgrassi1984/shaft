@@ -746,12 +746,14 @@ def run(cfg, state: State, client: Client) -> str:
     if cfg.WORKSPACE == "off":   # recall alone reads none of it, and may wait on the embedding service: over a
         ws, focus = front(cfg, state, inbox, system)   # gigabyte of parsed history is not kept for that
     def task() -> str:   # my first message: what is cheap to read is read again when it is rebuilt (refresh)
-        work_context = broker.work_context()
+        work_context, waits = broker.work_context(), broker.waits()
         return images.with_attached(   # images attached to my messages (PLAN-vision.md)
             prompts.live_instructions(cfg).format(operator=cfg.OPERATOR_NAME, steps=cfg.MAX_STEPS_LIVE, inbox=inbox_shown,
                                 briefing=prompts.briefing(state.root, cfg), handoff=handoff,
                                 slate=candidates)
             + ("\n\n## My work that belongs to the operator's groups\n\n" + work_context if work_context else "")
+            + (prompts.WAITS.format(operator=cfg.OPERATOR_NAME) if "wait_for" in toolbox.remote else "")
+            + ("\n\n" + waits if waits else "")
             + f"\n\nConfidence mode: {mode}. " + {
                 "confirm": "Declare confidence 0-100; confirm it on a later turn if a base rate is shown.",
                 "clauses": "Declare 1-4 clauses with a confidence 0-100 for each. Do not combine them. "

@@ -20,7 +20,7 @@ FIELDS = ("promise", "due", "criterion", "made_to")
 # Calls that record or report rather than do: commit_to's own "recorded" made any committing cycle its own evidence
 # (Grok's review). Evidence is a call that did something.
 BOOKKEEPING = ("commit_to", "settle_commitment", "declare_intent", "confirm_confidence", "finish_cycle",
-               "close_surprise")
+               "close_surprise", "wait_for", "wait_close")
 
 COMMIT_TO = _spec("commit_to", "Record a promise to the operator or another agent. "
                   "Operator promises need a source in this run: this conversation, a message I already delivered "

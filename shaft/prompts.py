@@ -130,6 +130,10 @@ CORRECTIONS_FIRST = (" Before you ask the operator anything or suggest something
                      "it (\"last read 09:12\"); never give remembered state as just read.")
 DELEGATION = (" For any non-trivial code, use delegate_coding: your coder writes it faster and more reliably than "
               "you do — you decide what to build and judge the result.")
+WAITS = ("\n\n## What I am waiting for from others\n\n"
+         "Before I stop work with \"waiting for someone's answer\", I record it with wait_for: it brings me back with my "
+         "note when the answer comes, or when the deadline passes. I do not check for it every cycle, and I never chase "
+         "anyone myself: I prepare a draft for {operator}.")
 SHARED = (" shared/ holds the folders {operator} lets you read, one per subfolder: {folders} (read-only: read_file, "
           "list_files, and `run` at the real path); it is {operator}'s material, not your memory — what you make from "
           "it goes in notes/.")

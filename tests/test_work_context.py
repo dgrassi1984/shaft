@@ -126,3 +126,30 @@ class LiveWorkContextTest(unittest.TestCase):
         self.assert_context(first, baseline, "First group")
         self.assert_context(updated, baseline, "Updated group")
         self.assertNotIn("First group", updated)
+
+    def test_open_waits_are_shown_with_what_to_do_about_them(self):
+        """With the tool: the rule, and what is open. Without it (an older supervisor, or switched off): nothing."""
+        tool = {"type": "function", "function": {"name": "wait_for", "description": "", "parameters": {
+            "type": "object", "properties": {}}}}
+        text = "1 open wait:\nwait-1 (until Fri): an {answer}"
+        for tools, answer in (([tool], text), ([tool], ""), ([], None)):
+            seen = []
+
+            def urlopen(request, timeout):
+                path = request.full_url.removeprefix(URL)
+                if path == "/waits" and answer is None:
+                    raise HTTPError(request.full_url, 404, "Not Found", {}, io.BytesIO(b""))
+                answers = {"/tools": {"tools": tools}, "/location": {"location": None}, "/envelope": {"envelope": None},
+                           "/work-context": {"ok": True, "text": ""}, "/waits": {"ok": True, "text": answer}}
+                return io.BytesIO(json.dumps(answers[path]).encode())
+
+            def run(client, messages, toolbox, *, on_resume, **kwargs):
+                seen.append(messages[1]["content"])
+                return agent.Outcome(None, "steps", 0)
+
+            with self.subTest(tools=len(tools), answer=answer), patch("urllib.request.urlopen", side_effect=urlopen), \
+                    patch.object(agent, "run", run):
+                live.run(self.cfg, self.state, None)
+                rule = prompts.WAITS.format(operator=self.cfg.OPERATOR_NAME)
+                self.assertEqual(seen[0].count(rule), len(tools))
+                self.assertEqual(text in seen[0], answer == text)
