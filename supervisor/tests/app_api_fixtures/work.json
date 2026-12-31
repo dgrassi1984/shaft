@@ -39,5 +39,16 @@
     ]
   },
   "unfiled": 0,
-  "error": ""
+  "error": "",
+  "waits": [
+    {
+      "id": "wait-1",
+      "what": "Alice's answer about the lease",
+      "source": "mail",
+      "person": "Alice Example",
+      "since": "2026-11-03T15:00:00+01:00",
+      "due": "2026-11-06T18:00:00+01:00",
+      "cid": "from"
+    }
+  ]
 }
