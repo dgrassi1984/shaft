@@ -788,6 +788,8 @@ the last one (what came before is `earlier`).
 
 **Attachments** (`user`, `assistant`, `sent`, `later`):
 
+When location sharing is off for the instance, SHAFT removes readable Exif and XMP GPS metadata from JPEG, PNG, WebP and HEIF photos the operator sends before saving them.
+
 | Field | Type | |
 |---|---|---|
 | `name` | str | its file name |
