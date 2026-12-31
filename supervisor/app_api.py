@@ -46,6 +46,7 @@ import threading
 import time
 import urllib.parse
 from datetime import datetime
+from pathlib import Path
 
 from . import apns, core, group_context, meetings, order, page_seen, screen, speakers, tabs, thread_groups, ux_log, web
 from .core import NAME_RE, log
@@ -1241,6 +1242,125 @@ def _photo_original(req: Request, n: str) -> Response:
     except ValueError as e:
         raise Refusal(400, "bad_request", str(e)) from None
     return _json(200, {"stored": True})
+
+
+def _marked_source(n: str, url: str) -> tuple[str, str, bytes]:
+    from . import web_chat
+
+    invalid = Refusal(400, "bad_request", "Send the server-relative URL of the PDF you opened.")
+    missing = Refusal(404, "not_found", "No such file in this instance.")
+    if re.search(r"%(?![0-9a-fA-F]{2})|[\s\x00-\x1f\x7f#]", url):
+        raise invalid
+    r = None
+    source_path = ""
+    indices = r"/([0-9]{1,10})/([0-9]{1,10})"
+    if m := re.fullmatch(rf"{PREFIX}/file/chat/{CID}{indices}", url):
+        row = web_chat.load(m["cid"])
+        if row and row.get("instance") == n:
+            r = web._chat_file(m["cid"], int(m[2]), int(m[3]))
+    elif m := re.fullmatch(rf"{PREFIX}/file/message/([^/?]+)/([0-9]{{1,10}})", url):
+        try:
+            file = urllib.parse.unquote(m[1], errors="strict")
+        except UnicodeError:
+            raise invalid from None
+        if file in (".", "..") or re.search(r"[/\\\x00-\x1f\x7f]", file):
+            raise invalid
+        row = web._message(file)
+        if row and n in (row.get("from"), row.get("to")):
+            r = web._file(file, int(m[2]))
+    elif m := re.fullmatch(rf"{PREFIX}/file/instance/{N}\?path=([^&]+)", url):
+        try:
+            source_path = urllib.parse.unquote_plus(m[2], errors="strict")
+        except UnicodeError:
+            raise invalid from None
+        if (source_path.startswith("/") or re.search(r"[\\\x00-\x1f\x7f]", source_path)
+                or ".." in source_path.split("/")):
+            raise invalid
+        if m["n"] == n:
+            try:
+                r = web._instance_file(n, source_path)
+            except SystemExit:
+                raise missing from None
+    else:
+        raise invalid
+    if r is None or r.status != 200:
+        if r is not None and r.status == 413:
+            raise Refusal(413, "too_large", r.body.decode())
+        raise missing
+    filename = urllib.parse.unquote(r.headers["Content-Disposition"].split("''", 1)[1])
+    return filename, source_path or filename, r.body
+
+
+def _marked(req: Request, n: str) -> Response:
+    from . import messages, pdfmarks, surface, web_chat
+
+    ctype = req.headers.get("content-type", "")
+    try:
+        if ctype.split(";", 1)[0].strip().lower() != "multipart/form-data":
+            raise web_chat.Refused("expected a multipart form")
+        fields, files = web_chat.parse_multipart(ctype, req.body, keep_empty=True)
+    except web_chat.Refused as e:
+        raise Refusal(400, "bad_request", f"The body must be multipart/form-data: {e}") from None
+    mid = fields.get("mid", "")
+    if not MID.fullmatch(mid):
+        raise Refusal(400, "bad_request", "mid is required: 1–64 letters, digits, - or _ (a UUID).")
+    cid = fields.get("cid", "")
+    login = _login(req)
+
+    def already_sent():
+        if chat := web_chat.sent_chat(n, mid):
+            return _said(f"already sent to {n}", chat=web_chat.public_id(n, chat["id"]), file=None)
+        if messages.sent_mid(n, mid):
+            return _said(f"already sent to {n} for its next cycle", chat=None, file=None)
+        return None
+
+    with web_chat._inst_lock(n):
+        if sent := already_sent():
+            return sent
+    digest, count = fields.get("sha256", ""), fields.get("page_count", "")
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise Refusal(400, "bad_request", "sha256 must be 64 lowercase hexadecimal digits.")
+    if not re.fullmatch(r"[1-9][0-9]{0,9}", count):
+        raise Refusal(400, "bad_marks", "page_count must be a positive whole number.")
+    filename, source, original = _marked_source(n, fields.get("source", ""))
+    if hashlib.sha256(original).hexdigest() != digest:
+        raise Refusal(409, "changed", "The PDF changed since it was opened. Nothing was sent.")
+    stem = Path(filename).stem
+    stem = "".join(c if c.isprintable() and c != "\\" else "_" for c in stem)
+    if not stem.endswith("(marked)"):
+        stem += " (marked)"
+    base = stem.removesuffix("(marked)").encode()
+
+    def marked_name(end: str) -> str:
+        suffix = "(marked)" + end
+        return base[:255 - len(suffix)].decode(errors="ignore") + suffix
+
+    try:
+        marks = pdfmarks.pages(files, int(count))
+        with pdfmarks.compose(original, int(count), marks) as (pdf, previews, save):
+            pictures = [(marked_name(f"-page-{page:03d}.png"), path) for page, path in previews]
+            pages = ", ".join(str(page) for page in sorted(marks))
+            label = "page" if len(marks) == 1 else "pages"
+            note = (f"This is the operator's marked copy of {json.dumps(source, ensure_ascii=False)}. "
+                    f"The operator wrote on {label} {pages} of {count}. These pictures show the marked pages. "
+                    "Handwriting can be misread. Check figures and dates with the operator. "
+                    "Look at them before you answer: they are deleted after your answer, and the marked PDF stays. "
+                    "The marks alone do not declare the document signed or finished.")
+            with web_chat._inst_lock(n):
+                if sent := already_sent():
+                    return sent
+                chat, said = web_chat.send(n, login, fields.get("text", ""), [(marked_name(".pdf"), pdf)], mid=mid,
+                                          cid=cid, surface=surface.parse(fields.get("surface")), pictures=pictures,
+                                          attachment_note=note)
+    except pdfmarks.BadMarks as e:
+        raise Refusal(400, "bad_marks", str(e)) from None
+    except (pdfmarks.Unreadable, web_chat.Refused) as e:
+        raise Refusal(409, "refused", str(e)) from None
+    except pdfmarks.TooLarge as e:
+        raise Refusal(413, "too_large", str(e)) from None
+    except pdfmarks.Unavailable as e:
+        raise Refusal(503, "unavailable", str(e)) from None
+    return _said(said, chat=web_chat.public_id(n, (chat or {}).get("id")), file=None, save=save)
 
 
 def _answer(req: Request, n: str) -> Response:
@@ -5066,6 +5186,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/chat/{N}/mail-preview", {"POST": _mail_preview}),
     (rf"/chat/{N}/send", {"POST": _send}),
     (rf"/chat/{N}/photo-original", {"PUT": _photo_original}),
+    (rf"/chat/{N}/marked", {"POST": _marked}),
     (rf"/chat/{N}/stream", {"GET": _stream}),
     (rf"/chat/{N}/prepare", {"POST": _prepare}),
     (rf"/chat/{N}/voice/warm", {"POST": _voice_warm}),

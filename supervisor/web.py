@@ -2697,7 +2697,7 @@ class Handler(BaseHTTPRequestHandler):
         from . import meetings
         from .messages import ATTACH_MAX_BYTES, ATTACH_MAX_TOTAL
         sends = self.path.startswith("/chat/") or re.match(
-            r"/app/v1/(chat/[^/?]+/send|threads/[^/?]+/groups/[^/?]+/context/file)(\?|$)", self.path)
+            r"/app/v1/(chat/[^/?]+/(?:send|marked)|threads/[^/?]+/groups/[^/?]+/context/file)(\?|$)", self.path)
         limit = ATTACH_MAX_TOTAL + DEFAULT_BODY_LIMIT if sends else DEFAULT_BODY_LIMIT   # files go with a chat
         if method == "POST" and re.fullmatch(r"/(?:app/v1/)?docs/[A-Za-z0-9_-]+/suggest", self.path.partition("?")[0]):
             from .doc_comments import MAX_OPERATOR_SUGGESTIONS, MAX_TEXT

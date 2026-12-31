@@ -250,6 +250,12 @@ struct ChatScreen: View {
         }
         #endif
         .filePreview(preview, wordClient: store.client)
+        #if os(iOS)
+        .fullScreenCover(item: Binding(get: { preview.pdf }, set: { preview.pdf = $0 })) { pdf in
+            PDFMarkScreen(pdf: pdf, client: store.client, instance: chat.instance, cid: chat.ref.draftKey)
+                .uxScreen("file.pdf")
+        }
+        #endif
         .attachmentZips(preview.zipper)
         .alert(screen.confirmRetry?.confirm ?? "", isPresented: Binding(
             get: { screen.confirmRetry != nil }, set: { if !$0 { screen.confirmRetry = nil } })) {

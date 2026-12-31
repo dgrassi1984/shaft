@@ -23,7 +23,7 @@ final class ChatScreenModel {
     let chat: ChatStore
     let instance: String
     /// File preview for the chat's files and the documents' downloads.
-    let preview = FilePreview()
+    let preview: FilePreview
 
     var selecting: Selecting?
     /// A message being made a decision or open question of the thread's group.
@@ -146,6 +146,7 @@ final class ChatScreenModel {
     init(chat: ChatStore, openEarlier: ((String) -> Void)? = nil) {
         self.chat = chat
         instance = chat.instance
+        preview = FilePreview(marksPDFs: !chat.isEarlier)       // an ended chat takes no messages
         self.openEarlier = openEarlier
     }
 
