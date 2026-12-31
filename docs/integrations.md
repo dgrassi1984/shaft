@@ -371,10 +371,12 @@ operator sends it. `shaft waits <name>` lists the waits and `shaft waits <name> 
 **Waiting for a Drive edit.** Use `source="drive"` and the file's `account/file-id` handle from `drive_search`.
 You can also name an editor with `person`. The Drive grant and `SHAFT_WATCH` must be on. SHAFT checks only files
 with open waits, normally once every five minutes and again at the deadline if needed. Comments and the operator's
-own edits do not count. An unnamed editor counts only when the wait names no person. Where Google permits it,
-SHAFT checks the revision history, so an edit can count even if the operator edited the file later. If Google
-withholds the history and the last edit was the operator's, the deadline message says it could not check.
-The wake includes the file name, editor, time and the `drive_read` call.
+own edits do not count, nor do those the instance makes with its own Google account. An unnamed editor counts only
+when the wait names no person. Where Google permits it, SHAFT checks the revision history, so an edit can count even
+if the operator edited the file later. The deadline message says that nothing arrived only when the file did not
+change at all. If it changed and no edit fits the wait, the message says so and why, because Google can leave an edit
+out of the history or show two people's edits under one name.
+The wake includes the file name, editor, time and the call that opens the file.
 
 Source: [mail grants and reads](../supervisor/mail.py).
 

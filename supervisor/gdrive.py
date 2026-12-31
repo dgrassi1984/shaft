@@ -168,6 +168,17 @@ def check_servable(f: dict) -> None:
         raise Refused("capabilities.canDownload is false; the owner has disabled downloading")
 
 
+def _is_text(mime: str) -> bool:
+    return mime.startswith('text/') or mime in ('application/json', 'application/xml')
+
+
+def reader(f: dict) -> str:
+    """The tool that opens this file: drive_read for what has a text form, else drive_download."""
+    mime = f.get('mimeType', '')
+    text = bool(EXPORTS.get(mime.removeprefix(GOOGLE_TYPE), (None,))[0]) if mime.startswith(GOOGLE_TYPE) else _is_text(mime)
+    return 'drive_read' if text else 'drive_download'
+
+
 def _content(acct: google.Account, f: dict, *, reading: bool) -> tuple[str, str, bytes]:
     check_servable(f)
     size = int(f.get('size') or 0)
@@ -189,7 +200,7 @@ def _content(acct: google.Account, f: dict, *, reading: bool) -> tuple[str, str,
         params = {'mimeType': mime}
         if not reading and not name.casefold().endswith(extension):
             name += extension
-    elif reading and not (mime.startswith('text/') or mime in ('application/json', 'application/xml')):
+    elif reading and not _is_text(mime):
         raise Refused(f"type {mime}: use drive_download, then run to read it")
     try:
         data = acct.download(url, DRIVE_FILE_MAX, **params)

@@ -852,8 +852,8 @@ never answer a wait. Mail replies carry no label, so on an account watched by la
 threads themselves, with the same label check as `mail_read`. What they hold is for the wait alone.
 
 `wait_files.py` checks the metadata and revisions of Drive files named in open waits. It checks each file at most
-every five minutes, with a final check when a deadline passes. A successful check at or after the deadline can
-establish that no edit arrived even if the watch was interrupted.
+every five minutes, with a final check when a deadline passes. A successful check at or after the deadline
+establishes that nothing arrived, even if the watch was interrupted, when the file did not change since the wait began.
 
 `autonomy.serve` calls `waits.sweep`. For message waits, the deadline says that nothing arrived only when all watched
 places were read from the wait's start to its deadline. When coverage is missing, the supervisor tries for ten

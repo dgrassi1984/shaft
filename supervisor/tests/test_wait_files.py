@@ -162,12 +162,122 @@ class DriveWaitTest(ledgers.IsolatedCase):
         self.run_pass(7)
         self.assertEqual(self.state(), "met")
 
-    def test_metadata_change_alone_does_not_count_with_readable_revisions(self):
+    def ends_unsure(self, why):
+        self.run_pass(20)
+        self.sweep(20)
+        self.sweep(30)
+        self.assertEqual(self.state(), "expired")
+        self.assertIn("could not check", self.inbox()[0])
+        self.assertIn("the file changed, but " + why, self.inbox()[0])
+
+    def test_a_change_the_history_leaves_out_counts_as_its_last_editors(self):
+        """Google answered with no revision at all, though the file had changed: nothing came, SHAFT said."""
         self.wait()
-        self.edit(-1, EDITOR)
-        self.fake.files[OWN]["modifiedTime"] = self.at(1).isoformat()
+        self.fake.files[OWN].update(modifiedTime=self.at(1).isoformat(), lastModifyingUser=EDITOR)
+        self.run_pass(2)
+        self.assertEqual(self.state(), "met")
+
+    def test_a_change_after_the_newest_revision_counts_as_its_last_editors(self):
+        self.edit(-1, OPERATOR)
+        self.wait()
+        self.fake.files[OWN].update(modifiedTime=self.at(1).isoformat(), lastModifyingUser=EDITOR)
+        self.run_pass(2)
+        self.assertEqual(self.state(), "met")
+
+    def test_a_wait_for_an_address_is_unsure_when_google_shows_only_a_name(self):
+        self.wait(person="@work.example")
+        self.edit(1, {"displayName": "Colleague"})
+        self.ends_unsure("Google does not show the address of someone who edited it")
+
+    def test_only_the_operators_edits_leave_the_deadline_unsure(self):
+        """Google can merge close edits under the last editor's name, so his may hide a colleague's."""
+        self.wait()
+        self.edit(5, OPERATOR)
+        self.ends_unsure("Google shows only edits by the operator or by you")
+
+    def test_only_other_peoples_edits_leave_a_named_wait_unsure(self):
+        self.wait(person="Someone Else")
+        self.edit(5, EDITOR)
+        self.ends_unsure("Google shows only edits by other people")
+
+    def test_a_wait_changed_during_the_check_is_not_said_to_have_nothing(self):
+        """The edit fitted the person asked for before; the new one was never looked for."""
+        self.wait(person="Colleague")
+        self.edit(1, EDITOR)
+        real = wait_files._revisions
+
+        def renamed(acct, fid):
+            with mock.patch.object(waits, "now_at", return_value=self.at(0.5)):
+                self.wait(id="wait-1", person="Someone Else")
+            return real(acct, fid)
+        with mock.patch.object(wait_files, "_revisions", side_effect=renamed):
+            self.run_pass(20)
+        self.sweep(20)
+        self.sweep(31)
+        self.assertEqual(self.state(), "expired")
+        self.assertIn("the file changed, but not for this wait", self.inbox()[0])
+
+    def test_the_files_own_metadata_names_the_editor_of_a_bare_last_revision(self):
+        self.wait()
+        self.edit(1, {"me": True})
+        self.fake.revisions[OWN][-1].pop("lastModifyingUser")
         self.run_pass(2)
         self.assertEqual(self.state(), "open")
+
+    def test_a_revision_without_a_time_does_not_hide_the_others(self):
+        self.wait()
+        self.edit(1, EDITOR)
+        self.fake.revisions[OWN].insert(0, {"id": "bare"})
+        self.run_pass(2)
+        self.assertEqual(self.state(), "met")
+
+    def test_an_edit_made_between_the_two_reads_is_told_once(self):
+        self.wait()
+        self.edit(2, EDITOR)
+        self.fake.files[OWN]["modifiedTime"] = self.at(1).isoformat()
+        self.run_pass(1)
+        with mock.patch.object(waits, "now_at", return_value=self.at(3)):
+            self.wait(id="wait-1")
+        self.fake.files[OWN]["modifiedTime"] = self.at(2).isoformat()
+        self.run_pass(9)
+        self.assertEqual(self.state(), "open")
+
+    def test_a_file_that_did_not_change_ends_with_nothing_arrived(self):
+        self.edit(-1, EDITOR)
+        self.wait()
+        self.run_pass(20)
+        self.sweep(20)
+        self.assertIn("Nothing you were waiting for had arrived", self.inbox()[0])
+
+    def test_the_instances_own_account_is_not_someone_else(self):
+        core.store_google_key(self.root, "drive", {"kind": "google", "client": "c", "address": "Ember@agents.example",
+                                                   "refresh_token": "rt", "scope": google.DRIVE,
+                                                   "hosts": ["www.googleapis.com"]})
+        self.wait()
+        self.edit(1, {"displayName": "Ember", "emailAddress": "ember@agents.example"})
+        self.run_pass(2)
+        self.assertEqual(self.state(), "open")
+
+    def test_the_wake_names_the_tool_that_opens_the_file(self):
+        self.fake.files[OWN]["mimeType"] = "application/pdf"
+        self.wait()
+        self.edit(1, EDITOR)
+        self.run_pass(2)
+        self.assertIn(f'drive_download(id="{HANDLE}")', self.inbox()[0])
+
+    def test_a_file_taken_away_during_the_check_is_not_told(self):
+        """The history was refused because the file had just been unshared: its title and editor stay unsaid."""
+        self.wait()
+        self.edit(1, EDITOR)
+        self.fake.fail_revisions = True
+        real = wait_files._revisions
+
+        def gone(acct, fid):
+            self.fake.files[OWN]["trashed"] = True
+            return real(acct, fid)
+        with mock.patch.object(wait_files, "_revisions", side_effect=gone):
+            self.run_pass(2)
+        self.assertEqual((self.state(), self.inbox()), ("open", []))
 
     def test_revision_cap_keeps_deadline_uncertain(self):
         self.wait(person=EDITOR["emailAddress"])
@@ -222,7 +332,7 @@ class DriveWaitTest(ledgers.IsolatedCase):
         self.sweep(30)
         self.assertEqual(self.state(), "expired")
         self.assertIn("could not check", self.inbox()[0])
-        self.assertIn("the last edit was the operator's", self.inbox()[0])
+        self.assertIn("Google did not show the revisions", self.inbox()[0])
 
     def test_hidden_revisions_with_another_last_editor_leave_a_named_wait_uncertain(self):
         """Google shows only the last editor: the person waited for may have edited before."""
