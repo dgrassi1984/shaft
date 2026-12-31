@@ -533,6 +533,8 @@ struct DocumentSurface: View {
     @State private var told: DocumentAutosaver?
     /// The page is being asked for its last text, on the way out of Edit.
     @State private var closing = false
+    /// How often Edit was entered, each time open to typing.
+    @State private var entries = 0
     /// The page's last text, which closes it to typing, as it is asked for.
     @State private var lastTexts = LatestAsked()
     /// Why the editor's latest change cannot be saved in place (Edit Markdown can).
@@ -613,6 +615,7 @@ struct DocumentSurface: View {
                 // The page opens in the new mode once what Edit typed is in.
                 if new != .edit, autosaver != nil || finishing != nil { return leaveEdit() }
                 bridge.setMode(new)
+                if new == .edit { entries += 1 }
                 if new == .edit, autosaver == nil { startAutosave() }
             }
             .onChange(of: doc, initial: true) { _, doc in
@@ -721,7 +724,7 @@ struct DocumentSurface: View {
         // Already on its way out of Edit: that has its own limit, and stays in Edit when the page does not answer.
         while closing { try? await Task.sleep(for: .milliseconds(20)) }
         // Its last text, and no more typing: what came after it would go with the page.
-        let leaves = autosaver == nil
+        let leaves = autosaver == nil, entered = entries
         let asked = leaves ? lastTexts.asked : lastTexts.next()
         if !leaves {
             switch await lastText(for: saver, asked: asked) {
@@ -740,10 +743,12 @@ struct DocumentSurface: View {
             await saver.flush()
             done = true
         }
-        // On its way out of Edit the page may still come back to it, and be typed in.
+        // On its way out of Edit, also since, the page may come back to it and be typed in.
         for _ in 0..<60 where !done || finishing === saver { try? await Task.sleep(for: .milliseconds(50)) }
-        if leaves, autosaver === saver { return await finishSaving() }                    // it did: its last text now
-        if finishing === saver, done, !saver.hasUnsaved { return EditorBridge.silent }
+        if leaves || entered != entries, autosaver === saver { return await finishSaving() }    // it did: its last text now
+        if finishing === saver, done, !saver.hasUnsaved {
+            return String(localized: "The page is not answering. Try again in a moment.")
+        }
         guard unsavable != nil || !done || saver.hasUnsaved else { return nil }
         if asked == lastTexts.asked { bridge.reopenEdit?() }    // asked again since: that one closed it
         if let unsavable { return unsavable }
