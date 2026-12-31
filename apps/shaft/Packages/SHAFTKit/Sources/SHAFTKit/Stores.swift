@@ -1603,6 +1603,47 @@ public final class ChatStore {
         return result
     }
 
+    /// The photo on its way to a request, or not sent: kept in Main when the request's own chat has ended.
+    public func photoAnswer(to file: String) -> OutboxEntry? {
+        owner?.outbox.entries.first { $0.instance == instance && $0.replyTarget == file }
+    }
+
+    /// An ended chat's request can still be answered: the server puts the photo in Main.
+    public func canAnswerPhotoRequest(_ file: String) -> Bool {
+        guard confirmed, owner?.draftWritesAllowed == true,
+              content?.items.contains(where: {
+                  TalkPhotoRequest(item: $0, since: .distantPast)?.file == file
+              }) == true,
+              photoAnswer(to: file) == nil else { return false }
+        let pending = questionAnswers.pending[file]
+        return pending?.sending != true && pending?.answer == nil && pending?.said == nil
+            && pending?.error?.code != "closed"
+    }
+
+    public func sendRequestedPhoto(_ data: Data, name: String, mimeType: String, to file: String) async {
+        guard let owner, canAnswerPhotoRequest(file) else { return }
+        attachStarted()
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        var message = OutgoingMessage(text: "", mode: feed?.reply == nil ? .now : .queue,
+                                      files: [OutgoingFile(name: name, mimeType: mimeType, fileURL: url)],
+                                      cid: isEarlier ? ChatRef.fromID : ref.draftKey)
+        message.replyTarget = file
+        do {
+            try data.write(to: url, options: .atomic)
+            try owner.outbox.enqueue(message, to: instance)
+        } catch {
+            attachFailed(error.localizedDescription)
+            return
+        }
+        if let client { UXLog.shared.beginSend(message, instance: instance, server: client.credential.baseURL) }
+        let result = finish(await owner.outbox.deliver(message.mid), inRow: true)
+        if case .success(let response) = result {
+            if response.answer != nil { recordMarkedAnswer(file: file, mid: message.mid, response: response) }
+            owner.threadsMoved(instance)
+        }
+    }
+
     /// Retry a failed reply (§4.4 `failure.retry`): its text, with `retry_of` when the server gave one.
     @discardableResult
     public func retryReply(_ retry: FailureRetry) async -> Result<SendResponse, APIError> {
@@ -1619,7 +1660,12 @@ public final class ChatStore {
     @discardableResult
     public func retry(_ mid: String) async -> Result<SendResponse, APIError>? {
         guard canWrite else { return nil }
+        let target = unsent.first(where: { $0.mid == mid })?.replyTarget
         guard let result = await owner?.outbox.retry(mid) else { return nil }
+        if let target, case .success(let response) = result {
+            if response.answer != nil { recordMarkedAnswer(file: target, mid: mid, response: response) }
+            owner?.threadsMoved(instance)
+        }
         return finish(result, inRow: true)
     }
 
@@ -1628,6 +1674,7 @@ public final class ChatStore {
     public func editUnsent(_ mid: String) {
         guard canWrite, let owner, let entry = owner.outbox.entries.first(where: { $0.mid == mid && $0.state == .notSent })
         else { return }
+        guard entry.replyTarget == nil else { return }
         var restored = draft
         restored.text = [restored.text, entry.text].filter { !$0.isEmpty }.joined(separator: "\n\n")
         restored.quotes += entry.quotes

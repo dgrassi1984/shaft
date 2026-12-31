@@ -1191,7 +1191,7 @@ To answer a pending photo request from this instance, set `in_reply_to` to its `
 images in `now` or `queue` mode. Typed and spoken sends both support empty text with images. The instance gets
 the request reference with the attachments. The response includes `answer` as on `/marked`. Retry with the
 same `mid` to get the same answer without sending twice. The card settles when the message is accepted,
-including when it is queued. Cancelling the queued photo opens the card again and frees its `mid`. Background sends, sends without
+including when it is queued. It goes to Main when the thread named by `cid` has ended. Cancelling the queued photo opens the card again and frees its `mid`. Background sends, sends without
 files or with any non-image file, and new sends to closed cards follow the ordinary message path.
 
 A Reply card keeps its optional `in_reply_to` through draft and outbox persistence;

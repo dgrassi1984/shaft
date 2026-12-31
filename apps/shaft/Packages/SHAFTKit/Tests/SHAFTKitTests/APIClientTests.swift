@@ -21,6 +21,26 @@ struct APIClientTests {
         #expect(encoded == ["quote": "old", "answer": "", "doc": ""])
     }
 
+    @Test func photoReplyTargetSendsWithoutQuoteOrText() async throws {
+        let folder = try temporaryFolder("photo-reply")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "photo.jpg")
+        try Data([1, 2, 3]).write(to: url)
+        var message = OutgoingMessage(text: "", files: [OutgoingFile(name: "photo.jpg", mimeType: "image/jpeg",
+                                                                     fileURL: url)])
+        message.replyTarget = "photo-request.md"
+        let server = StubServer { _ in
+            .json(200, #"{"said":"Photo sent.","chat":"web-1","file":null,"answer":{"picked":[0],"ts":"2026-12-30T11:05:00+01:00"}}"#)
+        }
+        let answer = try await server.client.send("example", message)
+        #expect(answer.answer?.picked == [0])
+        let request = try #require(server.requests.first)
+        let form = try ParsedMultipart(body: request.body, contentType: #require(request.header("Content-Type")))
+        #expect(form.field("in_reply_to") == "photo-request.md")
+        #expect(form.field("text") == "")
+        #expect(form.field("quotes") == nil)
+    }
+
     static let idle = try! DecodingTests.fixture("idle")
     static let live = try! DecodingTests.fixture("live")
     static let livePartial = try! DecodingTests.fixture("live-partial")

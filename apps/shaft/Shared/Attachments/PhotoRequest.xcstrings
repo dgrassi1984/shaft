@@ -1,0 +1,76 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "Captured photo": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Foto scattata"
+          }
+        }
+      }
+    },
+    "Choose a photo": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scegli una foto"
+          }
+        }
+      }
+    },
+    "Could not read the photo.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile leggere la foto."
+          }
+        }
+      }
+    },
+    "Photo not sent. Retry from its message.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Foto non inviata. Riprova dal relativo messaggio."
+          }
+        }
+      }
+    },
+    "Retake": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rifai"
+          }
+        }
+      }
+    },
+    "Sending photo…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invio della foto…"
+          }
+        }
+      }
+    },
+    "Take photo": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scatta la foto"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

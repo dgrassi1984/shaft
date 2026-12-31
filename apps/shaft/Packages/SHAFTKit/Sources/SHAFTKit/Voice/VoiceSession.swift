@@ -37,6 +37,11 @@ public final class VoiceSession {
     private var photos: [OutgoingFile] = []
     private var failedPhotos: [OutgoingFile] = []
     private var sendingPhotoCount = 0
+    /// Retained by file while a requested photo is queued, sending, or waiting after a failed turn.
+    private var photoReplyTargets: [URL: String] = [:]
+    public var canAnswerPhotoRequest: Bool { canAttachPhoto && !ending && photoReplyTargets.isEmpty }
+    private var hasRequestedShot: Bool { photos.contains { photoReplyTargets[$0.fileURL] != nil } }
+    @ObservationIgnored public weak var photoRequestChat: ChatStore?
     @ObservationIgnored public var photoOriginals: PhotoOriginals?
     private enum Original {
         case preparing
@@ -130,12 +135,25 @@ public final class VoiceSession {
         return true
     }
 
+    @discardableResult
+    public func answerPhotoRequest(_ file: String, data: Data, name: String, shot: Data,
+                                   original: @escaping @Sendable () async -> Data?) -> Bool {
+        guard canAnswerPhotoRequest,
+              attachPhoto(data: data, name: name, shot: shot, original: original), let photo = photos.last else {
+            return false
+        }
+        photoReplyTargets[photo.fileURL] = file
+        submit()
+        return true
+    }
+
     private func enqueueOriginal(_ file: URL, mid: String, index: Int) {
         defer { try? FileManager.default.removeItem(at: file) }
         photoOriginals?.enqueue(file, client: client, instance: instance, mid: mid, index: index)
     }
 
     private func discardPhoto(_ file: OutgoingFile) {
+        photoReplyTargets[file.fileURL] = nil
         codeReads.removeValue(forKey: file.fileURL)?.cancel()
         try? FileManager.default.removeItem(at: file.fileURL)
         if case .ready(let original) = originals.removeValue(forKey: file.fileURL) {
@@ -511,7 +529,11 @@ public final class VoiceSession {
         post.finish()
         await runner?.value
         restoreBufferedResults()
-        apply(turn.endTurn(at: VoiceClock.now(), sending: sending && !keptForQuit && (turn.autoSend || sendAtEnd)))
+        if sending, !keptForQuit, hasRequestedShot {
+            apply(turn.handle(.submit(at: VoiceClock.now()), endpointing: false, hasPhotos: true, answeringPhoto: true))
+        } else {
+            apply(turn.endTurn(at: VoiceClock.now(), sending: sending && !keptForQuit && (turn.autoSend || sendAtEnd)))
+        }
         saveUnsent(turn.takeUnsentText(), announce: false)
         apply(turn.handle(.end(at: VoiceClock.now())))
         ended = true
@@ -623,7 +645,7 @@ public final class VoiceSession {
             if case .speechFinished(let id, _) = input { texts[id] = nil }       // dropped before it began
             // A pause during the flush must wait for the remaining transcript before sending.
             apply(turn.handle(input, endpointing: !muted && recovery == nil && flushing == nil && !takingPhoto,
-                              hasPhotos: !pendingPhotos.isEmpty))
+                              hasPhotos: !pendingPhotos.isEmpty, answeringPhoto: hasRequestedShot))
         }
     }
 
@@ -829,18 +851,24 @@ public final class VoiceSession {
             self.sendingPhotoCount += self.failedPhotos.count
             self.failedPhotos.removeAll()
             let photos = message.files
+            message.replyTarget = photos.lazy.compactMap { self.photoReplyTargets[$0.fileURL] }.first
+            let outgoing = message
             defer { self.sendingPhotoCount -= photos.count }
             do {
                 let answer: SendResponse
                 if let location = self.messageLocation {
                     answer = try await location.send(to: instance) {
-                        try await Self.deliver(message, to: instance, client)
+                        try await Self.deliver(outgoing, to: instance, client)
                     }
                 } else {
-                    answer = try await Self.deliver(message, to: instance, client)
+                    answer = try await Self.deliver(outgoing, to: instance, client)
                 }
                 self.pendingSends.removeAll { $0.mid == message.mid }
+                if let target = message.replyTarget, answer.answer != nil {
+                    self.photoRequestChat?.recordMarkedAnswer(file: target, mid: message.mid, response: answer)
+                }
                 for (index, file) in photos.enumerated() {
+                    self.photoReplyTargets[file.fileURL] = nil
                     try? FileManager.default.removeItem(at: file.fileURL)
                     switch self.originals[file.fileURL] {
                     case .preparing:

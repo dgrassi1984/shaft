@@ -1,4 +1,5 @@
 import Observation
+import PhotosUI
 import SHAFTKit
 import SwiftUI
 #if os(iOS)
@@ -47,6 +48,29 @@ final class VoiceScreenModel {
     private var began = false
     @ObservationIgnored private var openedAt: TimeInterval?
     private(set) var startedAt: Date?
+    private(set) var photoRequestChat: ChatStore?
+    private var replyAtTalkStart: Date?
+    private var dismissedPhotoRequests: Set<String> = []
+
+    func followPhotoRequests(in chat: ChatStore) {
+        guard photoRequestChat !== chat else { return }
+        photoRequestChat = chat
+        // Include requests from a reply that was already running when Talk opened.
+        replyAtTalkStart = chat.feed?.reply?.started
+        session?.photoRequestChat = chat
+    }
+
+    var photoRequests: [TalkPhotoRequest] {
+        guard let chat = photoRequestChat, chat.confirmed, let startedAt else { return [] }
+        let since = min(startedAt, replyAtTalkStart ?? startedAt)
+        return (chat.content?.items ?? []).compactMap { TalkPhotoRequest(item: $0, since: since) }
+            .filter { !dismissedPhotoRequests.contains($0.file) && chat.canAnswerPhotoRequest($0.file) }
+    }
+
+    func dismissPhotoRequest(_ request: TalkPhotoRequest) {
+        dismissedPhotoRequests.insert(request.file)
+    }
+
     @ObservationIgnored var onReplyEnd: (@MainActor () -> Void)?
     private var logSurface: UXSurface? { inCar || shownInCar ? .carplay : nil }
     /// Closed for good (End anywhere, the screen or the car gone): whatever shows it lets go.
@@ -270,6 +294,7 @@ final class VoiceScreenModel {
             return
         }
         made.draftOwner = draftOwner
+        made.photoRequestChat = photoRequestChat
         #if os(iOS)
         if let delegate = AppDelegate.shared, let store = delegate.model.session?.store, store.client === client {
             made.messageLocation = store.outbox.messageLocation
@@ -409,13 +434,17 @@ struct VoiceScreen: View {
     }
 
     let style: Style
+    let chat: ChatStore
     /// Closes the screen (End, Cancel on the voice choice): the presenter's own flag.
     var close: () -> Void
     @State private var model: VoiceScreenModel
     @Environment(InstancesStore.self) private var draftOwner
     @Environment(\.scenePhase) private var scenePhase
 
-    init(client: APIClient, instance: String, cid: String? = nil, style: Style, close: @escaping () -> Void) {
+    init(client: APIClient, chat: ChatStore, style: Style, close: @escaping () -> Void) {
+        let instance = chat.instance
+        let cid = chat.ref.seenID
+        self.chat = chat
         self.style = style
         self.close = close
         _model = State(initialValue: VoiceScreenModel.open(instance: instance, cid: cid)
@@ -430,7 +459,11 @@ struct VoiceScreen: View {
             }
         }
         .uxScreen("voice")
-        .onAppear { model.draftOwner = draftOwner; model.begin() }
+        .onAppear {
+            model.draftOwner = draftOwner
+            model.followPhotoRequests(in: chat)
+            model.begin()
+        }
         // Ended elsewhere (End in CarPlay): the screen goes too.
         .onChange(of: model.closed) { _, closed in if closed { close() } }
         // The screen gone (closed, the chat changed, an earlier chat opened over it): the session ends, unless CarPlay
@@ -459,8 +492,14 @@ struct VoiceScreen: View {
 private struct VoiceFullScreen: View {
     let model: VoiceScreenModel
     var end: () -> Void
+    @State private var showingTuning = false
     #if os(iOS)
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var visible = false
     @State private var cameraSession: VoiceSession?
+    @State private var cameraRequest: TalkPhotoRequest?
+    @State private var cameraCapturing = false
+    @State private var openedRequests: Set<String> = []
     @State private var cameraDenied = false
     @State private var photoError = false
     #endif
@@ -482,6 +521,9 @@ private struct VoiceFullScreen: View {
                                 VoiceLines(session: session, instance: model.instance, size: .large)
                                 VoiceDelay(latency: session.latency)
                                 #if os(iOS)
+                                if let request = model.photoRequests.first {
+                                    requestedPhoto(request, in: session)
+                                }
                                 if !session.pendingPhotos.isEmpty { pendingPhotos(session) }
                                 #endif
                             }
@@ -515,18 +557,31 @@ private struct VoiceFullScreen: View {
         .accessibilityHidden(cameraSession != nil)
         .overlay {
             if let session = cameraSession {
-                VoiceCameraView(onShutter: { session.takingPhoto = true },
+                VoiceCameraView(instruction: activeCameraInstruction, onShutter: {
+                                    cameraCapturing = true
+                                    session.takingPhoto = true
+                                },
                                 onCapture: { image, original in
                                     guard cameraSession === session else { return }
-                                    attachPhoto(image, original: original, to: session)
+                                    attachPhoto(image, original: original, to: session, request: cameraRequest)
                                     closeCamera()
                                 },
-                                onFailure: { session.takingPhoto = false },
+                                onFailure: {
+                                    cameraCapturing = false
+                                    session.takingPhoto = false
+                                    reconcileCamera()
+                                },
                                 onClose: closeCamera)
             }
         }
         .onChange(of: model.session.map(ObjectIdentifier.init)) { _, _ in closeCamera() }
-        .onDisappear { closeCamera() }
+        .onChange(of: model.photoRequests, initial: true) { reconcileCamera() }
+        .onChange(of: automaticRequest) { reconcileCamera() }
+        .onAppear { visible = true }
+        .onDisappear {
+            visible = false
+            closeCamera()
+        }
         .cameraPermissionAlert(denied: $cameraDenied)
         .alert("Could not attach the photo", isPresented: $photoError) {
             Button("OK", role: .cancel) {}
@@ -535,6 +590,54 @@ private struct VoiceFullScreen: View {
     }
 
     #if os(iOS)
+    private var activeCameraInstruction: String? {
+        guard let request = cameraRequest, model.photoRequests.contains(request) else { return nil }
+        return request.instruction
+    }
+
+    private var automaticRequest: TalkPhotoRequest? {
+        guard visible, !showingTuning, !cameraDenied, !photoError, !model.closed, scenePhase == .active,
+              !model.shownInCar, model.session?.shownInCar == false,
+              CameraAccess.isAvailable, CameraAccess.isAuthorized,
+              model.session?.canAnswerPhotoRequest == true, cameraSession == nil,
+              let request = model.photoRequests.first, !openedRequests.contains(request.file) else { return nil }
+        return request
+    }
+
+    private func reconcileCamera() {
+        if let request = cameraRequest, !cameraCapturing, !model.photoRequests.contains(request) {
+            closeCamera()
+        }
+        if let request = automaticRequest, let session = model.session,
+           UIApplication.shared.applicationState == .active {
+            openCamera(for: session, request: request)
+        }
+    }
+
+    private func requestedPhoto(_ request: TalkPhotoRequest, in session: VoiceSession) -> some View {
+        VStack(spacing: Design.Space.s8) {
+            Text(verbatim: request.instruction).font(.headline)
+            FlowLayout(spacing: Design.Space.s12) {
+                Button { takePhoto(request: request) } label: {
+                    Text("Take photo", tableName: "PhotoRequest")
+                }
+                .buttonStyle(CompactAccentButton())
+                .disabled(!cameraAvailable || !session.canAnswerPhotoRequest)
+                Button { model.dismissPhotoRequest(request) } label: {
+                    Text("Not now", tableName: "PDFMarks")
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func openCamera(for session: VoiceSession, request: TalkPhotoRequest?) {
+        PhotoCodes.warmUp()
+        if let request { openedRequests.insert(request.file) }
+        cameraRequest = request
+        cameraSession = session
+    }
+
     private var debugPhoto: String? {
         #if DEBUG
         if let path = ProcessInfo.processInfo.environment["SHAFT_DEV_VOICE_PHOTO"], !path.isEmpty { return path }
@@ -544,33 +647,40 @@ private struct VoiceFullScreen: View {
 
     private var cameraAvailable: Bool { debugPhoto != nil || CameraAccess.isAvailable }
 
-    private func takePhoto() {
-        guard let session = model.session, session.canAttachPhoto else { return }
+    private func takePhoto(request: TalkPhotoRequest? = nil) {
+        guard let session = model.session, session.canAttachPhoto, cameraSession == nil,
+              request == nil || session.canAnswerPhotoRequest else { return }
         if let path = debugPhoto {
             let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : URL.documentsDirectory.appending(path: path)
             if let original = try? Data(contentsOf: url), let image = UIImage(data: original) {
-                attachPhoto(image, original: original, to: session)
+                attachPhoto(image, original: original, to: session, request: request)
             } else { photoError = true }
             return
         }
         Task {
             let allowed = await CameraAccess.request()
-            guard model.session === session, !model.closed else { return }
+            guard visible, model.session === session, !model.closed, cameraSession == nil,
+                  request.map({ model.photoRequests.contains($0) }) ?? true else { return }
             if allowed {
-                PhotoCodes.warmUp()
-                cameraSession = session
+                openCamera(for: session, request: request)
             } else {
                 cameraDenied = true
             }
         }
     }
 
-    private func attachPhoto(_ image: UIImage, original: Data, to session: VoiceSession) {
-        guard let (data, name) = ItemImport.cameraPhoto(Self.lighter(image)),
-              session.attachPhoto(data: data, name: name, shot: original,
-                                  original: { SharedImage.cameraJPEG(original) }) else {
+    private func attachPhoto(_ image: UIImage, original: Data, to session: VoiceSession,
+                             request: TalkPhotoRequest?) {
+        guard let (data, name) = ItemImport.cameraPhoto(Self.lighter(image)) else {
             photoError = true
             return
+        }
+        let encode: @Sendable () async -> Data? = { SharedImage.cameraJPEG(original) }
+        if let request {
+            photoError = !session.answerPhotoRequest(request.file, data: data, name: name, shot: original,
+                                                     original: encode)
+        } else {
+            photoError = !session.attachPhoto(data: data, name: name, shot: original, original: encode)
         }
     }
 
@@ -587,6 +697,8 @@ private struct VoiceFullScreen: View {
     private func closeCamera() {
         cameraSession?.takingPhoto = false
         cameraSession = nil
+        cameraRequest = nil
+        cameraCapturing = false
     }
 
     private func pendingPhotos(_ session: VoiceSession) -> some View {
@@ -630,7 +742,7 @@ private struct VoiceFullScreen: View {
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: Design.Space.s8)
             VoiceLanguageToggle(model: model)
-            VoiceTuningButton()
+            VoiceTuningButton(showing: $showingTuning)
         }
         .padding(.horizontal, Design.Space.gutter)
         .padding(.vertical, Design.Space.s8)
@@ -642,6 +754,12 @@ private struct VoiceFullScreen: View {
 private struct VoicePanel: View {
     let model: VoiceScreenModel
     var end: () -> Void
+    @State private var showingTuning = false
+    #if os(macOS)
+    @State private var choosingPhoto = false
+    @State private var pickedPhoto: PhotosPickerItem?
+    @State private var choosingFor: TalkPhotoRequest?
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s12) {
@@ -663,6 +781,23 @@ private struct VoicePanel: View {
             case .running:
                 if let session = model.session {
                     VoiceLines(session: session, instance: model.instance, size: .compact)
+                    #if os(macOS)
+                    if let request = model.photoRequests.first {
+                        Text(verbatim: request.instruction).font(.headline)
+                        FlowLayout(spacing: Design.Space.s12) {
+                            Button {
+                                choosingFor = request
+                                choosingPhoto = true
+                            } label: { Text("Choose a photo", tableName: "PhotoRequest") }
+                            .buttonStyle(CompactAccentButton())
+                            .disabled(!session.canAnswerPhotoRequest)
+                            Button { model.dismissPhotoRequest(request) } label: {
+                                Text("Not now", tableName: "PDFMarks")
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    #endif
                 }
             case .choosingVoice:
                 Text("Choose a voice for \(model.instance) to start.")
@@ -680,6 +815,22 @@ private struct VoicePanel: View {
         .padding(.horizontal, Design.Space.gutter)
         .padding(.vertical, Design.Space.s8)
         .frame(maxWidth: .infinity)
+        #if os(macOS)
+        .photosPicker(isPresented: $choosingPhoto, selection: $pickedPhoto, matching: .images)
+        .onChange(of: pickedPhoto) { _, item in
+            guard let item, let request = choosingFor, let session = model.session else { return }
+            pickedPhoto = nil
+            Task {
+                guard let (bytes, name) = await ItemImport.photo(item), let jpeg = SharedImage.cameraJPEG(bytes) else {
+                    model.photoRequestChat?.attachFailed(String(localized: "Could not read the photo.", table: "PhotoRequest"))
+                    return
+                }
+                guard model.session === session, model.photoRequests.contains(request) else { return }
+                let jpegName = (name as NSString).deletingPathExtension + ".jpg"
+                session.answerPhotoRequest(request.file, data: jpeg, name: jpegName, shot: bytes, original: { nil })
+            }
+        }
+        #endif
         .sheet(isPresented: Binding(get: { model.phase == .choosingVoice },
                                     set: { shown in if !shown, model.phase == .choosingVoice { end() } })) {
             VoiceChooseStep(model: model, cancel: end)
@@ -713,7 +864,7 @@ private struct VoicePanel: View {
     private var controls: some View {
         HStack(spacing: Design.Space.s8) {
             VoiceLanguageToggle(model: model)
-            VoiceTuningButton()
+            VoiceTuningButton(showing: $showingTuning)
             if model.phase == .running, let session = model.session {
                 VoiceSendButton(model: model, session: session, compact: true)
                 VoiceAddButton(model: model, session: session, compact: true)

@@ -1242,7 +1242,9 @@ def _send(req: Request, n: str) -> Response:
                     draft = file_card.of_message(n, question)
                 if draft and draft["want"]["kind"] == "photo":
                     def deliver(told):
-                        return sender(n, login, text, files, attachment_note=told, **kwargs)
+                        chat = web_chat.load(kwargs["cid"]) if kwargs["cid"] not in ("", web_chat.FROM) else None
+                        to = {"cid": web_chat.FROM} if chat and chat["instance"] == n and chat["state"] == "ended" else {}
+                        return sender(n, login, text, files, attachment_note=told, **{**kwargs, **to})
 
                     if answer := _file_answer(n, question, mid, receipts.device_source(_platform(req)),
                                               photo=True, send=deliver):

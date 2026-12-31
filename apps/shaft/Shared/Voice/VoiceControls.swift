@@ -548,7 +548,7 @@ struct VoiceLanguageToggle: View {
 
 /// The voice settings, behind a small button: they apply from the next session.
 struct VoiceTuningButton: View {
-    @State private var showing = false
+    @Binding var showing: Bool
 
     var body: some View {
         Button { showing = true } label: {

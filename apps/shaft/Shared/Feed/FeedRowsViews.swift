@@ -335,7 +335,9 @@ struct UnsentRow: View {
                         .multilineTextAlignment(.trailing)
                     FlowLayout(spacing: Design.Space.s16) {
                         textButton("Retry", colour: .brand) { Task { await screen.chat.retry(entry.mid) } }
-                        textButton("Edit", colour: .brand) { screen.chat.editUnsent(entry.mid) }
+                        if entry.replyTarget == nil {
+                            textButton("Edit", colour: .brand) { screen.chat.editUnsent(entry.mid) }
+                        }
                         textButton("Discard", colour: .danger) { screen.chat.discardUnsent(entry.mid) }
                     }
                     .frame(minHeight: Design.Space.s24 + Design.Space.s4)

@@ -1706,6 +1706,17 @@ class SendTest(AppTest):
         self.assertIn("answer", json.loads(self.send(**fields).body))          # the same photo, under the same id
         self.assertEqual(outbox.get("wisp", request)["state"], "returned")
 
+    def test_a_photo_for_an_ended_thread_goes_to_main(self):
+        from supervisor import outbox
+        self.chat([], state="ended")
+        self.enterContext(mock.patch.object(web_chat, "_post", return_value=(202, {})))
+        file, request = self.photo_request()
+        response = self.send(cid=CID, mid="late-photo", in_reply_to=file, files=[("photo.png", PNG)])
+        self.assertEqual(response.status, 200, response.body)
+        self.assertEqual(outbox.get("wisp", request)["state"], "returned")
+        self.assertEqual(web_chat.from_chat("wisp")["turns"][-1]["mid"], "late-photo")
+        self.assertEqual(web_chat.load(CID)["turns"], [])
+
     def test_a_photo_answer_cut_by_a_restart_settles_when_the_chat_is_looked_at(self):
         from supervisor import file_card, outbox
         self.chat([], state="replying", reply={"started": "2026-11-03T13:58:40"})
