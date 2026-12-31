@@ -30,6 +30,22 @@ final class PageGuard {
     let turn = QuitReview.Turn()
     /// What a quit calls the page.
     var name = ""
+    private var page: UUID?
+
+    /// From here it is this page that is asked.
+    func speaks(for page: UUID) { self.page = page }
+
+    /// The page is gone, and holds nothing. Not when another speaks since: a page built again (a tab brought back at launch)
+    /// appears before the one it replaces goes.
+    func left(_ page: UUID) {
+        guard self.page == page else { return }
+        self.page = nil
+        leave = nil
+        holds = { false }
+        settle = nil
+        reopen = nil
+        writing = { nil }
+    }
 
     func ask(_ action: @escaping () -> Void) {
         if let leave { leave(action) } else { action() }
@@ -44,6 +60,19 @@ extension EnvironmentValues {
     /// The window's title while a tab shows alone, said by every page kept in it: the system takes the first it finds,
     /// a hidden one's too.
     @Entry var windowTitle: String? = nil
+}
+
+extension View {
+    /// A sheet that is written in: a quit from elsewhere (the Dock, an update) is refused while it is open. SwiftUI chooses
+    /// by itself which sheets do that, and closes the others with what was last typed in them.
+    @ViewBuilder
+    func staysThroughQuit() -> some View {
+        #if os(macOS)
+        presentationPreventsAppTermination(true)
+        #else
+        self
+        #endif
+    }
 }
 
 #if os(macOS)

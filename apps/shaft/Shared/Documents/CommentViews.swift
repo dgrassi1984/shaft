@@ -532,6 +532,7 @@ struct CommentComposer: View {
         .uxScreen("comment.compose")
         .background(Color.canvas)
         .onAppear(perform: start)
+        .staysThroughQuit()
         #else
         NavigationStack {
             ScrollView {

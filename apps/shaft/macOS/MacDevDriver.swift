@@ -1390,6 +1390,7 @@ enum MacDevDriver {
         case "quit":
             log("done")
             for tab in state.tabs.model.tabs { state.tabs.pageGuard(tab.id).holds = { false } }
+            for window in NSApp.windows { window.attachedSheet?.preventsApplicationTerminationWhenModal = false }
             RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } }
         case "place":
             // What the sidebar's Meetings or Reminders row, or a chat's, shows in the detail pane (the rows are SwiftUI

@@ -37,6 +37,7 @@ struct DocumentDetailView: View {
     var titled: (String) -> Void = { _ in }
     @Environment(\.pageChrome) private var pageChrome
     @Environment(\.pageGuard) private var pageGuard
+    @State private var speaker = UUID()
     @Environment(\.windowTitle) private var windowTitle
     @Environment(DocumentsStore.self) private var docs
     @Environment(DocumentSaver.self) private var saver
@@ -320,6 +321,7 @@ struct DocumentDetailView: View {
         .modifier(DocumentToolbar(popout: popout, title: docs.title(of: path), page: { toolbarActions },
                                   toolbar: { toolbar }))
         .onAppear {
+            pageGuard?.speaks(for: speaker)
             pageGuard?.leave = leave
             pageGuard?.holds = { mode != .view || editing || composing != nil || bridge?.holdsTyping?() == true }
             pageGuard?.settle = settle
@@ -328,11 +330,7 @@ struct DocumentDetailView: View {
             pageGuard?.reopen = { bridge?.reopenEdit?() }
         }
         .onDisappear {
-            pageGuard?.leave = nil
-            pageGuard?.holds = { false }
-            pageGuard?.settle = nil
-            pageGuard?.writing = { nil }
-            pageGuard?.reopen = nil
+            pageGuard?.left(speaker)
         }
         .confirmationDialog(leaving?.unsaved == nil ? "Drop your suggestions on \(path)?"
                                                     : "Close \(path) before your last changes are saved?",
@@ -647,10 +645,10 @@ struct DocumentDetailView: View {
         }
     }
 
-    /// What is being written in a sheet over the page, which nothing saves until the sheet is answered.
+    /// What is being written in a sheet over the page: a comment is saved nowhere, the Markdown up to a moment ago.
     private var writing: String? {
         if composing != nil { return String(localized: "You are writing a comment. Send it or cancel it first.") }
-        if editing { return String(localized: "Its Markdown is open for editing. Save it or cancel it first.") }
+        if editing { return String(localized: "Its Markdown is open for editing. Press Done first, so that all of it is saved.") }
         return nil
     }
 
@@ -893,6 +891,7 @@ struct DocumentEditor: View {
                 .onDisappear { Task { [autosaver, text] in autosaver.edited(text); await autosaver.flush() } }
         }
         .sheetFrame()
+        .staysThroughQuit()
         .onAppear { wire() }
     }
 

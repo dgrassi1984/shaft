@@ -56,6 +56,9 @@ struct SHAFTApp: App {
         .commands {
             MacCommands(state: delegate.state, menu: delegate.state.menu)
             CommandGroup(after: .appInfo) { CheckForUpdatesCommand(updates: delegate.updates) }
+            CommandGroup(replacing: .appTermination) {
+                Button("Quit SHAFT") { delegate.quitFromMenu() }.keyboardShortcut("q")
+            }
             CommandMenu("Meeting") { meetingItems }
         }
 
@@ -267,8 +270,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NotificationCenter.default.addObserver(self, selector: #selector(sheetOpens),
-                                               name: NSWindow.willBeginSheetNotification, object: nil)
         state.presence.observeInstances(model)
         mailbox.observe(model)
         screenHost.observe(model)
@@ -330,7 +331,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     /// What each quit is answered, and what is saved and asked before the app goes.
     private lazy var quit = AppQuit(late: String(localized: "The last changes are not saved yet."), steps: .init(
-        pages: { [unowned self] in holding.map { $0.page.review(in: $0.window) } + Self.sheets },
+        pages: { [unowned self] in
+            named = NSApp.windows.compactMap(\.attachedSheet)
+            return holding.map { $0.page.review(in: $0.window) } + Self.sheets
+        },
         ask: { await PageGuard.goesAnyway(String(localized: "Quit and lose what is not saved?"), stay: String(localized: "Don't Quit"),
                                           go: String(localized: "Quit Anyway"), losing: $0) },
         talk: {
@@ -346,6 +350,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         reply: { NSApp.reply(toApplicationShouldTerminate: $0) },
         quit: { [unowned self] in quitNow() }))
 
+    /// The sheets that were open when the pages were last looked at: what is written in these was asked about.
+    private var named: [NSWindow] = []
+
     private var holding: [(page: PageGuard, window: NSWindow?)] {
         let main = PageCloseDelegate.main
         return (state.store == nil ? [] : state.tabs.holding.map { ($0, main) }) + PageCloseDelegate.holding.map { ($0.page, $0.window) }
@@ -359,12 +366,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
-    /// With a sheet open AppKit refuses every quit with a beep, a restart's too, and never asks the app. It is asked instead.
-    @objc private func sheetOpens(_ note: Notification) {
-        guard let window = note.object as? NSWindow else { return }
-        RunLoop.main.perform(inModes: [.common]) {              // the sheet is there from the next turn
-            MainActor.assumeIsolated { window.sheets.forEach { $0.preventsApplicationTerminationWhenModal = false } }
-        }
+    /// ⌘Q. With a sheet open AppKit refuses every quit with a beep and never asks the app: this asks, naming the sheet. The
+    /// sheet itself must go on refusing until then: let through, SwiftUI closes it before the app is asked, and what was
+    /// written in it goes without a word (measured, macOS 27). A quit from elsewhere is still refused while it is open.
+    func quitFromMenu() {
+        guard NSApp.windows.contains(where: { $0.attachedSheet != nil }) else { return NSApp.terminate(nil) }
+        if askToQuit(byMac: false) == .now { quitNow() }
+    }
+
+    private func askToQuit(byMac: Bool) -> AppQuit.Answer {
+        model.session?.store?.flushDrafts()
+        let answer = quit.asked(byMac: byMac)
+        if quit.watched, heldTimer?.isValid != true { answerIfHeld() }     // ⌘Q held down asks again and again
+        return answer
     }
 
     /// The Mac is shutting down, restarting or logging out: the quit event says so.
@@ -379,10 +393,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// its index, which no decoder opens); it is sent at the next launch. The window and the menu bar say a recording is
     /// running; a Sparkle update relaunch also comes here, as an ordinary quit (`AppQuit`).
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        model.session?.store?.flushDrafts()
-        let answer = quit.asked(byMac: Self.askedByMac)
-        if quit.watched, heldTimer?.isValid != true { answerIfHeld() }     // ⌘Q held down asks again and again
-        return switch answer {
+        return switch askToQuit(byMac: Self.askedByMac) {
         case .now: .terminateNow
         case .later: .terminateLater
         case .no: .terminateCancel
@@ -393,7 +404,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private func quitNow() {
         RunLoop.main.perform(inModes: [.common]) { [self] in
             MainActor.assumeIsolated {
+                // What is lost with a sheet was asked about: it lets the app go now. One opened since goes on refusing.
+                let sheets = named.filter { $0.isVisible && $0.preventsApplicationTerminationWhenModal }
+                named = []
+                sheets.forEach { $0.preventsApplicationTerminationWhenModal = false }
                 NSApp.terminate(nil)
+                sheets.forEach { $0.preventsApplicationTerminationWhenModal = true }
                 quit.stayed()                                   // refused by AppKit: the pages take typing again
                 holding.forEach { $0.page.reopen?() }
             }
