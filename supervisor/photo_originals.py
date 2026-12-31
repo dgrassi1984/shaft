@@ -109,8 +109,9 @@ def _prune_batch(root: Path, batch: Path) -> None:
         os.close(parent)
 
 
-def prune_daily(now: datetime) -> None:
+def prune_daily(now: datetime | None = None) -> None:
     """Claim the day's pass before pruning, including across scheduler restarts."""
+    now = now or datetime.now()
     day = now.date().isoformat()
     with (core.SUP_DIR / "photo-originals-pruned").open("a+") as stamp:
         fcntl.flock(stamp, fcntl.LOCK_EX)
