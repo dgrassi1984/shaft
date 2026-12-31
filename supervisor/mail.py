@@ -170,9 +170,10 @@ def history_now(acct: google.Account) -> str:
     return hid
 
 
-def history(acct: google.Account, label_id: str, start: str) -> tuple[dict[str, set[str]], str]:
+def history(acct: google.Account, label_id: str, start: str) -> tuple[dict[str, set[str]], str, bool]:
     """What arrived under the label since history ID `start` (users.history.list filtered by labelId): {thread ID:
-    the IDs of its messages added, or given the label, since} and the history ID to go on from. Gmail's filter only
+    the IDs of its messages added, or given the label, since}, the history ID to go on from, and whether that is all
+    there was. Gmail's filter only
     narrows the list: nothing here decides visibility — the watch checks every thread with get_thread, as
     mail_search does, before anything of it is shown. More than HISTORY_PAGES pages: the rest is read next time, from
     the last record read. A start Gmail no longer has raises HistoryExpired. For ALL (the whole mailbox) every message
@@ -199,8 +200,8 @@ def history(acct: google.Account, label_id: str, start: str) -> tuple[dict[str, 
                 last = str(h["id"])
         token = data.get("nextPageToken")
         if not token:
-            return out, str(data.get("historyId") or last)
-    return out, last
+            return out, str(data.get("historyId") or last), True
+    return out, last, False
 
 
 def header(msg: dict, name: str) -> str:

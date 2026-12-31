@@ -80,6 +80,7 @@ def own_files(name: str) -> list[Path]:
              *allowances.files(name),
              s / "mail-drafts" / f"{name}.json", s / "mail-drafts" / f"{name}.lock",
              *(s / "work" / f"{name}{suffix}" for suffix in (".json", ".lock", ".file.lock", ".draft.lock")),
+             s / "waits" / f"{name}.json", s / "waits" / f"{name}.lock",
              s / "web" / "thread-order" / f"{name}.json",
              s / "web" / "deck-notices" / name, s / "web" / "doc-history" / name, s / "tools" / f"{name}.json",
              s / "instance-notices" / f"{name}.json",
