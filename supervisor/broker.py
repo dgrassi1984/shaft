@@ -3719,7 +3719,7 @@ class Broker:
     def open_waits(self) -> str:
         """The waits open now, as the instance is shown them; a replay is never shown today's."""
         from . import waits
-        if self.as_of is not None or "wait_for" in self.disabled or not self.grants_allowed:
+        if self.as_of is not None or "wait_for" in self.disabled or not getattr(self, "grants_allowed", False):
             return ""
         try:
             return waits.summary(self.name)
