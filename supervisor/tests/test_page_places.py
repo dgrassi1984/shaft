@@ -175,8 +175,19 @@ class PagePlacesTest(test_app_api.AppTest):
         self.tell(was + "\n\nPower is 80.")
         self.assertEqual(len(list(folder.iterdir())), 1)
         self.assertFalse(first.exists())
-        next(folder.iterdir()).write_text("{")                                 # damaged: found again by its words
+        next(folder.iterdir()).write_text("{")                                 # damaged: this text is the one it was
         self.assertEqual(self.tell(was + "\n\nPower is 80.")["c1"]["how"], "same")
+
+    def test_the_twin_of_a_passage_not_on_show_is_not_taken_for_it(self):
+        """Two rows equal for longer than what is kept around a selection, and the first text told has only the other: it
+        was once said to be the passage, for certain, and stayed so when both were on show."""
+        row = "The quarterly rent review covers the standard amount of 900 euros in total for this unit today."
+        was = f"Unit A. {row}\n\nUnit B. {row}"
+        anchor = picked(was, "900", 1)
+        tid = self.comment(anchor)
+        self.assertEqual(self.tell(f"Unit A. {row}")[tid]["how"], "near")
+        place = self.tell(was)[tid]
+        self.assertEqual((place["how"], place["start"]), ("same", anchor["start"]))
 
     def test_a_deck_and_a_comment_on_the_whole_page_have_no_place(self):
         self.pids += 1

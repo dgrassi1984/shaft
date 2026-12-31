@@ -11,8 +11,10 @@ Each text is compared with the base, never with the one before it: a page can sh
 another tab), and nothing is lost when it shows the passage again. For the same reason a passage that is gone is only
 `near` where it was, not `removed`, and nothing is said of a page that is the same version as the base.
 
-A comment with no base is one made before this, or sent before the app told the text. It gets one when its words are there
-with the same text on both sides. Until then its place is not known (null), and is never guessed.
+A comment with no base gets one from the text it was made on, where the page said the selection was. When that text was
+never told, its words with the same text on both sides are only `near`: a page can show one of two such passages. A
+comment made before this does not say where the selection was: those words are all there is, and are taken. Otherwise its
+place is not known (null), and is never guessed.
 """
 from __future__ import annotations
 
@@ -99,8 +101,11 @@ def _followed(thread: dict, version: str, digest: str, page, load, diff) -> tupl
         base = None
         if version == thread["sha"]:
             at = _made_here(page, anchor)
-        if at is None and (at := comment_place.find(page, anchor, own=False)) and at.how != "same":
-            at = None                                 # one of several, and nothing says which
+        if at is None and (at := comment_place.find(page, anchor, own=False)):
+            if at.how != "same":
+                at = None                             # one of several, and nothing says which
+            elif anchor["start"]:                     # not where it was selected: this can be its twin, and it not on show
+                at = at._replace(how="near")
     if at and at.how != "near" and (base is None or version != base["sha"]):
         base = {"text": digest, "sha": version, "how": at.how, "a": at.a, "b": at.b}
     place = {"sha": version, "id": 0, "page": doc_comments._digest(page), "how": at.how if at else None,

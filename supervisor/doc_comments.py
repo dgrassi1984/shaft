@@ -1309,7 +1309,7 @@ def _copy(items: list[dict], doc: str, there: bool = True) -> str:
             out.append("On " + prompt_text.one_line(thread["anchor"]["exact"]) if thread["anchor"]
                        else "On the whole artifact." if is_artifact(doc) else "On the whole document.")
             if there and (moved := _place_said(thread)):
-                out.append(moved)
+                out.append(("As the page was last shown: " if is_artifact(doc) else "") + moved)
         for post in posts:
             how = post.get("turn") or post.get("sent") or "not sent as a message"
             out.append(f"### {post['by']} · {post['ts']} · {how}\n\n{post['text']}".rstrip())

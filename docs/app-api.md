@@ -2014,7 +2014,8 @@ kinds `h1`–`h6`, `li1`…, `table`, `tr` and `p`, offsets in UTF-16 units. The
 is not on the page as it shows now, and its place is not known.
 
 The server compares this text with the last one in which the passage was certain, and keeps that text for each comment.
-It never guesses: a comment made before this route is found only where its words have the same text on both sides. Tell
+It never guesses: a comment made before this route is found only where its words have the same text on both sides. When the
+first text told is not the one the selection was made in, its place is only `near`. Tell
 the text after the page has loaded, when a comment was added, and before going to a comment's place. Telling it moves no
 `comments_rev`. In the page, `shaftPlaces.show([{exact, prefix, suffix, start, loose}])` marks the places and
 `shaftPlaces.reveal(place)` goes to one (false: not there). A deck, a server without this route and the demo have none of
