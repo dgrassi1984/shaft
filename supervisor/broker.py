@@ -1750,6 +1750,7 @@ class Broker:
     # A self-hosted model server that cannot be reached (gpu is off) is replaced by the local Bonsai: selfhosted.py.
     local_fallback = True
     plan_wait_failure: tuple[datetime, str] | None = None
+    page_reply = False       # what this reply answers was written by a page (reply_in, new_reply)
 
     def __init__(self, name: str, project: Path, secrets_env: dict[str, str], log_path: Path,
                  max_calls: int = 60, root: Path | None = None, usage_name: str | None = None,
@@ -1777,7 +1778,6 @@ class Broker:
         self._urgent_notes_lock = threading.Lock()
         self.idle_declared = False             # nothing_to_do was honoured in this run (idle.py)
         self.talk_id: str | None = None         # the conversation this run replies in (runner._conversation)
-        self.page_reply = False                # what this reply answers was written by a page (reply_in, new_reply)
         self.live_voice = False                # set by runner.Warm; off again once the faster tier fails (_channel_slower)
         self.turn = secrets.token_hex(8)        # this reply: a warm session draws a new one per reply (gchat_send)
         self.model_allowed = True              # False: /llm refuses (a scheduled job is a script)
