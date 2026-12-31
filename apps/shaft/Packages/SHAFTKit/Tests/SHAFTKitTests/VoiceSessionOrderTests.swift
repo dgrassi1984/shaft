@@ -702,6 +702,58 @@ struct VoiceSessionOrderTests {
     }
 
     @Test(arguments: [false, true])
+    func requestedPhotoGoesWithItsWordsAndKeepsItsTargetOnFailure(firstFails: Bool) async throws {
+        let server = StubServer { request in
+            if request.path.hasSuffix("/send") {
+                let body = String(decoding: request.body, as: UTF8.self)
+                return .json(firstFails && !body.contains("next words") ? 400 : 200,
+                             #"{"said":"sent","chat":"web-1","file":null}"#)
+            }
+            if request.path.hasSuffix("/stream") { return events("aaaaaaaaaaaaaaaa", "Answer.") }
+            return .json(404, "{}")
+        }
+        let transcriber = PushedTranscriber()
+        let session = VoiceSession(client: server.client, instance: "example", instanceName: "Example", language: .en,
+                                   tuning: VoiceTuning(autoSend: false), transcriber: transcriber,
+                                   speech: LoggedSpeech(), sounds: NoSounds())
+        session.readPhotoCodes = { _ in [] }
+        try await session.start()
+        defer { Task { await session.end(sending: false) } }
+        if firstFails {
+            transcriber.say("what I see")
+            try await waitFor("words before shutter") { session.transcript == "what I see" }
+        }
+        let bytes = Data("camera bytes".utf8)
+        let attached = session.answerPhotoRequest("photo-request.md", data: bytes, name: "photo.jpg", shot: bytes,
+                                                  original: { nil })
+        try #require(attached)
+        try await waitFor("immediate send") { server.requests.contains { $0.path.hasSuffix("/send") } }
+        let first = server.requests.first { $0.path.hasSuffix("/send") }
+        let request = try #require(first)
+        let form = try ParsedMultipart(body: request.body, contentType: #require(request.header("Content-Type")))
+        #expect(form.field("in_reply_to") == "photo-request.md")
+        #expect(form.field("voice") == "1")
+        #expect(form.field("text") == (firstFails ? "what I see" : ""))
+        let sentPhoto = form.parts.first { $0.filename == "photo.jpg" }
+        #expect(sentPhoto?.data == bytes)
+
+        if firstFails {
+            try await waitFor("failed turn") { session.state == .listening && !session.pendingPhotos.isEmpty }
+            transcriber.say("next words")
+            try await waitFor("next turn") { session.transcript == "next words" }
+            session.submit()
+            try await waitFor("next send") { server.requests.filter { $0.path.hasSuffix("/send") }.count == 2 }
+            let last = server.requests.last { $0.path.hasSuffix("/send") }
+            let retry = try #require(last)
+            let retried = try ParsedMultipart(body: retry.body, contentType: #require(retry.header("Content-Type")))
+            #expect(retried.field("in_reply_to") == "photo-request.md")
+            #expect(retried.field("voice") == "1")
+            let sentAgain = retried.parts.first { $0.filename == "photo.jpg" }
+            #expect(sentAgain?.data == bytes)
+        }
+    }
+
+    @Test(arguments: [false, true])
     func photoCodeReaderUsesTheShotAndHasASendDeadline(slow: Bool) async throws {
         let server = StubServer { request in
             if request.path.hasSuffix("/send") { return .json(200, #"{"said":"sent","chat":"web-1","file":null}"#) }
@@ -733,7 +785,9 @@ struct VoiceSessionOrderTests {
         #expect(elapsed < .seconds(1))
         let request = try #require(server.requests.first { $0.path.hasSuffix("/send") })
         let form = try ParsedMultipart(body: request.body, contentType: try #require(request.header("Content-Type")))
-        #expect(form.parts.first { $0.filename == "photo.jpg" }?.data == Data("light copy".utf8))
+        #expect(form.field("in_reply_to") == nil)
+        let sentPhoto = form.parts.first { $0.filename == "photo.jpg" }
+        #expect(sentPhoto?.data == Data("light copy".utf8))
         if slow {
             #expect(elapsed >= .milliseconds(500))
             #expect(form.field("codes") == nil)

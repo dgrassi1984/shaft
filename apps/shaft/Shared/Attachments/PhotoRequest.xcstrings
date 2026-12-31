@@ -1,0 +1,86 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "Captured photo": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Foto scattata"
+          }
+        }
+      }
+    },
+    "Choose a photo": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scegli una foto"
+          }
+        }
+      }
+    },
+    "Could not read the photo.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile leggere la foto."
+          }
+        }
+      }
+    },
+    "Photo not sent.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Foto non inviata."
+          }
+        }
+      }
+    },
+    "Retake": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rifai"
+          }
+        }
+      }
+    },
+    "Sending photo…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invio della foto…"
+          }
+        }
+      }
+    },
+    "Take photo": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scatta la foto"
+          }
+        }
+      }
+    },
+    "The photo was not sent: its request had closed.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La foto non è partita: la richiesta era già chiusa."
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

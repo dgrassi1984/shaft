@@ -325,6 +325,44 @@ struct ThreadsTests {
         #expect(from.actionError?.message == "already read in a cycle")
     }
 
+    /// An ended chat shows no unsent rows: its card keeps the photo, retries it into Main, and waits again once the
+    /// queued photo is cancelled.
+    @Test func aRequestedPhotoOfAnEndedChatIsRetriedFromItsCard() async throws {
+        let folder = try temporaryFolder("requested-photo")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sends = SendCount()
+        let server = StubServer { request in
+            guard request.path.hasSuffix("/send") else { return .json(200, #"{"said":"queued message cancelled"}"#) }
+            return sends.next() == 1 ? .json(503, #"{"error":{"code":"busy","message":"try again"}}"#)
+                : .json(200, #"{"said":"queued","chat":"from","file":null,"answer":{"picked":[0],"ts":"2026-12-30T11:05:00+01:00"}}"#)
+        }
+        let store = try makeStore(server, folder: folder)
+        let ended = store.chat("wisp", .earlier("web-old"))
+        await ended.sendRequestedPhoto(Data([1, 2, 3]), name: "photo.jpg", mimeType: "image/jpeg", to: "q.md")
+        let kept = try #require(ended.photoAnswer(to: "q.md"))
+        #expect(kept.state == .notSent && kept.cid == "from")
+        #expect(ended.unsent.isEmpty)
+
+        await ended.retry(kept.mid)
+        #expect(ended.photoAnswer(to: "q.md") == nil)
+        #expect(ended.questionAnswers.pending["q.md"]?.answer?.picked == [0])
+        let sent = server.requests.filter { $0.path.hasSuffix("/send") }
+        #expect(sent.count == 2)
+        for request in sent {
+            let form = try ParsedMultipart(body: request.body, contentType: #require(request.header("Content-Type")))
+            #expect(form.field("in_reply_to") == "q.md" && form.field("mid") == kept.mid && form.field("cid") == "from")
+        }
+
+        await ended.unqueue(kept.mid)
+        #expect(ended.questionAnswers.pending["q.md"] == nil)
+    }
+
+    private final class SendCount: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        func next() -> Int { lock.withLock { count += 1; return count } }
+    }
+
     // MARK: Replies from Unread
 
     /// A reply written in Unread is the conversation's own draft (the chat opened later shows it) and leaves with that

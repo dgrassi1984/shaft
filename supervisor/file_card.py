@@ -1,9 +1,8 @@
 """A card that asks the operator for a file, and is answered by the file itself. Stdlib only.
 
-One kind so far, "marks": a PDF to sign or write notes on, returned from the iPhone or iPad app (app_api._marked). The
-card, its states and its settlement are the same for any kind.
+"marks" asks for a PDF to be signed or annotated. "photo" asks for a photo framed as described on the card.
 
-States: pending, then returned, declined, withdrawn (a newer request for the same file in the same conversation) or
+States: pending, then returned, declined, withdrawn (a newer request replaced it, _replaces) or
 failed (never shown)."""
 from __future__ import annotations
 
@@ -14,11 +13,17 @@ from pathlib import PurePosixPath
 
 from . import outbox, pdfmarks, questions
 
-CHOICES = {"options": [{"label": "Write on it"}, {"label": "Not now"}]}
+CHOICES = {"marks": "Write on it", "photo": "Take photo"}
 
 
 def card_text(want: dict) -> str:
-    name, note = (re.sub(r"([\\`*_\[\]<>])", r"\\\1", want[k]) for k in ("name", "note"))
+    def escaped(key):
+        return re.sub(r"([\\`*_\[\]<>])", r"\\\1", want[key])
+
+    note = escaped("note")
+    if want["kind"] == "photo":
+        return f"Please take a photo. {escaped('purpose')}" + (f"\n\n{note}" if note else "")
+    name = escaped("name")
     ask = "Please sign" if want["purpose"] == "signature" else "Please write your notes on"
     pages = ", ".join(map(str, want["pages"])) or "Any page"
     return (f"{ask} “{name}”\n\nPages: {pages}" + (f"\n\n{note}" if note else "")
@@ -48,17 +53,38 @@ def propose(broker, path: str, purpose: str, note: str = "", pages: list | None 
         raise ValueError(f"the PDF has {count} pages")
     want = {"kind": "marks", "purpose": purpose, "note": note, "path": path, "name": name,
             "sha256": hashlib.sha256(data).hexdigest(), "page_count": count, "pages": sorted(set(pages or []))}
-    draft = broker._outbox_new("file", conversation=path, label=name, text="", want=want)
+    draft = _propose(broker, want, path, name, tuple(files))
+    return (f"Request {draft['id']} is waiting on a card. Do not repeat it. The marked copy arrives as the "
+            "operator's answer. Only the operator's word makes it signed.")
+
+
+def propose_photo(broker, show: str, why: str = "") -> str:
+    if not isinstance(show, str) or not show.isprintable() or not show.strip() or len(show) > 120:
+        raise ValueError("show must be one printable line of 1–120 characters")
+    if not isinstance(why, str) or len(why) > 300:
+        raise ValueError("why must be text of at most 300 characters")
+    broker._draft_route("ask_photo")
+    show = show.strip()
+    from . import web_chat
+    want = {"kind": "photo", "purpose": show, "note": " ".join(why.split()),
+            "aloud": broker.as_of is None and web_chat.asked_aloud(broker._own_thread())}
+    draft = _propose(broker, want, show, show)
+    return (f"Request {draft['id']} is waiting on a card. Do not repeat it. End your reply in a sentence. "
+            "The photo arrives as the operator's next message.")
+
+
+def _propose(broker, want: dict, conversation: str, label: str, files: tuple = ()) -> dict:
+    draft = broker._outbox_new("file", conversation=conversation, label=label, text="", want=want)
+    choices = {"options": [{"label": CHOICES[want["kind"]]}, {"label": "Not now"}]}
     try:
-        card = broker._draft_card(draft, card_text(want), CHOICES, files=tuple(files))
+        card = broker._draft_card(draft, card_text(want), choices, files=files)
     except BaseException:
         broker._outbox_update(draft["id"], state="failed")
         raise
     broker._outbox_update(draft["id"], card=card)
     if broker.as_of is None:
         withdraw_older(broker.name, draft)
-    return (f"Request {draft['id']} is waiting on a card. Do not repeat it. The marked copy arrives as the "
-            "operator's answer. Only the operator's word makes it signed.")
+    return draft
 
 
 def of_message(name: str, message: dict) -> dict | None:
@@ -69,15 +95,24 @@ def settle(name: str, draft: dict, state: str, **fields) -> dict:
     return outbox.update(name, draft["id"], state=state, **fields)
 
 
+def _replaces(new: dict, old: dict) -> bool:
+    """Whether `new` asks again for what `old` waits for: the same PDF, or any photo, in the same conversation. Cycles
+    share one conversation, so there a photo replaces only one with the same words."""
+    a, b = new["want"], old["want"]
+    if a["kind"] != b["kind"] or new.get("talk") != old.get("talk"):
+        return False
+    return a["path"] == b["path"] if a["kind"] == "marks" else bool(new.get("talk")) or a["purpose"] == b["purpose"]
+
+
 def withdraw_older(name: str, new: dict) -> None:
-    """Close the waiting requests that `new` replaces: the same file, asked in the same conversation. One whose file is
-    already delivered is left to its answer."""
+    """Close waiting requests that `new` replaces. Leave any whose answer has been sent to its settlement."""
     from . import messages, web_chat
     with questions.lock():
         for d in outbox.files(name):
-            if (d["id"] != new["id"] and d["state"] == "pending" 
-                    and not web_chat.sent_chat(name, (d.get("return_attempt") or {}).get("mid", ""))
-                    and d["want"]["path"] == new["want"]["path"] and d.get("talk") == new.get("talk")):
+            if d["id"] == new["id"]:
+                break
+            if (d["state"] == "pending" and _replaces(new, d)
+                    and not web_chat.sent_chat(name, (d.get("return_attempt") or {}).get("mid", ""))):
                 settle(name, d, "withdrawn")
                 if d.get("card"):
                     with contextlib.suppress(OSError):
@@ -85,8 +120,8 @@ def withdraw_older(name: str, new: dict) -> None:
 
 
 def reopen(name: str, mid: str) -> bool:
-    """The operator cancelled the queued message `mid`: a request it had answered waits again, unless a newer one for
-    the same file took its place. The caller holds questions.lock."""
+    """The operator cancelled the queued message `mid`: a request it had answered waits again, unless a newer one
+    took its place (_replaces). The caller holds questions.lock."""
     from . import apns, messages
     draft = next((d for d in outbox.files(name) if (d.get("return_attempt") or {}).get("mid") == mid), None)
     if not draft:
@@ -95,7 +130,7 @@ def reopen(name: str, mid: str) -> bool:
     if stored.pop(draft["card"], None):
         questions.save_answers(stored)
     rows = outbox.files(name)
-    newer = any(d["state"] == "pending" and d["want"]["path"] == draft["want"]["path"] and d.get("talk") == draft.get("talk")
+    newer = any(d["state"] == "pending" and _replaces(d, draft)
                 for d in rows[[d["id"] for d in rows].index(draft["id"]) + 1:])
     if not newer:
         with contextlib.suppress(FileNotFoundError):      # still there when a crash came before it was archived
@@ -106,6 +141,10 @@ def reopen(name: str, mid: str) -> bool:
 
 
 def told(draft: dict, signed: bool | None) -> str:
+    if draft["want"]["kind"] == "photo":
+        purpose = draft["want"]["purpose"].replace("\\", "\\\\").replace("«", "\\«").replace("»", "\\»")
+        message = f"This answers your request {draft['id']}: «{purpose}»."
+        return message + " The operator declined the request." if signed is None else message
     message = f"This answers your request {draft['id']} about {draft['want']['path']}."
     if signed is None:
         return message + " The operator declined the request."
@@ -117,16 +156,21 @@ def told(draft: dict, signed: bool | None) -> str:
 
 
 def said(draft: dict) -> str | None:
-    return {"returned": "Returned as signed." if draft.get("signed") else "Returned with marks.",
-            "declined": "Declined.", "withdrawn": "Replaced by a newer request.",
+    if draft["state"] == "returned":
+        return ("Photo sent." if draft["want"]["kind"] == "photo"
+                else "Returned as signed." if draft.get("signed") else "Returned with marks.")
+    return {"declined": "Declined.", "withdrawn": "Replaced by a newer request.",
             "failed": "This request was never shown."}.get(draft["state"])
 
 
 def shown(draft: dict) -> dict:
     want = draft["want"]
-    return {**{k: want[k] for k in ("kind", "purpose", "note", "name", "page_count", "pages", "sha256")},
-            "state": draft["state"], "url_index": 0, "returned": draft.get("returned"),
-            "signed": draft.get("signed"), "said": said(draft)}
+    common = {**{k: want[k] for k in ("kind", "purpose", "note")}, "state": draft["state"],
+              "returned": draft.get("returned"), "said": said(draft)}
+    if want["kind"] == "photo":
+        return {**common, "name": "", "aloud": want.get("aloud", False)}
+    return {**common, **{k: want[k] for k in ("name", "page_count", "pages", "sha256")},
+            "url_index": 0, "signed": draft.get("signed")}
 
 
 def signed_copy(rows: list[dict], attachment: dict) -> dict | None:
@@ -135,7 +179,7 @@ def signed_copy(rows: list[dict], attachment: dict) -> dict | None:
         return None
     changed = unsigned = False
     for draft in reversed(rows):
-        if draft["state"] == "failed":
+        if draft["state"] == "failed" or draft["want"]["kind"] != "marks":
             continue
         marked = draft.get("marked") or {}
         if draft["state"] == "returned" and draft["signed"]:

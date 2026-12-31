@@ -203,10 +203,12 @@ private struct VoiceCameraPreview: UIViewRepresentable {
 }
 
 struct VoiceCameraView: View {
+    var instruction: String? = nil
     var onShutter: () -> Void
     var onCapture: (UIImage, Data) -> Void
     var onFailure: () -> Void
     var onClose: () -> Void
+    @AccessibilityFocusState(for: .voiceOver) private var instructionFocused: Bool
     @State private var camera = VoiceCamera()
     @State private var rotation: AVCaptureDevice.RotationCoordinator?
     @State private var active = false
@@ -240,9 +242,25 @@ struct VoiceCameraView: View {
                     .opacity(ready ? 1 : 0)
                     .contentShape(Rectangle())
                     .gesture(pinch)
-                    .overlay(alignment: .bottom) {
-                        if ready { zoomControl }
+                    .overlay(alignment: .top) {
+                        if let instruction {
+                            Text(verbatim: instruction)
+                                .font(.headline)
+                                .lineLimit(3)
+                                .multilineTextAlignment(.center)
+                                .padding(10)
+                                .background(.black, in: RoundedRectangle(cornerRadius: Design.Radius.card))
+                                .padding(8)
+                                .accessibilityAddTraits(.isHeader)
+                                .accessibilityFocused($instructionFocused)
+                                .onAppear { instructionFocused = true }
+                        }
                     }
+                    .clipped()
+                    .overlay(alignment: .bottom) {
+                        if ready && instruction == nil { zoomControl }
+                    }
+                if ready && instruction != nil { zoomControl }
                 Button {
                     taking = true
                     onShutter()
@@ -259,7 +277,7 @@ struct VoiceCameraView: View {
                     Image(systemName: "circle.inset.filled")
                         .font(.system(size: 72))
                 }
-                .accessibilityLabel("Take photo")
+                .accessibilityLabel(Text("Take photo", tableName: "PhotoRequest"))
                 .disabled(!ready || rotation == nil || taking)
                 .padding()
             }

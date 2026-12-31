@@ -15,10 +15,12 @@ public struct FileRequest: Codable, Sendable, Equatable {
     public var returned: String?
     public var signed: Bool?
     public var said: String?
+    /// Asked in the reply to a spoken message.
+    public var aloud: Bool?
 
     public init(state: String, kind: String, purpose: String? = nil, note: String = "", name: String = "",
                 pageCount: Int? = nil, pages: [Int]? = nil, sha256: String? = nil, urlIndex: Int? = nil,
-                returned: String? = nil, signed: Bool? = nil, said: String? = nil) {
+                returned: String? = nil, signed: Bool? = nil, said: String? = nil, aloud: Bool? = nil) {
         self.state = state
         self.kind = kind
         self.purpose = purpose
@@ -31,10 +33,11 @@ public struct FileRequest: Codable, Sendable, Equatable {
         self.returned = returned
         self.signed = signed
         self.said = said
+        self.aloud = aloud
     }
 
     private enum CodingKeys: String, CodingKey {
-        case state, kind, purpose, note, name, pageCount, pages, sha256, urlIndex, returned, signed, said
+        case state, kind, purpose, note, name, pageCount, pages, sha256, urlIndex, returned, signed, said, aloud
     }
 
     public init(from decoder: any Decoder) throws {
@@ -51,5 +54,34 @@ public struct FileRequest: Codable, Sendable, Equatable {
         returned = try c.decodeIfPresent(String.self, forKey: .returned)
         signed = try c.decodeIfPresent(Bool.self, forKey: .signed)
         said = try c.decodeIfPresent(String.self, forKey: .said)
+        aloud = try c.decodeIfPresent(Bool.self, forKey: .aloud)
+    }
+}
+
+/// A pending camera instruction from the conversation being spoken. One from a cycle, or from the reply to a typed
+/// message, stays on its card.
+public struct TalkPhotoRequest: Equatable, Sendable {
+    public let file: String
+    public let instruction: String
+
+    public init?(item: FeedItem, since: Date) {
+        guard case .sent(let message) = item, message.ts >= since, message.fileRequest?.aloud == true else { return nil }
+        self.init(answerable: item)
+    }
+
+    /// Any photo request still open, wherever it was asked.
+    init?(answerable item: FeedItem) {
+        guard case .sent(let message) = item, message.kind == "question", message.open, message.answer == nil, let file = message.file, !file.isEmpty,
+              let request = message.fileRequest, request.kind == "photo", request.state == "pending",
+              let instruction = request.purpose, !instruction.isEmpty else { return nil }
+        self.file = file
+        self.instruction = instruction
+    }
+
+    /// Where a talk's own requests begin, on the server's clock: after what the chat showed when it opened.
+    /// Nil when no feed had come yet.
+    public static func start(in feed: Feed?) -> Date? {
+        guard let content = feed?.content else { return nil }
+        return content.items.compactMap(\.ts).max()?.addingTimeInterval(0.001) ?? .distantPast
     }
 }

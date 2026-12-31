@@ -220,6 +220,8 @@ The records link to a fixture promise, document and messages, so the real Work A
 Use `act ... pdf <name>` for a message with a PDF to mark on an iPhone or iPad.
 Unsent marks stay on the device and are excluded from backups. The app removes drafts older than
 30 days at launch and deletes a server's kept PDF marks when the operator unpairs or forgets it.
+Use `act ... photo <name> [instruction]` to request a photo in From. Answer from the card. `act ... talkphoto` asks
+as in the reply to a spoken message: start Talk in From before running it, and the request also shows there.
 Use `act ... word <name>` for a message with a Word file; `DevServer/mac-word.drive` opens it from its chip.
 Use `act ... meeting filed` to seed a transcribed meeting already filed, with voices to name.
 The fixture has work filing switched off (`SHAFT_WORK_MODEL=none`).

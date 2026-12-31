@@ -899,6 +899,14 @@ SPECS["ask_marks"] = _spec(
      "note": {"type": "string", "description": "One line, at most 300 characters."},
      "pages": {"type": "array", "items": {"type": "integer"}, "description": "Up to 20 page numbers, starting at 1."}},
     ["path", "purpose"])
+SPECS["ask_photo"] = _spec(
+    "ask_photo", "Ask the operator to take a precisely framed photo on a card. First look closer at the photo you "
+    "have with view_image or describe_image with zone. Ask only when that is not enough. Make one request at a time. "
+    "After asking, end your reply in a sentence. The photo arrives as the operator's next message. Write in the "
+    "operator's language.",
+    {"show": {"type": "string", "description": "What to frame, shown over the camera. One printable line of "
+                                                "1–120 characters, e.g. Move closer to the number at the bottom right."},
+     "why": {"type": "string", "description": "Why you need the photo, at most 300 characters."}}, ["show"])
 SPECS["gdoc_list"] = _spec("gdoc_list", _GDOC_DESCRIPTION + "List them, with the handle gdoc_read and gdoc_edit take.", {}, [])
 SPECS["gdoc_read"] = _spec(
     "gdoc_read", _GDOC_DESCRIPTION + "Read one as it is now, with the exact text gdoc_edit needs, at most 6,000 "
@@ -2521,6 +2529,8 @@ class Broker:
                 self._action_denied(tool, {}, result["error"])
         elif tool == "ask_marks" and self.counts[tool] > 5:
             result = {"ok": False, "error": "at most 5 PDF requests per run"}
+        elif tool == "ask_photo" and self.counts[tool] > 3:
+            result = {"ok": False, "error": "at most 3 photo requests per run"}
         elif tool == "gdoc_edit" and self.counts[tool] > GDOC_EDITS_PER_RUN:
             result = {"ok": False, "error": f"at most {GDOC_EDITS_PER_RUN} proposals to Google Docs per run"}
         elif tool in GDOC_TOOLS and sum(self.counts.get(t, 0) for t in GDOC_TOOLS) > GDOC_CALLS_PER_RUN:
@@ -2667,7 +2677,7 @@ class Broker:
             brief = (f"id={handle}" if result["ok"] and isinstance(handle, str) else "") \
                 + (f" edits={len(edits)}" if isinstance(edits, list) else "")
             status = "ok" if result["ok"] else f"ERROR {failure}"
-        if tool == "ask_marks":
+        if tool in ("ask_marks", "ask_photo"):
             brief, status = "", "ok" if result["ok"] else f"ERROR {failure}"
         if tool in BROWSER_ACT_TOOLS:
             handle = args.get("tab")
@@ -3165,7 +3175,7 @@ class Broker:
             if tool == "action_approved" and (not self._can_redeem_action() or not (shortcuts or apple_grants)
                                               or tool in self.unavailable):
                 continue
-            if tool == "ask_marks" and tool in getattr(self, "unavailable", {}):
+            if tool in ("ask_marks", "ask_photo") and tool in getattr(self, "unavailable", {}):
                 continue
             if tool == "doc_suggestion" and (self.as_of is not None or tool in getattr(self, "unavailable", {})):
                 continue
@@ -7395,6 +7405,10 @@ class Broker:
     def _ask_marks(self, path: str, purpose: str, note: str = "", pages: list | None = None) -> str:
         from . import file_card
         return file_card.propose(self, path, purpose, note, pages)
+
+    def _ask_photo(self, show: str, why: str = "") -> str:
+        from . import file_card
+        return file_card.propose_photo(self, show, why)
 
     def _draft_card(self, draft: dict, text: str, choices: dict | None, *, vetted: bool = False, files: tuple = ()) -> str:
         """Put a draft in front of the operator — in the web thread this reply is part of, else in From — and return

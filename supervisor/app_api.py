@@ -1176,7 +1176,7 @@ def _photo_codes(raw: str, indices: dict[int, int]) -> dict[int, list[tuple[str,
 def _send(req: Request, n: str) -> Response:
     """The web's /chat/<n>/send path: web_chat.send (a new reply, or an interjection while one runs), queue (after the
     running reply) or background (its next cycle). The same `mid` again is not sent twice (web_chat)."""
-    from . import dictation, manner, receipts, reply_links, surface, voices, web_chat
+    from . import dictation, file_card, manner, receipts, reply_links, surface, vision, voices, web_chat
     try:
         fields, files, indices = web_chat.multipart_parts(req.headers.get("content-type", ""), req.body)
     except web_chat.Refused as e:
@@ -1229,19 +1229,30 @@ def _send(req: Request, n: str) -> Response:
         context["surface"] = surface.parse(fields.get("surface"))
         if voice and dictation.was_unsure(n, fields.get("text", ""), mid):
             context["unsure"] = True
-        if mode == "queue":
-            chat, said = web_chat.queue(n, login, text, files, mid=mid, voice=voice, cid=fields.get("cid", ""),
-                                        manner=parsed_manner, **context)
-        else:
-            kwargs = dict(mid=mid, retry_of=retry_of, voice=voice, cid=fields.get("cid", ""),
-                          manner=parsed_manner, **context)
-            if key_id is None:
-                chat, said = web_chat.send(n, login, text, files, **kwargs)
-            else:
-                with web.mailbox_send(req.device, PLATFORMS, key_id) as current:
-                    if not current:
-                        raise Refusal(409, "off", "This Watch mailbox key is no longer active.")
-                    chat, said = web_chat.send(n, login, text, files, **kwargs)
+        sender = web_chat.queue if mode == "queue" else web_chat.send
+        kwargs = dict(mid=mid, voice=voice, cid=fields.get("cid", ""), manner=parsed_manner, **context)
+        if mode == "now":
+            kwargs["retry_of"] = retry_of
+        mailbox = (web.mailbox_send(req.device, PLATFORMS, key_id) if key_id is not None
+                   else contextlib.nullcontext(True))
+        with mailbox as current:
+            if not current:
+                raise Refusal(409, "off", "This Watch mailbox key is no longer active.")
+            if isinstance(file := target.get("file"), str) and file and files and all(vision.sniff(data) for _, data in files):
+                draft = None
+                with contextlib.suppress(Refusal):  # an unknown or foreign reply identity is an ordinary send
+                    question = _question(n, file)
+                    draft = file_card.of_message(n, question)
+                if draft and draft["want"]["kind"] == "photo":
+                    def deliver(told):
+                        chat = web_chat.load(kwargs["cid"]) if kwargs["cid"] not in ("", web_chat.FROM) else None
+                        to = {"cid": web_chat.FROM} if chat and chat["instance"] == n and chat["state"] == "ended" else {}
+                        return sender(n, login, text, files, attachment_note=told, **{**kwargs, **to})
+
+                    if answer := _file_answer(n, question, mid, receipts.device_source(_platform(req)),
+                                              photo=True, send=deliver):
+                        return answer
+            chat, said = sender(n, login, text, files, **kwargs)
     except web.MailboxUnpaired:
         raise _unpaired(req) from None
     except web_chat.Refused as e:
@@ -1325,8 +1336,9 @@ def _marked_source(n: str, url: str) -> tuple[str, str, bytes]:
 def _file_question(n: str, file: str) -> dict:
     from . import file_card
     question = _question(n, file)
-    if not file_card.of_message(n, question):
-        raise Refusal(404, "not_found", "No such file request from this instance.")
+    draft = file_card.of_message(n, question)
+    if not draft or draft["want"]["kind"] != "marks":
+        raise Refusal(404, "not_found", "No such PDF request from this instance.")
     return question
 
 
@@ -1387,19 +1399,21 @@ def settle_files(n: str) -> None:
         log(f"{n}: a file request's answer could not be settled: {e}")
 
 
-def _file_answer(n: str, question: dict, mid: str, receipt_source: str, *, signed: bool = False,
+def _file_answer(n: str, question: dict, mid: str, receipt_source: str, *, photo: bool = False, signed: bool = False,
                  copy: dict | None = None, extra: dict | None = None, send=None) -> Response | None:
     """Answer a file request with the file that comes back, whatever its kind and the route it came by.
 
-    `send(told)` delivers it in the operator's words, live, and returns web_chat.send's (chat, said). `copy` is the
-    delivered file's {name, sha256} and `extra` goes back to the app. Without `send` it only checks: None means the
-    request still waits. The same mid settles a delivery that a crash left unsettled."""
+    `send(told)` delivers or queues it and returns (chat, said). `copy` is the marked file's {name, sha256}.
+    `extra` goes back to the app. Without `send` it only checks a marks request. For a photo, None means to send it
+    as a normal message. The same mid settles a delivery that a crash left unsettled."""
     from . import file_card, messages, outbox, questions, web_chat
 
     file = question["file"]
     with questions.lock(), web_chat._inst_lock(n):
         draft = file_card.of_message(n, question)
-        if not draft:
+        if not draft or draft["want"]["kind"] != ("photo" if photo else "marks"):
+            if photo:
+                return None
             raise Refusal(404, "not_found", "No such file request from this instance.")
         if signed and draft["want"]["purpose"] != "signature":
             raise Refusal(400, "bad_request", "Only a signature request accepts signed.")
@@ -1411,8 +1425,12 @@ def _file_answer(n: str, question: dict, mid: str, receipt_source: str, *, signe
             return _said(old["said"], chat=web_chat.public_id(n, sent["id"]) if sent else None, file=None,
                          **attempt["extra"], answer={**old["answer"], "ts": stamp(old["answer"]["ts"])})
         if draft["state"] != "pending" or old or file not in messages._unread("operator"):
+            if photo:
+                return None
             raise Refusal(409, "closed", "This request was already answered or closed.")
         if _delivered(n, mid):
+            if photo:
+                return None
             raise Refusal(409, "closed", "This message id was already used.")
         if send is None:
             return None
@@ -1633,7 +1651,8 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
         except ValueError as e:
             raise Refusal(400, "bad_answer", str(e)) from None
         if file_request and answer["picked"] == [0]:
-            raise Refusal(409, "not_sent", "Open this card in an updated SHAFT app on iPhone or iPad to write on the PDF.")
+            action = "take the photo" if draft["want"]["kind"] == "photo" else "write on the PDF"
+            raise Refusal(409, "not_sent", f"Open this card in an updated SHAFT app on iPhone or iPad to {action}.")
         chat = None
         if cid != "from":
             chat = web_chat.load(cid)

@@ -58,7 +58,8 @@ public struct OutgoingMessage: Codable, Sendable, Equatable {
     public var mode: SendMode
     public var quotes: [Quote]
     public var retryOf: Int?
-    public var inReplyTo: String? { quotes.last(where: { $0.inReplyTo != nil })?.inReplyTo }
+    public var replyTarget: String? = nil
+    public var inReplyTo: String? { replyTarget ?? quotes.last(where: { $0.inReplyTo != nil })?.inReplyTo }
     public var files: [OutgoingFile]
     /// Spoken in voice mode and transcribed on the device: sent as `voice=1` (§6). False for a typed message.
     public var voice: Bool
@@ -85,7 +86,7 @@ public struct OutgoingMessage: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case mid, text, mode, quotes, retryOf, files, voice, cid, looking, manner, surface
+        case mid, text, mode, quotes, retryOf, files, voice, cid, looking, manner, surface, replyTarget
     }
 
     /// The conversation id in every send mode, including `"from"`.
@@ -103,6 +104,7 @@ public struct OutgoingMessage: Codable, Sendable, Equatable {
         mode = try container.decode(SendMode.self, forKey: .mode)
         quotes = try container.decode([Quote].self, forKey: .quotes)
         retryOf = try container.decodeIfPresent(Int.self, forKey: .retryOf)
+        replyTarget = try container.decodeIfPresent(String.self, forKey: .replyTarget)
         files = try container.decode([OutgoingFile].self, forKey: .files)
         voice = try container.decodeIfPresent(Bool.self, forKey: .voice) ?? false
         cid = try container.decodeIfPresent(String.self, forKey: .cid)

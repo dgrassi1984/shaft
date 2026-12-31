@@ -53,6 +53,8 @@ struct CameraPicker: UIViewControllerRepresentable {
 /// Camera availability and permission state for the composer's Take Photo action.
 @MainActor
 enum CameraAccess {
+    static var isAuthorized: Bool { AVCaptureDevice.authorizationStatus(for: .video) == .authorized }
+
     /// Whether this device has a camera the system picker can present (false in the simulator and on devices without
     /// one).
     static var isAvailable: Bool { UIImagePickerController.isSourceTypeAvailable(.camera) }

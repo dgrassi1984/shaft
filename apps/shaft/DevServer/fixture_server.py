@@ -44,6 +44,8 @@ account `google` signed in, as the app's local `shaft google login` would), `mes
 (the state of an invented Signal or WhatsApp reader), `message <instance> [text]` and
 `docedit wisp [note]` sends an example Google Docs proposal that can be applied in the fixture.
 `sign <instance>` sends a request to sign a generated PDF.
+`photo <instance> [instruction]` sends a photo request in From. Answer it with a photo in chat.
+`talkphoto` is the same, as asked in the reply to a spoken message: with Talk open it also shows there.
 `question <instance> [text]` (the instance sends you one, with a push; `choice` and `choices` the same with
 single- and multiple-choice options), `chatdraft <instance> [text]` (a Google Chat draft's card with Send and Don't
 send; Send "posts" it to <dir>/chat-sent.jsonl, a text containing "fail" is refused as Google would),
@@ -2906,8 +2908,9 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
             _write_json(path, {"error": text or "The fixture restart failed."})
         else:
             raise SystemExit("server-restart needs fail [message], missing, or nothing")
-    elif what in ("message", "word", "pdf", "sign", "question", "choice", "choices"):
+    elif what in ("message", "word", "pdf", "sign", "photo", "talkphoto", "question", "choice", "choices"):
         file = f"{datetime.now():%Y%m%d-%H%M%S-%f}-from-{name}.md"
+        instruction = text.strip()
         text = text or {"question": "Should I archive the September notes?",
                         "choice": "When should I run the October reconciliation?",
                         "choices": "Which accounts go in the weekly summary?",
@@ -2921,18 +2924,29 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
         elif what == "pdf":                            # three pages to mark; the last one is turned
             path = f"instances/{name}/attachments/agreement.pdf"
             row["attachments"] = [{"name": "agreement.pdf", "path": path, "bytes": _pdf(base / path)}]
-        elif what == "sign":
+        elif what in ("sign", "photo", "talkphoto"):
             from supervisor import file_card, outbox, questions
-            path = base / "sup" / "operator-inbox" / "attachments" / Path(file).stem / "contract.pdf"
-            size = _pdf(path)
-            want = {"kind": "marks", "purpose": "signature", "note": "Please sign the example contract.",
-                    "path": "contract.pdf", "name": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-                    "page_count": 3, "pages": [1]}
-            draft = outbox.new(name, "file", conversation=want["path"], label=path.name, text="", want=want)
+            if what == "sign":
+                path = base / "sup" / "operator-inbox" / "attachments" / Path(file).stem / "contract.pdf"
+                size = _pdf(path)
+                want = {"kind": "marks", "purpose": "signature", "note": "Please sign the example contract.",
+                        "path": "contract.pdf", "name": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                        "page_count": 3, "pages": [1]}
+                conversation, label = want["path"], path.name
+                row["attachments"] = [{"name": path.name, "path": str(path), "bytes": size}]
+            else:
+                purpose = instruction or "Frame the label on the front of the box."
+                if not purpose.isprintable() or len(purpose) > 120:
+                    raise SystemExit("photo needs a one-line instruction of up to 120 characters")
+                label = conversation = purpose
+                want = {"kind": "photo", "purpose": purpose, "note": "The label identifies the box.",
+                        "aloud": what == "talkphoto"}
+                row["ts"] = datetime.now().isoformat()
+            draft = outbox.new(name, "file", conversation=conversation, label=label, text="", want=want)
             outbox.update(name, draft["id"], card=file)
-            row.update(attachments=[{"name": path.name, "path": str(path), "bytes": size}],
-                       topic=f"draft {draft['id']}", choices=questions.validate_choices(file_card.CHOICES))
-            text = file_card.card_text(want)
+            choices = {"options": [{"label": file_card.CHOICES[want["kind"]]}, {"label": "Not now"}]}
+            row.update(topic=f"draft {draft['id']}", choices=questions.validate_choices(choices))
+            row["text"] = text = file_card.card_text(want)
         if row.get("attachments"):
             row["text"] = text = text + messages.attachment_lines(row["attachments"], "path")
         if what in ("choice", "choices"):              # as send_message's choices records them (supervisor/questions.py)
@@ -3155,7 +3169,7 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
             row = _invite_approval(name, " ".join(args[1:]) or "Planning call")
         print(f"approval {row['id']} is pending")
     else:
-        raise SystemExit(f"unknown act {what!r}: google, messenger, message, pdf, sign, question, state, doc, card, long, rich, "
+        raise SystemExit(f"unknown act {what!r}: google, messenger, message, pdf, sign, photo, question, state, doc, card, long, rich, "
                          "meeting, reminder, approval, contact, contact-ended, crowd, docedit, mailpreview, mailpreview-off, map, mapstops, work")
 
 

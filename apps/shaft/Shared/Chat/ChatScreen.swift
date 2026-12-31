@@ -181,7 +181,7 @@ struct ChatScreen: View {
                                 CardClosedStatus { Task { await screen.reopenPinnedCard(id) } }
                             }
                             if screen.showVoice && !Self.voiceCovers {
-                                VoiceScreen(client: store.client, instance: chat.instance, cid: chat.ref.seenID,
+                                VoiceScreen(client: store.client, chat: chat,
                                             style: .panel) {
                                     screen.showVoice = false
                                 }
@@ -244,8 +244,9 @@ struct ChatScreen: View {
             Button("OK", role: .cancel) {}
         }
         .fullScreenCover(isPresented: $screen.showVoice) {
-            VoiceScreen(client: store.client, instance: chat.instance, cid: chat.ref.seenID, style: .fullScreen) {
+            VoiceScreen(client: store.client, chat: chat, style: .fullScreen) {
                 screen.showVoice = false
+                follow()        // this screen may be gone already: its onChange would not run, and the feed would go on
             }
         }
         #endif
@@ -396,6 +397,7 @@ struct ChatScreen: View {
         #endif
         .onChange(of: screen.showVoice) { _, shown in
             if shown { screen.stopReadAloudForVoice() }
+            follow()
         }
         .onChange(of: scenePhase) { follow() }
         .onChange(of: watched) { follow() }
@@ -778,7 +780,7 @@ struct ChatScreen: View {
         if !chat.isEarlier {
             if watched { model.chatShown(target) } else { model.chatHidden(target) }
         }
-        if visible && scenePhase == .active {
+        if (visible || screen.showVoice) && scenePhase == .active {
             chat.start()
             if watched { markSeen() } else { stopMarkingSeen() }
         } else {

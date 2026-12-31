@@ -224,6 +224,13 @@ returned copy is signed. Temporary pictures of marked pages are deleted after th
 signature stays in the returned PDF. The email card uses the returned file's digest to recognize that copy.
 The operator still decides whether to send the email.
 
+### Requests for a photo
+
+`ask_photo` puts a framing instruction and reason on a card. The operator chooses whether to take and
+send a photo. The broker allows up to three requests per run. `app_api._send` settles the card only for
+an accepted live or queued message addressed to that instance's pending card with image attachments only.
+Photos follow the ordinary attachment handling, including removal of location metadata when location is off.
+
 ### Google Chat grants
 
 `shaft gchat <name> grant <alias>` enables `gchat_search`, `gchat_read`, and `gchat_download`

@@ -22,6 +22,7 @@ The feed and rail share last_from; their internal last_count distinguishes insta
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import http.client
 import bisect
@@ -1591,6 +1592,12 @@ def spoken(chat: dict) -> bool:
     return last.get("via") == "voice"
 
 
+def asked_aloud(cid: str | None) -> bool:
+    """The reply running in the web thread `cid` answers a spoken message: what is asked in it is heard."""
+    chat = load(cid) if cid else None
+    return bool(((chat or {}).get("reply") or {}).get("voiced"))
+
+
 FROM_NOTE = ("This is your main conversation with the operator. It also holds what you sent them from your cycles "
              "outside any thread, and what they left for your next cycle. Its earliest part may be cut: read_thread "
              "reads more of it.")
@@ -2253,6 +2260,10 @@ def _run(relay: Relay) -> None:
         untagged = (lambda line: delivery_tags.split(unmarked(line)).shown) if cowork else unmarked
         drafts = tones.Reader(chat["instance"], toned)                         # ... whose sentences it remembers
         tags = delivery_tags.Stream() if cowork and voiced else None
+        chat["reply"]["voiced"] = voiced            # asked_aloud: a message refused meanwhile is not what it answers
+        # If this save fails, keep replying without automatically opening the camera for photo requests.
+        with contextlib.suppress(OSError):
+            save(chat)
         sent = chat["reply"].get("interjections", 0)
         relay.upto = len(chat["turns"])             # the turns its request carries (_finish)
         relay.watch_mids = _watch_mids(chat["turns"][k] for k in chat["reply"].get("asked", []))
@@ -3395,7 +3406,8 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
             chat, said = _send(name, login, text, files, comment_block=comment_block, comments=comments, mid=mid,
                                voice=voice, cid=cid, looking=looking, manner=manner, surface=surface, unsure=unsure,
                                codes=codes,
-                               **({"pictures": pictures, "attachment_note": attachment_note} if pictures else {}),
+                               **({"pictures": pictures, "attachment_note": attachment_note}
+                                  if pictures or attachment_note else {}),
                                **({"resent": resent} if resent and resent["attachments"] else {}),
                                **({"again": again} if again else {}))
         except BaseException:
@@ -3416,7 +3428,7 @@ def send(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: 
 def queue(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid: str = "",
           voice: bool = False, cid: str = "", *, looking=None, manner: dict | None = None,
           surface: dict | None = None, unsure: bool = False,
-          codes: dict[int, list[tuple[str, str, bool]]] | None = None) -> tuple[dict, str]:
+          codes: dict[int, list[tuple[str, str, bool]]] | None = None, attachment_note: str = "") -> tuple[dict, str]:
     """Keep a message for the next reply; an idle chat sends it now."""
     from . import messages
     with _inst_lock(name):
@@ -3424,13 +3436,15 @@ def queue(name: str, login: str, text: str, files: list[tuple[str, bytes]], mid:
         if not chat or chat["state"] != "replying":
             return send(name, login, text, files, mid=mid, voice=voice, cid=cid, manner=manner,
                         surface=surface, unsure=unsure, codes=codes,
+                        **({"attachment_note": attachment_note} if attachment_note else {}),
                         **({"looking": looking} if looking is not None else {}))
         if messages.sent_mid(name, mid):
             return chat, f"already sent to {name} for its next cycle"
         if found := next((t for t in open_chats(name) if _in_chat(t, mid)), None):
             return found, f"already sent to {name}"
         return _send(name, login, text, files, mid=mid or secrets.token_hex(16), queued=True, voice=voice, cid=chat["id"],
-                     looking=looking, manner=manner, surface=surface, unsure=unsure, codes=codes)
+                     looking=looking, manner=manner, surface=surface, unsure=unsure, codes=codes,
+                     **({"attachment_note": attachment_note} if attachment_note else {}))
 
 
 def takes_back(row: dict) -> bool:
@@ -3712,7 +3726,8 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
     if files:
         try:
             atts, lines = messages.from_operator(name, files, "web", codes=codes,
-                                                 **({"pictures": pictures, "note": attachment_note} if pictures else {}))
+                                                 **({"pictures": pictures} if pictures else {}),
+                                                 **({"note": attachment_note} if attachment_note else {}))
         except ValueError as e:
             raise Refused(str(e)) from None
     if resent:

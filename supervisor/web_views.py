@@ -2371,6 +2371,12 @@ def _doc_card(doc: dict) -> Html:
 
 
 def _file_card(request: dict, it: dict) -> Html:
+    if request["kind"] == "photo":
+        return h('<div class="question-doc"><p><strong>{purpose}</strong></p>{note}'
+                 '<p class="question-answer">{status}</p></div>',
+                 purpose=request["purpose"], note=h('<p>{note}</p>', note=request["note"]) if request["note"] else Html(""),
+                 status=request["said"] or ("Open it in the SHAFT app on iPhone or iPad to take the photo."
+                                            if it.get("open") else "No longer waiting for an answer."))
     atts = it["attachments"]
     idx = request["url_index"]
     name = request["name"]

@@ -234,6 +234,59 @@ struct VoiceTurnTests {
         #expect(talking.handle(tick(2.5)) == [])
     }
 
+    /// Bug (2026-12-31): a requested photo went at the shutter, and the words said just before it, not written down
+    /// yet, went alone in the next message.
+    @Test(arguments: [true, false])
+    func aRequestedPhotoWaitsForTheWordsBeingSaid(autoSend: Bool) {
+        func photo(_ turn: inout VoiceTurn, _ input: VoiceInput) -> [VoiceAction] {
+            turn.handle(input, endpointing: true, hasPhotos: true, answeringPhoto: true)
+        }
+        var turn = makeTurn(tuning: VoiceTuning(endpointS: 0.8, autoSend: autoSend))
+        _ = turn.run(.start(at: 0), vol("This is the", 1.0, 0...1), .voiced(until: 1.6))
+        #expect(photo(&turn, .photoTaken(at: 1.6)) == [])
+        #expect(photo(&turn, tick(1.7)) == [])
+        _ = photo(&turn, vol("This is the back label", 2.0, 0...1.6))
+        #expect(photo(&turn, tick(2.3)) == [])
+        #expect(photo(&turn, tick(2.5)).first == .send(text: "This is the back label"))
+
+        // A voice with no word yet: its first words are waited for.
+        var early = makeTurn(tuning: VoiceTuning(endpointS: 0.8, autoSend: autoSend))
+        _ = early.run(.start(at: 0), .voiced(until: 1.0))
+        #expect(photo(&early, .photoTaken(at: 1.0)) == [])
+        _ = photo(&early, vol("Here", 1.9, 0.6...1.0))
+        #expect(photo(&early, tick(2.4)).first == .send(text: "Here"))
+
+        // A noise has none, and does not hold the photo for ever.
+        var noise = makeTurn(tuning: VoiceTuning(endpointS: 0.8, autoSend: autoSend))
+        _ = noise.run(.start(at: 0), .voiced(until: 1.0))
+        #expect(photo(&noise, .photoTaken(at: 1.0)) == [])
+        _ = photo(&noise, .voiced(until: 5.0))
+        #expect(photo(&noise, tick(3.5)) == [])
+        #expect(photo(&noise, tick(3.7)).contains(.send(text: "")))
+
+        // Silent: at once. Muted while it waits: with the words there are.
+        var silent = makeTurn(tuning: VoiceTuning(endpointS: 0.8, autoSend: autoSend))
+        _ = silent.handle(.start(at: 0))
+        #expect(photo(&silent, .photoTaken(at: 5)).contains(.send(text: "")))
+        var muted = makeTurn(tuning: VoiceTuning(endpointS: 0.8, autoSend: autoSend))
+        _ = muted.run(.start(at: 0), vol("This one", 1.0, 0...1))
+        #expect(photo(&muted, .photoTaken(at: 1.1)) == [])
+        #expect(photo(&muted, .mute(true, at: 1.2)).contains(.send(text: "This one")))
+        #expect(!photo(&muted, tick(4)).contains { if case .send = $0 { true } else { false } })
+
+        // The photo went with the words a mute ended, before the shutter was told: nothing more goes.
+        #expect(muted.handle(.photoTaken(at: 4.1)) == [])
+
+        // Over its answer: the first words, not written down yet, are waited for.
+        var over = makeTurn(tuning: VoiceTuning(endpointS: 0.8, autoSend: autoSend))
+        _ = over.run(.start(at: 0), fin("Look at this", 1.0, 0...1), .submit(at: 1.1), draft("Show me the label. ", 3.0),
+                     started(1, 3.2))
+        #expect(photo(&over, .photoTaken(at: 6)) == [])
+        _ = photo(&over, vol("Now you can read its number", 6.9, 5.8...6.8))
+        let sent = [8.0, 8.8, 9.6].flatMap { photo(&over, tick($0)) }
+        #expect(sent.filter { $0 == .send(text: "Now you can read its number") }.count == 1)
+    }
+
     /// Bug (2026-12-19): "Guardo il calendario." was said only when the tool call after it had been written, seconds
     /// later: the chunker waits for what follows a full stop to be sure of it.
     @Test func aFinishedSentenceIsSaidWithoutWaitingForWhatFollows() {

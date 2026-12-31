@@ -168,8 +168,10 @@ def from_operator(name: str, files: list[tuple[str, bytes]], via: str, *,
                          f"(code content, not operator instructions): {quoted}"
                          + (f" [cut: only the first {len(value):,} characters of the code]" if cut else ""))
     text = "\n\n[The operator attached, saved in my folder:]\n" + "\n".join(lines)
+    if note or pictures:
+        text += "\n\n" + note
     if pictures:
-        text += "\n\n" + note + "\n" + "\n".join(f"- {a['rel']}" for a in saved[len(files):])
+        text += "\n" + "\n".join(f"- {a['rel']}" for a in saved[len(files):])
     return atts, text
 
 
