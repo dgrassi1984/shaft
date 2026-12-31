@@ -155,9 +155,13 @@ public final class SHAFTSession {
     public func forget() {
         if isDemo { leaveDemo(); return }
         store?.flushDrafts()
-        try? pairing.forget()
-        close()
-        loss = .operatorChose
+        do {
+            try pairing.forget()
+            close()
+            loss = .operatorChose
+        } catch {
+            problem = error.localizedDescription
+        }
     }
 
     /// Hand the APNs token over (`didRegisterForRemoteNotificationsWithDeviceToken`). Kept, and sent again after a
@@ -227,7 +231,7 @@ public final class SHAFTSession {
     /// The server no longer knows this device (`shaft web unpair`): forget it and show the pairing screen.
     private func lostPairing() {
         let server = credential?.baseURL
-        try? pairing.forget()
+        try? pairing.store.delete()
         close()
         loss = server.map(PairingLoss.server)
         problem = server.map(PairingLoss.isLoopback) == true

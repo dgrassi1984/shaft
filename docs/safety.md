@@ -216,6 +216,14 @@ A mismatch closes the card without a write and asks the instance to read again. 
 `docs_card.apply` checks for the result on the next press before attempting a write.
 See [Changes to Google Docs](integrations.md#changes-to-google-docs).
 
+### Requests to mark a PDF
+
+`ask_marks` reads one PDF inside the instance's folder through `Broker._read_attachments`. The card keeps
+the bytes checked by the isolated worker. The operator writes every signature and declares whether the
+returned copy is signed. Temporary pictures of marked pages are deleted after the instance answers. A
+signature stays in the returned PDF. The email card uses the returned file's digest to recognize that copy.
+The operator still decides whether to send the email.
+
 ### Google Chat grants
 
 `shaft gchat <name> grant <alias>` enables `gchat_search`, `gchat_read`, and `gchat_download`

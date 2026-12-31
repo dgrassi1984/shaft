@@ -862,10 +862,19 @@ private struct DevicePane: View {
         .confirmationDialog("Unpair this device?", isPresented: $unpairing, titleVisibility: .visible) {
             Button("Unpair", role: .destructive) { Task { await session.unpair() } }
         } message: {
+            #if os(iOS)
+            Text("Message drafts stay here. Kept PDF marks are deleted. Pairing again needs a new link from `shaft web pair`.",
+                 tableName: "PDFMarks")
+            #else
             Text("Its drafts stay here. Pairing again needs a new link from `shaft web pair`.")
+            #endif
         }
         .confirmationDialog("Forget the pairing on this device?", isPresented: $forgetting, titleVisibility: .visible) {
             Button("Forget", role: .destructive) { session.forget() }
+        } message: {
+            #if os(iOS)
+            Text("Kept PDF marks are deleted.", tableName: "PDFMarks")
+            #endif
         }
     }
 }

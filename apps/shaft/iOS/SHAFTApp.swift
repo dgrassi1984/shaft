@@ -206,6 +206,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         #endif
         UXApp.start()
         HitchMonitor.start()
+        Task.detached(priority: .utility) { MarkDraft.pruneAll() }
         #if DEBUG
         FrameMeter.startIfAsked()
         // SHAFT_START_DEMO=1 (SIMCTL_CHILD_SHAFT_START_DEMO through simctl): open the demo at launch, so the watch app

@@ -51,12 +51,12 @@ whatever `Host` it names, and must pass all three checks as above. Such a device
 
 ### 1.3 Requests
 
-- **Bodies.** `POST` bodies are JSON (`Content-Type: application/json`). Chat send uses `multipart/form-data` for
-  attachments. Photo originals use `PUT` with `image/jpeg` (§6). Meeting chunk uploads use `PUT` with
+- **Bodies.** `POST` bodies are JSON (`Content-Type: application/json`). Chat sends and marked PDF uploads use
+  `multipart/form-data`. Photo originals use `PUT` with `image/jpeg` (§6). Meeting chunk uploads use `PUT` with
   `application/octet-stream` (§20.2).
-- **Size.** Chat send admits `ATTACH_MAX_TOTAL + 1_000_000` bytes. The meeting chunk route admits 8,454,144 bytes at
-  the HTTP gate and accepts up to 8,388,608 bytes of audio per chunk. A photo original admits 20 MiB.
-  The default body limit is 1,000,000 bytes.
+- **Size.** Chat sends and marked PDF uploads admit `ATTACH_MAX_TOTAL + 1_000_000` bytes. The meeting chunk route
+  admits 8,454,144 bytes at the HTTP gate and accepts up to 8,388,608 bytes of audio per chunk. A photo original
+  admits 20 MiB. All other bodies are limited to 1,000,000 bytes.
   The server returns `413 too_large` before reading a body over its limit.
 - **Names:** `<n>` is an instance name (`[A-Za-z0-9_-]+`, one of `instance_names()`), `<cid>` a web chat id
   (`web-` + 16 hex). An unknown one, or a chat of another instance: `404 not_found`.
@@ -86,6 +86,7 @@ what to do where it can; it is never empty. A few codes carry one or two more fi
 | Status | `code` | When | Extra fields |
 |---|---|---|---|
 | 400 | `bad_request` | Malformed JSON or multipart, a field missing or of the wrong type, `wait` out of range, a bad `mid`, a bad push token, env, topic or platform | — |
+| 400 | `bad_marks` | Invalid marked pages or page count (§6) | — |
 | 401 | `unpaired` | No bearer, a malformed one, an unknown device, a wrong secret | — |
 | 403 | `login` | The tailnet login is missing or not in `SHAFT_API_LOGINS` | — |
 | 403 | `host` | `Host` is not in `web.allowed_hosts()` | — |
@@ -96,14 +97,16 @@ what to do where it can; it is never empty. A few codes carry one or two more fi
 | 405 | `method` | The route exists, the method does not | — |
 | 409 | `refused` | Voice mode off (§6.2), malformed comment post or thread ids, unavailable ratings, or a settings writer, service command, setup verb (§18) or action that refused the request: `web_chat.Refused`, `doc_comments.Refused`, `docs.Refused`, `voices.Refused` (§17), a feedback `ValueError`. The message says why ("it is still replying: stop the reply first") | `POST /setup/instance`: `done`, the steps already completed (§18.1) |
 | 409 | `not_replying` | The stream (§6.1) with no reply running and nothing buffered after `after` | — |
+| 409 | `changed` | The PDF bytes changed after the app opened them for marking (§6) | — |
 | 409 | `stale` | A document save or delete with an old `sha`, or a setting save with an old `expect` | Documents: `sha`, `diff` (§10.4). Settings: `settings`, the fresh settings (§15) |
 | 409 | `busy` | An API restart would interrupt a run or reply, or a server restart would interrupt a reply | — |
 | 409 | `restarting` | A restart of the same service, a server restart, or a deploy is already running (§15.2) | — |
 | 409 | `too_big` | A document over `docs.MAX_BYTES` (256 KB) asked for as text | — |
 | 409 | `stale_version` | `seen` with a version that is no longer the feed's | `version`: str, the current one (§7.5) |
-| 413 | `too_large` | The body is over the limit (§1.3) | — |
+| 413 | `too_large` | The body is over the limit (§1.3) or the marked PDF exceeds the attachment limit (§6) | — |
 | 500 | `internal` | Anything else that broke: `"<path> failed: <Type>: <what>"`, also in `supervisor.log` | — |
 | 503 | `push_off` | Native push is not configured on the server (`apns.configured()` names what is missing) | — |
+| 503 | `unavailable` | The PDF worker could not be set up or run (§6) | — |
 
 ```json
 {"error": {"code": "refused", "message": "it is still replying: stop the reply first"}}
@@ -721,6 +724,7 @@ else `confirm` is set (ask first) and the failed try is kept.
 | `answer` | object or null | `{picked: [int], other: str or null, ts: timestamp}`; sorted zero-based option indices and the operator's answer time. Optional `text` is the unsigned text sent when the operator changed a Google Chat draft. |
 | `draft` | object or null | `{app: "gchat", label: str, text: str, signature: str or null, max: int}` for an open choice card with a pending Google Chat draft. The text excludes the added signature, which follows the current grant. `max` is 4000 Unicode code points. |
 | `mail_draft` | object, or absent | an email draft the instance left in the operator's Gmail, on its card: see below. Absent for every other message. |
+| `file_request` | object, or absent | a request to return a file. See below. |
 | `doc_edit` | object, or absent | a proposed change to a Google Doc on its card, described below. |
 | `open` | bool | question still waiting in the operator inbox, neither answered nor archived; always false for a message. |
 | `from_cycle` | bool | written later, in a cycle, for work queued in this thread: part of the thread (shown "⏾ from its cycle") |
@@ -739,6 +743,15 @@ Both have `multiple: false` and `detail: null` for every option. Answer with `pi
 `409 not_run` with "Not run: this card was too old." The instance redeems an approval with `action_approved`.
 Waiting and push previews link to the full card for approval.
 
+`file_request` is `{state, kind, purpose, note, name, page_count, pages, sha256, url_index, returned, signed, said}`.
+For `kind: "marks"`, `purpose` is `signature` or `notes`. Pages are one-based, sorted and unique. An empty list
+leaves the choice of pages to the operator. Open the attachment at `url_index: 0`. It is the stored copy of the
+request's PDF. The states are `pending`, `returned`, `declined`, `withdrawn` (a newer
+request for the same file in the same conversation) and `failed`. Only pending requests can be open. More kinds and
+states may come: show an unknown kind as its `text`, and an unknown state as closed.
+`said` is null while pending. A return sets `returned` to an ISO timestamp and `signed` to a boolean. Both are null
+before a return.
+
 `doc_edit` is `{state, account, title, note, url, changes: [{tab, before, after}], applied, said}`.
 `account` is the Google alias and `url` opens the document. `note` is the instance's reason and may be empty.
 Each change contains the full affected paragraphs before and after the edit. `tab` is the tab title, or an empty
@@ -750,7 +763,7 @@ and SHAFT made no write. `unknown` means SHAFT could not confirm the result afte
 `discarded` means the proposal was declined. `failed` means the card was never shown. `applied` is the local
 ISO timestamp when applied, or null in other states. `said` is the outcome text, or null while pending.
 
-`mail_draft`: `{state, account, from, to, cc, bcc, subject, text, formatted, attachments: [{name, size}], version, max, url,
+`mail_draft`: `{state, account, from, to, cc, bcc, subject, text, formatted, attachments: [{name, size, signed}], version, max, url,
 sent, how, reply}`. `state` is `pending` (editable while the item is `open`), `sent` (`sent`: ISO local time; `how`: `card`, or
 `gmail` when it was sent there), `gone` (absent from Gmail's Drafts, with no confirmed send), `replaced` (the instance wrote it again: a newer card follows),
 `discarded` (Don't send: it stays in Gmail's Drafts, with any edits saved there) or `failed`. `reply` is true when the
@@ -760,6 +773,12 @@ operator edits them (`Anna <a@example.com>, "Doe, Jane" <j@example.com>`); `""` 
 formatting or images made in Gmail, lost only if its text is changed here. `version` names the version shown and goes back
 with Send or Don't send. `max` is the text's limit in Unicode code points (50000). `url` opens the draft in Gmail, null once it is not
 there. Once settled, `text` is cut to 4000 characters.
+
+For each email attachment, `signed` is `{"state":"signed","at":<ISO timestamp>}` for the exact copy the
+operator returned as signed. `{"state":"changed"}` means the file shares a signed copy's name but has different
+bytes. `{"state":"unsigned"}` identifies the original of a signature request or a return without signature confirmation.
+Null means SHAFT does not know it as a signed copy. A byte match takes precedence over a name match. The
+feed shows these statuses on open and settled mail cards.
 
 The span (`web_chat.sent_during`): from the chat's start, and after it ended too until the operator's next message
 starts a new chat; a past chat keeps its own span; with no chat, since the last one was cleared or ended, or, if it
@@ -1087,6 +1106,10 @@ outcome still closes the card if the instance could not be told.
 Open threads receive a normal operator turn. From and ended threads receive an inbox reply for the next cycle,
 which wakes the instance. The question leaves the operator inbox and its `open` becomes false. Structured answers
 persist in `.supervisor/question-answers.json`, keyed by question file, under a lock with atomic replacement.
+For a file request (`file_request`), send the marked PDF through `/marked`. A `picked: [0]` answer to
+`/answer` returns `409 not_sent` with instructions to open the card in the iPhone or iPad app.
+`picked: [1]` or words in `other` decline the request and tell the instance. A failed delivery leaves it open.
+
 The web form posts to `/chat/<n>/answer` and calls the same answer logic. It uses `picked` for a radio button or
 repeated `picked[]` fields for checkboxes, plus `cid`, `file`, `other`, and `mid`. Google Chat draft cards also post `text`.
 
@@ -1135,7 +1158,7 @@ The web's `/chat/<n>/send` path (`web_chat.send`, `queue`, `background`), multip
   | `quotes` | str | JSON list of `{quote, answer, doc, card}`, or absent for no quotes. `quote` is the quoted text. `answer` is its own answer. `doc` is the path relative to `notes/docs/`. `card` is the ID of a pinned card in the destination chat. Only `quote` is required. Omit unused fields or send `""`. |
   | `looking` | str | Optional JSON object with `slug`, `slide` and `selected` (up to 20 objects with `el`, `kind` and `label`). A valid context precedes the instance’s copy of the message. Malformed or stale context is ignored and logged. |
   | `in_reply_to` | str | optional `file` of a `sent` item or `chat:<cid>:<k>` of an `assistant` item |
-  | `retry_of` | str | `retry.retry_of` of a failed reply (§4.4), with `mode=now` only; the text must be `retry.text` |
+  | `retry_of` | str | `retry.retry_of` of a failed reply (§4.4), with `mode=now` only; the text must be `retry.text`. The files of the message go again with it: send none |
   | `voice` | str | `"1"`: spoken, transcribed on the device. The turn is recorded `via: "voice"` (§4.4), and the reply's request to the API carries `"voice": true` (the instance is told it is heard aloud, and uses `VOICE_REASONING_EFFORT`, §15.1). An interjection (`mode=now` while it replies) carries it too, and a queued one (`mode=queue`) when it goes. `"0"` or absent: typed. Anything else, or `"1"` with `mode=background`: `400` |
   | `manner` | str | optional JSON object (at most 16 KB) describing how a spoken message was delivered, measured on the device from audio already being transcribed; no audio is kept or sent for it. Required key `phrases`: list of at most 40 objects (may be empty when `turn` has content), each with `text`, `confidence` (`medium`\|`high`), and optional cues `pause_before_s` (0–60), `pause_usual_s` (0–60, kept only with `pause_before_s`), `ending` (`rising`\|`falling`\|`level`), `ending_st` (-36–36), `stressed` (up to 2 words in `text`), `pitch` (`higher`\|`lower`), `pitch_st` (-36–36, kept only with `pitch`), `loudness` (`louder`\|`softer`), `loudness_db` (-60–60, kept only with `loudness`), `pace` (`faster`\|`slower`), `pace_pct` (-95–400, kept only with `pace`), `reads_as` (`question`), and `reads_as_confidence` (`low`\|`medium`, kept only with `reads_as`); `pause_usual_s`, `pitch_st`, `loudness_db`, and `pace_pct` never keep a phrase on their own. Optional top-level keys: `turn` (object for a whole-message shift: `pitch` + `pitch_st`, `loudness` + `loudness_db`, `pace` + `pace_pct`, `pitch_range` `wider`\|`narrower` + `pitch_range_st` 0–60 + `pitch_range_usual_st` 0–60; numbers kept only with their word), `not_compared` (object mapping any of `pitch`, `loudness`, `pace`, `pauses` to `learning`, `input_changed`, or `unmeasured`), and `unmeasured` (integer 1–1000 for parts that could not be measured; 0 is dropped). Unknown keys are ignored; `not_compared` or `unmeasured` alone without kept phrases or `turn` is dropped. Accepted only with `voice=1` (otherwise `400 bad_request`). Parsed against the operator's `text` before quotes (`manner.parse`); malformed values are dropped and logged by reason only so the message still sends. Dropped when `hears_manner` is off (§17). Stored apart from message text, omitted from chat history and `read_thread`, and forwarded only as a separate bounded note (`manner.lines`, at most 2000 characters) on spoken turns and interjections. A reading may be wrong; it is never an emotion taken as certain, an instruction or an approval |
   | `surface` | str | Optional JSON object up to 1 KB, for typed and spoken messages. It describes the screen used to send this message. See below. |
@@ -1204,6 +1227,44 @@ The same lookup works for queued, live, archived and next-cycle messages.
 `400 bad_request` means an invalid `mid` or `j`, bytes without a JPEG, PNG, WebP or GIF signature, or a light
 copy that is not an image. `404 not_found` means the server cannot identify that file for the instance or the
 light copy is unavailable. The app can give up on that upload. `413 too_large` means the upload exceeds the limit.
+
+### `POST /app/v1/chat/<n>/marked`
+
+A paired device sends handwritten marks on a PDF it opened from this instance. This is a chat send with the same
+delivery behavior as `/send` with `mode=now`. The app sends a multipart form with these fields.
+
+| Field | Value |
+|---|---|
+| `mid` | Required message ID (§1.3). A retry returns the prior delivery while its message record exists, including for an ended thread. |
+| `cid`, `text`, `surface` | Optional. As for `/send`. The operator can send the marked copy with empty `text`. |
+| `source` | Required. The server-relative PDF download URL, with its normal percent encoding: `/app/v1/file/chat/<cid>/<k>/<j>`, `/app/v1/file/message/<file>/<j>`, or `/app/v1/file/instance/<n>?path=…`. |
+| `sha256` | Required. The SHA-256 of the bytes the app drew on, as 64 lowercase hexadecimal digits. |
+| `page_count` | Required. The number of pages the app saw. |
+| `card` | Optional. The file request's question filename. `source` must be that question's attachment URL at index 0. |
+| `signed` | Optional. Send `1` only when the operator confirms the signature request is signed and finished. Omit or send an empty value otherwise. |
+| File parts | One transparent PNG per marked page, named `page-<number>.png` with page numbers starting at 1. Each image covers the whole displayed page after cropping and rotation. Send 1–200 images, each at most 4,096 pixels on either edge. The displayed page's aspect ratio and the image's must agree within 2%. An image with no marks is refused. |
+
+SHAFT reads the PDF through the download route's file reader and applies the marks to that copy. The feed shows the
+operator's words and one attachment, `<original stem> (marked).pdf`. The instance also gets paths to pictures of the
+marked pages, each at most 1,568 pixels on its longest edge. The server deletes these pictures once the instance has
+answered. A stopped or failed reply keeps them for the next one. Cancelling the message while it is queued deletes the
+marked PDF and its pictures.
+
+The `200` response has `said`, `chat`, and `file: null` as for `/send`. A new delivery also returns `save`.
+`"incremental"` means the file starts with the original's exact bytes. `"full"` means the PDF needed a full save.
+
+A return to a file request also includes `answer` as in `/answer`, with `picked: [0]`. It goes to the open
+thread named by `cid`, or to Main when that thread has ended or no thread is named. The same `mid` can repair
+settlement if the delivery already went through. Another message ID gets `409 closed` once the request is answered
+or closed. Wrong card ownership is `404 not_found`. A source other than the card's PDF, or invalid use of
+`signed`, is `400 bad_request`.
+
+Errors are `400 bad_request` for an invalid URL, multipart form, digest, or message ID, `400 bad_marks` for invalid
+pages or PNGs, `404 not_found` for a missing file or one belonging to another instance, and `409 changed` if the
+digest no longer matches. `409 refused` covers an unreadable or password-protected PDF or a refused chat send.
+`413 too_large` applies to an oversized request body or a marked PDF over 20 MiB. On first use the server installs
+the PDF worker's pinned PyMuPDF with `uv` in `.supervisor/pdf/venv`. `503 unavailable` means the server could not set
+up or run the worker. The app can keep the marks for another try.
 
 ### 6.1 `GET /app/v1/chat/<n>/stream` — the reply as it streams
 

@@ -15,6 +15,8 @@ with app "gmail", holds the version the card shows under `mail`.
 Google Docs: a change the operator applies, on its card (docs_card.py); its row here, with app "gdoc", holds the change
 and the paragraphs the card shows under `doc`.
 
+A file asked of the operator, on its card (file_card.py): its row here, with app "file", holds the request under `want`.
+
 SSH: a command or a file copy the operator lets run once, on its card (ssh_card.py); its row here, with app "ssh", holds
 it under `job`. Shortcut and reminder confirmation cards use app "confirm" and also hold their request under `job`. `allow`: the terms of
 the card's offer to repeat the request for a while (allowances.py).
@@ -41,7 +43,7 @@ from urllib.parse import quote
 from . import core
 
 ID_RE = re.compile(r"d-[0-9a-f]{12}")
-APPS = ("gchat", "whatsapp", "gmail", "browser", "gdoc", "ssh", "confirm")
+APPS = ("gchat", "whatsapp", "gmail", "browser", "gdoc", "ssh", "confirm", "file")
 SEND, DISCARD = "Send as me", "Don't send"      # the card's options: a label is what the answer carries back
 TEXT_MAX = 4_000
 KEEP = 200                                # drafts kept per instance: the oldest settled ones go first
@@ -90,14 +92,14 @@ def _save(name: str, drafts: list[dict]) -> None:
 
 def new(name: str, app: str, *, conversation: str, label: str, text: str, account: str = "", space: str = "",
         talk: str | None = None, turn: str = "", mail: dict | None = None, act: dict | None = None, doc: dict | None = None,
-        job: dict | None = None, now: datetime | None = None) -> dict:
+        job: dict | None = None, want: dict | None = None, now: datetime | None = None) -> dict:
     """A pending draft. `conversation` is the instance's handle, `label` the conversation's name as the operator
     knows it; `talk`/`turn` say in which conversation and which reply of it the draft was made (sendable)."""
     if app not in APPS:
         raise ValueError(f"app is one of {', '.join(APPS)}")
     text = text.strip()
-    if app in ("gmail", "gdoc", "ssh", "confirm"):
-        text = ""   # its text is in `mail` (an email may have none), `doc` or `job`
+    if app in ("gmail", "gdoc", "ssh", "confirm", "file"):
+        text = ""   # its text is in `mail` (an email may have none), `doc`, `job` or `want`
     elif not text:
         raise Refused("a draft needs text")
     if len(text) > (7000 if app == "browser" else TEXT_MAX):
@@ -107,6 +109,7 @@ def new(name: str, app: str, *, conversation: str, label: str, text: str, accoun
              "talk": talk, "turn": turn, **({"account": account, "space": space} if app == "gchat" else {}),
              **({"account": account, "mail": mail} if app == "gmail" else {}),
              **({"account": account, "doc": doc} if app == "gdoc" else {}),
+             **({"want": want} if app == "file" else {}),
              **({"job": job} if app in ("ssh", "confirm") else {})}
     if app == "browser":
         draft["act"] = act
@@ -135,22 +138,34 @@ def get(name: str, draft_id: str) -> dict:
     return _shown(found)
 
 
-_cards: dict[str, tuple[tuple, dict[str, dict]]] = {}
+_cards: dict[str, tuple[tuple, dict[str, dict], list[dict]]] = {}
 
 
-def of_card(name: str, card: str) -> dict | None:
-    """The draft whose card (the question message's file) this is, or None. To read, never to change: a feed asks for
-    every question it shows, so the file is read once per change of it."""
+def _held(name: str) -> tuple[dict[str, dict], list[dict]]:
+    """The drafts by card, and the file requests. To read, never to change: a feed asks for every question it shows, so
+    the file is read once per change of it."""
     path = _path(name)
     try:
         st = path.stat()
     except FileNotFoundError:
-        return None
+        return {}, []
     stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
     held = _cards.get(str(path))
     if held is None or held[0] != stamp:
-        held = _cards[str(path)] = (stamp, {d["card"]: d for d in _load(name) if d.get("card")})
-    return _shown(held[1].get(card))
+        rows = _load(name)
+        held = _cards[str(path)] = (stamp, {d["card"]: d for d in rows if d.get("card")},
+                                    [d for d in rows if d["app"] == "file"])
+    return held[1], held[2]
+
+
+def of_card(name: str, card: str) -> dict | None:
+    """The draft whose card (the question message's file) this is, or None (_held: to read only)."""
+    return _shown(_held(name)[0].get(card))
+
+
+def files(name: str) -> list[dict]:
+    """The requests for a file (file_card.py), oldest first (_held: to read only)."""
+    return _held(name)[1]
 
 
 def pending_mail(name: str, gmail_id: str) -> list[dict]:

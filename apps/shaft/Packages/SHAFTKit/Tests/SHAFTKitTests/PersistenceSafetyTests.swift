@@ -142,15 +142,21 @@ struct PersistenceSafetyTests {
     }
 
     @Test func reinstallDoesNotReuseThePairingLeftInKeychain() throws {
+        let folder = try temporaryFolder("reinstall-marks")
+        defer { try? FileManager.default.removeItem(at: folder) }
         let suite = "shaft-reinstall-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let server = StubServer { _ in throw StubServer.NetworkDown() }
         let credentials = MemoryCredentialStore(server.credential)
-        let pairing = PairingStore(store: credentials)
+        let pairing = PairingStore(store: credentials, marksDirectory: folder)
+        let marks = try MarkDraft(origin: server.baseURL, instance: "example", cid: "c1", source: "/one.pdf",
+                                  sha256: "aa", directory: folder)
+        try marks.save(Data([1]), page: 1)
 
         try pairing.forgetOnFirstLaunch(defaults: defaults)
         #expect(try pairing.current() == nil)
+        #expect(marks.load().isEmpty)
 
         // Pairing survives ordinary launches, including a new defaults object for the same container.
         try credentials.save(server.credential)
@@ -185,6 +191,89 @@ struct PersistenceSafetyTests {
         func load() throws -> ServerCredential? { nil }
         func save(_ credential: ServerCredential) throws {}
         func delete() throws { throw KeychainError(status: -25308, what: "removing the pairing") }
+    }
+
+    @Test func operatorUnpairRemovesOnlyItsServersInk() async throws {
+        let folder = try temporaryFolder("unpair-marks")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = StubServer { _ in .json(200, #"{"said":"unpaired"}"#) }
+        let credentials = MemoryCredentialStore(server.credential)
+        let pairing = PairingStore(store: credentials, session: server.session, marksDirectory: folder)
+        let marks = try MarkDraft(origin: server.baseURL, instance: "example", cid: "c1", source: "/one.pdf",
+                                  sha256: "aa", directory: folder)
+        let other = try MarkDraft(origin: URL(string: "https://other.example")!, instance: "example",
+                                  cid: "c1", source: "/one.pdf", sha256: "aa", directory: folder)
+        try marks.save(Data([1]), page: 1)
+        try other.save(Data([2]), page: 1)
+        let all = try LocalFiles.namespaced(folder.appending(path: "marks"), origin: server.baseURL)
+
+        try await pairing.unpair()
+
+        #expect(try pairing.current() == nil)
+        #expect(server.requests.map(\.path) == ["/app/v1/unpair"])
+        #expect(!FileManager.default.fileExists(atPath: all.path))
+        #expect(throws: CocoaError.self) { try marks.save(Data([3]), page: 1) }
+        #expect(other.load() == [1: Data([2])])
+    }
+
+    @Test func refusedPairingKeepsTheInkUntilTheOperatorForgets() async throws {
+        let folder = try temporaryFolder("refused-marks")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = StubServer { _ in .json(401, #"{"error":{"code":"unpaired","message":"Pair again."}}"#) }
+        let credentials = MemoryCredentialStore(server.credential)
+        let pairing = PairingStore(store: credentials, session: server.session, marksDirectory: folder)
+        let session = SHAFTSession(pairing: pairing, outbox: try Outbox(directory: folder.appending(path: "outbox")),
+                                   drafts: DraftStore(directory: folder.appending(path: "drafts")), session: server.session)
+        let marks = try MarkDraft(origin: server.baseURL, instance: "example", cid: "c1", source: "/one.pdf",
+                                  sha256: "aa", directory: folder)
+        try marks.save(Data([1]), page: 1)
+
+        await session.store?.refresh()
+        #expect(!session.isPaired)
+        #expect(try pairing.current() == nil)
+        #expect(marks.load() == [1: Data([1])])
+
+        #expect(await session.pair(credential: server.credential))
+        session.forget()
+        #expect(!session.isPaired)
+        #expect(try pairing.current() == nil)
+        #expect(marks.load().isEmpty)
+    }
+
+    @Test func anUnpairThatDoesNotReachTheServerKeepsTheInk() async throws {
+        let folder = try temporaryFolder("offline-marks")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = StubServer { _ in throw StubServer.NetworkDown() }
+        let pairing = PairingStore(store: MemoryCredentialStore(server.credential), session: server.session, marksDirectory: folder)
+        let marks = try MarkDraft(origin: server.baseURL, instance: "example", cid: "c1", source: "/one.pdf",
+                                  sha256: "aa", directory: folder)
+        try marks.save(Data([1]), page: 1)
+        await #expect(throws: (any Error).self) { try await pairing.unpair() }
+        #expect(try pairing.current() == server.credential)
+        #expect(marks.load() == [1: Data([1])])
+    }
+
+    @Test func aMarksDeletionFailureLeavesThePairingAndReportsTheError() async throws {
+        let folder = try temporaryFolder("blocked-marks")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let server = StubServer { _ in .json(200, #"{"said":"unpaired"}"#) }
+        let credentials = MemoryCredentialStore(server.credential)
+        let pairing = PairingStore(store: credentials, session: server.session, marksDirectory: folder)
+        let session = SHAFTSession(pairing: pairing, outbox: try Outbox(directory: folder.appending(path: "outbox")),
+                                   drafts: DraftStore(directory: folder.appending(path: "drafts")), session: server.session)
+        let all = try LocalFiles.namespaced(folder.appending(path: "marks"), origin: server.baseURL)
+        try FileManager.default.createDirectory(at: all, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: all.deletingLastPathComponent().path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: all.deletingLastPathComponent().path) }
+
+        await session.unpair()
+        #expect(session.isPaired)
+        #expect(try pairing.current() == server.credential)
+        #expect(session.problem != nil)
+
+        session.forget()
+        #expect(session.isPaired)
+        #expect(try pairing.current() == server.credential)
     }
 
     @Test func enqueueWriteFailureKeepsTheDraftAndDoesNotSend() async throws {

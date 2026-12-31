@@ -49,7 +49,8 @@ RMAPI_ASSETS = {   # the release's own digests (GitHub), checked again on every 
     "x86_64": ("rmapi-macos-intel.zip", "1afc2c4d73ddde60e22e0ff8d2bc737450dfcaeaa723eb6a3b863ac96cb2102c"),
 }
 RMAPI_URL = "https://github.com/ddvk/rmapi/releases/download/{version}/{asset}"
-PACKAGES = ("rmscene==0.8.0", "pymupdf==2.2")
+PYMUPDF_PACKAGE = "pymupdf==2.2"
+PACKAGES = ("rmscene==0.8.0", PYMUPDF_PACKAGE)
 CONNECT_URL = "https://my.remarkable.com/device/desktop/connect"
 CODE_RE = re.compile(r"^[a-z]{8}$")
 ID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
