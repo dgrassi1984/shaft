@@ -1741,12 +1741,16 @@ def _threads_list(name: str, doc: str, sha: str, threads: list[dict], active: st
             elif kind == "null":
                 det_cls = Html(" detached")
                 has_place_note = True
-                detached = Html('<p class="dim detached">text no longer in the document</p>')
+                detached = Html('<p class="dim detached">this text could not be recognised for certain on the page as last '
+                                'shown</p>' if artifact else
+                                '<p class="dim detached">text no longer in the document</p>')
             elif place["how"] == "same":
                 detached = h('<p class="dim place-note" hidden data-near="{near}"></p>', near=_PLACE_NOTES["near"])
             else:
                 has_place_note = True
-                note = _PLACE_NOTES.get(place["how"], _PLACE_NOTES["near"])
+                # A page can show something else (another month, a filter) without any change
+                note = ("The page did not show this text as it was. Approximate place:" if artifact else
+                        _PLACE_NOTES.get(place["how"], _PLACE_NOTES["near"]))
                 now = h('<q class="place-quote">{t}</q>', t=_cut(place["exact"])) if place["exact"] else Html("")
                 near = h(' data-near="{near}"', near=_PLACE_NOTES["near"]) if place["how"] == "rewritten" else Html("")
                 detached = h('<p class="dim place-note"{near}>{note}</p>{now}', near=near, note=note, now=now)

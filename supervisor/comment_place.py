@@ -75,7 +75,11 @@ class Change(NamedTuple):
 
 def page(markdown: str) -> Page:
     from . import web_md
-    text, marks = web_md.anchor_text(markdown)
+    return shown_page(*web_md.anchor_text(markdown))
+
+
+def shown_page(text: str, marks: list) -> Page:
+    """A page from its text and what each line of it is, as web_md.anchor_text gives them."""
     tokens, words, bounds, over = [], [], [], []
     heads: list[tuple[int, tuple]] = []               # the headings a line is under
     items: list[tuple[int, tuple]] = []               # and the list items

@@ -342,6 +342,11 @@ class CommentViewsTest(unittest.TestCase):
         art = str(threads_list("ada", "notes/artifacts/demo/", "v2", [thr(sha="v1")]))
         self.assertIn('hidden data-detached-note>text no longer in the document</p>', art)
         self.assertIn('<p class="dim">the artifact changed since this comment</p>', art)
+        moved = thr(sha="v1")
+        moved["place"] = {"how": "near", "exact": "85", "prefix": "", "suffix": "", "start": 0}
+        moved = str(threads_list("ada", "notes/artifacts/demo/", "v2", [moved]))
+        self.assertIn("The page did not show this text as it was. Approximate place:", moved)
+        self.assertNotIn("changed", moved)                     # another month of the page is no change
 
     def test_place_in_data_threads_and_doc_annotations(self):
         """data-threads includes place when present; pop-out data-doc-annotations follows the place contract."""

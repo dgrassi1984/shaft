@@ -1490,6 +1490,28 @@ public struct ArtifactPage: Codable, Sendable, Equatable {
     }
 }
 
+public struct PageMark: Encodable, Sendable {
+    public let offset: Int
+    public let kind: String
+
+    public init(offset: Int, kind: String) {
+        self.offset = offset
+        self.kind = kind
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var pair = encoder.unkeyedContainer()
+        try pair.encode(offset)
+        try pair.encode(kind)
+    }
+}
+
+public struct ArtifactPlaces: Decodable, Sendable {
+    public let slug: String
+    public let version: String
+    public let places: [String: CommentPlace?]
+}
+
 /// The whole state a page keeps (§10.8.1), as JSON text.
 public struct ArtifactState: Codable, Sendable {
     public var slug: String
@@ -1923,6 +1945,10 @@ public struct CommentAnchor: Codable, Sendable, Equatable {
     public var slide: String?
     public var el: String?
     public var kind: String?
+    /// How often an artifact's page had that text there, with the same text around it (§10.8.0).
+    public var times: Int?
+
+    public var isPageText: Bool { slide == nil && el == nil && kind == nil }
 
     public init(exact: String, prefix: String, suffix: String, start: Int) {
         self.exact = exact

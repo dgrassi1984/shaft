@@ -122,6 +122,10 @@ def _anchor(anchor: dict | None, doc: str = "") -> dict | None:
     if type(start) is not int or start < 0:
         raise Refused("anchor start must be a non-negative integer")
     out["start"] = start
+    if anchor.get("times") is not None and is_artifact(doc) and not extra:      # how often it was there (page_places)
+        if type(anchor["times"]) is not int or anchor["times"] < 1:
+            raise Refused("anchor times must be a positive integer")
+        out["times"] = anchor["times"]
     if extra:
         from . import deck
         for key in ("slide", "el", "kind"):
@@ -959,8 +963,9 @@ def settle(name: str, doc: str) -> str:
     sha = ""
     try:
         doc = _rel(doc)
-        if is_artifact(doc):
-            return sha
+        if is_artifact(doc):                          # its places come from the app that shows it (page_places)
+            from . import artifacts
+            return (artifacts.summary(name, ARTIFACT.fullmatch(doc)[1]) or {}).get("version", "")
         _, sha = docs.read(name, doc)
         if sha != "none":
             doc_history.observe(name, {doc: sha})
@@ -975,15 +980,23 @@ def shown_place(thread: dict, sha: str) -> dict:
     {} when it is the version the comment was made on, which the client's own search knows best, when the thread was not
     followed to it, or when its words were in none that is kept."""
     place = _stored(thread)
+    if is_artifact(thread["doc"]):
+        # A page's text also depends on what it shows of itself, so its own version is no exception
+        from . import page_places
+        return {"place": client_place(place)} if page_places.on_text(thread) and place and place["sha"] == sha else {}
     if not thread.get("anchor") or not place or place["sha"] != sha or sha == thread["sha"] or place["how"] == "unread":
         return {}
-    return {"place": {k: place[k] for k in ("how", "exact", "prefix", "suffix", "start")} if place["how"] else None}
+    return {"place": client_place(place)}
+
+
+def client_place(place: dict) -> dict | None:
+    return {k: place[k] for k in ("how", "exact", "prefix", "suffix", "start")} if place["how"] else None
 
 
 def shown_threads(name: str, doc: str, sha: str) -> list[dict]:
     """A document's threads for a page that shows its version `sha`, each with its place there (shown_place)."""
     settle(name, doc)
-    return [{**{k: v for k, v in t.items() if k != "place"}, **shown_place(t, sha)} for t in threads(name, doc)]
+    return [{**{k: v for k, v in t.items() if k not in ("place", "base")}, **shown_place(t, sha)} for t in threads(name, doc)]
 
 
 def _place_said(thread: dict) -> str:
@@ -991,6 +1004,13 @@ def _place_said(thread: dict) -> str:
     place, line = _stored(thread), prompt_text.one_line
     if not thread.get("anchor") or not place or place["how"] in ("same", "unread") or place["sha"] == thread["sha"]:
         return ""
+    if is_artifact(thread["doc"]):                    # an edit and another view of the page look the same (page_places)
+        if place["how"] is None:
+            return ("That text could not be recognised for certain on the page as it was last shown, and its place is not "
+                    "known.")
+        return ("The page as it was last shown did not have that text in its place: it was edited, or the page showed "
+                f"something else then. The place is only approximate, near {line(place['exact'])}: check it before you "
+                "rely on it.")
     if place["how"] is None:
         return "That text could not be found again, and the versions kept do not tell where it was."
     if place["how"] == "rewritten":
@@ -1075,6 +1095,8 @@ def revisions(name: str) -> dict[str, str]:
     import hashlib
     by_doc: dict[str, list] = {}
     for t in threads(name):
+        if is_artifact(t["doc"]):                     # each device that shows a page tells its places: not a change
+            t = {k: v for k, v in t.items() if k not in ("place", "base")}
         by_doc.setdefault(t["doc"], []).append(t)
     return {doc: hashlib.sha256(json.dumps(items, sort_keys=True, default=str).encode()).hexdigest()[:16]
             for doc, items in by_doc.items()}
@@ -1193,6 +1215,8 @@ def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
             intro += (f"\n[This is text the page showed, between {prompt_text.one_line(anchor['prefix'])} "
                       f"and {prompt_text.one_line(anchor['suffix'])}: it may come from its data, not "
                       "from its page file as written.]")
+            if moved:
+                intro += f"\n[{moved}]"
         else:
             place = _stored(thread) or {}
             if place.get("sha") == sha and place["how"] == "same":

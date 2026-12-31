@@ -1,3 +1,4 @@
+import CoreFoundation
 import ImageIO
 import PDFKit
 import SHAFTKit
@@ -15,6 +16,14 @@ struct ArtifactStateRequest: Sendable {
     let op: String
     let key: String?
     let json: String?
+}
+
+@MainActor
+protocol ArtifactPagePlaces: AnyObject {
+    func update(_ page: ArtifactPage, store: ArtifactsStore, in view: WKWebView, loaded: Bool)
+    func detach(from view: WKWebView)
+    func commentsExpanded()
+    func reveal(_ id: String, slug: String, version: String)
 }
 
 @MainActor
@@ -49,6 +58,7 @@ struct ArtifactWebView {
     var onDownload: ((Data, String) -> Void)? = nil
     /// ⌘F in the page (`PageFind`); nil: none, as a deck being presented.
     var find: PageFind? = nil
+    var places: (bridge: any ArtifactPagePlaces, store: ArtifactsStore)? = nil
 
     static func compileRules() async throws -> WKContentRuleList? {
         try await WKContentRuleListStore.default().compileContentRuleList(
@@ -134,6 +144,10 @@ struct ArtifactWebView {
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKScriptMessageHandlerWithReply, WKDownloadDelegate {
         private var loadedPageKey: String?
+        private var pageNavigation: WKNavigation?
+        private var placesLoaded = false
+        private var printingPage = false
+        private weak var places: (any ArtifactPagePlaces)?
         private var awaitingInitialLoad = false
         private(set) var finishedLoad = false
         private(set) var loadFailure: Error?
@@ -189,8 +203,7 @@ struct ArtifactWebView {
             self.onSelection = onSelection
         }
 
-        /// The page's selection report: `{shaft: "selection", exact, prefix, suffix, rect}`, checked for shape and size;
-        /// `rect` (where the selection ends) is optional, as an older supervisor's script sends none.
+        /// The page's selection report, checked for shape and size. Older scripts can omit `rect`, `start` and `times`.
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.frameInfo.isMainFrame else { return }
             if deckEnabled, message.name == ArtifactWebView.deckHandler, let deck = DeckMessage(message.body),
@@ -206,9 +219,17 @@ struct ArtifactWebView {
                   suffix.unicodeScalars.count <= 32 else { return }
             let text = exact.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { onSelection?(nil); return }
+            let start = Self.pageOffset(body["start"]) ?? 0
             let end = PageSelection.end(PageSelection.numbers(body["rect"]), zoom: message.webView?.pageZoom ?? 1)
-            onSelection?(PageSelection(anchor: CommentAnchor(exact: text, prefix: prefix, suffix: suffix, start: 0),
-                                       end: end))
+            var anchor = CommentAnchor(exact: text, prefix: prefix, suffix: suffix, start: start)
+            anchor.times = Self.pageOffset(body["times"]).flatMap { $0 > 0 ? $0 : nil }
+            onSelection?(PageSelection(anchor: anchor, end: end))
+        }
+
+        static func pageOffset(_ value: Any?) -> Int? {
+            guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  let offset = number as? Int, offset >= 0 else { return nil }
+            return offset
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
@@ -266,9 +287,11 @@ struct ArtifactWebView {
                 if host.deckState?.version == host.deckHTMLVersion { state = host.deckState }
                 awaitingInitialLoad = true
                 finishedLoad = false
+                placesLoaded = false
                 loadFailure = nil
-                view.loadHTMLString(page.html, baseURL: nil)
+                pageNavigation = view.loadHTMLString(page.html, baseURL: nil)
             }
+            updatePlaces(in: view)
             guard deckEnabled else { return }
             if editTask == nil, state != host.deckState, let updated = host.deckState,
                let json = Self.json(updated) {
@@ -585,7 +608,17 @@ struct ArtifactWebView {
             guard view.window?.attachedSheet == nil else { throw ArtifactPrintError.unavailable }
             #endif
             Self.printInProgress = true
-            defer { Self.printInProgress = false }
+            if !deckEnabled {
+                printingPage = true
+                updatePlaces(in: view)
+            }
+            defer {
+                Self.printInProgress = false
+                if printingPage {
+                    printingPage = false
+                    if pageNavigation != nil { updatePlaces(in: view) }
+                }
+            }
 
             var title = host.page.title
             let data: Data?
@@ -903,6 +936,9 @@ struct ArtifactWebView {
             #endif
             if host?.deckHost?.bridge === self { host?.deckHost?.bridge = nil }
             if host?.deckHost?.printer === self { host?.deckHost?.printer = nil }
+            places?.detach(from: view)
+            places = nil
+            pageNavigation = nil
             if deckEnabled, ready, !discarded {
                 Task {
                     _ = await flushEdits()
@@ -933,6 +969,26 @@ struct ArtifactWebView {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             finishedLoad = true
+            guard let navigation, navigation === pageNavigation else { return }
+            placesLoaded = true
+            updatePlaces(in: webView)
+        }
+
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            guard let navigation, navigation === pageNavigation else { return }
+            placesLoaded = false
+            updatePlaces(in: webView)
+        }
+
+        private func updatePlaces(in view: WKWebView) {
+            guard !printingPage, let host, host.page.kind == "page", let context = host.places else {
+                places?.detach(from: view)
+                places = nil
+                return
+            }
+            if places !== context.bridge { places?.detach(from: view) }
+            places = context.bridge
+            context.bridge.update(host.page, store: context.store, in: view, loaded: placesLoaded)
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {

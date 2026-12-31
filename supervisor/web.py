@@ -2016,7 +2016,7 @@ def _drawer_panel(name: str, chat: dict | None, qs: dict, sort: str, archived: b
     threads = []
     if chosen and not archived:
         try:
-            threads = doc_comments.threads(name, f"notes/artifacts/{chosen}/")
+            threads = doc_comments.shown_threads(name, f"notes/artifacts/{chosen}/", shown["version"] if shown else "")
         except (Exception, SystemExit) as e:
             log(f"web: {name}'s comments: {type(e).__name__}: {e}")
     return "", v.artifact_drawer(name, listing, chosen, shown, threads, qs.get("thread", ""), archived, problem)

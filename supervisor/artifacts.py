@@ -171,7 +171,11 @@ SELECTION_JS = (
     "catch(e){return null;}}"
     "function send(){t=null;var g=window.getSelection&&getSelection(),m={shaft:'selection',exact:'',prefix:'',suffix:''};"
     "if(g&&g.rangeCount&&!g.isCollapsed&&document.body){var r=g.getRangeAt(0);m.exact=cp(String(g).trim(),0,2000);"
-    "if(m.exact){m.prefix=around(r,true);m.suffix=around(r,false);m.rect=end(r);}}"
+    "if(m.exact){m.prefix=around(r,true);m.suffix=around(r,false);m.rect=end(r);"
+    # where it is in the text PLACES_JS reads, so that the comment can be followed when the page changes
+    "try{var p=window.shaftPlaces&&shaftPlaces.anchor(r,m.exact);"
+    "if(p){m.prefix=p.prefix;m.suffix=p.suffix;m.start=p.start;m.times=p.times;}}"
+    "catch(e){}}}"
     "var k=JSON.stringify(m);if(k===last)return;last=k;"
     "try{if(window.parent!==window)window.parent.postMessage(m,'*');}catch(e){}"
     "try{var h=window.webkit&&window.webkit.messageHandlers&&window.webkit.messageHandlers.shaftSelection;"
@@ -183,6 +187,210 @@ SELECTION_JS = (
     "window.addEventListener('scroll',moved,{capture:true,passive:true});window.addEventListener('resize',moved);"
     "if(window.visualViewport){visualViewport.addEventListener('scroll',moved);visualViewport.addEventListener('resize',moved);}"
     "})();")
+
+
+# The supervisor's own script in every assembled page (not a deck), for the comments on its text. `read` gives the text
+# the page shows now, with what each line is ([offset, kind], as web_md.anchor_text), which the app sends back so that a
+# comment is followed when the page changes (page_places): much of a page is text only once its scripts have drawn it.
+# `anchor` says where a selection is in that text, `there` whether any of some passages is in it, `show` marks the comments' places, `reveal` goes to one. Text of a
+# closed tab counts too: whether it is on show is not a change. It sends nothing by itself. Offsets are UTF-16.
+PLACES_JS = r"""(() => {
+    const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TEXTAREA', 'SELECT', 'TITLE', 'DESC', 'METADATA']);
+    const BLOCK = new Set(('P DIV SECTION ARTICLE HEADER FOOTER MAIN NAV ASIDE UL OL LI DL DT DD H1 H2 H3 H4 H5 H6 PRE TR ' +
+        'BLOCKQUOTE BR FIGURE FIGCAPTION TABLE CAPTION DETAILS SUMMARY HR FORM FIELDSET LEGEND BUTTON TEXT').split(' '));
+    const CELLS = new Set(['TD', 'TH', 'THEAD', 'TBODY', 'TFOOT', 'BODY']);
+    const LINES = /^(block|flex|grid|flow-root|list-item)$/;
+    const MAX = 400000;                 // a request holds a megabyte
+    const white = c => c === ' ' || c === '\n' || c === '\t' || c === '\r' || c === '\f';
+
+    function walk() {
+        const out = [], spans = [], marks = [];
+        let size = 0, depth = 0, space = true, table = false, cell = false;
+        const add = value => { out.push(value); size += value.length; };
+        const line = kind => { marks.push([size, kind]); add('\n'); space = true; };
+        function visit(node, pre) {
+            if (node.nodeType === 3) {
+                const span = {node, start: size, space, pre};
+                let value = pre ? node.data : node.data.replace(/[ \t\n\r\f]+/g, ' ');
+                if (!pre && space && value[0] === ' ') value = value.slice(1);
+                if (!value) return;
+                add(value);
+                space = white(value[value.length - 1]);
+                span.end = size;
+                spans.push(span);
+                return;
+            }
+            const tag = node.nodeType === 1 ? node.tagName.toUpperCase() : '';
+            if (!tag || SKIP.has(tag)) return;
+            // A span the page draws as a line of its own ends a word, as it does in the selection's text
+            const block = BLOCK.has(tag) || (!CELLS.has(tag) && LINES.test(getComputedStyle(node).display)), list = tag === 'UL' || tag === 'OL';
+            if (list) depth++;
+            if (block) line(/^H[1-6]$/.test(tag) ? tag.toLowerCase() : tag === 'LI' ? 'li' + Math.max(1, depth)
+                : tag === 'TR' ? (table ? 'table' : 'tr') : 'p');
+            if (tag === 'TABLE' || tag === 'TR') { table = tag === 'TABLE'; cell = false; }
+            if (tag === 'TD' || tag === 'TH') {
+                if (cell) add('\t');
+                cell = space = true;
+            }
+            for (const child of node.childNodes) visit(child, pre || tag === 'PRE');
+            if (list) depth--;
+            if (block && tag !== 'BR' && tag !== 'HR' && tag !== 'TR') line('p');
+        }
+        if (document.body) visit(document.body, false);
+        return {text: out.join(''), spans, marks};
+    }
+
+    // A place in the text to one in its node, and back: runs of white space are one there
+    function rawAt(span, k) {
+        if (span.pre) return k;
+        let n = 0, space = span.space;
+        for (let i = 0; i < span.node.data.length; i++) {
+            const w = white(span.node.data[i]);
+            if (w && space) continue;
+            if (n === k) return i;
+            n++;
+            space = w;
+        }
+        return span.node.data.length;
+    }
+    function shownAt(span, offset) {
+        if (span.pre) return span.start + offset;
+        let n = 0, space = span.space;
+        for (let i = 0; i < offset; i++) {
+            const w = white(span.node.data[i]);
+            if (!(w && space)) n++;
+            space = w;
+        }
+        return span.start + n;
+    }
+    function offsetOf(page, node, offset, end) {
+        const own = page.spans.find(s => s.node === node);
+        if (own) return shownAt(own, offset);
+        const at = document.createRange();
+        at.setStart(node, offset);
+        at.collapse(true);
+        if (end) {
+            const last = page.spans.filter(s => at.comparePoint(s.node, s.node.length) <= 0).pop();
+            return last ? last.end : 0;
+        }
+        const first = page.spans.find(s => at.comparePoint(s.node, 0) >= 0);
+        return first ? first.start : page.text.length;
+    }
+    // `exact`: the selection's words as they are sent, cut when there are too many. `times`: how often they are there with
+    // the same text around them, counted as page_places._passages does
+    function anchor(range, exact) {
+        const page = walk();
+        let start = offsetOf(page, range.startContainer, range.startOffset, false);
+        let end = offsetOf(page, range.endContainer, range.endOffset, true);
+        while (start < end && /\s/.test(page.text[start])) start++;
+        while (end > start && /\s/.test(page.text[end - 1])) end--;
+        if (end <= start) return null;
+        const letters = exact.replace(/\s/g, '').length;
+        for (let i = start, n = 0; i < end; i++) if (!/\s/.test(page.text[i]) && ++n === letters) end = i + 1;
+        const prefix = Array.from(page.text.slice(Math.max(0, start - 64), start)).slice(-32).join('');
+        const suffix = Array.from(page.text.slice(end, end + 64)).slice(0, 32).join('');
+        return {start, prefix, suffix, times: count(page, prefix + page.text.slice(start, end) + suffix)};
+    }
+    const plain = text => text.replace(/\s+/g, ' ').toLowerCase();
+    function count(page, passage) {
+        const text = plain(page.text), wanted = plain(passage);
+        let n = 0;
+        for (let at = text.indexOf(wanted); at >= 0 && n < 5000; at = text.indexOf(wanted, at + 1)) n++;
+        return n;
+    }
+    const there = list => {
+        const page = walk();
+        return list.some(p => count(page, (p.prefix || '') + p.exact + (p.suffix || '')) > 0);
+    };
+    function read() {
+        const page = walk();
+        return page.text.length > MAX ? null : {text: page.text, marks: page.marks};
+    }
+
+    function locate(page, place) {
+        const {exact, start} = place, prefix = place.prefix || '', suffix = place.suffix || '';
+        if (!exact) return null;
+        // With one of several equal passages gone since the place was told, another is not taken for it
+        const were = told.get(start + exact);
+        if (!place.loose && were > 1 && count(page, prefix + exact + suffix) !== were) return null;
+        const fits = at => page.text.startsWith(exact, at) && page.text.slice(0, at).endsWith(prefix)
+            && page.text.startsWith(suffix, at + exact.length);
+        if (fits(start)) return [start, start + exact.length];
+        const all = [];
+        for (let at = page.text.indexOf(exact); at >= 0 && all.length < 5000; at = page.text.indexOf(exact, at + 1)) all.push(at);
+        const near = all.filter(at => page.text.slice(Math.max(0, at - prefix.length), at) === prefix
+            && page.text.startsWith(suffix, at + exact.length));
+        const at = near.length === 1 ? near[0] : place.loose && (near.length ? near : all)
+            .reduce((a, b) => a === null || Math.abs(b - start) < Math.abs(a - start) ? b : a, null);
+        return typeof at === 'number' ? [at, at + exact.length] : null;
+    }
+    function ranges(page, [start, end]) {
+        return page.spans.filter(s => s.start < end && s.end > start).map(s => {
+            const r = document.createRange();
+            r.setStart(s.node, rawAt(s, Math.max(0, start - s.start)));
+            r.setEnd(s.node, end >= s.end ? s.node.length : rawAt(s, end - s.start - 1) + 1);
+            return r;
+        });
+    }
+
+    const drawn = () => typeof Highlight === 'function' && window.CSS && CSS.highlights;
+    let places = [], told = new Map(), watch = null, waiting = 0, flashing = 0, cost = 0;
+    function style() {
+        if (document.getElementById('shaft-places')) return;
+        const el = document.createElement('style');
+        el.id = 'shaft-places';
+        el.textContent = '@media screen{::highlight(shaft-comment){background-color:rgba(255,190,0,.3)}' +
+            '::highlight(shaft-comment-near){text-decoration:underline dotted rgb(200,130,0);text-decoration-thickness:2px}' +
+            '::highlight(shaft-comment-active){background-color:rgba(255,170,0,.6)}}';
+        document.head.append(el);
+    }
+    function paint() {
+        waiting = 0;
+        if (!drawn()) return;
+        const began = performance.now(), page = places.length ? walk() : null, sure = [], near = [];
+        for (const place of places) {
+            const at = locate(page, place);
+            if (at) (place.loose ? near : sure).push(...ranges(page, at));
+        }
+        CSS.highlights.set('shaft-comment', new Highlight(...sure));
+        CSS.highlights.set('shaft-comment-near', new Highlight(...near));
+        cost = performance.now() - began;
+    }
+    function show(list) {
+        places = list;
+        const page = places.length ? walk() : null;
+        told = new Map(places.map(p => [p.start + p.exact, count(page, (p.prefix || '') + p.exact + (p.suffix || ''))]));
+        if (places.length) style();
+        if (places.length && !watch && document.body) {           // a page that draws itself again loses its marks
+            watch = new MutationObserver(() => {
+                // not put off by the next change, for a page that never stops; and at most a twentieth of the time
+                waiting = waiting || setTimeout(paint, Math.max(300, cost * 20));
+            });
+            watch.observe(document.body, {childList: true, characterData: true, subtree: true});
+        } else if (!places.length && watch) {
+            watch.disconnect();
+            watch = null;
+        }
+        paint();
+    }
+    function reveal(place) {
+        const page = walk(), at = locate(page, place), found = at ? ranges(page, at) : [];
+        if (!found.length) return false;
+        let el = found[0].startContainer.parentElement;
+        for (let up = el; up; up = up.parentElement) if (up.tagName === 'DETAILS') up.open = true;
+        while (el && !el.getClientRects().length) el = el.parentElement;       // in a closed tab: the nearest thing on show
+        (el || document.body).scrollIntoView({block: 'center', inline: 'nearest'});
+        if (drawn() && !place.loose) {                  // approximate: gone to, not pointed at
+            style();
+            CSS.highlights.set('shaft-comment-active', new Highlight(...found));
+            clearTimeout(flashing);
+            flashing = setTimeout(() => CSS.highlights.delete('shaft-comment-active'), 1800);
+        }
+        return true;
+    }
+    // The app calls it by this name: a page's own script cannot put another in its place
+    Object.defineProperty(window, 'shaftPlaces', {value: Object.freeze({read, anchor, there, show, reveal})});
+})();"""
 
 
 # SHAFT.state, in every assembled page before the page's own scripts. The page names no artifact: what it asks goes to
@@ -404,7 +612,7 @@ def _word_render(raw: bytes, file: str) -> bytes:
     title = Path(file).stem
     head = (f'<meta http-equiv="Content-Security-Policy" content="{POLICY}"><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            f"<title>{html.escape(title)}</title>{_PRINT_HEAD}<style>{wordfile.CSS}</style><script>{SELECTION_JS}</script>")
+            f"<title>{html.escape(title)}</title>{_PRINT_HEAD}<style>{wordfile.CSS}</style><script>{PLACES_JS}</script><script>{SELECTION_JS}</script>")
     doc = _insert_head(f"<body>{body}</body>", head).encode("utf-8", errors="replace")
     if len(doc) > MAX_TOTAL:
         raise Refused(f"{file} makes a page of {_kb(len(doc))}: at most {_kb(MAX_TOTAL)}")
@@ -870,7 +1078,7 @@ def _text_page(name: str, s: str, files: dict[str, os.stat_result]) -> tuple[byt
     version = hashlib.sha256(TEXT.encode() + b"\0" + raw).hexdigest()[:16]    # never an index.html's of the same bytes
     head = (f'<meta http-equiv="Content-Security-Policy" content="{POLICY}"><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
-            f"<title>{html.escape(title or s)}</title>{_PRINT_HEAD}<style>{TEXT_CSS}</style><script>{SELECTION_JS}</script>")
+            f"<title>{html.escape(title or s)}</title>{_PRINT_HEAD}<style>{TEXT_CSS}</style><script>{PLACES_JS}</script><script>{SELECTION_JS}</script>")
     doc = _insert_head(f"<body>{body}</body>", head).encode("utf-8", errors="replace")
     if len(doc) > MAX_TOTAL:
         raise Refused(f"{DIR}/{s}/ makes a page of {_kb(len(doc))}: at most {_kb(MAX_TOTAL)}")
@@ -973,7 +1181,7 @@ def _assemble(name: str, s: str, files: dict[str, os.stat_result]) -> tuple[byte
     head = (f'<meta http-equiv="Content-Security-Policy" content="{POLICY}">'
             f'<script>window.SHAFT_DATA={_safe_js(data_js)};'
             f'window.SHAFT_ARTIFACT={_safe_js(json.dumps(meta, ensure_ascii=True))};</script>'
-            f'<script>{SELECTION_JS}</script><script>{STATE_JS}</script>{_PRINT_HEAD}')
+            f'<script>{PLACES_JS}</script><script>{SELECTION_JS}</script><script>{STATE_JS}</script>{_PRINT_HEAD}')
     doc = _insert_head(text, head).encode("utf-8", errors="replace")
     if len(doc) > MAX_TOTAL:
         raise Refused(f"{DIR}/{s}/ makes a page of {_kb(len(doc))} with its files: at most {_kb(MAX_TOTAL)}")

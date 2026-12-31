@@ -51,14 +51,20 @@ struct CommentThreadView: View {
 
     private var artifact: Bool { ArtifactTarget.slug(of: thread.doc) != nil }
 
+    private var pageArtifact: Bool {
+        artifact && thread.anchor?.isPageText == true && (docs as? ArtifactsStore)?.open?.kind == "page"
+    }
+
     private var placeNote: (label: LocalizedStringKey, quote: String)? {
-        guard !artifact, case .found(let place) = thread.place,
+        guard !artifact || pageArtifact, case .found(let place) = thread.place,
               !place.exact.allSatisfy(\.isWhitespace) else { return nil }
         let how = looseCommentPlaces.contains(thread.id) && !place.loose ? "near" : place.how
         switch how {
         case "same": return nil
         case "rewritten": return ("This text changed. In its place there is now:", place.exact)
         case "removed": return ("This text was removed. It was next to:", place.exact)
+        // A page can show something else (another month, a filter) without any change
+        case _ where pageArtifact: return ("The page does not show this text as it was. Approximate place:", place.exact)
         default: return ("This text or the text around it changed. Approximate place:", place.exact)
         }
     }
@@ -70,16 +76,18 @@ struct CommentThreadView: View {
                 QuotedPassage(text: text, heading: heading)
             }
             .buttonStyle(.plain)
-            .accessibilityHint(artifact ? Text(String(localized: "Shows this slide", table: "Deck"))
-                                        : Text("Shows the place in the document"))
-            .help(artifact ? "" : String(localized: "Show in Document"))
+            .accessibilityHint(pageArtifact ? Text("Shows the place in the page")
+                               : artifact ? Text(String(localized: "Shows this slide", table: "Deck"))
+                               : Text("Shows the place in the document"))
+            .help(pageArtifact ? String(localized: "Show in Page")
+                  : artifact ? "" : String(localized: "Show in Document"))
         } else {
             QuotedPassage(text: text, heading: heading)
         }
     }
 
     var body: some View {
-        let missing = !artifact && thread.anchor != nil && located == false
+        let missing = pageArtifact ? thread.place == .missing : !artifact && thread.anchor != nil && located == false
         let note = placeNote
         VStack(alignment: .leading, spacing: Design.Space.s12) {
             HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
@@ -98,7 +106,10 @@ struct CommentThreadView: View {
                         Text(note.label).font(.caption).foregroundStyle(Color.textSecondary)
                         quote(note.quote)
                     } else if missing {
-                        Text("text no longer in the document").font(.caption).foregroundStyle(Color.warning)
+                        let label: LocalizedStringKey = pageArtifact
+                            ? "This text could not be recognized for certain on the page as it shows now."
+                            : "text no longer in the document"
+                        Text(label).font(.caption).foregroundStyle(Color.warning)
                     }
                 } else if artifact {
                     Text("on the whole artifact").font(.caption).foregroundStyle(Color.textSecondary)

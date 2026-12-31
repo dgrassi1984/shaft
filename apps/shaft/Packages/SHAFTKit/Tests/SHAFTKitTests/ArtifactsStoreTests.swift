@@ -109,6 +109,113 @@ struct ArtifactsStoreTests {
         #expect(requests[2].json as? [String: String] == ["slug": "board", "op": "remove", "key": "k"])
     }
 
+    nonisolated private static let localPlaces = """
+        {"slug":"board","version":"v1","places":{
+          "c1":{"how":"rewritten","exact":"Local text","prefix":"","suffix":"","start":2},
+          "c2":null
+        }}
+        """
+
+    nonisolated private static func pageWithPlaces(version: String, revision: String, quote: String) -> String {
+        let threads = (1...3).map { id in
+            """
+            {"id":"c\(id)","doc":"notes/artifacts/board/","by":"operator","created":"2026-11-28T18:00:00+01:00",
+             "state":"open","doc_changed":true,"posts":[],"unsectioned":[],
+             "anchor":{"exact":"Text","prefix":"","suffix":"","start":1},
+             "place":{"how":"same","exact":"\(quote) \(id)","prefix":"","suffix":"","start":3}}
+            """
+        }.joined(separator: ",")
+        return """
+            {"slug":"board","title":"Board","version":"\(version)","problems":[],"html":"<p>Text</p>",
+             "comments_rev":"\(revision)","threads":[\(threads)]}
+            """
+    }
+
+    @Test func artifactPlacesWireKeepsPairsAndExplicitNulls() async throws {
+        let server = StubServer { _ in .json(200, Self.localPlaces) }
+        let answer = try await server.client.artifactPlaces("example", slug: "board", version: "v1", text: "\nPlan",
+                                                            marks: [PageMark(offset: 0, kind: "h1")])
+        #expect(answer.slug == "board")
+        #expect(answer.version == "v1")
+        #expect((answer.places["c1"] ?? nil)?.exact == "Local text")
+        #expect(answer.places.keys.contains("c2"))
+        let missing = try #require(answer.places["c2"])
+        #expect(missing == nil)
+        #expect(answer.places["c3"] == nil)
+        let request = try #require(server.requests.first)
+        #expect(request.method == "POST")
+        #expect(request.path == "/app/v1/artifacts/example/places")
+        #expect(request.json?["slug"] as? String == "board")
+        #expect(request.json?["version"] as? String == "v1")
+        #expect(request.json?["text"] as? String == "\nPlan")
+        let marks = try #require(request.json?["marks"] as? [[Any]])
+        try #require(marks.count == 1 && marks[0].count == 2)
+        #expect(marks[0][0] as? Int == 0)
+        #expect(marks[0][1] as? String == "h1")
+    }
+
+    @Test func localPlacesSurviveCommentRefreshUntilTheVersionChanges() async {
+        let phase = Atomic(0)
+        let server = StubServer { request in
+            let step = phase.load(ordering: .relaxed)
+            let version = step == 2 ? "v2" : "v1"
+            let revision = "r\(step)"
+            switch request.path {
+            case "/app/v1/artifacts/example":
+                return .json(200, Self.list.replacingOccurrences(of: #""version":"v1""#,
+                    with: #""version":"\#(version)","comments_rev":"\#(revision)""#))
+            case "/app/v1/artifacts/example/page":
+                return .json(200, Self.pageWithPlaces(version: version, revision: revision, quote: "Server \(step)"))
+            default:
+                return .json(200, Self.localPlaces)
+            }
+        }
+        let store = ArtifactsStore(client: server.client, instance: "example")
+        func found(_ how: String, _ exact: String, start: Int) -> CommentThread.Placement {
+            .found(CommentPlace(how: how, exact: exact, prefix: "", suffix: "", start: start))
+        }
+        await store.refresh()
+        await store.load("board")
+        #expect(await store.reportPlaces(slug: "board", version: "v1", text: "Local text", marks: []))
+        #expect(store.open?.threads.map(\.place) == [
+            found("rewritten", "Local text", start: 2), .missing, found("same", "Server 0 3", start: 3)
+        ])
+        await store.follow()
+        #expect(server.requests.filter { $0.path.hasSuffix("/page") }.count == 1)
+
+        phase.store(1, ordering: .relaxed)
+        await store.follow()
+        #expect(store.open?.commentsRev == "r1")
+        #expect(store.open?.threads.map(\.place) == [
+            found("rewritten", "Local text", start: 2), .missing, found("same", "Server 1 3", start: 3)
+        ])
+        phase.store(2, ordering: .relaxed)
+        await store.follow()
+        #expect(store.open?.version == "v2")
+        #expect(store.open?.threads.map(\.place) == (1...3).map { found("same", "Server 2 \($0)", start: 3) })
+        #expect(!(await store.reportPlaces(slug: "board", version: "v1", text: "Older text", marks: [])))
+        #expect(server.requests.filter { $0.path.hasSuffix("/places") }.count == 1)
+    }
+
+    @Test(arguments: [404, 409])
+    func refusedPlaceReportsAreSilent(_ status: Int) async {
+        let code = status == 404 ? "not_found" : "stale"
+        let server = StubServer { request in
+            if request.path.hasSuffix("/places") {
+                return .json(status, #"{"error":{"code":"\#(code)","message":"Page unavailable."}}"#)
+            }
+            return .json(200, Self.pageWithPlaces(version: "v1", revision: "r0", quote: "Server"))
+        }
+        let store = ArtifactsStore(client: server.client, instance: "example")
+        await store.load("board")
+        let before = store.open
+        #expect(!(await store.reportPlaces(slug: "board", version: "v1", text: "Text", marks: [])))
+        #expect(store.open == before)
+        #expect(store.error == nil)
+        #expect(store.stale == nil)
+        #expect(server.requests.map(\.method) == ["GET", "POST"])
+    }
+
     @Test func deletionCapabilityIsOptIn() throws {
         let decoder = SHAFTJSON.decoder()
         #expect(try !decoder.decode(ArtifactsList.self, from: Data(Self.list.utf8)).canDelete)

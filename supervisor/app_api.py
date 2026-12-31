@@ -2231,6 +2231,28 @@ def _artifact_page(req: Request, n: str) -> Response:
                        "threads": [_thread(t, page["version"]) for t in threads]})
 
 
+def _artifact_places(req: Request, n: str) -> Response:
+    """§10.8.0: the app tells the text a page shows, and is told where the comments on its text are in it."""
+    from . import artifacts, doc_comments, page_places
+    data = _body(req)
+    s, version = _str(data, "slug"), _str(data, "version")
+    if not artifacts.SLUG.fullmatch(s):
+        raise Refusal(400, "bad_request", "Name the artifact: slug=<folder in notes/artifacts/>.")
+    now = artifacts.summary(n, s)
+    if now is None:
+        raise Refusal(404, "not_found", f"{artifacts.DIR}/{s}/ is not there (any more).")
+    if now["kind"] != "page":
+        raise Refusal(400, "bad_request", "A deck's comments are on its slides and objects.")
+    if now["version"] != version:                     # what an older version shows says nothing of this one
+        raise Refusal(409, "stale", "The page changed: load it again.")
+    try:
+        places = page_places.follow(n, f"{artifacts.DIR}/{s}/", version, data.get("text"), data.get("marks"),
+                                    lambda: (artifacts.summary(n, s) or {}).get("version") == version)
+    except doc_comments.Refused as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    return _json(200, {"slug": s, "version": version, "places": places})
+
+
 def _word_attachment(url: str, n: str) -> dict:
     """Only a canonical file URL of a chat or message belonging to this instance."""
     from . import web_chat
@@ -4999,6 +5021,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/docs/{N}/comment(?:/(?P<act>edit|delete|send|state))?", {"POST": _comment}),
     (rf"/artifacts/{N}", {"GET": _artifacts}),
     (rf"/artifacts/{N}/page", {"GET": _artifact_page}),
+    (rf"/artifacts/{N}/places", {"POST": _artifact_places}),
     (rf"/artifacts/{N}/word", {"GET": _artifact_word, "POST": _artifact_word}),
     (rf"/artifacts/{N}/state", {"GET": _artifact_state, "POST": _artifact_state}),
     (rf"/artifacts/{N}/deck", {"GET": deck_route, "POST": deck_route}),
