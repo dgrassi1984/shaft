@@ -143,7 +143,7 @@ public final class VoiceSession {
             return false
         }
         photoReplyTargets[photo.fileURL] = file
-        submit()
+        submit(photo: true)
         return true
     }
 
@@ -374,7 +374,9 @@ public final class VoiceSession {
     }
 
     /// Send the current utterance without waiting for a pause. Wait for any mute flush to deliver its final words.
-    public func submit() {
+    public func submit() { submit(photo: false) }
+
+    private func submit(photo: Bool) {
         guard !ended else { return }
         if let flushing {
             sendAtEnd = true                        // End may come first
@@ -382,10 +384,10 @@ public final class VoiceSession {
                 await flushing.value
                 guard let self, !self.ending, !self.ended else { return }
                 self.sendAtEnd = false
-                post.yield(.submit(at: VoiceClock.now()))
+                post.yield(photo ? .photoTaken(at: VoiceClock.now()) : .submit(at: VoiceClock.now()))
             }
         } else {
-            post.yield(.submit(at: VoiceClock.now()))
+            post.yield(photo ? .photoTaken(at: VoiceClock.now()) : .submit(at: VoiceClock.now()))
         }
     }
 

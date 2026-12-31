@@ -44,7 +44,8 @@ account `google` signed in, as the app's local `shaft google login` would), `mes
 (the state of an invented Signal or WhatsApp reader), `message <instance> [text]` and
 `docedit wisp [note]` sends an example Google Docs proposal that can be applied in the fixture.
 `sign <instance>` sends a request to sign a generated PDF.
-`photo <instance> [instruction]` sends a photo request in From. Answer it with a photo in chat or Talk.
+`photo <instance> [instruction]` sends a photo request in From. Answer it with a photo in chat.
+`talkphoto` is the same, as asked in the reply to a spoken message: with Talk open it also shows there.
 `question <instance> [text]` (the instance sends you one, with a push; `choice` and `choices` the same with
 single- and multiple-choice options), `chatdraft <instance> [text]` (a Google Chat draft's card with Send and Don't
 send; Send "posts" it to <dir>/chat-sent.jsonl, a text containing "fail" is refused as Google would),
@@ -2902,7 +2903,7 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
             _write_json(path, {"error": text or "The fixture restart failed."})
         else:
             raise SystemExit("server-restart needs fail [message], missing, or nothing")
-    elif what in ("message", "word", "pdf", "sign", "photo", "question", "choice", "choices"):
+    elif what in ("message", "word", "pdf", "sign", "photo", "talkphoto", "question", "choice", "choices"):
         file = f"{datetime.now():%Y%m%d-%H%M%S-%f}-from-{name}.md"
         instruction = text.strip()
         text = text or {"question": "Should I archive the September notes?",
@@ -2918,7 +2919,7 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
         elif what == "pdf":                            # three pages to mark; the last one is turned
             path = f"instances/{name}/attachments/agreement.pdf"
             row["attachments"] = [{"name": "agreement.pdf", "path": path, "bytes": _pdf(base / path)}]
-        elif what in ("sign", "photo"):
+        elif what in ("sign", "photo", "talkphoto"):
             from supervisor import file_card, outbox, questions
             if what == "sign":
                 path = base / "sup" / "operator-inbox" / "attachments" / Path(file).stem / "contract.pdf"
@@ -2933,7 +2934,8 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
                 if not purpose.isprintable() or len(purpose) > 120:
                     raise SystemExit("photo needs a one-line instruction of up to 120 characters")
                 label = conversation = purpose
-                want = {"kind": "photo", "purpose": purpose, "note": "The label identifies the box."}
+                want = {"kind": "photo", "purpose": purpose, "note": "The label identifies the box.",
+                        "aloud": what == "talkphoto"}
                 row["ts"] = datetime.now().isoformat()
             draft = outbox.new(name, "file", conversation=conversation, label=label, text="", want=want)
             outbox.update(name, draft["id"], card=file)

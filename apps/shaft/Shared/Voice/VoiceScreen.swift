@@ -66,6 +66,24 @@ final class VoiceScreenModel {
             .filter { !dismissedPhotoRequests.contains($0.file) && chat.canAnswerPhotoRequest($0.file) }
     }
 
+    /// Reading the chosen file takes a moment: the request may have closed, or Talk ended, before it was ready.
+    func sendChosenPhoto(_ photo: (bytes: Data, name: String)?, for request: TalkPhotoRequest, in session: VoiceSession?) {
+        let problem: String
+        if let session, session === self.session, photoRequests.contains(request) {
+            if let photo, let jpeg = SharedImage.cameraJPEG(photo.bytes) {
+                let name = (photo.name as NSString).deletingPathExtension + ".jpg"
+                if session.answerPhotoRequest(request.file, data: jpeg, name: name, shot: photo.bytes,
+                                              original: { nil }) { return }
+                problem = String(localized: "Could not attach the photo")
+            } else {
+                problem = String(localized: "Could not read the photo.", table: "PhotoRequest")
+            }
+        } else {
+            problem = String(localized: "The photo was not sent: its request had closed.", table: "PhotoRequest")
+        }
+        photoRequestChat?.attachFailed(problem)
+    }
+
     func dismissPhotoRequest(_ request: TalkPhotoRequest) {
         dismissedPhotoRequests.insert(request.file)
     }
@@ -821,16 +839,7 @@ private struct VoicePanel: View {
             guard let item, let request = choosingFor, let session = model.session else { return }
             pickedPhoto = nil
             Task {
-                guard let (bytes, name) = await ItemImport.photo(item), let jpeg = SharedImage.cameraJPEG(bytes) else {
-                    model.photoRequestChat?.attachFailed(String(localized: "Could not read the photo.", table: "PhotoRequest"))
-                    return
-                }
-                guard model.session === session, model.photoRequests.contains(request) else { return }
-                let jpegName = (name as NSString).deletingPathExtension + ".jpg"
-                if !session.answerPhotoRequest(request.file, data: jpeg, name: jpegName, shot: bytes,
-                                               original: { nil }) {
-                    model.photoRequestChat?.attachFailed("Could not attach the photo")
-                }
+                model.sendChosenPhoto(await ItemImport.photo(item), for: request, in: session)
             }
         }
         #endif

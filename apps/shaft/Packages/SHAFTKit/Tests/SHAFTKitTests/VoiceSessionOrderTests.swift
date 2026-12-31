@@ -702,7 +702,7 @@ struct VoiceSessionOrderTests {
     }
 
     @Test(arguments: [false, true])
-    func requestedPhotoSendsImmediatelyAndKeepsItsTargetOnFailure(firstFails: Bool) async throws {
+    func requestedPhotoGoesWithItsWordsAndKeepsItsTargetOnFailure(firstFails: Bool) async throws {
         let server = StubServer { request in
             if request.path.hasSuffix("/send") {
                 let body = String(decoding: request.body, as: UTF8.self)

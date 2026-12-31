@@ -1591,6 +1591,12 @@ def spoken(chat: dict) -> bool:
     return last.get("via") == "voice"
 
 
+def asked_aloud(name: str, talk: str | None) -> bool:
+    """The conversation `talk` is a web thread whose last message was spoken: what is asked in its reply is heard."""
+    chat = load(cid) if (cid := thread_of_talk(name, talk)) else None
+    return bool(chat and spoken(chat))
+
+
 FROM_NOTE = ("This is your main conversation with the operator. It also holds what you sent them from your cycles "
              "outside any thread, and what they left for your next cycle. Its earliest part may be cut: read_thread "
              "reads more of it.")

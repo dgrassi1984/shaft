@@ -166,6 +166,8 @@ public enum VoiceInput: Sendable, Equatable {
     case mute(Bool, at: TimeInterval)
     /// Send pressed: what you said so far is your turn, now, pause or not.
     case submit(at: TimeInterval)
+    /// The photo it asked for was taken: it goes with the words being said, at their end, or at once when there are none.
+    case photoTaken(at: TimeInterval)
     /// Add pressed while it thinks or speaks: what you say next goes to the reply under way, which goes on.
     case add(at: TimeInterval)
     /// Sending on a pause turned on or off (`VoiceTuning.autoSend`) while the session runs.

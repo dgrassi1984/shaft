@@ -70,6 +70,16 @@
           }
         }
       }
+    },
+    "The photo was not sent: its request had closed.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La foto non è partita: la richiesta era già chiusa."
+          }
+        }
+      }
     }
   },
   "version": "1.0"

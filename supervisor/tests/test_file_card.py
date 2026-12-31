@@ -397,7 +397,7 @@ class FileCardTest(test_app_api.AppTest):
         self.assertIn(r"Frame the bottom \[right\]", row["text"])
         item = self.item()
         self.assertEqual(item["file_request"], {"kind": "photo", "purpose": "Frame the bottom [right]",
-                                                "note": "Read the <number>", "name": "", "state": "pending",
+                                                "note": "Read the <number>", "name": "", "aloud": False, "state": "pending",
                                                 "returned": None, "said": None})
         event = web_alerts.event(row)
         self.assertIn("Frame the bottom [right]", event["body"])
@@ -447,6 +447,19 @@ class FileCardTest(test_app_api.AppTest):
             self.photo(show="Frame the top")
         self.assertEqual(outbox.get("wisp", talk["id"])["state"], "withdrawn")
         self.assertEqual(outbox.get("wisp", other["id"])["state"], "pending")
+
+    def test_a_photo_request_says_whether_it_answers_a_spoken_message(self):
+        spoken = {"role": "user", "content": "example", "ts": "2026-11-03T13:58:41", "via": "voice"}
+        typed = {k: v for k, v in spoken.items() if k != "via"}
+        self.chat([spoken], talks=["api-example"])
+        self.photo()                                        # a cycle, while a spoken conversation is there
+        self.assertFalse(self.item()["file_request"]["aloud"])
+        for turns, aloud in (([typed, spoken], True), ([spoken, typed], False)):
+            self.b.counts.clear()
+            self.chat(turns, talks=["api-example"])
+            self.b.talk_id = "api-example"
+            draft = self.photo()
+            self.assertIs(file_card.shown(draft)["aloud"], aloud)
 
     def test_replay_does_not_save_or_show_the_card(self):
         b = broker.ReplayBroker("wisp", self.sup, {}, self.sup / "broker.log", state_root=self.root,

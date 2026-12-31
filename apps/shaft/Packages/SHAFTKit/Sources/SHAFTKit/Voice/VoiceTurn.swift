@@ -135,6 +135,8 @@ public struct VoiceTurn: Sendable {
 
     /// When the microphone last picked up a voice (`.voiced`); nil when the source does not tell.
     private var voicedUntil: TimeInterval?
+    /// The photo it asked for waits for the end of what you are saying since then.
+    private var photoTakenAt: TimeInterval?
     /// When the reply's last piece of text came; nil once what it left open was said or closed.
     private var draftAt: TimeInterval?
     /// Since when nobody has said anything, and whether it was said that the conversation closes.
@@ -300,6 +302,9 @@ public struct VoiceTurn: Sendable {
             if heard.visible && !heard.volatile.isEmpty { promoteVolatile() }
             forgetPromoted()
             voicedUntil = nil
+            if muted, photoTakenAt != nil, answeringPhoto {        // no more words will come for the photo
+                submit(at: lastAt, allowEmpty: true, answeringPhoto: true)
+            }
         case .notice(let line):
             out.append(.showStatus(line))
             speak([line], status: true)
@@ -313,7 +318,9 @@ public struct VoiceTurn: Sendable {
         case .tick(let at):
             lastAt = at
             if doubt != nil { settleDoubt(at: at) }
-            else if endpointing && !muted { endTurnIfDue(at: at) }
+            else if endpointing && !muted {
+                if photoTakenAt != nil, answeringPhoto { photoTurnIfDue(at: at) } else { endTurnIfDue(at: at) }
+            }
             speakWhatRests(at: at)
             syncWorking(at: at)
             fillIfQuiet(at: at)
@@ -392,9 +399,14 @@ public struct VoiceTurn: Sendable {
                     abandonTurn(at: at)
                 }
                 forgetPromoted()       // this capture has ended, so there is no late final to match
+                if photoTakenAt != nil, answeringPhoto { submit(at: at, allowEmpty: true, answeringPhoto: true) }
             }
         case .submit(let at):
             submit(at: at, allowEmpty: hasPhotos, answeringPhoto: answeringPhoto)
+        case .photoTaken(let at):
+            let voiced = voicedUntil.map { at - $0 < Self.wordsLateS } ?? false
+            if !muted, doubt != nil || !heard.isEmpty || voiced { photoTakenAt = at }
+            else { submit(at: at, allowEmpty: true, answeringPhoto: true) }
         case .add(let at):
             guard !muted, !heard.visible, state == .thinking || state == .speaking else { return }
             heard = Heard()                // what was heard of it so far was its own voice, or a noise
@@ -850,6 +862,9 @@ public struct VoiceTurn: Sendable {
     /// longer between two of them.
     static let volatileEveryS: TimeInterval = 1
 
+    /// How long after your voice its words may still come.
+    static let wordsLateS = volatileEveryS + settleS
+
     /// What a sentence left hanging ("e", "per", "ehm") adds to the wait: you are looking for the next word.
     static let hangingS: TimeInterval = 1
     /// Words that came this recently may still be followed by others of the same breath.
@@ -885,20 +900,35 @@ public struct VoiceTurn: Sendable {
         }
         // Send sends a turn; a noise or echo heard while it replied is still dropped at its pause (Codex review:
         // kept, "okay" and a later "right" made two words and stopped the reply).
-        guard autoSend || !heard.visible else { return }
-        let pause = tuning.endpointS + (SmartPause.hangs(heard.live, language: language) ? Self.hangingS : 0)
-        let quiet = quiet(for: pause, at: at)
+        guard autoSend || !heard.visible, hasPaused(at: at) else { return }
         if !heard.volatile.isEmpty {
-            guard quiet || at - heard.lastSpeechAt >= pause + Self.volatileEveryS else { return }
             promoteVolatile()
             if heard.interrupting && Self.isStopWord(heard.finalText) {
                 stop(at: at)
                 return
             }
-        } else {
-            guard quiet || at - heard.lastSpeechAt >= pause else { return }
         }
         sendTurn(at: at)
+    }
+
+    private func hasPaused(at: TimeInterval) -> Bool {
+        let pause = tuning.endpointS + (SmartPause.hangs(heard.live, language: language) ? Self.hangingS : 0)
+        return quiet(for: pause, at: at)
+            || at - heard.lastSpeechAt >= pause + (heard.volatile.isEmpty ? 0 : Self.volatileEveryS)
+    }
+
+    /// The photo it asked for, taken while you were speaking: it goes at the end of what you are saying, with
+    /// `autoSend` off too. A voice with no word yet gets the time the transcriber needs; a noise that goes on does not
+    /// hold the photo.
+    private mutating func photoTurnIfDue(at: TimeInterval) {
+        guard let taken = photoTakenAt else { return }
+        if heard.isEmpty {
+            guard at - min(max(voicedUntil ?? taken, taken), taken + Self.wordsLateS) >= Self.wordsLateS else { return }
+        } else {
+            guard hasPaused(at: at) else { return }
+            if !heard.visible { heard = Heard() }          // a noise or echo while it replied: not sent
+        }
+        submit(at: at, allowEmpty: true, answeringPhoto: true)
     }
 
     /// The volatile result counts as final.
@@ -938,6 +968,7 @@ public struct VoiceTurn: Sendable {
                                 answeringSpeechEndedAt: heard.interrupting ? nil : speechEndedAt)
         heard = Heard()
         guard visible, !text.isEmpty || allowEmpty else { return }       // a noise or echo while it replied: not sent
+        photoTakenAt = nil
         said = saidTurn
         let added = adding
         speechEndedAt = nil

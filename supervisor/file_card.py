@@ -65,7 +65,9 @@ def propose_photo(broker, show: str, why: str = "") -> str:
         raise ValueError("why must be text of at most 300 characters")
     broker._draft_route("ask_photo")
     show = show.strip()
-    want = {"kind": "photo", "purpose": show, "note": " ".join(why.split())}
+    from . import web_chat
+    want = {"kind": "photo", "purpose": show, "note": " ".join(why.split()),
+            "aloud": broker.as_of is None and web_chat.asked_aloud(broker.name, broker.talk_id)}
     draft = _propose(broker, want, show, show)
     return (f"Request {draft['id']} is waiting on a card. Do not repeat it. End your reply in a sentence. "
             "The photo arrives as the operator's next message.")
@@ -166,7 +168,7 @@ def shown(draft: dict) -> dict:
     common = {**{k: want[k] for k in ("kind", "purpose", "note")}, "state": draft["state"],
               "returned": draft.get("returned"), "said": said(draft)}
     if want["kind"] == "photo":
-        return {**common, "name": ""}
+        return {**common, "name": "", "aloud": want.get("aloud", False)}
     return {**common, **{k: want[k] for k in ("name", "page_count", "pages", "sha256")},
             "url_index": 0, "signed": draft.get("signed")}
 

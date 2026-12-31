@@ -68,7 +68,7 @@ struct FileRequestTests {
 
     @Test func photoRequestDecodesWithoutPDFFieldsAndIsVisibleOnlyWhilePending() throws {
         let json = """
-            ,"open":true,"file_request":{"state":"pending","kind":"photo","purpose":"Frame the box label",
+            ,"open":true,"file_request":{"state":"pending","kind":"photo","aloud":true,"purpose":"Frame the box label",
              "note":"It identifies the box.","name":"","returned":null,"said":null}
             """
         let item = try sent(json)
@@ -91,6 +91,11 @@ struct FileRequestTests {
             settled.fileRequest?.state = state
             #expect(TalkPhotoRequest(item: .sent(settled), since: item.ts) == nil)
         }
+        var written = item
+        for aloud in [false, nil] {        // from a cycle, or from the reply to a typed message: only its card
+            written.fileRequest?.aloud = aloud
+            #expect(TalkPhotoRequest(item: .sent(written), since: item.ts) == nil)
+        }
         var closed = item
         closed.open = false
         #expect(TalkPhotoRequest(item: .sent(closed), since: item.ts) == nil)
@@ -105,9 +110,6 @@ struct FileRequestTests {
         #expect(start > newest && start < newest.addingTimeInterval(1))
         feed.content?.items = []
         #expect(TalkPhotoRequest.start(in: feed) == .distantPast)
-        let live = try SHAFTJSON.decoder().decode(Feed.self, from: DecodingTests.fixture("live"))
-        let started = try #require(live.reply?.started)
-        #expect(TalkPhotoRequest.start(in: live) == started)
     }
 
     @Test func unknownKindAndStateDecodeWithoutFailing() throws {
