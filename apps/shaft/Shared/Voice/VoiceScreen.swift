@@ -556,13 +556,19 @@ private struct VoiceFullScreen: View {
         Task {
             let allowed = await CameraAccess.request()
             guard model.session === session, !model.closed else { return }
-            if allowed { cameraSession = session } else { cameraDenied = true }
+            if allowed {
+                PhotoCodes.warmUp()
+                cameraSession = session
+            } else {
+                cameraDenied = true
+            }
         }
     }
 
     private func attachPhoto(_ image: UIImage, original: Data, to session: VoiceSession) {
         guard let (data, name) = ItemImport.cameraPhoto(Self.lighter(image)),
-              session.attachPhoto(data: data, name: name, original: { SharedImage.cameraJPEG(original) }) else {
+              session.attachPhoto(data: data, name: name, shot: original,
+                                  original: { SharedImage.cameraJPEG(original) }) else {
             photoError = true
             return
         }

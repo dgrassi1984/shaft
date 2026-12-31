@@ -22,6 +22,7 @@ final class ShareViewController: ShareController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        PhotoCodes.warmUp()
         let card = ShareCard(model: model, cancel: { [weak self] in
             self?.model.cancel()
             self?.extensionContext?.cancelRequest(withError: NSError(domain: NSCocoaErrorDomain,
@@ -156,7 +157,11 @@ private final class ShareModel {
         task = Task {
             defer { sending = false }
             do {
-                _ = try await client.send(pending.instance, pending.message)
+                var message = pending.message
+                await message.readPhotoCodes()
+                try Task.checkCancellation()
+                self.pending = (pending.instance, message)
+                _ = try await client.send(pending.instance, message)
                 try Task.checkCancellation()
                 sent = true
                 try await Task.sleep(for: .milliseconds(700))

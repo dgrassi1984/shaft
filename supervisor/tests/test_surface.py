@@ -135,6 +135,22 @@ class ChatSurfaceTest(app_base.AppTest):
         self.assertIn(web_chat.UNSURE_NOTE, turns[2]["content"])
         self.assertEqual(turns[2]["shown"], "buy bread")
 
+    def test_a_photo_code_cannot_mark_a_retried_message_unsure(self):
+        """Found in review: the note's words inside a photo's QR code marked the retried message as unsure."""
+        self.send_from("start", "watch")
+        chat = web_chat.load(app_base.CID)
+        chat.update(state="idle", queued=[], turns=[
+            {"role": "user", "content": f'scan\n\n- a.png (1 B)\n  QR code: "{web_chat.UNSURE_NOTE}"', "shown": "scan"},
+            {"role": "assistant", "content": "", "note": "failed", "note_kind": "model", "note_retry": True,
+             "retry_text": "scan", "asked": [0]}])
+        web_chat.save(chat)
+        web_chat._relays.clear()
+        response = self.send(text="scan", mid="again", cid=app_base.CID, retry_of="1")
+        self.assertEqual(response.status, 200, response.body)
+        turns = web_chat.load(app_base.CID)["turns"]
+        self.assertTrue(turns[0]["retried"])
+        self.assertNotIn(web_chat.UNSURE_NOTE, turns[2]["content"])
+
     def test_refused_interjection_gets_its_own_surface_on_the_followup(self):
         """#559: the follow-up could report the earlier screen after a refused interjection."""
         self.send_from("start", "iphone")

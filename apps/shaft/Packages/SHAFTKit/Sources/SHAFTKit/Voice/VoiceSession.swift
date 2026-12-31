@@ -44,8 +44,14 @@ public final class VoiceSession {
         case accepted(mid: String, index: Int)
     }
     @ObservationIgnored private var originals: [URL: Original] = [:]
+    @ObservationIgnored var readPhotoCodes: @Sendable (Data) async -> [PhotoCode] = PhotoCodes.read
+    @ObservationIgnored private var codeReads: [URL: Task<[PhotoCode]?, Never>] = [:]
+    private var shutterOpen = false
     /// Hold a pause while the shutter's photo is being processed, so it joins the words being said.
-    public var takingPhoto = false
+    public var takingPhoto: Bool {
+        get { shutterOpen || !codeReads.isEmpty }
+        set { shutterOpen = newValue }
+    }
 
     public var canAttachPhoto: Bool {
         !ended && pendingPhotos.count + sendingPhotoCount < Draft.photoSelectionLimit
@@ -106,12 +112,31 @@ public final class VoiceSession {
         return true
     }
 
+    @discardableResult
+    public func attachPhoto(data: Data, name: String, shot: Data,
+                            original: @escaping @Sendable () async -> Data?) -> Bool {
+        guard attachPhoto(data: data, name: name, original: original), let file = photos.last else { return false }
+        let deadline = ContinuousClock.now + .milliseconds(500)
+        let read = Task { [readPhotoCodes] in
+            await PhotoCodes.before(deadline) { await readPhotoCodes(shot) }
+        }
+        codeReads[file.fileURL] = read
+        Task { [weak self] in
+            let codes = await read.value
+            guard let self, codeReads.removeValue(forKey: file.fileURL) != nil,
+                  let index = photos.firstIndex(where: { $0.fileURL == file.fileURL }) else { return }
+            photos[index].photoCodes = codes
+        }
+        return true
+    }
+
     private func enqueueOriginal(_ file: URL, mid: String, index: Int) {
         defer { try? FileManager.default.removeItem(at: file) }
         photoOriginals?.enqueue(file, client: client, instance: instance, mid: mid, index: index)
     }
 
     private func discardPhoto(_ file: OutgoingFile) {
+        codeReads.removeValue(forKey: file.fileURL)?.cancel()
         try? FileManager.default.removeItem(at: file.fileURL)
         if case .ready(let original) = originals.removeValue(forKey: file.fileURL) {
             try? FileManager.default.removeItem(at: original)
@@ -119,9 +144,10 @@ public final class VoiceSession {
     }
 
     public func removePhoto(_ file: OutgoingFile) {
-        guard pendingPhotos.contains(file) else { return }
-        photos.removeAll { $0 == file }
-        failedPhotos.removeAll { $0 == file }
+        // By its file: the codes can arrive after the screen took its copy.
+        guard pendingPhotos.contains(where: { $0.fileURL == file.fileURL }) else { return }
+        photos.removeAll { $0.fileURL == file.fileURL }
+        failedPhotos.removeAll { $0.fileURL == file.fileURL }
         discardPhoto(file)
     }
     public let language: VoiceLanguage
@@ -766,6 +792,7 @@ public final class VoiceSession {
     private func send(_ text: String, adding: Bool = false, manner: SpokenManner? = nil) {
         draftOwner?.flushDrafts()
         let reserved = pendingPhotos
+        let reads = reserved.map { codeReads.removeValue(forKey: $0.fileURL) }
         photos.removeAll()
         failedPhotos.removeAll()
         sendingPhotoCount += reserved.count
@@ -787,13 +814,16 @@ public final class VoiceSession {
         let mine = decided
         serverStep = Task { [client, instance] in      // on the main actor, as this method
             await before?.value
-            // The app quits and kept these words in the message box while they waited behind another send.
+            var message = message
+            for (index, read) in reads.enumerated() {
+                if let read { message.files[index].photoCodes = await read.value }
+            }
+            // The app may have kept these words in the message box while the send waited.
             if self.keptForQuit, !self.pendingSends.contains(where: { $0.mid == message.mid }) {
                 for file in message.files { self.discardPhoto(file) }
                 self.sendingPhotoCount -= message.files.count
                 return
             }
-            var message = message
             // A preceding send may have failed while this turn was already waiting to send.
             message.files.insert(contentsOf: self.failedPhotos, at: 0)
             self.sendingPhotoCount += self.failedPhotos.count

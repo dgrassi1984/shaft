@@ -1277,7 +1277,12 @@ public final class ChatStore {
     public private(set) var showingAll = false
     /// What the composer holds; typing is saved after a short pause.
     public var draft: Draft {
-        didSet { scheduleDraftSave(from: oldValue) }
+        didSet {
+            scheduleDraftSave(from: oldValue)
+            if draft.attachments != oldValue.attachments {
+                scanAddedPhotos(previous: oldValue.attachments)
+            }
+        }
     }
     /// The last action's answer, for the status line (`said`).
     public private(set) var said: String?
@@ -1674,6 +1679,19 @@ public final class ChatStore {
             actionError = .transport(code: (error as NSError).code,
                                      message: "Could not attach \(name): \(error.localizedDescription)")
             return false
+        }
+    }
+
+    private func scanAddedPhotos(previous: [DraftAttachment]) {
+        let known = Set(previous.map(\.id))
+        for attachment in draft.attachments where attachment.photoCodes == nil
+            && attachment.mimeType.hasPrefix("image/") && !known.contains(attachment.id) {
+            let url = draftFiles.fileURL(of: attachment, for: instance, cid: ref.draftKey)
+            Task { [weak self] in
+                let codes = await PhotoCodes.readFile(url)
+                guard let self, let index = draft.attachments.firstIndex(where: { $0.id == attachment.id }) else { return }
+                draft.attachments[index].photoCodes = codes
+            }
         }
     }
 

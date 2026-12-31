@@ -42,6 +42,7 @@ public struct OutgoingFile: Codable, Sendable, Equatable {
     public var name: String
     public var mimeType: String
     public var fileURL: URL
+    public var photoCodes: [PhotoCode]?
 
     public init(name: String, mimeType: String, fileURL: URL) {
         self.name = name
@@ -482,6 +483,18 @@ public final class APIClient: Sendable {
         if !message.quotes.isEmpty {
             let quotes = try Self.encode(message.quotes, path: path)
             form.addField("quotes", String(decoding: quotes, as: UTF8.self))
+        }
+        struct Code: Encodable {
+            let j: Int
+            let type: String
+            let value: String
+            let cut: Bool?
+        }
+        let codes = message.files.enumerated().flatMap { j, file in
+            (file.photoCodes ?? []).map { Code(j: j, type: $0.type, value: $0.value, cut: $0.cut) }
+        }.prefix(32)
+        if !codes.isEmpty {
+            form.addField("codes", String(decoding: try Self.encode(Array(codes), path: path), as: UTF8.self))
         }
         if let looking = message.looking {
             // The chat form accepts only the slide ID and selection. A stored feed context may include a title.

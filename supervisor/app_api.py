@@ -1147,12 +1147,35 @@ def _receipts(req: Request, n: str) -> Response:
     return _json(200, {"ok": True, "recorded": recorded})
 
 
+def _photo_codes(raw: str, indices: dict[int, int]) -> dict[int, list[tuple[str, str, bool]]]:
+    if len(raw) > 400_000:             # 32 entries even if each Unicode character is a JSON surrogate pair
+        raise ValueError("field too long")
+    entries = json.loads(raw)
+    if not isinstance(entries, list) or len(entries) > 32:
+        raise ValueError("expected an array of at most 32 entries")
+    codes = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.keys() - {"cut"} != {"j", "type", "value"}:
+            raise ValueError("expected j, type and value")
+        if type(cut := entry.get("cut", False)) is not bool:
+            raise ValueError("invalid cut")
+        j, kind, value = entry["j"], entry["type"], entry["value"]
+        if type(j) is not int or j not in indices:
+            raise ValueError("invalid file index")
+        if not isinstance(kind, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._+-]{0,39}", kind):
+            raise ValueError("invalid code type")
+        if not isinstance(value, str) or not 1 <= len(value) <= 1000:
+            raise ValueError("invalid code value")
+        codes.setdefault(indices[j], []).append((kind, value, cut))
+    return codes
+
+
 def _send(req: Request, n: str) -> Response:
     """The web's /chat/<n>/send path: web_chat.send (a new reply, or an interjection while one runs), queue (after the
     running reply) or background (its next cycle). The same `mid` again is not sent twice (web_chat)."""
     from . import dictation, manner, receipts, reply_links, surface, voices, web_chat
     try:
-        fields, files = web_chat.parse_multipart(req.headers.get("content-type", ""), req.body)
+        fields, files, indices = web_chat.multipart_parts(req.headers.get("content-type", ""), req.body)
     except web_chat.Refused as e:
         raise Refusal(400, "bad_request", f"The body must be multipart/form-data: {e}") from None
     mid, mode, retry_of = fields.get("mid", ""), fields.get("mode") or "now", fields.get("retry_of", "")
@@ -1186,6 +1209,12 @@ def _send(req: Request, n: str) -> Response:
     login = _login(req)
     target = receipts.reply_target(fields.get("in_reply_to"))
     context = {"looking": fields["looking"]} if "looking" in fields else {}
+    if "codes" in fields:
+        try:
+            if codes := _photo_codes(fields["codes"], indices):
+                context["codes"] = codes
+        except (ValueError, RecursionError):
+            log(f"{n}: ignored malformed photo codes")
     try:
         if mode == "background":
             file, said = web_chat.background(n, login, text, files, mid=mid, cid=fields.get("cid", ""), **context)
