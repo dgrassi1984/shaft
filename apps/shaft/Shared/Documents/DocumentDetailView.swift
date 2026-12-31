@@ -806,6 +806,7 @@ struct DocumentEditor: View {
     private let docs: DocumentsStore
     @Environment(\.dismiss) private var dismiss
     @State private var closing = false
+    @State private var editor = EditorText()
 
     /// `text` is what the server holds, as of `sha` (Edit Markdown from the pop out saves its own text first).
     init(path: String, text: String, sha: String, docs: DocumentsStore) {
@@ -820,6 +821,7 @@ struct DocumentEditor: View {
     var body: some View {
         NavigationStack {
             TextEditor(text: $text)
+                .reached(by: editor)
                 .font(Design.Text.code)
                 .lineSpacing(Design.Text.lineSpacing)
                 .foregroundStyle(Color.textPrimary)
@@ -856,6 +858,7 @@ struct DocumentEditor: View {
                     while !Task.isCancelled {
                         do { try await Task.sleep(for: .seconds(3)) } catch { return }
                         await docs.followDocument(path)
+                        await autosaver.catchUp()       // refused while a letter was being composed
                     }
                 }
                 .onDisappear { Task { [autosaver, text] in autosaver.edited(text); await autosaver.flush() } }
@@ -866,7 +869,7 @@ struct DocumentEditor: View {
 
     private func wire() {
         autosaver.apply = { merged, read in
-            guard text == read else { return false }
+            guard text == read, editor.replace(read, with: merged) ?? true else { return false }
             text = merged
             return true
         }
