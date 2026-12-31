@@ -165,6 +165,13 @@ class PhotoLocationTest(unittest.TestCase):
         self.assertTrue(bad)
         self.assertNotIn(struct.pack("<6I", 12, 1, 34, 1, 56, 1), clean)
         self.assertIn(preview, clean)
+        # The next link can point anywhere in the block, also at the location's own numbers or into IFD0.
+        for link in range(8, len(tiff()) - 2):
+            with self.subTest(link=link):
+                original = tiff()[:34] + struct.pack("<I", link) + tiff()[38:]
+                clean, _ = photo_location._scrub(jpeg(EXIF + original))
+                self.assertNotIn(struct.pack("<6I", 12, 1, 34, 1, 56, 1), clean)
+                self.assertEqual(clean[12:12 + 22][10:], clean_tiff()[10:22])   # the orientation stays
         # A maker's tag whose value lies outside the block, in the place of the orientation.
         original = tiff()[:10] + struct.pack("<HHII", 0x112, 7, 9999, 9999) + tiff()[22:]
         clean, bad = photo_location._scrub(jpeg(EXIF + original))
