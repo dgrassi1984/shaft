@@ -315,6 +315,7 @@ targets:
       - path: macOS/Tabs/TabPane.swift
       - path: macOS/MacTextViews.swift
       - path: Shared/Platform/TextViews.swift
+      - path: Shared/Platform/EditorText.swift
       - path: Shared/Attachments/ItemImport.swift
       - path: Shared/Mail/MailExternalLink.swift
       - path: Shared/Mail/MailMessageHTML.swift
