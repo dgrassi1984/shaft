@@ -86,6 +86,7 @@ def page(markdown: str) -> Page:
         while k < len(marks) and marks[k][0] < at:    # a break before this line says what it is
             if not (marks[k][1] == "p" and kind.startswith("li") and k and marks[k - 1][0] >= at - 2):
                 kind = marks[k][1]
+                titles = titles if kind == "tr" else ()
             k += 1
         first = len(tokens)
         for m in _TOKEN.finditer(line):
@@ -105,14 +106,11 @@ def page(markdown: str) -> Page:
                 over.append((kind, tuple(h[1] for h in heads), lead, *(x[1] for x in items)))
                 items.append((depth, own))
             elif kind in ("table", "tr"):
-                titles = () if kind == "table" else titles
                 over.append((kind, tuple(h[1] for h in heads), lead, titles))
-                titles = titles or own
+                titles = own if kind == "table" else titles
             else:                                     # a line before it that ends no sentence can be its title
                 over.append((kind, tuple(h[1] for h in heads), () if lead[-1:] in ((".",), ("!",), ("?",)) else lead))
                 items, lead = [], own
-            if kind not in ("table", "tr"):
-                titles = ()
             bounds.append((first, len(tokens)))
         at += len(line) + 1
     count = Counter(words)
@@ -513,14 +511,6 @@ def _certain(old: Page, new: Page, marks: list[int], at: Span) -> Span | None:
     return Span("rewritten", a, b)
 
 
-def _heads(p: Page, i: int) -> tuple:
-    """The headings of the section a token is in; a heading is in its own."""
-    if i < 0:
-        return ()
-    k = bisect_right(p.lines, i, key=lambda x: x[0]) - 1
-    return p.over[k][1] + ((tuple(p.words[slice(*p.lines[k])]),) if p.over[k][0][0] == "h" else ())
-
-
 def _under(p: Page, i: int) -> tuple | None:
     k = bisect_right(p.lines, i, key=lambda x: x[0]) - 1
     return p.over[k] if k >= 0 else None
@@ -578,17 +568,15 @@ def _elsewhere(old: Page, new: Page, how: list[Block], at: Span) -> Span | None:
     return Span("near", *best) if share >= ALIKE else None
 
 
-def moved(old: Page, new: Page, anchor: dict, at: Span | None) -> Span | None:
+def moved(old: Page, new: Page, anchor: dict) -> Span | None:
     """The comment's own words back after its place was lost, long enough to be no coincidence and there only once.
-    Unless the old page had them too: then what is left can be another copy. Only in the section they were removed from
-    are they certain."""
+    Unless the old page had them too: then what is left can be another copy. Never certain: they can have come back
+    under another heading or in another row."""
     wanted = _TOKEN.findall(anchor["exact"])
     if _wordy(wanted) < LONG or len(_hits(new.words, wanted)) != 1 or _hits(old.words, wanted):
         return None
     back = find(new, anchor, own=False)
-    if back and not (at and at.how == "removed" and _heads(old, at.a - 1) == _heads(new, back.a)):
-        return back._replace(how="near")
-    return back
+    return back._replace(how="near") if back else None
 
 
 def follow(at: Span | None, pages: list[Page], anchor: dict, diff=compare) -> Span | None:
@@ -609,7 +597,7 @@ def follow(at: Span | None, pages: list[Page], anchor: dict, diff=compare) -> Sp
         # The old words somewhere else are no reason to leave a place already known to be rewritten
         settled = here and (here.how == "same" or here.how == at.how == "rewritten")
         lost = at is None or at.how in ("near", "removed")
-        at = here if settled or not lost else moved(old, new, anchor, at) or here
+        at = here if settled or not lost else moved(old, new, anchor) or here
         if at is None and (again := find(new, anchor, own=False)):
             at = again._replace(how="near")           # its words, but nothing says they are the same passage
     return at if pages[-1].words else None

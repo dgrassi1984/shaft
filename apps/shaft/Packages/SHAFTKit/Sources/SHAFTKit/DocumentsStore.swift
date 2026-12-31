@@ -616,14 +616,16 @@ public enum Anchoring {
             while k < words.count {
                 var word = String(words[k])
                 k += 1
-                if word == "🖼" {
+                if word.hasSuffix("🖼") {
+                    inner += NSRegularExpression.escapedPattern(for: String(word.dropLast()))
                     guard k < words.count else { inner += "🖼?"; break }
-                    guard words[k].starts(with: "image".unicodeScalars) else {
+                    let rest = words[k].dropFirst(5)
+                    guard words[k].starts(with: "image".unicodeScalars), rest.first?.properties.isAlphabetic != true else {
                         inner += "(?:🖼\(space))?"
                         continue
                     }
                     inner += #"(?:(?:🖼\#(space))?image|\x{FFFC}|)"#
-                    word = String(String.UnicodeScalarView(words[k].dropFirst(5)))
+                    word = String(String.UnicodeScalarView(rest))
                     k += 1
                 }
                 inner += NSRegularExpression.escapedPattern(for: word) + (k < words.count ? space : "")
@@ -651,6 +653,7 @@ public enum Anchoring {
             let range = match.range, start = range.location, end = NSMaxRange(range)
             let first = text.character(at: start)
             from = start + ((0xD800...0xDBFF).contains(first) ? 2 : 1)
+            guard range.length > 0 else { continue }          // a picture without words, alone
             let before = min(start, preWindow), after = min(text.length - end, postWindow)
             let fits = (prefix == nil || prefix?.firstMatch(in: rendered,
                 range: NSRange(location: start - before, length: before)) != nil)

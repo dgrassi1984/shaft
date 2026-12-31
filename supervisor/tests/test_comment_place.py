@@ -289,21 +289,24 @@ class FollowTest(Base):
         got = follow("10", first + "|City|Rent|\n" + row, first + "|City|Tax|\n" + row)
         self.assertEqual(got["how"], "near")
         self.assertEqual(follow("10", first + "|City|Rent|\n" + row, first.replace("3", "4") + "|City|Rent|\n" + row)["how"], "same")
+        self.assertEqual(follow("10", first + "| | |\n" + row, first + "|Crop|Beds|\n" + row)["how"], "near")     # none
 
-    def test_words_back_under_another_heading_are_approximate(self):
-        """Bug found in review: they were certain wherever they came back."""
+    def test_words_that_come_back_are_approximate(self):
+        """Bug found in review: they were certain wherever they came back, under another heading or in another row."""
         words = "Pay the rent before the fifth day."
         doc = "# Oslo\n\nOne line here.\n\n{}# Rome\n\nOther line there.\n\n{}"
         full, gone, other = doc.format(words + "\n\n", ""), doc.format("", ""), doc.format("", words + "\n")
         self.assertEqual(follow(words, full, gone)["how"], "removed")
         self.assertEqual(follow(words, full, gone, other)["how"], "near")
-
-    def test_words_back_where_they_were_removed_are_certain(self):
-        words = "Pay the rent before the fifth day."
+        rows = "|City|Note|\n|---|---|\n|Oslo|{0} {2}{1}|\n|Rome|{0} {3}{1}|\n"
+        rows = [rows.format("a" * 32, "b" * 32, *cells) for cells in ((words + " ", ""), ("", ""), ("", words + " "))]
+        self.assertEqual(follow(words, *rows[:2])["how"], "removed")
+        self.assertEqual(follow(words, *rows)["how"], "near")
         text = f"# Oslo\n\nOne line here. {words} And one more.\n\n# Rome\n\nOther line there.\n"
         gone = text.replace(words + " ", "")
         self.assertEqual(follow(words, text, gone)["how"], "removed")
-        self.assertEqual(follow(words, text, gone, text + "\nMore.\n")["how"], "same")
+        back = follow(words, text, gone, text + "\nMore.\n")
+        self.assertEqual((back["how"], back["exact"]), ("near", words))
 
     def test_away_from_its_own_version_a_part_of_a_word_is_nothing(self):
         """Bug found in review: "x" became "tax" with certainty."""
@@ -586,6 +589,53 @@ class StoredTest(Base):
                 self.save(f"Line {n}.\n")
             self.assertEqual(len(history.rows("wisp", "plan.md")), 4)       # never followed: bounded all the same
 
+    def test_versions_stay_while_a_comment_is_behind(self):
+        """Bugs found in review: a version that could not be read once, or a comment made while the others were followed,
+        and the version it needed was dropped."""
+        self.comment()
+        with mock.patch.object(history, "MAX_VERSIONS", 1):
+            with mock.patch.object(comments, "follow_soon"):
+                self.save(DOC.replace(self.EXACT, self.NEW))
+            with mock.patch.object(history, "text", side_effect=OSError("not now")):
+                comments.follow("wisp", "plan.md")
+            self.assertEqual(len(history.rows("wisp", "plan.md")), 2)
+            self.assertEqual(self.shown()["place"]["exact"], self.NEW)
+            self.assertEqual(len(history.rows("wisp", "plan.md")), 1)
+
+    def test_a_late_follower_does_not_take_a_place_back(self):
+        """Bug found in review: one that had read the versions before a save wrote the place for the older of them, and
+        the newer place, whose versions were gone, was lost."""
+        self.comment()
+        self.save(DOC.replace(self.EXACT, self.NEW))
+        self.shown()
+        real, once = comments._store, []
+
+        def store(name, write=False):
+            if not once:                                            # a whole save between this follower's two reads
+                once.append(1)
+                self.save(DOC.replace(self.EXACT, "Water it in the evening."))
+                self.shown()
+            return real(name, write)
+        with mock.patch.object(history, "MAX_VERSIONS", 1), mock.patch.object(comments, "_store", store):
+            comments._follow("wisp", "plan.md")
+        self.assertEqual(self.shown()["place"]["exact"], "Water it in the evening.")
+
+    def test_a_save_does_not_wait_for_the_comments_file(self):
+        """Bug found in review: another process that held it held every save of the instance too."""
+        self.comment()
+        done = threading.Event()
+
+        def save():
+            with mock.patch.object(comments, "FOLLOW_SAVE_S", 0.05):
+                self.save(DOC.replace(self.EXACT, self.NEW))
+            done.set()
+        with comments._store("wisp"):
+            saver = threading.Thread(target=save)
+            saver.start()
+            self.assertTrue(done.wait(10))
+        saver.join(5)
+        self.assertEqual(self.shown()["place"]["exact"], self.NEW)
+
     def test_who_records_a_version_does_not_wait_for_the_comments(self):
         """Bug found in review: the reader that recorded the new version, and every other, waited for the comparison."""
         self.comment()
@@ -642,6 +692,11 @@ class StoredTest(Base):
                     self.assertEqual(comments.shown_place(thread, docs.read("wisp", "plan.md")[1]), {})
                     self.assertEqual(comments._place_said(thread), "")
                 self.assertEqual(self.shown()["place"], good)
+        for a, b in ((1, 100), (-1, 0), (3, 2)):                    # places in no text, or in another
+            with self.subTest(a=a, b=b), comments._store("wisp", True) as store:
+                next(iter(store["threads"].values()))["place"].update(a=a, b=b)
+            self.save(docs.read("wisp", "plan.md")[0] + "\nMore.\n")
+            self.assertEqual(self.shown()["place"]["exact"], self.NEW)
 
     def test_a_page_does_not_wait_for_a_long_history(self):
         """Bug found in review: old comments went through every version while their document opened."""

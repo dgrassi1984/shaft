@@ -702,7 +702,10 @@ def _followed(thread: dict, rows: list[dict], page, diff) -> dict:
         first = None      # its own version came back since, or it was drawn otherwise by a former release
     known = first is not None
     if known and old["how"]:
-        at = comment_place.Span(old["how"], old["a"], old["b"])
+        at, then = comment_place.Span(old["how"], old["a"], old["b"]), page(rows[first]["sha"])
+        if not 0 <= at.a <= at.b <= len(then.tokens) or \
+                comment_place.shown(then, at, anchor)["exact"] != old["exact"]:
+            at, first, known = None, None, False      # damaged: worked out again
     if not known:
         if made is not None:
             first, at = made, comment_place.find(page(rows[made]["sha"]), anchor)
@@ -752,8 +755,16 @@ def _digest(page) -> str:
 
 def placed(name: str, doc: str) -> bool:
     """Whether a document has comments on a passage."""
-    with _store(name) as store:
-        return any(t["doc"] == doc and t.get("anchor") for t in store["threads"].values())
+    return bool(_anchored(name, doc))
+
+
+def _anchored(name: str, doc: str) -> list[dict]:
+    """The threads on a passage of a document. Without the lock, since a save asks: the file is replaced whole."""
+    try:
+        store = json.loads(_path(name).read_text())
+    except FileNotFoundError:
+        return []
+    return [t for t in store["threads"].values() if t["doc"] == doc and t.get("anchor")]
 
 
 def follow(name: str, doc: str) -> None:
@@ -761,14 +772,15 @@ def follow(name: str, doc: str) -> None:
     versions doc_history kept for this can go."""
     from . import doc_history
     for _ in range(3):                                # again when a save and a reader followed at the same moment
-        rows = doc_history.rows(name, _rel(doc))
-        if _follow(name, doc, rows):
-            if rows and rows[-1]["sha"] != "none":
-                doc_history.trim(name, _rel(doc), rows[-1]["id"])
-            return
+        if _follow(name, doc):
+            break
+    rows = doc_history.rows(name, _rel(doc))
+    # Not while one is behind: its versions could not be read this time, or it was made in the meantime
+    if rows and rows[-1]["sha"] != "none" and all(_at(_stored(t), rows[-1]) for t in _anchored(name, _rel(doc))):
+        doc_history.trim(name, _rel(doc), rows[-1]["id"])
 
 
-def _follow(name: str, doc: str, rows: list[dict]) -> bool:
+def _follow(name: str, doc: str) -> bool:
     """False when another follower wrote some of the places meanwhile, perhaps for an older version."""
     from . import doc_history
     doc = _rel(doc)
@@ -778,6 +790,7 @@ def _follow(name: str, doc: str, rows: list[dict]) -> bool:
         items = {tid: t for tid, t in store["threads"].items() if t["doc"] == doc and t.get("anchor")}
     if not items:
         return True
+    rows = doc_history.rows(name, doc)                # after the places, or a newer one could be taken back to these
     if rows and rows[-1]["sha"] == "none":            # deleted: the copy tells no place in it
         sync_copy(name, doc)
         return True

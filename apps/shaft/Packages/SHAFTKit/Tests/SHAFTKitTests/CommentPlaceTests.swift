@@ -76,6 +76,14 @@ struct CommentPlaceTests {
             #expect((rendered as NSString).substring(with: found.range) == words)
             #expect(found.range.location == (rendered as NSString).range(of: words).location, "\(source)")
         }
+        // A picture without words is no text to mark, and a word is not taken for one
+        for (exact, source) in [("🖼 image", "X"), ("🖼 images", "s"), ("🖼 image", "![](url) X")] {
+            item.place = .found(CommentPlace(how: "same", exact: exact, prefix: "", suffix: "", start: 0))
+            let found = Anchoring.locate(item, in: RenderedText.plain(source))
+            #expect(found == nil || found?.range.length == 1 && source.hasPrefix("!"), "\(source)")
+        }
+        item.place = .found(CommentPlace(how: "same", exact: "red", prefix: "\nleft🖼 cat ", suffix: "", start: 0))
+        #expect(try #require(Anchoring.locate(item, in: RenderedText.plain("left![cat](url) red\n\nother red"))).loose == false)
         // Drawn as in the server's text somewhere else, both fit: the page says approximate
         item.place = .found(CommentPlace(how: "same", exact: "red fox", prefix: "\nleft 🖼 cat ", suffix: " " + tail, start: 12))
         let two = RenderedText.plain("left ![cat](url) red fox \(tail)\n\nother left 🖼 cat red  fox \(tail)")
