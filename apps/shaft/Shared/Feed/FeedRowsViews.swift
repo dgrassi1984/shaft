@@ -165,6 +165,10 @@ struct QueuedRow: View {
         ChipColumn {
             VStack(alignment: .trailing, spacing: Design.Space.s4) {
                 VStack(alignment: .leading, spacing: Design.Space.inTurn) {
+                    if let page = message.page {
+                        Text("Written by the page “\(page.title)”", tableName: "PageMessage")
+                            .font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
+                    }
                     if showsEditor {
                         WaitingMessageEditor(text: message.text, hasAttachments: !message.attachments.isEmpty) {
                             await screen.chat.requeue(message.mid, $0)
@@ -188,11 +192,13 @@ struct QueuedRow: View {
                         Text("for \(model.name)").font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
                     }
                     if !archived && !showsEditor {
-                        Button { editing = true } label: {
-                            Text("Edit").font(Design.Text.pill).foregroundStyle(Color.brand).quietHitArea()
+                        if message.page == nil {
+                            Button { editing = true } label: {
+                                Text("Edit").font(Design.Text.pill).foregroundStyle(Color.brand).quietHitArea()
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Edit the queued message")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Edit the queued message")
                         Button { Task { await screen.chat.unqueue(message.mid) } } label: {
                             Text("Cancel").font(Design.Text.pill).foregroundStyle(Color.brand).quietHitArea()
                         }

@@ -6,7 +6,7 @@ enum UXRequest {
     // Literal path components used by APIClient and its route extensions.
     private static let words = Set("""
     accept access allow answer apple-reminders approvals approve artifacts assign audio autonomy away block browser calendar
-    calendars cancel card changelog chat chat-models chats check chunk clear clients clip comment commitments confirm contacts
+    calendars cancel card changelog chat chat-models chats check chunk clear clients clip close comment commitments confirm contacts
     complete context cowork create cycles decline decision decision-edit decision-remove deck delete dismiss doc docs document documents
     drives drop edit end favorite feedback feed file finish forget from google groups heard heartbeat hello ignore
     image instance instances instructions invite key keys labels latest link local location log login mail-draft mailbox
@@ -16,14 +16,14 @@ enum UXRequest {
     remove reopen replaced-remove report reprocess requeue restart restore resume save scheduler screen secret secrets seen send server snooze
     service services settings setup share signal sort source source-remove speakers speech state status stop stream suggest
     suggestion supervisor telegram thread threads topics transcribe transcript.md transcript.txt unblock uncycle unpair unqueue
-    unread upcoming update upload urgent-alerts usage usual version versions voice voices waiting warm widgets word work work-group
+    unread upcoming update upload urgent-alerts usage usual version versions voice voices waiting waits warm widgets word work work-group
     """.split(whereSeparator: \.isWhitespace))
 
     // These routes take identifiers even when one happens to spell a route word.
     private static let identifierAfter: Set<Substring> = [
         "access", "artifacts", "calendar", "chat-models", "chats", "commitments", "docs", "feedback", "from",
         "google", "keys", "map", "messengers", "notes", "orders", "plan", "receipts", "settings", "usage", "voice",
-        "work-group",
+        "waits", "work-group",
     ]
 
     static func event(method: String, path: String, ms: Int, status: Int?, bytes: Int)

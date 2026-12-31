@@ -802,7 +802,7 @@ def serve(poll_s: int = 30) -> int:
     from .browser import startup_note
     if (note := startup_note()):
         log(note)
-    from . import notices
+    from . import notices, photo_originals
     delivery = notices.Delivery()
     children: dict[str, tuple[subprocess.Popen, float]] = {}
     requests: dict[str, str] = {}                 # an update child -> the request it was started for
@@ -813,7 +813,7 @@ def serve(poll_s: int = 30) -> int:
     drain: dict | None = None   # the drain-restart under way (drain_tick)
     _scheduler_heartbeat(first=True)
     broker_log = SUP_DIR / "broker.log"
-    rotate_after = model_log_after = 0.0
+    rotate_after = model_log_after = photos_after = 0.0
     while True:
         _scheduler_heartbeat()
         if time.monotonic() >= rotate_after:
@@ -837,6 +837,13 @@ def serve(poll_s: int = 30) -> int:
             except Exception as e:
                 with contextlib.suppress(OSError):
                     log(f"scheduler: the model server's log was not rotated: {e}")
+        if time.monotonic() >= photos_after:
+            photos_after = time.monotonic() + 3600    # prune_daily does one pass a day
+            try:
+                photo_originals.prune_daily()
+            except Exception as e:
+                with contextlib.suppress(OSError):
+                    log(f"scheduler: photo original retention failed: {e}")
         for job, (proc, started) in list(children.items()):
             if proc.poll() is not None and job == "gate warm":      # it says how it ended itself (warm_ended)
                 warm_ended(warm, proc.returncode, time.monotonic() - started)

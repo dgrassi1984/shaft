@@ -352,11 +352,46 @@ public struct WorkRow: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// Something an instance is waiting for from someone else.
+public struct WorkWait: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var what: String
+    public var source: String
+    public var person: String
+    public var since: Date?
+    public var due: Date
+    public var cid: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, what, source, person, since, due, cid
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        guard let id = WorkDecoding.optionalString(in: container, forKey: .id),
+              let what = WorkDecoding.optionalString(in: container, forKey: .what),
+              let source = WorkDecoding.optionalString(in: container, forKey: .source),
+              let due = WorkDecoding.date(in: container, forKey: .due) else {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Malformed wait")
+            )
+        }
+        self.id = id
+        self.what = what
+        self.source = source
+        self.due = due
+        person = WorkDecoding.string(in: container, forKey: .person)
+        since = WorkDecoding.date(in: container, forKey: .since)
+        cid = WorkDecoding.optionalString(in: container, forKey: .cid)
+    }
+}
+
 /// Top-level payload of `GET /app/v1/work/<instance>`.
 public struct InstanceWork: Codable, Sendable, Equatable {
     public var now: WorkNow?
     public var lastCycle: Date?
     public var works: [WorkRow]
+    public var waits: [WorkWait] = []
     public var upkeep: WorkUpkeep
     public var unfiled: Int
     public var error: String
@@ -372,7 +407,7 @@ public struct InstanceWork: Codable, Sendable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case now, works, upkeep, unfiled, error, lastCycle
+        case now, works, waits, upkeep, unfiled, error, lastCycle
     }
 
     public init(from decoder: any Decoder) throws {
@@ -380,6 +415,12 @@ public struct InstanceWork: Codable, Sendable, Equatable {
         now = try? container.decodeIfPresent(WorkNow.self, forKey: .now)
         lastCycle = WorkDecoding.date(in: container, forKey: .lastCycle)
         works = (try? container.decodeIfPresent([WorkRow].self, forKey: .works)) ?? []
+        if var rows = try? container.nestedUnkeyedContainer(forKey: .waits) {
+            while !rows.isAtEnd {
+                let decoder = try rows.superDecoder()
+                if let wait = try? WorkWait(from: decoder) { waits.append(wait) }
+            }
+        }
         upkeep = (try? container.decodeIfPresent(WorkUpkeep.self, forKey: .upkeep)) ?? WorkUpkeep()
         unfiled = (try? container.decodeIfPresent(Int.self, forKey: .unfiled)) ?? 0
         error = WorkDecoding.string(in: container, forKey: .error)
@@ -611,6 +652,11 @@ extension APIClient {
         return try await conditionalGet("/app/v1/work/\(instance)", etag: etag, query: query, caching: !all)
     }
 
+    /// `POST /app/v1/waits/<instance>/close`.
+    public func closeWait(_ instance: String, id: String) async throws -> OkResponse {
+        try await post("/app/v1/waits/\(instance)/close", json: ["id": id])
+    }
+
     /// `GET /app/v1/work/<instance>/<id>`.
     public func workDetail(_ instance: String, id: String,
                            etag: String? = nil) async throws -> Conditional<WorkDetail> {
@@ -752,10 +798,20 @@ public struct WorkUpkeepItem: Identifiable, Equatable, Sendable {
     }
 }
 
+/// A wait paired with its instance for the Work screen.
+public struct WorkWaitItem: Identifiable, Equatable, Sendable {
+    public var instance: String
+    public var wait: WorkWait
+
+    public var key: WorkKey { WorkKey(instance: instance, id: wait.id) }
+    public var id: String { key.rawID }
+}
+
 /// The ordered Work sections with expandable previews.
 public enum WorkSectionKind: String, CaseIterable, Hashable, Sendable {
     case waiting
     case meetings
+    case waits
     case inProgress
     case stuck
     case open
@@ -788,6 +844,7 @@ public enum WorkWaitingRow: Identifiable, Equatable, Sendable {
 public struct WorkSections: Equatable, Sendable {
     public var waiting: [WorkWaitingRow]
     public var meetings: [WorkWaitingRow]
+    public var waits: [WorkWaitItem]
     /// Live cycles displayed separately from their work, including cycles on waiting works.
     public var liveUnfiled: [WorkLiveItem]
     /// Live or working work rows.
@@ -815,7 +872,7 @@ public struct WorkSections: Equatable, Sendable {
     public var stuckCount: Int { stuckWorks.count + failingRoutines.count }
 
     public var isEmpty: Bool {
-        waiting.isEmpty && meetings.isEmpty && liveUnfiled.isEmpty && inProgress.isEmpty && stuckWorks.isEmpty
+        waiting.isEmpty && meetings.isEmpty && waits.isEmpty && liveUnfiled.isEmpty && inProgress.isEmpty && stuckWorks.isEmpty
             && failingRoutines.isEmpty && open.isEmpty && scheduled.isEmpty && delivered.isEmpty
             && fallbackPromises.isEmpty && ownPromises.isEmpty && routines.isEmpty && upkeepCount == 0
     }
@@ -858,6 +915,25 @@ public enum WorkPage {
     public static func sections(
         works: [WorkEntry],
         waiting: [WaitingItem],
+        live: [WorkLiveItem],
+        routines: [WorkJobItem],
+        fallbackPromises: [WorkPromiseItem],
+        ownPromises: [WorkPromiseItem],
+        upkeep: [WorkUpkeepItem],
+        upkeepCount: Int,
+        instance: String?,
+        query: String,
+        now: Date = Date()
+    ) -> WorkSections {
+        sections(works: works, waiting: waiting, waits: [], live: live, routines: routines,
+                 fallbackPromises: fallbackPromises, ownPromises: ownPromises, upkeep: upkeep,
+                 upkeepCount: upkeepCount, instance: instance, query: query, now: now)
+    }
+
+    public static func sections(
+        works: [WorkEntry],
+        waiting: [WaitingItem],
+        waits: [WorkWaitItem],
         live: [WorkLiveItem],
         routines: [WorkJobItem],
         fallbackPromises: [WorkPromiseItem],
@@ -1001,9 +1077,14 @@ public enum WorkPage {
         }
         let shownUpkeepCount = (instance == nil && trimmed.isEmpty) ? upkeepCount : filteredUpkeep.count
 
+        let filteredWaits = waits.filter {
+            keepsInstance($0.instance) && matches([$0.wait.what, $0.wait.person])
+        }.sorted { $0.wait.due < $1.wait.due }
+
         var sections = WorkSections(
             waiting: filteredWaitingItems + unmatchedWaiting.map(WorkWaitingRow.work),
             meetings: filteredMeetings,
+            waits: filteredWaits,
             liveUnfiled: filteredLive,
             inProgress: inProgress,
             stuckWorks: stuck,
@@ -1121,6 +1202,8 @@ public final class WorkStore {
     @ObservationIgnored private var detailETag: String?
     @ObservationIgnored private var waitingMutations = 0
     @ObservationIgnored private var waitingGeneration = 0
+    @ObservationIgnored private var waitMutations: [String: Int] = [:]
+    @ObservationIgnored private var waitGenerations: [String: Int] = [:]
     @ObservationIgnored private var commitmentsETags: [String: String] = [:]
     @ObservationIgnored private var commitmentsFetched: [String: Date] = [:]
     @ObservationIgnored private var commitmentsGenerations: [String: Int] = [:]
@@ -1185,9 +1268,13 @@ public final class WorkStore {
     }
 
     public func sections(instance: String?, query: String, now: Date = Date()) -> WorkSections {
-        WorkPage.sections(
+        let waits = lastInstances.flatMap { name in
+            (lastWorkByInstance[name]?.waits ?? []).map { WorkWaitItem(instance: name, wait: $0) }
+        }
+        return WorkPage.sections(
             works: works,
             waiting: waiting,
+            waits: waits,
             live: live,
             routines: routines,
             fallbackPromises: fallbackPromises,
@@ -1246,6 +1333,7 @@ public final class WorkStore {
         let client = client
         let currentWaitingETag = waitingETag
         let currentWorkETags = workETags
+        let currentWaitGenerations = waitGenerations
         let waitingGen = waitingGeneration
         let refreshDetailKey = detailKey
         async let detailRefresh: Void = refreshOpenDetail(refreshDetailKey)
@@ -1311,7 +1399,9 @@ public final class WorkStore {
                         }
                         if waitingError == nil { waitingAnswered = true }
                     case .work(let name, let result):
-                        guard generation == requestGen else { continue }
+                        // The work page may still contain a wait whose close overlaps this read.
+                        guard generation == requestGen, waitMutations[name, default: 0] == 0,
+                              currentWaitGenerations[name] == waitGenerations[name] else { continue }
                         switch result {
                         case .success(.value(let page, let tag)):
                             fallbackInstances.remove(name)
@@ -1416,7 +1506,7 @@ public final class WorkStore {
                     waiting = value.items
                     waitingETag = tag
                 case .work(let name, let value, let tag):
-                    guard lastInstances.contains(name) else { continue }
+                    guard lastInstances.contains(name), waitGenerations[name] == nil else { continue }
                     lastWorkByInstance[name] = value
                     workETags[name] = tag
                 case .commitments(let name, let value, let tag):
@@ -1741,6 +1831,33 @@ public final class WorkStore {
     }
 
     // MARK: - Waiting Actions
+
+    @discardableResult
+    public func closeWait(_ key: WorkKey) async -> Bool {
+        let name = key.instance
+        guard let wait = lastWorkByInstance[name]?.waits.first(where: { $0.id == key.id }) else { return false }
+        lastWorkByInstance[name]?.waits.removeAll { $0.id == key.id }
+        waitMutations[name, default: 0] += 1
+        waitGenerations[name, default: 0] += 1
+        workETags[name] = nil
+
+        var failure: String?
+        do {
+            _ = try await client.closeWait(name, id: key.id)
+        } catch {
+            let api = APIError.from(error)
+            if api?.status != 404 && api?.status != 409 {
+                failure = api?.message ?? error.localizedDescription
+                lastWorkByInstance[name]?.waits.append(wait)
+                actionError = failure
+            }
+        }
+        waitMutations[name, default: 0] -= 1
+        waitGenerations[name, default: 0] += 1
+        workETags[name] = nil
+        if failure == nil { await refresh(instances: lastInstances) }
+        return failure == nil
+    }
 
     @discardableResult
     public func ignoreWaiting(_ request: WaitingIgnoreRequest) async -> Bool {

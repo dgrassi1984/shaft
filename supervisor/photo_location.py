@@ -7,7 +7,7 @@ import zlib
 from bisect import bisect_right
 from xml.parsers import expat
 
-from . import vision
+from . import core, vision
 
 _EXIF = b"Exif\0\0"
 _XMP = b"http://ns.adobe.com/xap/1.0/\0"
@@ -97,6 +97,7 @@ def _tiff(data, out, start, end, budget, depth=0):
 
     _require(number("H", start + 2) == 42)
     pending = [number("I", start + 4)]
+    embedded = start > 0 or end < len(data)   # in a photo of another format, not a TIFF file with its own pixels
     directories = {}
     protected = []
     targets = []
@@ -151,16 +152,26 @@ def _tiff(data, out, start, end, budget, depth=0):
         except ValueError:
             # In a TIFF file the pixels sit beside the metadata, so every range must be known before anything is erased.
             # In a photo's Exif only the small preview does: clean what can be read.
-            _require(start > 0 or end < len(data))
+            _require(embedded)
             bad = True
 
     image_ranges = sorted(directories.values())
-    _require(all(left[1] <= right[0] for left, right in zip(image_ranges, image_ranges[1:])))
     protected = _merged(protected)
     seen = set()
     erase = []
     metadata = []
     protected_data = _merged(protected + image_ranges)
+    if embedded:
+        # A broken preview link can claim the location's own bytes, so only the main directory is kept from the erasing,
+        # and a directory that runs into it is left alone.
+        main = next(iter(directories.values()), (0, 0))
+        protected = []
+        protected_data = [main]
+        bad |= any(lo < main[1] and main[0] < hi for lo, hi in directories.values() if (lo, hi) != main)
+        targets = [(head, tail) for head, tail in targets
+                   if (head, tail + 4) == main or tail + 4 <= main[0] or main[1] <= head]
+    else:
+        _require(all(left[1] <= right[0] for left, right in zip(image_ranges, image_ranges[1:])))
     for head, tail in targets:
         if _overlaps(protected, head, tail + 4):
             bad = True
@@ -1111,6 +1122,10 @@ def _scrub(data: bytes) -> tuple[bytes, bool]:
     return bytes(photo.out), photo.bad
 
 
-def without_location(data: bytes) -> bytes:
-    """Blank location metadata where readable, preserving the original file length."""
-    return _scrub(data)[0]
+def without_location(data: bytes, name: str = "") -> bytes:
+    """Blank location metadata where readable, preserving the original file length. The log names a photo (`name`) that
+    could not be read in full."""
+    data, unreadable = _scrub(data)
+    if unreadable and name:
+        core.log(f"Could not read all photo metadata: {name}")
+    return data

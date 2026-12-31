@@ -45,7 +45,7 @@ class ReviewModulesTest(unittest.TestCase):
         with mock.patch.object(orders, "corrections", return_value=[]):
             self.assertIn("recorded by ember from what you said", str(web_config.orders_panel("ember")))
         b = object.__new__(broker.Broker)
-        b.name = "ember"
+        b.name, b.talk_id = "ember", ""
         with mock.patch.object(b, "_order_source", return_value="conversation"):
             result = b._record_order("KEEP NOTES SHORT.", "conversation")
         self.assertIn("already standing order o1", result)

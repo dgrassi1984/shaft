@@ -19,6 +19,13 @@ public enum SharedImage {
         return jpeg(source)
     }
 
+    /// Keep the camera's JPEG bytes and their orientation metadata.
+    public static func cameraJPEG(_ data: Data) -> Data? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let identifier = CGImageSourceGetType(source), let type = UTType(identifier as String) else { return nil }
+        return type.conforms(to: .jpeg) ? data : renderJPEG(source)
+    }
+
     private static func needsConversion(_ type: UTType) -> Bool {
         type.conforms(to: .image) && ![UTType.jpeg, .png, .gif, .webP].contains { type.conforms(to: $0) }
     }
@@ -27,6 +34,10 @@ public enum SharedImage {
         // A provider can advertise a generic image type even for a web picture.
         guard let identifier = CGImageSourceGetType(source), let type = UTType(identifier as String),
               needsConversion(type) else { return nil }
+        return renderJPEG(source)
+    }
+
+    private static func renderJPEG(_ source: CGImageSource) -> Data? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,

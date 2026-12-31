@@ -180,6 +180,9 @@ private struct ReactionPills: View {
 struct UserItemView: View {
     let turn: UserItem
     @Environment(ChatScreenModel.self) private var screen
+    #if os(macOS)
+    @Environment(\.openWindow) private var openWindow
+    #endif
     @State private var hovering = false
     private var spoken: Bool { turn.via == "voice" }
 
@@ -192,6 +195,23 @@ struct UserItemView: View {
                             Label(context.turnLabel, systemImage: "rectangle.on.rectangle")
                                 .font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
                         }
+                    }
+                    if let page = turn.page {
+                        Button {
+                            #if os(macOS)
+                            screen.openClickedTarget(ArtifactTarget.of(page.slug), using: openWindow)
+                            #else
+                            screen.openArtifact(page.slug)
+                            #endif
+                        } label: {
+                            Label {
+                                Text("Written by the page “\(page.title)”", tableName: "PageMessage")
+                            } icon: {
+                                Image(systemName: "doc.richtext")
+                            }
+                            .font(Design.Text.metadata).foregroundStyle(Color.textSecondary)
+                        }
+                        .buttonStyle(.plain)
                     }
                     if !turn.text.isEmpty { MessageOperatorText(text: turn.text) }
                     AttachmentsView(attachments: turn.attachments, instance: screen.instance, ts: turn.ts, message: turn.key)
