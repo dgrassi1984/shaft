@@ -1,6 +1,7 @@
 """File requests through the broker, the paired app API and the web feed."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -15,8 +16,8 @@ from email.message import EmailMessage
 from pathlib import Path
 from unittest import mock
 
-from supervisor import broker, core, file_card, mail, mail_card, messages, outbox, pdfmarks, questions, telegram, waiting
-from supervisor import web_alerts, web_chat, web_views
+from supervisor import app_api, broker, core, file_card, mail, mail_card, messages, outbox, pdfmarks, questions
+from supervisor import telegram, waiting, web_alerts, web_chat, web_views
 from supervisor.tests import test_app_api, test_pdfmarks
 
 PDF, PNG = test_pdfmarks.PDF, test_pdfmarks.PNG
@@ -224,6 +225,50 @@ class FileCardTest(test_app_api.AppTest):
         self.assertEqual(len(web_chat.from_chat("wisp")["turns"]), 1)
         self.assertEqual(self.item()["file_request"]["state"], "returned")
 
+    def test_main_settles_a_return_cut_short_by_a_crash(self):
+        """Main has its own route: the card stayed open there until another thread was looked at."""
+        self.propose()
+        with mock.patch.object(file_card, "settle", side_effect=OSError("example")), contextlib.suppress(OSError):
+            self.marked()
+        self.assertEqual(outbox.get("wisp", self.draft["id"])["state"], "pending")
+        self.get("/app/v1/from/wisp")
+        self.assertEqual(outbox.get("wisp", self.draft["id"])["state"], "returned")
+        self.assertIn(self.file, questions.answers())
+
+    def test_a_crash_after_the_state_was_saved_still_takes_the_question_away(self):
+        """The state was final, the question was still among what waits for the operator."""
+        for answer in (self.marked, self.decline):
+            with self.subTest(answer=answer.__name__):
+                self.propose()
+                box = self.boxed()
+                with mock.patch.object(app_api, "_finish_answer", side_effect=OSError("example")), \
+                        contextlib.suppress(OSError):
+                    answer(mid=f"cut-{len(self.cards)}")
+                self.assertIn(outbox.get("wisp", self.draft["id"])["state"], ("returned", "declined"))
+                self.assertTrue(box.exists())
+                self.assertFalse(self.item()["open"])
+                self.assertFalse(box.exists())
+                self.assertIn(self.file, questions.answers())
+                with mock.patch.object(questions, "lock", side_effect=AssertionError("settled twice")):
+                    self.item()
+
+    def test_a_replaced_request_leaves_the_inbox_after_a_crash(self):
+        self.propose()
+        box = self.boxed()
+        outbox.update("wisp", self.draft["id"], state="withdrawn")
+        self.item()
+        self.assertFalse(box.exists())
+
+    def test_a_return_that_never_left_is_dropped_once(self):
+        """Its attempt stayed, and every look at a chat took the answers' lock again."""
+        self.propose()
+        outbox.update("wisp", self.draft["id"], return_attempt={"mid": "return-0"})
+        self.assertTrue(self.item()["open"])
+        self.assertIsNone(outbox.get("wisp", self.draft["id"])["return_attempt"])
+        with mock.patch.object(questions, "lock", side_effect=AssertionError("settled twice")):
+            self.item()
+        self.assertEqual(self.marked().status, 200)
+
     def test_cancelling_a_queued_return_does_not_bring_back_a_replaced_request(self):
         first = self.propose()
         cid = self.queued_return()
@@ -285,10 +330,10 @@ class FileCardTest(test_app_api.AppTest):
         other = self.file
         first = self.propose()
         old, url = self.file, self.url
-        with mock.patch.object(messages, "_archive") as archive:
-            new = self.propose()
-        archive.assert_called_once()
-        self.assertEqual(archive.call_args.args[0].name, old)
+        box = self.boxed()
+        new = self.propose()
+        self.assertFalse(box.exists())
+        self.assertTrue((messages.OPERATOR_INBOX / "read" / old).exists())
         self.assertEqual(outbox.get("wisp", first["id"])["state"], "withdrawn")
         self.assertEqual(outbox.get("wisp", new["id"])["state"], "pending")
         self.assertEqual(outbox.of_card("wisp", other)["state"], "pending")
