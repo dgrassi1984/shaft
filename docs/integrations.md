@@ -1113,13 +1113,18 @@ Their cycles pick up that work.
 Use `reminder_on_arrival` for the next arrival, `reminder_on_leaving` for a departure, or `reminder_in_car` for
 the next car connection. Each waits without a due time and fires once. Only the instance that set it receives the
 note, and it fires only while that instance's location switch is on. With `for_operator` false, it wakes the
-instance with its own note. The instance may set one on its own and tell the operator when it helps.
+instance with its own note. The instance may set one on its own and tell the operator when it helps. Its own notes
+wake it at most once in 30 minutes for the same place or the car, and 10 times in 24 hours. Past that, a note waits for
+the next time. The operator's reminders have no such limit.
+
+If its location switch is turned off after a reminder fired and before the instance was told, it is not told. While the
+switch is off, `reminder_list` shows neither the place nor when he was there. Waiting reminders count again once it is on.
 
 For a place, give the circle's centre and a radius from 100 to 5000 metres (default 200). Use the operator's last
 reported coordinates for “here.” An arrival uses an inside iPhone fix with accuracy at most twice the radius. If he
 is already there, it waits until he leaves and comes back. A departure waits for the iPhone to show he was there,
 then uses a nearby exit report or a fix whose uncertainty lies entirely outside the circle. A visit that began and
-ended after the reminder was set counts on its own. Fixes up to 30 minutes
+ended after the reminder was set counts on its own. Leaving a small circle does not leave a larger one around it. Fixes up to 30 minutes
 old can trigger these reminders.
 
 The iPhone watches the nearest 20 waiting circles while **Settings › Location › Share my location** is on with
@@ -1129,7 +1134,9 @@ place reminder. The instance should tell the operator how to restore background 
 The Mac setup wizard offers **Reminders** and **Your location** in its Access step.
 
 A car reminder uses an iPhone connection reported within ten minutes. A Shortcuts automation reports it, so it
-works with SHAFT closed. If SHAFT has never seen one, the instance
+works with SHAFT closed. Without a network, the iPhone sends it again when it next can within ten minutes, then drops
+it. Several reminders fired by one connection make one notification. SHAFT keeps the last connection for 24 hours, only
+while an instance has location access. If it has seen none in that time and the instance does not know it works, it
 should tell the operator to set up **Settings › Location › In the car** in SHAFT on the iPhone. When he is in the
 car, use `send_message` to send a short notification that reads aloud well. Do not start a conversation or include
 links or tables.

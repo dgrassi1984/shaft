@@ -201,6 +201,25 @@ struct RemindersTests {
         #expect(NotificationContent.reminderAt(from: content.userInfo) == "2026-11-30T11:29:00+01:00")
     }
 
+    /// One car connection can fire several reminders: one notification tells them all. Its Done would finish only the
+    /// first, so it has no buttons, and CarPlay may still read it.
+    @Test func aPushForSeveralRemindersHasNoButtonsAndOpensReminders() throws {
+        let id = "r-20261231-0123abcd"
+        let json = """
+            {"badge":0,"events":[{"title":"2 reminders","body":"wisp: Bring a bag. wisp: Call","tag":"t",
+             "url":"/reminders?reminder=\(id)","instance":null,"cid":null,"reminder":"\(id)","reminder_at":null,
+             "grouped":true}]}
+            """
+        let latest = try SHAFTJSON.decoder().decode(PushLatest.self, from: Data(json.utf8))
+        let filled = try #require(NotificationContent.choose(latest, instance: nil, reminder: id))
+        let content = UNMutableNotificationContent()
+        filled.apply(to: content)
+        #expect(content.body == "wisp: Bring a bag. wisp: Call")
+        #expect(content.categoryIdentifier == NotificationContent.messageCategory)
+        #expect(content.categoryIdentifier != ReminderNotification.category)
+        #expect(NotificationContent.reminder(from: content.userInfo) == id)
+    }
+
     @Test func aPickedTimeKeepsTheDevicesOffset() throws {
         let date = Date(timeIntervalSince1970: 1_800_000_000)
         let action = ReminderAction(expectRev: 3, until: date)

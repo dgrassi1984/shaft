@@ -3045,6 +3045,9 @@ def _report_location_car(req: Request) -> Response:
         location.set_car(data["at"], who.removeprefix("app "))
     except location.Refused as e:
         raise Refusal(400, "bad_request", str(e)) from None
+    except (OSError, RuntimeError, ValueError) as e:   # the phone sends it again
+        log(f"location: car reminders not checked: {type(e).__name__}")
+        raise Refusal(503, "unavailable", "The reminders could not be read. Try again.") from None
     return _location(req)
 
 

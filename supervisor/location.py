@@ -9,7 +9,9 @@ a report came from the Mac, which may sit at home while he is out. One superviso
 /app/v1/location) or runs `shaft location forget`.
 
 Reports can fire arrival and departure reminders. Car connections can fire car reminders.
-The latest iPhone background-sharing status and car connection are stored separately from location fixes.
+The latest iPhone background-sharing status and car connection are stored separately from location fixes. The
+connection is kept only while an instance may see his location, for CAR_KEPT. A deletion leaves its time behind, and
+nothing that happened before it is kept or acted on, whenever it arrives.
 
 An instance sees it only while the operator's switch for it is on (core.location_enabled, `shaft location <n> on`, the
 apps' Access settings), and only as context: the broker's GET /location (not a tool, it costs no call) answers `text()`,
@@ -35,6 +37,7 @@ PLACE_CHARS = 200
 DEVICE_CHARS = 80
 MAX_ROWS = 5000
 AHEAD = timedelta(minutes=5)      # a phone's clock a little ahead is accepted; a report from the future is not
+CAR_KEPT = timedelta(hours=24)
 EARLIER = timedelta(hours=12)     # the places before the last one an instance is shown
 EARLIER_ROWS = 3
 
@@ -66,10 +69,23 @@ def _locked():
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        for prefix in (".history-", ".background-", ".car-"):
+        for prefix in (".history-", ".background-", ".car-", ".forgotten-"):
             for stale in folder.glob(prefix + "*"):
                 stale.unlink(missing_ok=True)
+        if (folder / "car.json").exists() and car() is None:   # expired, or unreadable
+            (folder / "car.json").unlink(missing_ok=True)
         yield folder
+
+
+def _forgotten(at: datetime) -> bool:
+    """It happened before his last deletion: a report the phone sent late must not bring any of it back."""
+    try:
+        return at <= _instant(json.loads((_dir() / "forgotten.json").read_text())["at"])
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        core.log(f"location: time of the last deletion unreadable: {type(e).__name__}")
+        return False
 
 
 def _write(path, data: dict) -> None:
@@ -196,6 +212,9 @@ def record(data, device: str, platform: str = "") -> dict:
     row.update(received_at=now.isoformat(timespec="microseconds"), device=str(device or "")[:DEVICE_CHARS],
                source="mac" if platform == "macos" else "iphone")
     with _store(write=True) as rows:
+        if _forgotten(_instant(row["at"])):
+            core.log("location: a report from before the deletion was dropped")
+            return row
         rows.append(row)
     core.log(f"location: {row['kind']} report from {row['device'] or 'a device'}")   # never the place or coordinates
     from . import reminders
@@ -207,8 +226,8 @@ def record(data, device: str, platform: str = "") -> dict:
 
 
 def forget() -> int:
-    """Delete every report kept and the last car connection, without reading them first (a store it cannot parse is deleted too); how many there
-    were, when it could count them."""
+    """Delete every report kept and the last car connection, without reading them first (a store it cannot parse is
+    deleted too), and refuse from now on what happened before; how many there were, when it could count them."""
     with _locked() as folder:
         path = folder / "history.json"
         try:
@@ -217,6 +236,7 @@ def forget() -> int:
             n = 0
         path.unlink(missing_ok=True)
         (folder / "car.json").unlink(missing_ok=True)
+        _write(folder / "forgotten.json", {"at": _now().isoformat()})
     core.log(f"location: {n} report(s) deleted by the operator")
     return n
 
@@ -252,7 +272,8 @@ def background(as_of: datetime | None = None) -> dict | None:
 
 
 def set_car(at: str, device: str) -> None:
-    """Keep the latest iPhone car connection and check the reminders waiting for it."""
+    """Fire the reminders waiting for this iPhone car connection, then keep it if an instance may see his location.
+    A failure to fire is raised with nothing kept: the phone sends the same connection again, and it still counts."""
     from . import reminders
     now = _now()
     connected = _time(at, "at")
@@ -260,19 +281,21 @@ def set_car(at: str, device: str) -> None:
         raise Refused("at is more than 5 minutes in the future")
     if not isinstance(device, str) or not device:
         raise Refused("a paired device name is required")
-    with _locked() as folder:
+    def known() -> bool:
         previous = car()
-        if previous and connected <= _instant(previous["at"]):
+        return _forgotten(connected) or bool(previous and connected <= _instant(previous["at"]))
+
+    with _locked():
+        if known():
             return
-        _write(folder / "car.json", {"at": connected.isoformat(), "device": device})
-    try:
-        reminders.in_car(connected, now)
-    except Exception as e:
-        core.log(f"location: car reminders not checked: {type(e).__name__}")
+    reminders.in_car(connected, now)
+    with _locked() as folder:
+        if not known() and any(core.location_enabled(n) for n in core.instance_names()):
+            _write(folder / "car.json", {"at": connected.isoformat(), "device": device})
 
 
 def car(as_of: datetime | None = None) -> dict | None:
-    """The latest connection or None if unknown."""
+    """The latest connection of the last CAR_KEPT, or None."""
     try:
         row = json.loads((_dir() / "car.json").read_text())
         if not isinstance(row, dict) or row.keys() != {"at", "device"} \
@@ -283,6 +306,8 @@ def car(as_of: datetime | None = None) -> dict | None:
         return None
     except (OSError, ValueError) as e:
         core.log(f"location: car connection unreadable: {type(e).__name__}")
+        return None
+    if _now() - at > CAR_KEPT:
         return None
     return row if as_of is None or at <= _aware(as_of) else None
 

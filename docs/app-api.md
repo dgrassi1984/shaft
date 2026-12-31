@@ -2292,7 +2292,7 @@ parameter and returns events without `event`. An invalid ID returns `400 bad_req
 
 | Field | Type | |
 |---|---|---|
-| `events` | list | `{title, body, url, tag, instance, cid, event}`, plus `meeting` on a meeting event, `reminder` and `reminder_at` (its fire time) on a reminder event, or `approval` on an approval event. The corresponding ID is in `meeting`, `reminder`, or `approval`. |
+| `events` | list | `{title, body, url, tag, instance, cid, event}`, plus `meeting` on a meeting event, `reminder` and `reminder_at` (its fire time) on a reminder event (with `grouped` true and no `reminder_at`, it tells several reminders fired by one car connection and `reminder` is the first: show no Done or Snooze), or `approval` on an approval event. The corresponding ID is in `meeting`, `reminder`, or `approval`. |
 | `title` | str | "example replied", "example's reply failed", "example's reply was interrupted", "example asks", "example says" |
 | `body` | str | A short preview for chat events, or "The reply was interrupted before it finished." for an interrupted reply with no answer text. Approval events say all that the approval's card says, on separate lines: the headline, title, time, the time before, who would be told, warnings and other changes. |
 | `url` | str | the web path it opens (`/i/example/chat?id=web-abc` or `/i/example/from`); `/overview?meeting=<id>` for a meeting that is ready or failed, or has a speaker proposal (the APNs payload then carries `meeting`, and the apps open it in Meetings; the web UI has no meeting page, so a Web Push tap opens the overview) |
@@ -3829,8 +3829,8 @@ It reports entry as `moved` and exit as `left`, using the circle's centre and ra
 iOS typically reports a crossing within a few minutes and resumes monitoring after the first unlock following a restart.
 
 `background` is null until an iPhone posts its status. It then holds `{state, at, device}`, where `at` is the
-server's receipt time and `device` is the paired device's name. `car` is null until the first car connection and
-then holds the latest `{at, device}`. `car_waiting` is true if an instance with location access has a waiting
+server's receipt time and `device` is the paired device's name. `car` holds the latest connection of
+the last 24 hours as `{at, device}`, or null. `car_waiting` is true if an instance with location access has a waiting
 car reminder.
 
 ### `POST /app/v1/location`
@@ -3852,6 +3852,10 @@ Only iPhone fixes observed within the last 30 minutes can fire place reminders. 
 inside the circle fires an arrival reminder. If the operator was already there when it was set, he must leave
 first. A departure reminder first needs an inside fix other than `left`, which can be the last fix at creation.
 It then fires on a `left` fix in or near the circle or any fix whose uncertainty lies entirely outside it.
+A `left` or `moved` fix equal to a stored circle (centre and radius) is that circle's own edge: leaving it leaves
+only the circles inside it, and entering it enters only the circles around it. The end of a visit does not leave a
+circle wider than 200 metres or the fix's accuracy. That circle's own edge, or a fix beyond it, does.
+A report observed before the last deletion returns `200` and is dropped.
 
 ### `POST /app/v1/location/background`
 
@@ -3864,13 +3868,16 @@ and **Always** permission is missing. Any other body or paired platform returns 
 
 Accepts exactly `{"at": "..."}` from a device paired as `ios`. Use the connection time in ISO-8601 with an offset.
 Invalid bodies, other paired platforms and times over five minutes ahead return `400 bad_request`.
-The server keeps the latest connection. A new connection within ten minutes fires waiting car reminders created
-before it for instances with location access. Reposts and older connections leave the saved connection alone. A firing error is
-logged. Returns `200` with the same object as `GET /app/v1/location`.
+A new connection within ten minutes fires waiting car reminders created before it for instances with location
+access. One notification tells all the operator's reminders it fired. The server keeps the latest connection for 24
+hours, and only if an instance has location access. Reposts, older connections and any from before the last deletion
+change nothing. Returns `200` with the same object as `GET /app/v1/location`, or `503 unavailable` if the reminders
+could not be read: nothing is kept then, and the same connection can be sent again. The iPhone does so for ten minutes.
 
 ### `DELETE /app/v1/location`
 
-Deletes the location fixes and the last car connection, and keeps the background-sharing status. Returns the `GET` object plus
+Deletes the location fixes and the last car connection, and keeps the background-sharing status. The server keeps
+the time of the deletion and drops whatever happened before it but arrives later. Returns the `GET` object plus
 `forgotten`, the number of reports deleted.
 
 ## 23. Mailbox key

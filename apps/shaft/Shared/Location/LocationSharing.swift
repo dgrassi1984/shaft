@@ -64,6 +64,10 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
     private var backgroundPostFailed = false
     private(set) var car: LocationState.Car?
     private(set) var carWaiting = false
+    /// A car connection the server does not have yet: sent again while it can still fire a reminder.
+    private var pendingCar: Date?
+    /// The app's own, for the Shortcuts action, which iOS runs in the app with no view around it.
+    private static weak var current: LocationSharing?
     var supportsMessageLocation: Bool { UIDevice.current.userInterfaceIdiom == .phone }
     private(set) var sendWithMessages = true
     var arrivalDetection: ArrivalDetection {
@@ -112,6 +116,7 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         guard client === self.client, client === pairedClient(), supportsMessageLocation,
               !isUnsupported, !deletionPending, !arrivalPermissionPending, car == nil else { return false }
         let key = preferenceKey(client)
+        guard !defaults.bool(forKey: key + ".carSeen") else { return false }   // set up, only not used today
         let setup = instances?.isEmpty == false && !defaults.bool(forKey: key + ".carSetupOffered")
         let waiting = carWaiting && !defaults.bool(forKey: key + ".carWaitingOffered")
         guard setup || waiting else { return false }
@@ -120,16 +125,41 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         return true
     }
 
-    static func reportCarConnection(at: Date) async throws {
-        guard let client = try? ShortcutServer.client() else { return }
-        let key = preferenceKey(client)
-        let defaults = UserDefaults.standard
-        guard defaults.bool(forKey: key), !defaults.bool(forKey: key + ".deletionPending") else { return }
-        do {
-            _ = try await client.reportCarConnection(at: at)
-        } catch let error as APIError where error.status == 404 {
-            // Older servers have no car route.
+    /// The Shortcuts action. It joins the queue, so a deletion waits for it and drops what was not sent. A phone just
+    /// joined to the car often has no network for a moment: ask again while iOS lets the action run, then whenever
+    /// something wakes the app (a larger move, a watched place, opening it).
+    static func reportCarConnection(at: Date) async {
+        guard let sharing = current else { return }
+        await sharing.reportCar(at: at)
+    }
+
+    private func reportCar(at: Date) async {
+        updateSession()
+        guard let client, client === pairedClient(), isEnabled, !deletionPending else { return }
+        pendingCar = at
+        defaults.set(at, forKey: preferenceKey(client) + ".pendingCar")
+        for wait in [0.5, 3, 6, 10] {
+            retryPending()
+            try? await Task.sleep(for: .seconds(wait))
+            guard pendingCar == at, !Task.isCancelled else { return }
         }
+        retryPending()
+    }
+
+    private func sendCar(_ at: Date, using client: APIClient) async {
+        if CarConnection.isCurrent(at, now: Date()) {
+            do {
+                let state = try await client.reportCarConnection(at: at)
+                guard isEnabled, client === pairedClient() else { return }
+                apply(state, using: client)
+                updateMonitoring()
+            } catch {
+                guard let error = APIError.from(error), CarConnection.isRefused(error) else { return }
+            }
+        }
+        guard isEnabled, client === pairedClient(), pendingCar == at else { return }
+        pendingCar = nil
+        defaults.removeObject(forKey: preferenceKey(client) + ".pendingCar")
     }
 
     private func reportArrivalDetectionIfNeeded() async {
@@ -299,6 +329,9 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
     init(pairedClient: @escaping () -> APIClient?) {
         self.pairedClient = pairedClient
         super.init()
+        #if os(iOS)
+        Self.current = self
+        #endif
     }
 
     /// The opt-in and filter history belong to the pairing that the operator opted in on.
@@ -327,6 +360,7 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         backgroundPostFailed = false
         car = nil
         carWaiting = false
+        pendingCar = nil
         #endif
         isEnabled = false
         deletionPending = false
@@ -362,6 +396,9 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
             lastSent = read(LocationFilter.SentPoint.self, key: key + ".lastSent")
             lastSentAt = lastSent?.sentAt
             pendingReports = read([PendingReport].self, key: key + ".pendingReports") ?? []
+            #if os(iOS)
+            pendingCar = defaults.object(forKey: key + ".pendingCar") as? Date
+            #endif
             prepareManager()
         }
         updateMonitoring()
@@ -551,14 +588,22 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         #if os(iOS)
         lastMessageFix = nil
         lastNamedFix = nil
+        pendingCar = nil
+        defaults.removeObject(forKey: key + ".pendingCar")
         defaults.removeObject(forKey: key + ".lastBackgroundPost")
         #endif
     }
 
+    private var hasPending: Bool {
+        guard isEnabled else { return false }
+        #if os(iOS)
+        if pendingCar != nil { return true }
+        #endif
+        return authorization == .authorizedAlways && !pendingReports.isEmpty
+    }
+
     private func retryPending() {
-        guard let client, client === pairedClient(),
-              deletionPending || (isEnabled && authorization == .authorizedAlways && !pendingReports.isEmpty)
-        else { return }
+        guard let client, client === pairedClient(), deletionPending || hasPending else { return }
         // A DELETE waits for any POST already on the wire, even across a session change.
         #if os(iOS)
         guard messagePosts == 0, !deletionPending || !backgroundPostInFlight else {
@@ -646,6 +691,7 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
         lastAccessCheck = Date()
         lastAccessUpdate = lastAccessCheck
         car = state.car
+        if car != nil { defaults.set(true, forKey: preferenceKey(client) + ".carSeen") }
         carWaiting = state.carWaiting
         #endif
         retentionDays = state.days
@@ -788,6 +834,9 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
                                     accuracyM: fix.horizontalAccuracy, at: fix.timestamp, kind: .moved)
         enqueue(report, isInitialFix: isInitialFix)
         updatePlaces()
+        #if os(iOS)
+        if pendingCar != nil { retryPending() }
+        #endif
     }
 
     #if os(iOS)
@@ -864,7 +913,18 @@ final class LocationSharing: NSObject, @preconcurrency CLLocationManagerDelegate
     }
 
     private func sendPending(using client: APIClient) async {
-        while !Task.isCancelled, isEnabled, authorization == .authorizedAlways, client === pairedClient() {
+        #if os(iOS)
+        var tried: Date?
+        #endif
+        while !Task.isCancelled, isEnabled, client === pairedClient() {
+            #if os(iOS)
+            if let car = pendingCar, car != tried {     // before the fixes: it soon expires
+                tried = car
+                await sendCar(car, using: client)
+                continue
+            }
+            #endif
+            guard authorization == .authorizedAlways else { return }
             let cutoff = retentionCutoff(now: Date())
             let count = pendingReports.count
             pendingReports.removeAll { $0.report.at < cutoff }

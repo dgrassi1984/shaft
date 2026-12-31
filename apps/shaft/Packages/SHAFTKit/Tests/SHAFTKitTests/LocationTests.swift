@@ -72,6 +72,14 @@ struct LocationTests {
         #expect(SHAFTJSON.parseStamp(stamp) == at)
     }
 
+    @Test func aCarConnectionIsSentAgainForTenMinutesUnlessTheServerRefusesIt() {
+        #expect(CarConnection.isCurrent(time, now: time.addingTimeInterval(599)))
+        #expect(!CarConnection.isCurrent(time, now: time.addingTimeInterval(600)))
+        #expect(!CarConnection.isRefused(.transport(code: -1009, message: "offline")))
+        for status in [408, 429, 500, 503] { #expect(!CarConnection.isRefused(.http(status: status, body: ""))) }
+        for status in [400, 401, 404] { #expect(CarConnection.isRefused(.http(status: status, body: ""))) }
+    }
+
     @Test func aRegionExitKeepsItsRadiusAndOmitsArrivalTime() throws {
         let report = LocationReport(latitude: 1, longitude: 2, accuracyM: 5_000, at: time, kind: .left)
         #expect(LocationFilter.shouldSendRegionEvent(report))

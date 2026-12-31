@@ -324,7 +324,193 @@ class PlaceRemindersTest(test_app_api.AppTest):
             self.assertTrue(self.broker.call("reminder_in_car", {"title": "Bring a bag"})["ok"])
         self.assertEqual(reminders.in_car(now + timedelta(minutes=2), now=now), [])
 
+    # -- the review of the moments (PR 683) --------------------------------------------------------------------------
+    def clock(self) -> None:
+        self.t = datetime.now().astimezone()
+        for module in (reminders, location):
+            self.enterContext(mock.patch.object(module, "_now", side_effect=lambda: self.t))
+
+    def note(self, tool="reminder_in_car", **kw) -> dict:
+        self.broker.counts.clear()
+        before = {r["id"] for r in reminders.listing(INSTANCE, "all")}
+        r = self.broker.call(tool, {"title": "Check", "for_operator": False, **kw})
+        self.assertTrue(r["ok"], r)
+        return next(r for r in reminders.listing(INSTANCE) if r["id"] not in before)
+
+    def fires(self, row: dict) -> bool:
+        return bool(reminders.get(row["id"])["fired_for"])
+
+    def later(self, **kw) -> str:
+        self.t += timedelta(**kw)
+        return self.t.isoformat()
+
+    def test_regression_its_own_notes_wake_it_once_in_half_an_hour_and_ten_times_a_day(self):
+        self.on()
+        self.clock()
+        fired = 0
+        for _ in range(30):                          # a connection a minute, and it asks again each time
+            row = self.note() if not reminders.car_waiting() else row
+            location.set_car(self.later(minutes=1), "phone")
+            fired += self.fires(row)
+        self.assertEqual(fired, 1)
+        self.assertTrue(reminders.car_waiting())     # the one past the limit still waits
+        location.set_car(self.later(minutes=2), "phone")
+        self.assertTrue(self.fires(row))
+        for n in range(3, 13):
+            row = self.note() if not reminders.car_waiting() else row
+            location.set_car(self.later(minutes=31), "phone")
+            self.assertEqual(self.fires(row), n <= 10, n)
+        mine = reminders.create_moment(INSTANCE, "Bring a bag", moment="car", at_place=None, notify_operator=True)
+        location.set_car(self.later(minutes=1), "phone")
+        self.assertTrue(self.fires(mine))            # the operator's reminders have no limit
+        self.assertFalse(self.fires(row))
+        location.set_car(self.later(hours=24), "phone")
+        self.assertTrue(self.fires(row))
+
+    def test_regression_a_border_crossed_again_and_again_wakes_it_once_and_other_moments_still_do(self):
+        self.on()
+        self.clock()
+        circle = {"accuracy": 200.0}
+        for tool, kinds in (("reminder_on_leaving", ("moved", "left")), ("reminder_on_arrival", ("left", "moved"))):
+            fired = 0
+            for i in range(20):
+                if not reminders.places():
+                    row = self.note(tool, place="home", **{**SHOP, "latitude": SHOP["latitude"] + i % 2 * 0.0005})
+                for kind in kinds:
+                    self.later(seconds=30)
+                    self.report({k: row["place"][k] for k in SHOP}, kind=kind, at=self.t.isoformat(), **circle)
+                fired += self.fires(row)
+            self.assertEqual(fired, 1, tool)
+            reminders.finish(row["id"], "cancelled", by="operator")
+        other = self.note("reminder_on_leaving", place="gym", **FAR)
+        self.later(seconds=30)
+        self.report(FAR, at=self.t.isoformat(), **circle)
+        self.later(seconds=30)
+        self.report(FAR, kind="left", at=self.t.isoformat(), **circle)
+        self.assertTrue(self.fires(other))
+
+    def test_regression_location_switched_off_after_the_firing_tells_the_instance_nothing(self):
+        self.on()
+        self.clock()
+        rows = [self.note(), self.note(for_operator=True)]
+        location.set_car(self.later(minutes=1), "phone")
+        self.assertTrue(all(self.fires(r) for r in rows))
+        self.shaft("location", INSTANCE, "off")
+        with mock.patch.object(reminder_threads, "_tell") as tell, mock.patch.object(reminders, "_to_inbox") as inbox:
+            reminder_threads.run_pass(self.t)
+            self.later(minutes=11)
+            reminders.fire_due(self.t)
+        tell.assert_not_called()
+        inbox.assert_not_called()
+        webpush.notify.assert_called_once()          # his own notification tells him, not the instance
+
+    def test_regression_with_location_off_the_list_shows_no_place_nor_moment(self):
+        self.on()
+        self.clock()
+        waiting = [self.note(tool, place="the shop", **SHOP) for tool in broker.PLACE_REMINDER_TOOLS]
+        waiting.append(self.note())
+        gone = self.note(title="Bring a bag")
+        location.set_car(self.later(minutes=1), "phone")
+        with reminders._store(True) as rows:         # fired by hand: the four above went by the same connection
+            rows[waiting[2]["id"]].update(arrived_at=None, due_at=None, fired_for=None)
+        moment = reminders.get(gone["id"])["fire_at"]
+        self.assertIn("45.4642", self.broker.call("reminder_list", {})["result"])
+        self.shaft("location", INSTANCE, "off")
+        location.set_background("off", "phone")
+        shown = [self.broker.call("reminder_list", {"status": "all"})["result"]]
+        shown.append(self.broker.call("reminder_update", {"id": gone["id"], "title": "Bring two bags"})["result"])
+        shown.append(self.broker.call("reminder_update", {"id": waiting[0]["id"], "body": "x"})["result"])
+        refused = self.broker.call("reminder_update", {"id": waiting[1]["id"], "due_at": now_iso(timedelta(hours=1))})
+        self.assertFalse(refused["ok"])
+        shown.append(refused["error"])
+        for text in shown:
+            for secret in ("the shop", "45.46", "9.19", " m)", "car", "leaves", "arrives", moment[11:16], "iPhone"):
+                self.assertNotIn(secret, text)
+        self.assertEqual(shown[0].count("you cannot see while your location access is off"), 3)
+
+    def test_regression_leaving_the_small_circle_does_not_leave_the_large_one_around_it(self):
+        self.on()
+        self.clock()
+        self.report(SHOP, at=self.t.isoformat())
+        self.later(seconds=1)
+        small = self.note("reminder_on_leaving", place="home", **SHOP, radius_m=100, for_operator=True)
+        large = self.note("reminder_on_leaving", place="town", **SHOP, radius_m=2000, for_operator=True)
+        back = self.note("reminder_on_arrival", place="town", **SHOP, radius_m=2000, for_operator=True)
+        self.later(minutes=1)
+        self.report(SHOP, kind="left", at=self.t.isoformat(), accuracy=100.0)
+        self.assertEqual([self.fires(r) for r in (small, large, back)], [True, False, False])
+        self.later(minutes=1)
+        self.report({**SHOP, "latitude": SHOP["latitude"] + 0.009}, at=self.t.isoformat())     # 1 km away, in town
+        self.assertFalse(self.fires(back))           # it never saw him leave town
+        self.later(minutes=1)
+        location.record({"kind": "left", "at": self.t.isoformat(), "accuracy_m": 30.0, **NEAR,
+                         "arrived_at": (self.t - timedelta(seconds=30)).isoformat()}, "phone", "ios")
+        self.assertFalse(self.fires(large))          # nor does a visit ending in town
+        self.later(minutes=1)
+        self.report(SHOP, kind="left", at=self.t.isoformat(), accuracy=2000.0)
+        self.assertTrue(self.fires(large))
+        self.later(minutes=1)
+        self.report(SHOP, kind="moved", at=self.t.isoformat(), accuracy=2000.0)
+        self.assertTrue(self.fires(back))
+
+    def test_leaving_the_large_circle_leaves_the_small_one_in_it_and_entering_it_does_not_enter_the_small(self):
+        self.on()
+        self.clock()
+        inner = self.note("reminder_on_arrival", place="home", **SHOP, radius_m=100)
+        outer = self.note("reminder_on_arrival", place="block", **SHOP, radius_m=200)
+        self.later(minutes=1)
+        self.report(SHOP, kind="moved", at=self.t.isoformat(), accuracy=200.0)
+        self.assertEqual([self.fires(inner), self.fires(outer)], [False, True])
+        self.later(minutes=1)
+        self.report(SHOP, kind="moved", at=self.t.isoformat(), accuracy=100.0)
+        self.assertFalse(self.fires(inner))          # the same moment within half an hour: it waits for the next
+        self.later(minutes=31)
+        leave = [self.note("reminder_on_leaving", place="home", **SHOP, radius_m=r) for r in (100, 200)]
+        self.later(minutes=1)
+        self.report(SHOP, kind="left", at=self.t.isoformat(), accuracy=200.0)
+        self.assertEqual([self.fires(r) for r in leave], [True, True])
+
+    def test_regression_a_fired_car_reminder_moved_to_tomorrow_is_not_worded_as_the_car(self):
+        self.on()
+        self.clock()
+        row = self.note(for_operator=True)
+        location.set_car(self.later(minutes=1), "phone")
+        self.assertIn("got in the car", reminders._instance_note(reminders.get(row["id"])))
+        reminders.update(row["id"], by=INSTANCE, instance=INSTANCE,
+                         due_at=(self.t + timedelta(days=1)).isoformat(timespec="seconds"))
+        self.shaft("location", INSTANCE, "off")      # a time he set is told whatever his location switch says
+        self.later(days=1, seconds=5)
+        with mock.patch.object(reminder_threads, "_tell") as tell:
+            reminders.fire_due(self.t)
+            reminder_threads.run_pass(self.t)
+        tell.assert_called_once()
+        note = reminders._instance_note(tell.call_args.args[1])
+        self.assertIn("is due now", note)
+        self.assertNotIn("in the car", note)
+
+    def test_one_car_connection_sends_one_notification_for_all_its_reminders(self):
+        self.on()
+        self.clock()
+        rows = [self.note(for_operator=True, title=t) for t in ("Bring a bag", "Call the office")]
+        self.note()
+        webpush.notify.return_value = []
+        webpush.notify.side_effect = OSError("no network")
+        location.set_car(self.later(minutes=1), "phone")
+        self.assertEqual(webpush.notify.call_count, 1)
+        webpush.notify.side_effect, webpush.notify.return_value = None, ["phone"]
+        self.later(minutes=2)
+        reminders.fire_due(self.t)                   # the retry groups them too
+        reminders.fire_due(self.t)
+        self.assertEqual(webpush.notify.call_count, 2)
+        event = webpush.notify.call_args.args[0]
+        self.assertEqual(event["title"], "2 reminders")
+        self.assertEqual(event["body"], f"{INSTANCE}: Bring a bag. {INSTANCE}: Call the office")
+        self.assertIs(event["grouped"], True)
+        self.assertNotIn("reminder_at", event)
+        self.assertEqual(reminders.reminder_of(event), rows[0]["id"])
+
     def test_forgetting_the_location_forgets_the_car(self):
+        self.on()
         location.set_car(now_iso(), "phone")
         self.assertIsNotNone(location.car())
         location.forget()

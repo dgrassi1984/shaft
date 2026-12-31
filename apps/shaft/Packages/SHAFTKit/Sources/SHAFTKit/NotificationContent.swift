@@ -121,6 +121,7 @@ public enum NotificationContent {
             var filled = Filled(title: event.title, body: event.body, badge: latest.badge, instance: nil)
             filled.reminder = reminder
             filled.reminderAt = event.reminderAt
+            filled.grouped = event.grouped == true
             return filled
         }
         if let meeting {
@@ -153,6 +154,8 @@ public enum NotificationContent {
         /// The reminder the event is about: kept in `userInfo["reminder"]`, with the reminder category's actions.
         public var reminder: String? = nil
         public var reminderAt: String? = nil
+        /// It tells several reminders (`PushEvent.grouped`): no Done or Snooze, which would act on one of them.
+        public var grouped = false
         /// The approval the event asks for: kept in `userInfo["approval"]`, with the approval category's actions.
         public var approval: String? = nil
 
@@ -178,7 +181,7 @@ public enum NotificationContent {
             if let reminder {
                 content.userInfo["reminder"] = reminder
                 if let reminderAt { content.userInfo["reminder_at"] = reminderAt }
-                content.categoryIdentifier = ReminderNotification.category
+                content.categoryIdentifier = grouped ? NotificationContent.messageCategory : ReminderNotification.category
             }
             if let approval, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 content.userInfo["approval"] = approval

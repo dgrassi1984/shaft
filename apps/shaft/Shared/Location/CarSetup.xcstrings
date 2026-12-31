@@ -71,12 +71,12 @@
         }
       }
     },
-    "Not seen yet": {
+    "Not seen in the last 24 hours": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Nessun collegamento rilevato"
+            "value": "Nessun collegamento nelle ultime 24 ore"
           }
         }
       }

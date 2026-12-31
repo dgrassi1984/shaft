@@ -325,7 +325,8 @@ unpublished transcript returns `NotVisible`. Meeting tools expose only text. See
 
 `shaft reminders` enables an instance to manage reminders for the operator. The grant starts off. Only the operator
 can complete or cancel reminders they created. Arrival, departure and car reminders also require the instance's
-location grant at creation and at firing. Only the instance that set the reminder receives its firing note.
+location grant at creation, at firing and when the instance is told. Without it the instance sees neither the place nor
+the time of the event. Its own notes at such moments wake it at most 10 times a day. Only the instance that set the reminder receives its firing note.
 Replays simulate creation. See [Reminders](integrations.md#reminders).
 
 ### Apple Reminders

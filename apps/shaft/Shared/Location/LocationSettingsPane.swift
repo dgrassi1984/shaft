@@ -137,7 +137,7 @@ struct CarSetupSection: View {
                 let date = car.at.formatted(date: .abbreviated, time: .shortened)
                 Text(String(localized: "Last seen: \(date)", table: "CarSetup"))
             } else {
-                Text(String(localized: "Not seen yet", table: "CarSetup"))
+                Text(String(localized: "Not seen in the last 24 hours", table: "CarSetup"))
             }
         } header: {
             Text(Self.title)

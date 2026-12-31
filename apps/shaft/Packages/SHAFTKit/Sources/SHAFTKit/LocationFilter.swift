@@ -66,3 +66,20 @@ public enum LocationFilter {
         return 2 * 6_371_000 * asin(sqrt(min(1, haversine)))
     }
 }
+
+/// The iPhone's connection to a car, while the server does not have it yet.
+public enum CarConnection {
+    /// As long as the server lets one fire reminders: sent later, it would do nothing.
+    public static let keptFor: TimeInterval = 600
+
+    public static func isCurrent(_ at: Date, now: Date) -> Bool {
+        now.timeIntervalSince(at) < keptFor
+    }
+
+    /// The server read it and will not take it (or has no such route): asking again gets the same answer. No network,
+    /// a server that is down or too busy, and a store it could not read are worth asking again.
+    public static func isRefused(_ error: APIError) -> Bool {
+        guard let status = error.status else { return false }
+        return (400..<500).contains(status) && status != 408 && status != 429
+    }
+}

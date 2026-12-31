@@ -1352,7 +1352,8 @@ _PLACE_REMINDER_FIELDS = {
     "longitude": {"type": "number", "description": "the centre's longitude, decimal degrees"},
     "radius_m": {"type": "number", "description": "metres around the centre that count as there, 100 to 5000; "
                  "default 200 (a shop or an office); larger for a neighbourhood or a town"},
-    "for_operator": {"type": "boolean", "description": "true (default): his reminder; false: your own note"},
+    "for_operator": {"type": "boolean", "description": "true (default): his reminder; false: your own note, which "
+                     "wakes you at most once in 30 minutes for the same place or the car, and 10 times a day"},
     "body": {"type": "string", "description": "details, at most 2000 characters"},
 }
 SPECS["reminder_on_arrival"] = _spec(
@@ -5896,8 +5897,8 @@ class Broker:
         line = self._reminder_line("set", row)
         if row.get("moment") == "car":
             if location.car(self.as_of) is None:
-                line += (" Tell him now to open SHAFT on the iPhone › Settings › Location › In the car "
-                         "and set it up.")
+                line += (" SHAFT has seen no car connection in the last 24 hours. Unless you know it works, tell him "
+                         "now to open SHAFT on the iPhone › Settings › Location › In the car and set it up.")
             return line
         leaving = row.get("moment") == "leave"
         return line + ("" if leaving else self._already_there(row["place"])) + self._arrival_warning(leaving)
@@ -5916,6 +5917,8 @@ class Broker:
 
     def _list_arrival_warning(self, rows: list[dict]) -> str:
         from . import reminders
+        if not core.location_enabled(self.name):
+            return ""
         moments = {reminders._moment(r) for r in rows if r["status"] in reminders.ACTIVE and reminders._waiting(r)}
         return "".join("\n" + warning.lstrip() for moment in ("arrive", "leave") if moment in moments
                        and (warning := self._arrival_warning(moment == "leave")))
@@ -5932,16 +5935,25 @@ class Broker:
         return ""
 
     @staticmethod
+    def _moment_hidden(row: dict) -> bool:
+        """Its instance may not see his location now: neither the place nor when he was there is told."""
+        return bool(row.get("instance")) and not core.location_enabled(row["instance"])
+
+    @staticmethod
     def _reminder_line(verb: str, row: dict) -> str:
         from . import reminders
         when = row["fire_at"]
         if when is None and reminders._moment(row):
-            circle = f" (within {row['place']['radius_m']} m)" if row.get("place") else ""
-            return (f"Reminder {row['id']} {verb}: {row['title']!r}, {reminders._moment_text(row)}{circle}."
+            hidden = Broker._moment_hidden(row)
+            circle = f" (within {row['place']['radius_m']} m)" if row.get("place") and not hidden else ""
+            return (f"Reminder {row['id']} {verb}: {row['title']!r}, "
+                    f"{reminders._moment_text(row, hidden=hidden)}{circle}."
                     + (" SHAFT notifies him then and you are woken with it." if row["notify_operator"] else
                        " A note to yourself: you are woken with it then; he is not notified."))
         if when is None:
             return f"Reminder {row['id']} {verb}: {row['title']!r}, no date. The operator is not notified."
+        if reminders._moment(row) and Broker._moment_hidden(row) and reminders._moment_firing(row):
+            return f"Reminder {row['id']} {verb}: {row['title']!r}, due already."
         return (f"Reminder {row['id']} {verb}: {row['title']!r}, fires {when}."
                 + (" The operator is notified then." if row["notify_operator"] else ""))
 
@@ -5950,7 +5962,12 @@ class Broker:
         from . import reminders
         when = f"fires {row['fire_at']}" if row["fire_at"] is not None else "no date"
         if reminders._moment(row):
-            if row.get("arrived_at"):
+            hidden = Broker._moment_hidden(row)
+            if hidden and reminders._waiting(row):
+                when = reminders._moment_text(row, hidden=True)
+            elif hidden:
+                when = "due already" if reminders._moment_firing(row) else when
+            elif row.get("arrived_at"):
                 when = f"{reminders._moment_text(row, past=True)} {row['arrived_at']}, {when}"
             else:
                 when = reminders._moment_text(row)
@@ -8191,7 +8208,8 @@ class ReplayBroker(Broker):
         from . import reminders
         row = self._replay_active(id)
         if due_at is not None and reminders._waiting(row):
-            raise reminders.Refused(f"reminder {row['id']} {reminders._moment_text(row)}: "
+            raise reminders.Refused(f"reminder {row['id']} "
+                                    f"{reminders._moment_text(row, hidden=self._moment_hidden(row))}: "
                                     "cancel it and set a timed one instead")
         if due_at is not None:
             row = {**row, "fire_at": reminders._due_stamp(due_at, timezone or None, self.as_of.astimezone())}

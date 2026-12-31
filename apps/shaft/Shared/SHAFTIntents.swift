@@ -57,11 +57,7 @@ struct CarConnectedIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        do {
-            try await LocationSharing.reportCarConnection(at: Date())
-        } catch let error as APIError {
-            throw ShortcutServer.error(error)
-        }
+        await LocationSharing.reportCarConnection(at: Date())
         return .result()
     }
 }
