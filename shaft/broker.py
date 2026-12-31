@@ -73,10 +73,20 @@ def location() -> str | None:
 def work_context() -> str | None:
     """Which of my jobs, reminders and promises belong to the operator's groups, when that work is in front of me
     (GET /work-context; not a tool, so asking costs no call). None without context or a supervisor that serves it."""
+    return _context("/work-context")
+
+
+def waits() -> str | None:
+    """What I am waiting for from others, and until when (GET /waits; wait_for records it). None with no open wait or
+    without a supervisor that serves it."""
+    return _context("/waits")
+
+
+def _context(path: str) -> str | None:
     if not available():
         return None
     try:
-        answer = _request("/work-context", timeout=5)
+        answer = _request(path, timeout=5)
         text = answer.get("text") if answer.get("ok") is True else None
     except Exception:   # missing context must never cost me a cycle
         return None
