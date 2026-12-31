@@ -173,6 +173,16 @@ struct FileRequestTests {
         #expect(try draft.mid(text: "Done", ink: ink, signed: false) != signedFirst)
     }
 
+    /// The card's own record outlived the feed's: a return cancelled in the queue reopened the card with no buttons.
+    @Test @MainActor func aSettledFeedReplacesTheLocalRecord() throws {
+        let answers = QuestionAnswers()
+        answers.recordAnswer(file: "q.md", cid: "web-1", mid: "m-1", said: "Sent.", answer: nil)
+        #expect(answers.pending["q.md"] != nil)
+        answers.forget(file: "q.md")
+        #expect(answers.pending["q.md"] == nil)
+        answers.forget(file: "other.md")   // nothing recorded is not an error
+    }
+
     /// A signature kept for a card came back when the same PDF was opened from the closed card, and went out without it.
     @Test func inkForACardStaysWithThatCard() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: "marks-card-\(UUID().uuidString)")

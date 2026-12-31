@@ -252,7 +252,8 @@ final class FilePreview {
     private func show(_ file: URL, source: String? = nil, request: PDFMarkRequest? = nil) {
         #if os(iOS)
         // One with a password, or that PDFKit cannot read, opens in Quick Look, which asks for the password.
-        if marksPDFs, let source, file.pathExtension.lowercased() == "pdf",
+        // A request is answered from an ended chat too: the server takes it to Main.
+        if marksPDFs || request != nil, let source, file.pathExtension.lowercased() == "pdf",
            let document = PDFDocument(url: file), !document.isLocked, document.pageCount > 0 {
             pdf = PDFToMark(file: file, source: source, request: request)
             return

@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import re
+from pathlib import PurePosixPath
 
 from . import outbox, pdfmarks, questions
 
@@ -31,7 +32,7 @@ def propose(broker, path: str, purpose: str, note: str = "", pages: list | None 
         raise ValueError("give one path in your folder and a text note")
     if not path.isprintable():
         raise ValueError("path must be one line, with no control characters")   # it is quoted in the operator's answer
-    path, note = path.strip(), " ".join(note.split())
+    path, note = PurePosixPath(path.strip()).as_posix(), " ".join(note.split())
     if len(note) > 300:
         raise ValueError("note is at most 300 characters")
     if pages is not None and (not isinstance(pages, list) or len(pages) > 20
@@ -81,6 +82,27 @@ def withdraw_older(name: str, new: dict) -> None:
                 if d.get("card"):
                     with contextlib.suppress(OSError):
                         messages._archive(messages.OPERATOR_INBOX / d["card"], "reply")
+
+
+def reopen(name: str, mid: str) -> bool:
+    """The operator cancelled the queued message `mid`: a request it had answered waits again, unless a newer one for
+    the same file took its place. The caller holds questions.lock."""
+    from . import apns, messages
+    draft = next((d for d in outbox.files(name) if (d.get("return_attempt") or {}).get("mid") == mid), None)
+    if not draft:
+        return False
+    stored = dict(questions.answers())
+    if stored.pop(draft["card"], None):
+        questions.save_answers(stored)
+    rows = outbox.files(name)
+    newer = any(d["state"] == "pending" and d["want"]["path"] == draft["want"]["path"] and d.get("talk") == draft.get("talk")
+                for d in rows[[d["id"] for d in rows].index(draft["id"]) + 1:])
+    if not newer:
+        with contextlib.suppress(FileNotFoundError):      # still there when a crash came before it was archived
+            (messages.OPERATOR_INBOX / "read" / draft["card"]).replace(messages.OPERATOR_INBOX / draft["card"])
+    settle(name, draft, "withdrawn" if newer else "pending", return_attempt=None, returned=None, signed=None, marked=None)
+    apns.refresh_widgets()
+    return True
 
 
 def told(draft: dict, signed: bool | None) -> str:

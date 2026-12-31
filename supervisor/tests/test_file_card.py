@@ -180,14 +180,71 @@ class FileCardTest(test_app_api.AppTest):
 
         with mock.patch.object(file_card, "settle", side_effect=crash):
             self.assertEqual(self.marked(signed="1").status, 500)
-        self.assertTrue(self.item()["open"])
+            self.assertTrue(self.item()["open"])          # the chat still opens while it cannot be recorded
+        self.assertEqual(self.item()["file_request"]["state"], "returned")      # and whoever looks next settles it
+        self.assertFalse(self.item()["open"])
         self.error(self.marked(mid="return-2", signed="1"), 409, "closed")
         self.error(self.marked(), 409, "closed")
+        self.error(self.decline(), 409, "closed")
         response = self.marked(signed="1")
         self.assertEqual(response.status, 200, response.body)
         self.assertEqual(self.item()["file_request"]["state"], "returned")
         self.assertEqual(len(web_chat.from_chat("wisp")["turns"]), 1)
         self.compose.assert_called_once()
+
+    def queued_return(self):
+        """A signed return waiting in the queue: the operator had pressed Stop."""
+        turn = test_app_api.turn("user", "2026-11-03T13:58:40", "hi", shown="hi")
+        chat = self.chat([turn], state="replying", reply={"started": turn["ts"], "asked": [0], "turn_start": 1})
+        with mock.patch.dict(web_chat._relays, {chat["id"]: mock.Mock(stopped=True)}):
+            self.assertEqual(self.marked(cid=chat["id"], signed="1").status, 200)
+        self.assertEqual([t["mid"] for t in web_chat.load(chat["id"])["queued"]], ["return-1"])
+        return chat["id"]
+
+    def boxed(self):
+        """The card in the operator's inbox, as a real delivery leaves it."""
+        messages.OPERATOR_INBOX.mkdir(exist_ok=True)
+        card = self.cards[-1]
+        (messages.OPERATOR_INBOX / card["file"]).write_text(
+            f"From: wisp\nTo: operator\nDate: {card['ts']}\nKind: question\n\n{card['text']}\n")
+        return messages.OPERATOR_INBOX / card["file"]
+
+    def test_cancelling_a_queued_return_opens_the_request_again(self):
+        self.propose()
+        box = self.boxed()
+        cid = self.queued_return()
+        self.assertFalse(box.exists())
+        self.assertEqual(self.item()["file_request"]["state"], "returned")
+        web_chat.unqueue("wisp", "return-1", cid)
+        self.assertTrue(box.exists())
+        item = self.item()
+        self.assertEqual((item["open"], item["file_request"]["state"], item["answer"]), (True, "pending", None))
+        self.assertFalse(outbox.get("wisp", self.draft["id"])["signed"])
+        self.assertEqual(self.marked(signed="1").status, 200)            # under the same id too
+        self.assertEqual(len(web_chat.from_chat("wisp")["turns"]), 1)
+        self.assertEqual(self.item()["file_request"]["state"], "returned")
+
+    def test_cancelling_a_queued_return_does_not_bring_back_a_replaced_request(self):
+        first = self.propose()
+        cid = self.queued_return()
+        second = self.propose()
+        web_chat.unqueue("wisp", "return-1", cid)
+        self.assertEqual([outbox.get("wisp", d["id"])["state"] for d in (first, second)], ["withdrawn", "pending"])
+
+    def test_words_about_a_request_do_not_answer_it(self):
+        self.propose()
+        box = self.boxed()
+        for quote in ("Please sign “contract.pdf”", "Open this card in the SHAFT app on iPhone or iPad."):
+            self.assertEqual(messages.answer_quoted("wisp", f"> {quote}\n\nWhich page?"), [])
+        with mock.patch.object(messages, "_deliver", return_value=box):
+            messages.reply("wisp", "Which page?")
+        self.assertTrue(box.exists())
+        self.assertEqual(self.marked().status, 200)
+
+    def test_another_spelling_of_the_path_is_the_same_file(self):
+        first = self.propose()
+        self.propose(path="./contract.pdf")
+        self.assertEqual(outbox.get("wisp", first["id"])["state"], "withdrawn")
 
     def test_refused_delivery_and_picked_zero_leave_card_open(self):
         self.propose()
@@ -240,12 +297,15 @@ class FileCardTest(test_app_api.AppTest):
 
     def test_a_request_being_delivered_is_not_withdrawn(self):
         first = self.propose()
-        outbox.update("wisp", first["id"], return_attempt={"mid": "return-1"})
+        outbox.update("wisp", first["id"], return_attempt={
+            "mid": "return-1", "signed": False, "marked": {"name": "a.pdf", "sha256": "0" * 64}, "extra": {},
+            "answer": {"picked": [0], "other": None, "ts": "2026-12-31T10:00:00"}})
         with mock.patch.object(web_chat, "sent_chat", side_effect=lambda n, mid: {"id": "c"} if mid else None):
             second = self.propose()
-        self.assertEqual(outbox.get("wisp", first["id"])["state"], "pending")
-        self.propose()   # that delivery never happened: the request can go
-        self.assertEqual([outbox.get("wisp", d["id"])["state"] for d in (first, second)], ["withdrawn"] * 2)
+        self.assertEqual(outbox.get("wisp", first["id"])["state"], "returned")
+        outbox.update("wisp", second["id"], return_attempt={"mid": "return-2"})     # a delivery that never happened
+        self.propose()
+        self.assertEqual(outbox.get("wisp", second["id"])["state"], "withdrawn")
 
     def test_a_decline_cut_short_by_a_crash_does_not_close_the_card_for_ever(self):
         for reached in (False, True):
@@ -254,12 +314,12 @@ class FileCardTest(test_app_api.AppTest):
                 stored = {**questions.answers(), self.file: {"mid": "no-1", "said": "", "answer": {
                     "picked": [1], "other": None, "ts": "2026-12-31T10:00:00"}}}
                 questions.save_answers(stored)
-                self.assertTrue(self.item()["open"])
                 (self.sup / "operator-inbox").mkdir(exist_ok=True)
                 (messages.OPERATOR_INBOX / self.file).write_text("asked")
                 sent = {"mid": "no-1"} if reached else None
                 with mock.patch.object(messages, "sent_mid", side_effect=lambda n, mid: sent if mid == "no-1" else None), \
                         mock.patch.object(web_chat, "background", return_value=(None, "sent")) as again:
+                    self.assertEqual(self.item()["open"], not reached)
                     self.assertEqual(self.decline(mid="no-1").status, 200)
                 self.assertEqual(again.called, not reached)
                 self.assertEqual(outbox.of_card("wisp", self.file)["state"], "declined")

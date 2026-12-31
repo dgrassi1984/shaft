@@ -1111,6 +1111,8 @@ persist in `.supervisor/question-answers.json`, keyed by question file, under a 
 For a file request (`file_request`), send the marked PDF through `/marked`. A `picked: [0]` answer to
 `/answer` returns `409 not_sent` with instructions to open the card in the iPhone or iPad app.
 `picked: [1]` or words in `other` decline the request and tell the instance. A failed delivery leaves it open.
+Cancelling a queued return (`unqueue`) makes the request `pending` and `open` again, or `withdrawn` if a newer
+request for the same file is waiting. A message that quotes the card does not answer it.
 
 The web form posts to `/chat/<n>/answer` and calls the same answer logic. It uses `picked` for a radio button or
 repeated `picked[]` fields for checkboxes, plus `cid`, `file`, `other`, and `mid`. Google Chat draft cards also post `text`.
