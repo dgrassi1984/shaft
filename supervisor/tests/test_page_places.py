@@ -251,6 +251,18 @@ class PagePlacesTest(test_app_api.AppTest):
         place = self.tell(was)[tid]
         self.assertEqual((place["how"], place["start"]), ("same", anchor["start"]))
 
+    def test_a_kept_text_that_cannot_be_read_for_a_moment_is_not_given_up(self):
+        was = "Rent is 900 euros a month."
+        tid = self.comment(picked(was, "900"))
+        self.tell(was)
+        self.edit(2)
+        [kept] = page_places._folder("wisp").iterdir()
+        good = kept.read_text()
+        kept.write_text("{")
+        self.tell("Rent is 950 euros a month.")
+        kept.write_text(good)
+        self.assertEqual(self.tell("Rent is 950 euros a month.")[tid]["how"], "near")
+
     def test_a_deck_and_a_comment_on_the_whole_page_have_no_place(self):
         self.pids += 1
         self.api("/app/v1/docs/wisp/comment", "POST", {"pid": f"p-{1:016x}", "doc": BOARD, "sha": self.version(),

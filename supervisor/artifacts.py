@@ -192,7 +192,7 @@ SELECTION_JS = (
 # The supervisor's own script in every assembled page (not a deck), for the comments on its text. `read` gives the text
 # the page shows now, with what each line is ([offset, kind], as web_md.anchor_text), which the app sends back so that a
 # comment is followed when the page changes (page_places): much of a page is text only once its scripts have drawn it.
-# `anchor` says where a selection is in that text, `show` marks the comments' places, `reveal` goes to one. Text of a
+# `anchor` says where a selection is in that text, `there` whether any of some passages is in it, `show` marks the comments' places, `reveal` goes to one. Text of a
 # closed tab counts too: whether it is on show is not a change. It sends nothing by itself. Offsets are UTF-16.
 PLACES_JS = r"""(() => {
     const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TEXTAREA', 'SELECT', 'TITLE', 'DESC', 'METADATA']);
@@ -298,6 +298,10 @@ PLACES_JS = r"""(() => {
         for (let at = text.indexOf(wanted); at >= 0 && n < 5000; at = text.indexOf(wanted, at + 1)) n++;
         return n;
     }
+    const there = list => {
+        const page = walk();
+        return list.some(p => count(page, (p.prefix || '') + p.exact + (p.suffix || '')) > 0);
+    };
     function read() {
         const page = walk();
         return page.text.length > MAX ? null : {text: page.text, marks: page.marks};
@@ -385,7 +389,7 @@ PLACES_JS = r"""(() => {
         return true;
     }
     // The app calls it by this name: a page's own script cannot put another in its place
-    Object.defineProperty(window, 'shaftPlaces', {value: Object.freeze({read, anchor, show, reveal})});
+    Object.defineProperty(window, 'shaftPlaces', {value: Object.freeze({read, anchor, there, show, reveal})});
 })();"""
 
 

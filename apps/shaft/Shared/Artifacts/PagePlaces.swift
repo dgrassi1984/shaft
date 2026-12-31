@@ -25,6 +25,14 @@ final class PagePlaces: ArtifactPagePlaces {
             docChanged = thread.docChanged
         }
 
+        var unsure: Bool {
+            switch place {
+            case .found(let place): place.loose
+            case .missing: true
+            default: false
+            }
+        }
+
         var target: [String: Any]? {
             switch place {
             case .found(let place):
@@ -76,6 +84,10 @@ final class PagePlaces: ArtifactPagePlaces {
                 for wait in [600, 1900, 3500, 9000] {
                     guard (try? await Task.sleep(for: .milliseconds(wait))) != nil, let self, isCurrent(load) else { return }
                     refresh()
+                }
+                // Then only when a comment without a certain place can have one again: another tab, or month, of the page
+                while (try? await Task.sleep(for: .seconds(5))) != nil, let self, isCurrent(load) {
+                    if await unsureIsThere() { refresh() }
                 }
             }
         } else if idsChanged {
@@ -175,6 +187,17 @@ final class PagePlaces: ArtifactPagePlaces {
         return (try? await webView.callAsyncJavaScript(
             "return window.shaftPlaces ? window.shaftPlaces.reveal(target) : false;",
             arguments: ["target": target], in: nil, contentWorld: .page
+        )) as? Bool == true
+    }
+
+    private func unsureIsThere() async -> Bool {
+        let unsure = decorations.filter { $0.state == "open" && $0.unsure }.map {
+            ["exact": $0.anchor.exact, "prefix": $0.anchor.prefix, "suffix": $0.anchor.suffix]
+        }
+        guard !unsure.isEmpty, let webView else { return false }
+        return (try? await webView.callAsyncJavaScript(
+            "return window.shaftPlaces ? window.shaftPlaces.there(unsure) : false;",
+            arguments: ["unsure": unsure], in: nil, contentWorld: .page
         )) as? Bool == true
     }
 

@@ -105,7 +105,7 @@ struct CommentThreadView: View {
                         quote(note.quote)
                     } else if missing {
                         let label: LocalizedStringKey = pageArtifact
-                            ? "This text is not on the page as it shows now, and its place is not known."
+                            ? "This text could not be recognized for certain on the page as it shows now."
                             : "text no longer in the document"
                         Text(label).font(.caption).foregroundStyle(Color.warning)
                     }

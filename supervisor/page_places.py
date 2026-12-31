@@ -121,7 +121,7 @@ def _followed(thread: dict, version: str, digest: str, page, load, diff) -> tupl
             shown = own or isinstance(before, dict) and before.get("sha") == version and before.get("how") == "same"
             at = again if again and again.how == "same" else None if shown or at is None else at._replace(how="near")
     else:
-        base = None
+        # A kept text that cannot be read now may be the next time: its base goes only for one as good
         if own and (at := _selected(page, anchor)):
             base = {"text": digest, "sha": version, "a": at.a, "b": at.b}
         else:

@@ -2012,7 +2012,8 @@ so it tells the text and gets the places: `{slug, version, text, marks}`, where 
 kinds `h1`–`h6`, `li1`…, `table`, `tr` and `p`, offsets in UTF-16 units. The answer is `{slug, version, places}`, with
 `{<thread id>: place or null}` for every comment on the page's text, `place` as in §10.2 with `how` `same` or `near`
 only: an edit and another view of the page look the same from here, so other words are never said to be what the passage
-became. Null: the text is not on the page as it shows now, and its place is not known. No places at all: the text is
+became. Null: the text could not be recognised for certain
+on the page as it shows now, and its place is not known. No places at all: the text is
 empty, as of a page not drawn yet.
 
 The server compares each text with the one the comment was made in, which it keeps and never replaces. It knows that one
@@ -2022,7 +2023,8 @@ there once and is there once, or, without `times`, for a comment made before thi
 both sides. Of the readings of one version the surest is kept, for the devices that have not told theirs. Tell the text
 after the page has loaded, a few times since a page can draw late, when a comment was added, and before going to a
 comment's place. Telling it moves no `comments_rev`. In the page, `shaftPlaces.show([{exact, prefix, suffix, start, loose}])` marks the places and
-`shaftPlaces.reveal(place)` goes to one (false: not there). A deck, a server without this route and the demo have none of
+`shaftPlaces.reveal(place)` goes to one (false: not there), and `shaftPlaces.there([{exact, prefix, suffix}])` says
+whether any is on the page now, for a comment whose place was not certain. A deck, a server without this route and the demo have none of
 these. `400 bad_request` for a deck, a bad slug or text; `404 not_found` when there is no such artifact; `409 stale` when
 `version` is not the current one.
 

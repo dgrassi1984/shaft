@@ -934,7 +934,8 @@ def _place_said(thread: dict) -> str:
         return ""
     if is_artifact(thread["doc"]):                    # an edit and another view of the page look the same (page_places)
         if place["how"] is None:
-            return "That text was not on the page as it was last shown, and its place is not known."
+            return ("That text could not be recognised for certain on the page as it was last shown, and its place is not "
+                    "known.")
         return ("The page as it was last shown did not have that text in its place: it was edited, or the page showed "
                 f"something else then. The place is only approximate, near {line(place['exact'])}: check it before you "
                 "rely on it.")
