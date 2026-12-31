@@ -127,11 +127,25 @@ final class EditorBridge: NSObject, WKScriptMessageHandler {
 
     /// The document's open threads and suggestions, drawn in the text.
     func annotate(_ doc: DocumentDetail) {
-        struct Thread: Encodable { let id, exact, prefix, suffix: String }
+        struct Thread: Encodable {
+            let id, exact, prefix, suffix: String
+            let start: Int?
+            let loose: Bool
+        }
         struct Suggestion: Encodable { let id, old, new, by: String; let applies: Bool }
         struct Body: Encodable { let threads: [Thread]; let suggestions: [Suggestion] }
-        let threads = doc.threads.filter { $0.state == "open" }.compactMap { thread in
-            thread.anchor.map { Thread(id: thread.id, exact: $0.exact, prefix: $0.prefix, suffix: $0.suffix) }
+        let threads = doc.threads.filter { $0.state == "open" }.compactMap { thread -> Thread? in
+            switch thread.place {
+            case .absent:
+                return thread.anchor.map {
+                    Thread(id: thread.id, exact: $0.exact, prefix: $0.prefix, suffix: $0.suffix, start: nil, loose: false)
+                }
+            case .missing:
+                return nil
+            case .found(let place):
+                return Thread(id: thread.id, exact: place.exact, prefix: place.prefix, suffix: place.suffix,
+                              start: place.start, loose: place.loose)
+            }
         }
         let suggestions = doc.threads.filter { $0.state == "open" }.flatMap { thread in
             thread.posts.flatMap { post in

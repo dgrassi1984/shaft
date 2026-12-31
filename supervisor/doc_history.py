@@ -81,9 +81,19 @@ def record(name: str, rel: str, text: str | None, sha: str, by: str) -> None:
     rows.append({"id": rows[-1]["id"] + 1 if rows else 1, "sha": sha, "path": rel, "by": by,
                  "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                  "bytes": len(text.encode()) if text is not None else 0, "added": added, "removed": removed})
-    rows = rows[-MAX_VERSIONS:]
-    while len(rows) > 1 and sum({r["sha"]: r["bytes"] for r in rows}.values()) > MAX_BYTES:
-        rows.pop(0)
+    # Comments are followed through the versions later (doc_comments.follow, which then calls trim): until then the ones
+    # past the bound stay, up to as many again, so that nobody waits here and no place is lost
+    _keep(folder, _bounded(rows, 2 if _commented(name, rel) else 1))
+
+
+def _bounded(rows: list[dict], times: int = 1) -> list[dict]:
+    rows = rows[-MAX_VERSIONS * times:]
+    while len(rows) > 1 and sum({r["sha"]: r["bytes"] for r in rows}.values()) > MAX_BYTES * times:
+        rows = rows[1:]
+    return rows
+
+
+def _keep(folder, rows: list[dict]) -> None:
     _write(folder / "index.jsonl", b"".join(json.dumps(r, ensure_ascii=False).encode() + b"\n" for r in rows))
     kept = {r["sha"] for r in rows}
     for blob in (folder / "blobs").glob("*"):
@@ -91,11 +101,51 @@ def record(name: str, rel: str, text: str | None, sha: str, by: str) -> None:
             blob.unlink(missing_ok=True)
 
 
+def _commented(name: str, rel: str) -> bool:
+    from . import doc_comments
+    try:
+        return doc_comments.placed(name, rel)
+    except (Exception, SystemExit) as e:              # noqa: BLE001: comments that cannot be read never cost the version
+        _log(f"{name}: could not read the comments on {docs.DIR}/{rel}: {type(e).__name__}: {e}")
+        return True
+
+
+def trim(name: str, rel: str, last: int) -> None:
+    """Drop the versions past the bound, now that the comments are followed to the version `last`. A later one waits for
+    its own following."""
+    folder = _folder(name, rel)
+    rows = _index(folder)
+    if len(_bounded(rows)) == len(rows):
+        return
+    with lock(name, rel):
+        rows = _index(folder)
+        if rows and rows[-1]["id"] == last:
+            _keep(folder, _bounded(rows))
+
+
+def rows(name: str, rel: str) -> list[dict]:
+    """The versions kept, the oldest first. No lock: the index is replaced whole."""
+    return _index(_folder(name, rel))
+
+
+def text(name: str, rel: str, sha: str) -> str:
+    return (_folder(name, rel) / "blobs" / sha).read_bytes().decode(errors="replace")
+
+
 def record_best_effort(name: str, rel: str, text: str | None, sha: str, by: str) -> None:
     try:
         record(name, rel, text, sha, by)
     except (OSError, ValueError, KeyError, docs.Refused) as e:
         _log(f"{name}: could not keep a version of {docs.DIR}/{rel}: {type(e).__name__}: {e}")
+
+
+def follow_comments(name: str, rel: str) -> None:
+    """After a version was recorded, and never under lock(): its comments, without holding the caller up."""
+    from . import doc_comments
+    try:
+        doc_comments.follow_soon(name, rel)
+    except (Exception, SystemExit) as e:              # noqa: BLE001: a comment's place never costs the version
+        _log(f"{name}: could not follow the comments on {docs.DIR}/{rel}: {type(e).__name__}: {e}")
 
 
 def _log(message: str) -> None:
@@ -115,6 +165,7 @@ def observe(name: str, shas: dict[str, str]) -> None:
                 text, now = docs.read(name, rel)       # under the lock: never an operator's save taken for the instance's
                 if text is not None:
                     record(name, rel, text, now, name)
+            follow_comments(name, rel)
         except (OSError, ValueError, KeyError, docs.Refused) as e:
             _log(f"{name}: could not keep a version of {docs.DIR}/{rel}: {type(e).__name__}: {e}")
 
@@ -226,3 +277,4 @@ def _prune(name: str) -> None:
                 record(name, rel, None, "none", name)
             elif datetime.fromisoformat(rows[-1]["at"]) < cutoff:
                 shutil.rmtree(folder, ignore_errors=True)
+        follow_comments(name, rel)

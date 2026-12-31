@@ -6,7 +6,7 @@ import json
 import re
 import unittest
 
-from supervisor.web_views import chat_feed, docs_panel, threads_list
+from supervisor.web_views import _document_view, chat_feed, docs_panel, threads_list
 
 HOSTILE = '"><script>x</script>'
 LISTING = [{"path": "plan.md", "bytes": 12, "mtime": 1761400000.0, "sha": "abc"},
@@ -281,3 +281,113 @@ class CommentViewsTest(unittest.TestCase):
         self.assertNotIn("<p", only)
         self.assertNotIn('class="wrap"', only)
         self.assertNotIn("COMMENT BLOCK", only)
+
+    def test_place_notes_and_second_quotes_for_every_how(self):
+        """Every place.how, null, absent key, non-decodable place, truncation and artifact output."""
+        cases = [
+            ("rewritten", "This text changed. In its place there is now:", "new words here"),
+            ("removed", "This text was removed. It was next to:", "paragraph after the cut"),
+            ("near", "This text or the text around it changed. Approximate place:", "neighbouring paragraph"),
+            ("future-kind", "This text or the text around it changed. Approximate place:", "unknown how falls back to near"),
+        ]
+        for how, note, now in cases:
+            with self.subTest(how=how):
+                t = thr(sha="old")
+                t["place"] = {"how": how, "exact": now, "prefix": "", "suffix": "", "start": 0}
+                out = str(threads_list("ada", "plan.md", "new", [t]))
+                self.assertIn("<q>quoted line</q>", out)
+                near = ' data-near="This text or the text around it changed. Approximate place:"' if how == "rewritten" else ""
+                self.assertIn(f'<p class="dim place-note"{near}>{note}</p><q class="place-quote">{now}</q>', out)
+                self.assertNotIn("data-detached-note", out)
+                self.assertNotIn("the document changed since this comment", out)
+
+        same = thr(sha="old")
+        same["place"] = {"how": "same", "exact": "quoted line", "prefix": "pre", "suffix": "suf", "start": 4}
+        same_moved = str(threads_list("ada", "plan.md", "new", [same]))
+        self.assertIn("<q>quoted line</q>", same_moved)
+        self.assertIn('<p class="dim place-note" hidden data-near="This text or the text around it changed. Approximate place:"></p>',
+                      same_moved)
+        self.assertNotIn("place-quote", same_moved)
+        self.assertNotIn("data-detached-note", same_moved)
+        self.assertIn('<p class="dim">the document changed since this comment</p>', same_moved)
+        same_unchanged = str(threads_list("ada", "plan.md", "old", [same]))
+        self.assertNotIn("the document changed since this comment", same_unchanged)
+
+        gone = thr(sha="old")
+        gone["place"] = None
+        gone_out = str(threads_list("ada", "plan.md", "new", [gone]))
+        self.assertIn('class="thread detached" id="thread-c1"', gone_out)
+        self.assertIn("<q>quoted line</q>", gone_out)
+        self.assertIn('<p class="dim detached">text no longer in the document</p>', gone_out)
+        self.assertNotIn("hidden data-detached-note", gone_out)
+        self.assertNotIn("data-detached-note", gone_out)
+        self.assertNotIn("the document changed since this comment", gone_out)
+
+        # Undecodable place behaves like absent key.
+        for bad in ("bad", {}, {"how": "rewritten"}):
+            t_bad = thr(sha="old")
+            t_bad["place"] = bad
+            bad_out = str(threads_list("ada", "plan.md", "new", [t_bad]))
+            self.assertIn('hidden data-detached-note>text no longer in the document</p>', bad_out)
+            self.assertIn('<p class="dim">the document changed since this comment</p>', bad_out)
+
+        # Long place.exact is cut at 300 characters like anchor.exact.
+        long_place = thr()
+        long_place["place"] = {"how": "rewritten", "exact": "r" * 301, "prefix": "", "suffix": "", "start": 0}
+        cut = str(threads_list("ada", "plan.md", "abc", [long_place]))
+        self.assertIn('<q class="place-quote">' + ("r" * 300) + "…</q>", cut)
+        self.assertNotIn("r" * 301, cut)
+
+        # Artifacts without place keep identical output.
+        art = str(threads_list("ada", "notes/artifacts/demo/", "v2", [thr(sha="v1")]))
+        self.assertIn('hidden data-detached-note>text no longer in the document</p>', art)
+        self.assertIn('<p class="dim">the artifact changed since this comment</p>', art)
+
+    def test_place_in_data_threads_and_doc_annotations(self):
+        """data-threads includes place when present; pop-out data-doc-annotations follows the place contract."""
+        t_absent = thr(id="c1")
+        t_same = {**thr(id="c2"), "place": {"how": "same", "exact": "same now", "prefix": "p", "suffix": "s", "start": 10}}
+        t_rew = {**thr(id="c3"), "place": {"how": "rewritten", "exact": "rew now", "prefix": "p2", "suffix": "s2", "start": 20}}
+        t_rem = {**thr(id="c4"), "place": {"how": "removed", "exact": "rem now", "prefix": "p3", "suffix": "s3", "start": 30}}
+        t_near = {**thr(id="c5"), "place": {"how": "near", "exact": "near now", "prefix": "p4", "suffix": "s4", "start": 40}}
+        t_unk = {**thr(id="c6"), "place": {"how": "shifted", "exact": "unk now", "prefix": "p5", "suffix": "s5", "start": 50}}
+        t_null = {**thr(id="c7"), "place": None}
+        t_res = {**thr(id="c8", state="resolved"), "place": {"how": "same", "exact": "done", "prefix": "", "suffix": "", "start": 60}}
+        t_bad = {**thr(id="c9"), "place": "not-an-object"}
+        all_threads = [t_absent, t_same, t_rew, t_rem, t_near, t_unk, t_null, t_res, t_bad]
+
+        drawer = panel(threads=all_threads)
+        m = re.search(r'data-threads="([^"]*)"', drawer)
+        self.assertIsNotNone(m)
+        dt = json.loads(html.unescape(m.group(1)))
+        by_id = {row["id"]: row for row in dt}
+        self.assertNotIn("place", by_id["c1"])
+        self.assertEqual(by_id["c2"]["place"], t_same["place"])
+        self.assertIsNone(by_id["c7"]["place"])
+        self.assertIn("place", by_id["c7"])
+
+        popout = str(_document_view("ada", "plan.md", "Hello\n", "abc", threads=all_threads, popout=True))
+        am = re.search(r'data-doc-annotations="([^"]*)"', popout)
+        self.assertIsNotNone(am)
+        ann = json.loads(html.unescape(am.group(1)))["threads"]
+        self.assertEqual(ann, [
+            {"id": "c1", "exact": "quoted line", "prefix": "pre", "suffix": "suf"},
+            {"id": "c2", "exact": "same now", "prefix": "p", "suffix": "s", "start": 10},
+            {"id": "c3", "exact": "rew now", "prefix": "p2", "suffix": "s2", "start": 20},
+            {"id": "c4", "exact": "rem now", "prefix": "p3", "suffix": "s3", "start": 30, "loose": True},
+            {"id": "c5", "exact": "near now", "prefix": "p4", "suffix": "s4", "start": 40, "loose": True},
+            {"id": "c6", "exact": "unk now", "prefix": "p5", "suffix": "s5", "start": 50, "loose": True},
+            {"id": "c9", "exact": "quoted line", "prefix": "pre", "suffix": "suf"},
+        ])
+
+    def test_hostile_place_text_never_appears_unescaped(self):
+        t = thr()
+        t["place"] = {"how": "rewritten", "exact": HOSTILE, "prefix": HOSTILE, "suffix": HOSTILE, "start": 0}
+        for out in (
+            panel(threads=[t]),
+            str(_document_view("ada", "plan.md", "Hello\n", "abc", threads=[t], popout=True)),
+        ):
+            self.assertNotIn(HOSTILE, out)
+            self.assertNotIn("<script", out)
+            self.assertNotIn("</script>", out)
+            self.assertIn("&lt;script&gt;", out)

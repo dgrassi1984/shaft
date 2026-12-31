@@ -331,7 +331,7 @@ class BlocksTest(unittest.TestCase):
         comment = "<!-- columns: 30% 50% -->"
         table = "| a | b |\n|---|---|"
         source = f"Lead\n{comment}\n\n{table}"
-        self.assertEqual(_start_in(source, "a\tb", "Lead\n"), len("Lead\n"))
+        self.assertEqual(_start_in(source, "a\tb", "Lead\n"), len("\nLead\n"))
         self.assertEqual(web_md.first_line(f"{comment}\n{table}"), "a\tb")
         for source in (f"> {comment}\n> " + table.replace("\n", "\n> "),
                        f"- {comment}\n  " + table.replace("\n", "\n  ")):

@@ -30,7 +30,8 @@ struct CommentDraft: Identifiable, Equatable {
 /// Reply) and a ⋯ menu for the rest.
 struct CommentThreadView: View {
     let thread: CommentThread
-    let rendered: String
+    /// Nil while the document locations are being calculated.
+    var located: Bool? = nil
     /// Where its actions write: the document's store, or the artifact's.
     let docs: any CommentWriting
     var reply: () -> Void
@@ -40,6 +41,7 @@ struct CommentThreadView: View {
     var showAnchor: (() -> Void)? = nil
     var documentArchived: Bool? = nil
     @Environment(ChatScreenModel.self) private var screen: ChatScreenModel?
+    @Environment(\.looseCommentPlaces) private var looseCommentPlaces: Set<String>
     @State private var deleting: CommentPost?
 
     private var archived: Bool { documentArchived ?? screen?.archived ?? false }
@@ -47,7 +49,38 @@ struct CommentThreadView: View {
     /// The operator's own posts not delivered yet: only those can be edited, deleted or sent (§10.2).
     private var unsent: [CommentPost] { thread.posts.filter(\.mineUnsent) }
 
+    private var artifact: Bool { ArtifactTarget.slug(of: thread.doc) != nil }
+
+    private var placeNote: (label: LocalizedStringKey, quote: String)? {
+        guard !artifact, case .found(let place) = thread.place,
+              !place.exact.allSatisfy(\.isWhitespace) else { return nil }
+        let how = looseCommentPlaces.contains(thread.id) && !place.loose ? "near" : place.how
+        switch how {
+        case "same": return nil
+        case "rewritten": return ("This text changed. In its place there is now:", place.exact)
+        case "removed": return ("This text was removed. It was next to:", place.exact)
+        default: return ("This text or the text around it changed. Approximate place:", place.exact)
+        }
+    }
+
+    @ViewBuilder
+    private func quote(_ text: String, heading: String? = nil) -> some View {
+        if let showAnchor {
+            Button(action: showAnchor) {
+                QuotedPassage(text: text, heading: heading)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(artifact ? Text(String(localized: "Shows this slide", table: "Deck"))
+                                        : Text("Shows the place in the document"))
+            .help(artifact ? "" : String(localized: "Show in Document"))
+        } else {
+            QuotedPassage(text: text, heading: heading)
+        }
+    }
+
     var body: some View {
+        let missing = !artifact && thread.anchor != nil && located == false
+        let note = placeNote
         VStack(alignment: .leading, spacing: Design.Space.s12) {
             HStack(alignment: .firstTextBaseline, spacing: Design.Space.s8) {
                 Text(thread.state == "open" ? thread.id : "\(thread.id) · \(String(localized: "resolved"))")
@@ -60,30 +93,20 @@ struct CommentThreadView: View {
             }
             VStack(alignment: .leading, spacing: Design.Space.s4) {
                 if let anchor = thread.anchor {
-                    if let showAnchor {
-                        Button(action: showAnchor) {
-                            QuotedPassage(text: anchor.exact, heading: quoteHeading)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityHint(ArtifactTarget.slug(of: thread.doc) != nil
-                                           ? Text(String(localized: "Shows this slide", table: "Deck"))
-                                           : Text("Shows the passage in the document"))
-                        .help(ArtifactTarget.slug(of: thread.doc) != nil ? "" : String(localized: "Show in Document"))
-                    } else {
-                        QuotedPassage(text: anchor.exact, heading: quoteHeading)
-                    }
-                    // An artifact's text is in its page, which this view does not read: never "no longer there"
-                    if ArtifactTarget.slug(of: thread.doc) == nil, Anchoring.locate(anchor, in: rendered) == nil {
+                    quote(anchor.exact, heading: quoteHeading)
+                    if let note {
+                        Text(note.label).font(.caption).foregroundStyle(Color.textSecondary)
+                        quote(note.quote)
+                    } else if missing {
                         Text("text no longer in the document").font(.caption).foregroundStyle(Color.warning)
                     }
-                } else if ArtifactTarget.slug(of: thread.doc) != nil {
+                } else if artifact {
                     Text("on the whole artifact").font(.caption).foregroundStyle(Color.textSecondary)
                 } else {
                     Text("on the whole document").font(.caption).foregroundStyle(Color.textSecondary)
                 }
-                if thread.docChanged {
-                    Text(ArtifactTarget.slug(of: thread.doc) != nil ? "the artifact changed since this comment"
-                         : "the document changed since this comment")
+                if thread.docChanged, note == nil, !missing {
+                    Text(artifact ? "the artifact changed since this comment" : "the document changed since this comment")
                         .font(.caption).foregroundStyle(Color.textSecondary)
                 }
             }
@@ -278,6 +301,7 @@ struct QuotedPassage: View {
 }
 
 extension EnvironmentValues {
+    @Entry var looseCommentPlaces: Set<String> = []
     @Entry var openCommentDocument: (@MainActor @Sendable (String) -> Void)? = nil
 }
 
@@ -410,29 +434,31 @@ private struct SuggestionCard: View {
     }
 }
 
-/// The thread (or threads) on a passage tapped in the document, over it so the reading place stays. Each thread is
-/// read from the store, so what its actions change shows at once.
+/// The threads on a tapped passage, shown over the document so the reading place stays.
 struct CommentThreadsSheet: View {
     let ids: [String]
-    let rendered: String
+    let threads: [CommentThread]
+    let locations: [String: NSRange]?
     let archived: Bool
+    var showQuote: (String) -> Void
     @Environment(DocumentsStore.self) private var docs
     @Environment(\.dismiss) private var dismiss
     @State private var composing: CommentDraft?
     @State private var preview = FilePreview()
 
-    private var threads: [CommentThread] { (docs.open?.threads ?? []).filter { ids.contains($0.id) } }
-
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: Design.Space.s12) {
-                    ForEach(threads) { thread in
-                        CommentThreadView(thread: thread, rendered: rendered, docs: docs,
+                    ForEach(threads.filter { ids.contains($0.id) }) { thread in
+                        let located = locations.map { $0[thread.id] != nil }
+                        let show: (() -> Void)? = thread.state == "open" && located == true
+                            ? { showQuote(thread.id) } : nil
+                        CommentThreadView(thread: thread, located: located, docs: docs,
                                           reply: { reply(to: thread.id, dictate: false) },
                                           dictateReply: { reply(to: thread.id, dictate: true) },
                                           edit: { post in composing = CommentDraft(editing: post) },
-                                          documentArchived: archived)
+                                          showAnchor: show, documentArchived: archived)
                     }
                 }
                 .readingColumn()

@@ -1605,6 +1605,45 @@ def _suggestion_form(name: str, doc: str, items: list[dict], action: str, label:
              a=post_attrs("Documents", actions.RUN_NOW_S))
 
 
+_PLACE_NOTES = {
+    "rewritten": "This text changed. In its place there is now:",
+    "removed": "This text was removed. It was next to:",
+    "near": "This text or the text around it changed. Approximate place:",
+}
+
+
+def _thread_place(t: dict) -> tuple[str, dict | None]:
+    """Classify a thread's `place` field: ('absent', None), ('null', None), or ('place', dict)."""
+    if "place" not in t:
+        return "absent", None
+    place = t["place"]
+    if place is None:
+        return "null", None
+    if isinstance(place, dict) and isinstance(place.get("how"), str) and isinstance(place.get("exact"), str):
+        return "place", place
+    return "absent", None
+
+
+def _doc_annotation_thread(t: dict) -> dict | None:
+    """Thread entry for the pop-out editor's data-doc-annotations; None to omit."""
+    if t["state"] != "open" or not t["anchor"]:
+        return None
+    kind, place = _thread_place(t)
+    if kind == "null":
+        return None
+    if kind == "place":
+        entry = {"id": t["id"], "exact": place["exact"],
+                 "prefix": place.get("prefix", ""), "suffix": place.get("suffix", "")}
+        if "start" in place:
+            entry["start"] = place["start"]
+        if place["how"] not in ("same", "rewritten"):
+            entry["loose"] = True
+        return entry
+    anchor = t["anchor"]
+    return {"id": t["id"], "exact": anchor["exact"],
+            "prefix": anchor.get("prefix", ""), "suffix": anchor.get("suffix", "")}
+
+
 def threads_list(name: str, doc: str, sha: str, threads: list[dict], active: str = "", *,
                  text: str | None = None) -> Html:
     """Open threads on one document, resolved ones folded under them."""
@@ -1678,35 +1717,51 @@ def _threads_list(name: str, doc: str, sha: str, threads: list[dict], active: st
                  cards=join(card(p["pid"], one, p["by"]) for one in suggestions.get(p["pid"], [])),
                  btns=buttons, raw=p["text"])
 
+    def _cut(value: str) -> str:
+        return value[:300] + "…" if len(value) > 300 else value
+
     def one(t: dict) -> Html:
         by = h(' <span class="dim">by {by}</span>', by=t["by"]) if t["by"] != "operator" else Html("")
         anchor = t["anchor"]
+        det_cls = Html("")
+        has_place_note = False
         if anchor is None:
             quote, detached = h(' <span class="dim">the whole {noun}</span>', noun=noun), Html("")
         else:
-            exact = anchor["exact"]
-            if len(exact) > 300:
-                exact = exact[:300] + "…"
-            quote = h(' <q>{t}</q>', t=exact)
+            quote = h(' <q>{t}</q>', t=_cut(anchor["exact"]))
             if anchor.get("slide"):
                 where = {"slide": anchor["slide"]}
                 if "el" in anchor:
                     where["el"] = anchor["el"]
                 quote = h(' <button type="button" class="deck-thread-quote" data-deck-go="{where}" '
                           'title="Go to the slide">{quote}</button>', where=json.dumps(where), quote=quote)
-            detached = Html('<p class="dim detached" hidden data-detached-note>text no longer in the document</p>')
+            kind, place = _thread_place(t)
+            if kind == "absent":
+                detached = Html('<p class="dim detached" hidden data-detached-note>text no longer in the document</p>')
+            elif kind == "null":
+                det_cls = Html(" detached")
+                has_place_note = True
+                detached = Html('<p class="dim detached">text no longer in the document</p>')
+            elif place["how"] == "same":
+                detached = h('<p class="dim place-note" hidden data-near="{near}"></p>', near=_PLACE_NOTES["near"])
+            else:
+                has_place_note = True
+                note = _PLACE_NOTES.get(place["how"], _PLACE_NOTES["near"])
+                now = h('<q class="place-quote">{t}</q>', t=_cut(place["exact"])) if place["exact"] else Html("")
+                near = h(' data-near="{near}"', near=_PLACE_NOTES["near"]) if place["how"] == "rewritten" else Html("")
+                detached = h('<p class="dim place-note"{near}>{note}</p>{now}', near=near, note=note, now=now)
         changed = (h('<p class="dim">the {noun} changed since this comment</p>', noun=noun)
-                   if t["sha"] != sha else Html(""))
+                   if t["sha"] != sha and not has_place_note else Html(""))
         refs = join(h('<p class="dim"><a href="#" data-chat-turn="{ref}">answered in the chat, without a section '
                       'for {tid} →</a></p>', ref=ref, tid=t["id"]) for ref in t.get("unsectioned") or [])
         resolving = t["state"] == "resolved"
-        return h('<article class="thread{on}" id="thread-{tid}" data-thread="{tid}"><b>{tid}</b>{by}{quote}{det}'
+        return h('<article class="thread{on}{det_cls}" id="thread-{tid}" data-thread="{tid}"><b>{tid}</b>{by}{quote}{det}'
                  '{chg}{posts}{refs}<button type="button" class="small" data-reply-thread="{tid}">Reply</button>'
                  '<form class="act" data-post="/docs/{n}/comment/state" data-after="comment-saved"{a}>'
                  '<input type="hidden" name="thread" value="{tid}"><input type="hidden" name="state" value="{st}">'
                  '<button type="submit" class="small">{label}</button></form></article>',
-                 on=Html(" active") if t["id"] == active else "", tid=t["id"], by=by, quote=quote, det=detached,
-                 chg=changed, posts=join(post(p) for p in t["posts"]), refs=refs, n=q(name),
+                 on=Html(" active") if t["id"] == active else "", det_cls=det_cls, tid=t["id"], by=by, quote=quote,
+                 det=detached, chg=changed, posts=join(post(p) for p in t["posts"]), refs=refs, n=q(name),
                  a=post_attrs("Documents"),
                  st="open" if resolving else "resolved", label="Reopen" if resolving else "Resolve")
 
@@ -1987,8 +2042,11 @@ def _document_view(name: str, open_path: str, text: str | None, sha: str, proble
     tattr, cbtn, tlist = Html(""), Html(""), Html("")
     annotations = [] if popout else None
     if commenting:
-        payload = json.dumps([{"id": t["id"], "state": t["state"], "anchor": t["anchor"]}
-                              for t in (threads or [])], separators=(",", ":"))
+        payload = json.dumps([
+            {"id": t["id"], "state": t["state"], "anchor": t["anchor"],
+             **({"place": t["place"]} if "place" in t else {})}
+            for t in (threads or [])
+        ], separators=(",", ":"))
         tattr = h(' data-threads="{j}"', j=payload)
         cbtn = Html('<button type="button" class="small" data-comment-doc '
                     'aria-label="Comment on the whole document">💬</button>')
@@ -1998,8 +2056,7 @@ def _document_view(name: str, open_path: str, text: str | None, sha: str, proble
         tlist = _threads_list(name, open_path, sha, threads or [], thread, text=text, annotations=annotations)
     rich = h('<div data-doc-editor="{source}" data-doc-annotations="{annotations}" hidden></div>'
              '<p class="dim" data-doc-editor-status role="status" hidden></p>', source=json.dumps(text), annotations=json.dumps({
-                 "threads": [{"id": t["id"], **t["anchor"]} for t in (threads or [])
-                             if t["state"] == "open" and t["anchor"]],
+                 "threads": [entry for t in (threads or []) if (entry := _doc_annotation_thread(t)) is not None],
                  "suggestions": annotations,
              })) if popout else Html("")
     toggle = Html('<button type="button" data-doc-editor-toggle>Markdown</button>') if popout else Html("")

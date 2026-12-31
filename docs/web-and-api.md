@@ -827,7 +827,9 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   reload. Reopen the same comment, selection, reply thread, or note edit to recover its draft. Recovery
   never sends it. **Discard** removes the draft; a successful submission clears it, including when saved but not
   sent. The commented text stays highlighted (click it to open its thread); a thread whose
-  text left the document says so. **Resolve** folds a thread away, and the instance hears of it with your next
+  text was rewritten, moved or removed stays at its place: the supervisor follows the passage through the document's saved
+  versions, and the card shows what is there now. A place that is only approximate is marked as such, and a card with no
+  known place says its text is no longer in the document. Click a card's quote to go there. **Resolve** folds a thread away, and the instance hears of it with your next
   message. The threads live in the supervisor (`.supervisor/web/comments/`), never in a file it could overwrite; a
   read-only copy in its `notes/comments/` holds every comment of an open thread, sent or not, and of a resolved one
   what was sent.

@@ -1736,7 +1736,8 @@ A thread:
 | `by` | str | `"operator"` or the instance's name |
 | `state` | str | `"open"` or `"resolved"` |
 | `created` | timestamp | |
-| `anchor` | object or null | null: on the whole document. Else `{exact, prefix, suffix, start}`: the text it is on, up to 32 characters either side, and its offset — all in the document's **rendered** text (the web's `comments.js`: the visible text of the rendered Markdown, offsets in UTF-16 code units). Where `exact` is no longer found, the app says "text no longer in the document" |
+| `anchor` | object or null | null: on the whole document. Else `{exact, prefix, suffix, start}`: the text it is on, up to 32 characters either side, and its offset — all in the document's **rendered** text (the web's `comments.js`: the visible text of the rendered Markdown, offsets in UTF-16 code units). `place` says where it is now |
+| `place` | object or null | where that text is in the `sha` of this response, followed through the versions kept (§10.7). Null: they do not tell. Absent: on the whole document, on an artifact, from an older server, or not followed to this version; look `anchor` up instead. Else `{how, exact, prefix, suffix, start}`, `exact` being the text to go to, in the server's rendering, whose white space between blocks can differ from the app's. `how`: `same` (the words are there), `rewritten` (`exact` is what replaced them), `removed` (`exact` is the paragraph around or after the point they left), `near` (`exact` is only the neighbourhood). The last two are never shown as the commented passage |
 | `doc_changed` | bool | the document changed since the comment ("the document changed since this comment") |
 | `posts` | list | below, oldest first |
 | `unsectioned` | list of str | chat turns that answered it without a `### c<n>` section, as `"<cid>#<k>"` ("answered in the chat, without a section →": opens that turn, key `a<k>`) |
@@ -1765,6 +1766,7 @@ A post:
   "threads": [
     {"id": "c3", "doc": "ledger.md", "by": "operator", "state": "open", "created": "2026-11-03T13:50:12+01:00",
      "anchor": {"exact": "rounded once, at the end", "prefix": "Net daily totals are ", "suffix": ".", "start": 28},
+     "place": {"how": "same", "exact": "rounded once, at the end", "prefix": "Net daily totals are ", "suffix": ".", "start": 28},
      "doc_changed": true, "unsectioned": [],
      "posts": [
        {"pid": "p-1e2d3c4b5a697887", "by": "operator", "text": "Per account or overall?", "ts": "2026-11-03T13:50:12+01:00",

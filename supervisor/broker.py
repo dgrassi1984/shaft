@@ -3399,6 +3399,7 @@ class Broker:
         from . import doc_comments, docs
         said = doc_comments.decide_operator_suggestion(self.name, doc, thread, n, decision, note)
         try:
+            doc_comments.settle(self.name, doc)       # the copy tells where each passage is after this change
             doc_comments.sync_copy(self.name, docs._rel(doc))
         except (doc_comments.Refused, OSError) as e:
             self._log(f"{self.name}: could not sync comments after doc_suggestion: {e}")

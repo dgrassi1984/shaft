@@ -749,7 +749,7 @@ struct ArtifactComments: View {
                         VStack(spacing: Design.Space.s12) {
                             ForEach(pending) { OutgoingCommentView(item: $0, outbox: artifacts.outbox) }
                             ForEach(threads) { thread in
-                                CommentThreadView(thread: thread, rendered: "", docs: artifacts,
+                                CommentThreadView(thread: thread, docs: artifacts,
                                                   reply: { composing = CommentDraft(thread: thread.id) },
                                                   dictateReply: {
                                                       var draft = CommentDraft(thread: thread.id)

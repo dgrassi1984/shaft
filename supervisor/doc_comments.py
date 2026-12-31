@@ -8,6 +8,9 @@ Deleting an artifact resolves its open threads and rebuilds their copy without q
 A post on a document can carry suggestions: exact text from the file and what to put in its place, shown in a
 ```suggestion fence. The operator can decide any suggestion. The instance can decide the operator's suggestions.
 
+A thread on a passage of a document also keeps its `place`: where that passage is in the version `place.sha`, followed
+from version to version (comment_place) as doc_history records them, so it is known after the words were changed.
+
 A post's delivery: `sent` (a chat turn carried it as a message), `turn` (the instance's own answer), `seen` (left unsent
 but answered by the instance from the copy). Any of them freezes it: it can no longer be edited, deleted or sent.
 """
@@ -23,16 +26,21 @@ import re
 import secrets
 import tempfile
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 
-from . import core, docs, prompt_text
+from . import comment_place, core, docs, prompt_text
 
 MAX_TEXT = 20000
 PID = re.compile(r"p-[0-9a-f]{16}")
 THREAD = re.compile(r"c[1-9][0-9]*")
 _locks: dict[str, threading.Lock] = {}
 _locks_lock = threading.Lock()
+FOLLOW_WAIT_S = 2.0                # how long a page waits for the places of its comments
+FOLLOW_SAVE_S = 0.2                # and a save, or whoever records a version
+_following: dict[tuple[str, str], threading.Thread] = {}
+_following_lock = threading.Lock()
 
 
 class Refused(Exception):
@@ -83,14 +91,13 @@ def _text(text: str) -> None:
 
 
 def _start_in(text: str, exact: str, prefix: str) -> int:
-    """Where `exact` starts in the document's rendered text: after `prefix` when that reads there, else its first
-    occurrence, else 0 (the start only orders equal matches)."""
+    """Where `exact` starts in the text the page shows, in UTF-16 units as the clients count: after `prefix` when that
+    reads there, else its first occurrence, else 0."""
     from . import web_md
-    rendered = "\n".join(web_md.plain_lines(text))        # near enough: it orders equal matches
-    at = rendered.find(prefix + exact) if prefix else -1
-    if at >= 0:
-        return at + len(prefix)
-    return max(rendered.find(exact), 0)
+    shown, _ = web_md.anchor_text(text)
+    at = shown.find(prefix + exact) if prefix else -1
+    at = at + len(prefix) if at >= 0 else max(shown.find(exact), 0)
+    return len(shown[:at].encode("utf-16-le", "surrogatepass")) // 2
 
 
 def _anchor(anchor: dict | None, doc: str = "") -> dict | None:
@@ -684,6 +691,245 @@ def close_threads(name: str, doc: str) -> int:
     return changed
 
 
+# -- where a passage is now --------------------------------------------------------------------------------------------
+def _followed(thread: dict, rows: list[dict], page, diff) -> dict:
+    """The thread's place in the last of these versions."""
+    anchor, old = thread["anchor"], _stored(thread) or {}
+    made = next((i for i in reversed(range(len(rows))) if rows[i]["sha"] == thread["sha"]), None)
+    at, first = None, next((i for i, row in enumerate(rows) if _at(old, row)), None)
+    if first is not None and (old["how"] == "unread" or made is not None and made > first
+                              or old.get("page") != _digest(page(rows[first]["sha"]))):
+        first = None      # its own version came back since, or it was drawn otherwise by a former release
+    known = first is not None
+    if known and old["how"]:
+        at, then = comment_place.Span(old["how"], old["a"], old["b"]), page(rows[first]["sha"])
+        if not 0 <= at.a <= at.b <= len(then.tokens) or \
+                comment_place.shown(then, at, anchor)["exact"] != old["exact"]:
+            at, first, known = None, None, False      # damaged: worked out again
+    if not known:
+        if made is not None:
+            first, at = made, comment_place.find(page(rows[made]["sha"]), anchor)
+        if at is None:                                # not kept any more: the first version that still held the words
+            for i in range(made or 0, len(rows)):
+                if at := comment_place.find(page(rows[i]["sha"]), anchor, own=False):
+                    first = i
+                    break
+        first = len(rows) - 1 if first is None else first
+    shas = [rows[i]["sha"] for i in range(first, len(rows))]
+    known = known or at is not None
+    at = comment_place.follow(at, [page(sha) for sha in shas], anchor, diff)
+    now = page(shas[-1])
+    if not known and (at := comment_place.find(now, anchor)):
+        at, known = at._replace(how="near"), True     # as a part of a word: the client would show it as certain
+    place = {"sha": shas[-1], "id": rows[-1]["id"], "page": _digest(now)}
+    if not known:                                     # never read in a version kept: the client's own search decides
+        return {**place, "how": "unread"}
+    return {**place, "how": at.how if at else None,
+            **({"a": at.a, "b": at.b, **comment_place.shown(now, at, anchor)} if at else {})}
+
+
+def _stored(thread: dict) -> dict | None:
+    """The stored place, None when there is none or it is damaged: it is then worked out again."""
+    place = thread.get("place")
+    if not isinstance(place, dict) or not isinstance(place.get("sha"), str) or not isinstance(place.get("id"), int) \
+            or not isinstance(place.get("page"), str) or "how" not in place:
+        return None
+    if place["how"] in (None, "unread"):
+        return place
+    if place["how"] not in comment_place.HOWS or not all(isinstance(place.get(k), int) for k in ("a", "b", "start")) \
+            or not all(isinstance(place.get(k), str) for k in ("exact", "prefix", "suffix")
+                       + (("before", "after") if place["how"] == "removed" else ())):
+        return None
+    return place
+
+
+def _at(place: dict | None, row: dict) -> bool:
+    """Whether a place is the one in this version. Its text alone does not tell: it can come back later."""
+    return bool(place) and place.get("id") == row["id"] and place["sha"] == row["sha"]
+
+
+def _digest(page) -> str:
+    import hashlib
+    return hashlib.sha256(page.text.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+
+
+def placed(name: str, doc: str) -> bool:
+    """Whether a document has comments on a passage."""
+    return bool(_anchored(name, doc))
+
+
+def _anchored(name: str, doc: str) -> list[dict]:
+    """The threads on a passage of a document. Without the lock, since a save asks: the file is replaced whole."""
+    try:
+        store = json.loads(_path(name).read_text())
+    except FileNotFoundError:
+        return []
+    return [t for t in store["threads"].values() if t["doc"] == doc and t.get("anchor")]
+
+
+def follow(name: str, doc: str) -> None:
+    """Bring the places on a document to its last recorded version, and its copy of the comments with them. Then the
+    versions doc_history kept for this can go."""
+    from . import doc_history
+    for _ in range(3):                                # again when a save and a reader followed at the same moment
+        if _follow(name, doc):
+            break
+    rows = doc_history.rows(name, _rel(doc))
+    # Not while one is behind: its versions could not be read this time, or it was made in the meantime
+    if rows and rows[-1]["sha"] != "none" and all(_at(_stored(t), rows[-1]) for t in _anchored(name, _rel(doc))):
+        doc_history.trim(name, _rel(doc), rows[-1]["id"])
+
+
+def _follow(name: str, doc: str) -> bool:
+    """False when another follower wrote some of the places meanwhile, perhaps for an older version."""
+    from . import doc_history
+    doc = _rel(doc)
+    if is_artifact(doc):
+        return True
+    with _store(name) as store:
+        items = {tid: t for tid, t in store["threads"].items() if t["doc"] == doc and t.get("anchor")}
+    if not items:
+        return True
+    rows = doc_history.rows(name, doc)                # after the places, or a newer one could be taken back to these
+    if rows and rows[-1]["sha"] == "none":            # deleted: the copy tells no place in it
+        sync_copy(name, doc)
+        return True
+    rows = [r for r in rows if r["sha"] != "none"]
+    if not rows:
+        return True
+    pages, diffs = {}, {}
+
+    def page(sha: str):
+        if sha not in pages:
+            pages[sha] = comment_place.page(doc_history.text(name, doc, sha))
+        return pages[sha]
+
+    def diff(old, new):
+        key = (id(old), id(new))                      # both are kept in `pages`
+        if key not in diffs:
+            diffs[key] = comment_place.compare(old, new)
+        return diffs[key]
+    found = {}
+    for tid, thread in items.items():
+        if _at(_stored(thread), rows[-1]):
+            continue
+        try:
+            found[tid] = _followed(thread, rows, page, diff)
+        except Exception as e:                        # noqa: BLE001: one thread stored wrong never costs the others
+            core.log(f"{name}: could not follow {tid} on {doc}: {type(e).__name__}: {e}")
+    # `copy`: the instance's copy does not tell this place yet, also when writing it failed the last time
+    late = {tid for tid, t in items.items() if (_stored(t) or {}).get("copy") is False}
+    alone = True
+    if found:
+        with _store(name, True) as store:
+            for tid, place in found.items():
+                thread = store["threads"].get(tid)
+                if thread is None:
+                    continue
+                if thread.get("place") != items[tid].get("place"):
+                    alone = False
+                    continue
+                before = _place_said(thread)
+                thread["place"] = place
+                if tid in late or _place_said(thread) != before:
+                    place["copy"] = False
+                    late.add(tid)
+    if late:
+        sync_copy(name, doc)
+        with _store(name, True) as store:
+            for tid in late:
+                place = _stored(store["threads"].get(tid) or {}) or {}
+                if place == (found.get(tid) or items[tid].get("place")):
+                    place.pop("copy", None)
+    return alone
+
+
+def _follow_for(name: str, doc: str, seconds: float) -> None:
+    """Follow, but keep the caller no longer than this: the first time, old comments go through every version kept. It
+    goes on after that, and until it is done the comments are shown as if they had no place."""
+    def run() -> None:
+        try:
+            follow(name, doc)
+        except (Exception, SystemExit) as e:          # noqa: BLE001
+            core.log(f"{name}: could not follow the comments on {doc}: {type(e).__name__}: {e}")
+        finally:
+            with _following_lock:
+                _following.pop((name, doc), None)
+    until = time.monotonic() + seconds
+    while True:
+        with _following_lock:
+            thread, mine = _following.get((name, doc)), False
+            if thread is None:
+                thread = _following[name, doc] = threading.Thread(target=run, daemon=True)
+                mine = True
+                try:
+                    thread.start()
+                except BaseException:                 # or the document would wait for it for ever
+                    del _following[name, doc]
+                    raise
+        thread.join(max(0.0, until - time.monotonic()))
+        if mine or thread.is_alive():                 # another's can have begun before the version this caller recorded
+            return
+
+
+def follow_soon(name: str, doc: str) -> None:
+    """After a version was recorded. In the background past a moment; what is not done when this process ends is done
+    by the next that shows or tells the comments."""
+    doc = _rel(doc)
+    if not is_artifact(doc) and placed(name, doc):
+        _follow_for(name, doc, FOLLOW_SAVE_S)
+
+
+def settle(name: str, doc: str) -> str:
+    """Before places are shown or told: record the document as it is and follow it there. Its version, "" when it could
+    not be read. Never fails its caller: a thread whose place is not at that version is shown without one."""
+    from . import doc_history
+    sha = ""
+    try:
+        doc = _rel(doc)
+        if is_artifact(doc):
+            return sha
+        _, sha = docs.read(name, doc)
+        if sha != "none":
+            doc_history.observe(name, {doc: sha})
+            _follow_for(name, doc, FOLLOW_WAIT_S)
+    except (Exception, SystemExit) as e:              # noqa: BLE001
+        core.log(f"{name}: could not follow the comments on {doc}: {type(e).__name__}: {e}")
+    return sha
+
+
+def shown_place(thread: dict, sha: str) -> dict:
+    """{"place": …} for a client that shows the version `sha`, null when the versions do not tell where the passage is;
+    {} when it is the version the comment was made on, which the client's own search knows best, when the thread was not
+    followed to it, or when its words were in none that is kept."""
+    place = _stored(thread)
+    if not thread.get("anchor") or not place or place["sha"] != sha or sha == thread["sha"] or place["how"] == "unread":
+        return {}
+    return {"place": {k: place[k] for k in ("how", "exact", "prefix", "suffix", "start")} if place["how"] else None}
+
+
+def shown_threads(name: str, doc: str, sha: str) -> list[dict]:
+    """A document's threads for a page that shows its version `sha`, each with its place there (shown_place)."""
+    settle(name, doc)
+    return [{**{k: v for k, v in t.items() if k != "place"}, **shown_place(t, sha)} for t in threads(name, doc)]
+
+
+def _place_said(thread: dict) -> str:
+    """What the instance is told of a passage whose words changed; empty when they are still there."""
+    place, line = _stored(thread), prompt_text.one_line
+    if not thread.get("anchor") or not place or place["how"] in ("same", "unread") or place["sha"] == thread["sha"]:
+        return ""
+    if place["how"] is None:
+        return "That text could not be found again, and the versions kept do not tell where it was."
+    if place["how"] == "rewritten":
+        return f"That text changed since. In its place there is now {line(place['exact'])}."
+    if place["how"] == "removed":
+        sides = [f"{word} {line(place[k])}" for word, k in (("after", "before"), ("before", "after")) if place[k]]
+        return f"That text was removed since. It was {' and '.join(sides)}."
+    return ("That text or the text around it changed since. Its place is only approximate, near "
+            f"{line(place['exact'])}: check it before you rely on it.")
+
+
 def take_notices(name: str) -> list[str]:
     with _store(name, True) as store:
         notices = store["notices"]
@@ -817,6 +1063,11 @@ def _where_in_doc(name: str, doc: str, anchor: dict) -> str:
     return ""
 
 
+def _around_now(anchor: dict, place: dict) -> dict:
+    """The anchor with the text now around it."""
+    return {**anchor, **{k: place[k] for k in ("exact", "prefix", "suffix")}}
+
+
 def word_target(name: str, doc: str) -> str:
     """The real file behind a Word artifact's displayed text, if it still exists."""
     from . import artifacts
@@ -832,12 +1083,15 @@ def word_target(name: str, doc: str) -> str:
 def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
     """One comment's message, including the answer convention on every send. `cycle`: sent for the instance's next
     cycle (web_chat.send_comment_background), where it answers with send_message, not a chat reply."""
+    sha = settle(name, get_post(name, pid)["doc"])
     with _store(name) as store:
         thread = _thread(store, thread_id)
         tid, _, post = _find(store, pid)
         if tid != thread_id:
             raise Refused("post belongs to another thread")
         prior = thread["posts"][:thread["posts"].index(post)]
+    # Not what was true of a version before this one, or of a document since deleted
+    moved = _place_said(thread) if sha and (_stored(thread) or {}).get("sha") == sha else ""
     who = "The operator" if post["by"] == "operator" else post["by"]
     word = word_target(name, thread["doc"])
     on = f"{word or where(thread['doc'])} ({tid})"
@@ -847,6 +1101,8 @@ def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
         last = next((p for p in reversed(prior) if p.get("turn")), None)
         if last:
             intro += f"\n[Last answer:]\n{_quote(last['text'])}"
+        if moved:
+            intro += f"\n[The thread is on the text {prompt_text.one_line(thread['anchor']['exact'])}. {moved}]"
     elif thread["anchor"] is None:
         whole = ("the whole Word file" if word else
                  "the whole artifact (its page, index.html or index.md, and what it shows)"
@@ -866,7 +1122,10 @@ def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
                       f"and {prompt_text.one_line(anchor['suffix'])}: it may come from its data, not "
                       "from its page file as written.]")
         else:
-            intro += _where_in_doc(name, thread["doc"], anchor)
+            place = _stored(thread) or {}
+            if place.get("sha") == sha and place["how"] == "same":
+                anchor = _around_now(anchor, place)
+            intro += f"\n[{moved}]" if moved else _where_in_doc(name, thread["doc"], anchor)
     if word and not prior:
         intro += "\n[The operator can download the Word file with the comments in it.]"
     if slide:
@@ -1009,7 +1268,8 @@ def parse_answer(name: str, answer: str, sent_ids: list, started_by: str | None 
     return result
 
 
-def _copy(items: list[dict], doc: str) -> str:
+def _copy(items: list[dict], doc: str, there: bool = True) -> str:
+    """`there`: the document still is, so that its comments have a place in it."""
     out = [f"# Comments on {where(doc)}"]
     if any(t["state"] == "open" for t in items):
         out.append('Every comment of an open thread is here, sent as a message or not. Answer one in your final chat '
@@ -1030,6 +1290,8 @@ def _copy(items: list[dict], doc: str) -> str:
         else:
             out.append("On " + prompt_text.one_line(thread["anchor"]["exact"]) if thread["anchor"]
                        else "On the whole artifact." if is_artifact(doc) else "On the whole document.")
+            if there and (moved := _place_said(thread)):
+                out.append(moved)
         for post in posts:
             how = post.get("turn") or post.get("sent") or "not sent as a message"
             out.append(f"### {post['by']} · {post['ts']} · {how}\n\n{post['text']}".rstrip())
@@ -1042,7 +1304,14 @@ def _copy(items: list[dict], doc: str) -> str:
 
 def copy_text(name: str, doc: str) -> str:
     doc = _rel(doc)
-    return _copy(threads(name, doc), doc)
+    return _copy(threads(name, doc), doc, _there(name, doc))
+
+
+def _there(name: str, doc: str) -> bool:
+    try:
+        return is_artifact(doc) or docs.read(name, doc)[0] is not None
+    except (docs.Refused, OSError):
+        return False
 
 
 def sync_copy(name: str, doc: str) -> None:
@@ -1056,6 +1325,6 @@ def sync_copy(name: str, doc: str) -> None:
             rel = copy_path(doc)
             path = core.contained(root, *Path(rel).parts)
             with core.config_lock(path):
-                core.safe_write_bytes(root, rel, _copy(items, doc).encode())
+                core.safe_write_bytes(root, rel, _copy(items, doc, _there(name, doc)).encode())
         except (core.UnsafePath, OSError) as e:
             raise Refused(f"{copy_path(doc)}: {e}") from None

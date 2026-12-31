@@ -1843,6 +1843,75 @@ public struct CommentThread: Codable, Sendable, Equatable, Identifiable {
     public var docChanged: Bool
     public var posts: [CommentPost]
     public var unsectioned: [String]
+    public var place: Placement = .absent
+
+    public enum Placement: Sendable, Equatable {
+        case absent
+        case missing
+        case found(CommentPlace)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, doc, by, state, created, anchor, docChanged, posts, unsectioned, place
+    }
+}
+
+extension CommentThread {
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        id = try fields.decode(String.self, forKey: .id)
+        doc = try fields.decode(String.self, forKey: .doc)
+        by = try fields.decode(String.self, forKey: .by)
+        state = try fields.decode(String.self, forKey: .state)
+        created = try fields.decode(Date.self, forKey: .created)
+        anchor = try fields.decodeIfPresent(CommentAnchor.self, forKey: .anchor)
+        docChanged = try fields.decode(Bool.self, forKey: .docChanged)
+        posts = try fields.decode([CommentPost].self, forKey: .posts)
+        unsectioned = try fields.decode([String].self, forKey: .unsectioned)
+        if let value = try? fields.decode(CommentPlace.self, forKey: .place) {
+            place = .found(value)
+        } else if (try? fields.decodeNil(forKey: .place)) == true {
+            place = .missing
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(id, forKey: .id)
+        try fields.encode(doc, forKey: .doc)
+        try fields.encode(by, forKey: .by)
+        try fields.encode(state, forKey: .state)
+        try fields.encode(created, forKey: .created)
+        try fields.encodeIfPresent(anchor, forKey: .anchor)
+        try fields.encode(docChanged, forKey: .docChanged)
+        try fields.encode(posts, forKey: .posts)
+        try fields.encode(unsectioned, forKey: .unsectioned)
+        switch place {
+        case .absent: break
+        case .missing: try fields.encodeNil(forKey: .place)
+        case .found(let place): try fields.encode(place, forKey: .place)
+        }
+    }
+}
+
+public struct CommentPlace: Codable, Sendable, Equatable {
+    public var how: String
+    public var exact: String
+    public var prefix: String
+    public var suffix: String
+    public var start: Int
+
+    public var loose: Bool { how != "same" && how != "rewritten" }
+
+    public init(how: String, exact: String, prefix: String, suffix: String, start: Int) {
+        self.how = how
+        self.exact = exact
+        self.prefix = prefix
+        self.suffix = suffix
+        self.start = start
+    }
+
+    var anchor: CommentAnchor { CommentAnchor(exact: exact, prefix: prefix, suffix: suffix, start: start) }
 }
 
 /// Where a comment sits, in the document's rendered text (UTF-16 offsets, §10.2).

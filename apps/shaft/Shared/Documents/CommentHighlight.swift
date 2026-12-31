@@ -16,11 +16,14 @@ import AppKit
 /// its thread stays in the list below the document.
 enum CommentHighlight {
     static let scheme = "shaft-comment"
+    private static let looseScheme = "shaft-comment-near"
+
+    static func isLoose(_ url: URL?) -> Bool { url?.scheme == looseScheme }
 
     /// The threads a tapped link opens; nil for any other link.
     static func threads(in url: URL?) -> [String]? {
-        guard let url, url.scheme == scheme else { return nil }
-        return url.absoluteString.dropFirst(scheme.count + 1).split(separator: ",")
+        guard let url, let linkScheme = url.scheme, linkScheme == scheme || isLoose(url) else { return nil }
+        return url.absoluteString.dropFirst(linkScheme.count + 1).split(separator: ",")
             .compactMap { String($0).removingPercentEncoding }
     }
 
@@ -30,9 +33,8 @@ enum CommentHighlight {
         let source = AgentMarkdown.normalized(source)
         let rendered = plain(source)
         let passages = threads.compactMap { thread -> Passage? in
-            guard thread.state == "open", let anchor = thread.anchor,
-                  let range = Anchoring.locate(anchor, in: rendered) else { return nil }
-            return Passage(id: thread.id, range: range)
+            guard thread.state == "open", let place = Anchoring.locate(thread, in: rendered) else { return nil }
+            return Passage(id: thread.id, range: place.range, loose: place.loose)
         }
         guard !passages.isEmpty else { return source }
         let map = SourceMap(source: source, rendered: rendered)
@@ -46,7 +48,10 @@ enum CommentHighlight {
     fileprivate struct Passage {
         var id: String
         var range: NSRange
+        var loose: Bool
     }
+
+    fileprivate static func linkScheme(loose: Bool) -> String { loose ? looseScheme : scheme }
 }
 
 /// A selection made in the page's own text (the Mac's, MarkdownAttributed) as a comment's anchor in the document's
@@ -258,6 +263,7 @@ private struct SourceMap {
     /// The source with `passages` marked, each unbroken piece on its own so bold, links and cells stay balanced.
     fileprivate func marking(_ passages: [CommentHighlight.Passage]) -> String {
         var owners: [Int: [String]] = [:]
+        let looseIDs = Set(passages.filter(\.loose).map(\.id))
         for passage in passages {
             for offset in passage.range.location..<NSMaxRange(passage.range) { owners[offset, default: []].append(passage.id) }
         }
@@ -283,7 +289,7 @@ private struct SourceMap {
         }
         let out = NSMutableString(string: text)
         for piece in merged.reversed() {
-            out.replaceCharacters(in: piece.range, with: wrapped(piece.range, ids: piece.ids))
+            out.replaceCharacters(in: piece.range, with: wrapped(piece.range, ids: piece.ids, loose: piece.ids.allSatisfy(looseIDs.contains)))
         }
         return out as String
     }
@@ -303,13 +309,13 @@ private struct SourceMap {
         return (range, piece.ids)
     }
 
-    private func wrapped(_ range: NSRange, ids: [String]) -> String {
+    private func wrapped(_ range: NSRange, ids: [String], loose: Bool) -> String {
         var inner = text.substring(with: range)
         // `~~` beside a space is no delimiter; an entity is the same space to the reader and punctuation to the parser.
         if inner.hasPrefix(" ") { inner = "&#32;" + inner.dropFirst() }
         if inner.hasSuffix(" ") { inner = inner.dropLast() + "&#32;" }
         let names = ids.compactMap { $0.addingPercentEncoding(withAllowedCharacters: .alphanumerics) }
-        return "[~~\(inner)~~](\(CommentHighlight.scheme):\(names.joined(separator: ",")))"
+        return "[~~\(inner)~~](\(CommentHighlight.linkScheme(loose: loose)):\(names.joined(separator: ",")))"
     }
 
     private static func matches(_ pattern: String, in text: NSString) -> [NSRange] {

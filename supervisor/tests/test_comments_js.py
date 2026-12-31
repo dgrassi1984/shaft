@@ -8,6 +8,7 @@ from supervisor.tests.node_helpers import NODE, NODE_TIMEOUT_S, requires_node
 
 
 COMMENTS_JS = Path(__file__).resolve().parents[1] / "web_static" / "comments.js"
+PLACE_CASES = COMMENTS_JS.parents[2] / "apps" / "shaft" / "Editor" / "cases" / "comment-place.json"
 
 
 @requires_node
@@ -396,6 +397,427 @@ process.stdout.write(JSON.stringify(shown));
         result = subprocess.run([NODE, "-e", script, str(COMMENTS_JS)], text=True, capture_output=True,
                                 timeout=NODE_TIMEOUT_S, check=True)
         self.assertEqual(json.loads(result.stdout), "\nRome fell in 476\n\nThe note")
+
+    def test_locate_thread(self):
+        """locateThread follows the place contract: absent/undecodable, null, every how, whitespace, longest line."""
+        cases = [
+            ("absent place locates anchor",
+             "alpha beta gamma",
+             {"anchor": {"exact": "beta", "prefix": "alpha ", "suffix": " gamma", "start": 6}},
+             {"start": 6, "end": 10, "loose": False}),
+            ("absent place retains an ambiguous distance tie",
+             "copy    copy", {"anchor": {"exact": "copy", "start": 4}}, {"ambiguous": True}),
+            ("undecodable place locates anchor",
+             "alpha beta gamma",
+             {"anchor": {"exact": "beta", "prefix": "alpha ", "suffix": " gamma", "start": 6}, "place": "bad"},
+             {"start": 6, "end": 10, "loose": False}),
+            ("null place does not locate anchor even if anchor is present",
+             "alpha beta gamma",
+             {"anchor": {"exact": "beta", "prefix": "alpha ", "suffix": " gamma", "start": 6}, "place": None},
+             {"detached": True}),
+            ("same picks the right equal passage via place instead of anchor",
+             "one\ntarget\nfirst\n\ntwo\ntarget\nsecond",
+             {"anchor": {"exact": "target", "prefix": "old\n", "suffix": "\nold", "start": 0},
+              "place": {"how": "same", "exact": "target", "prefix": "two\n", "suffix": "\nsecond", "start": 22}},
+             {"start": 22, "end": 28, "loose": False, "how": "same", "sure": "one"}),
+            ("same without matching context is near",
+             "new quote after", {"anchor": {"exact": "quote", "start": 4},
+              "place": {"how": "same", "exact": "quote", "prefix": "old ", "suffix": " before", "start": 4}},
+             {"start": 4, "end": 9, "loose": True, "how": "near", "sure": None}),
+            ("rewritten locates new text as non-loose",
+             "before rewritten text after",
+             {"anchor": {"exact": "original text", "prefix": "before ", "suffix": " after", "start": 7},
+              "place": {"how": "rewritten", "exact": "rewritten text", "prefix": "before ", "suffix": " after", "start": 7}},
+             {"start": 7, "end": 21, "loose": False, "how": "rewritten", "sure": "one"}),
+            ("removed is loose",
+             "kept paragraph here",
+             {"anchor": {"exact": "deleted words", "start": 0},
+              "place": {"how": "removed", "exact": "kept paragraph", "prefix": "", "suffix": " here", "start": 0}},
+             {"start": 0, "end": 14, "loose": True, "how": "removed", "sure": "one"}),
+            ("near is loose",
+             "nearby context sentence",
+             {"anchor": {"exact": "gone words", "start": 0},
+              "place": {"how": "near", "exact": "nearby context", "prefix": "", "suffix": "", "start": 0}},
+             {"start": 0, "end": 14, "loose": True, "how": "near", "sure": "one"}),
+            ("unknown how is treated as near (loose)",
+             "nearby context sentence",
+             {"anchor": {"exact": "gone words", "start": 0},
+              "place": {"how": "future-how", "exact": "nearby context", "prefix": "", "suffix": "", "start": 0}},
+             {"start": 0, "end": 14, "loose": True, "how": "near", "sure": "one"}),
+            ("whitespace tolerance across block breaks and regex metacharacters",
+             "\nCost ($5.00 + [tax]*)\nSecond  line",
+             {"anchor": {"exact": "old", "start": 0},
+              "place": {"how": "rewritten", "exact": "Cost ($5.00 + [tax]*)\n\nSecond line", "prefix": "", "suffix": "", "start": 0}},
+             {"start": 1, "end": 35, "loose": False, "how": "rewritten", "sure": "one"}),
+            ("whitespace-tolerant prefix and suffix disambiguate equal passages",
+             "\nFirst block\nfoo  bar\nEnd one\nSecond block\nfoo  bar\nEnd two",
+             {"anchor": {"exact": "old", "start": 0},
+              "place": {"how": "same", "exact": "foo bar", "prefix": "Second block\n\n", "suffix": "\n\nEnd two", "start": 0}},
+             {"start": 43, "end": 51, "loose": False, "how": "same", "sure": "one"}),
+            ("longest line fallback when whole exact does not match",
+             "\nIntro\nThis middle sentence is the longest line here.\nOutro",
+             {"anchor": {"exact": "old", "start": 0},
+              "place": {"how": "near", "exact": "Short changed head\nThis middle sentence is the longest line here.\nChanged tail",
+                        "prefix": "", "suffix": "", "start": 0}},
+             {"start": 7, "end": 53, "loose": True, "how": "near", "sure": None}),
+            ("fallback failure returns detached",
+             "\nCompletely different document",
+             {"anchor": {"exact": "old", "start": 0},
+              "place": {"how": "rewritten", "exact": "missing line one\nmissing longer line two", "prefix": "", "suffix": "", "start": 0}},
+             {"detached": True}),
+        ]
+        script = r"""
+const fs = require("node:fs"), vm = require("node:vm");
+const context = { window: {} };
+vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), context);
+const cases = JSON.parse(fs.readFileSync(0, "utf8"));
+process.stdout.write(JSON.stringify(cases.map(([text, thread]) =>
+  context.window.shaftComments.locateThread(text, thread))));
+"""
+        result = subprocess.run(
+            [NODE, "-e", script, str(COMMENTS_JS)],
+            input=json.dumps([[text, thread] for _, text, thread, _ in cases]),
+            text=True, capture_output=True, timeout=NODE_TIMEOUT_S, check=True,
+        )
+        actual = json.loads(result.stdout)
+        self.assertEqual(len(actual), len(cases))
+        for (name, _, _, expected), match in zip(cases, actual):
+            with self.subTest(name=name):
+                self.assertEqual(match, expected)
+
+    def test_shared_comment_places(self):
+        cases = json.loads(PLACE_CASES.read_text(encoding="utf-8"))
+        script = r"""
+const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
+const context = { window: {} };
+vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), context);
+for (const { name, text, place, want, sure } of JSON.parse(fs.readFileSync(0, "utf8"))) {
+  const anchor = { exact: "old quote", prefix: "", suffix: "", start: 0 };
+  const match = context.window.shaftComments.locateThread(text, { anchor, place });
+  assert.deepEqual(match.detached ? null : [match.start, match.end], want, name);
+  assert.equal(match.sure ?? null, sure, name);
+  if (!match.detached) assert.equal(match.loose, sure === null || !["same", "rewritten"].includes(place.how), name);
+}
+"""
+        result = subprocess.run(
+            [NODE, "-e", script, str(COMMENTS_JS)], input=json.dumps(cases),
+            text=True, capture_output=True, timeout=NODE_TIMEOUT_S,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_highlights_loose_page_click_and_quote_buttons(self):
+        """Removed/near go only in comment-loose (never comment-open or comment-active), page click activates them,
+        quote buttons scroll and activate for located open/resolved threads, and unlocated threads keep plain quotes."""
+        script = r"""
+const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
+
+function makeClassList(initial = []) {
+  const set = new Set(initial);
+  return {
+    add: c => set.add(c),
+    remove: c => set.delete(c),
+    contains: c => set.has(c),
+    toggle: (c, force) => {
+      const on = force === undefined ? !set.has(c) : !!force;
+      if (on) set.add(c); else set.delete(c);
+      return on;
+    },
+  };
+}
+
+function makeEl(tagName, opts = {}) {
+  const el = {
+    nodeType: 1, tagName, parentNode: null, parentElement: null, childNodes: [],
+    dataset: { ...(opts.dataset || {}) }, className: opts.className || "",
+    classList: makeClassList((opts.className || "").split(/\s+/).filter(Boolean)),
+    attrs: { ...(opts.attrs || {}) }, textContent: opts.textContent || "",
+    hidden: !!opts.hidden, style: {}, scrolled: [],
+    addEventListener() {},
+    setAttribute(k, v) {
+      this.attrs[k] = v;
+      if (k === "data-quote-go") this.dataset.quoteGo = v;
+    },
+    getAttribute(k) { return this.attrs[k]; },
+    scrollIntoView(arg) { this.scrolled.push(arg); },
+    appendChild(child) {
+      if (child.parentNode) {
+        const i = child.parentNode.childNodes.indexOf(child);
+        if (i >= 0) child.parentNode.childNodes.splice(i, 1);
+      }
+      child.parentNode = this;
+      child.parentElement = this;
+      this.childNodes.push(child);
+      return child;
+    },
+    insertBefore(child, ref) {
+      if (child.parentNode) {
+        const i = child.parentNode.childNodes.indexOf(child);
+        if (i >= 0) child.parentNode.childNodes.splice(i, 1);
+      }
+      const idx = ref ? this.childNodes.indexOf(ref) : -1;
+      child.parentNode = this;
+      child.parentElement = this;
+      if (idx >= 0) this.childNodes.splice(idx, 0, child);
+      else this.childNodes.push(child);
+      return child;
+    },
+    remove() {
+      if (!this.parentNode) return;
+      const i = this.parentNode.childNodes.indexOf(this);
+      if (i >= 0) this.parentNode.childNodes.splice(i, 1);
+      this.parentNode = null;
+      this.parentElement = null;
+    },
+    contains(other) {
+      for (let cur = other; cur; cur = cur.parentNode) if (cur === this) return true;
+      return false;
+    },
+    matches(sel) {
+      return sel.split(",").map(s => s.trim()).some(part => {
+        if (part === "q") return this.tagName === "Q";
+        if (part === "button") return this.tagName === "BUTTON";
+        if (part === ".post") return this.classList.contains("post");
+        if (part === ".docview") return this.classList.contains("docview");
+        if (part === ".docview[data-threads]") return this.classList.contains("docview") && this.dataset.threads !== undefined;
+        if (part === ".docmd") return this.classList.contains("docmd");
+        if (part === "#docs") return this.id === "docs";
+        if (part === "article[data-thread]") return this.tagName === "ARTICLE" && this.dataset.thread !== undefined;
+        if (part === "article[data-thread].active") return this.tagName === "ARTICLE" && this.dataset.thread !== undefined && this.classList.contains("active");
+        if (part === "button[data-quote-go]") return this.tagName === "BUTTON" && this.dataset.quoteGo !== undefined;
+        if (part === "[data-quote-go]") return this.dataset.quoteGo !== undefined;
+        if (part === "p[data-near]") return this.tagName === "P" && this.dataset.near !== undefined;
+        if (part === "p[data-detached-note]") return this.tagName === "P" && this.dataset.detachedNote !== undefined;
+        return false;
+      });
+    },
+    closest(sel) {
+      for (let cur = this; cur; cur = cur.parentNode) if (cur.nodeType === 1 && cur.matches(sel)) return cur;
+      return null;
+    },
+    querySelectorAll(sel) {
+      const out = [];
+      (function walkNodes(n) {
+        for (const c of n.childNodes || []) {
+          if (c.nodeType === 1) {
+            if (c.matches(sel)) out.push(c);
+            walkNodes(c);
+          }
+        }
+      })(this);
+      return out;
+    },
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+  };
+  if (opts.id) el.id = opts.id;
+  for (const child of opts.children || []) el.appendChild(child);
+  return el;
+}
+function makeText(data) {
+  return { nodeType: 3, data, length: data.length, parentNode: null, parentElement: null };
+}
+
+// Build document paragraphs (with two equal "repeat me" passages to test place disambiguation).
+const tFirstRepeat = makeText("repeat me first");
+const p1 = makeEl("P", { children: [tFirstRepeat] });
+const tSecondRepeat = makeText("repeat me second");
+const p2 = makeEl("P", { children: [tSecondRepeat] });
+const tRew = makeText("freshly rewritten words");
+const p3 = makeEl("P", { children: [tRew] });
+const tRem = makeText("paragraph after deletion");
+const p4 = makeEl("P", { children: [tRem] });
+const tNear = makeText("nearby neighbourhood text");
+const p5 = makeEl("P", { children: [tNear] });
+const tNullAnchor = makeText("still literally here");
+const p6 = makeEl("P", { children: [tNullAnchor] });
+const tResolved = makeText("resolved passage text");
+const p7 = makeEl("P", { children: [tResolved] });
+const md = makeEl("DIV", { className: "docmd", children: [p1, p2, p3, p4, p5, p6, p7] });
+
+const nearLabel = "This text or the text around it changed. Approximate place:";
+const rewrittenLabel = "This text changed. In its place there is now:";
+function makeArticle(id, { secondQuote = null, noteText = null, canBeNear = false, legacyDetached = false } = {}) {
+  const children = [makeEl("Q", { textContent: "orig " + id })];
+  if (noteText || canBeNear) children.push(makeEl("P", {
+    className: "dim place-note", textContent: noteText, hidden: !noteText,
+    dataset: canBeNear ? { near: nearLabel } : {},
+  }));
+  if (secondQuote) children.push(makeEl("Q", { className: "place-quote", textContent: secondQuote }));
+  if (legacyDetached) children.push(makeEl("P", { className: "dim detached", hidden: true, dataset: { detachedNote: "" } }));
+  return makeEl("ARTICLE", { className: "thread", dataset: { thread: id }, children });
+}
+
+const aSame = makeArticle("c1", { canBeNear: true });
+const aRew = makeArticle("c2", { noteText: rewrittenLabel, canBeNear: true, secondQuote: "freshly rewritten words" });
+const aRem = makeArticle("c3", { noteText: "This text was removed. It was next to:", secondQuote: "paragraph after deletion" });
+const aNear = makeArticle("c4", { noteText: "This text is gone. Approximate place:", secondQuote: "nearby neighbourhood text" });
+const aUnk = makeArticle("c5", { noteText: "This text is gone. Approximate place:", secondQuote: "nearby neighbourhood text" });
+const aNull = makeArticle("c6");
+const aMiss = makeArticle("c7", { noteText: rewrittenLabel, canBeNear: true, secondQuote: "not in doc" });
+const aLegacy = makeArticle("c8", { legacyDetached: true });
+const aResolved = makeArticle("c9");
+const detailsOpen = makeEl("DETAILS", { children: [aSame, aRew, aRem, aNear, aUnk, aNull, aMiss, aLegacy] });
+const detailsRes = makeEl("DETAILS", { children: [aResolved] });
+
+const threads = [
+  { id: "c1", state: "open",
+    anchor: { exact: "repeat me", prefix: "", suffix: " first", start: 1 },
+    place: { how: "same", exact: "repeat me", prefix: "\n", suffix: " second", start: 18 } },
+  { id: "c2", state: "open",
+    anchor: { exact: "old words", start: 0 },
+    place: { how: "rewritten", exact: "freshly  rewritten\nwords", prefix: "", suffix: "", start: 0 } },
+  { id: "c3", state: "open",
+    anchor: { exact: "gone words", start: 0 },
+    place: { how: "removed", exact: "paragraph after deletion", prefix: "", suffix: "", start: 0 } },
+  { id: "c4", state: "open",
+    anchor: { exact: "gone words", start: 0 },
+    place: { how: "near", exact: "nearby neighbourhood text", prefix: "", suffix: "", start: 0 } },
+  { id: "c5", state: "open",
+    anchor: { exact: "gone words", start: 0 },
+    place: { how: "mystery", exact: "nearby neighbourhood text", prefix: "", suffix: "", start: 0 } },
+  { id: "c6", state: "open",
+    anchor: { exact: "still literally here", prefix: "", suffix: "", start: 0 },
+    place: null },
+  { id: "c7", state: "open",
+    anchor: { exact: "old", start: 0 },
+    place: { how: "rewritten", exact: "cannot find this anywhere", prefix: "", suffix: "", start: 0 } },
+  { id: "c8", state: "open",
+    anchor: { exact: "missing legacy quote", prefix: "", suffix: "", start: 0 } },
+  { id: "c9", state: "resolved",
+    anchor: { exact: "resolved passage text", prefix: "", suffix: "", start: 0 },
+    place: { how: "same", exact: "resolved passage text", prefix: "", suffix: "", start: 0 } },
+];
+
+const view = makeEl("DIV", {
+  className: "docview",
+  dataset: { doc: "plan.md", sha: "abc", threads: JSON.stringify(threads) },
+  children: [detailsOpen, detailsRes, md],
+});
+const panel = makeEl("ASIDE", { id: "docs", dataset: { poll: "/fragment/docs/ada?doc=plan.md" }, children: [view] });
+
+const highlights = new Map();
+class FakeHighlight {
+  constructor() { this.ranges = []; }
+  add(r) { this.ranges.push(r); }
+}
+const handlers = {};
+let caretTarget = null;
+const document = {
+  readyState: "complete", activeElement: null,
+  body: { appendChild() {} },
+  createElement: tag => makeEl(tag.toUpperCase()),
+  createRange: () => ({
+    startContainer: null, startOffset: 0, endContainer: null, endOffset: 0,
+    setStart(n, o) { this.startContainer = n; this.startOffset = o; },
+    setEnd(n, o) { this.endContainer = n; this.endOffset = o; },
+  }),
+  getElementById: id => id === "docs" ? panel : null,
+  caretPositionFromPoint: () => caretTarget,
+  addEventListener(k, fn) { (handlers[k] ||= []).push(fn); },
+};
+const win = {
+  CSS: { highlights }, Highlight: FakeHighlight,
+  addEventListener() {},
+  getSelection: () => ({ isCollapsed: true, removeAllRanges() {} }),
+};
+const context = {
+  document, window: win, URL, URLSearchParams, Uint8Array, AbortController, setTimeout, clearTimeout,
+  location: { href: "https://shaft.test/i/ada/chat", search: "" },
+  MutationObserver: class { observe() {} },
+  requestAnimationFrame(fn) { fn(); },
+};
+vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), context);
+
+const openNodes = highlights.get("comment-open").ranges.map(r => r.startContainer);
+const looseNodes = highlights.get("comment-loose").ranges.map(r => r.startContainer);
+
+// c1 picked the 2nd repeat (tSecondRepeat, NOT tFirstRepeat); c2 is in comment-open; none of removed/near/null/resolved are.
+assert.deepEqual(openNodes, [tSecondRepeat, tRew]);
+// c3 (removed), c4 (near), c5 (unknown how -> near) go only into comment-loose.
+assert.deepEqual(looseNodes, [tRem, tNear, tNear]);
+
+// Legacy absent-key detached thread still sets its detached note; null and fallback-failed do not get buttons.
+assert.equal(aLegacy.classList.contains("detached"), true);
+assert.equal(aLegacy.querySelector("p[data-detached-note]").hidden, false);
+assert.equal(aNull.querySelectorAll("button[data-quote-go]").length, 0);
+assert.equal(aMiss.querySelectorAll("button[data-quote-go]").length, 0);
+assert.equal(aMiss.querySelectorAll("q").length, 2);
+assert.equal(aMiss.querySelector("p[data-near]").textContent, rewrittenLabel);
+assert.equal(aLegacy.querySelectorAll("button[data-quote-go]").length, 0);
+
+// Located threads (open normal, open loose, AND resolved) have button-wrapped quotes.
+assert.equal(aSame.querySelectorAll("button[data-quote-go]").length, 1);
+assert.equal(aRew.querySelectorAll("button[data-quote-go]").length, 2);
+assert.equal(aRem.querySelectorAll("button[data-quote-go]").length, 2);
+assert.equal(aResolved.querySelectorAll("button[data-quote-go]").length, 1);
+
+// Clicking the removed passage in the document activates c3 and NEVER adds it to comment-active.
+caretTarget = { offsetNode: tRem, offset: 2 };
+for (const fn of handlers.click) fn({ target: p4, clientX: 10, clientY: 10, preventDefault() {} });
+assert.equal(aRem.classList.contains("active"), true);
+assert.equal(detailsOpen.open, true);
+assert.equal(highlights.get("comment-active").ranges.length, 0);
+assert.deepEqual(highlights.get("comment-loose-active").ranges.map(r => r.startContainer), [tRem]);
+
+// Clicking EITHER quote button of c2 (rewritten) activates c2, scrolls p3, and paints comment-active.
+const rewBtns = aRew.querySelectorAll("button[data-quote-go]");
+for (const btn of rewBtns) {
+  p3.scrolled.length = 0;
+  aRew.scrolled.length = 0;
+  for (const fn of handlers.click) fn({ target: btn.querySelector("q"), preventDefault() {} });
+  assert.equal(aRew.classList.contains("active"), true);
+  assert.deepEqual(p3.scrolled.map(s => s.block), ["center"]);
+  assert.equal(aRew.scrolled.length, 0);
+  assert.deepEqual(highlights.get("comment-active").ranges.map(r => r.startContainer), [tRew]);
+}
+
+// Clicking the quote button of c3 (removed) scrolls p4 and keeps comment-active empty.
+p4.scrolled.length = 0;
+const remBtn = aRem.querySelectorAll("button[data-quote-go]")[1];
+for (const fn of handlers.click) fn({ target: remBtn, preventDefault() {} });
+assert.equal(aRem.classList.contains("active"), true);
+assert.deepEqual(p4.scrolled.map(s => s.block), ["center"]);
+assert.equal(highlights.get("comment-active").ranges.length, 0);
+assert.deepEqual(highlights.get("comment-loose-active").ranges.map(r => r.startContainer), [tRem]);
+
+// Clicking the quote button of c9 (resolved) scrolls p7 and marks c9 active, without highlighting it anywhere.
+p7.scrolled.length = 0;
+const resBtn = aResolved.querySelector("button[data-quote-go]");
+for (const fn of handlers.click) fn({ target: resBtn, preventDefault() {} });
+assert.equal(aResolved.classList.contains("active"), true);
+assert.deepEqual(p7.scrolled.map(s => s.block), ["center"]);
+assert.equal(highlights.get("comment-active").ranges.length, 0);
+assert.equal(highlights.get("comment-loose-active").ranges.length, 0);
+
+const sameNote = aSame.querySelector("p[data-near]"), rewrittenNote = aRew.querySelector("p[data-near]");
+assert.equal(sameNote.hidden, true);
+assert.equal(rewrittenNote.textContent, rewrittenLabel);
+function rebuild() {
+  view.dataset.threads = JSON.stringify(threads);
+  for (const fn of handlers["shaft:swapped"] || []) fn({ target: panel });
+}
+threads[0].place.suffix = " third";
+threads[1].place.suffix = " tomorrow";
+rebuild();
+assert.equal(sameNote.hidden, false);
+assert.equal(sameNote.textContent, nearLabel);
+assert.equal(rewrittenNote.textContent, nearLabel);
+assert.deepEqual(highlights.get("comment-open").ranges, []);
+assert.deepEqual(highlights.get("comment-loose").ranges.map(r => r.startContainer),
+                 [tSecondRepeat, tRew, tRem, tNear, tNear]);
+
+threads[0].place.suffix = " second";
+threads[1].place.suffix = "";
+rebuild();
+assert.equal(sameNote.hidden, true);
+assert.equal(rewrittenNote.textContent, rewrittenLabel);
+assert.equal(rewrittenNote.hidden, false);
+assert.equal(aRew.querySelectorAll("button[data-quote-go]").length, 2);
+assert.equal(aResolved.querySelectorAll("button[data-quote-go]").length, 1);
+assert.equal(aNull.querySelectorAll("button[data-quote-go]").length, 0);
+"""
+        result = subprocess.run([NODE, "-e", script, str(COMMENTS_JS)], text=True, capture_output=True,
+                                timeout=NODE_TIMEOUT_S)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":

@@ -513,6 +513,20 @@ struct MarkdownAttributedTests {
         #expect(text.attribute(.inlineCode, at: end, effectiveRange: nil) == nil)
     }
 
+    @Test @MainActor func looseCommentIsUnderlinedAndNotHighlighted() throws {
+        let source = "[~~Run~~](shaft-comment-near:c1) [~~`make`~~](shaft-comment-near:c1)"
+        let text = MarkdownAttributed.render(source, comments: true).text
+        let raw = text.string as NSString
+        let prose = raw.range(of: "Run").location, code = raw.range(of: "make").location
+        try #require(prose != NSNotFound && code != NSNotFound)
+        let underline = NSUnderlineStyle.single.union(.patternDot).rawValue
+        #expect(text.attribute(.underlineStyle, at: prose, effectiveRange: nil) as? Int == underline)
+        #expect(text.attribute(.underlineStyle, at: code, effectiveRange: nil) as? Int == underline)
+        #expect(text.attribute(.backgroundColor, at: prose, effectiveRange: nil) == nil)
+        // Foundation gives no code style inside a link, so its pill is not there under any comment
+        #expect(text.attribute(.backgroundColor, at: code, effectiveRange: nil) as? NSColor != MacColor.passage)
+    }
+
     @Test func typeFollowsTheSpec() throws {
         let text = render("# One\n\n## Two\n\n### Three\n\nBody text.").text
         let string = text.string as NSString

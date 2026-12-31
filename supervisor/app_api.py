@@ -2002,6 +2002,7 @@ def _doc(req: Request, n: str) -> Response:
     chat, rel = _doc_chat(req, n), _doc_path(req.query.get("path", ""))
     text, sha = _read_doc(n, rel)
     doc_history.observe(n, {rel: sha})                # a version they saw is one they can go back to
+    doc_comments.settle(n, rel)
     over = web_views.overwritten(((chat or {}).get("saved_docs") or {}).get(rel), sha, text)
     return _json(200, {"path": rel, "title": docs.shown_title(n, rel), "text": text, "sha": sha,
                        "in_chat": rel in web_views.in_chat(chat),
@@ -2043,6 +2044,7 @@ def _thread(t: dict, sha: str, text: str | None = None) -> dict:
     from . import doc_comments
     return {"id": t["id"], "doc": t["doc"], "by": t.get("by", "operator"), "state": t["state"],
             "created": stamp(t.get("created")), "anchor": t.get("anchor"), "doc_changed": t.get("sha") != sha,
+            **doc_comments.shown_place(t, sha),
             "unsectioned": list(t.get("unsectioned") or []),
             "posts": [{"pid": p["pid"], "by": p["by"], "text": p["text"], "ts": stamp(p.get("ts")),
                        "unsent": not doc_comments.delivered(p), "sent": p.get("sent") or None,

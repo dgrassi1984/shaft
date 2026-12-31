@@ -669,6 +669,7 @@ export async function create(container, {
         .filter(element => JSON.parse(element.dataset.shaftThreads).includes(id));
       passages[0]?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
       for (const passage of passages) {
+        if (JSON.parse(passage.dataset.shaftLoose).includes(id)) continue;     // approximate: shown, not pointed at
         passage.animate?.([{ backgroundColor: '#f5ad25' }, { backgroundColor: 'transparent' }], 850);
       }
     },
