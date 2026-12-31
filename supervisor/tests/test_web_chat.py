@@ -514,6 +514,18 @@ class RelayTest(ChatTest):
                 self.assertFalse(web_chat.mark_retried(c, 4, late[0]["shown"]))
                 web_chat.end(c["id"])                  # the next subtest starts a new thread
 
+    def test_retry_sends_a_photo_again_with_its_words(self):
+        """The folded message took its photo out of the conversation: the retried reply never saw it."""
+        with mock.patch.object(web_chat, "_start"):          # the replies end here, not in the relay
+            chat, _ = web_chat.send("wisp", "", "What is this?", [("photo.png", b"example")], mid="photo")
+            cid = chat["id"]
+            web_chat._finish(web_chat.Relay(cid), "", [], "test failure", 0, tools=False, error_kind="interrupted")
+            web_chat.send("wisp", "", "What is this?", [], mid="again", retry_of="1", cid=cid)
+        chat = web_chat.load(cid)
+        self.assertEqual(chat["turns"][-1]["attachments"], chat["turns"][0]["attachments"])
+        read, = web_chat._api_messages(chat)
+        self.assertIn("photo.png", read["content"])
+
     def test_issue_16_a_refused_send_after_retry_unfolds_what_it_folded(self):
         c = self.failed_follow_up({"shown": "late"})
         with mock.patch.object(web_chat, "_send", side_effect=web_chat.Refused("no")):
