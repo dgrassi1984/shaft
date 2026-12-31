@@ -657,7 +657,8 @@ struct VoiceSessionOrderTests {
         transcriber.say("first question")
         try await waitFor("first words") { session.transcript == "first question" }
         let original = Data("the first original photo".utf8)
-        try #require(session.attachPhoto(data: Data("photo bytes".utf8), name: "photo.jpg", original: { original }))
+        let attached1 = session.attachPhoto(data: Data("photo bytes".utf8), name: "photo.jpg", original: { original })
+        try #require(attached1)
         let file = try #require(session.pendingPhotos.first)
         let staged = file.fileURL.appendingPathExtension("original")
         try await waitFor("original staged") { FileManager.default.fileExists(atPath: staged.path) }
@@ -674,7 +675,8 @@ struct VoiceSessionOrderTests {
         transcriber.say("second question")
         try await waitFor("second words") { session.transcript == "second question" }
         let second = Data("the second original photo".utf8)
-        try #require(session.attachPhoto(data: Data("second light".utf8), name: "second.jpg", original: { second }))
+        let attached2 = session.attachPhoto(data: Data("second light".utf8), name: "second.jpg", original: { second })
+        try #require(attached2)
         session.submit()
         try await waitFor("second turn sent") { server.requests.filter { $0.path.hasSuffix("/send") }.count == (firstFails ? 4 : 2) }
         let bodies = server.requests.filter { $0.path.hasSuffix("/send") }.map { String(decoding: $0.body, as: UTF8.self) }
@@ -717,8 +719,9 @@ struct VoiceSessionOrderTests {
         try await session.start()
         defer { Task { await session.end() } }
         try await waitFor("listening") { session.state == .listening }
-        try #require(session.attachPhoto(data: Data("removed bytes".utf8), name: "removed.jpg",
-                                        original: { Data("removed original bytes".utf8) }))
+        let attached3 = session.attachPhoto(data: Data("removed bytes".utf8), name: "removed.jpg",
+                                            original: { Data("removed original bytes".utf8) })
+        try #require(attached3)
         let removed = try #require(session.pendingPhotos.first)
         let staged = removed.fileURL.appendingPathExtension("original")
         try await waitFor("removed photo staged") { FileManager.default.fileExists(atPath: staged.path) }
@@ -735,8 +738,9 @@ struct VoiceSessionOrderTests {
         #expect(body.contains("name=\"text\"\r\n\r\n\r\n"))
         #expect(body.contains("photo bytes"))
         #expect(!body.contains("removed bytes"))
-        try #require(session.attachPhoto(data: Data("unsent bytes".utf8), name: "unsent.jpg",
-                                        original: { Data("unsent original bytes".utf8) }))
+        let attached4 = session.attachPhoto(data: Data("unsent bytes".utf8), name: "unsent.jpg",
+                                            original: { Data("unsent original bytes".utf8) })
+        try #require(attached4)
         let unsent = try #require(session.pendingPhotos.first)
         let unsentOriginal = unsent.fileURL.appendingPathExtension("original")
         try await waitFor("unsent photo staged") { FileManager.default.fileExists(atPath: unsentOriginal.path) }
@@ -771,10 +775,11 @@ struct VoiceSessionOrderTests {
         let gate = Gate()
         defer { gate.release() }
         let original = Data("late original bytes".utf8)
-        try #require(session.attachPhoto(data: Data("light".utf8), name: "photo.jpg", original: {
+        let attached5 = session.attachPhoto(data: Data("light".utf8), name: "photo.jpg", original: {
             await gate.wait()
             return original
-        }))
+        })
+        try #require(attached5)
         let light = try #require(session.pendingPhotos.first?.fileURL)
         session.submit()
         try await waitFor("light send accepted") { !FileManager.default.fileExists(atPath: light.path) }
