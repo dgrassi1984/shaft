@@ -507,6 +507,19 @@ struct DocumentAutosaverTests {
         #expect(server.text == "one\n")
     }
 
+    @Test func nothingIsSentOnceDropped() async {
+        let server = Server("one\n")
+        let editor = Editor("one\n")
+        let autosaver = saver(server, editor: editor)
+        editor.text = "dropped\n"
+        autosaver.edited(editor.text)
+        autosaver.drop()
+        autosaver.edited("later\n")
+        await autosaver.flush()
+        #expect(!autosaver.hasUnsaved)
+        #expect(server.text == "one\n")
+    }
+
     @Test func anOlderReadOfOurOwnSaveChangesNothing() async {
         let server = Server("one\n")
         let editor = Editor("one\n")

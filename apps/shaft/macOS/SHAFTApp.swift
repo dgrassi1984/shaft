@@ -56,6 +56,9 @@ struct SHAFTApp: App {
         .commands {
             MacCommands(state: delegate.state, menu: delegate.state.menu)
             CommandGroup(after: .appInfo) { CheckForUpdatesCommand(updates: delegate.updates) }
+            CommandGroup(replacing: .appTermination) {
+                Button("Quit SHAFT") { delegate.quitFromMenu() }.keyboardShortcut("q")
+            }
             CommandMenu("Meeting") { meetingItems }
         }
 
@@ -201,7 +204,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     #if DEBUG
     func devCancelCoworkTalk() -> String { coworkHotKeys.devCancelTalk() }
     #endif
-    private var finishingVoiceForQuit = false
     private var keyMonitor: Any?
     private var tabMouseMonitor: Any?
     private var paneMonitor: Any?
@@ -257,6 +259,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        // The Mac's quit put off, and asked again: it comes straight here, asking nothing (measured, macOS 27). What is
+        // being saved still gets a few seconds.
+        let end = ContinuousClock.now + .seconds(5)
+        while quit.running, .now < end { RunLoop.main.run(mode: .default, before: .now + 0.05) }
+        if quit.running { quit.leave() }
         model.session?.store?.flushDrafts()
         UXApp.presence(false)
         UXLog.shared.flush()
@@ -322,33 +329,111 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         #endif
     }
 
-    /// Quitting while recording finishes the meeting's file first (review 2026-11-27: a quit left an .m4a without its
-    /// index, which no decoder opens); it is sent at the next launch. The window and the menu bar say a recording is
-    /// running; a Sparkle update relaunch also comes here.
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        model.session?.store?.flushDrafts()
-        if finishingVoiceForQuit { return .terminateCancel }
-        if VoiceScreenModel.hasWorkForQuit {
-            finishingVoiceForQuit = true
-            Task {
-                await VoiceScreenModel.closeForQuit()
-                finishingVoiceForQuit = false
-                NSApp.terminate(nil)
-            }
-            return .terminateCancel
-        }
-        // Text not saved, suggestions not sent: their tabs are asked first, and the quit goes on once they let go.
-        if state.tabs.holds, state.store != nil {
-            state.tabs.leaveAll { NSApp.terminate(nil) }
-            return .terminateCancel
-        }
-        MainActor.assumeIsolated {
+    /// What each quit is answered, and what is saved and asked before the app goes.
+    private lazy var quit = AppQuit(late: String(localized: "The last changes are not saved yet."), steps: .init(
+        pages: { [unowned self] in
+            named = NSApp.windows.compactMap(\.attachedSheet)
+            return holding.map { $0.page.review(in: $0.window) } + Self.sheets
+        },
+        ask: { await PageGuard.goesAnyway(String(localized: "Quit and lose what is not saved?"), stay: String(localized: "Don't Quit"),
+                                          go: String(localized: "Quit Anyway"), losing: $0) },
+        talk: {
+            guard VoiceScreenModel.hasWorkForQuit else { return nil }
+            return { limit in await VoiceScreenModel.closeForQuit(within: limit) }
+        },
+        keepTalk: { VoiceScreenModel.keepForQuit() },
+        finish: { [unowned self] in
             coworkHotKeys.stop()
             cowork.shutdown()
             meetings.finishForQuit()
-        }
-        return .terminateNow
+        },
+        reply: { NSApp.reply(toApplicationShouldTerminate: $0) },
+        quit: { [unowned self] in quitNow() }))
+
+    /// The sheets that were open when the pages were last looked at: what is written in these was asked about.
+    private var named: [NSWindow] = []
+
+    private var holding: [(page: PageGuard, window: NSWindow?)] {
+        let main = PageCloseDelegate.main
+        return (state.store == nil ? [] : state.tabs.holding.map { ($0, main) }) + PageCloseDelegate.holding.map { ($0.page, $0.window) }
     }
+
+    /// What is open over a window, whatever it is: a quit cannot save it, and says so, unless the page under it does.
+    private static var sheets: [QuitReview.Page] {
+        NSApp.windows.compactMap { window in
+            guard let panel = window.attachedSheet else { return nil }
+            return QuitReview.Page(name: window.title, sheet: .init(over: window, panel: panel), settle: { String(localized: "A panel is open over this window: what is written in it would be lost.") }, reopen: {})
+        }
+    }
+
+    /// ⌘Q. With a sheet open AppKit refuses every quit with a beep and never asks the app: this asks, naming the sheet. The
+    /// sheet itself must go on refusing until then: let through, SwiftUI closes it before the app is asked, and what was
+    /// written in it goes without a word (measured, macOS 27). A quit from elsewhere is still refused while it is open.
+    func quitFromMenu() {
+        guard NSApp.windows.contains(where: { $0.attachedSheet != nil }) else { return NSApp.terminate(nil) }
+        if askToQuit(byMac: false) == .now { quitNow() }
+    }
+
+    private func askToQuit(byMac: Bool) -> AppQuit.Answer {
+        model.session?.store?.flushDrafts()
+        let answer = quit.asked(byMac: byMac)
+        if quit.watched, heldTimer?.isValid != true { answerIfHeld() }     // ⌘Q held down asks again and again
+        return answer
+    }
+
+    /// The Mac is shutting down, restarting or logging out: the quit event says so.
+    private static var askedByMac: Bool {
+        guard let event = NSAppleEventManager.shared().currentAppleEvent else { return false }
+        let key = AEKeyword(kAEQuitReason)
+        guard let why = event.attributeDescriptor(forKeyword: key) ?? event.paramDescriptor(forKeyword: key) else { return false }
+        return [kAEQuitAll, kAEShutDown, kAERestart, kAEReallyLogOut].contains { OSType($0) == why.typeCodeValue || OSType($0) == why.enumCodeValue }
+    }
+
+    /// Text typed is saved and talk finished first, then a recording's file (review 2026-11-27: a quit left an .m4a without
+    /// its index, which no decoder opens); it is sent at the next launch. The window and the menu bar say a recording is
+    /// running; a Sparkle update relaunch also comes here, as an ordinary quit (`AppQuit`).
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        return switch askToQuit(byMac: Self.askedByMac) {
+        case .now: .terminateNow
+        case .later: .terminateLater
+        case .no: .terminateCancel
+        }
+    }
+
+    /// From the next turn, not from within the task that saved: nothing on the main actor runs while that one waits.
+    private func quitNow() {
+        RunLoop.main.perform(inModes: [.common]) { [self] in
+            MainActor.assumeIsolated {
+                // What is lost with a sheet was asked about: it lets the app go now. One opened since goes on refusing.
+                let sheets = named.filter { $0.isVisible && $0.preventsApplicationTerminationWhenModal }
+                named = []
+                sheets.forEach { $0.preventsApplicationTerminationWhenModal = false }
+                NSApp.terminate(nil)
+                sheets.forEach { $0.preventsApplicationTerminationWhenModal = true }
+                quit.stayed()                                   // refused by AppKit: the pages take typing again
+                holding.forEach { $0.page.reopen?() }
+            }
+        }
+    }
+
+    /// Looks whether the saving can go on (`AppQuit.held`), also while an alert keeps every task waiting.
+    private func answerIfHeld() {
+        heldSince = .now
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] timer in
+            nonisolated(unsafe) let timer = timer
+            MainActor.assumeIsolated { self?.checkHeld(timer) ?? timer.invalidate() }
+        }
+        heldTimer = timer
+        for mode in [RunLoop.Mode.common, .modalPanel] { RunLoop.main.add(timer, forMode: mode) }
+    }
+
+    private func checkHeld(_ timer: Timer) {
+        if quit.held(for: ContinuousClock.now - heldSince) { NSSound.beep() }   // the alert in front is to be answered first
+        if !quit.watched { timer.invalidate() }
+    }
+
+    private var heldTimer: Timer?
+    private var heldSince = ContinuousClock.now
 
     /// A push still arrives, and the Dock icon still shows the badge, with the window closed.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

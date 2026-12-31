@@ -37,6 +37,7 @@ struct DocumentDetailView: View {
     var titled: (String) -> Void = { _ in }
     @Environment(\.pageChrome) private var pageChrome
     @Environment(\.pageGuard) private var pageGuard
+    @State private var speaker = UUID()
     @Environment(\.windowTitle) private var windowTitle
     @Environment(DocumentsStore.self) private var docs
     @Environment(DocumentSaver.self) private var saver
@@ -320,12 +321,16 @@ struct DocumentDetailView: View {
         .modifier(DocumentToolbar(popout: popout, title: docs.title(of: path), page: { toolbarActions },
                                   toolbar: { toolbar }))
         .onAppear {
+            pageGuard?.speaks(for: speaker)
             pageGuard?.leave = leave
-            pageGuard?.holds = { mode != .view || editing || composing != nil }
+            pageGuard?.holds = { mode != .view || editing || composing != nil || bridge?.holdsTyping?() == true }
+            pageGuard?.settle = settle
+            pageGuard?.writing = { writing }
+            pageGuard?.name = docs.title(of: path)
+            pageGuard?.reopen = { bridge?.reopenEdit?() }
         }
         .onDisappear {
-            pageGuard?.leave = nil
-            pageGuard?.holds = { false }
+            pageGuard?.left(speaker)
         }
         .confirmationDialog(leaving?.unsaved == nil ? "Drop your suggestions on \(path)?"
                                                     : "Close \(path) before your last changes are saved?",
@@ -620,15 +625,40 @@ struct DocumentDetailView: View {
     /// Asked by the page's tab before it goes: text typed in Edit is saved, suggestions not sent yet are asked about.
     private func leave(_ action: @escaping () -> Void) {
         // A comment or the Markdown being written in a sheet: the sheet is answered first.
-        guard composing == nil, !editing else { return NSSound.beep() }
+        if let writing {
+            let alert = NSAlert()
+            alert.messageText = String(localized: "\(docs.title(of: path)) can't close yet")
+            alert.informativeText = writing
+            alert.runModal()
+            return
+        }
         Task {
-            if mode == .suggest, await bridge?.holdsSuggestions() == true {
+            // What Edit left behind is on its way in, not suggestions, until the page opens in Suggest.
+            if mode == .suggest, bridge?.holdsTyping?() != true, await bridge?.holdsSuggestions() == true {
                 leaving = PendingLeave(action: action)
             } else if let why = await bridge?.finishSaving?() {
                 leaving = PendingLeave(action: action, unsaved: why)
             } else {
                 action()
+                bridge?.reopenEdit?()                           // still here: the quit it was asked for did not go on
             }
+        }
+    }
+
+    /// What is being written in a sheet over the page: a comment is saved nowhere, the Markdown up to a moment ago.
+    private var writing: String? {
+        if composing != nil { return String(localized: "You are writing a comment. Send it or cancel it first.") }
+        if editing { return String(localized: "Its Markdown is open for editing. Press Done first, so that all of it is saved.") }
+        return nil
+    }
+
+    /// Before a quit: saves what was typed, and says what would be lost.
+    private func settle() async -> String? {
+        await QuitReview.settle(writing: writing) {
+            if mode == .suggest, bridge?.holdsTyping?() != true {
+                return await bridge?.holdsSuggestions() == true ? String(localized: "Your suggestions are not sent.") : nil
+            }
+            return await bridge?.finishSaving?()
         }
     }
     #endif
@@ -861,6 +891,7 @@ struct DocumentEditor: View {
                 .onDisappear { Task { [autosaver, text] in autosaver.edited(text); await autosaver.flush() } }
         }
         .sheetFrame()
+        .staysThroughQuit()
         .onAppear { wire() }
     }
 

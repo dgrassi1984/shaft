@@ -93,16 +93,46 @@ struct DocumentWindow: View {
     }
 }
 
+extension PageGuard {
+    var review: QuitReview.Page { review(in: nil) }
+
+    func review(in window: NSWindow?) -> QuitReview.Page {
+        let sheet = writing().flatMap { says in
+            window.flatMap { over in over.attachedSheet.map { QuitReview.Sheet(over: over, panel: $0, says: says) } }
+        }
+        return QuitReview.Page(name: name, turn: turn, sheet: sheet, settle: { [self] in await settle?() }, reopen: { [self] in reopen?() })
+    }
+
+    /// The one question before what cannot be saved is lost; Return keeps it. On `window` as a sheet: meanwhile the rest of
+    /// the app goes on, also a quit.
+    static func goesAnyway(_ title: String, stay: String = String(localized: "Cancel"), go: String, losing: [String],
+                           on window: NSWindow? = nil) async -> Bool {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = losing.joined(separator: "\n")
+        alert.addButton(withTitle: stay)
+        alert.addButton(withTitle: go).hasDestructiveAction = true
+        if let window, window.attachedSheet == nil {
+            return await alert.beginSheetModal(for: window) == .alertSecondButtonReturn
+        }
+        NSApp.activate()
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+}
+
 /// Asks the page before its window closes, and leaves the rest to SwiftUI's own delegate.
 @MainActor
 final class PageCloseDelegate: NSObject, NSWindowDelegate {
     // AppKit runs window delegate dispatch on the main thread, including Objective-C forwarding.
     nonisolated(unsafe) private weak var previous: (any NSWindowDelegate)?
     private let asks: PageGuard
+    /// The main window, whose tabs a quit asks on their own.
+    private let tabs: Bool
 
-    init(previous: (any NSWindowDelegate)?, asks: PageGuard) {
+    init(previous: (any NSWindowDelegate)?, asks: PageGuard, tabs: Bool = false) {
         self.previous = previous
         self.asks = asks
+        self.tabs = tabs
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -110,6 +140,19 @@ final class PageCloseDelegate: NSObject, NSWindowDelegate {
         guard asks.holds() else { return true }
         asks.ask { [weak sender] in sender?.close() }
         return false
+    }
+
+    /// The main window.
+    static var main: NSWindow? {
+        NSApp.windows.first { ($0.delegate as? PageCloseDelegate)?.tabs == true }
+    }
+
+    /// The document windows that hold something.
+    static var holding: [(page: PageGuard, window: NSWindow)] {
+        NSApp.windows.compactMap { window in
+            guard let page = window.delegate as? PageCloseDelegate, !page.tabs, page.asks.holds() else { return nil }
+            return (page.asks, window)
+        }
     }
 
     override nonisolated func responds(to selector: Selector!) -> Bool {
