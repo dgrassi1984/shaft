@@ -51,10 +51,11 @@ whatever `Host` it names, and must pass all three checks as above. Such a device
 
 ### 1.3 Requests
 
-- **Bodies.** `POST` bodies are JSON (`Content-Type: application/json`). Chat send uses `multipart/form-data` for
-  attachments. Meeting chunk uploads use `PUT` with `application/octet-stream` (§20.2).
-- **Size.** Chat send admits `ATTACH_MAX_TOTAL + 1_000_000` bytes. The meeting chunk route admits 8,454,144 bytes at
-  the HTTP gate and accepts up to 8,388,608 bytes of audio per chunk. All other bodies are limited to 1,000,000 bytes.
+- **Bodies.** `POST` bodies are JSON (`Content-Type: application/json`). Chat sends and marked PDF uploads use
+  `multipart/form-data`. Meeting chunk uploads use `PUT` with `application/octet-stream` (§20.2).
+- **Size.** Chat sends and marked PDF uploads admit `ATTACH_MAX_TOTAL + 1_000_000` bytes. The meeting chunk route
+  admits 8,454,144 bytes at the HTTP gate and accepts up to 8,388,608 bytes of audio per chunk. All other bodies are
+  limited to 1,000,000 bytes.
   The server returns `413 too_large` before reading a body over its limit.
 - **Names:** `<n>` is an instance name (`[A-Za-z0-9_-]+`, one of `instance_names()`), `<cid>` a web chat id
   (`web-` + 16 hex). An unknown one, or a chat of another instance: `404 not_found`.
@@ -84,6 +85,7 @@ what to do where it can; it is never empty. A few codes carry one or two more fi
 | Status | `code` | When | Extra fields |
 |---|---|---|---|
 | 400 | `bad_request` | Malformed JSON or multipart, a field missing or of the wrong type, `wait` out of range, a bad `mid`, a bad push token, env, topic or platform | — |
+| 400 | `bad_marks` | Invalid marked pages or page count (§6) | — |
 | 401 | `unpaired` | No bearer, a malformed one, an unknown device, a wrong secret | — |
 | 403 | `login` | The tailnet login is missing or not in `SHAFT_API_LOGINS` | — |
 | 403 | `host` | `Host` is not in `web.allowed_hosts()` | — |
@@ -94,14 +96,16 @@ what to do where it can; it is never empty. A few codes carry one or two more fi
 | 405 | `method` | The route exists, the method does not | — |
 | 409 | `refused` | Voice mode off (§6.2), malformed comment post or thread ids, unavailable ratings, or a settings writer, service command, setup verb (§18) or action that refused the request: `web_chat.Refused`, `doc_comments.Refused`, `docs.Refused`, `voices.Refused` (§17), a feedback `ValueError`. The message says why ("it is still replying: stop the reply first") | `POST /setup/instance`: `done`, the steps already completed (§18.1) |
 | 409 | `not_replying` | The stream (§6.1) with no reply running and nothing buffered after `after` | — |
+| 409 | `changed` | The PDF bytes changed after the app opened them for marking (§6) | — |
 | 409 | `stale` | A document save or delete with an old `sha`, or a setting save with an old `expect` | Documents: `sha`, `diff` (§10.4). Settings: `settings`, the fresh settings (§15) |
 | 409 | `busy` | An API restart would interrupt a run or reply, or a server restart would interrupt a reply | — |
 | 409 | `restarting` | A restart of the same service, a server restart, or a deploy is already running (§15.2) | — |
 | 409 | `too_big` | A document over `docs.MAX_BYTES` (256 KB) asked for as text | — |
 | 409 | `stale_version` | `seen` with a version that is no longer the feed's | `version`: str, the current one (§7.5) |
-| 413 | `too_large` | The body is over the limit (§1.3) | — |
+| 413 | `too_large` | The body is over the limit (§1.3) or the marked PDF exceeds the attachment limit (§6) | — |
 | 500 | `internal` | Anything else that broke: `"<path> failed: <Type>: <what>"`, also in `supervisor.log` | — |
 | 503 | `push_off` | Native push is not configured on the server (`apns.configured()` names what is missing) | — |
+| 503 | `unavailable` | The PDF worker could not be set up or run (§6) | — |
 
 ```json
 {"error": {"code": "refused", "message": "it is still replying: stop the reply first"}}
@@ -1182,6 +1186,34 @@ These links have no grade, probation or reward consumers.
 // mode=now, text="Rerun it", quotes=[{"quote":"Should the nightly report keep the per-account lines?","answer":"Yes","doc":""}]
 {"said": "sent to example · answers its question", "chat": "web-3f9a1c0d7e2b4a65", "file": null}
 ```
+
+### `POST /app/v1/chat/<n>/marked`
+
+A paired device sends handwritten marks on a PDF it opened from this instance. This is a chat send with the same
+delivery behavior as `/send` with `mode=now`. The app sends a multipart form with these fields.
+
+| Field | Value |
+|---|---|
+| `mid` | Required message ID (§1.3). A retry returns the prior delivery while its message record exists, including for an ended thread. |
+| `cid`, `text`, `surface` | Optional. As for `/send`. The operator can send the marked copy with empty `text`. |
+| `source` | Required. The server-relative PDF download URL, with its normal percent encoding: `/app/v1/file/chat/<cid>/<k>/<j>`, `/app/v1/file/message/<file>/<j>`, or `/app/v1/file/instance/<n>?path=…`. |
+| `sha256` | Required. The SHA-256 of the bytes the app drew on, as 64 lowercase hexadecimal digits. |
+| `page_count` | Required. The number of pages the app saw. |
+| File parts | One transparent PNG per marked page, named `page-<number>.png` with page numbers starting at 1. Each image covers the whole displayed page after cropping and rotation. Send 1–200 images, each at most 4,096 pixels on either edge. The displayed page's aspect ratio and the image's must agree within 2%. An image with no marks is refused. |
+
+SHAFT reads the PDF through the download route's file reader and applies the marks to that copy. The feed shows the
+operator's words and one attachment, `<original stem> (marked).pdf`. The instance also gets paths to pictures of the
+marked pages, each at most 1,568 pixels on its longest edge.
+
+The `200` response has `said`, `chat`, and `file: null` as for `/send`. A new delivery also returns `save`.
+`"incremental"` means the file starts with the original's exact bytes. `"full"` means the PDF needed a full save.
+
+Errors are `400 bad_request` for an invalid URL, multipart form, digest, or message ID, `400 bad_marks` for invalid
+pages or PNGs, `404 not_found` for a missing file or one belonging to another instance, and `409 changed` if the
+digest no longer matches. `409 refused` covers an unreadable or password-protected PDF or a refused chat send.
+`413 too_large` applies to an oversized request body or a marked PDF over 20 MiB. On first use the server installs
+the PDF worker's pinned PyMuPDF with `uv` in `.supervisor/pdf/venv`. `503 unavailable` means the server could not set
+up or run the worker. The app can keep the marks for another try.
 
 ### 6.1 `GET /app/v1/chat/<n>/stream` — the reply as it streams
 

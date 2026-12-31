@@ -104,12 +104,17 @@ def size_text(n: int) -> str:
     return f"{n} bytes" if n < 1024 else f"{n / 1024:.0f} KB" if n < 1024 ** 2 else f"{n / 1024 ** 2:.1f} MB"
 
 
-def store_attachments(root: Path, rel_dir: str, files: list[tuple[str, bytes]]) -> list[dict]:
+def store_attachments(root: Path, rel_dir: str, files: list[tuple[str, bytes | Path]], *,
+                      preserve_names: bool = False) -> list[dict]:
     """Write the files under root/rel_dir (no links followed); returns [{name, rel, path, bytes}] — `rel` from
     `root` (where its reader finds it), `path` from the project root (where the supervisor finds it)."""
     out, used = [], set()
     for k, (name, data) in enumerate(files):
-        base = attachment_name(name)
+        if preserve_names and (Path(name).name != name or name in ("", ".", "..") or "\0" in name):
+            raise ValueError("invalid attachment name")
+        base = name if preserve_names else attachment_name(name)
+        if isinstance(data, Path):
+            data = data.read_bytes()
         n = base if base not in used else f"{k + 1}-{base}"
         for j in range(2, 1000):                 # created, never overwritten: two sends in the same second (one folder
             try:                                 # per second) each keep their file (Codex review, 2026-10-19)
@@ -128,7 +133,8 @@ def store_attachments(root: Path, rel_dir: str, files: list[tuple[str, bytes]]) 
     return out
 
 
-def from_operator(name: str, files: list[tuple[str, bytes]], via: str) -> tuple[list[dict], str]:
+def from_operator(name: str, files: list[tuple[str, bytes]], via: str, *,
+                  pictures: list[tuple[str, Path]] | None = None, note: str = "") -> tuple[list[dict], str]:
     """Files the operator sends an instance (on Telegram, in the web UI): saved in its folder under
     attachments/from-operator/<time>/, and the lines its message gets saying where — the same whichever way they came,
     so it finds an image the same way (natively, or with describe_image)."""
@@ -139,10 +145,16 @@ def from_operator(name: str, files: list[tuple[str, bytes]], via: str) -> tuple[
             raise ValueError(f"{n} is larger than {size_text(ATTACH_MAX_BYTES)}")
     if sum(len(d) for _, d in files) > ATTACH_MAX_TOTAL:
         raise ValueError(f"together larger than {size_text(ATTACH_MAX_TOTAL)}")
-    atts = store_attachments(INSTANCES / name, f"attachments/from-operator/{datetime.now():%Y%m%d-%H%M%S}", files)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f" if pictures else "%Y%m%d-%H%M%S")
+    saved = store_attachments(INSTANCES / name, f"attachments/from-operator/{stamp}", [*files, *(pictures or [])],
+                              preserve_names=bool(pictures))
+    atts = saved[:len(files)]
     log(f"{via}: {len(atts)} file(s) from the operator for {name}: {', '.join(a['rel'] for a in atts)}")
-    return atts, ("\n\n[The operator attached, saved in my folder:]\n"
-                  + "\n".join(f"- {a['rel']} ({size_text(a['bytes'])})" for a in atts))
+    lines = "\n\n[The operator attached, saved in my folder:]\n"
+    lines += "\n".join(f"- {a['rel']} ({size_text(a['bytes'])})" for a in atts)
+    if pictures:
+        lines += "\n\n" + note + "\n" + "\n".join(f"- {a['rel']}" for a in saved[len(files):])
+    return atts, lines
 
 
 def attachment_lines(atts: list[dict], key: str = "rel") -> str:

@@ -23,7 +23,7 @@ final class ChatScreenModel {
     let chat: ChatStore
     let instance: String
     /// File preview for the chat's files and the documents' downloads.
-    let preview = FilePreview()
+    let preview = FilePreview(marksPDFs: true)
 
     var selecting: Selecting?
     /// A message being made a decision or open question of the thread's group.
