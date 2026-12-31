@@ -1,0 +1,246 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "Add a message (optional)": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aggiungi un messaggio (facoltativo)"
+          }
+        }
+      }
+    },
+    "Discard Marks": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elimina le note"
+          }
+        }
+      }
+    },
+    "Keep for Later": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conserva per dopo"
+          }
+        }
+      }
+    },
+    "Kept PDF marks are deleted.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le note conservate nei PDF vengono eliminate."
+          }
+        }
+      }
+    },
+    "Kept marks stay on this device for 30 days.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le note conservate restano su questo dispositivo per 30 giorni."
+          }
+        }
+      }
+    },
+    "Message drafts stay here. Kept PDF marks are deleted. Pairing again needs a new link from `shaft web pair`.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le bozze dei messaggi restano qui. Le note conservate nei PDF vengono eliminate. Per abbinare di nuovo il dispositivo serve un nuovo link da `shaft web pair`."
+          }
+        }
+      }
+    },
+    "Remove All Marks": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Togli tutte le note"
+          }
+        }
+      }
+    },
+    "Remove all your marks?": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Togliere tutte le tue note?"
+          }
+        }
+      }
+    },
+    "Send": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invia"
+          }
+        }
+      }
+    },
+    "Send Back": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rimanda"
+          }
+        }
+      }
+    },
+    "Send back to %@?": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rimandare a %@?"
+          }
+        }
+      }
+    },
+    "Sending your marks…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invio delle tue note…"
+          }
+        }
+      }
+    },
+    "The marks cannot be sent: this device has no place to keep them.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile inviare le note: questo dispositivo non ha dove conservarle."
+          }
+        }
+      }
+    },
+    "Share Original": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Condividi originale"
+          }
+        }
+      }
+    },
+    "The marks kept for these pages could not be opened: %@.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile aprire le note conservate per queste pagine: %@."
+          }
+        }
+      }
+    },
+    "The marks kept on this device could not be opened: %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile aprire le note conservate su questo dispositivo: %@"
+          }
+        }
+      }
+    },
+    "The marks on a page fall outside it, so nothing was sent.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le note su una pagina cadono fuori dal foglio: non è stato inviato nulla."
+          }
+        }
+      }
+    },
+    "These marks could not be kept on this device: %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile conservare queste note su questo dispositivo: %@"
+          }
+        }
+      }
+    },
+    "This PDF cannot be opened": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossibile aprire questo PDF"
+          }
+        }
+      }
+    },
+    "This PDF has a digital signature. Your marks may make it invalid.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questo PDF ha una firma digitale. Le tue note potrebbero invalidarla."
+          }
+        }
+      }
+    },
+    "This server cannot take marks on a PDF yet: update SHAFT on it.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questo server non riceve ancora le note sui PDF: aggiorna SHAFT sul server."
+          }
+        }
+      }
+    },
+    "Write": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scrivi"
+          }
+        }
+      }
+    },
+    "You wrote on %lld of %lld pages.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hai scritto su %1$lld pagine di %2$lld."
+          }
+        }
+      }
+    },
+    "Your marks have not been sent": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le tue note non sono state inviate"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

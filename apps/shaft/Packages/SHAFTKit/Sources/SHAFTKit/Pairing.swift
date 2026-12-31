@@ -140,10 +140,16 @@ public final class MemoryCredentialStore: CredentialStore, @unchecked Sendable {
 public struct PairingStore: Sendable {
     public let store: any CredentialStore
     let session: URLSession
+    private let marksDirectory: URL?
 
     public init(store: any CredentialStore, session: URLSession = .shared) {
+        self.init(store: store, session: session, marksDirectory: nil)
+    }
+
+    init(store: any CredentialStore, session: URLSession = .shared, marksDirectory: URL?) {
         self.store = store
         self.session = session
+        self.marksDirectory = marksDirectory
     }
 
     public func current() throws -> ServerCredential? {
@@ -154,7 +160,7 @@ public struct PairingStore: Sendable {
     public func forgetOnFirstLaunch(defaults: UserDefaults) throws {
         let key = "pairing.installInitialized"
         guard !defaults.bool(forKey: key) else { return }
-        try store.delete()
+        try forget()
         defaults.set(true, forKey: key)
     }
 
@@ -163,16 +169,22 @@ public struct PairingStore: Sendable {
     public func pair(pasted: String, platform: String = Platform.current) async throws -> ServerCredential {
         let link = try PairingLink(pasted)
         let credential = try await APIClient.pair(link: link, platform: platform, session: session)
-        try store.save(credential)
+        try save(credential)
         return credential
     }
 
     /// Keep a credential made without a link: the Mac app's local pairing (`shaft web pair --local`).
     public func save(_ credential: ServerCredential) throws {
+        let previous = try? store.load()
         try store.save(credential)
+        if let previous, LocalFiles.serverOrigin(previous.baseURL) != LocalFiles.serverOrigin(credential.baseURL) {
+            // The new pairing stands: ink that cannot go now goes when it is 30 days old.
+            try? MarkDraft.removeAll(origin: previous.baseURL, directory: marksDirectory)
+        }
     }
 
-    /// Unpair: tell the server (best effort: a device it already forgot answers `401`), then forget it here.
+    /// Unpair: tell the server (a device it already forgot answers `401`), then remove the ink kept for it and the
+    /// credential. A failure on the way keeps the rest, so unpairing again finishes it.
     public func unpair() async throws {
         if let credential = try store.load() {
             do {
@@ -180,6 +192,7 @@ public struct PairingStore: Sendable {
             } catch let error as APIError where error.isUnpaired {
                 // Already unpaired on the server: forgetting it here is all that is left.
             }
+            try MarkDraft.removeAll(origin: credential.baseURL, directory: marksDirectory)
         }
         try store.delete()
     }
@@ -187,6 +200,9 @@ public struct PairingStore: Sendable {
     /// Forget the pairing on this device only: when the server cannot be reached to unpair. `shaft web unpair` then
     /// revokes it on the Mac.
     public func forget() throws {
+        if let credential = try? store.load() {     // one that cannot be read can still be forgotten
+            try MarkDraft.removeAll(origin: credential.baseURL, directory: marksDirectory)
+        }
         try store.delete()
     }
 }
