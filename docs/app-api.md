@@ -1737,7 +1737,7 @@ A thread:
 | `state` | str | `"open"` or `"resolved"` |
 | `created` | timestamp | |
 | `anchor` | object or null | null: on the whole document. Else `{exact, prefix, suffix, start}`: the text it is on, up to 32 characters either side, and its offset — all in the document's **rendered** text (the web's `comments.js`: the visible text of the rendered Markdown, offsets in UTF-16 code units). `place` says where it is now |
-| `place` | object or null | where that text is in the `sha` of this response, followed through the versions kept (§10.7). Null: they do not tell. Absent: on the whole document, on an artifact, from an older server, or not followed to this version; look `anchor` up instead. Else `{how, exact, prefix, suffix, start}`, `exact` being the text to go to, in the server's rendering, whose white space between blocks can differ from the app's. `how`: `same` (the words are there), `rewritten` (`exact` is what replaced them), `removed` (`exact` is the paragraph around or after the point they left), `near` (`exact` is only the neighbourhood). The last two are never shown as the commented passage |
+| `place` | object or null | where that text is in the `sha` of this response, followed through the versions kept (§10.7). Null: they do not tell. For text of an artifact's page it is where the app last told it is (§10.8.0). Absent: on the whole document or artifact, on a deck, from an older server, or not followed to this version; look `anchor` up instead. Else `{how, exact, prefix, suffix, start}`, `exact` being the text to go to, in the server's rendering, whose white space between blocks can differ from the app's. `how`: `same` (the words are there), `rewritten` (`exact` is what replaced them), `removed` (`exact` is the paragraph around or after the point they left), `near` (`exact` is only the neighbourhood). The last two are never shown as the commented passage |
 | `doc_changed` | bool | the document changed since the comment ("the document changed since this comment") |
 | `posts` | list | below, oldest first |
 | `unsectioned` | list of str | chat turns that answered it without a `### c<n>` section, as `"<cid>#<k>"` ("answered in the chat, without a section →": opens that turn, key `a<k>`) |
@@ -1989,8 +1989,8 @@ are inlined, `data.json` is `window.SHAFT_DATA`, and its first element is a Cont
 lets it load nothing (no network, no forms, no frames). It is the instance's code: the app shows it in a web view
 with no persistent storage and a rule list that blocks every load, loads it as a string with no base URL (never from
 this server's address, never with the bearer), adds one script handler, `shaftSelection`, which takes only the
-selection report of the supervisor's script in the page (`{shaft: "selection", exact, prefix, suffix, rect}`, within a
-comment anchor's limits; `rect`, where the selection ends as `[x, y, w, h]` in the visible viewport's points, is
+selection report of the supervisor's script in the page (`{shaft: "selection", exact, prefix, suffix, start, rect}`,
+within a comment anchor's limits; `start`, in the text of §10.8.0, is absent from an older server's page; `rect`, where the selection ends as `[x, y, w, h]` in the visible viewport's points, is
 optional and sent again after a scroll or a zoom) for Comment on the selection: a small Comment button (with 🎙 beside it, which
 opens the comment already dictating) under the selection on the Mac, the first items (Comment, Dictate Comment) of the
 selection's own menu on iPhone and iPad. The document pop out's editor
@@ -2003,6 +2003,23 @@ that fails, or an open artifact gone from the list, is said above the page, whic
 For `kind: "deck"`, the document carries the slide state and the supervisor runtime. Its policy permits only the
 runtime scripts by their hashes. A deck comment can also carry `slide`, `el` and `kind` in its anchor, alongside the
 object's words in `exact`. The [deck contract](decks.md) defines the runtime messages and object anchors.
+
+### 10.8.0 `POST /app/v1/artifacts/<n>/places`
+
+Where the comments on a page's text are now. Only the app knows what a page shows, since its scripts draw much of it,
+so it tells the text and gets the places: `{slug, version, text, marks}`, where `text` and `marks` are what
+`shaftPlaces.read()` returns in the page (artifacts.PLACES_JS): the text, and `[offset, kind]` for each line break, with
+kinds `h1`–`h6`, `li1`…, `table`, `tr` and `p`, offsets in UTF-16 units. The answer is `{slug, version, places}`, with
+`{<thread id>: place or null}` for every comment on the page's text, `place` as in §10.2 without `removed`. Null: the text
+is not on the page as it shows now, and its place is not known.
+
+The server compares this text with the last one in which the passage was certain, and keeps that text for each comment.
+It never guesses: a comment made before this route is found only where its words have the same text on both sides. Tell
+the text after the page has loaded, when a comment was added, and before going to a comment's place. Telling it moves no
+`comments_rev`. In the page, `shaftPlaces.show([{exact, prefix, suffix, start, loose}])` marks the places and
+`shaftPlaces.reveal(place)` goes to one (false: not there). A deck, a server without this route and the demo have none of
+these. `400 bad_request` for a deck, a bad slug or text; `404 not_found` when there is no such artifact; `409 stale` when
+`version` is not the current one.
 
 ### 10.8.1 `GET|POST /app/v1/artifacts/<n>/state`
 
