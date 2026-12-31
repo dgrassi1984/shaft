@@ -691,7 +691,7 @@ def close_threads(name: str, doc: str) -> int:
 def _followed(thread: dict, rows: list[dict], page, diff) -> dict:
     """The thread's place in the last of these versions."""
     anchor, old = thread["anchor"], thread.get("place") or {}
-    at, first = None, next((i for i in range(len(rows) - 1, -1, -1) if rows[i]["sha"] == old.get("sha")), None)
+    at, first = None, next((i for i, row in enumerate(rows) if _at(old, row)), None)
     if first is not None:
         there = page(rows[first]["sha"])
         if old.get("page") != _digest(there) or old["how"] == "unread":    # drawn otherwise by a later release: its positions mean nothing
@@ -711,16 +711,21 @@ def _followed(thread: dict, rows: list[dict], page, diff) -> dict:
                     break
         if first is None:
             first = len(rows) - 1
-    known = at is not None or (old.get("sha") == rows[first]["sha"] and old["how"] is None)
+    known = at is not None or (_at(old, rows[first]) and old["how"] is None)
     shas = [rows[i]["sha"] for i in range(first, len(rows))]
     at = comment_place.follow(at, [page(sha) for sha in shas], anchor, diff)
     now = page(shas[-1])
     if at is None and not known:                      # never read in a version kept: the client's own search decides
-        return {"sha": shas[-1], "page": _digest(now), "how": "unread"}
+        return {"sha": shas[-1], "id": rows[-1]["id"], "page": _digest(now), "how": "unread"}
     # `still`: nothing changed since it was found among its equals; until something does, that search decides too
     still = at and at.how == "near" and len(shas) == 1
-    return {"sha": shas[-1], "page": _digest(now), "how": at.how if at else None, **({"still": True} if still else {}),
+    return {"sha": shas[-1], "id": rows[-1]["id"], "page": _digest(now), "how": at.how if at else None, **({"still": True} if still else {}),
             **({"a": at.a, "b": at.b, **comment_place.shown(now, at)} if at else {})}
+
+
+def _at(place: dict | None, row: dict) -> bool:
+    """Whether a place is the one in this version. Its text alone does not tell: it can come back later."""
+    return bool(place) and place.get("id") == row["id"] and place["sha"] == row["sha"]
 
 
 def _digest(page) -> str:
@@ -763,7 +768,7 @@ def _follow(name: str, doc: str, rows: list[dict] | None) -> bool:
         return diffs[key]
     found = {}
     for tid, thread in items.items():
-        if (thread.get("place") or {}).get("sha") == rows[-1]["sha"]:
+        if _at(thread.get("place"), rows[-1]):
             continue
         try:
             found[tid] = _followed(thread, rows, page, diff)
@@ -835,7 +840,7 @@ def _place_said(thread: dict) -> str:
     if not thread.get("anchor") or not place or place["how"] in ("same", "unread") or place.get("still"):
         return ""
     if place["how"] is None:
-        return "That text is not in the document any more, and the versions kept do not tell where it was."
+        return "That text could not be found again, and the versions kept do not tell where it was."
     if place["how"] == "rewritten":
         return f"That text changed since. In its place there is now {line(place['exact'])}."
     if place["how"] == "removed":
@@ -978,6 +983,16 @@ def _where_in_doc(name: str, doc: str, anchor: dict) -> str:
     return ""
 
 
+def _around_now(anchor: dict, place: dict) -> dict:
+    """The anchor with the text now around it. A place covers whole words, a selection can be a part of one."""
+    exact, whole = anchor["exact"], place["exact"]
+    for i in range(len(whole) - len(exact) + 1):
+        before, after = whole[:i], whole[i + len(exact):]
+        if whole.startswith(exact, i) and anchor["prefix"].endswith(before) and anchor["suffix"].startswith(after):
+            return {**anchor, "prefix": (place["prefix"] + before)[-32:], "suffix": (after + place["suffix"])[:32]}
+    return anchor
+
+
 def word_target(name: str, doc: str) -> str:
     """The real file behind a Word artifact's displayed text, if it still exists."""
     from . import artifacts
@@ -1033,8 +1048,8 @@ def block(name: str, thread_id: str, pid: str, cycle: bool = False) -> str:
                       "from its page file as written.]")
         else:
             place = thread.get("place") or {}
-            if place.get("sha") == sha and place["how"] == "same" and place["exact"] == exact:
-                anchor = {**anchor, "prefix": place["prefix"], "suffix": place["suffix"]}
+            if place.get("sha") == sha and place["how"] == "same":
+                anchor = _around_now(anchor, place)
             intro += f"\n[{moved}]" if moved else _where_in_doc(name, thread["doc"], anchor)
     if word and not prior:
         intro += "\n[The operator can download the Word file with the comments in it.]"

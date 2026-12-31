@@ -9,10 +9,10 @@ A place says how sure it is:
   rewritten  other words are there: the text right before and right after them survived
   removed    nothing is left there: the text before and after it now meet
   near       only the neighbourhood is known
-and there is none (None) when the versions do not tell. A weaker answer is never given as a stronger one: the first
-three only between two landmarks, words or lines there once in both versions, with nothing between them that could be
-taken for the passage. Each version is compared with the one before it and nothing else, so that following one save at a
-time and all of them together end the same.
+and there is none (None) when the versions do not tell. A weaker answer is never given as a stronger one. Only the text
+itself makes a place certain (_certain): landmarks, words there once in both versions, still beside the passage. How the
+two versions line up is a guess, and gives `near`. Each version is compared with the one before it and nothing else, so
+that following one save at a time and all of them together end the same.
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ LONG = 5                           # words a passage needs to be known by its wo
 ALIKE = 0.5                        # the share of words two paragraphs have in common to be one, edited
 PAIRS = 4000                       # paragraphs of one side times the other's: past it a changed stretch is not paired
 CELLS = 1_000_000                  # words of one side times the other's, compared freely; past it from landmarks only
-MATCHES = 400_000                  # equal words of both sides of a change: past it they are not compared (a save waits)
+WORK = 8_000_000                   # what comparing equal words may cost: past it they are not compared (a save waits)
 HITS = 5000                        # equal passages told apart, the nearest to where the comment was
 OVERLAP = 2_000_000                # characters of passages found one over another, before only those apart are taken
 MAX_EXACT = 2000                   # as a comment's anchor
@@ -44,6 +44,7 @@ class Page(NamedTuple):
     lines: list                    # (first token, past the last) of each line
     count: Counter                 # how often each word is there
     rows: Counter                  # how often each line is, as its words
+    where: dict                    # the token of each word there once
 
 
 class Span(NamedTuple):
@@ -72,7 +73,9 @@ def page(markdown: str) -> Page:
             words.append(m[0])
         bounds.append((first, len(tokens)))
         at += len(line) + 1
-    return Page("\n".join(lines), tokens, words, bounds, Counter(words), Counter(tuple(words[a:b]) for a, b in bounds))
+    count = Counter(words)
+    return Page("\n".join(lines), tokens, words, bounds, count, Counter(tuple(words[a:b]) for a, b in bounds),
+                {w: i for i, w in enumerate(words) if count[w] == 1})
 
 
 def _hits(words: list, wanted: list) -> list[int]:
@@ -204,14 +207,15 @@ def _equal(a: list, b: list) -> list[tuple[int, int, int]]:
     head = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
     most = min(len(a), len(b)) - head
     tail = next((i for i in range(most) if a[-1 - i] != b[-1 - i]), most)
-    ends, runs, left = (len(a) - tail, len(b) - tail), [(0, 0, head)], MATCHES
+    ends, runs, left = (len(a) - tail, len(b) - tail), [(0, 0, head)], WORK
     marks = _landmarks(a[head:ends[0]], b[head:ends[1]]) if (ends[0] - head) * (ends[1] - head) > CELLS else []
     i = j = head
     for i1, j1 in [(head + x, head + y) for x, y in marks] + [ends]:
         was, now = a[i:i1], b[j:j1]
         if was and now and len(was) * len(now) <= CELLS:
             count = Counter(was)
-            left -= (pairs := sum(n * count[x] for x, n in Counter(now).items()))
+            pairs = sum(n * count[x] for x, n in Counter(now).items())
+            left -= pairs * min(len(was), len(now))
             if pairs and left >= 0:
                 runs += [(i + x, j + y, n)
                          for x, y, n in SequenceMatcher(None, was, now, autojunk=False).get_matching_blocks()]
@@ -278,8 +282,12 @@ def blocks(old: Page, new: Page) -> list[Block]:
             bags[now, i] = _bag(p.words[slice(*p.lines[i])])
         return bags[now, i]
 
+    shares: dict[tuple[int, int], float] = {}
+
     def alike(i: int, j: int) -> float:
-        return _alike(bag(False, i), bag(True, j))
+        if (i, j) not in shares:
+            shares[i, j] = _alike(bag(False, i), bag(True, j))
+        return shares[i, j]
 
     def tokens(lines: list, first: int, last: int, total: int) -> tuple[int, int]:
         if first < last:
@@ -321,117 +329,129 @@ def _marks_only(words: list) -> bool:
 
 def step(old: Page, new: Page, how: list[Block], at: Span) -> Span | None:
     """Where a place in the old page is in the new one."""
+    if sure := _certain(old, new, at):
+        # A passage moved and edited is not removed, nor what was written in its place its new version
+        if sure.how in ("removed", "rewritten") and at.b > at.a and old.words[at.a:at.b] != new.words[sure.a:sure.b] \
+                and (found := _elsewhere(old, new, how, at)) and not (found.a < sure.b and sure.a < found.b):
+            return found
+        return sure
+    if not any(x.kept for x in how):
+        return None
     if at.a == at.b:
-        return _point(old, new, how, at)
+        return _point(how, at)
     first = next((x for x in how if x.b > at.a), None)
     last = next((x for x in reversed(how) if x.a < at.b), None)
     if first is None or last is None:
         return None
     a = first.c + at.a - first.a if first.kept else first.c
     b = last.c + at.b - last.a if last.kept else last.d
-    # Tight: the text beside the passage survived, so what is between belongs to its place and to nothing else
+    words = old.words[at.a:at.b]
+    if words == new.words[a:b]:
+        return Span("near", a, b)
+    if (line := _line(old, at.a)) and at.b <= line[1] and _once(old, new, line):
+        to = next(a for a, b in new.lines if new.words[a:b] == old.words[slice(*line)])
+        return Span("near", to + at.a - line[0], to + at.b - line[0])     # a line of one word: it can be another
     tight = ((first.kept or _marks_only(old.words[first.a:at.a]))
              and (last.kept or _marks_only(old.words[at.b:last.b])))
-    words = old.words[at.a:at.b]
-    i1, i2, j1, j2 = _between(old, new, how, at.a, at.b)
-    was, now = _hits(old.words[i1:i2], words), _hits(new.words[j1:j2], words)
-    if words == new.words[a:b]:
-        # One of several equal ones between the same landmarks: the same one only when as many are left
-        sure = len(was) == len(now) and was.index(at.a - i1) == now.index(a - j1)
-        return Span(at.how if sure else "near", a, b)
-    if line := _line_moved(old, new, at):
-        return line
-    # It went from here for certain: no other could be meant, and it is not somewhere it was not before
-    gone = (at.how != "near" and len(was) == 1 and not now
-            and len(_hits(new.words, words)) < len(_hits(old.words, words)))
-    if b <= a or (_marks_only(new.words[a:b]) and not _marks_only(words)):
-        if not any(x.kept for x in how):
-            return None
-        if found := _elsewhere(old, new, how, at):
-            return found
-        return Span("removed" if gone else "near", a, a)
-    if not any(x.kept for x in how):
-        return None
-    if not tight and (found := _elsewhere(old, new, how, at)):
+    if not (tight and b > a) and (found := _elsewhere(old, new, how, at)):
         return found
+    if b <= a:
+        return Span("near", a, a)
     if not tight and (b - a) * 2 > len(new.words):     # most of the page is not a neighbourhood
         return None
-    sure = tight and gone and at.how in ("same", "rewritten") and _framed(old, new, (i1, i2, j1, j2), at, a, b)
-    return Span("rewritten" if sure else "near", a, b)
+    return Span("near", a, b)
 
 
-def _between(old: Page, new: Page, how: list[Block], a: int, b: int) -> tuple[int, int, int, int]:
-    """The stretch of both pages from the landmark before tokens [a, b) of the old one to the one after: a word, or a
-    whole line, that stayed and is there once in both. Without one, from the start or to the end."""
-    starts, ends = {x: y for x, y in old.lines}, {y: x for x, y in old.lines}
-
-    def line(i: int, k: int, x: Block) -> bool:
-        words = tuple(old.words[i:k])
-        return x.a <= i and k <= x.b and old.rows[words] == new.rows[words] == 1
-    i1 = j1 = 0
-    i2, j2 = len(old.words), len(new.words)
-    for x in reversed(how):
-        if not x.kept or x.a >= a:
-            continue
-        if hit := next((i for i in range(min(a, x.b) - 1, x.a - 1, -1)
-                        if old.count[old.words[i]] == new.count[old.words[i]] == 1
-                        or i + 1 in ends and line(ends[i + 1], i + 1, x)), -1) + 1:
-            i1, j1 = hit, x.c + hit - x.a
-            break
-    for x in how:
-        if not x.kept or x.b <= b:
-            continue
-        hit = next((i for i in range(max(b, x.a), x.b)
-                    if old.count[old.words[i]] == new.count[old.words[i]] == 1
-                    or i in starts and line(i, starts[i], x)), None)
-        if hit is not None:
-            i2, j2 = hit, x.c + hit - x.a
-            break
-    return i1, i2, j1, j2
+def _line(p: Page, i: int) -> tuple[int, int] | None:
+    """The line a token is in."""
+    k = bisect_right(p.lines, i, key=lambda x: x[0]) - 1
+    return p.lines[k] if k >= 0 and i < p.lines[k][1] else None
 
 
-def _framed(old: Page, new: Page, span: tuple[int, int, int, int], at: Span, a: int, b: int) -> bool:
-    """Whether [a, b) of the new page is what the passage became and nothing more: as many lines, begun and ended as it
-    was, between words that are not one of several there."""
-    i1, i2, j1, j2 = span
-    if any(w[0].isalnum() and old.words[i1:i2].count(w) != new.words[j1:j2].count(w)
-           for w in old.words[max(i1, at.a - 1):at.a] + old.words[at.b:min(i2, at.b + 1)]):
-        return False
-
-    def frame(p: Page, a: int, b: int) -> tuple:
-        lines = [x for x in p.lines if x[0] < b and x[1] > a]
-        return len(lines), a == lines[0][0], b == lines[-1][1]
-    was, now = frame(old, at.a, at.b), frame(new, a, b)
-    return was == now
+def _once(old: Page, new: Page, line: tuple[int, int]) -> bool:
+    words = tuple(old.words[slice(*line)])
+    return _wordy(words) > 0 and old.rows[words] == new.rows[words] == 1
 
 
-def _point(old: Page, new: Page, how: list[Block], at: Span) -> Span | None:
-    """The point a removed passage left. Text written exactly there may be its new version or not: `near`."""
-    if put := next((x for x in how if x.a <= at.a <= x.b and not x.kept and x.d > x.c), None):
-        if not any(x.kept for x in how):
+def _certain(old: Page, new: Page, at: Span) -> Span | None:
+    """The place, when the text itself tells it, however the pages line up:
+      - a long passage, or a whole line of some words, there once before and after;
+      - else by its landmarks, the nearest word on each side that is there once before and after (or an end of the
+        page). The text from a landmark to the passage is unchanged, and every landmark of its line is still in its line
+        and on its side of it. What is between the two is then the passage, what became of it, or nothing."""
+    if at.how == "near":
+        return None
+    words, size = old.words[at.a:at.b], at.b - at.a
+    if _wordy(words) >= LONG and len(_hits(old.words, words)) == 1 and len(hits := _hits(new.words, words)) == 1:
+        return Span(at.how, hits[0], hits[0] + size)
+    line = _line(old, at.a)
+    if size and at.b <= line[1] and _wordy(old.words[slice(*line)]) > 1 and _once(old, new, line):
+        to = next(a for a, b in new.lines if new.words[a:b] == old.words[slice(*line)]) + at.a - line[0]
+        return Span(at.how, to, to + size)
+
+    def mark(i: int) -> bool:
+        w = old.words[i]
+        return w[0].isalnum() and w in old.where and w in new.where
+    left = next((i for i in range(at.a - 1, -1, -1) if mark(i)), None)
+    right = next((i for i in range(at.b, len(old.words)) if mark(i)), None)
+    # Where the passage begins by the landmark before it, and ends by the one after: None when what is between changed
+    i, j = (0, 0) if left is None else (left, new.where[old.words[left]])
+    a = j + at.a - i if old.words[i:at.a] == new.words[j:j + at.a - i] else None
+    i, j = (len(old.words), len(new.words)) if right is None else (right, new.where[old.words[right]])
+    b = j - (i - at.b)
+    if b < 0 or old.words[at.b:i] != new.words[b:j]:
+        b = None
+    others = len(_hits(old.words[left or 0:len(old.words) if right is None else right], words)) > 1 if size else False
+    first = line[0] if line and line[0] < at.a else at.a
+    last = _line(old, at.b - 1 if size else at.b)
+    last = last[1] if last else at.b
+
+    def beside(a: int, b: int) -> bool:
+        """Every landmark of the passage's line is still in its line, on its side."""
+        one, two = _line(new, a if first < at.a and a < b else max(0, a - 1)), _line(new, b - 1 if a < b else b)
+        return (all(one and one[0] <= new.where[old.words[i]] < a for i in range(first, at.a) if mark(i))
+                and all(two and b <= new.where[old.words[i]] < two[1] for i in range(at.b, last) if mark(i)))
+    if size:
+        by_left = a if a is not None and new.words[a:a + size] == words else None
+        by_right = b - size if b is not None and b >= size and new.words[b - size:b] == words else None
+        if by_left is not None and by_left == by_right:
+            return Span(at.how, by_left, by_left + size) if beside(by_left, by_left + size) else None
+        if by_left is not None and by_right is not None:
             return None
+        if by_left is not None or by_right is not None:
+            to, near = (by_left, left) if by_left is not None else (by_right, right)
+            told = near is not None and (first <= near if near < at.a else near < last)
+            return Span(at.how, to, to + size) if told and not others and beside(to, to + size) else None
+    if a is None or b is None or a > b or (left is None and right is None) or others or not beside(a, b):
+        return None
+    if size and len(_hits(new.words, words)) >= len(_hits(old.words, words)):
+        return None                                   # it can be the one that is now somewhere else
+    if _wordy(words) < LONG and any(mark(i) and not a <= new.where[old.words[i]] < b for i in range(at.a, at.b)):
+        return None                                   # a part of it is
+    if a == b:
+        return Span("removed", a, a)
+    if not size or (_marks_only(new.words[a:b]) and not _marks_only(words)) or _frame(old, at.a, at.b) != _frame(new, a, b):
+        return None
+    return Span("rewritten", a, b)
+
+
+def _frame(p: Page, a: int, b: int) -> tuple:
+    """How many lines a stretch is in, and whether it begins and ends one: a paragraph added beside a passage is no
+    part of what it became."""
+    lines = [x for x in p.lines if x[0] < b and x[1] > a]
+    return len(lines), a == lines[0][0], b == lines[-1][1]
+
+
+def _point(how: list[Block], at: Span) -> Span | None:
+    """About where a removed passage was. Text written exactly there may be its new version or not."""
+    if put := next((x for x in how if x.a <= at.a <= x.b and not x.kept and x.d > x.c), None):
         return Span("near", put.c, put.d)
     x = next((x for x in how if x.a <= at.a <= x.b and x.kept), None) or \
         next((x for x in how if x.a <= at.a <= x.b), None)
     if x is None:
         return None
     to = x.c + at.a - x.a if x.kept else x.c
-    i1, i2, j1, j2 = _between(old, new, how, at.a, at.a)
-    sure = at.a - i1 == to - j1 and old.words[i1:i2] == new.words[j1:j2]
-    return Span(at.how if sure else "near", to, to)
-
-
-def _line_moved(old: Page, new: Page, at: Span) -> Span | None:
-    """The passage in its own line, when that line moved whole and there is one like it before and after: a list item or
-    a table row put elsewhere, too short to be known by the passage's words. A line of one word can be another."""
-    line = next(((a, b) for a, b in old.lines if a <= at.a and at.b <= b), None)
-    if line is None:
-        return None
-    words = old.words[line[0]:line[1]]
-    if not _wordy(words) or not old.rows[tuple(words)] == new.rows[tuple(words)] == 1:
-        return None
-    to = next(a for a, b in new.lines if new.words[a:b] == words)
-    return Span(at.how if _wordy(words) > 1 else "near", to + at.a - line[0], to + at.b - line[0])
+    return Span("near", to, to)
 
 
 def _elsewhere(old: Page, new: Page, how: list[Block], at: Span) -> Span | None:

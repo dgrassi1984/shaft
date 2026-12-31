@@ -113,7 +113,7 @@ class FollowTest(Base):
         self.assertEqual((got["how"], got["exact"]), ("rewritten", "Another sentence about irrigation."))
         titled = "---\ntitle: The soil is dry today\n---\n\nThe soil is dry today in the north bed.\n\nThe end stays put.\n"
         got = follow("The soil is dry today", titled, titled.replace("The soil is dry today in", "The ground is soaked in"), nth=1)
-        self.assertEqual((got["how"], got["exact"]), ("rewritten", "The ground is soaked"))
+        self.assertEqual((got["how"], got["exact"]), ("near", "The ground is soaked"))     # an equal one is right above
 
     def test_an_approximate_place_stays_so_after_an_unrelated_edit(self):
         """Its words found again by chance are only near, and the next edit must not make them the same."""
@@ -189,8 +189,11 @@ class FollowTest(Base):
         whole = "a " * 999 + "a"
         self.assertEqual(place.find(place.page(many), {"exact": whole, "prefix": "", "suffix": "", "start": 0}).how, "near")
         for a, b, exact in (("b " + many, "c " + many, whole), ("a " * 20000, "b\n\n" * 1500, "a"),
+                            ("a," * 499, "b," * 499, "a"),
+                            ("- old " + " ".join(map(str, range(500))) + "\n", "- new " + " ".join(map(str, range(500))) + "\n", "old"),
                             ("".join(f"{i} a " for i in range(6000)), "".join(f"{i} b " for i in range(6000)), "0")):
-            follow(exact, a, b)
+            many = 63 if a.startswith("- old") else 1
+            follow(exact, a * many, b * many)
         self.assertLess(time.monotonic() - started, 15)
 
     def test_never_certain_among_equal_ones(self):
@@ -205,6 +208,25 @@ class FollowTest(Base):
                 self.assertEqual(got["how"], how)
         self.assertEqual(follow("x", "a x", "a y\n\nz")["exact"], "y")
         self.assertEqual(follow("x", "- x\n- a\n- b\n- y\n", "- y\n- a\n- b\n- x\n")["exact"], "x")
+
+    def test_a_named_thing_keeps_its_comment(self):
+        """Bugs found in review: what was said of one was given to another, moved, edited or put beside it."""
+        for exact, nth, before, after, wrong in (
+                ("x", 1, "- A x\n- B x\n- C y\n", "- B x\n- A x\n- C x\n", ("A", "C")),
+                ("x", 1, "A x B x", "B x A x", ("A",)),
+                ("open", 1, "North is open, South is open.", "South is open, North is open.", ("North",)),
+                ("open", 0, "North 5 open, South 7 open.", "North 7 open, South 5 open.", ("South 5",)),
+                ("x", 0, "A x, B y, C x", "B y, C z, A x", ("B", "C")),
+                ("x", 0, "A x", "B x\n\nA y", ("B",))):
+            with self.subTest(before=before, after=after):
+                got = follow(exact, before, after, nth=nth)
+                if got["how"] != "near":
+                    self.assertEqual(got["how"], "same")
+                    self.assertFalse(got["prefix"].rstrip().removesuffix(" is").endswith(wrong), got)
+        self.assertEqual(follow("x", "- A x\n- B y\n", "- B y\n- A z\n")["how"], "near")
+        self.assertEqual(follow("x", "A x", "A y", "B y\n\nA z")["how"], "near")
+        self.assertNotEqual(follow("yes", "Paid yes", "Paid ✓")["how"], "removed")
+        self.assertEqual(follow("open", "North is open.\n\nSouth is shut.\n", "South is shut.\n\nNorth is open.\n")["how"], "same")
 
     def test_away_from_its_own_version_a_part_of_a_word_is_nothing(self):
         """Bug found in review: "x" became "tax" with certainty."""
@@ -396,3 +418,27 @@ class StoredTest(Base):
         with mock.patch.object(comments, "_followed", slow):
             self.save(DOC.replace(self.EXACT, self.NEW))
         self.assertEqual(comments.threads("wisp", "plan.md")[0]["place"]["exact"], self.NEW)
+
+    def test_a_text_that_comes_back_is_followed_through_what_was_between(self):
+        """Bug found in review: the place was known by the text alone, so the versions in between were passed over."""
+        self.comment()
+        self.save(DOC.replace(self.EXACT + " ", ""))
+        self.save(DOC)
+        self.save(DOC.replace(self.EXACT, self.NEW))
+        shown = self.shown()["place"]
+        with comments._store("wisp", True) as store:
+            next(iter(store["threads"].values())).pop("place")
+        self.assertEqual(self.shown()["place"], shown)
+        rows = [{"id": i, "sha": sha, "at": "2030-01-01T00:00:00+00:00"} for i, sha in enumerate("aba")]
+        pages = {"a": place.page("so x"), "b": place.page("so y z")}
+        thread = {"anchor": anchor("so x", "x"), "sha": "a", "created": "2029-01-01T00:00:00+00:00"}
+        def at(known, upto):
+            return comments._followed({**thread, "place": known}, rows[:upto], pages.get, place.blocks)
+        step = at(at(at(None, 1), 2), 3)
+        self.assertEqual(at(at(None, 1), 3), step)
+
+    def test_the_text_around_a_part_of_a_word_is_the_one_now(self):
+        """Bug found in review: the instance was told the words that were around it before."""
+        a = {"exact": "car", "prefix": "car red ", "suffix": "pet"}
+        now = comments._around_now(a, {"exact": "carpet", "prefix": "car blue ", "suffix": " end"})
+        self.assertEqual((now["prefix"], now["suffix"]), ("car blue ", "pet end"))
