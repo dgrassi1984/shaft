@@ -642,8 +642,11 @@ def _wait_close(req: Request, n: str) -> Response:
         waits.close(n, wid, "operator")
     except waits.Missing as e:
         raise Refusal(404, "not_found", str(e)) from None
-    except (waits.Refused, RuntimeError) as e:
+    except waits.Refused as e:
         raise Refusal(409, "refused", str(e)) from None
+    except RuntimeError as e:           # not a 409: the apps read that as closed already
+        core.log(f"app: {e}")
+        raise Refusal(503, "unavailable", "The waits could not be read, so this one was not closed.") from None
     return _json(200, {"ok": True})
 
 

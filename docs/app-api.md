@@ -2730,7 +2730,8 @@ A Wait is `{id, what, source, person, since, due, cid}`. `source` is `mail`, `gc
 kind. `person` is who should write or edit, or empty. `due` is the deadline. `cid` is the conversation the work came
 from, or null.
 `POST /app/v1/waits/<n>/close` with `{"id":"wait-1"}` ends one and returns `{"ok":true}`. The instance is not woken.
-An unknown id returns `404 not_found`, one that is closed already `409 refused`.
+An unknown id returns `404 not_found`, one that is closed already `409 refused`, and a store that cannot be read
+`503 unavailable`: nothing was closed.
 
 Each Row has these fields.
 

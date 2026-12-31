@@ -95,7 +95,7 @@ struct SHAFTShortcuts: AppShortcutsProvider {
         AppShortcut(intent: StartChatIntent(), phrases: ["Start a chat in \(.applicationName)"],
                     shortTitle: "Talk, dictate or write", systemImageName: "waveform")
         AppShortcut(intent: CarConnectedIntent(), phrases: ["I got in the car with \(.applicationName)"],
-                    shortTitle: CarConnectedIntent.title, systemImageName: "car")
+                    shortTitle: LocalizedStringResource("I got in the car", table: "CarSetup"), systemImageName: "car")
         #endif
         AppShortcut(intent: RecordMeetingIntent(), phrases: ["Record a meeting with \(.applicationName)"],
                     shortTitle: "Record Meeting", systemImageName: "record.circle")
