@@ -30,6 +30,10 @@ or the app's one reply handler (shaftState), which knows which artifact it shows
 page's behalf (STATE limits) and by the instance with its own file tools; it is not part of the page, so it changes
 neither the version nor the time the artifact last changed. Every device sees the same state: nothing is kept in the
 page.
+
+A page can propose a message to the instance with `await SHAFT.propose(text)` (PROPOSE_JS), from a button. It never
+sends: the host shows the exact text in a sheet of its own, outside the page, and only the operator's Send delivers it
+(page_message.py). The answer is true when he sent it, false when he closed the sheet.
 """
 from __future__ import annotations
 
@@ -423,6 +427,24 @@ STATE_JS = (
     "return ask({shaft:'state',op:'remove',key:k}).then(function(){});}});"
     "var S=window.SHAFT&&typeof window.SHAFT==='object'?window.SHAFT:{};"
     "try{Object.defineProperty(S,'state',{value:state,enumerable:true});}catch(e){}window.SHAFT=S;"
+    "})();")
+
+# SHAFT.propose: asks the app's reply handler (shaftPropose: {sent}) or the web UI's frame parent ({shaft: 'propose', id,
+# text}, answered {shaft: 'propose-reply', id, sent | error}). The host checks everything: the page cannot be trusted to.
+PROPOSE_JS = (
+    "(function(){var seq=0,wait={};"
+    "window.addEventListener('message',function(ev){var d=ev.data;"
+    "if(ev.source!==window.parent||!d||d.shaft!=='propose-reply')return;var w=wait[d.id];if(!w)return;delete wait[d.id];"
+    "if(typeof d.error==='string')w[1](new Error(d.error));else w[0](d.sent===true);});"
+    "function propose(text){"
+    "if(typeof text!=='string'||!text.trim())return Promise.reject(new TypeError('SHAFT.propose: give the message as text'));"
+    "var hs=window.webkit&&window.webkit.messageHandlers,h=hs&&hs.shaftPropose;"
+    "if(h)return Promise.resolve(h.postMessage({shaft:'propose',text:text})).then(function(r){return !!r&&r.sent===true;});"
+    "if(hs||window.parent===window)return Promise.reject(new Error('This version of SHAFT cannot send a message from a page'));"
+    "return new Promise(function(ok,no){var id=++seq;wait[id]=[ok,no];"
+    "window.parent.postMessage({shaft:'propose',id:id,text:text},'*');});}"
+    "var S=window.SHAFT&&typeof window.SHAFT==='object'?window.SHAFT:{};"
+    "try{Object.defineProperty(S,'propose',{value:propose,enumerable:true});}catch(e){}window.SHAFT=S;"
     "})();")
 
 
@@ -1181,7 +1203,8 @@ def _assemble(name: str, s: str, files: dict[str, os.stat_result]) -> tuple[byte
     head = (f'<meta http-equiv="Content-Security-Policy" content="{POLICY}">'
             f'<script>window.SHAFT_DATA={_safe_js(data_js)};'
             f'window.SHAFT_ARTIFACT={_safe_js(json.dumps(meta, ensure_ascii=True))};</script>'
-            f'<script>{PLACES_JS}</script><script>{SELECTION_JS}</script><script>{STATE_JS}</script>{_PRINT_HEAD}')
+            f'<script>{PLACES_JS}</script><script>{SELECTION_JS}</script><script>{STATE_JS}</script>'
+            f'<script>{PROPOSE_JS}</script>{_PRINT_HEAD}')
     doc = _insert_head(text, head).encode("utf-8", errors="replace")
     if len(doc) > MAX_TOTAL:
         raise Refused(f"{DIR}/{s}/ makes a page of {_kb(len(doc))} with its files: at most {_kb(MAX_TOTAL)}")
@@ -1291,6 +1314,11 @@ def state(name: str, s: str) -> str:
         return _state_text(_load_state(fd, s))
     finally:
         os.close(fd)
+
+
+def state_digest(text: str) -> str:
+    """What the page saved, as `state` gives it, in one short word: a proposed message is sent only while it is the same."""
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
 def _no_constant(token: str):

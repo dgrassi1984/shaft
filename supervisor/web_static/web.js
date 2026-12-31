@@ -4856,6 +4856,15 @@
     }
   });
 
+  // SHAFT.propose (artifacts.py PROPOSE_JS): only the apps show the sheet for now. Answered, so that the page's
+  // promise does not wait for ever.
+  window.addEventListener("message", ev => {
+    const m = ev.data;
+    if (!ev.source || !m || typeof m !== "object" || m.shaft !== "propose" || !Number.isFinite(m.id)) return;
+    if (![...document.querySelectorAll("iframe.artifact")].some(f => f.contentWindow === ev.source)) return;
+    ev.source.postMessage({ shaft: "propose-reply", id: m.id, error: "Open this page in the SHAFT app to send its message." }, "*");
+  });
+
   // A text file the instance sent opens read-only in the same panel instead of downloading; ⌘/Ctrl-click still
   // follows the link (a download), and so does a page without the panel.
   document.addEventListener("click", (ev) => {

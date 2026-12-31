@@ -19,6 +19,45 @@ struct ArtifactStateRequest: Sendable {
 }
 
 @MainActor
+final class ArtifactProposal {
+    let text: String
+    let writes: [Task<Void, Never>]
+    var onInvalidated: (() -> Void)?
+    private var reply: ((Bool) -> Void)?
+    var isPending: Bool { reply != nil }
+    /// The operator pressed Send: only the server's answer settles it, whatever closes meanwhile.
+    var sending = false
+    private(set) var closedWhileSending = false
+
+    init(text: String, writes: [Task<Void, Never>], reply: @escaping (Bool) -> Void) {
+        self.text = text
+        self.writes = writes
+        self.reply = reply
+    }
+
+    func finish(sent: Bool) {
+        let reply = self.reply
+        self.reply = nil
+        onInvalidated = nil
+        reply?(sent)
+    }
+
+    /// Closed without being sent.
+    func close() {
+        guard !sending else { closedWhileSending = true; return }
+        finish(sent: false)
+    }
+
+    func invalidate() {
+        guard !sending else { closedWhileSending = true; return }
+        let notify = onInvalidated
+        finish(sent: false)
+        // A reload can happen inside updateNSView/updateUIView.
+        Task { notify?() }
+    }
+}
+
+@MainActor
 protocol ArtifactPagePlaces: AnyObject {
     func update(_ page: ArtifactPage, store: ArtifactsStore, in view: WKWebView, loaded: Bool)
     func detach(from view: WKWebView)
@@ -35,6 +74,8 @@ struct ArtifactWebView {
     /// The supervisor's selection script reports the selected text, its context and where it ends for an HTML page.
     var onSelection: ((PageSelection?) -> Void)? = nil
     var stateStore: ((ArtifactStateRequest) async throws -> String)? = nil
+    var onProposal: ((ArtifactProposal) -> Void)? = nil
+    var acceptsProposals = true
     /// 💬 Comment in the selection's own menu (iOS: CommentMenuWebView); the Mac floats it beside the selection instead.
     var onComment: (() -> Void)? = nil
     var onDictateComment: (() -> Void)? = nil
@@ -94,6 +135,24 @@ struct ArtifactWebView {
     static let selectionHandler = "shaftSelection"
     static let deckHandler = "shaftDeck"
     static let stateHandler = "shaftState"
+    private static let proposeHandler = "shaftPropose"
+    private static let touchHandler = "shaftTouch"
+    private static let touchWorld = WKContentWorld.world(name: "SHAFTArtifactTouch")
+
+    private static let touchScript = """
+        (() => {
+            const report = event => {
+                const typing = event.type === "keydown" && event.target instanceof Element &&
+                    (event.target.isContentEditable || event.target.matches("textarea, select, input:not([type=button], [type=submit], [type=checkbox], [type=radio])"));
+                if (event.isTrusted && !event.repeat && !typing &&
+                    (event.type === "click" || event.key === "Enter" || event.key === " ")) {
+                    window.webkit.messageHandlers.shaftTouch.postMessage(true);
+                }
+            };
+            window.addEventListener("click", report, true);
+            window.addEventListener("keydown", report, true);
+        })();
+        """
 
     func makeWebView(_ coordinator: Coordinator, captureKeys: Bool = true, thumbnail: Bool = false) -> WKWebView {
         let configuration = WKWebViewConfiguration()
@@ -119,6 +178,14 @@ struct ArtifactWebView {
         if page.kind == "page", stateStore != nil {
             configuration.userContentController.addScriptMessageHandler(WeakReplyHandler(coordinator),
                                                                         contentWorld: .page, name: Self.stateHandler)
+        }
+        if !thumbnail, captureKeys, page.kind == "page", onProposal != nil {
+            let controller = configuration.userContentController
+            controller.addScriptMessageHandler(WeakReplyHandler(coordinator), contentWorld: .page,
+                                               name: Self.proposeHandler)
+            controller.add(WeakHandler(coordinator), contentWorld: Self.touchWorld, name: Self.touchHandler)
+            controller.addUserScript(WKUserScript(source: Self.touchScript, injectionTime: .atDocumentStart,
+                                                  forMainFrameOnly: true, in: Self.touchWorld))
         }
         let view: WKWebView
         #if os(iOS)
@@ -154,6 +221,10 @@ struct ArtifactWebView {
         private let openLink: (URL) -> Void
         var onSelection: ((PageSelection?) -> Void)?
         private var stateStore: ((ArtifactStateRequest) async throws -> String)?
+        private var stateWrites: [UUID: Task<Void, Never>] = [:]
+        private var proposalGate = PageMessage.Gate()
+        private var proposal: ArtifactProposal?
+        private var proposalDocumentReady = false
         private var deckEnabled = false
         private var ready = false
         private var messages: [Outgoing] = []
@@ -206,6 +277,12 @@ struct ArtifactWebView {
         /// The page's selection report, checked for shape and size. Older scripts can omit `rect`, `start` and `times`.
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.frameInfo.isMainFrame else { return }
+            if message.name == ArtifactWebView.touchHandler {
+                if proposalDocumentReady, !printingPage, host?.acceptsProposals == true {
+                    proposalGate.recordTouch(at: ProcessInfo.processInfo.systemUptime)
+                }
+                return
+            }
             if deckEnabled, message.name == ArtifactWebView.deckHandler, let deck = DeckMessage(message.body),
                let view = message.webView {
                 receive(deck, in: view)
@@ -234,6 +311,10 @@ struct ArtifactWebView {
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
                                    replyHandler: @escaping @MainActor (Any?, String?) -> Void) {
+            if message.name == ArtifactWebView.proposeHandler {
+                receiveProposal(message, reply: replyHandler)
+                return
+            }
             guard message.frameInfo.isMainFrame, message.name == ArtifactWebView.stateHandler,
                   let store = stateStore else {
                 replyHandler(nil, "State is available only in the artifact page.")
@@ -247,8 +328,10 @@ struct ArtifactWebView {
                 return
             }
             let request = ArtifactStateRequest(op: op, key: body["key"] as? String, json: body["json"] as? String)
-            // Capture the current page's store before starting asynchronous work.
-            Task { @MainActor in
+            let write = op == "get" ? nil : UUID()
+            if write != nil { proposal?.invalidate() }
+            let task = Task { @MainActor in
+                defer { if let write { stateWrites[write] = nil } }
                 do {
                     replyHandler(["json": try await store(request)], nil)
                 } catch APIError.server(_, let error) {
@@ -257,9 +340,42 @@ struct ArtifactWebView {
                     replyHandler(nil, APIError.from(error)?.message ?? "State request cancelled.")
                 }
             }
+            if let write { stateWrites[write] = task }
+        }
+
+        private func receiveProposal(_ message: WKScriptMessage, reply: @escaping @MainActor (Any?, String?) -> Void) {
+            guard message.frameInfo.isMainFrame, proposalDocumentReady, !printingPage, let host, host.page.kind == "page",
+                  host.acceptsProposals, let offer = host.onProposal else {
+                reply(nil, "Messages can only be proposed from the open artifact page.")
+                return
+            }
+            guard let body = message.body as? [String: Any], body["shaft"] as? String == "propose",
+                  let text = body["text"] as? String else {
+                reply(nil, "Invalid message proposal.")
+                return
+            }
+            switch proposalGate.propose(text, at: ProcessInfo.processInfo.systemUptime) {
+            case .failure(let refusal):
+                reply(nil, refusal.rawValue)
+            case .success(let cleaned):
+                let proposal = ArtifactProposal(text: cleaned, writes: Array(stateWrites.values)) { [weak self] sent in
+                    self?.proposal = nil
+                    self?.proposalGate.close(at: ProcessInfo.processInfo.systemUptime)
+                    reply(["sent": sent], nil)
+                }
+                self.proposal = proposal
+                offer(proposal)
+            }
+        }
+
+        private func closeProposalDocument() {
+            proposalDocumentReady = false
+            proposalGate.resetTouch()
+            proposal?.invalidate()
         }
 
         func update(_ host: ArtifactWebView, in view: WKWebView) {
+            if !host.acceptsProposals { proposalGate.resetTouch() }
             self.host = host
             let page = host.page
             onSelection = host.onSelection
@@ -282,6 +398,7 @@ struct ArtifactWebView {
             }
             let key = deckEnabled ? page.slug : "\(page.slug)\n\(page.version)"
             if loadedPageKey != key {
+                closeProposalDocument()
                 loadedPageKey = key
                 // The first state is already in the document. Later states stay in this web view.
                 if host.deckState?.version == host.deckHTMLVersion { state = host.deckState }
@@ -610,6 +727,7 @@ struct ArtifactWebView {
             Self.printInProgress = true
             if !deckEnabled {
                 printingPage = true
+                proposalGate.resetTouch()
                 updatePlaces(in: view)
             }
             defer {
@@ -931,6 +1049,7 @@ struct ArtifactWebView {
         func discardEdits() { discarded = true }
 
         func dismantle(_ view: WKWebView) {
+            closeProposalDocument()
             #if os(macOS)
             if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
             #endif
@@ -964,7 +1083,19 @@ struct ArtifactWebView {
             view.configuration.userContentController.removeScriptMessageHandler(forName: ArtifactWebView.deckHandler)
             view.configuration.userContentController.removeScriptMessageHandler(forName: ArtifactWebView.stateHandler,
                                                                                 contentWorld: .page)
+            view.configuration.userContentController.removeScriptMessageHandler(forName: ArtifactWebView.proposeHandler,
+                                                                                contentWorld: .page)
+            view.configuration.userContentController.removeScriptMessageHandler(forName: ArtifactWebView.touchHandler,
+                                                                                contentWorld: ArtifactWebView.touchWorld)
             stateStore = nil
+        }
+
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            proposalDocumentReady = navigation != nil && navigation === pageNavigation
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            closeProposalDocument()
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -975,6 +1106,7 @@ struct ArtifactWebView {
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            closeProposalDocument()
             guard let navigation, navigation === pageNavigation else { return }
             placesLoaded = false
             updatePlaces(in: webView)

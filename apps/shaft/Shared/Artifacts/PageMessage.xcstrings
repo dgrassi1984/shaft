@@ -1,0 +1,116 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "Copy My Text": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copia il mio testo"
+          }
+        }
+      }
+    },
+    "Message": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Messaggio"
+          }
+        }
+      }
+    },
+    "Send (⌘↩)": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invia (⌘↩)"
+          }
+        }
+      }
+    },
+    "Send to %@?": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inviare a %@?"
+          }
+        }
+      }
+    },
+    "Sent. %@ answers in “%@”.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inviato. %1$@ risponde in “%2$@”."
+          }
+        }
+      }
+    },
+    "The message is empty.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il messaggio è vuoto."
+          }
+        }
+      }
+    },
+    "The message is longer than 4,000 characters.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il messaggio supera i 4.000 caratteri."
+          }
+        }
+      }
+    },
+    "The page changed, so its message was not sent. Press its button again.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La pagina è cambiata e il messaggio non è stato inviato. Premi di nuovo il pulsante sulla pagina."
+          }
+        }
+      }
+    },
+    "This message was written by the page “%@”. Read it, change it if you want, then send it.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Questo messaggio è stato scritto dalla pagina “%@”. Leggilo, modificalo se vuoi e poi invialo."
+          }
+        }
+      }
+    },
+    "Update SHAFT on the Mac that runs it to send a message from a page.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Per inviare un messaggio da una pagina, aggiorna SHAFT sul Mac su cui gira."
+          }
+        }
+      }
+    },
+    "Written by the page “%@”": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scritto dalla pagina “%@”"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

@@ -245,11 +245,12 @@ class StateRouteTest(test_app_api.AppTest):
         self.dir = d
 
     def test_the_app_reads_and_keeps_a_pages_state(self):
-        self.assertEqual(self.get("/app/v1/artifacts/wisp/state?slug=wish"), {"slug": "wish", "json": "{}"})
+        self.assertEqual(self.get("/app/v1/artifacts/wisp/state?slug=wish"), {"slug": "wish", "json": "{}", "rev": artifacts.state_digest("{}")})
         r = self.api("/app/v1/artifacts/wisp/state", "POST",
                      {"slug": "wish", "op": "set", "key": "ticked", "json": '["a"]'})
         self.assertEqual(r.status, 200, r.body)
-        self.assertEqual(json.loads(r.body), {"slug": "wish", "json": '{"ticked":["a"]}'})
+        self.assertEqual(json.loads(r.body), {"slug": "wish", "json": '{"ticked":["a"]}',
+                                              "rev": artifacts.state_digest('{"ticked":["a"]}')})
         self.assertEqual(json.loads((self.dir / "state.json").read_text()), {"ticked": ["a"]})
         r = self.api("/app/v1/artifacts/wisp/state", "POST", {"slug": "wish", "op": "remove", "key": "ticked"})
         self.assertEqual(json.loads(r.body)["json"], "{}")
@@ -320,17 +321,19 @@ class WebStateRouteTest(test_app_api.AppTest):
     def test_web_state_route_round_trip(self):
         r = self.state_post("wisp", {"slug": "wish", "op": "get"})
         self.assertEqual(r.status, 200, r.body)
-        self.assertEqual(json.loads(r.body), {"slug": "wish", "json": "{}"})
+        self.assertEqual(json.loads(r.body), {"slug": "wish", "json": "{}", "rev": artifacts.state_digest("{}")})
         r = self.state_post("wisp", {"slug": "wish", "op": "set", "key": "ticked", "json": '["a"]'})
         self.assertEqual(r.status, 200, r.body)
-        self.assertEqual(json.loads(r.body), {"slug": "wish", "json": '{"ticked":["a"]}'})
+        self.assertEqual(json.loads(r.body), {"slug": "wish", "json": '{"ticked":["a"]}',
+                                              "rev": artifacts.state_digest('{"ticked":["a"]}')})
         self.assertEqual(json.loads((self.dir / "state.json").read_text()), {"ticked": ["a"]})
         r = self.state_post("wisp", {"slug": "wish", "op": "get"})
         self.assertEqual(r.status, 200, r.body)
-        self.assertEqual(json.loads(r.body), {"slug": "wish", "json": '{"ticked":["a"]}'})
+        self.assertEqual(json.loads(r.body), {"slug": "wish", "json": '{"ticked":["a"]}',
+                                              "rev": artifacts.state_digest('{"ticked":["a"]}')})
         r = self.state_post("wisp", {"slug": "wish", "op": "remove", "key": "ticked"})
         self.assertEqual(r.status, 200, r.body)
-        self.assertEqual(json.loads(r.body), {"slug": "wish", "json": "{}"})
+        self.assertEqual(json.loads(r.body), {"slug": "wish", "json": "{}", "rev": artifacts.state_digest("{}")})
 
     def test_web_state_route_refuses_without_csrf_origin_or_paired_cookie(self):
         self.assertEqual(self.state_post("wisp", {"slug": "wish", "op": "get"}, csrf=None).status, 403)

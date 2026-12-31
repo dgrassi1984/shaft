@@ -3592,6 +3592,8 @@ class Broker:
     def _record_order(self, text: str = "", source: str = "") -> str:
         """Record an order from the operator."""
         from . import orders
+        if self._only_a_page_asked():
+            raise PermissionError("not recorded: a page wrote the message you are answering, not the operator. Ask him")
         source = self._order_source(source)
         order, new = orders.add(self.name, text, "instance", source)
         return (f"recorded standing order {order['id']}" if new else f"already standing order {order['id']}") + (
@@ -3616,6 +3618,22 @@ class Broker:
         if require_words and not own:
             raise PermissionError("the operator has written no words of his own in this reply")
         return cid, chat, own
+
+    def _only_a_page_asked(self) -> bool:
+        """This reply answers a message a page proposed, and the operator has written nothing beside it: no permission
+        that rests on his asking holds (page_message.py)."""
+        from . import web_chat
+        if self.run_kind in ("live", "sleep") or not self.talk_id or not (cid := self._own_thread()):
+            return False
+        chat = web_chat.load(cid)
+        turns = (chat or {}).get("turns") or []
+        last = max((i for i, t in enumerate(turns) if t["role"] == "assistant"), default=-1)
+        if not any(t.get("page") for t in turns[last + 1:]):
+            return False
+        try:
+            return not self._request_turns("this")[2]
+        except PermissionError:
+            return True
 
     def _request_context(self, chat, since):
         from . import superseded
@@ -6923,6 +6941,8 @@ class Broker:
         control = tabs.controls(self.name).get(tab, {})
         same_origin = control.get("host") == list(browser_act.origin(row["url"]))
         recent = time.time() - control.get("at", 0) < 1800 and control.get("talk") == self.talk_id
+        # A page's message brings no request of his to this reply: his own tab stays his, one opened here can be used.
+        recent = recent and bool(own or not self._only_a_page_asked())
         permitted = same_origin and (recent or control.get("opened") and row.get("shaft") is True)
         if action == "show" or not permitted:
             def plain(text):
@@ -7251,6 +7271,9 @@ class Broker:
     def _gchat_send(self, id: str) -> str:   # noqa: A002
         from . import gchat, google, messages, outbox
         draft = self._outbox_get(id)
+        if self._only_a_page_asked():
+            raise outbox.Refused("not sent: a page wrote the message you are answering, not the operator. He sends the "
+                                 "draft from its card")
         if why := outbox.sendable(draft, self.talk_id, self.turn):
             note = outbox.edited_note(self.name, draft) if draft["state"] == "sent" else ""
             raise outbox.Refused(f"not sent: {why}" + ("\n\n" + note if note else ""))

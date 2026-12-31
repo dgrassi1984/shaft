@@ -347,6 +347,12 @@ public final class ArtifactsStore: CommentWriting {
         try await client.setArtifactState(instance, slug: slug, op: op, key: key, json: json)
     }
 
+    public func sendPageMessage(slug: String, version: String, rev: String, text: String,
+                                edited: Bool, mid: String) async throws -> PageMessageResponse {
+        try await client.sendPageMessage(instance, slug: slug, version: version, rev: rev,
+                                         text: text, edited: edited, mid: mid)
+    }
+
     public func deckImage(slug: String, path: String) async throws -> DeckImage {
         try await client.deckImage(instance, slug: slug, path: path)
     }

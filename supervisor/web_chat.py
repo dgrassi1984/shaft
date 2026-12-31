@@ -819,6 +819,15 @@ def message_item(name: str, m: dict, ratings: dict, pending: set[str] = frozense
             "reactions": reactions.listed(held)}
 
 
+def _said_text(turn: dict) -> str:
+    """A user turn's words in the feed: the operator's, or those a page proposed and he sent."""
+    return turn["page"]["text"] if turn.get("page") else turn.get("shown", turn.get("content", ""))
+
+
+def _page_ref(turn: dict) -> dict:
+    return {k: turn["page"][k] for k in ("slug", "title")}
+
+
 def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: set[str],
                 reacted: dict | None = None) -> list[dict]:
     from . import chatmodel, feedback, maps, reactions, receipts
@@ -844,7 +853,8 @@ def _turn_items(name: str, chat: dict, archived: bool, ratings: dict, pending: s
         if t["role"] == "user":
             listened = t.get("heard") or (listened if t.get("interjected") else None)
             items.append({"key": f"u{k}", "type": "user", "k": k, "ts": t["ts"],
-                          "text": t.get("shown", t.get("content", "")), "mid": t.get("mid") or None,
+                          "text": _said_text(t), "mid": t.get("mid") or None,
+                          **({"page": _page_ref(t)} if t.get("page") else {}),
                           **({"looking": t["looking"]} if t.get("looking") else {}),
                           **({"after": t["after"]} if "after" in t and _watch_mids([t]) else {}),
                           **({"watch_mids": t["watch_mids"]} if "watch_mids" in t else {}),
@@ -968,7 +978,8 @@ def build(name: str, chat: dict | None, sent: list[dict], archived: bool = False
                       **({"model_once": chatmodel.shown(chat["model_once"])} if chat.get("model_once") else {})}
              if chat else None,
              "archived": archived, "earlier": 0, "items": items, "cards": pinned,
-             "queued": [{"key": f"queue-{t['mid']}", "mid": t["mid"], "text": t.get("shown", ""),
+             "queued": [{"key": f"queue-{t['mid']}", "mid": t["mid"], "text": _said_text(t),
+                         **({"page": _page_ref(t)} if t.get("page") else {}),
                          "edited": t.get("edited") or None,
                          **({"model": chatmodel.shown(t["model"])} if t.get("model") else {}),
                          **({"looking": t["looking"]} if t.get("looking") else {}),
@@ -1098,6 +1109,8 @@ def _fork_message(item: dict) -> tuple[str, str] | None:
         return None
     text = item.get("content" if kind == "assistant" else "text")
     if isinstance(text, str) and text.strip():
+        if page := item.get("page"):
+            text = f"(The page «{page['title']}» wrote this and he sent it.)\n{text}"
         return ("operator" if kind in ("user", "later") else "instance", text)
     return None
 
@@ -1397,13 +1410,16 @@ def _flush_queue(chat: dict, beside: list[dict] | None = None) -> bool:
     """#70: the queued messages become one user turn (in order, attachments combined), with the document edits and
     comment notices that were waiting, taken now; the caller starts the reply. True when there was something. One reply
     runs on one model: only the first messages that share theirs go, the others wait for that reply to end. `beside`:
-    messages the same reply answers too; a queue on another model waits for it whole."""
+    messages the same reply answers too; a queue on another model waits for it whole. What a page proposed goes alone: a
+    reply to it never holds words of the operator's written before (page_message.py)."""
     from . import chatmodel, doc_comments, deck_history
     waiting = chat.get("queued") or []
     if not waiting:
         return False
     on = chatmodel.key((beside or waiting)[0].get("model"))
-    queued = list(itertools.takewhile(lambda t: chatmodel.key(t.get("model")) == on, waiting))
+    queued = list(itertools.takewhile(lambda t: chatmodel.key(t.get("model")) == on and not t.get("page"), waiting))
+    if waiting[0].get("page") and not beside:
+        queued = waiting[:1]
     if not queued:
         return False
     turn = {"role": "user", "content": "\n\n".join(t["content"] for t in queued),
@@ -1411,7 +1427,8 @@ def _flush_queue(chat: dict, beside: list[dict] | None = None) -> bool:
             "sent_at": min(t.get("ts", "") for t in queued),
             "surface": queued[-1].get("surface") or dict(screens.UNKNOWN),
             "attachments": [a for t in queued for a in t.get("attachments", [])],
-            **({"model": queued[0]["model"]} if queued[0].get("model") else {})}
+            **({"model": queued[0]["model"]} if queued[0].get("model") else {}),
+            **({"page": queued[0]["page"]} if queued[0].get("page") else {})}
     if looking := [t["looking"] for t in queued if "looking" in t]:
         turn["looking"] = looking[0] if len(looking) == 1 else looking
     if mids := _watch_mids(queued):
@@ -1429,6 +1446,10 @@ def _flush_queue(chat: dict, beside: list[dict] | None = None) -> bool:
         from . import manner
         if merged := manner.merge([t.get("manner") for t in queued if t.get("via") == "voice" and t.get("manner")]):
             turn["manner"] = merged
+    if turn.get("page"):                           # what waits of his own goes with his next message
+        chat["turns"].append(turn)
+        chat["queued"] = waiting[len(queued):]
+        return True
     _take_feedback(chat, turn)
     edits, paths, deleted = _take_edits(chat)
     if edits:
@@ -3125,6 +3146,39 @@ def send_comment(name: str, login: str, pid: str, cid: str = "", *, surface: dic
     return chat, said
 
 
+class Stale(Refused):
+    """The page, or what he chose in it, is not what he saw when it proposed its message."""
+
+
+def send_page_message(name: str, login: str, slug: str, version: str, rev: str, text: str, *, mid: str,
+                      edited: bool = False, surface: dict | None = None) -> tuple[dict, str]:
+    """Send what an artifact's page proposed, once the operator pressed Send on its text (page_message.py), to the
+    artifact's own conversation. `version` and `rev`: the page and its saved state when he was asked."""
+    from . import artifacts, page_message
+    text = page_message.clean(text)
+    if not text:
+        raise Refused("an empty message is not sent")
+    if len(text) > page_message.LIMIT:
+        raise Refused(f"a page's message is at most {page_message.LIMIT} characters ({len(text)})")
+    with _inst_lock(name):
+        for c in chats(name):                          # sent (or cancelled since), and its answer was lost: whatever the
+            if _in_chat(c, mid) or _sent_in(c, mid):   # page is now, it is not sent again
+                return c, f"already sent to {name}"
+        try:
+            now = artifacts.summary(name, slug)
+            if now is None:
+                raise Refused(f"the artifact {slug} is gone")
+            if now["kind"] != "page" or "word" in now:
+                raise Refused("only an artifact's own page proposes messages")
+            if now["version"] != version or artifacts.state_digest(artifacts.state(name, slug)) != rev:
+                raise Stale("the page changed: press its button again")
+        except artifacts.Refused as e:
+            raise Refused(str(e)) from None
+        page = {"slug": slug, "title": now.get("title") or slug, "version": version, "text": text, "edited": edited}
+        return _send(name, login, "", [], comment_block=page_message.block(page), page=page, mid=mid, queued=True,
+                     cid=artifact_thread(name, login, slug)["id"], surface=surface)
+
+
 def _in_chat(chat: dict | None, mid: str) -> bool:
     """The page's message id is already in this chat: sent as a turn, or queued for after the reply."""
     return bool(mid and chat and (mid in (chat.get("mids") or []) or any(t.get("mid") == mid for t in chat.get("queued", []))))
@@ -3509,6 +3563,8 @@ def requeue(name: str, mid: str, text: str, cid: str = "") -> str:
                 if _sent_in(chat, mid):
                     raise Refused(f"already sent: {name} has it now, so it can't be edited")
                 raise Refused("this message is no longer queued (cancelled)")
+            if turn.get("page"):          # its words would read as his
+                raise Refused("a page wrote this message: cancel it and press the page's button again")
             new = _edited_text(text, turn.get("attachments"))
             if new == turn.get("shown", ""):
                 return "queued message unchanged"
@@ -3541,8 +3597,10 @@ def unqueue(name: str, mid: str, cid: str = "") -> str:
 def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
           comment_block: str = "", comments: list[dict] | None = None, mid: str = "", queued: bool = False,
           voice: bool = False, cid: str = "", looking=None, again: dict | None = None,
-          manner: dict | None = None, surface: dict | None = None, unsure: bool = False) -> tuple[dict, str]:
-    """`again`: the one-message pick of the message a Retry sends again, unless the chat has a pick now."""
+          manner: dict | None = None, surface: dict | None = None, unsure: bool = False,
+          page: dict | None = None) -> tuple[dict, str]:
+    """`again`: the one-message pick of the message a Retry sends again, unless the chat has a pick now. `page`: what a
+    page proposed (send_page_message)."""
     from . import chatmodel, deck, deck_history, manner as spoken_manner, messages, doc_comments, voices
     text = text.strip()
     chat = target(name, cid, login)
@@ -3570,6 +3628,8 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
         turn["content"] = (turn["content"] + "\n\n" + comment_block).strip()
     if comments:
         turn["comments"] = comments
+    if page:
+        turn["page"] = page
     if mid:
         turn["mid"] = mid
     if voice:
@@ -3608,17 +3668,19 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
                               else f"queued — {chatmodel.shown(picked)['name'] if picked else 'its own model'} answers "
                                    "it when this reply ends" if other
                               else "queued — sent when this reply ends")
-    notices = doc_comments.take_notices(name)
-    taken = {}
+    # Beside what a page proposed goes nothing of the operator's: his edits, comments and feedback wait for his message.
+    notices = [] if page else doc_comments.take_notices(name)
+    deck_notices, taken = [], {}
     try:
-        deck_notices, taken = deck_history.take_notices(name)
-        waiting = doc_comments.waiting(name, exclude=mid)
+        if not page:
+            deck_notices, taken = deck_history.take_notices(name)
+        waiting = "" if page else doc_comments.waiting(name, exclude=mid)
         with _lock(cid):                               # the relay's last save takes it too: the chat's state is the truth
             chat = load(cid)
             chat["login"] = login
             if mid:
                 chat["mids"] = ((chat.get("mids") or []) + [mid])[-MIDS_KEPT:]
-            edits, paths, deleted = _take_edits(chat)
+            edits, paths, deleted = ("", [], []) if page else _take_edits(chat)
             if edits:
                 turn["content"] = (turn["content"] + "\n\n" + edits).strip()
                 if paths:
@@ -3663,7 +3725,8 @@ def _send(name: str, login: str, text: str, files: list[tuple[str, bytes]], *,
                 turn["model"] = picked
             if not comment:
                 chat.pop("model_once", None)
-            _take_feedback(chat, turn)
+            if not page:
+                _take_feedback(chat, turn)
             chat["turns"].append(turn)
             last_answer = max((i for i, t in enumerate(chat["turns"]) if t["role"] == "assistant"), default=-1)
             asked = [k for k in range(last_answer + 1, len(chat["turns"]))
