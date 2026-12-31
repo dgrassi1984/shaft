@@ -257,7 +257,25 @@ private struct UnreadConversationCard: View {
                             .font(Design.Text.metadata)
                             .foregroundStyle(Color.textSecondary)
                     }
-                    if !reply.text.isEmpty { text(of: reply) }
+                    if !reply.text.isEmpty {
+                        let display = MailLinks.split(reply.text)
+                        if display.boxes.isEmpty {
+                            text(of: reply, display: reply.text)
+                        } else {
+                            MailReplyContent(display: display, instance: conversation.instance, client: client) {
+                                text(of: reply, display: display.text)
+                            }
+                            .contextMenu {
+                                Button("Copy message") { Clipboard.copy(reply.text) }
+                                if chat != nil {
+                                    Button("Reply to message") { quote(reply.text, dictate: false) }
+                                    Button("Reply by Dictating") { quote(reply.text, dictate: true) }
+                                }
+                                Button("Open", action: open)
+                                Button("Mark as Read", systemImage: "checkmark.circle", action: markRead)
+                            }
+                        }
+                    }
                     AttachmentsView(attachments: reply.attachments, instance: conversation.instance,
                                     ts: reply.ts, message: "\(conversation.id)/\(reply.key)")
                     ForEach(reply.maps) { map in
@@ -297,9 +315,9 @@ private struct UnreadConversationCard: View {
     /// The reply's text. On the Mac it selects in place, with ↩ Reply / + Quote and 🎙 beside the selection and Reply
     /// to message in its right-click menu, as in the chat; on iOS the long-press menu's Quote… selects from it.
     @ViewBuilder
-    private func text(of reply: UnreadReply) -> some View {
+    private func text(of reply: UnreadReply, display: String) -> some View {
         #if os(macOS)
-        MessageMarkdown(source: reply.text)
+        MessageMarkdown(source: display)
             .environment(\.messageMenu, MessageMenuContext(source: reply.text, rateable: false))
             // Always set, so links open even in a thread that has ended (`canReply` false there).
             .environment(\.quoteInPlace,
@@ -309,7 +327,7 @@ private struct UnreadConversationCard: View {
                                       openDocument: { openDocument($0) }))
             .frame(maxWidth: .infinity, alignment: .leading)
         #else
-        MarkdownText(source: reply.text)
+        MarkdownText(source: display)
             .environment(\.openURL, ChatLink.action(instance: conversation.instance, client: client,
                                                preview: preview, open: openDocument))
             .textSelection(.enabled)

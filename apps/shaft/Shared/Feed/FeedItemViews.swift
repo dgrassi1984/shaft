@@ -339,11 +339,14 @@ struct AssistantItemView: View {
         VStack(alignment: .leading, spacing: Design.Space.inTurn) {
             if !answer.content.isEmpty {
                 // A reply cut short ends mid-text: what it left open is closed, as while it streamed.
-                MessageMarkdown(source: answer.incomplete || answer.failure != nil
-                                ? PartialMarkdown.closed(answer.content) : answer.content)
-                    .liftsOnCanvas()
-                    .messageMenu(answer.content, rating: answer.rating, k: answer.k,
-                                 rateable: answer.failure == nil, key: answer.key, reactionItem: .assistant(answer))
+                let finished = !answer.incomplete && answer.failure == nil
+                let display = finished ? MailLinks.split(answer.content)
+                    : (text: PartialMarkdown.closed(answer.content), boxes: [])
+                MailReplyContent(display: display, instance: screen.instance, client: store.client) {
+                    MessageMarkdown(source: display.text).liftsOnCanvas()
+                }
+                .messageMenu(answer.content, rating: answer.rating, k: answer.k,
+                             rateable: answer.failure == nil, key: answer.key, reactionItem: .assistant(answer))
             } else if answer.failure == nil {
                 Text("(no answer)").foregroundStyle(Color.textSecondary).italic()
                     .messageMenu("", reactionItem: .assistant(answer))
@@ -950,6 +953,7 @@ struct RetriedView: View {
 struct SentItemView: View {
     let message: SentItem
     @Environment(ChatScreenModel.self) private var screen
+    @Environment(InstancesStore.self) private var store
     @State private var hovering = false
 
     var heading: String {
@@ -1058,10 +1062,12 @@ struct SentItemView: View {
                 header.messageMenu("", reactionItem: .sent(message))
             } else {
                 header
-                MessageMarkdown(source: message.text)
-                    .liftsOnCanvas(tint: Color.brand.opacity(0.06))
-                    .messageMenu(message.text, rating: message.rating, file: message.file, rateable: true,
-                                 key: message.key, reactionItem: .sent(message))
+                let display = MailLinks.split(message.text)
+                MailReplyContent(display: display, instance: screen.instance, client: store.client) {
+                    MessageMarkdown(source: display.text).liftsOnCanvas(tint: Color.brand.opacity(0.06))
+                }
+                .messageMenu(message.text, rating: message.rating, file: message.file, rateable: true,
+                             key: message.key, reactionItem: .sent(message))
             }
             if let mailDraft = message.mailDraft {
                 if mail == nil {

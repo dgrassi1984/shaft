@@ -170,6 +170,12 @@ setting, including changes made in System Settings.
 On Mac, iPhone and iPad, choose **Download All** below a message with several attachments to save them as one zip.
 Press the button again during the download to cancel it.
 
+## Email previews
+
+In chat and Unread, a Gmail link to a received email opens a sheet. Links alone in the final paragraphs appear as cards.
+The sheet opens the cited message and lets the operator expand the rest of the thread. Open in Gmail opens the original.
+Remote images load only when the operator chooses Show images for that message.
+
 ## Artifacts
 
 On servers that support artifact deletion, choose **Delete…** from an artifact row's context menu or the

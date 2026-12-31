@@ -1000,6 +1000,27 @@ def build(name: str, chat: dict | None, sent: list[dict], archived: bool = False
     return model
 
 
+def mail_access(name: str) -> str:
+    """Changes with the mail `name` may read: the apps then forget the email previews they hold. "" for none."""
+    from .core import mail_grants
+    grants = sorted((g["account"], g["label"]) for g in mail_grants(name))
+    return _rev(grants) if grants else ""
+
+
+def with_mail_access(name: str, model: dict | None) -> dict | None:
+    """A feed an app follows, with `mail_access` in it and after its version, so that a change reaches the app
+    (`feed_version` takes it off again). Not in `build`: the sidebar builds every feed at each poll and needs no
+    settings read for it."""
+    if model is None or not (access := mail_access(name)):
+        return model
+    return {**model, "mail_access": access, "version": f"{model['version']}.{access}"}
+
+
+def feed_version(version: str) -> str:
+    """The feed's own version, of one an app sends back: what was drawn is the same whatever mail may be read."""
+    return version.partition(".")[0]
+
+
 def _clearable(items: list[dict], chat: dict) -> bool:
     """Something said since the chat's last clear (or ever): a turn, or a message from or for the instance."""
     mark = (chat.get("clears") or [None])[-1]

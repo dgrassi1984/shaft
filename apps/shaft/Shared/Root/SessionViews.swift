@@ -45,7 +45,10 @@ struct SessionRoot<Paired: View>: View {
             }
         }
         .environment(model)
-        .onChange(of: model.session?.credential, initial: true) { AttachmentLoader.shared.clear() }
+        .onChange(of: model.session?.credential, initial: true) {
+            AttachmentLoader.shared.clear()
+            MailPreviewCache.shared.updatePairing(model.session?.credential)
+        }
         // Once per paired store: is the server new enough for this app (§19)?
         .task(id: model.session?.store.map(ObjectIdentifier.init)) { await model.session?.store?.checkCompatibility() }
     }

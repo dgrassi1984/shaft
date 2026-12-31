@@ -575,7 +575,7 @@ The current chat is the one the instance's own page shows (`web_chat.shown`): Ma
 |---|---|---|
 | `instance` | str | `<n>` |
 | `partial` | bool | true: only `live` moved since the app's `since`/`live`. The fields marked † are then **absent**: keep the ones you have |
-| `version` | str | 16 hex: the revision of everything but the running reply's activity and answer (§4.3) |
+| `version` | str | 16 hex, then `.` and `mail_access` when there is one: the revision of everything but the running reply's activity and answer (§4.3). Opaque to a client; `seen` (§7.5) compares the first part alone |
 | `live` | str | 16 hex, or `""` with no reply running: the revision of that activity and answer |
 | `reply` | object or null | the reply running now (§4.6); null when none |
 | `chat` † | object or null | `{id, title, state, created, ended, cleared, forked, model?, model_once?}` below; null when no chat is shown |
@@ -592,6 +592,7 @@ The current chat is the one the instance's own page shows (`web_chat.shown`): Ma
 | `can_end` † | bool | a topic is open, idle and has turns. Always false for Main |
 | `can_reopen` † | bool | the chat is an archived topic (`state` `"ended"`, not Main); reopen with §7.3a |
 | `can_clear` † | bool | the chat (Main or an open thread) is idle and has an active card or something was said since its last clear (§7.4) |
+| `mail_access` † | str, or absent | changes when the mail the instance may read changes; absent when it reads none. A client then drops every email preview it holds for the instance and asks again |
 
 `chat`:
 
@@ -1086,6 +1087,30 @@ repeated `picked[]` fields for checkboxes, plus `cid`, `file`, `other`, and `mid
 JSON `{file}`: call it when an open email draft's card appears. The server reads the draft in Gmail and updates the card: a
 version edited there, or the end of one sent or deleted there. Returns `{mail_draft}` (§4.4); the feed carries it too.
 `404 not_found`, `409 refused` (drafts no longer granted), `502 unavailable` (Google; `fix` as above).
+
+### `POST /app/v1/chat/<n>/mail-preview`
+
+Send JSON `{url, brief?}` with a Gmail message or thread link and an optional boolean `brief` (default false). The server
+accepts links with `authuser=<address>`, `/mail/u/<address>/`, `/mail/u/<number>/`, or no account. An address must match
+a granted account. Without an address the server tries the granted accounts. The instance's current mail grants apply
+on every request. Gmail receives only reads.
+
+Returns `{mail_preview: {account, address, thread, url, subject, target, omitted, messages}}`. The `url` opens the
+thread in Gmail. A message link selects that message. A thread link selects the newest received message, or the newest
+message if all were sent by the operator. The server keeps the 30 newest messages and makes room for the target if it is
+older. `omitted` counts messages removed by that limit. The messages are ordered oldest first. A brief response contains
+only the target, with both bodies null and no inline image fetches.
+
+Each message has `id`, `from: {name, address}`, `to` and `cc` display strings, `date` (ISO with offset), `mine`
+(whether the sender is one of the operator's Google accounts), `snippet`, `html`, `text`, `styled`, `remote_images`,
+`cut`, and `attachments: [{name, type, size}]` with sizes in bytes. A full response fills one of `html` and `text`.
+The server sanitizes HTML. `styled` signals message colors or backgrounds. `remote_images` signals images the app can
+offer to load. `cut` signals a shortened or omitted body. Body content is limited to 400 KiB per message and 2 MiB per
+response. Inline images share a 2 MiB limit and count toward the HTML limits.
+
+Errors are `400 bad_link` for an invalid link, `400 bad_request` for an invalid JSON body or `brief`, `409 refused` for
+a missing account grant or login (with `fix` where available), `404 not_found` for deleted, trashed or out-of-grant mail,
+and `502 unavailable` for a Google failure.
 
 ### `POST /app/v1/chat/<n>/send`
 
@@ -3863,6 +3888,7 @@ The top-level `replies` is the total number of unread replies, including those o
 | `last` | timestamp | Newest unread reply's timestamp. |
 | `replies` | array | The newest 20 unread replies at most, oldest first. Empty when only a failed answer's placeholder made the conversation unread: the conversation is still listed, as `/instances` counts it. |
 | `more` | int | Number of older unread replies omitted from this conversation. |
+| `mail_access` | str, or absent | As the feed's (§4.1): changes when the mail the instance may read changes. |
 
 | Reply field | Type | Meaning |
 |---|---|---|

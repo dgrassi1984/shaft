@@ -13,6 +13,10 @@ extension View {
             .sheet(item: Binding(get: { preview.page }, set: { preview.page = $0 })) { page in
                 MarkdownFileSheet(page: page).uxScreen("file.markdown.preview")
             }
+            .sheet(item: Binding(get: { preview.mail }, set: { preview.mail = $0 })) { request in
+                MailPreviewSheet(request: request)
+                    .uxScreen("mail.preview")
+            }
             .overlay(alignment: .bottom) {
                 if preview.downloadingLink, let name = preview.loading {
                     ProgressView("Opening \(name)…")

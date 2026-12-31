@@ -492,9 +492,12 @@ public struct FeedContent: Codable, Sendable, Equatable {
     public var canEnd: Bool
     public var canClear: Bool
     public var canReopen: Bool?
+    /// Changes when the mail the instance may read does; nil when it reads none.
+    public var mailAccess: String?
 
     private enum CodingKeys: String, CodingKey {
         case chat, archived, earlier, items, cards, queued, pendingFeedback, pendingEdits, mids, last, canStop, canEnd, canClear, canReopen
+        case mailAccess
     }
 
     public init(from decoder: any Decoder) throws {
@@ -514,6 +517,7 @@ public struct FeedContent: Codable, Sendable, Equatable {
         canEnd = try container.decode(Bool.self, forKey: .canEnd)
         canClear = try container.decode(Bool.self, forKey: .canClear)
         canReopen = try container.decodeIfPresent(Bool.self, forKey: .canReopen)
+        mailAccess = try container.decodeIfPresent(String.self, forKey: .mailAccess)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -532,6 +536,7 @@ public struct FeedContent: Codable, Sendable, Equatable {
         try container.encode(canEnd, forKey: .canEnd)
         try container.encode(canClear, forKey: .canClear)
         try container.encodeIfPresent(canReopen, forKey: .canReopen)
+        try container.encodeIfPresent(mailAccess, forKey: .mailAccess)
     }
 }
 
