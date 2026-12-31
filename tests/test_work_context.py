@@ -153,3 +153,12 @@ class LiveWorkContextTest(unittest.TestCase):
                 rule = prompts.WAITS.format(operator=self.cfg.OPERATOR_NAME)
                 self.assertEqual(seen[0].count(rule), len(tools))
                 self.assertEqual(text in seen[0], answer == text)
+
+    def test_the_answer_to_a_wait_is_shown_whole(self):
+        """It is archived after the cycle: its note and handle must be in front of me, whatever the budget."""
+        name, note = "20261231-100000-000000-from-supervisor-wait-3.md", "note " * 300
+        text = f"From: supervisor (waits)\nTo: test\nKind: wait\n\n{note}\nwork/aaa111"
+        shown, listed = live.inbox_view([("20261231-090000-000000-from-wren.md", "word " * 900), (name, text)], 500)
+        self.assertIn(note.strip(), shown)
+        self.assertIn("work/aaa111", shown)
+        self.assertIn(name, listed)
