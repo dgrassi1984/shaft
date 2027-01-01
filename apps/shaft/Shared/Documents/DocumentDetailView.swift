@@ -48,6 +48,8 @@ struct DocumentDetailView: View {
     @State private var preview = FilePreview()
     @State private var renameTarget: PageRenameTarget?
     @State private var renameProblem: String?
+    @State private var archiveSelection: ArchiveSelection?
+    @State private var archiveProblem: String?
     @State private var editing = false
     @State private var retries = 0
     @State private var selecting = false
@@ -476,6 +478,8 @@ struct DocumentDetailView: View {
                 .environment(\.openCommentDocument, actions.openDocument)
         }
         .sheet(isPresented: $history) { DocumentHistory(path: path, docs: docs) }
+        .archiveDocumentSheet(selection: $archiveSelection, problem: $archiveProblem, docs: docs,
+                              client: instances.client, open: actions.openDocument)
         .confirmationDialog("Accept all applicable suggestions?", isPresented: $confirmAcceptAll, titleVisibility: .visible) {
             Button("Accept all") {
                 let items = accepting
@@ -617,6 +621,7 @@ struct DocumentDetailView: View {
                     }
                 }
             }
+            DocumentArchiveButton(path: path, docs: docs, selection: $archiveSelection, problem: $archiveProblem)
             if !actions.archived && doc != nil && instances.docPinsSupported {
                 DocPinButton(instance: docs.instance, path: path)
             }

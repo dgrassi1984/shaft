@@ -1,0 +1,205 @@
+import Foundation
+import Testing
+@testable import SHAFTKit
+
+struct DocumentArchiveTests {
+    private static let detail = """
+        {
+          "id": "doc_example", "section": "s1", "title": "Field notes",
+          "instance": "example", "path": "old/notes.md", "file": "gone",
+          "moved_to": "new/notes.md", "problem": "A later change is too large.",
+          "trashed": "2026-12-03T10:00:00Z", "added": "2026-12-01T10:00:00Z",
+          "at": "2026-12-02T10:00:00Z", "by": "operator", "sha": "abc",
+          "bytes": 24, "versions": 2, "open_comments": 1,
+          "text": "# Field notes",
+          "threads": [
+            {
+              "id": "c1", "doc": "old/notes.md", "by": "operator", "state": "open",
+              "created": "2026-12-02T10:00:00Z", "doc_changed": false, "unsectioned": [],
+              "posts": [
+                {"pid": "p1", "by": "operator", "text": "Add the date.", "ts": "2026-12-02T10:00:00Z", "unsent": false}
+              ]
+            }
+          ]
+        }
+        """
+
+    @Test func decodesDetailAndArchiveListing() throws {
+        let detail = try decode(ArchivedDocumentDetail.self, Self.detail)
+        let doc = detail.document
+        #expect(doc.id == "doc_example")
+        #expect(doc.title == "Field notes")
+        #expect(doc.section == "s1")
+        #expect(doc.instance == "example")
+        #expect(doc.path == "old/notes.md")
+        #expect(doc.file == "gone")
+        #expect(doc.movedTo == "new/notes.md")
+        #expect(doc.problem == "A later change is too large.")
+        let trashed = try #require(doc.trashed)
+        #expect(trashed > doc.at && doc.at > doc.added)
+        #expect(doc.by == "operator")
+        #expect(doc.sha == "abc")
+        #expect(doc.bytes == 24)
+        #expect(doc.versions == 2)
+        #expect(doc.openComments == 1)
+        #expect(detail.text == "# Field notes")
+        #expect(detail.threads.first?.posts.first?.text == "Add the date.")
+
+        let archive = try decode(DocumentArchive.self, """
+            {"documents": [\(Self.detail)], "sections": [{"id":"s1","title":"Example","instance":"example"}],
+             "folders": {"example":["", "old"]}, "backup": {"at":"2026-12-04T10:00:00Z","kept":2,"bytes":4096}}
+            """)
+        #expect(archive.documents == [doc])
+        #expect(archive.sections.first?.instance == "example")
+        #expect(archive.folders["example"] == ["", "old"])
+        #expect(archive.backup.at != nil)
+        #expect(archive.backup.kept == 2)
+        #expect(archive.backup.bytes == 4096)
+    }
+
+    @Test func acceptsMissingNullableFieldsAndUnknownFields() throws {
+        let archive = try decode(DocumentArchive.self, """
+            {"documents":[\(row("doc_example", "s1", title: "Plan", path: "plan.md", day: 2, file: "future"))],
+             "sections":[{"id":"s1","title":"Example","unknown":true}],
+             "folders":{}, "backup":{"kept":0,"bytes":0}, "unknown":[]}
+            """)
+        let doc = try #require(archive.documents.first)
+        #expect(doc.file == "future")
+        #expect(doc.movedTo == nil)
+        #expect(doc.problem == nil)
+        #expect(doc.trashed == nil)
+        #expect(archive.sections.first?.instance == nil)
+        #expect(archive.backup.at == nil)
+
+        let minimum = try decode(ArchivedDocumentDetail.self, """
+            {\(rowFields("doc_example", "s1", title: "Plan", path: "plan.md", day: 2)),
+             "text":"", "threads":[]}
+            """)
+        #expect(minimum.document.trashed == nil)
+        #expect(minimum.threads.isEmpty)
+    }
+
+    @Test func documentsListingDistinguishesSupportFromEmptyMembership() throws {
+        let old = try decode(DocsList.self, #"{"dir":"notes/docs","max_bytes":262144,"docs":[]}"#)
+        let unavailable = try decode(DocsList.self, #"{"dir":"notes/docs","max_bytes":262144,"docs":[],"archive":null}"#)
+        let empty = try decode(DocsList.self, """
+            {"dir":"notes/docs","max_bytes":262144,"docs":[],"archive":{"docs":{},"folders":[]}}
+            """)
+        let supported = try decode(DocsList.self, """
+            {"dir":"notes/docs","max_bytes":262144,"docs":[],
+             "archive":{"docs":{"notes/field.md":"doc_example"},"folders":["","notes"],"future":true}}
+            """)
+        #expect(old.archive == nil)
+        #expect(unavailable.archive == nil)
+        #expect(empty.archive?.docs == [:])
+        #expect(supported.archive?.docs == ["notes/field.md": "doc_example"])
+        #expect(supported.archive?.folders == ["", "notes"])
+        let roundTrip = try SHAFTJSON.decoder().decode(DocsList.self, from: SHAFTJSON.encoder().encode(supported))
+        #expect(roundTrip == supported)
+    }
+
+    @Test func groupsBySectionAndFiltersTitlesAndPathsIncludingTrash() throws {
+        let rows = [
+            row("older", "a", title: "Other", path: "plan/accent.md", day: 2),
+            row("second", "b", title: "Unrelated", path: "ledger.md", day: 3, file: "deleted"),
+            row("trash-old", "b", title: "Plán", path: "old.md", day: 2, trashed: true),
+            row("newest", "a", title: "Plán", path: "notes.md", day: 4),
+            row("trash-new", "a", title: "Earlier", path: "plan/draft.md", day: 5, trashed: true)
+        ]
+        let archive = try decode(DocumentArchive.self, """
+            {"documents":[\(rows.joined(separator: ","))],
+             "sections":[{"id":"b","title":"Deleted section","instance":null},{"id":"a","title":"Active","instance":"example"}],
+             "folders":{}, "backup":{"at":null,"kept":0,"bytes":0}}
+            """)
+        let all = archive.grouped(matching: "")
+        #expect(all.sections.map(\.title) == ["Active", "Deleted section"])
+        #expect(all.sections.map { $0.documents.map(\.id) } == [["newest", "older"], ["second"]])
+        #expect(all.trash.map(\.id) == ["trash-new", "trash-old"])
+
+        let filtered = archive.grouped(matching: " PLAN ")
+        #expect(filtered.sections.map(\.id) == ["a"])
+        #expect(filtered.sections.first?.documents.map(\.id) == ["newest", "older"])
+        #expect(filtered.trash.map(\.id) == ["trash-new", "trash-old"])
+        #expect(archive.grouped(matching: "absent").sections.isEmpty)
+        #expect(archive.grouped(matching: "absent").trash.isEmpty)
+    }
+
+    @Test func sendsAllArchiveRoutes() async throws {
+        let server = StubServer { request in
+            switch (request.method, request.path) {
+            case ("GET", "/app/v1/archive"):
+                .json(200, #"{"documents":[],"sections":[],"folders":{},"backup":{"at":null,"kept":0,"bytes":0}}"#)
+            case ("GET", "/app/v1/archive/doc"):
+                .json(200, Self.detail)
+            case ("GET", "/app/v1/archive/versions"):
+                .json(200, #"{"versions":[{"id":7,"sha":"abc","at":"2026-12-02T10:00:00Z","by":"operator","bytes":24,"added":1,"removed":0}]}"#)
+            case ("GET", "/app/v1/archive/version"):
+                .json(200, """
+                    {"id":7,"sha":"abc","at":"2026-12-02T10:00:00Z","by":"operator","bytes":24,"added":1,"removed":0,
+                     "path":"old/notes.md","text":"# Field notes","changes":"+ Field notes","first":false}
+                    """)
+            case ("POST", "/app/v1/archive/add"): .json(200, #"{"id":"doc_example"}"#)
+            case ("POST", "/app/v1/archive/folder"): .json(200, #"{"added":2,"folders":[""]}"#)
+            case ("POST", "/app/v1/archive/change"): .json(200, #"{"said":"Done."}"#)
+            default: .json(404, "{}")
+            }
+        }
+        let client = server.client
+        let id = "doc_example"
+        #expect(try await client.archive().documents.isEmpty)
+        #expect(try await client.archiveDoc(id).document.id == id)
+        #expect(try await client.archiveVersions(id).versions.map(\.id) == [7])
+        #expect(try await client.archiveVersion(id, version: 7).changes == "+ Field notes")
+        #expect(try await client.addToArchive("example", path: "a & b/notes.md").id == id)
+        #expect(try await client.setArchiveFolder("example", folder: "", keep: true).folders == [""])
+        #expect(try await client.setArchiveFolder("example", folder: "old", keep: false).added == 2)
+        let actions: [ArchiveChange] = [.trash, .untrash, .delete, .moved(path: "new/notes.md")]
+        for action in actions {
+            #expect(try await client.changeArchiveDoc(id, action: action).said == "Done.")
+        }
+
+        let requests = server.requests
+        try #require(requests.count == 11)
+        #expect(requests.prefix(4).allSatisfy { $0.method == "GET" && $0.body.isEmpty })
+        #expect(requests.dropFirst(4).allSatisfy { $0.method == "POST" })
+        #expect(requests.map(\.path) == [
+            "/app/v1/archive", "/app/v1/archive/doc", "/app/v1/archive/versions", "/app/v1/archive/version",
+            "/app/v1/archive/add", "/app/v1/archive/folder", "/app/v1/archive/folder",
+            "/app/v1/archive/change", "/app/v1/archive/change", "/app/v1/archive/change", "/app/v1/archive/change"
+        ])
+        #expect(requests[0].url.query == nil)
+        #expect(requests[1...3].allSatisfy { $0.query("id") == id && $0.query("path") == nil })
+        #expect(requests[3].query("n") == "7")
+        #expect(requests[4].json as? [String: String] == ["instance": "example", "path": "a & b/notes.md"])
+        for (request, folder, keep) in [(requests[5], "", true), (requests[6], "old", false)] {
+            let body = try #require(request.json)
+            #expect(body.count == 3)
+            #expect(body["instance"] as? String == "example")
+            #expect(body["folder"] as? String == folder)
+            #expect(body["keep"] as? Bool == keep)
+        }
+        #expect(requests[7].json as? [String: String] == ["id": id, "action": "trash"])
+        #expect(requests[8].json as? [String: String] == ["id": id, "action": "untrash"])
+        #expect(requests[9].json as? [String: String] == ["id": id, "action": "delete"])
+        #expect(requests[10].json as? [String: String] == ["id": id, "action": "moved", "path": "new/notes.md"])
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
+        try SHAFTJSON.decoder().decode(type, from: Data(json.utf8))
+    }
+
+    private func row(_ id: String, _ section: String, title: String, path: String, day: Int,
+                     file: String = "there", trashed: Bool = false) -> String {
+        "{\(rowFields(id, section, title: title, path: path, day: day, file: file))"
+            + (trashed ? #","trashed":"2026-12-06T10:00:00Z""# : "") + "}"
+    }
+
+    private func rowFields(_ id: String, _ section: String, title: String, path: String, day: Int,
+                           file: String = "there") -> String {
+        """
+        "id":"\(id)","section":"\(section)","title":"\(title)","path":"\(path)","file":"\(file)","instance":"example",
+        "added":"2026-12-01T10:00:00Z","at":"2026-12-0\(day)T10:00:00Z","by":"operator",
+        "sha":"abc","bytes":42,"versions":1,"open_comments":0,"unknown":{"value":true}
+        """
+    }
+}

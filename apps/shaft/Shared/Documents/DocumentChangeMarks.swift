@@ -40,6 +40,10 @@ struct DocumentVersionText: Sendable, Equatable {
         return out
     }
 
+    static func cleanPages(_ text: String) -> [String] {
+        DocumentChanges.pages(drawn(text))
+    }
+
     private static func drawn(_ text: String) -> String {
         TableColumns.aligned(AgentMarkdown.normalized(AgentMarkdown.documentBody(text)))
     }

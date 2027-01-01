@@ -1389,8 +1389,9 @@ public struct DocsList: Codable, Sendable, Equatable {
     public var maxBytes: Int
     public var docs: [DocEntry]
     public var canRename = false
+    public var archive: DocumentArchiveMembership? = nil
 
-    private enum CodingKeys: String, CodingKey { case dir, maxBytes, docs, canRename }
+    private enum CodingKeys: String, CodingKey { case dir, maxBytes, docs, canRename, archive }
 }
 
 extension DocsList {
@@ -1400,6 +1401,7 @@ extension DocsList {
         maxBytes = try c.decode(Int.self, forKey: .maxBytes)
         docs = try c.decode([DocEntry].self, forKey: .docs)
         canRename = try c.decodeIfPresent(Bool.self, forKey: .canRename) ?? false
+        archive = try c.decodeIfPresent(DocumentArchiveMembership.self, forKey: .archive)
     }
 }
 
