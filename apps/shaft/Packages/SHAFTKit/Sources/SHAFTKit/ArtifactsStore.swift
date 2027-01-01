@@ -288,6 +288,14 @@ public final class ArtifactsStore: CommentWriting {
         }
     }
 
+    public func followPinned(_ slug: String) async {
+        if open?.slug == slug {
+            await follow()
+        } else if requestedSlug != slug || error?.status != 404 {
+            await load(slug)
+        }
+    }
+
     public func follow() async {
         needsFollow = true
         if followTask == nil {

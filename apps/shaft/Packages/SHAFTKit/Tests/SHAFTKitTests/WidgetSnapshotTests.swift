@@ -96,6 +96,30 @@ struct WidgetSnapshotTests {
         #expect(f.loader.keptSnapshot() == snapshot)
     }
 
+    @Test func loadingTheSnapshotPrunesOnlyExpiredPageTextFromDisk() async throws {
+        let f = Fixture { request in
+            if request.path == "/app/v1/widget/wisp" {
+                let text = request.query("slug") == "old" ? "Old page text" : "Recent page text"
+                return .json(200, #"{"kind":"artifact","title":"List","text":"\#(text)","items":[],"problem":""}"#)
+            }
+            return try Self.answer(request)
+        }
+        defer { f.cleanUp() }
+        let old = try #require(WidgetPageRef(id: "wisp/old"))
+        let recent = try #require(WidgetPageRef(id: "wisp/recent"))
+        let later = Self.now.addingTimeInterval(31 * 24 * 60 * 60)
+        _ = await f.loader.loadPage(old, now: Self.now)
+        _ = await f.loader.loadPage(recent, now: later.addingTimeInterval(-60))
+        let before = try String(contentsOf: f.file, encoding: .utf8)
+        #expect(before.contains("Old page text"))
+        #expect(before.contains("Recent page text"))
+
+        _ = try await f.fresh(now: later)
+        let after = try String(contentsOf: f.file, encoding: .utf8)
+        #expect(!after.contains("Old page text"))
+        #expect(after.contains("Recent page text"))
+    }
+
     @Test func networkFailureWithoutAKeptFileIsUnavailable() async {
         let f = Fixture { _ in throw StubServer.NetworkDown() }
         defer { f.cleanUp() }

@@ -26,13 +26,13 @@ struct ArtifactWidgetView: View {
     @ViewBuilder
     private var contentBody: some View {
         switch entry.content {
-        case .page(let page, let fetchedAt, let unreachable):
+        case .page(let page, let fetchedAt, let failure):
             ArtifactPageBody(
                 page: page,
                 fallbackName: entryName ?? entry.ref?.pin.title,
                 fetchedAt: fetchedAt,
                 now: entry.date,
-                unreachable: unreachable,
+                failure: failure,
                 family: family,
                 palette: palette
             )
@@ -64,15 +64,25 @@ struct ArtifactWidgetView: View {
                 family: family,
                 palette: palette
             )
-        case .unavailable:
+        case .unavailable(let failure):
             ArtifactNoticeView(
                 title: entryName,
                 symbol: nil,
-                message: "Mac not reachable",
+                message: failure.message,
                 isWarning: true,
                 family: family,
                 palette: palette
             )
+        }
+    }
+}
+
+private extension WidgetPageFailure {
+    var message: String {
+        switch self {
+        case .notReachable: "Mac not reachable"
+        case .outdatedServer: "Update SHAFT on the Mac"
+        case .couldNotRead: "The Mac could not read this page"
         }
     }
 }
@@ -104,7 +114,7 @@ private struct ArtifactPageBody: View {
     let fallbackName: String?
     let fetchedAt: Date
     let now: Date
-    let unreachable: Bool
+    let failure: WidgetPageFailure?
     let family: WidgetFamily
     let palette: WidgetPalette
 
@@ -137,11 +147,13 @@ private struct ArtifactPageBody: View {
         WidgetStamp.dateTime(fetchedAt, relativeTo: now)
     }
 
-    private var unreachableNotice: String {
-        WidgetStamp.unreachable(fetchedAt, relativeTo: now)
+    private var failureNotice: String? {
+        guard let failure else { return nil }
+        if failure == .notReachable { return WidgetStamp.unreachable(fetchedAt, relativeTo: now) }
+        return "\(failure.message) · \(refreshStamp)"
     }
 
-    private var contentOpacity: Double { unreachable ? 0.6 : 1 }
+    private var contentOpacity: Double { failure == nil ? 1 : 0.6 }
 
     var body: some View {
         switch family {
@@ -254,13 +266,13 @@ private struct ArtifactPageBody: View {
 
             Spacer(minLength: 4)
 
-            if unreachable {
+            if let failureNotice {
                 VStack(alignment: .leading, spacing: 2) {
                     if showMore {
                         moreLabel(remaining, font: .caption2)
                             .opacity(contentOpacity)
                     }
-                    unreachableFooter(lines: 2)
+                    failureFooter(failureNotice, lines: 2)
                 }
             } else if showMore || showTimestamp {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -372,8 +384,8 @@ private struct ArtifactPageBody: View {
 
     @ViewBuilder
     private func smallFooter(showTimestamp: Bool) -> some View {
-        if unreachable {
-            unreachableFooter(lines: 2)
+        if let failureNotice {
+            failureFooter(failureNotice, lines: 2)
         } else if showTimestamp {
             quietRefreshLabel
         }
@@ -478,7 +490,7 @@ private struct ArtifactPageBody: View {
 
     @ViewBuilder
     private func wideHeader(openCount: Int?) -> some View {
-        if unreachable {
+        if let failureNotice {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(title)
@@ -498,7 +510,7 @@ private struct ArtifactPageBody: View {
                             .opacity(contentOpacity)
                     }
                     Spacer(minLength: 4)
-                    Text(unreachableNotice)
+                    Text(failureNotice)
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(palette.warning)
                         .lineLimit(1)
@@ -522,7 +534,7 @@ private struct ArtifactPageBody: View {
                         }
                     }
                     .opacity(contentOpacity)
-                    Text(unreachableNotice)
+                    Text(failureNotice)
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(palette.warning)
                         .lineLimit(1)
@@ -725,8 +737,8 @@ private struct ArtifactPageBody: View {
             .accessibilityLabel("Refreshed \(refreshStamp)")
     }
 
-    private func unreachableFooter(lines: Int) -> some View {
-        Text(unreachableNotice)
+    private func failureFooter(_ notice: String, lines: Int) -> some View {
+        Text(notice)
             .font(.caption2.monospacedDigit())
             .foregroundStyle(palette.warning)
             .lineLimit(lines)
@@ -936,48 +948,57 @@ private enum ArtifactPreviewData {
 #Preview("Small", as: .systemSmall) {
     ArtifactWidget()
 } timeline: {
-    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.longList, fetchedAt: ArtifactPreviewData.recent, unreachable: false), ref: ArtifactPreviewData.listRef, name: "Weekend list")
-    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.shortList, fetchedAt: ArtifactPreviewData.recent, unreachable: false), ref: ArtifactPreviewData.listRef, name: "Weekend list")
-    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.allDone, fetchedAt: ArtifactPreviewData.recent, unreachable: false), ref: ArtifactPreviewData.listRef, name: "Weekend list")
-    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.textOnly, fetchedAt: ArtifactPreviewData.recent, unreachable: false), ref: ArtifactPreviewData.docRef, name: "Trip notes")
-    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.emptyPage, fetchedAt: ArtifactPreviewData.recent, unreachable: false), ref: ArtifactPreviewData.listRef, name: "Weekend map")
-    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.brokenPage, fetchedAt: ArtifactPreviewData.recent, unreachable: false), ref: ArtifactPreviewData.listRef, name: "Weekend list")
-    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.longList, fetchedAt: ArtifactPreviewData.stale, unreachable: true), ref: ArtifactPreviewData.listRef, name: "Weekend list")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.longList, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend list")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.shortList, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend list")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.allDone, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend list")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.textOnly, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.docRef, name: "Trip notes")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.emptyPage, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend map")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.brokenPage, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend list")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.longList, fetchedAt: ArtifactPreviewData.stale, failure: .notReachable), ref: ArtifactPreviewData.listRef, name: "Weekend list")
     ArtifactEntry(date: ArtifactPreviewData.now, content: .gone, ref: ArtifactPreviewData.listRef, name: "Weekend list")
     ArtifactEntry(date: ArtifactPreviewData.now, content: .notChosen)
     ArtifactEntry(date: ArtifactPreviewData.now, content: .notPaired, ref: ArtifactPreviewData.listRef, name: "Weekend list")
-    ArtifactEntry(date: ArtifactPreviewData.now, content: .unavailable, ref: ArtifactPreviewData.listRef, name: "Weekend list")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .unavailable(.notReachable), ref: ArtifactPreviewData.listRef, name: "Weekend list")
 }
 
 #Preview("Medium", as: .systemMedium) {
     ArtifactWidget()
 } timeline: {
-    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.longList, fetchedAt: ArtifactPreviewData.recent, unreachable: false), ref: ArtifactPreviewData.listRef, name: "Weekend list")
-    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.shortList, fetchedAt: ArtifactPreviewData.recent, unreachable: false), ref: ArtifactPreviewData.listRef, name: "Weekend list")
-    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.allDone, fetchedAt: ArtifactPreviewData.recent, unreachable: false), ref: ArtifactPreviewData.listRef, name: "Weekend list")
-    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.textOnly, fetchedAt: ArtifactPreviewData.recent, unreachable: false), ref: ArtifactPreviewData.docRef, name: "Trip notes")
-    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.emptyPage, fetchedAt: ArtifactPreviewData.recent, unreachable: false), ref: ArtifactPreviewData.listRef, name: "Weekend map")
-    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.brokenPage, fetchedAt: ArtifactPreviewData.recent, unreachable: false), ref: ArtifactPreviewData.listRef, name: "Weekend list")
-    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.longList, fetchedAt: ArtifactPreviewData.stale, unreachable: true), ref: ArtifactPreviewData.listRef, name: "Weekend list")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.longList, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend list")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.shortList, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend list")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.allDone, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend list")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.textOnly, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.docRef, name: "Trip notes")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.emptyPage, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend map")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.brokenPage, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend list")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.longList, fetchedAt: ArtifactPreviewData.stale, failure: .notReachable), ref: ArtifactPreviewData.listRef, name: "Weekend list")
     ArtifactEntry(date: ArtifactPreviewData.now, content: .gone, ref: ArtifactPreviewData.listRef, name: "Weekend list")
     ArtifactEntry(date: ArtifactPreviewData.now, content: .notChosen)
     ArtifactEntry(date: ArtifactPreviewData.now, content: .notPaired, ref: ArtifactPreviewData.listRef, name: "Weekend list")
-    ArtifactEntry(date: ArtifactPreviewData.now, content: .unavailable, ref: ArtifactPreviewData.listRef, name: "Weekend list")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .unavailable(.notReachable), ref: ArtifactPreviewData.listRef, name: "Weekend list")
 }
 
 #Preview("Large", as: .systemLarge) {
     ArtifactWidget()
 } timeline: {
-    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.longList, fetchedAt: ArtifactPreviewData.recent, unreachable: false), ref: ArtifactPreviewData.listRef, name: "Weekend list")
-    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.shortList, fetchedAt: ArtifactPreviewData.recent, unreachable: false), ref: ArtifactPreviewData.listRef, name: "Weekend list")
-    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.allDone, fetchedAt: ArtifactPreviewData.recent, unreachable: false), ref: ArtifactPreviewData.listRef, name: "Weekend list")
-    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.textOnly, fetchedAt: ArtifactPreviewData.recent, unreachable: false), ref: ArtifactPreviewData.docRef, name: "Trip notes")
-    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.emptyPage, fetchedAt: ArtifactPreviewData.recent, unreachable: false), ref: ArtifactPreviewData.listRef, name: "Weekend map")
-    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.brokenPage, fetchedAt: ArtifactPreviewData.recent, unreachable: false), ref: ArtifactPreviewData.listRef, name: "Weekend list")
-    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.longList, fetchedAt: ArtifactPreviewData.stale, unreachable: true), ref: ArtifactPreviewData.listRef, name: "Weekend list")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.longList, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend list")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.shortList, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend list")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.allDone, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend list")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.textOnly, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.docRef, name: "Trip notes")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.emptyPage, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend map")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.brokenPage, fetchedAt: ArtifactPreviewData.recent, failure: nil), ref: ArtifactPreviewData.listRef, name: "Weekend list")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.longList, fetchedAt: ArtifactPreviewData.stale, failure: .notReachable), ref: ArtifactPreviewData.listRef, name: "Weekend list")
     ArtifactEntry(date: ArtifactPreviewData.now, content: .gone, ref: ArtifactPreviewData.listRef, name: "Weekend list")
     ArtifactEntry(date: ArtifactPreviewData.now, content: .notChosen)
     ArtifactEntry(date: ArtifactPreviewData.now, content: .notPaired, ref: ArtifactPreviewData.listRef, name: "Weekend list")
-    ArtifactEntry(date: ArtifactPreviewData.now, content: .unavailable, ref: ArtifactPreviewData.listRef, name: "Weekend list")
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .unavailable(.notReachable), ref: ArtifactPreviewData.listRef, name: "Weekend list")
+}
+
+#Preview("Read failures", as: .systemSmall) {
+    ArtifactWidget()
+} timeline: {
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.longList, fetchedAt: ArtifactPreviewData.stale, failure: .outdatedServer), ref: ArtifactPreviewData.listRef)
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .unavailable(.outdatedServer), ref: ArtifactPreviewData.listRef)
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .page(ArtifactPreviewData.longList, fetchedAt: ArtifactPreviewData.stale, failure: .couldNotRead), ref: ArtifactPreviewData.listRef)
+    ArtifactEntry(date: ArtifactPreviewData.now, content: .unavailable(.couldNotRead), ref: ArtifactPreviewData.listRef)
 }
 #endif

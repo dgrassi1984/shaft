@@ -234,6 +234,14 @@ class WidgetMarkdownTest(unittest.TestCase):
             [("Milk", False), ("Bread", True), ("Butter", False), ("Flour", True), ("Eggs", False), ("Beans", False)]
         ]})
 
+    def test_footnote_markers_supply_task_text_only_when_needed(self):
+        source = "- [ ] [^note]\n- [x] Milk[^note]\n- [ ] \n\n[^note]: A note.\n"
+        self.assertEqual(web_md.render(source).count('class="task-item"'), 3)
+        self.assertEqual(web_md.widget_summary(source), {"items": [
+            {"text": "[1]", "done": False},
+            {"text": "Milk", "done": True},
+        ]})
+
     def test_first_paragraph_skips_other_blocks_and_ends_on_a_word(self):
         source = ("---\nname: Shopping\n---\n# Shopping\n\n"
                   "| A | B |\n| --- | --- |\n| Milk | Bread |\n\n"

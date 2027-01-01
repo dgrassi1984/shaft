@@ -148,10 +148,13 @@ Give an instance screen access in that instance's **Settings → Access**.
 
 - The extension reads the server with the app's pairing (`WidgetLoader` in SHAFTKit) and keeps the last answer: with
   the Mac out of reach a widget shows it dimmed, with its time.
+- iOS can show the titles and text of SHAFT widgets, including Artifact, while the iPhone is locked. This depends on
+  Settings > Face ID & Passcode > Allow Access When Locked. Turn off the widget entries there to hide their content
+  while the iPhone is locked.
 - They refresh every 30 minutes and when the server sends a WidgetKit push (docs/app-api.md §11.5). When the app leaves
   the screen, it also asks for a refresh if the widget content changed or the app cannot tell. The Artifact widget
-  retries after 15 minutes when the Mac does not answer. The push carries no content. The system decides when a refresh
-  really runs.
+  retries after 15 minutes when the Mac is unreachable, needs a SHAFT update, or could not read the page. The push carries
+  no content. The system decides when a refresh really runs.
 - A widget has no text field and no microphone, so Write, Dictate and Talk open the app (`StartChatIntent`, `ChatScreen`).
   They are intents, not `shaft://` links, which any app can open. The Lock Screen runs no widget button: its Talk is
   a link with a key made from the pairing (`ChatStartLink`).

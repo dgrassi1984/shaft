@@ -333,11 +333,12 @@ class _WidgetText(HTMLParser):
     """The task items and the first paragraph of a rendered page: what the widget counts is what the page shows."""
     def __init__(self):
         super().__init__()
-        self.tasks: list[tuple[list[str], bool]] = []
+        self.tasks: list[tuple[list[str], list[str], bool]] = []
         self.first: list[str] = []
         self.into: list[str] | None = None      # what the text read now belongs to
         self.inside = 0                         # list items, quotes and footnotes: no paragraph of the page's own
         self.skip = False
+        self.in_footnote = False
 
     def handle_starttag(self, tag, attrs):
         cls = (dict(attrs).get("class") or "").split()
@@ -346,10 +347,10 @@ class _WidgetText(HTMLParser):
         if tag in ("li", "ul", "ol", "blockquote", "pre", "table", "section"):
             self.into = None                    # a task's text ends where a list or a block inside it starts
         if tag == "span" and "task" in cls:
-            self.tasks.append(([], "done" in cls))
+            self.tasks.append(([], [], "done" in cls))
             self.into, self.skip = self.tasks[-1][0], True
         elif tag == "sup" and "fnref" in cls:
-            self.skip = True
+            self.in_footnote = True
         elif tag == "p" and not self.inside and not self.first:
             self.into = self.first
         elif tag == "br" and self.into is not None:
@@ -358,13 +359,20 @@ class _WidgetText(HTMLParser):
     def handle_endtag(self, tag):
         if tag in ("li", "blockquote", "section"):
             self.inside -= 1
-        if tag in ("span", "sup"):
+        if tag == "span":
             self.skip = False
+        elif tag == "sup":
+            self.in_footnote = False
         elif tag in ("p", "li"):
             self.into = None
 
     def handle_data(self, data):
-        if self.into is not None and not self.skip:
+        if self.into is None or self.skip:
+            return
+        if self.in_footnote:
+            if self.into is not self.first:
+                self.tasks[-1][1].append(f"[{data}]")
+        else:
             self.into.append(data)
 
 
@@ -373,7 +381,11 @@ def widget_summary(text: str) -> dict:
     page = _WidgetText()
     page.feed(render(text))
     page.close()
-    items = [{"text": label, "done": done} for parts, done in page.tasks if (label := " ".join("".join(parts).split()))]
+    items = []
+    for parts, markers, done in page.tasks:
+        label = " ".join("".join(parts).split()) or " ".join(markers)
+        if label:
+            items.append({"text": label, "done": done})
     if items:
         return {"items": items}
     line = " ".join("".join(page.first).split())

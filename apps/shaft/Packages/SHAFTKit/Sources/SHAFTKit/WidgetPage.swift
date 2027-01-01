@@ -86,12 +86,25 @@ public struct WidgetPage: Codable, Sendable, Equatable {
     }
 }
 
+public enum WidgetPageFailure: Sendable, Equatable {
+    case notReachable
+    case outdatedServer
+    case couldNotRead
+}
+
 public enum WidgetPageContent: Sendable, Equatable {
-    case page(WidgetPage, fetchedAt: Date, unreachable: Bool)
+    case page(WidgetPage, fetchedAt: Date, failure: WidgetPageFailure?)
     case gone
     case notChosen
     case notPaired
-    case unavailable
+    case unavailable(WidgetPageFailure)
+
+    public func link(for ref: WidgetPageRef?) -> URL? {
+        switch self {
+        case .gone, .notPaired: nil
+        case .page, .notChosen, .unavailable: ref.flatMap { AppLinks.link(to: $0) }
+        }
+    }
 }
 
 extension APIClient {

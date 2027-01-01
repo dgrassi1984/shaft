@@ -90,7 +90,7 @@ private struct PinnedArtifact: View {
                 guard chrome != .hidden else { return }
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(3)) } catch { break }
-                    if artifacts.open != nil { await artifacts.follow() } else { await artifacts.load(slug) }
+                    await artifacts.followPinned(slug)
                 }
             }
             .onChange(of: artifacts.open?.title) { _, title in if let title { titled(title) } }

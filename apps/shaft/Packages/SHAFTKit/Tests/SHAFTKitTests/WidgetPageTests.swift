@@ -47,6 +47,22 @@ struct WidgetPageTests {
         #expect(AppLinks.destination(in: encoded) == .page(Self.document.pin))
     }
 
+    @Test func goneAndUnpairedPagesHaveNoLink() {
+        let now = Date.now
+        let linked: [WidgetPageContent] = [
+            .page(Self.page, fetchedAt: now, failure: nil),
+            .page(Self.page, fetchedAt: now, failure: .notReachable),
+            .unavailable(.couldNotRead),
+            .notChosen,
+        ]
+        for content in linked {
+            #expect(content.link(for: Self.artifact) == AppLinks.link(to: Self.artifact))
+            #expect(content.link(for: nil) == nil)
+        }
+        #expect(WidgetPageContent.gone.link(for: Self.artifact) == nil)
+        #expect(WidgetPageContent.notPaired.link(for: Self.artifact) == nil)
+    }
+
     @Test(arguments: ["", "wisp", "/checklist", "wisp/", "Wisp/checklist", "_wisp/checklist", "wisp/-item",
                       "wisp/Checklist", "wisp/one/two", "wisp/doc:", "wisp/doc:/a.md",
                       "wisp/doc:../a.md", "wisp/doc:Lists/../a.md", "wisp/doc:Lists//a.md"])
@@ -86,24 +102,50 @@ struct WidgetPageTests {
         #expect(request.query("path") == "Lists/Week plan.md" && request.query("slug") == nil)
     }
 
-    @Test func freshOldServerOfflineAndGone() async throws {
+    @Test func freshAndGone() async throws {
         let f = Fixture()
         defer { f.cleanUp() }
         let now = Date.now
-        #expect(await f.loader.loadPage(Self.artifact, now: now) == .page(Self.page, fetchedAt: now, unreachable: false))
+        #expect(await f.loader.loadPage(Self.artifact, now: now) == .page(Self.page, fetchedAt: now, failure: nil))
         #expect(f.loader.keptPage(Self.artifact) == Self.page)
         let request = try #require(f.server.requests.first)
         #expect(request.path == Self.route && request.query("slug") == "checklist" && request.query("path") == nil)
-        f.server.setAnswer { _ in .json(404, #"{"error":{"code":"not_found","message":"Unknown route."}}"#) }
-        #expect(await f.loader.loadPage(Self.artifact) == .page(Self.page, fetchedAt: now, unreachable: true))
-        f.server.setAnswer { _ in throw StubServer.NetworkDown() }
-        #expect(await f.loader.loadPage(Self.artifact) == .page(Self.page, fetchedAt: now, unreachable: true))
-        #expect(await f.loader.loadPage(Self.document) == .unavailable)
         f.server.setAnswer { _ in Self.gone }
         #expect(await f.loader.loadPage(Self.artifact) == .gone)
         #expect(f.loader.keptPage(Self.artifact) == nil)
         f.server.setAnswer { _ in throw StubServer.NetworkDown() }
         #expect(await f.loader.loadPage(Self.artifact) == .gone)
+    }
+
+    @Test func serverFailuresShowTheReasonWithOrWithoutAKeptPage() async {
+        let f = Fixture()
+        defer { f.cleanUp() }
+        let now = Date.now
+        _ = await f.loader.loadPage(Self.artifact, now: now)
+        let cases: [(StubServer.Response, WidgetPageFailure)] = [
+            (.json(404, #"{"error":{"code":"not_found","message":"Unknown route."}}"#), .outdatedServer),
+            (.json(404, "<html>Not found</html>"), .outdatedServer),
+            (.json(409, #"{"error":{"code":"refused","message":"Cannot read the document."}}"#), .couldNotRead),
+            (.json(500, "{}"), .couldNotRead),
+            (.json(403, "Forbidden"), .couldNotRead),
+            (.json(200, "{}"), .couldNotRead),
+        ]
+        for (response, reason) in cases {
+            f.server.setAnswer { _ in response }
+            #expect(await f.loader.loadPage(Self.artifact) == .page(Self.page, fetchedAt: now, failure: reason))
+            #expect(await f.loader.loadPage(Self.document) == .unavailable(reason))
+        }
+    }
+
+    @Test(arguments: [URLError.Code.notConnectedToInternet, .cancelled])
+    func transportFailureShowsNotReachableWithOrWithoutAKeptPage(code: URLError.Code) async {
+        let f = Fixture()
+        defer { f.cleanUp() }
+        let now = Date.now
+        _ = await f.loader.loadPage(Self.artifact, now: now)
+        f.server.setAnswer { _ in throw URLError(code) }
+        #expect(await f.loader.loadPage(Self.artifact) == .page(Self.page, fetchedAt: now, failure: .notReachable))
+        #expect(await f.loader.loadPage(Self.document) == .unavailable(.notReachable))
     }
 
     @Test func oldKeptFileDecodesAndKeepsItsSnapshotWhenAPageIsAdded() async throws {
@@ -130,8 +172,8 @@ struct WidgetPageTests {
         _ = await f.loader.loadPage(Self.artifact, now: now)
         f.server.setAnswer { _ in throw StubServer.NetworkDown() }
         #expect(await f.loader.loadPage(Self.artifact, now: expiry.addingTimeInterval(-1))
-                == .page(Self.page, fetchedAt: now, unreachable: true))
-        #expect(await f.loader.loadPage(Self.artifact, now: expiry) == .unavailable)
+                == .page(Self.page, fetchedAt: now, failure: .notReachable))
+        #expect(await f.loader.loadPage(Self.artifact, now: expiry) == .unavailable(.notReachable))
         #expect(f.loader.keptPage(Self.artifact) == nil)
     }
 
@@ -169,7 +211,7 @@ struct WidgetPageTests {
         let earlier = Task { await f.loader.loadPage(Self.artifact, now: now) }
         for await _ in started.stream { break }
         f.server.setAnswer { _ in newerGone ? Self.gone : Self.response() }
-        let expected: WidgetPageContent = newerGone ? .gone : .page(Self.page, fetchedAt: then, unreachable: false)
+        let expected: WidgetPageContent = newerGone ? .gone : .page(Self.page, fetchedAt: then, failure: nil)
         #expect(await f.loader.loadPage(Self.artifact, now: then) == expected)
         release.continuation.finish()
         #expect(await earlier.value == expected)
@@ -210,7 +252,7 @@ struct WidgetPageTests {
             }
             #expect(f.loader.keptPage(Self.artifact) == nil)
             release.continuation.finish()
-            guard case .page(let page, _, unreachable: false) = await inFlight.value else {
+            guard case .page(let page, _, failure: nil) = await inFlight.value else {
                 Issue.record("Expected a fresh page from the new pairing")
                 return
             }

@@ -15,7 +15,7 @@ struct ArtifactWidget: Widget {
         AppIntentConfiguration(kind: "Artifact", intent: ChooseArtifactIntent.self, provider: ArtifactProvider()) { entry in
             ArtifactWidgetView(entry: entry)
                 .containerBackground(Color.canvas, for: .widget)
-                .widgetURL(entry.ref.flatMap { AppLinks.link(to: $0) })
+                .widgetURL(entry.content.link(for: entry.ref))
         }
         .configurationDisplayName("Artifact")
         .description("A summary of one artifact or document.")
@@ -52,7 +52,7 @@ struct ArtifactProvider: AppIntentTimelineProvider {
             entry = placeholder(in: context)
         }
         let minutes: Double = switch entry.content {
-        case .page(_, _, unreachable: true), .unavailable: 15
+        case .page(_, _, failure: .some(_)), .unavailable: 15
         default: 30
         }
         return Timeline(entries: [entry], policy: .after(entry.date.addingTimeInterval(minutes * 60)))
@@ -60,12 +60,11 @@ struct ArtifactProvider: AppIntentTimelineProvider {
 
     private func load(_ ref: WidgetPageRef, registerPush: Bool = false) async -> ArtifactEntry {
         guard let loader = try? WidgetLoader.forExtension() else {
-            return ArtifactEntry(date: .now, content: .unavailable, ref: ref, name: ref.pin.title)
+            return ArtifactEntry(date: .now, content: .unavailable(.notReachable), ref: ref, name: ref.pin.title)
         }
         async let content = loader.loadPage(ref)
         if registerPush { await WidgetData.registerPush(with: loader) }
         let loaded = await content
-        // A deleted page keeps its link, but drops its old title.
         let title: String? = switch loaded {
         case .page(let page, _, _): page.title
         case .gone, .notPaired: nil

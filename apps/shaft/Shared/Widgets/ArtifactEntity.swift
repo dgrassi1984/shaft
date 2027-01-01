@@ -55,24 +55,24 @@ struct ArtifactQuery: EntityStringQuery {
             }
             let instances = list.instances.map(\.name) + (list.paused ?? []).map(\.name)
             let pins = list.sidebarPins ?? list.pins ?? []
-            return try await withThrowingTaskGroup(of: (String, [ArtifactEntity]).self) { group in
+            return try await withThrowingTaskGroup(of: PageChoices.self) { group in
                 for instance in instances {
                     group.addTask {
-                        (instance, try await Self.pages(instance, client: client, pins: pins, matching: query))
+                        await Self.pages(instance, client: client, pins: pins, matching: query)
                     }
                 }
-                var byInstance: [String: [ArtifactEntity]] = [:]
-                var failure: (any Error)?
-                while let result = await group.nextResult() {
-                    switch result {
-                    case .success(let (instance, pages)): byInstance[instance] = pages
-                    case .failure(let error): failure = error
-                    }
+                var byInstance: [String: PageChoices] = [:]
+                for try await pages in group {
+                    byInstance[pages.instance] = pages
                 }
-                if byInstance.isEmpty, let failure { throw failure }
-                return IntentItemCollection(sections: instances.compactMap { instance in
-                    guard let pages = byInstance[instance], !pages.isEmpty else { return nil }
-                    return IntentItemSection("\(instance)", items: pages)
+                let choices = instances.compactMap { byInstance[$0] }
+                if choices.allSatisfy({ $0.failure != nil }), let failure = choices.first?.failure {
+                    throw failure
+                }
+                return IntentItemCollection(sections: choices.compactMap { choice in
+                    guard !choice.items.isEmpty || choice.note != nil else { return nil }
+                    let title = choice.note.map { "\(choice.instance) (\($0))" } ?? choice.instance
+                    return IntentItemSection("\(title)", items: choice.items)
                 })
             }
         } catch let error as APIError {
@@ -80,8 +80,10 @@ struct ArtifactQuery: EntityStringQuery {
         }
     }
 
+    private typealias PageChoices = (instance: String, items: [ArtifactEntity], note: String?, failure: (any Error)?)
+
     private static func pages(_ instance: String, client: APIClient, pins: [SidebarPin],
-                              matching query: String) async throws -> [ArtifactEntity] {
+                              matching query: String) async -> PageChoices {
         async let artifacts = client.artifacts(instance)
         async let documents = client.docs(instance)
         var artifactList: ArtifactsList?
@@ -89,7 +91,7 @@ struct ArtifactQuery: EntityStringQuery {
         do { artifactList = try await artifacts } catch { failure = error }
         let docList: DocsList?
         do { docList = try await documents } catch {
-            if artifactList == nil { throw failure ?? error }
+            if artifactList == nil { return (instance, [], "did not load", failure ?? error) }
             docList = nil
         }
 
@@ -98,7 +100,7 @@ struct ArtifactQuery: EntityStringQuery {
                          + (artifactList?.artifacts ?? []).filter { $0.pinned == true }.map { "\(instance)/\($0.slug)" }
                          + (docList?.docs ?? []).filter { $0.pinned == true }.map { "\(instance)/doc:\($0.path)" })
         let titles = Dictionary(grouping: rows, by: { $0.title.lowercased() })
-        return rows.sorted { a, b in
+        let items: [ArtifactEntity] = rows.sorted { a, b in
             if pinned.contains(a.id) != pinned.contains(b.id) { return pinned.contains(a.id) }
             let order = a.title.localizedStandardCompare(b.title)
             return order == .orderedSame ? a.id < b.id : order == .orderedAscending
@@ -108,5 +110,11 @@ struct ArtifactQuery: EntityStringQuery {
                   let ref = WidgetPageRef(id: row.id) else { return nil }
             return ArtifactEntity(ref: ref, title: row.title, duplicate: titles[row.title.lowercased(), default: []].count > 1)
         }
+        let note: String? = switch (artifactList, docList) {
+        case (nil, _): "artifacts did not load"
+        case (_, nil): "documents did not load"
+        default: nil
+        }
+        return (instance, items, note, nil)
     }
 }
