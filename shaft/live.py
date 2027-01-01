@@ -465,37 +465,41 @@ def run(cfg, state: State, client: Client) -> str:
     pausing.activity(keep=True, inbox=[name for name, _ in inbox])       # with one that came meanwhile
     pending = {name: text for name, text in inbox if is_queued(name, text)}
     conversations = {name: conversation_id(dict(headers(text)[0])) for name, text in pending.items()}
-    sent, written = {}, {}
+    sent, written = [], {}
     withdrawn: list[str] = []       # taken back by the operator while I worked
     handed: list[str] = []          # work asked for aloud that I took while at work
-    receipts: dict[str, dict] = {}  # what a delivered message of mine has closed, by file; `counted`: those looked at
-    counted: set[str] = set()
+    receipts: dict[str, dict] = {}  # what a delivered message of mine has closed, by file
+    worked = dict(conversations)    # every piece of queued work I had this cycle, also closed or withdrawn since
 
-    def count_receipts(waiting: bool = True) -> None:
-        """Close what my messages so far have answered. Also before new work becomes mine: counted at the end, an earlier
-        message into its conversation closed work that nobody had done. What I am about to take was not mine when I
-        wrote them, so then only what was counts (`waiting` False): it must not leave the work I did answer open."""
-        new = {key: row for key, row in sent.items() if row[1] not in counted}
-        current = {n: ref for n, ref in conversations.items() if n not in receipts}
-        if new and waiting:
-            # A reply can queue more work while this cycle is at work.
-            for path in (state.root / "inbox").glob("*-from-self.md"):
-                if path.name not in pending and not path.is_symlink():
-                    try:
-                        text = path.read_text()
-                    except FileNotFoundError:
-                        continue
-                    if is_queued(path.name, text):
-                        current[path.name] = conversation_id(dict(headers(text)[0]))
-        for refs, receipt, has_aliases in new.values():
-            counted.add(receipt)
-            # An old receipt has no aliases. A talk queued while paused can also postdate the receipt.
-            if any(ref and ref not in refs and (not has_aliases or (name not in pending and not ref.startswith("web-")))
-                   for name, ref in current.items()):
-                continue
-            matching = [name for name, ref in current.items() if ref in refs]
-            if len(matching) == 1 and matching[0] in pending:
-                receipts[matching[0]] = {"file": matching[0], "outcome": "answered", "how": f"send_message: {receipt}"}
+    def queue_now() -> dict[str, str]:
+        """The conversation of each piece a message written now can be about: all I had this cycle, and what waits in my
+        inbox (a reply can queue more while I work, and read_thread shows me it was asked)."""
+        now = dict(worked)
+        for path in (state.root / "inbox").glob("*-from-self.md"):
+            if path.name not in now and not path.is_symlink():
+                try:
+                    text = path.read_text()
+                except FileNotFoundError:
+                    continue
+                if is_queued(path.name, text):
+                    now[path.name] = conversation_id(dict(headers(text)[0]))
+        return now
+
+    def close_by_message(queue: dict, refs: set, receipt: str, has_aliases: bool) -> None:
+        """A message closes the one piece its conversation had when it was written (`queue`). With more than one, even
+        one answered or withdrawn before, nobody can tell which it was about: finish_cycle names them."""
+        # An old receipt has no aliases. A talk queued while paused can also postdate the receipt.
+        if any(ref and ref not in refs and (not has_aliases or (name not in worked and not ref.startswith("web-")))
+               for name, ref in queue.items()):
+            return
+        matching = [name for name, ref in queue.items() if ref in refs]
+        if len(matching) == 1 and matching[0] in pending:
+            receipts[matching[0]] = {"file": matching[0], "outcome": "answered", "how": f"send_message: {receipt}"}
+
+    def correct(name: str) -> None:
+        """The operator corrected this piece: what I sent about it answered it as it was before."""
+        receipts.pop(name, None)
+        written.pop(conversations.get(name), None)
 
     def declare(args: dict) -> str:
         if record["intent"]:
@@ -744,6 +748,7 @@ def run(cfg, state: State, client: Client) -> str:
         if hold:   # not run: what comparable actions led to, once per kind; calling it again runs it
             toolbox.log.append({"tool": name, "args": for_log(raw_args), "result": hold})
             return hold
+        queue = queue_now() if pending and name == "send_message" else {}      # not what comes while it is delivered
         result = real_run(name, raw_args)
         if pending and name in ("send_message", "read_thread") and not result.startswith("ERROR"):
             # Use the call's arguments before the tool log clips long messages.
@@ -754,7 +759,8 @@ def run(cfg, state: State, client: Client) -> str:
                 if name == "send_message":
                     if receipt := THREAD_SEND_RECEIPT.match(result):
                         refs = receipt[2].split() if receipt[2] else [conv]
-                        sent[refs[0]] = (set(refs), receipt[1], bool(receipt[2]))
+                        sent.append(receipt[1])
+                        close_by_message(queue, set(refs), receipt[1], bool(receipt[2]))
                         written.update(dict.fromkeys(refs, clock.now().isoformat()))
                 elif conv in conversations.values():
                     stamps = re.findall(rf"(?m)^{re.escape(cfg.NAME)} \(([^)]+)\):", result)
@@ -843,9 +849,9 @@ def run(cfg, state: State, client: Client) -> str:
             if text is None or not is_queued(name, text):
                 return None
             if name not in pending:
-                count_receipts(waiting=False)
                 handed.append(name)
             pending[name], conversations[name] = text, conversation_id(dict(headers(text)[0]))
+            worked[name] = conversations[name]
             mine.append(name)
             pausing.activity(keep=True, inbox=list(dict.fromkeys(mine)))     # a reply beside me leaves it to me now
         return headers(text)[1]
@@ -859,7 +865,7 @@ def run(cfg, state: State, client: Client) -> str:
         pausing.activity(keep=True, inbox=list(dict.fromkeys(mine)))
         return True
 
-    notes = background.Notes(state.root, cfg.OPERATOR_NAME, take, drop)   # what is said to me while I work
+    notes = background.Notes(state.root, cfg.OPERATOR_NAME, take, drop, correct)   # what is said to me while I work
     try:
         outcome = agent.run(client, messages, toolbox, max_tokens=cfg.MAX_TOKENS_STEP, purpose="live",
                             max_steps=max_steps, controls=controls,
@@ -922,7 +928,6 @@ def run(cfg, state: State, client: Client) -> str:
     read = [] if failure else [n for n, _ in inbox if n in listed or n in whole]
     closed = [] if failure else list((fin or {}).get("queued", []))
     closed_names = {row["file"] for row in closed}
-    count_receipts()
     for name, row in receipts.items():
         if name in pending and name not in closed_names:
             closed.append(row)
@@ -934,6 +939,8 @@ def run(cfg, state: State, client: Client) -> str:
     if stale := notes.corrected() & closed_names:      # what I sent answered it as it was before he corrected it
         closed = [row for row in closed if row["file"] not in stale]
         closed_names -= stale
+        for name in stale:
+            correct(name)
     left = [n for n in pending if n not in closed_names]
     if pending:
         # A replay needs the starting headers even if this cycle changed them and a later one archived the file.
