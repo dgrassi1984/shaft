@@ -153,6 +153,19 @@ struct DocumentSearchTests {
         #expect(server.requests.map { $0.query("instance") } == ["example", "example", "example"])
     }
 
+    /// SwiftUI cancels a pull on the list once the list draws again: the text search was then never asked.
+    @Test func refreshGoesOnWhenThePullThatAskedIsCancelled() async throws {
+        let server = StubServer { _ in .json(200, Self.answer) }
+        let client = server.client
+        let store = DocumentSearchStore(delay: { _ in }, search: { try await client.searchDocs($0, instance: $1) })
+        await store.update("first")?.value
+        server.setAnswer { _ in .json(200, #"{"q":"first","results":[],"total":0,"skipped":0}"#) }
+        let pull = Task { await store.refresh() }
+        pull.cancel()
+        await pull.value
+        #expect(store.state == .results(.init(q: "first", results: [], total: 0, skipped: 0)))
+    }
+
     @Test func aTextOverTheServersLimitIsNeverSent() async throws {
         let server = StubServer { _ in .json(200, Self.answer) }
         let client = server.client

@@ -150,14 +150,15 @@ public final class DocumentSearchStore {
     }
 
     /// Ask again what is shown, which stays as it is until the new answer comes: a document deleted or changed since
-    /// leaves the results. A refusal changes nothing, as the list's own refresh keeps its rows.
+    /// leaves the results. A refusal changes nothing, as the list's own refresh keeps its rows. It goes on when its caller
+    /// is cancelled: a pull on the list is, as soon as the list draws again.
     public func refresh() async {
         switch state {
         case .results, .failed: break
         case .idle, .searching, .unsupported, .tooLong: return
         }
         let (query, instance, shown) = (query, instance, state)
-        guard let response = try? await search(query, instance), !Task.isCancelled,
+        guard let response = await Task(operation: { [search] in try? await search(query, instance) }).value,
               query == self.query, instance == self.instance, state == shown else { return }
         state = .results(response)
     }

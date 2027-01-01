@@ -57,7 +57,16 @@ struct ArtifactsScreen: View {
 
     private var scopedNames: [String] { activeInstance.map { [$0] } ?? instanceNames }
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var textQuery: String { filter == .artifacts || pageChrome == .hidden ? "" : trimmedQuery }
+    private var searchesText: Bool { filter != .artifacts && pageChrome != .hidden }
+    private var textQuery: String { searchesText ? trimmedQuery : "" }
+    /// The field asks the text search itself: SwiftUI drops an `onChange` that comes twice in one frame, and the last
+    /// letter typed fast was never searched ("Searching…" for good).
+    private var searchField: Binding<String> {
+        Binding(get: { query }, set: { text in
+            query = text
+            documentSearch.update(searchesText ? text : "", instance: activeInstance)
+        })
+    }
 
     private var textState: DocumentSearchStore.State {
         guard textQuery.count >= 2 else { return .idle }
@@ -107,11 +116,11 @@ struct ArtifactsScreen: View {
         .pageActions(title: String(localized: "Artifacts")) {
             refreshButton
         }
-        .modifier(ToolbarSearch(active: pageChrome == .window, query: $query))
+        .modifier(ToolbarSearch(active: pageChrome == .window, query: searchField))
         #else
         .navigationTitle("Artifacts")
         .navigationBarTitleDisplayMode(.inline)
-        .uxSearchable(text: $query, prompt: Text("Search artifacts and documents"))
+        .uxSearchable(text: searchField, prompt: Text("Search artifacts and documents"))
         .toolbar {
             if !failures.isEmpty {
                 ToolbarItem(placement: .primaryAction) { refreshButton }
@@ -131,7 +140,7 @@ struct ArtifactsScreen: View {
             }
             documentSearch.update(textQuery, instance: activeInstance)
         }
-        .onChange(of: [textQuery, activeInstance]) { documentSearch.update(textQuery, instance: activeInstance) }
+        .onChange(of: [searchesText ? "text" : nil, activeInstance]) { documentSearch.update(textQuery, instance: activeInstance) }
         .onDisappear { documentSearch.update("") }
         .onChange(of: instanceNames) { _, names in
             library.retainInstances(names)
@@ -183,7 +192,7 @@ struct ArtifactsScreen: View {
             }
             #if os(macOS)
             if pageChrome == .bar {
-                TextField("Search artifacts and documents", text: $query)
+                TextField("Search artifacts and documents", text: searchField)
                     .textFieldStyle(.roundedBorder)
                     .controlSize(.small)
             }
