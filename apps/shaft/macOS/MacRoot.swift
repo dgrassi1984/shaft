@@ -53,7 +53,12 @@ final class MacState {
 
     /// A pinned artifact or document, or one a pop out window links to, in its tab (PinnedPage).
     func openPage(_ pin: SidebarPin) {
-        openTab(TabPageContent(pin), title: pin.title)
+        let page = store?.pins.first { $0.id == pin.id } ?? pin
+        let content = TabPageContent(page)
+        let title = page.title == content.pin?.title
+            ? tabs.model.tabs.first { $0.id == content.id }?.title ?? page.title
+            : page.title
+        openTab(content, title: title)
         bringForward()
     }
 
@@ -521,6 +526,12 @@ struct MacChats: View {
             model.openContacts = false
         }
         .onChange(of: model.openApproval, initial: true) { _, approval in if approval != nil { state.reveal(.approvals) } }
+        .onChange(of: model.openPage, initial: true) { _, pin in
+            guard let pin else { return }
+            model.openPage = nil
+            state.screen?.dismissPresentations()
+            state.openPage(pin)
+        }
         .onChange(of: model.openWaiting, initial: true) { _, requested in
             guard requested else { return }
             state.reveal(.work)

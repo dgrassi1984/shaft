@@ -1558,6 +1558,7 @@ def _tell_doc_saved(name: str, login: str, path: str, old: str | None, text: str
     new_sha = docs.sha(text.encode())             # what was written — never read again: the instance may write next
     rel = docs._rel(path)
     page_seen.operator_saved(name, "docs", rel, new_sha)
+    apns.refresh_widgets()
     if written:
         written()
     options = {"cid": form["cid"]} if form.get("cid") else {}
@@ -1777,6 +1778,7 @@ def delete_doc(name: str, login: str, form: dict) -> str:
     ok, last = actions.run_now(["docs", name, "rm", path, "--expect-sha", sha], who="web")
     if not ok:
         raise DocRefused(last)
+    apns.refresh_widgets()
     from . import doc_favorites, order
     page_seen.forget(name, "docs", path)
     doc_favorites.forget(name, path)

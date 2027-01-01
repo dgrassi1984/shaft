@@ -196,6 +196,7 @@ for (const bad of [() => SHAFT.state.set("k"), () => SHAFT.state.set("", 1), () 
                    () => SHAFT.state.set("refuse", 1)])
   try { await bad(); out.push("no error"); } catch (e) { out.push(e.message); }
 out.push(Object.isFrozen(SHAFT.state));
+await SHAFT.widget({items: [{text: "Milk"}]});
 """)
         self.assertEqual(out[0], ["sent", {"shaft": "state", "op": "set", "key": "wishlist", "json": '["a",{"b":true}]'}])
         self.assertNotIn("slug", json.dumps(out))                 # the page never names its artifact
@@ -205,6 +206,8 @@ out.push(Object.isFrozen(SHAFT.state));
                                        "SHAFT.state: a key is a non-empty string",
                                        "SHAFT.state: a key is a non-empty string", "the value is not JSON"])
         self.assertTrue(values[8])
+        self.assertEqual(out[-1], ["sent", {"shaft": "state", "op": "set", "key": "shaft.widget",
+                                          "json": '{"items":[{"text":"Milk"}]}'}])
 
     def test_in_the_web_ui_it_asks_the_frame_parent_and_takes_only_its_answers(self):
         out = self.run_js("""

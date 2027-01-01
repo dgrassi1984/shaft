@@ -329,6 +329,72 @@ def _first_line(text: str, quotes: bool) -> str:
     return ""
 
 
+class _WidgetText(HTMLParser):
+    """The task items and the first paragraph of a rendered page: what the widget counts is what the page shows."""
+    def __init__(self):
+        super().__init__()
+        self.tasks: list[tuple[list[str], list[str], bool]] = []
+        self.first: list[str] = []
+        self.into: list[str] | None = None      # what the text read now belongs to
+        self.inside = 0                         # list items, quotes and footnotes: no paragraph of the page's own
+        self.skip = False
+        self.in_footnote = False
+
+    def handle_starttag(self, tag, attrs):
+        cls = (dict(attrs).get("class") or "").split()
+        if tag in ("li", "blockquote", "section"):
+            self.inside += 1
+        if tag in ("li", "ul", "ol", "blockquote", "pre", "table", "section"):
+            self.into = None                    # a task's text ends where a list or a block inside it starts
+        if tag == "span" and "task" in cls:
+            self.tasks.append(([], [], "done" in cls))
+            self.into, self.skip = self.tasks[-1][0], True
+        elif tag == "sup" and "fnref" in cls:
+            self.in_footnote = True
+        elif tag == "p" and not self.inside and not self.first:
+            self.into = self.first
+        elif tag == "br" and self.into is not None:
+            self.into.append(" ")
+
+    def handle_endtag(self, tag):
+        if tag in ("li", "blockquote", "section"):
+            self.inside -= 1
+        if tag == "span":
+            self.skip = False
+        elif tag == "sup":
+            self.in_footnote = False
+        elif tag in ("p", "li"):
+            self.into = None
+
+    def handle_data(self, data):
+        if self.into is None or self.skip:
+            return
+        if self.in_footnote:
+            if self.into is not self.first:
+                self.tasks[-1][1].append(f"[{data}]")
+        else:
+            self.into.append(data)
+
+
+def widget_summary(text: str) -> dict:
+    """Task items in order, or the first paragraph as plain text."""
+    page = _WidgetText()
+    page.feed(render(text))
+    page.close()
+    items = []
+    for parts, markers, done in page.tasks:
+        label = " ".join("".join(parts).split()) or " ".join(markers)
+        if label:
+            items.append({"text": label, "done": done})
+    if items:
+        return {"items": items}
+    line = " ".join("".join(page.first).split())
+    if len(line) > 300:
+        cut = line[:300]
+        line = cut if line[300] == " " else cut.rpartition(" ")[0] or cut
+    return {"text": line}
+
+
 def plain_lines(text: str) -> list[str]:
     """Source lines as read by the document anchor walker."""
     source = _source(str(text))

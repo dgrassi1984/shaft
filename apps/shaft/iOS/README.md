@@ -1,6 +1,6 @@
 The iPhone and iPad app: `SHAFTApp.swift` (the entry point and app delegate: push token,
-notification taps, no banner for the chat on screen, `shaft://chat/<instance>`) and `IOSRoot.swift` (a phone shows the
-chat full screen, the conversations in a full-height drawer from the left, `PhoneDrawer.swift`; an iPad one split view
+notification taps, no banner for the chat on screen, `shaft://chat/<instance>`, and
+`shaft://page/<instance>?slug=<slug>` or `?path=<path>`) and `IOSRoot.swift` (a phone shows the chat full screen, the conversations in a full-height drawer from the left, `PhoneDrawer.swift`; an iPad one split view
 at every window size, the instances in the sidebar and Documents, Artifacts and Cycles in an inspector. The inspector
 puts the sidebar away under 1000 pt and becomes a sheet under 700 pt. A resize or turn preserves what is open).
 The views themselves are in `../Shared/`. `CarPlay/` is voice mode in

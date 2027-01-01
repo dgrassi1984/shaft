@@ -32,6 +32,8 @@ public final class AppModel {
     public var openReminderSnooze: ReminderSnoozeFocus?
     /// The approval a notification tap asked for. The screen consumes it after saving the card to highlight.
     public var openApproval: String?
+    /// A page link asks the shell to open this artifact or document.
+    public var openPage: SidebarPin?
     /// A question the Waiting for you list opened: its chat scrolls to it once its feed has it, then sets this to nil.
     public var openQuestion: QuestionFocus?
     /// A document or artifact opened from Unread. Its chat clears the request and opens it in the side panel.
@@ -65,6 +67,7 @@ public final class AppModel {
         case .reminder(let id): openReminder = id
         case .approval(let id): openApproval = id
         case .meeting(let id): openMeeting = id
+        case .page(let pin): openPage = pin
         }
     }
     /// The chat on screen while the app is in front (its thread's `cid`, `"from"`, or nil for the current chat), nil

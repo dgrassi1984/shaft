@@ -69,6 +69,23 @@ public struct WidgetLoader: Sendable {
         /// The widget push token the server has, and when it was told.
         var token: String?
         var registeredAt: Date?
+        var pages: [String: KeptPage]?
+    }
+
+    private struct KeptPage: Codable {
+        // Keep the time of a deletion so a late answer cannot put the page back.
+        var page: WidgetPage?
+        var fetchedAt: Date
+
+        func content(failure: WidgetPageFailure? = nil) -> WidgetPageContent {
+            page.map { .page($0, fetchedAt: fetchedAt, failure: failure) } ?? .gone
+        }
+    }
+
+    private enum PageAnswer {
+        case received(WidgetPage?)
+        case unpaired
+        case failed(WidgetPageFailure)
     }
 
     let store: any CredentialStore
@@ -123,7 +140,7 @@ public struct WidgetLoader: Sendable {
             // Paired anew while this pairing's answer was on its way: the other server's data is asked for.
             guard try store.load() == credential else { return await load() }
             var shown = snapshot
-            update(credential) { kept in
+            update(credential, now: now) { kept in
                 // Widgets load side by side: an answer overtaken by a newer one, or by a completed reminder, gives way.
                 if let newer = kept.snapshot, let asOf = kept.asOf, asOf > now {
                     shown = newer
@@ -150,6 +167,92 @@ public struct WidgetLoader: Sendable {
         return read(credential)?.snapshot
     }
 
+    public func loadPage(_ ref: WidgetPageRef, now: Date = .now) async -> WidgetPageContent {
+        var requestedAt = now
+        do {
+            while true {
+                let credential = try Self.lock.withLock {
+                    let stored = try store.load()
+                    if stored == nil { try? FileManager.default.removeItem(at: file) }
+                    return stored
+                }
+                guard let credential else { return .notPaired }
+
+                let answer: PageAnswer
+                do {
+                    answer = .received(try await APIClient(credential: credential, session: session).widgetPage(ref))
+                } catch {
+                    let error = APIError.from(error)
+                    if error?.isUnpaired == true {
+                        answer = .unpaired
+                    } else if error?.status == 404 {
+                        answer = error?.code == "gone" ? .received(nil) : .failed(.outdatedServer)
+                    } else {
+                        switch error {
+                        case nil, .transport, .badLink, .notPaired: answer = .failed(.notReachable)
+                        case .server, .http, .decoding: answer = .failed(.couldNotRead)
+                        }
+                    }
+                }
+
+                // Recheck the pairing under the file lock before showing or changing what it kept.
+                let content = try Self.lock.withLock { () -> WidgetPageContent? in
+                    guard try store.load() == credential else { return nil }
+                    var kept = read(credential) ?? Kept(pairing: Self.pairing(credential))
+                    var changed = prunePages(&kept, now: requestedAt)
+                    let previous = kept.pages?[ref.id]
+                    let content: WidgetPageContent
+                    switch answer {
+                    case .unpaired:
+                        try? FileManager.default.removeItem(at: file)
+                        return .notPaired
+                    case .failed(let reason):
+                        content = previous?.content(failure: reason) ?? .unavailable(reason)
+                    case .received(let received):
+                        if let previous, previous.fetchedAt > requestedAt {
+                            content = previous.content()
+                        } else {
+                            let page = KeptPage(page: received, fetchedAt: requestedAt)
+                            var pages = kept.pages ?? [:]
+                            pages[ref.id] = page
+                            kept.pages = pages
+                            changed = true
+                            content = page.content()
+                        }
+                    }
+                    if changed { write(kept) }
+                    return content
+                }
+                if let content { return content }
+                requestedAt = .now
+            }
+        } catch {
+            return .unavailable(.notReachable)
+        }
+    }
+
+    /// The last page, without asking the server.
+    public func keptPage(_ ref: WidgetPageRef) -> WidgetPage? {
+        try? Self.lock.withLock { () -> WidgetPage? in
+            guard let stored = try store.load() else {
+                try? FileManager.default.removeItem(at: file)
+                return nil
+            }
+            guard var kept = read(stored) else { return nil }
+            if prunePages(&kept, now: .now) { write(kept) }
+            return kept.pages?[ref.id]?.page
+        }
+    }
+
+    @discardableResult
+    private func prunePages(_ kept: inout Kept, now: Date) -> Bool {
+        guard let pages = kept.pages else { return false }
+        let recent = pages.filter { now.timeIntervalSince($0.value.fetchedAt) < 30 * 24 * 60 * 60 }
+        guard recent.count != pages.count else { return false }
+        kept.pages = recent.isEmpty ? nil : recent
+        return true
+    }
+
     /// Tell the server the widgets' push token when it is new, the pairing changed or a day has passed (the server
     /// may have dropped it). A failure is tried again at the next load.
     public func register(token: Data, environment: PushEnvironment, topic: String, now: Date = .now) async {
@@ -160,7 +263,7 @@ public struct WidgetLoader: Sendable {
         do {
             try await APIClient(credential: credential, session: session)
                 .registerWidgetPush(WidgetPushRequest(token: token, env: environment.rawValue, topic: topic))
-            update(credential) {
+            update(credential, now: now) {
                 $0.token = token
                 $0.registeredAt = now
             }
@@ -177,7 +280,7 @@ public struct WidgetLoader: Sendable {
               reminder.active, reminder.due, reminder.fireAt == firedAt,
               rev == nil || reminder.rev == rev else { return }
         _ = try await client.reminder(id, .complete, ReminderAction(expectRev: reminder.rev))
-        update(credential) {
+        update(credential, now: now) {
             $0.snapshot?.waiting.removeAll { $0.knownKind == .reminder && $0.itemID == id }
             $0.asOf = now
         }
@@ -195,18 +298,24 @@ public struct WidgetLoader: Sendable {
         return kept
     }
 
-    private func update(_ credential: ServerCredential, _ change: (inout Kept) -> Void) {
+    private func update(_ credential: ServerCredential, now: Date, _ change: (inout Kept) -> Void) {
         Self.lock.withLock {
+            guard (try? store.load()) == credential else { return }
             var kept = read(credential) ?? Kept(pairing: Self.pairing(credential))
+            prunePages(&kept, now: now)
             change(&kept)
-            guard let data = try? JSONEncoder().encode(kept) else { return }
-            // Readable while the phone is locked, as the pairing is: the Lock Screen draws then.
-            #if os(iOS)
-            try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            #else
-            try? data.write(to: file, options: .atomic)
-            #endif
+            write(kept)
         }
+    }
+
+    private func write(_ kept: Kept) {
+        guard let data = try? JSONEncoder().encode(kept) else { return }
+        // Readable while the phone is locked, as the pairing is: the Lock Screen draws then.
+        #if os(iOS)
+        try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
+        try? data.write(to: file, options: .atomic)
+        #endif
     }
 
     private func forget() {
@@ -309,6 +418,7 @@ public enum AppDestination: Sendable, Equatable {
     case reminder(String)
     case approval(String)
     case meeting(String)
+    case page(SidebarPin)
 }
 
 extension AppLinks {
@@ -332,6 +442,7 @@ extension AppLinks {
     public static func destination(in url: URL) -> AppDestination? {
         guard url.scheme?.lowercased() == "shaft", let host = url.host()?.lowercased() else { return nil }
         if host == "waiting" { return .waiting }
+        if host == "page" { return pageDestination(in: url) }
         let parts = Array(url.pathComponents.dropFirst())
         guard parts.count == 1, isName(parts[0]) else { return nil }
         return switch host {

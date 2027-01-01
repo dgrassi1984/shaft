@@ -33,7 +33,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/apns.py` | — | `configured`, `devices`, `widget_devices`, `register`, `register_widgets`, `unregister`, `unregister_widgets`, `status`, `provider_token`, `refresh_widgets` |
 | `supervisor/app_api.py` | `Refusal` | `error`, `fix_of`, `stamp`, `file_url`, `to_json`, `partial`, `device`, `route`, `quote_text`, `settle_files`, `answer_question`, `held`, `sse`, `page_seen_route`, `artifact_state`, `artifact_message`, `deck_data`, `deck_route`, `doc_export_route`, `doc_suggest_route`, `model_menu` |
 | `supervisor/apple_reminders.py` | — | `state`, `problem`, `allow`, `lists`, `items`, `add`, `edit`, `remove`, `new_list`, `normalize`, `one_line`, `list_label`, `find_list`, `allowed_ids`, `parse_due`, `fields`, `additions`, `duplicates`, `short_id`, `match_items`, `page_text`, `render`, `access`, `change_grant` |
-| `supervisor/artifacts.py` | `Refused`, `Missing`, `Invalid`, `KindChanged` | `slug`, `word_name`, `word_data`, `summary`, `delete`, `clean_title`, `rename`, `listing`, `snapshot`, `changed`, `page`, `create`, `create_word`, `state_revision`, `state`, `state_digest`, `set_state` |
+| `supervisor/artifacts.py` | `Refused`, `Missing`, `Invalid`, `KindChanged` | `slug`, `word_name`, `word_data`, `summary`, `delete`, `clean_title`, `rename`, `listing`, `snapshot`, `changed`, `page`, `create`, `create_word`, `state_revision`, `state`, `state_digest`, `widget`, `set_widget`, `set_state` |
 | `supervisor/attention.py` | — | `touches`, `terms`, `matches`, `score`, `section`, `report` |
 | `supervisor/autonomy.py` | `WakeFacts`, `WarmState` | `running`, `launchd_pid`, `installed`, `loaded`, `service_problem`, `service_current`, `service`, `wake_interval`, `next_wake`, `next_cycle`, `describe_schedule`, `editing_lock`, `record`, `last_skip`, `sleep_due`, `scheduler_installed`, `next_sleep`, `replay_next_sleep`, `replay_next_wake`, `wake_gate`, `decide_wakes`, `wake_facts`, `event_wake`, `message_cutoff`, `plan_wait_notice`, `finish_plan_wait`, `message_wakes`, `commitment_wakes`, `talked`, `in_conversation`, `update_jobs`, `updating`, `update_ended`, `serve`, `stop_children_on_signal`, `default_drain_s`, `request_restart`, `cancel_restart`, `restart_request`, `parent_draining`, `drain_status`, `draining_now`, `drain_step`, `drain_tick`, `relaunch`, `restart`, `drain_line`, `battery_jobs`, `night_replay_jobs`, `memory_exam_jobs`, `gate_warm`, `warm_ended`, `regate_recorded`, `regate_after_warm`, `drain_stderr`, `stderr_tail`, `wake`, `start_wake`, `tick`, `autonomy` |
 | `supervisor/bakeoff.py` | `BakeoffError` | `parse_arm`, `path`, `create`, `stratum`, `last_loop_change`, `eligible`, `draw`, `run`, `mapping_path`, `export_cases`, `verdict`, `import_verdicts`, `report`, `operator_path`, `operator_verdicts`, `operator_queue`, `operator_next`, `operator_case`, `operator_record`, `bradley_terry`, `judged_instances`, `ranking`, `operator_summary`, `saved`, `load` |
@@ -258,6 +258,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_app_wording.py` | `AppWordingTest` | `offenders` |
 | `supervisor/tests/test_apple_reminders.py` | `Fake`, `PureTest`, `BrokerTest` | `item` |
 | `supervisor/tests/test_artifact_state.py` | `StateStoreTest`, `BridgeTest`, `StateRouteTest`, `WebStateRouteTest` | — |
+| `supervisor/tests/test_artifact_widget.py` | `WidgetTest`, `WidgetMarkdownTest` | — |
 | `supervisor/tests/test_artifacts.py` | `ArtifactsTest`, `SecuredTest`, `RoutesTest` | — |
 | `supervisor/tests/test_asked_aloud_template.py` | `CycleTakesItTest`, `ReplySideTest` | `finish` |
 | `supervisor/tests/test_at_mac.py` | `AtMacTest`, `PresenceTest` | — |
@@ -686,7 +687,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/web_experiments.py` | — | `has_results`, `cards` |
 | `supervisor/web_google.py` | — | `setup`, `route` |
 | `supervisor/web_icons.py` | — | `png`, `launch_png`, `main` |
-| `supervisor/web_md.py` | — | `esc`, `render`, `linkify`, `inline`, `points`, `plain`, `first_line`, `plain_lines`, `anchor_text`, `footnotes`, `fenced` |
+| `supervisor/web_md.py` | — | `esc`, `render`, `linkify`, `inline`, `points`, `plain`, `first_line`, `widget_summary`, `plain_lines`, `anchor_text`, `footnotes`, `fenced` |
 | `supervisor/web_pages.py` | `Html` | `esc`, `h`, `join`, `etag`, `icon`, `page`, `thread_rows`, `page_dot`, `pinned_rows`, `rail`, `heartbeat_rows`, `nav`, `changelog_body`, `pagebar`, `message_page`, `manifest`, `service_worker`, `offline_page`, `unpaired_page`, `pair_page`, `state_class`, `instance_card`, `message_line`, `overview`, `overview_page` |
 | `supervisor/web_seen.py` | — | `shared_mark`, `seen`, `seen_until`, `unread_feeds`, `unread_items`, `conversation_chats`, `unread_conversations`, `unread`, `badge`, `forget` |
 | `supervisor/web_settings.py` | — | `listing`, `run`, `status`, `page_body` |

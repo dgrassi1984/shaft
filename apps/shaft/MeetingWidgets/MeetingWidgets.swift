@@ -8,6 +8,7 @@ struct MeetingWidgets: WidgetBundle {
     var body: some Widget {
         WaitingWidget()
         InstanceWidget()
+        ArtifactWidget()
         TalkWidget()
         TalkControl()
         DictateControl()

@@ -9,6 +9,45 @@ struct ArtifactsStoreTests {
     nonisolated private static let page = #"{"slug":"board","title":"Board","version":"v1","problems":[],"html":"<p>x</p>"}"#
     nonisolated private static let empty = #"{"dir":"notes/artifacts","can_delete":true,"artifacts":[]}"#
 
+    @Test func pinnedFollowWaitsForAnExplicitLoadAfterNotFound() async {
+        let route = "/app/v1/artifacts/wisp/page"
+        let server = StubServer { request in
+            if request.path == route { return .json(404, "{}") }
+            return .json(200, Self.list)
+        }
+        let store = ArtifactsStore(client: server.client, instance: "wisp")
+        await store.refresh()
+        await store.load("board")
+        for _ in 0..<3 { await store.followPinned("board") }
+        #expect(store.error?.status == 404)
+        #expect(server.requests.filter { $0.path == route }.count == 1)
+
+        server.setAnswer { _ in .json(200, Self.page) }
+        await store.load("board")
+        #expect(store.open?.version == "v1")
+        #expect(store.error == nil)
+        #expect(server.requests.filter { $0.path == route }.count == 2)
+
+        server.setAnswer { request in
+            let body = request.path == route ? Self.page : Self.list
+            return .json(200, body.replacingOccurrences(of: "v1", with: "v2"))
+        }
+        await store.followPinned("board")
+        #expect(store.open?.version == "v2")
+        #expect(server.requests.filter { $0.path == route }.count == 3)
+    }
+
+    @Test func pinnedFollowRetriesTransportFailures() async {
+        let server = StubServer { _ in throw StubServer.NetworkDown() }
+        let store = ArtifactsStore(client: server.client, instance: "wisp")
+        for _ in 0..<3 { await store.followPinned("board") }
+        guard case .transport? = store.error else {
+            Issue.record("Expected a transport failure")
+            return
+        }
+        #expect(server.requests.map(\.path) == Array(repeating: "/app/v1/artifacts/wisp/page", count: 3))
+    }
+
     @Test func wordMetadataIsOptionalAndSurvivesDiskCache() async throws {
         let decoder = SHAFTJSON.decoder()
         let encoder = SHAFTJSON.encoder()

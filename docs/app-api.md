@@ -2180,6 +2180,33 @@ The instance reads it as a request to work on that a page wrote. It never counts
 are needed (acting in his browser tabs, sending a Chat draft on his word, a standing order), and it has a reply of its own:
 sent while a reply runs, it waits for its end, and what he sends while it is answered waits too (`queued`).
 
+### 10.8.1b `GET /app/v1/widget/<n>`
+
+Send exactly one of `?slug=<artifact slug>` or `?path=<path inside notes/docs/>`. Use the usual app bearer.
+The response has `kind` (`artifact` or `document`), `title` (the operator's name when given), `text`, `items`
+(up to 12 open item texts in order), `open` and `done` (counts across the whole list, both null when there is no
+list), `updated` (the summary file's modification time, or null) and `problem` (empty when all is well).
+A deleted or missing selection gives `404 gone`. An older server gives `404 not_found` for the unknown route.
+Bad parameters give `400 bad_request`.
+
+A page publishes with `await SHAFT.widget({text: "Shopping", items: [{text: "Milk", done: false}]})`.
+The promise uses the existing state `set` operation with the reserved key `shaft.widget`. It writes
+`notes/artifacts/<slug>/widget.json`. Removing that key deletes the file. Both operations answer with the current
+state and its revision. The instance can write the same file with its own tools. Writing it leaves the artifact
+version and time alone.
+
+The file is one JSON object of at most 64 KB. `text` is optional and has at most 300 characters. `items` is an
+optional list of at most 500 entries. Each entry has non-empty `text` of at most 200 characters and optional
+boolean `done` (default false). Whitespace runs become single spaces and the ends are trimmed. Unknown keys
+are ignored. `views` is reserved. A bad summary sent by a page gives `400 bad_request`; a bad file on disk
+gives a `problem` and no summary text or items.
+
+Documents and Markdown artifacts without a widget file use their task items or the first paragraph, up to 300
+characters of plain text. Their `updated` is the Markdown file's modification time. A Markdown artifact over 256 KB
+gives a `problem` instead. A document that cannot be read whole, even on a second try, gives `409 refused`. Other artifacts without a
+widget file show their title only.
+The widget only reads summaries. It runs no page scripts.
+
 ### 10.8.2 `POST|GET /app/v1/artifacts/<n>/word`
 
 Open a Word attachment with `POST {"attachment": "<url>"}`. The URL must be one of the file URLs in §8 for a
