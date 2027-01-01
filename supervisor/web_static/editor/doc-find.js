@@ -29,7 +29,7 @@
     return folded;
   }
 
-  function findRanges() {
+  function findRanges(context = '', candidates = []) {
     const body = document.body;
     if (!body || body.matches(skipped)) return [];
     const needle = fold(query);
@@ -64,6 +64,7 @@
       const offsets = [0];
       const haystack = fold(text, offsets);
       let partIndex = 0;
+      let contextStart = context ? haystack.indexOf(context) : -1;
       for (let start = haystack.indexOf(needle); start !== -1;) {
         const end = start + needle.length;
         // A lowercase expansion can match only at the original character boundaries.
@@ -78,6 +79,10 @@
         const range = document.createRange();
         range.setStart(first.node, offsets[start] - first.start);
         range.setEnd(last.node, offsets[end] - last.start);
+        while (contextStart !== -1 && contextStart + context.length < end) {
+          contextStart = haystack.indexOf(context, contextStart + 1);
+        }
+        if (contextStart !== -1 && contextStart <= start) candidates.push(found.length);
         found.push(range);
         start = haystack.indexOf(needle, end);
       }
@@ -188,15 +193,25 @@
     return result();
   }
 
-  function search(value) {
+  function search(value, near) {
     if (!value) return clear();
     query = value;
-    ranges = findRanges();
-    index = ranges.findIndex(range => {
-      const rect = matchRect(range);
-      return rect && rect.top >= 0;
-    });
-    if (index === -1 && ranges.length) index = 0;
+    if (near) {
+      const candidates = [];
+      ranges = findRanges(fold(near.before + value + near.after), candidates);
+      index = Math.min(Math.max(near.occurrence, 0), ranges.length - 1);
+      if (candidates.length) {
+        index = candidates.reduce((best, candidate) =>
+          Math.abs(candidate - near.occurrence) < Math.abs(best - near.occurrence) ? candidate : best);
+      }
+    } else {
+      ranges = findRanges();
+      index = ranges.findIndex(range => {
+        const rect = matchRect(range);
+        return rect && rect.top >= 0;
+      });
+      if (index === -1 && ranges.length) index = 0;
+    }
     paint();
     observe();
     scrollCurrent();
