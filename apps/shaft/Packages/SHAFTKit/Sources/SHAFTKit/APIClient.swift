@@ -992,7 +992,8 @@ public final class APIClient: Sendable {
         let path = Self.documentSearchPath
         guard !documentSearchUnavailable else { throw APIError.http(status: 404, body: "") }
         var request = makeRequest("GET", path, query: [URLQueryItem(name: "q", value: query)]
-                                  + (instance.map { [URLQueryItem(name: "instance", value: $0)] } ?? []))
+                                  + (instance.map { [URLQueryItem(name: "instance", value: $0)] } ?? [])
+                                  + [URLQueryItem(name: "archive", value: "1")])
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         do {

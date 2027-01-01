@@ -7,13 +7,22 @@ struct DocumentArchiveScreen: View {
     let unavailable: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @State private var path: [String]
     @State private var archive: DocumentArchive?
     @State private var query = ""
     @State private var read = ReadState()
     @State private var generation = 0
 
+    init(client: APIClient, initialDocumentID: String? = nil, open: @escaping (SidebarPin) -> Void,
+         unavailable: @escaping () -> Void) {
+        self.client = client
+        self.open = open
+        self.unavailable = unavailable
+        _path = State(initialValue: initialDocumentID.map { [$0] } ?? [])
+    }
+
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             VStack(spacing: 0) {
                 LoadWarnings(read.failure, retry: refresh)
                     .padding(.horizontal, Design.Space.gutter)
@@ -62,7 +71,7 @@ struct DocumentArchiveScreen: View {
                 }
             }
             .navigationDestination(for: String.self) { id in
-                ArchivedDocumentView(id: id, client: client, open: open, changed: refresh)
+                ArchivedDocumentView(id: id, client: client, open: open, changed: refresh, closeArchive: { dismiss() })
             }
         }
         .sheetFrame(minWidth: 620, minHeight: 640)
@@ -139,6 +148,7 @@ struct ArchivedDocumentView: View {
     let client: APIClient
     let open: (SidebarPin) -> Void
     let changed: () async -> Void
+    var closeArchive: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var detail: ArchivedDocumentDetail?
@@ -170,6 +180,9 @@ struct ArchivedDocumentView: View {
         .background(Color.canvas)
         .navigationTitle(detail?.document.title ?? String(localized: "Archived Document", table: "DocumentArchive"))
         .toolbar {
+            if let closeArchive {
+                ToolbarItem(placement: .confirmationAction) { Button("Done", action: closeArchive).disabled(writing) }
+            }
             if let doc = detail?.document {
                 ToolbarItem(placement: .primaryAction) { actions(doc).disabled(writing) }
             }

@@ -26,9 +26,10 @@ public struct DocumentSearchHit: Codable, Equatable, Sendable, Identifiable {
     public let sha: String
     public let matches: Int
     public let passages: [DocumentSearchPassage]
+    public let archive: String?
 
     public var folder: String { (path as NSString).deletingLastPathComponent }
-    public var id: String { pin.id }
+    public var id: String { archive ?? pin.id }
     public var pin: SidebarPin {
         var pin = SidebarPin(instance: instance, document: path)
         pin.title = title
@@ -47,6 +48,7 @@ extension DocumentSearchHit {
         sha = try c.decodeIfPresent(String.self, forKey: .sha) ?? ""
         matches = try c.decode(Int.self, forKey: .matches)
         passages = try c.decode([DocumentSearchPassage].self, forKey: .passages)
+        archive = try c.decodeIfPresent(String.self, forKey: .archive)
     }
 }
 

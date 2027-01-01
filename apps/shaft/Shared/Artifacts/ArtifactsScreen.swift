@@ -35,7 +35,7 @@ struct ArtifactsScreen: View {
     @State private var selectedInstance: String?
     @State private var query = ""
     @State private var archiveSupported: Bool?
-    @State private var showsArchive = false
+    @State private var archivePresentation: ArchivePresentation?
     @State private var documentToOpen: SidebarPin?
 
     init(client: APIClient, open: @escaping (SidebarPin) -> Void) {
@@ -49,6 +49,11 @@ struct ArtifactsScreen: View {
         let library: ObjectIdentifier
         let loaded: Bool
         let instances: [String]
+    }
+
+    private struct ArchivePresentation: Identifiable {
+        let documentID: String?
+        var id: String? { documentID }
     }
 
     private var instanceNames: [String] { instances.instances.map(\.name) }
@@ -134,15 +139,17 @@ struct ArtifactsScreen: View {
             }
         }
         #endif
-        .sheet(isPresented: $showsArchive, onDismiss: {
+        .sheet(item: $archivePresentation, onDismiss: {
             if let pin = documentToOpen {
                 documentToOpen = nil
                 open(pin)
+            } else {
+                Task { await documentSearch.refresh() }      // one put in the trash or deleted there leaves the results
             }
-        }) {
-            DocumentArchiveScreen(client: client, open: { pin in
+        }) { presentation in
+            DocumentArchiveScreen(client: client, initialDocumentID: presentation.documentID, open: { pin in
                 documentToOpen = pin
-                showsArchive = false
+                archivePresentation = nil
             }, unavailable: { archiveSupported = false })
         }
         .onChange(of: ObjectIdentifier(client)) {
@@ -150,7 +157,7 @@ struct ArtifactsScreen: View {
             documentSearch = DocumentSearchStore(client: client)
             documentSearch.update(textQuery, instance: activeInstance)
             archiveSupported = nil
-            showsArchive = false
+            archivePresentation = nil
         }
         .task(id: pageChrome == .hidden ? nil : ObjectIdentifier(client)) {
             guard pageChrome != .hidden else { return }
@@ -192,7 +199,7 @@ struct ArtifactsScreen: View {
     }
 
     private var archiveButton: some View {
-        Button { showsArchive = true } label: {
+        Button { archivePresentation = ArchivePresentation(documentID: nil) } label: {
             Label { Text("Archive", tableName: "DocumentArchive") } icon: { Image(systemName: "archivebox") }
         }
     }
@@ -431,7 +438,10 @@ struct ArtifactsScreen: View {
     }
 
     private func searchHit(_ hit: DocumentSearchHit) -> some View {
-        let subtitle = librarySubtitle(instance: hit.instance, folder: hit.folder, mtime: hit.mtime)
+        var subtitle = librarySubtitle(instance: hit.instance, folder: hit.folder, mtime: hit.mtime)
+        if hit.archive != nil {
+            subtitle += " · " + String(localized: "In the archive", table: "DocumentSearch")
+        }
         return VStack(alignment: .leading, spacing: Design.Space.s8) {
             Button { open(hit, at: hit.passages.first) } label: {
                 VStack(alignment: .leading, spacing: Design.Space.s4) {
@@ -465,6 +475,10 @@ struct ArtifactsScreen: View {
     }
 
     private func open(_ hit: DocumentSearchHit, at passage: DocumentSearchPassage?) {
+        if let archive = hit.archive {
+            archivePresentation = ArchivePresentation(documentID: archive)
+            return
+        }
         let pin = hit.pin
         instances.documentSearchLanding = passage.map { DocumentSearchLanding(pinID: pin.id, passage: $0) }
         instances.documentSearchReturn = .init(query: query, instance: activeInstance, filter: filter)
