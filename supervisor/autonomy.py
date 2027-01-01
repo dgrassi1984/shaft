@@ -779,6 +779,35 @@ def _awake_for_cycle(name: str) -> str:
     return "" if why == REPLY_WAITS and alongside.between_turns(name) else why
 
 
+def _rest(poll_s: int, children: dict, last_early: float) -> float:
+    """Wait for the next poll, checking each second for a spoken wake that could start. An early poll can still
+    decline it (there is a race with the next reply), so leave five seconds between early polls."""
+    from . import jobs
+
+    end = time.monotonic() + poll_s
+    while True:
+        time.sleep(max(0, min(1, end - time.monotonic())))
+        now = time.monotonic()
+        if now >= end:
+            return last_early
+        if now - last_early < 5:
+            continue
+        try:
+            if (SUP_DIR / "paused").exists():
+                continue
+            for name, req in jobs.pending_wakes().items():
+                if not req.get("now") or paused(name) or updating(name, children):
+                    continue
+                child = children.get(f"wake {name}")
+                if child and child[0].poll() is None:   # an ended child is reaped at the top of the next poll
+                    continue
+                if not _awake_for_cycle(name):
+                    return now
+        except (Exception, SystemExit) as e:
+            with contextlib.suppress(Exception):
+                log(f"scheduler: could not check for a wake while resting: {type(e).__name__}: {e}")
+
+
 def _scheduler_heartbeat(first: bool = False) -> None:
     from . import watchdog
 
@@ -814,6 +843,7 @@ def serve(poll_s: int = 30) -> int:
     _scheduler_heartbeat(first=True)
     broker_log = SUP_DIR / "broker.log"
     rotate_after = model_log_after = photos_after = 0.0
+    last_early = float("-inf")
     while True:
         _scheduler_heartbeat()
         if time.monotonic() >= rotate_after:
@@ -942,7 +972,7 @@ def serve(poll_s: int = 30) -> int:
                 from . import trial
                 if trial.has_work():
                     children["trials"] = (_start(["trial", "work"]), time.monotonic())
-        time.sleep(poll_s)
+        last_early = _rest(poll_s, children, last_early)
 
 
 CHILD_STOP_S = 15   # how long the scheduler's children get to stop, inside launchd's 20 s before it kills them

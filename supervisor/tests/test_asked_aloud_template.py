@@ -1,0 +1,173 @@
+"""#686, the instance's side: work the operator asks for aloud while a cycle is running is done by that cycle at its next
+step, and he can correct or withdraw it. Before, it waited for the cycle to end."""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import unittest
+from unittest import mock
+
+from supervisor.tests.test_autonomy_gaps_template import InstanceFixture
+from supervisor.tests.test_background_template import BackgroundCase
+from supervisor.tests.fakellm import FakeLLM
+
+from shaft import agent, background, config, live, talk   # noqa: E402 — the fixture module puts template/ on sys.path
+from shaft.llm import Client      # noqa: E402
+from shaft.state import State     # noqa: E402
+
+if not hasattr(background, "hand_over"):
+    raise unittest.SkipTest("template/ predates #686 (work asked for aloud goes to the cycle at work): merge it first")
+
+NAME = "20270101-100000-000000-aaaaaaaa-from-self.md"
+TASK = ("From: me\nTo: me\nKind: queued from conversation\nConversation: api-t1 — answer in it\nAsked: aloud\n"
+        "Date: 2027-01-01 10:00\n\nFind which battery fits the lamp.\n\nWhy: asked aloud\n")
+INTENT = ("declare_intent", {"goal": "Tidy the reading list", "success_criterion": "Three links dropped",
+                             "confidence": 60, "origin": "self"})
+
+
+def finish(**more):
+    return ("finish_cycle", {"what_happened": "Done.", "criterion_met": "yes", "learned": "-", "delivered_via": "none", **more})
+
+
+class CycleTakesItTest(InstanceFixture, unittest.TestCase):
+    def cycle(self, replies, at: dict[int, callable], left: float | None = None):
+        """One live cycle; `at[n]()` happens while the model writes its n-th answer."""
+        sent = []
+
+        def broker(name, **args):
+            sent.append((name, args))
+            return ("delivered to the operator (note) as part of the thread «Lamp»; message_file m.md; "
+                    "thread_ids web-lamp api-t1") if name == "send_message" else "ok"
+        self.fake_broker(broker)
+        fake, client = self.model([{"tool_calls": r} for r in replies])
+        fake.on_request = lambda body: at.get(len(fake.requests), lambda: None)()
+        with mock.patch.object(agent, "time_left", return_value=left):
+            live.run(self.cfg, self.state, client)
+        return fake.requests, sent, self.state.last_episode()
+
+    def leave(self, **note) -> None:
+        folder = self.root / ".tmp"
+        folder.mkdir(exist_ok=True)
+        with (folder / f"notes-{os.getpid()}.jsonl").open("a") as f:
+            f.write(json.dumps({"talk_id": "api-t1", **note}) + "\n")
+
+    def ask(self) -> None:
+        (self.root / "inbox" / NAME).write_text(TASK)
+        self.leave(kind="asked", file=NAME)
+
+    def test_a_cycle_at_work_does_it_now_and_answers_before_it_ends(self):
+        said = lambda: self.leave(kind="said", asked="And the weather?", answered="Sunny.")   # noqa: E731
+        bodies, sent, episode = self.cycle(
+            [[INTENT], [("send_message", {"to": "operator", "conversation": "api-t1", "text": "The AA one."})], [finish()]],
+            {1: self.ask, 2: said})
+        told = json.dumps(bodies[1]["messages"], ensure_ascii=False)
+        for part in ("Find which battery fits the lamp.", f"inbox/{NAME}", "before I go on with my own goal"):
+            self.assertIn(part, told)
+        self.assertNotIn("Find which battery", json.dumps(bodies[0]["messages"]))
+        # What was said afterwards is answered already; the work is not, and the cycle must not take it for that.
+        self.assertIn(f"is still to do: {NAME}", json.dumps(bodies[2]["messages"]))
+        self.assertEqual([name for name, _ in sent if name == "send_message"], ["send_message"])
+        self.assertEqual(episode["queued_closed"], [{"file": NAME, "outcome": "answered", "how": "send_message: m.md"}])
+        self.assertEqual(episode["intent"]["goal"], "Tidy the reading list")
+        self.assertFalse((self.root / "inbox" / NAME).exists(), "done, and the next cycle would do it again")
+
+    def test_one_the_cycle_did_not_get_to_stays_for_the_next(self):
+        _, _, episode = self.cycle([[INTENT], [finish()]], {1: self.ask})
+        self.assertEqual(episode["inbox_left"], [NAME])
+        self.assertIn("Left: 1", (self.root / "inbox" / NAME).read_text())
+
+    def test_a_cycle_about_to_end_leaves_it_whole_to_the_next(self):
+        bodies, _, episode = self.cycle([[INTENT], [finish()]], {1: self.ask}, left=agent.WRAP_UP_RESERVE_S + live.TAKE_S - 1)
+        self.assertNotIn("Find which battery", json.dumps(bodies[1]["messages"]))
+        self.assertNotIn("inbox_left", episode)
+        self.assertEqual((self.root / "inbox" / NAME).read_text(), TASK)
+
+    def test_withdrawn_work_is_left_and_not_done_by_a_later_cycle(self):
+        def withdraw():
+            live.archive_inbox(self.state, [NAME])
+            self.leave(kind="withdrawn", file=NAME, text="I found it")
+        bodies, _, episode = self.cycle([[INTENT], [("list_files", {"path": "inbox"})], [finish()]],
+                                        {1: self.ask, 2: withdraw})
+        self.assertIn(f"withdrew the work in inbox/{NAME}", json.dumps(bodies[2]["messages"]))
+        self.assertNotIn("inbox_left", episode)
+        self.assertEqual(list((self.root / "inbox").glob("*.md")), [])
+
+    def test_withdrawn_before_the_cycle_took_it_is_never_begun(self):
+        def both():
+            self.ask()
+            live.archive_inbox(self.state, [NAME])
+            self.leave(kind="withdrawn", file=NAME, text="no")
+        bodies, _, _ = self.cycle([[INTENT], [finish()]], {1: both})
+        self.assertNotIn(NAME, json.dumps(bodies[1]["messages"]))
+
+
+class ReplySideTest(BackgroundCase):
+    def answer(self, voice: bool, works_beside: bool = False) -> tuple[str, str]:
+        """(what the reply's queue call returned, the queued file's name)"""
+        cfg = config.load(self.root, environ={"LLM_BASE_URL": "http://127.0.0.1:1/v1", "LLM_MODEL": "fake"})
+        fake = FakeLLM([{"tool_calls": [("queue_for_next_cycle", {"task": "Find the battery", "why": "asked"})]},
+                        {"content": "I am on it."}])
+        self.addCleanup(fake.close)
+        with mock.patch.dict(os.environ, {"SHAFT_ROOT": str(self.root)}, clear=True), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            talk.answer(cfg, State(self.root), Client(fake.url, "m", "", 30, self.root / "u.jsonl"),
+                        {"messages": [{"role": "user", "content": "Which battery?"}], "talk_id": "api-t1",
+                         "voice": voice, "works_beside": works_beside}, {})
+        (path,) = (self.root / "inbox").glob("*-from-self.md")
+        return fake.requests[1]["messages"][-1]["content"], path.name
+
+    def notes(self, pid: int) -> list[dict]:
+        path = self.root / ".tmp" / f"notes-{pid}.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def test_asked_aloud_it_goes_to_the_cycle_at_work(self):
+        pid = self.cycle(goal="Tidy")
+        said, name = self.answer(voice=True)
+        self.assertIn("takes it at its next step", said)
+        self.assertEqual(self.notes(pid)[0], {"kind": "asked", "talk_id": "api-t1", "file": name})
+        self.assertIn("\nAsked: aloud\n", (self.root / "inbox" / name).read_text())
+
+    def test_with_no_cycle_it_says_whether_one_starts_now(self):
+        for beside, expected in ((True, "starts on it as soon as this reply is over"), (False, "for my next cycle")):
+            with self.subTest(beside=beside):
+                said, name = self.answer(voice=True, works_beside=beside)
+                self.assertIn(expected, said)
+                (self.root / "inbox" / name).unlink()
+
+    def test_a_typed_request_is_left_for_the_next_cycle(self):
+        pid = self.cycle(goal="Tidy")
+        said, name = self.answer(voice=False)
+        self.assertIn("for my next cycle", said)
+        self.assertNotIn("asked", [n["kind"] for n in self.notes(pid)])
+        self.assertNotIn("Asked:", (self.root / "inbox" / name).read_text())
+
+    def test_one_piece_of_work_is_corrected_or_withdrawn_and_the_cycle_goes_on(self):
+        for begun in (False, True):
+            with self.subTest(begun=begun):
+                path = self.root / "inbox" / NAME
+                path.write_text(TASK)
+                pid = self.cycle(goal="Tidy", inbox=[NAME] if begun else [])
+                status = background.control(self.root, "t1", {"action": "status"})
+                self.assertEqual("Find which battery" in status, not begun)
+                background.control(self.root, "t1", {"action": "tell", "text": "The desk lamp", "task": f"inbox/{NAME}"})
+                self.assertIn("Correction, which comes before what is above: The desk lamp", path.read_text())
+                self.assertTrue(live.is_queued(NAME, path.read_text()))
+                background.control(self.root, "t1", {"action": "stop", "text": "Not needed", "task": NAME})
+                self.assertFalse(path.exists())
+                self.assertEqual([n["kind"] for n in self.notes(pid)], ["tell", "withdrawn"] if begun else ["withdrawn"])
+                again = background.control(self.root, "t1", {"action": "stop", "text": "Not needed", "task": NAME})
+                self.assertTrue(again.startswith("ERROR"), again)
+
+    def test_only_queued_work_can_be_withdrawn(self):
+        other = self.root / "inbox" / "20270101-from-operator.md"
+        other.write_text("From: operator\n\nHello\n")
+        (self.root / "notes" / NAME).write_text(TASK)
+        for task in (other.name, f"../notes/{NAME}"):
+            self.assertTrue(background.control(self.root, "t1", {"action": "stop", "text": "x", "task": task}).startswith("ERROR"))
+        self.assertTrue(other.exists() and (self.root / "notes" / NAME).exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
