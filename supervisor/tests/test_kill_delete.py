@@ -508,6 +508,28 @@ class DeleteTest(unittest.TestCase):
         self.assertFalse(urgent_alerts.note_path("kdx").exists())
         self.assertTrue(urgent_alerts.note_path("kdx-2").exists())
 
+    def search_index(self):
+        from supervisor import doc_search
+        index = doc_search._path()
+        index.parent.mkdir(parents=True, exist_ok=True)
+        index.write_text("text of its documents")
+        return index
+
+    def test_delete_removes_the_document_search_index(self):
+        index, said = self.search_index(), []
+        self.assertEqual(delete.delete("kdx", keep_archive=False, say=said.append), 0)
+        self.assertFalse(index.exists())
+        self.assertNotIn("may remain", said[-1])
+
+    def test_delete_says_when_the_document_search_index_stays(self):
+        """Only the log knew: the operator read "deleted" with the documents' text still on disk."""
+        from supervisor import doc_search
+        index, said = self.search_index(), []
+        with mock.patch.object(doc_search, "_unlink", side_effect=PermissionError("refused")):
+            self.assertEqual(delete.delete("kdx", keep_archive=False, say=said.append), 0)
+        self.assertIn(index.name, said[-1])      # the last line is the one the apps show
+        self.assertIn("may remain", said[-1])
+
     def test_delete_removes_ledger_mirror_and_served_records(self):
         """A recreated instance inherited the old ledger copy and fingerprints."""
         mirror = self.sup / "ledger_mirror" / "kdx"

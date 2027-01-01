@@ -30,6 +30,7 @@ struct ArtifactsScreen: View {
     @Environment(\.windowTitle) private var windowTitle
     #endif
     @State private var library: ArtifactsLibraryStore
+    @State private var documentSearch: DocumentSearchStore
     @State private var filter: ArtifactsLibraryFilter = .all
     @State private var selectedInstance: String?
     @State private var query = ""
@@ -38,6 +39,7 @@ struct ArtifactsScreen: View {
         self.client = client
         self.open = open
         _library = State(initialValue: ArtifactsLibraryStore(client: client))
+        _documentSearch = State(initialValue: DocumentSearchStore(client: client))
     }
 
     private struct RefreshKey: Hashable {
@@ -54,6 +56,23 @@ struct ArtifactsScreen: View {
     }
 
     private var scopedNames: [String] { activeInstance.map { [$0] } ?? instanceNames }
+    private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var searchesText: Bool { filter != .artifacts && pageChrome != .hidden }
+    private var textQuery: String { searchesText ? trimmedQuery : "" }
+    /// The field asks the text search itself: SwiftUI drops an `onChange` that comes twice in one frame, and the last
+    /// letter typed fast was never searched ("Searching…" for good).
+    private var searchField: Binding<String> {
+        Binding(get: { query }, set: { text in
+            query = text
+            documentSearch.update(searchesText ? text : "", instance: activeInstance)
+        })
+    }
+
+    private var textState: DocumentSearchStore.State {
+        guard textQuery.count >= 2 else { return .idle }
+        if documentSearch.state == .unsupported { return .unsupported }
+        return documentSearch.query == textQuery && documentSearch.instance == activeInstance ? documentSearch.state : .searching
+    }
 
     private var inventoryRead: ReadState {
         var read = ReadState()
@@ -77,7 +96,7 @@ struct ArtifactsScreen: View {
         let read = ReadState.all([inventory, library.state(instances: scopedNames, filter: filter)])
         let failures = warningMessages(inventory: inventory)
         VStack(spacing: 0) {
-            if !allItems.isEmpty || filter != .all || activeInstance != nil {
+            if !allItems.isEmpty || filter != .all || activeInstance != nil || pageChrome == .bar {
                 filterBar
                 Divider()
             }
@@ -97,11 +116,11 @@ struct ArtifactsScreen: View {
         .pageActions(title: String(localized: "Artifacts")) {
             refreshButton
         }
-        .modifier(ToolbarSearch(active: pageChrome == .window, query: $query))
+        .modifier(ToolbarSearch(active: pageChrome == .window, query: searchField))
         #else
         .navigationTitle("Artifacts")
         .navigationBarTitleDisplayMode(.inline)
-        .uxSearchable(text: $query, prompt: Text("Search artifacts and documents"))
+        .uxSearchable(text: searchField, prompt: Text("Search artifacts and documents"))
         .toolbar {
             if !failures.isEmpty {
                 ToolbarItem(placement: .primaryAction) { refreshButton }
@@ -110,7 +129,19 @@ struct ArtifactsScreen: View {
         #endif
         .onChange(of: ObjectIdentifier(client)) {
             library = ArtifactsLibraryStore(client: client)
+            documentSearch = DocumentSearchStore(client: client)
+            documentSearch.update(textQuery, instance: activeInstance)
         }
+        .onAppear {
+            if query.isEmpty, pageChrome != .hidden, let last = instances.takeDocumentSearchReturn() {
+                query = last.query
+                selectedInstance = last.instance
+                filter = last.filter
+            }
+            documentSearch.update(textQuery, instance: activeInstance)
+        }
+        .onChange(of: [searchesText ? "text" : nil, activeInstance]) { documentSearch.update(textQuery, instance: activeInstance) }
+        .onDisappear { documentSearch.update("") }
         .onChange(of: instanceNames) { _, names in
             library.retainInstances(names)
             if let selectedInstance, names.count <= 1 || !names.contains(selectedInstance) {
@@ -126,6 +157,7 @@ struct ArtifactsScreen: View {
             guard instances.loaded || !names.isEmpty else { return }
             while !Task.isCancelled {
                 await library.refresh(instances: names)
+                await documentSearch.refresh()
                 do { try await Task.sleep(for: .seconds(30)) } catch { break }
             }
         }
@@ -142,6 +174,7 @@ struct ArtifactsScreen: View {
     private func refresh() async {
         if !inventoryRead.confirmed { await instances.refresh() }
         await library.refresh(instances: instanceNames)
+        await documentSearch.refresh()
     }
 
     private var filterBar: some View {
@@ -159,7 +192,7 @@ struct ArtifactsScreen: View {
             }
             #if os(macOS)
             if pageChrome == .bar {
-                TextField("Search artifacts and documents", text: $query)
+                TextField("Search artifacts and documents", text: searchField)
                     .textFieldStyle(.roundedBorder)
                     .controlSize(.small)
             }
@@ -237,20 +270,24 @@ struct ArtifactsScreen: View {
 
     @ViewBuilder
     private func content(items: [ArtifactsLibraryItem], pinnedIDs: Set<String>, read: ReadState, libraryEmpty: Bool) -> some View {
-        if read.isPending(hasRows: !items.isEmpty) {
+        let text = textState
+        let showText = text != .idle && text != .unsupported
+        if !showText && read.isPending(hasRows: !items.isEmpty) {
             LoadPending("Loading artifacts…")
-        } else if read.isEmpty(hasRows: !items.isEmpty) {
+        } else if !showText && read.isEmpty(hasRows: !items.isEmpty) {
             if libraryEmpty {
                 emptyState(title: "No artifacts yet", message: "Pages, decks and documents from your instances show here.")
             } else {
                 emptyState(title: "No matches", message: "Try a different filter or search.")
             }
-        } else if items.isEmpty {
+        } else if items.isEmpty && !showText {
             Spacer(minLength: 0)
         } else {
             let showInstance = instanceNames.count > 1
             ScrollView {
-                if read.isUpdating(hasRows: true) {
+                if read.isPending(hasRows: !items.isEmpty) {
+                    LoadPending("Loading artifacts…")
+                } else if read.isUpdating(hasRows: !items.isEmpty) {
                     LoadUpdating()
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -273,6 +310,10 @@ struct ArtifactsScreen: View {
                         }
                     }
                 }
+                if showText {
+                    textResults(text, titlesEmpty: read.isEmpty(hasRows: !items.isEmpty))
+                        .padding(.top, items.isEmpty ? 0 : Design.Space.s20)
+                }
             }
             .contentMargins(.horizontal, Design.Space.gutter)
             .contentMargins(.vertical, Design.Space.s12)
@@ -282,6 +323,104 @@ struct ArtifactsScreen: View {
                 await refresh()
             }
         }
+    }
+
+    @ViewBuilder
+    private func textResults(_ state: DocumentSearchStore.State, titlesEmpty: Bool) -> some View {
+        VStack(alignment: .leading, spacing: Design.Space.s12) {
+            switch state {
+            case .idle, .unsupported: EmptyView()
+            case .searching:
+                Text("Searching…", tableName: "DocumentSearch")
+                    .font(.footnote)
+                    .foregroundStyle(Color.textSecondary)
+                if let previous = documentSearch.previous {
+                    ForEach(previous.results) { searchHit($0) }
+                        .opacity(0.5)
+                        .disabled(true)
+                        .accessibilityHidden(true)
+                }
+            case .tooLong:
+                Text("Search for a shorter text: 200 characters at most.", tableName: "DocumentSearch")
+                    .font(.footnote)
+                    .foregroundStyle(Color.textSecondary)
+            case .failed:
+                Text("Search failed", tableName: "DocumentSearch")
+                    .font(.footnote)
+                    .foregroundStyle(Color.warning)
+                Button {
+                    documentSearch.retry()
+                } label: {
+                    Text("Try Again", tableName: "DocumentSearch")
+                }
+                .buttonStyle(.bordered)
+            case .results(let response):
+                let hits = response.results
+                if !hits.isEmpty || response.skipped > 0 {
+                    Text("In the text", tableName: "DocumentSearch")
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                if hits.isEmpty && titlesEmpty {
+                    emptyState(title: "No matches", message: "Try a different filter or search.")
+                }
+                ForEach(hits) { hit in
+                    searchHit(hit)
+                }
+                if response.total > hits.count {
+                    searchNote(Text("More documents match than are shown. Add a word to narrow the search.", tableName: "DocumentSearch"))
+                }
+                if response.skipped > 0 {
+                    searchNote(Text("Some documents were too large to search or could not be read.", tableName: "DocumentSearch"))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func searchNote(_ text: Text) -> some View {
+        text.font(.footnote).foregroundStyle(Color.textSecondary)
+    }
+
+    private func searchHit(_ hit: DocumentSearchHit) -> some View {
+        let subtitle = librarySubtitle(instance: hit.instance, folder: hit.folder, mtime: hit.mtime)
+        return VStack(alignment: .leading, spacing: Design.Space.s8) {
+            Button { open(hit, at: hit.passages.first) } label: {
+                VStack(alignment: .leading, spacing: Design.Space.s4) {
+                    Text(verbatim: hit.title).font(.headline).foregroundStyle(Color.textPrimary)
+                    Text(verbatim: subtitle).font(.caption).foregroundStyle(Color.textSecondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel(Text(verbatim: "\(hit.title), \(subtitle)"))
+            ForEach(hit.passages.indices, id: \.self) { index in
+                let passage = hit.passages[index]
+                Button { open(hit, at: passage) } label: {
+                    Text(emphasisedPassage(passage))
+                        .font(.body)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(Design.Space.s8)
+                        .background(Color.elevated, in: RoundedRectangle(cornerRadius: Design.Radius.card))
+                }
+                .accessibilityLabel(Text(verbatim: passage.before + passage.match + passage.after))
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func emphasisedPassage(_ passage: DocumentSearchPassage) -> AttributedString {
+        var match = AttributedString(passage.match)
+        match.inlinePresentationIntent = .stronglyEmphasized
+        return AttributedString(passage.before) + match + AttributedString(passage.after)
+    }
+
+    private func open(_ hit: DocumentSearchHit, at passage: DocumentSearchPassage?) {
+        let pin = hit.pin
+        instances.documentSearchLanding = passage.map { DocumentSearchLanding(pinID: pin.id, passage: $0) }
+        instances.documentSearchReturn = .init(query: query, instance: activeInstance, filter: filter)
+        open(pin)
     }
 
     private func emptyState(title: LocalizedStringKey, message: LocalizedStringKey) -> some View {
@@ -313,6 +452,14 @@ struct ArtifactsScreen: View {
     }
 }
 
+private func librarySubtitle(instance: String?, folder: String, mtime: Date) -> String {
+    var parts: [String] = []
+    if let instance { parts.append(instance) }
+    if !folder.isEmpty { parts.append(folder) }
+    parts.append(mtime.formatted(.relative(presentation: .named)))
+    return parts.joined(separator: " · ")
+}
+
 private struct LibraryCard: View {
     let item: ArtifactsLibraryItem
     let client: APIClient
@@ -328,11 +475,7 @@ private struct LibraryCard: View {
     @State private var previewKey: ArtifactThumbnails.Key?
 
     private var subtitle: String {
-        var parts: [String] = []
-        if showInstance { parts.append(item.instance) }
-        if !item.folder.isEmpty { parts.append(item.folder) }
-        parts.append(item.mtime.formatted(.relative(presentation: .named)))
-        return parts.joined(separator: " · ")
+        librarySubtitle(instance: showInstance ? item.instance : nil, folder: item.folder, mtime: item.mtime)
     }
 
     private var titleLines: Int? {

@@ -757,6 +757,8 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   Select a version to read its Markdown. **Changes** shows its diff against the previous version. **Restore this
   version** asks before saving an older version as the current document. If the file changed since you opened the
   version, the restore is refused once: restore again to replace it, or go back to read the latest version.
+  The search index keeps a copy of the shown document text on this Mac in
+  `.supervisor/web/doc-search/index.sqlite3` and can be safely deleted when the server is stopped.
   On the Mac, documents, artifacts and meetings open in **tabs** of the main window; the first tab is always the chat.
   A click on a link, a card or a comment's chip opens a tab, or goes to the one already open on it; ⌘-click opens it
   behind, ⌥-click in a window of its own. A dot marks a tab whose page or comments changed while another was on screen.

@@ -41,6 +41,36 @@ if (!existsSync(new URL('../node_modules/jsdom/package.json', import.meta.url)))
     assert.deepEqual({ ...find.state() }, { query: '', count: 0, index: -1 });
   });
 
+  test('near picks the closest occurrence within matching folded context', t => {
+    const { document, find } = setup(t, '<p>plan WORD&nbsp;done</p><p>word</p>' +
+      '<p>word</p><p>PLAN <strong>word</strong>   done</p>');
+    const near = { before: 'plan ', after: ' done', occurrence: 2 };
+    assert.deepEqual({ ...find.search('word', near) }, { count: 4, index: 3 });
+    document.body.insertAdjacentHTML('afterbegin', '<p>word</p>');
+    assert.deepEqual({ ...find.refresh() }, { count: 5, index: 4 });
+    assert.deepEqual({ ...find.next() }, { count: 5, index: 0 });
+    assert.deepEqual({ ...find.previous() }, { count: 5, index: 4 });
+  });
+
+  test('near falls back to the occurrence when context is missing and clamps to the available matches', t => {
+    const { find } = setup(t, '<p>one One ONE</p>');
+    const near = { before: 'gone ', after: '', occurrence: 1 };
+    assert.deepEqual({ ...find.search('one', near) }, { count: 3, index: 1 });
+    assert.deepEqual({ ...find.search('one', { ...near, occurrence: 99 }) }, { count: 3, index: 2 });
+    assert.deepEqual({ ...find.search('one', { ...near, occurrence: -1 }) }, { count: 3, index: 0 });
+    assert.deepEqual({ ...find.search('oné', near) }, { count: 0, index: -1 });
+    assert.deepEqual({ ...find.search('one') }, { count: 3, index: 0 });
+  });
+
+  test('a passage around a note number or in a code block is the one the server found (#700)', t => {
+    const { find } = setup(t, '<p>Alpha plan<sup class="shaft-footnote-reference">1</sup> today.</p>' +
+      '<p>The plan today stands.</p><pre><code>call foo\nbar()\ncall foo bar()</code></pre>');
+    assert.deepEqual({ ...find.search('plan today', { before: 'Alpha ', after: '.', occurrence: 0 }) },
+      { count: 2, index: 0 });
+    assert.deepEqual({ ...find.search('foo bar', { before: 'call ', after: '()', occurrence: 0 }) },
+      { count: 1, index: 0 });
+  });
+
   test('excluded subtrees contribute no matches', t => {
     const { find } = setup(t, '<main><p>word</p><script>word</script><style>/* word */</style>' +
       '<noscript>word</noscript><template>word</template><svg><style>/* word */</style></svg>' +
