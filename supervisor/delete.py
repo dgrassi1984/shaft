@@ -589,7 +589,6 @@ def delete(name: str, *, keep_archive: bool = True, unsaved: str = "", say=print
     except Busy:
         raise Refused(f"{name} was just taken by a run: shaft kill {name} first") from None
     (SUP_DIR / "locks" / f"{name}.lock").unlink(missing_ok=True)
-    docs._going_lock(name).unlink(missing_ok=True)
     set_paused(name, False, reason="a delete")
     gone = [p for p in own_files(name) if p.exists()] + ([INSTANCES / name] if (INSTANCES / name).exists() else [])
     if gone or mind.exists(name):

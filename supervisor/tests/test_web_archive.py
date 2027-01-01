@@ -92,18 +92,15 @@ class DocumentArchiveTest(ChatRoutesCase):
     def test_delete_control_links_for_documents_folders_or_archive_refusal(self):
         inst = {"name": "wisp", "state": "idle"}
         link = '<a href="/archive/unsaved?instance=wisp">Delete…</a>'
-        with mock.patch.object(archive, "count", return_value=0) as count, \
-                mock.patch.object(archive, "folders", return_value=[]) as folders:
+        with mock.patch.object(archive, "keeps", return_value=False) as keeps:
             body = str(web_actions.instance_buttons(inst, delete=True))
             self.assertIn('data-post="/action/delete"', body)
             self.assertNotIn(link, body)
-            for documents, kept in ((1, []), (0, ["plans"])):
-                count.return_value = documents
-                folders.return_value = kept
-                body = str(web_actions.instance_buttons(inst, delete=True))
-                self.assertIn(link, body)
-                self.assertNotIn('data-post="/action/delete"', body)
-            count.side_effect = archive.Refused("Could not check the archive.")
+            keeps.return_value = True
+            body = str(web_actions.instance_buttons(inst, delete=True))
+            self.assertIn(link, body)
+            self.assertNotIn('data-post="/action/delete"', body)
+            keeps.side_effect = archive.Refused("Could not check the archive.")
             self.assertIn(link, str(web_actions.instance_buttons(inst, delete=True)))
             busy = str(web_actions.instance_buttons({**inst, "state": "in a cycle"}, delete=True))
             self.assertNotIn(link, busy)

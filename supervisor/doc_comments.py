@@ -742,6 +742,7 @@ def delete(name: str, pid: str) -> None:
         tid, thread, post = _find(store, pid)
         _unsent(post)
         thread["posts"].remove(post)
+        store.setdefault("gone", []).append(pid)             # for the archive: absence alone proves nothing
         if not thread["posts"]:
             del store["threads"][tid]
 
@@ -1047,9 +1048,10 @@ def put_back_notices(name: str, notices: list[str]) -> None:
         store["notices"] = list(notices) + store["notices"]
 
 
-def stored(name: str) -> tuple[int, dict[str, dict[str, dict]]] | None:
-    """(The number the next thread gets, every thread just as it is kept, {document: {thread id: thread}}): for the archive. Without the lock: the file is
-    replaced whole. None when there is no file."""
+def stored(name: str) -> tuple[int, dict[str, dict[str, dict]], set[str]] | None:
+    """For the archive: (the number the next thread gets, every thread just as it is kept as {document: {thread id:
+    thread}}, the ids of the deleted posts). Without the lock: the file is replaced whole. None
+    when there is no file."""
     try:
         store = json.loads(_path(name).read_text())
     except FileNotFoundError:
@@ -1059,7 +1061,7 @@ def stored(name: str) -> tuple[int, dict[str, dict[str, dict]]] | None:
     out: dict[str, dict[str, dict]] = {}
     for tid, t in store["threads"].items():
         out.setdefault(t["doc"], {})[tid] = t
-    return store["next"], out
+    return store["next"], out, set(store.get("gone", []))
 
 
 def threads(name: str, doc: str | None = None) -> list[dict]:

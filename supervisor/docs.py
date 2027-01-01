@@ -370,7 +370,7 @@ _going: ContextVar[str] = ContextVar("the instance this thread is deleting", def
 
 
 def _going_lock(name: str) -> Path:
-    return core.SUP_DIR / "locks" / f"docs-{name}.lock"
+    return core.SUP_DIR / "locks" / "docs.going" / name            # no instance has a dot in its name
 
 
 @contextmanager

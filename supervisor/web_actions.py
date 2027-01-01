@@ -313,7 +313,7 @@ def _delete_control(name: str, state: str) -> Html:
     if state not in DELETABLE:
         return delete_button(name, disabled=f"{name} is {state} — kill it first")
     try:
-        kept = archive.count(name) or archive.folders(name)
+        kept = archive.keeps(name)
     except archive.Refused:
         kept = True
     return h('<a href="{url}">Delete…</a>', url=_unsaved_url(name)) if kept else delete_button(name)
