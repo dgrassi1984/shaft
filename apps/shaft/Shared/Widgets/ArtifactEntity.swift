@@ -71,7 +71,7 @@ struct ArtifactQuery: EntityStringQuery {
                 }
                 let missing = choices.compactMap(\.missing).joined(separator: ", ")
                 let shown = choices.filter { !$0.items.isEmpty }
-                if shown.isEmpty, query.isEmpty, !missing.isEmpty { throw ShortcutError("Did not load: \(missing).") }
+                if shown.isEmpty, !missing.isEmpty { throw ShortcutError("Did not load: \(missing).") }
                 // iOS hides a section without rows, so what is missing goes on the first one it shows.
                 return IntentItemCollection(sections: shown.enumerated().map { index, choice in
                     let title = index == 0 && !missing.isEmpty
