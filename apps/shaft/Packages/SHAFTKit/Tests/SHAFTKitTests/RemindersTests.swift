@@ -22,9 +22,29 @@ struct RemindersTests {
         let reminder = try #require(answer.reminders.first)
         #expect(reminder.active && reminder.due && reminder.notifyOperator)
         #expect(reminder.threadId == "web-3f9a1c0d7e2b4a65")
+        #expect(reminder.threadInstance == nil)
+        #expect(reminder.thread?.instance == "wisp")
+        #expect(reminder.thread?.id == reminder.threadId)
+        #expect(!answer.canOpenThread)
         #expect((answer.due, answer.open, answer.enabled) == (1, 1, ["wisp"]))
         #expect(answer.undated.isEmpty)
         #expect(answer.undatedOpen == 0)
+    }
+
+    @Test func anOwnReminderDecodesTheInstanceItsThreadBelongsTo() throws {
+        let json = #"""
+        {"reminders": [{"id":"example","instance":null,"thread_id":"thread-1","thread_instance":"example",
+                       "title":"Check the list","due":false,"status":"open","notify_operator":true,
+                       "created_by":"operator","rev":1}],
+         "due":0,"open":1,"enabled":[],"can_open_thread":true}
+        """#
+        let answer = try SHAFTJSON.decoder().decode(RemindersResponse.self, from: Data(json.utf8))
+        let reminder = try #require(answer.reminders.first)
+        #expect(answer.canOpenThread)
+        #expect(reminder.instance == nil)
+        #expect(reminder.threadInstance == "example")
+        #expect(reminder.thread?.instance == "example")
+        #expect(reminder.thread?.id == "thread-1")
     }
 
     @Test func aPlaceReminderDecodesItsCircleAndWaitsForArrival() throws {
@@ -118,6 +138,97 @@ struct RemindersTests {
     @Test func aRowWithoutAThreadIdDecodesAsNil() throws {
         let reminder = try SHAFTJSON.decoder().decode(Reminder.self, from: Data(Self.row.utf8))
         #expect(reminder.threadId == nil)
+        #expect(reminder.thread == nil)
+    }
+
+    @MainActor
+    @Test(arguments: [false, true])
+    func openingAThreadPostsOnlyTheRequiredInstanceAndAppliesTheRow(own: Bool) async throws {
+        let row = own ? Self.row.replacingOccurrences(of: #""instance": "wisp""#, with: #""instance": null"#) : Self.row
+        let changed = row.replacingOccurrences(of: #""rev": 1"#,
+            with: #""rev": 1, "thread_id": "thread-1", "thread_instance": "wisp""#)
+        let server = StubServer { request in
+            if request.method == "GET" {
+                return .json(200, #"{"reminders":[\#(row)],"due":1,"open":1,"enabled":[],"can_open_thread":true}"#)
+            }
+            return .json(200, #"{"reminder":\#(changed),"opened":true}"#)
+        }
+        let store = RemindersStore(client: server.client)
+        await store.refresh()
+        #expect(store.canOpenThread)
+        let reminder = try #require(store.reminders.first)
+        let opened = try #require(await store.openThread(reminder, instance: own ? "wisp" : nil))
+        #expect(store.reminders == [opened])
+        #expect(opened.thread?.id == "thread-1")
+        #expect(opened.thread?.instance == "wisp")
+        #expect(server.requests.map(\.method) == ["GET", "POST"])
+        let request = try #require(server.requests.last)
+        #expect(request.path == "/app/v1/reminders/\(reminder.id)/thread")
+        #expect(request.json as? [String: String] == (own ? ["instance": "wisp"] : [:]))
+    }
+
+    @MainActor
+    @Test func openingARefusedThreadRefreshesAndKeepsTheRefusal() async throws {
+        let server = StubServer { request in
+            if request.method == "POST" {
+                return .json(409, #"{"error":{"code":"refused","message":"Choose an available instance."}}"#)
+            }
+            return .json(200, #"{"reminders":[\#(Self.row)],"due":1,"open":1,"enabled":[]}"#)
+        }
+        let store = RemindersStore(client: server.client)
+        await store.refresh()
+        let reminder = try #require(store.reminders.first)
+        #expect(await store.openThread(reminder) == nil)
+        #expect(server.requests.map(\.method) == ["GET", "POST", "GET"])
+        #expect(store.error == .server(status: 409, error: ServerError(code: "refused", message: "Choose an available instance.")))
+        #expect(store.reminders == [reminder])
+        #expect(store.working.isEmpty)
+    }
+
+    @MainActor
+    @Test func theDemoReusesAnOpenReminderThreadAndReplacesItAfterEnding() async throws {
+        struct Reply: Decodable {
+            let reminder: Reminder
+            let opened: Bool
+        }
+        let run = DemoServer.start(replyNow: { Date() })
+        defer { DemoServer.finish(run.id) }
+        let client = APIClient(credential: .init(baseURL: DemoServer.baseURL, device: "demo", secret: "demo",
+                                                 name: "demo", login: "demo"), session: run.session)
+        let store = RemindersStore(client: client)
+        await store.refresh()
+        #expect(store.canOpenThread)
+        let own = try #require(store.reminders.first { $0.instance == nil })
+        #expect(own.thread == nil)
+        await #expect(throws: APIError.server(status: 400,
+                                             error: ServerError(code: "bad_request", message: "Choose an instance for this reminder."))) {
+            _ = try await client.reminderThread(own.id)
+        }
+        let path = "/app/v1/reminders/\(own.id)/thread"
+        let body = ["instance": "wisp"]
+        let before = try await client.threads("wisp")
+        let first: Reply = try await client.post(path, json: body)
+        let second: Reply = try await client.post(path, json: body)
+        let thread = try #require(first.reminder.thread)
+        #expect(first.opened && !second.opened)
+        #expect(second.reminder == first.reminder)
+        #expect(thread.instance == "wisp")
+        let after = try await client.threads(thread.instance)
+        #expect(after.threads.count == before.threads.count + 1)
+        #expect(after.threads.first { $0.id == thread.id }?.kind == .reminder)
+        if case .value(let feed, _) = try await client.feed(thread.instance, cid: thread.id) {
+            #expect(feed.items.isEmpty)
+        } else {
+            Issue.record("Expected a full reminder thread feed")
+        }
+        await store.refresh()
+        #expect(store.reminders.first { $0.id == own.id } == first.reminder)
+        _ = try await client.end(thread.instance, cid: thread.id)
+        await store.refresh()
+        #expect(store.reminders.first { $0.id == own.id }?.thread == nil)
+        let replacement: Reply = try await client.post(path, json: body)
+        #expect(replacement.opened)
+        #expect(replacement.reminder.thread?.id != thread.id)
     }
 
     @Test func theSidebarRowShowsWhenSomeInstanceMaySetRemindersOrOneIsKept() throws {

@@ -18,6 +18,7 @@ public struct Reminder: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var instance: String?
     /// The reminder's open thread, if it has one.
     public var threadId: String?
+    public var threadInstance: String? = nil
     public var title: String
     public var body: String?
     public var dueAt: Date?
@@ -45,6 +46,10 @@ public struct Reminder: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var groupBy: String? = nil
 
     public var active: Bool { status == "open" || status == "snoozed" }
+    public var thread: (instance: String, id: String)? {
+        guard let instance = threadInstance ?? instance, let threadId else { return nil }
+        return (instance, threadId)
+    }
     /// A place reminder still waiting for him: no time to snooze yet.
     public var waitingForArrival: Bool { place != nil && arrivedAt == nil }
     public var waitingForCar: Bool { moment == .car && dueAt == nil }
@@ -108,9 +113,10 @@ public struct RemindersResponse: Codable, Sendable, Equatable {
     /// The instances that may set reminders (Access → Reminders).
     public var enabled: [String]
     public var groups: [String: [WorkGroupRef]]
+    public var canOpenThread: Bool
 
     private enum CodingKeys: String, CodingKey {
-        case reminders, undated, due, open, undatedOpen, kept, enabled, groups
+        case reminders, undated, due, open, undatedOpen, kept, enabled, groups, canOpenThread
     }
 
     public init(from decoder: Decoder) throws {
@@ -123,6 +129,7 @@ public struct RemindersResponse: Codable, Sendable, Equatable {
         kept = try fields.decodeIfPresent(Int.self, forKey: .kept)
         enabled = try fields.decode([String].self, forKey: .enabled)
         groups = try fields.decodeIfPresent([String: [WorkGroupRef]].self, forKey: .groups) ?? [:]
+        canOpenThread = try fields.decodeIfPresent(Bool.self, forKey: .canOpenThread) ?? false
     }
 }
 
@@ -233,6 +240,12 @@ extension APIClient {
         let answer: ReminderResponse = try await post("/app/v1/reminders/\(id)/\(act.rawValue)", json: action)
         return answer.reminder
     }
+
+    public func reminderThread(_ id: String, instance: String? = nil) async throws -> Reminder {
+        let body = instance.map { ["instance": $0] } ?? [:]
+        let answer: ReminderResponse = try await post("/app/v1/reminders/\(id)/thread", json: body)
+        return answer.reminder
+    }
 }
 
 /// The Reminders screen's list: loaded on open and polled while shown; actions answer with the changed row, applied
@@ -243,6 +256,7 @@ public final class RemindersStore {
     public private(set) var reminders: [Reminder] = []
     public private(set) var enabled: [String] = []
     public private(set) var groups: [String: [WorkGroupRef]] = [:]
+    public private(set) var canOpenThread = false
     public private(set) var loaded = false
     public private(set) var listRead = ReadState()
     public var error: APIError?
@@ -267,6 +281,7 @@ public final class RemindersStore {
             reminders = (value.reminders + value.undated).sorted(by: Self.precedes)
             enabled = value.enabled
             groups = value.groups
+            canOpenThread = value.canOpenThread
             etag = tag
             loaded = true
         }
@@ -283,6 +298,7 @@ public final class RemindersStore {
                 reminders = (answer.reminders + answer.undated).sorted(by: Self.precedes)
                 enabled = answer.enabled
                 groups = answer.groups
+                canOpenThread = answer.canOpenThread
                 self.etag = etag
             }
             loaded = true
@@ -305,21 +321,28 @@ public final class RemindersStore {
         await send(reminder, .snooze, ReminderAction(expectRev: reminder.rev, until: until, firedFor: firedFor))
     }
 
+    public func openThread(_ reminder: Reminder, instance: String? = nil) async -> Reminder? {
+        await send(reminder) { try await client.reminderThread(reminder.id, instance: instance) }
+    }
+
     private func send(_ reminder: Reminder, _ act: ReminderAction.Act, _ action: ReminderAction) async -> Bool {
-        guard !working.contains(reminder.id) else { return false }
-        working.insert(reminder.id)
+        await send(reminder) { try await client.reminder(reminder.id, act, action) } != nil
+    }
+
+    private func send(_ reminder: Reminder, request: () async throws -> Reminder) async -> Reminder? {
+        guard working.insert(reminder.id).inserted else { return nil }
         defer { working.remove(reminder.id) }
         do {
-            let changed = try await client.reminder(reminder.id, act, action)
+            let changed = try await request()
             apply(changed)
             error = nil
-            return true
+            return changed
         } catch {
             let refused = APIError.from(error)
             etag = nil
             await refresh()
             if let refused { self.error = refused }   // after the refresh, which clears it: the reason stays shown
-            return false
+            return nil
         }
     }
 

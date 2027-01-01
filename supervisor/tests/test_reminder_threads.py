@@ -2,6 +2,7 @@
 import multiprocessing
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -49,6 +50,130 @@ class ReminderThreadsTest(unittest.TestCase):
         reminders.snooze(rid, by="operator", until=later.isoformat())
         self.fire_and_pass(later)
         return later
+
+    def test_open_for_creates_one_empty_thread_and_later_firing_uses_it(self):
+        rid = reminders.create(NAME, "Review the checklist", None, by="operator")["id"]
+        row, opened = reminder_threads.open_for(rid)
+        self.assertTrue(opened)
+        chat, = web_chat.threads(NAME)
+        cid = chat["id"]
+        self.assertEqual((row["thread_instance"], row["thread_id"]), (NAME, cid))
+        self.assertTrue(web_chat.empty(NAME, chat))
+        self.assertEqual(list((self.root / "inbox").glob("*")), [])
+        self.assertEqual(messages.history(), [])
+        self.wake.assert_not_called()
+        self.push.assert_not_called()
+        self.assertEqual(reminder_threads.open_for(rid), (row, False))
+        self.snooze(rid)
+        self.assertEqual([m["thread"] for m in messages.history()], [cid])
+        self.assertEqual([c["id"] for c in web_chat.threads(NAME)], [cid])
+
+    def test_open_for_replaces_archived_or_missing_chat(self):
+        rid = self.make()["id"]
+        row, _ = reminder_threads.open_for(rid)
+        web_chat.end(row["thread_id"])
+        fresh, opened = reminder_threads.open_for(rid)
+        self.assertTrue(opened)
+        self.assertNotEqual(fresh["thread_id"], row["thread_id"])
+        (web_chat._dir() / f"{fresh['thread_id']}.json").unlink()
+        replacement, opened = reminder_threads.open_for(rid)
+        self.assertTrue(opened)
+        self.assertNotEqual(replacement["thread_id"], fresh["thread_id"])
+
+    def test_reopened_thread_is_kept_and_used_for_the_next_firing(self):
+        rid, cid = self.opened()
+        reminders.finish(rid, "done", by="operator")
+        close_at = DUE + timedelta(hours=reminder_threads.KEEP_H)
+        reminder_threads.run_pass(close_at)
+        web_chat.reopen(NAME, cid)
+        self.assertEqual(reminder_threads.thread_id(NAME, rid), cid)
+        self.assertEqual(reminder_threads.open_for(rid), (reminders.get(rid), False))
+        reminder_threads.run_pass(close_at + reminder_threads.FORGET_AFTER)
+        self.assertEqual(reminders.get(rid)["thread_id"], cid)
+        self.assertEqual(web_chat.load(cid)["state"], "idle")
+        reminders.reopen(rid, by="operator")
+        self.snooze(rid)
+        self.assertEqual([m["thread"] for m in messages.history()], [cid, cid])
+
+    def test_own_reminder_needs_an_instance_and_concurrent_choices_share_one_thread(self):
+        rid = self.make(None)["id"]
+        self.assertIsNone(reminders.get(rid)["thread_instance"])
+        with self.assertRaises(reminders.Refused):
+            reminder_threads.open_for(rid)
+        other = "another"
+        (self.root.parent / other / "shaft").mkdir(parents=True)
+        for choices in ((NAME, NAME), (NAME, other)):
+            with self.subTest(choices=choices):
+                rid = self.make(None)["id"]
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    first, second = pool.map(lambda name: reminder_threads.open_for(rid, name), choices)
+                self.assertEqual(sorted([first[1], second[1]]), [False, True])
+                self.assertEqual(first[0], second[0])
+                row = reminders.get(rid)
+                self.assertEqual(row, first[0])
+                self.assertIsNone(row["instance"])
+                self.assertIn(row["thread_instance"], choices)
+                self.assertEqual(reminder_threads.thread_id(None, rid), row["thread_id"])
+                self.assertFalse(any(r["id"] == rid for r in reminders.listing(row["thread_instance"])))
+        self.assertEqual(sum(len(web_chat.threads(name)) for name in (NAME, other)), 2)
+
+    def test_finished_reminder_thread_stays_open_for_keep_hours_after_opening(self):
+        rid = self.make()["id"]
+        reminders.finish(rid, "done", by="operator")
+        keep = timedelta(hours=reminder_threads.KEEP_H)
+        opened_at = NOW + keep + TEN_MIN
+        self.clock.return_value = opened_at
+        row, _ = reminder_threads.open_for(rid)
+        cid = row["thread_id"]
+        reminder_threads.run_pass(opened_at + keep - timedelta(seconds=1))
+        self.assertEqual(web_chat.load(cid)["state"], "idle")
+        reminder_threads.run_pass(opened_at + keep)
+        self.assertEqual(web_chat.load(cid)["state"], "ended")
+
+    def test_reply_context_uses_current_reminder_only_in_its_thread(self):
+        rid = reminders.create(None, "Review the checklist", None, by="operator", body="Read the draft.")["id"]
+        row, _ = reminder_threads.open_for(rid, NAME)
+        chat = web_chat.load(row["thread_id"])
+        reminders.update(rid, by="operator", title="Review the new checklist", due_at=DUE.isoformat())
+        reminders.finish(rid, "done", by="operator")
+        notes = [m["content"] for m in web_chat._api_messages(chat)
+                 if m["role"] == "system" and f"This thread is about the reminder {rid}" in m["content"]]
+        note, = notes
+        for part in ("«Review the new checklist»", "Read the draft.", "Status: done", DUE.isoformat(),
+                     "the operator's own reminder", "Read what the operator writes here in that light"):
+            self.assertIn(part, note)
+        other = web_chat.new_thread(NAME, "", "Other topic")
+        self.assertNotIn(rid, str(web_chat._api_messages(other)))
+        with reminders._store(True) as rows:
+            del rows[rid]
+        self.assertNotIn(rid, str(web_chat._api_messages(chat)))
+
+    def test_reply_context_hides_place_and_observation_when_location_is_off(self):
+        place = reminders.place(1, 2, label="Example library")
+        rid = reminders.create(NAME, "Pick up the book", None, by="operator", at_place=place)["id"]
+        row, _ = reminder_threads.open_for(rid)
+        chat = web_chat.load(row["thread_id"])
+        self.assertIn("hidden by the location setting", str(web_chat._api_messages(chat)))
+        self.assertNotIn("Example library", str(web_chat._api_messages(chat)))
+        core.set_location_enabled(NAME, True)
+        self.assertIn("arrival at Example library", str(web_chat._api_messages(chat)))
+        with reminders._store(True) as rows:
+            rows[rid].update(arrived_at=(NOW - TEN_MIN).isoformat(), due_at=NOW.isoformat())
+        core.set_location_enabled(NAME, False)
+        note = str(web_chat._api_messages(chat))
+        self.assertIn("the moment already occurred", note)
+        for private in ("Example library", NOW.isoformat(), (NOW - TEN_MIN).isoformat()):
+            self.assertNotIn(private, note)
+
+    def test_reply_context_in_a_fired_thread_is_omitted_if_store_is_unreadable(self):
+        rid, cid = self.opened()
+        chat = web_chat.load(cid)
+        context = f"This thread is about the reminder {rid}"
+        self.assertIn(context, str(web_chat._api_messages(chat)))
+        with mock.patch.object(reminders, "_store", side_effect=RuntimeError("unreadable")), \
+                mock.patch.object(web_chat, "log") as log:
+            self.assertNotIn(context, str(web_chat._api_messages(chat)))
+        self.assertTrue(any("reminder thread context not given" in call.args[0] for call in log.call_args_list))
 
     def test_undated_reminder_reopens_without_a_date_and_fires_only_once_snoozed(self):
         row = reminders.create(NAME, "Review the checklist", None, by="operator")

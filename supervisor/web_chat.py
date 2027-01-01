@@ -1662,6 +1662,38 @@ def _group_note(chat: dict) -> str:
         return ""
 
 
+def _reminder_thread_note(chat: dict) -> str:
+    from . import core, reminder_threads, reminders
+
+    name = chat["instance"]
+    if not (rid := reminder_threads._reminder_id(name, chat["id"])):
+        return ""
+    try:
+        with reminders._store() as rows:
+            row = rows.get(rid)
+        if not row or row["instance"] not in (None, name):
+            return ""
+        at = reminders.fire_at(row)
+        when = f"fire time {at}" if at else "no date"
+        if moment := reminders._moment(row):
+            if core.location_enabled(name):
+                event = {"arrive": "arrival at", "leave": "departure from", "car": "getting in the car"}[moment]
+                if moment != "car":
+                    event += f" {row['place']['label']}"
+                when = f"{event}, {when}" if at else event
+            elif not row.get("arrived_at"):
+                when = "waits for a place or event hidden by the location setting"
+            elif not (at and row["status"] in reminders.ACTIVE and reminders._parse(at) > reminders._now()):
+                when = "the moment already occurred"
+        owner = "This is the operator's own reminder." if row["instance"] is None else "This reminder is assigned to you."
+        body = f"\n{row['body']}" if row.get("body") else ""
+        return (f"This thread is about the reminder {rid} «{row['title']}».{body}\n"
+                f"Status: {row['status']}. Timing: {when}. {owner} Read what the operator writes here in that light.")
+    except Exception as e:
+        log(f"{name}: reminder thread context not given to the reply ({type(e).__name__}: {e})")
+        return ""
+
+
 def _reminder_note(chat: dict) -> str:
     """Recent active firings for this instance, with their recorded notification results."""
     from . import reminders
@@ -1728,6 +1760,8 @@ def _api_messages(chat: dict, voiced: bool | None = None) -> list[dict]:
                     + "The operator's comments on it are sent here. Do the work on that artifact here."}]
     if context := _group_note(chat):
         prefix += [{"role": "system", "content": context}]
+    if reminder_thread := _reminder_thread_note(chat):
+        prefix += [{"role": "system", "content": reminder_thread}]
     if reminder := _reminder_note(chat):
         prefix += [{"role": "system", "content": reminder}]
     if pinned := _pinned_note(chat):

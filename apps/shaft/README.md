@@ -117,6 +117,9 @@ and **Undo** in Speakers or **Undo Leave Unnamed** in the meeting's menu shows t
 Undoing brings the meeting back to that section for naming only if it became ready in the last 7 days.
 A meeting without an account remains waiting to be filed.
 The Work badge counts items instances are waiting on the operator for. Due reminders appear in Reminders.
+Use **Open Thread** to go to a reminder's open conversation. On servers that support it, **New Thread** opens
+an empty conversation without sending a message. For the operator's own reminder, the app uses the only available
+instance or asks which instance to use if several are available.
 When ready, **Copy Transcript** copies the full Markdown transcript and **Download Transcript…** saves a plain-text transcript (`.txt`). See [Meetings](../../docs/meetings.md).
 
 ## Mac permissions

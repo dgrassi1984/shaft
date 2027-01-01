@@ -32,6 +32,32 @@ class ThreadsAppTest(AppTest):
         model = self.from_model if cid == "from" else web_chat.feed("wisp", cid)
         return self.get("/app/v1/chat/wisp/seen", method="POST", data={"cid": cid, "version": model["version"]})
 
+    def test_open_reminder_thread_route(self):
+        path = "/app/v1/reminders"
+        self.assertIs(self.get(path)["can_open_thread"], True)
+        own = self.get(path, method="POST", data={"title": "Review"})["reminder"]
+        thread = f"{path}/{own['id']}/thread"
+        for data in ({}, {"instance": None}, {"instance": 5}, {"instance": "../wisp"}, {"instance": "missing"}):
+            with self.subTest(data=data):
+                self.error(self.api(thread, "POST", data), 400, "bad_request")
+        self.error(self.api(f"{path}/r-20261103-00000000/thread", "POST", {}), 409, "refused")
+        with mock.patch.object(web_chat, "new_thread", side_effect=web_chat.Refused("no thread")):
+            self.error(self.api(thread, "POST", {"instance": "wisp"}), 409, "refused")
+        first = self.get(thread, method="POST", data={"instance": "wisp"})
+        self.assertTrue(first["opened"])
+        row = first["reminder"]
+        self.assertIsNone(row["instance"])
+        self.assertEqual(row["thread_instance"], "wisp")
+        self.assertTrue(web_chat.empty("wisp", web_chat.load(row["thread_id"])))
+        self.assertEqual((row["group"], row["group_by"]), (None, None))
+        self.assertEqual(self.get(thread, method="POST", data={"instance": "wisp"}),
+                         {"reminder": row, "opened": False})
+        assigned = self.get(path, method="POST", data={"title": "Check", "instance": "wisp"})["reminder"]
+        thread = f"{path}/{assigned['id']}/thread"
+        with mock.patch.object(web, "_names", return_value=["wisp", "another"]):
+            self.error(self.api(thread, "POST", {"instance": "another"}), 409, "refused")
+        self.assertTrue(self.get(thread, method="POST", data={})["opened"])
+
     def test_threads_and_rail_include_each_open_thread_and_from(self):
         self.chat([], state="ended", cid="web-ended")
         got = self.get("/app/v1/threads/wisp")

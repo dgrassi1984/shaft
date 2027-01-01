@@ -1103,12 +1103,17 @@ An instance that is paused reads the note after it resumes. If thread delivery f
 delivery unclaimed for ten minutes, SHAFT sends an inbox note. The push is independent of this delivery.
 Older reminders can retain their opt-out from operator notifications.
 
+In the native apps, choose **New Thread** to open an empty thread about a reminder. For a reminder of their own,
+the operator chooses the instance they want to talk to. SHAFT sends nothing and starts no reply. When the operator
+writes in the thread, the instance sees the reminder as it stands then.
+
 The web server checks for due reminders at most every `SHAFT_REMINDER_THREADS_EVERY_S` seconds (30 by default),
 waking sooner for the next known fire time. A snoozed
 reminder uses the same open thread when it fires again. If the thread is archived, the next firing opens a new one.
-After a reminder is done or cancelled, SHAFT leaves the thread open for `SHAFT_REMINDER_THREADS_KEEP_H` hours
-(12 by default). It then archives the thread if it is idle, unpinned, and has no queued messages; a thread the operator
-wrote in also waits until it has been quiet for those hours. Archived threads stay in Archive (and Archived threads on
+SHAFT leaves the thread open for `SHAFT_REMINDER_THREADS_KEEP_H` hours (12 by default) after the reminder is done,
+cancelled, or first found missing. If the thread opened later, the wait starts when it opened. SHAFT then archives
+the thread if it is idle, unpinned, and has no queued messages. If the operator wrote in it, it also waits until
+the thread has been quiet for those hours. Archived threads stay in Archive (and Archived threads on
 the web), where they can be reopened; a reopened thread is not archived on its own again.
 Turning the switch off leaves existing reminders due at their scheduled times.
 

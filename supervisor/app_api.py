@@ -3586,7 +3586,7 @@ def _reminders(req: Request) -> Response:
     # Released apps require dates in every row of "reminders".
     return _etagged(req, {"reminders": [r for r in rows if r["due_at"] is not None][:200],
                           "undated": [r for r in rows if r["due_at"] is None], **reminders.counts(instance),
-                          "enabled": [n for n in web._names() if core.reminders_enabled(n)],
+                          "enabled": [n for n in web._names() if core.reminders_enabled(n)], "can_open_thread": True,
                           "groups": {n: thread_groups.groups(n) for n in web._names()}})
 
 
@@ -3654,6 +3654,24 @@ def _reminder_action(req: Request, rid: str, act: str) -> Response:
         _reminder_refused(e)
     log(f"{_who(req)}: operator {act} reminder {rid}")
     return _json(200, {"reminder": work_groups.reminder_fields([row])[0]})
+
+
+def _reminder_thread(req: Request, rid: str) -> Response:
+    from . import reminder_threads, work_groups
+
+    data = _body(req)
+    instance = data.get("instance")
+    if "instance" in data and (not isinstance(instance, str) or not NAME_RE.fullmatch(instance)
+                               or instance not in web._names()):
+        raise Refusal(400, "bad_request", "instance must be one of your instances.")
+    try:
+        row, opened = reminder_threads.open_for(rid, instance)
+    except reminder_threads.InstanceRequired as e:
+        raise Refusal(400, "bad_request", str(e)) from None
+    except Exception as e:
+        _reminder_refused(e)
+    log(f"{_who(req)}: operator opened thread for reminder {rid} (new={opened})")
+    return _json(200, {"reminder": work_groups.reminder_fields([row])[0], "opened": opened})
 
 
 # -- instance settings and services (§15) -----------------------------------------------------------------------------
@@ -5592,6 +5610,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/receipts/{N}", {"POST": _receipts}),
     (r"/approvals/(?P<pid>[0-9a-f]{32})/(?P<act>approve|decline|overreach)", {"POST": _approval_action}),
     (r"/reminders", {"GET": _reminders, "POST": _create_reminder}),
+    (rf"/reminders/{RID}/thread", {"POST": _reminder_thread}),
     (rf"/reminders/{RID}/(?P<act>complete|cancel|reopen|snooze|update)", {"POST": _reminder_action}),
     (r"/setup/instance", {"POST": _setup_instance}),
     (r"/setup/drives", {"GET": _setup_drives}),

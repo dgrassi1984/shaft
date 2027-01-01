@@ -189,6 +189,16 @@ class WebRemindersTest(test_web.WebTest):
             chat, = web_chat.threads("example")
             self.assertIn(f'<a href="/i/example/chat?id={chat["id"]}">Open thread</a>', self.get("/fragment/reminders"))
 
+    def test_own_reminder_page_links_to_the_chosen_instance_thread(self):
+        agents = self.sup / "agents"
+        (agents / "example" / "shaft").mkdir(parents=True)
+        with mock.patch.object(core, "INSTANCES", agents), mock.patch.object(web_chat, "SUP_DIR", self.sup):
+            row = self.make("Check the draft")
+            row, _ = reminder_threads.open_for(row["id"], "example")
+            self.assertIsNone(row["instance"])
+            self.assertIn(f'<a href="/i/example/chat?id={row["thread_id"]}">Open thread</a>',
+                          self.get("/fragment/reminders"))
+
     def test_reminders_page_links_plain_web_addresses(self):
         row = self.make("Event https://example.com/title",
                         body='<b>Details</b>\nhttps://example.com/event"onmouseover="alert(1)\njavascript:alert(1)')
