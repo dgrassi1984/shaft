@@ -182,7 +182,7 @@ public enum VoiceInput: Sendable, Equatable {
     /// device): it is followed and spoken as yours is. Begun while you talk, it is held and said after (`arrived`).
     case replyExpected(at: TimeInterval)
     /// The answer to a card is on its way to the server, which may take a while to act on it; false: it has answered, or
-    /// failed. Meanwhile Talk does not close by itself.
+    /// failed. Meanwhile, for a few minutes at most, Talk does not close by itself.
     case cardSending(Bool, at: TimeInterval)
     /// A result for this conversation that no reply followed here carries: said once, in the next silence. `id` names
     /// it (a reply's or a message's): one already followed, or given before, is not said again.

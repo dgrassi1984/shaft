@@ -465,15 +465,80 @@ struct VoiceTurnTests {
         #expect(turn.handle(tick(260.2)).contains(.state(.speaking)))
     }
 
-    /// Given as a result first, then followed as a stream: said once, whichever comes to speak it.
-    @Test(arguments: [false, true])
-    func aResultWhoseStreamComesLaterIsSaidOnce(alreadySaid: Bool) {
+    /// Given as a result first, then followed as a stream: said once, and not lost when you are talking as it comes.
+    @Test(arguments: [false, true], [false, true])
+    func aResultWhoseStreamComesLaterIsSaidOnce(alreadySaid: Bool, talking: Bool) {
         var turn = makeTurn()
-        var lines = said(turn.run(.start(at: 0), .arrived(id: r1, text: "It fits.", at: 1)))
-        if alreadySaid { lines += said(turn.run(tick(1.1), started(1, 1.2), finished(1, 2))) }
-        lines += said(turn.run(draft("It fits.", 2.1), stepEnd(answer: true, 2.2), answer("It fits.", 2.2), end(nil, 2.3)))
-        lines += said(turn.run(started(alreadySaid ? 2 : 1, 2.4), finished(alreadySaid ? 2 : 1, 3), tick(4), tick(9)))
-        #expect(lines == ["It fits."])
+        _ = turn.handle(.start(at: 0))
+        var lines: [String] = [], spoken = 0
+        func play(_ actions: [VoiceAction], _ at: TimeInterval) {
+            lines += said(actions)
+            while spoken < lines.count {
+                spoken += 1
+                lines += said(turn.run(started(spoken, at), finished(spoken, at + 0.5)))
+            }
+        }
+        if alreadySaid { play(turn.run(.arrived(id: r1, text: "It fits.", at: 1), tick(1.1)), 1.2) }
+        if talking { play(turn.handle(vol("and the", 2)), 2) }
+        if !alreadySaid { play(turn.handle(.arrived(id: r1, text: "It fits.", at: 2.05)), 2.05) }
+        play(turn.run(draft("It fits.", 2.1), stepEnd(answer: true, 2.2), answer("It fits.", 2.2), end(nil, 2.3)), 2.3)
+        if talking {
+            #expect(lines == (alreadySaid ? ["It fits."] : []))
+            play(turn.run(fin("And the weather?", 3), tick(5)), 5)
+            play(turn.run(draft("Sunny.", 6, r2), stepEnd(answer: true, 6.1, r2), end(nil, 6.2, r2)), 6.3)
+        }
+        play(turn.handle(tick(9)), 9)
+        play(turn.handle(tick(15)), 15)
+        #expect(lines.filter { $0 == "It fits." }.count == 1)
+        #expect(lines.count == (talking ? 2 : 1))
+    }
+
+    /// The word that a card's answer is over can be lost: the microphone does not stay on for ever.
+    @Test func aCardsAnswerThatNeverEndsHoldsTalkForAFewMinutesOnly() {
+        var turn = makeTurn(tuning: VoiceTuning())
+        _ = turn.run(.start(at: 0), .cardSending(true, at: 10))
+        #expect(turn.run(tick(11), tick(300)) == [])
+        #expect(turn.run(tick(311), tick(370)) == [])
+        #expect(turn.handle(tick(371.5)).contains(.state(.speaking)))
+    }
+
+    /// Approved on another device just before the limit: Talk waits for the reply, and not for ever when none comes.
+    @Test(arguments: [false, true])
+    func talkWaitsForTheReplyToACard(closing: Bool) {
+        var turn = makeTurn(tuning: VoiceTuning())
+        _ = turn.run(.start(at: 0), tick(1))
+        if closing { _ = turn.run(tick(61), started(1, 61.1), finished(1, 63), tick(63.1)) } else { _ = turn.handle(tick(60)) }
+        let at: TimeInterval = closing ? 64 : 60.5
+        #expect(turn.run(.replyExpected(at: at), tick(at + 1), tick(at + 10), tick(at + 29)) == [])
+        var answered = turn
+        #expect(said(answered.run(draft("Done.", at + 29.1), stepEnd(answer: true, at + 29.2), end(nil, at + 29.3))) == ["Done."])
+        #expect(turn.run(tick(at + 31), tick(at + 90)) == [])
+        #expect(turn.handle(tick(at + 92)).contains(.state(.speaking)))
+    }
+
+    /// With no silence limit only the goodbye closes Talk: a result, or a card's answer that ends, does not take it back.
+    @Test(arguments: ["result", "sent", "reply"])
+    func aGoodbyeStandsAfterWhatYouDidNotAskFor(what: String) {
+        var turn = goodbyeTurn()
+        _ = turn.handle(.idleLimit(0, at: 5))
+        switch what {
+        case "result": _ = turn.run(.arrived(id: "m", text: "It fits.", at: 6), finished(1, 9), tick(9.1), started(2, 9.2), finished(2, 10))
+        case "sent": _ = turn.run(.cardSending(false, at: 6), finished(1, 9))
+        default: _ = turn.run(.replyExpected(at: 6), finished(1, 9), draft("Done.", 9.1, r2), stepEnd(answer: true, 9.2, r2),
+                              end(nil, 9.3, r2), started(2, 9.4), finished(2, 10))
+        }
+        #expect(turn.state == .listening)
+        #expect(turn.run(tick(10.1), tick(11), tick(12), tick(18)).contains(.hangUp))
+    }
+
+    /// #686: told as said before Talk closes, or it would be notified too.
+    @Test func aResultAfterTheGoodbyeIsToldAsSaidBeforeTalkCloses() {
+        var turn = goodbyeTurn()
+        let actions = turn.run(.arrived(id: "m", text: "It fits.", at: 6), finished(1, 9), tick(9.1), started(2, 9.2),
+                               finished(2, 10), tick(10.1), tick(11), tick(12), tick(18))
+        let told = actions.firstIndex { if case .resultSaid("m", _) = $0 { true } else { false } }
+        let closed = actions.firstIndex(of: .hangUp)
+        #expect(told != nil && closed != nil && told! < closed!)
     }
 
     @Test func speechBeforeTheLimitKeepsTalkOpenAndPlaybackStartsAFreshInterval() {

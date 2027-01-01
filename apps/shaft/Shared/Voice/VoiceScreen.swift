@@ -52,6 +52,7 @@ final class VoiceScreenModel {
     private var requestsFrom: Date?
     private var dismissedPhotoRequests: Set<String> = []
     private var dismissedQuestions: Set<String> = []
+    @ObservationIgnored private let cards = TalkCards()
 
     func followPhotoRequests(in chat: ChatStore) {
         guard photoRequestChat !== chat else { return }
@@ -60,6 +61,7 @@ final class VoiceScreenModel {
         dismissedPhotoRequests.formUnion(TalkPhotoRequest.shown(in: chat.feed))
         dismissedQuestions.formUnion(chat.feed.map { FeedRows.waitingQuestions($0).compactMap(\.file) } ?? [])
         session?.photoRequestChat = chat
+        cards.follow(chat)
     }
 
     /// The questions asked since Talk opened and still waiting for a tap, oldest first: shown on the iPhone's voice
@@ -72,22 +74,6 @@ final class VoiceScreenModel {
     /// Put aside here: it goes on waiting in the chat.
     func dismissQuestion(_ question: SentItem) {
         if let file = question.file { dismissedQuestions.insert(file) }
-    }
-
-    /// The chat's questions, by file: whether the answer given to each has started a reply.
-    var questionsReplying: [String: Bool] {
-        photoRequestChat.map { $0.questionAnswers.replying(in: $0.feed, main: $0.ref == .from) } ?? [:]
-    }
-
-    /// Those whose answer is being sent.
-    var questionsBeingAnswered: Set<String> {
-        Set(photoRequestChat?.questionAnswers.pending.filter(\.value.sending).keys.map { $0 } ?? [])
-    }
-
-    /// A card answered while Talk is open, by tap here or on another device: the reply it started is spoken.
-    func questionsReplying(from old: [String: Bool], to new: [String: Bool]) {
-        guard new.contains(where: { $0.value && old[$0.key] == false }) else { return }
-        session?.cardAnswered()
     }
 
     var photoRequests: [TalkPhotoRequest] {
@@ -376,11 +362,11 @@ final class VoiceScreenModel {
             return
         }
         session = made
-        photoRequestChat?.talking = true
         made.shownInCar = inCar || shownInCar
         made.onHangUp = { [weak self] in Task { await self?.close() } }
         made.setAutoSend(autoSend)                   // switched (in the car) while it started: the session follows
         made.setIdleLimit(idleS)                     // settings may have changed while it started
+        cards.begin(made)
         Self.current = self                          // it holds the audio: it is the conversation open now
         VoiceDebug.current = made
         phase = .running
@@ -408,7 +394,7 @@ final class VoiceScreenModel {
         if let stopping { await stopping.value; return }
         guard let ending = session else { return }
         session = nil
-        photoRequestChat?.talking = false
+        cards.end()
         let key = ObjectIdentifier(ending)
         Self.pendingSessions[key] = ending
         if VoiceDebug.current === ending { VoiceDebug.current = nil }
@@ -527,8 +513,6 @@ struct VoiceScreen: View {
             model.followPhotoRequests(in: chat)
             model.begin()
         }
-        .onChange(of: model.questionsBeingAnswered.isEmpty) { _, none in model.session?.cardSending(!none) }
-        .onChange(of: model.questionsReplying) { old, new in model.questionsReplying(from: old, to: new) }
         // Ended elsewhere (End in CarPlay): the screen goes too.
         .onChange(of: model.closed) { _, closed in if closed { close() } }
         // The screen gone (closed, the chat changed, an earlier chat opened over it): the session ends, unless CarPlay
