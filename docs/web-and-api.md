@@ -27,8 +27,8 @@ sandboxed agent over JSON lines (`talk --json`); pipes and `--plain` get line mo
   (`Conversation: <talk id>`). Live cycles keep showing it while it is open. An instance can close a file in
   `finish_cycle` under `queued`, with the file, an outcome (`answered`, `settled`, `committed` or `dropped`), and
   how. A committed outcome cites an existing open commitment. Delivery into the original conversation using the
-  file's conversation ID closes it automatically if it is the only pending task with that ID (see *Later answers
-  in their thread* below). Queueing
+  file's conversation ID closes it automatically if that conversation had no other task in this cycle when the message was sent
+  (see *Later answers in their thread* below). A correction that comes after the answer opens it again. Queueing
   itself sends nothing to the operator.
 - Shift-Enter in iTerm2 needs
   Settings / Profiles / Keys / General / "Report modifiers using CSI u" (Option-Enter always works).
