@@ -11,6 +11,8 @@ import unicodedata
 from . import core, docs, web_md
 
 _VERSION = 1
+# Taking a text out leaves no trace of it, and costs far more than adding one: past this many, a new index is quicker.
+_MAX_TAKEN = 20
 _lock = threading.Lock()
 _BREAK = re.compile(r"[\n\t]")
 _SPACE = re.compile("[ \u00a0]+")
@@ -23,7 +25,7 @@ _RECORDS = """CREATE TABLE records (
 
 
 class _OldIndex(Exception):
-    pass
+    """The index is to be made again from the documents."""
 
 
 def _log(message):
@@ -115,7 +117,18 @@ def _sync(db, only=""):
             "SELECT id, instance, path, sha, title FROM records WHERE kind='document'"):
         old.setdefault(name, {})[path] = (ident, sha, title)
 
-    mtimes, skipped = {}, 0
+    mtimes, skipped, count = {}, 0, 0
+
+    def taking():
+        nonlocal count
+        count += 1
+        if count > _MAX_TAKEN:
+            raise _OldIndex(f"more than {_MAX_TAKEN} documents gone or changed")
+
+    def drop(ident):
+        taking()
+        _drop(db, ident)
+
     for name in core.instance_names():
         previous = old.pop(name, {})
 
@@ -136,7 +149,7 @@ def _sync(db, only=""):
             if sha == "too-big" or doc["bytes"] > docs.MAX_BYTES:
                 skipped += only in ("", name)      # not logged: every search meets it again
                 if ident is not None:
-                    _drop(db, ident)
+                    drop(ident)
                 continue
             if sha != old_sha:
                 try:
@@ -147,24 +160,26 @@ def _sync(db, only=""):
                 except (Exception, SystemExit) as e:
                     skip(path, e)
                     if ident is not None:
-                        _drop(db, ident)
+                        drop(ident)
                     continue
                 if ident is None:
                     ident = db.execute("INSERT INTO records(instance, kind, path, sha, title, text) "
                                        "VALUES (?, 'document', ?, ?, ?, ?)", (name, path, sha, title, shown)).lastrowid
                 else:
+                    taking()
                     db.execute("UPDATE records SET sha=?, title=?, text=? WHERE id=?", (sha, title, shown, ident))
                     db.execute("DELETE FROM folded WHERE rowid=?", (ident,))
                 db.execute("INSERT INTO folded(rowid, title, body) VALUES (?, ?, ?)", (ident, _fold(title), _fold(shown)))
             elif title != old_title:
+                taking()
                 db.execute("UPDATE records SET title=? WHERE id=?", (title, ident))
                 db.execute("UPDATE folded SET title=? WHERE rowid=?", (_fold(title), ident))
             mtimes[ident] = doc["mtime"]
         for ident, _, _ in previous.values():
-            _drop(db, ident)
+            drop(ident)
     for previous in old.values():
         for ident, _, _ in previous.values():
-            _drop(db, ident)
+            drop(ident)
     return mtimes, skipped
 
 

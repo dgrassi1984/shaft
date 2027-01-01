@@ -221,6 +221,41 @@ class DocSearchTest(unittest.TestCase):
         self.assertEqual(self.search("clover")["total"], 1)
         self.assertEqual((self.sup / "supervisor.log").read_text().count("rebuilding index"), 2)
 
+    def test_many_documents_moved_or_rewritten_make_a_new_index(self):
+        """Taken out one at a time, a renamed folder of 500 held every search for 50 s."""
+        limit = doc_search._MAX_TAKEN
+        folder = self.doc("one/0.md", "clover 0").parent
+        for i in range(1, limit + 1):
+            self.doc(f"one/{i}.md", f"clover {i}")
+        self.search("clover")
+        made = self.index.stat().st_ino
+        log = self.sup / "supervisor.log"
+
+        def change(step, act, rebuilt):
+            before = log.read_text().count("rebuilding index") if log.exists() else 0
+            act()
+            with self.subTest(step=step), mock.patch.object(doc_search, "_drop", wraps=doc_search._drop) as drop:
+                answer = self.search("clover", limit=100)
+                self.assertEqual((answer["total"], answer["skipped"]), (len(list(folder.parent.rglob("*.md"))), 0))
+                self.assertEqual(log.read_text().count("rebuilding index") - before if log.exists() else 0, rebuilt)
+                self.assertLessEqual(drop.call_count, limit)
+            return answer
+
+        def rewrite(files, word):
+            for file in files:
+                file.write_text(f"clover {word}")
+
+        files = sorted(folder.iterdir())
+        change("rewritten, at the limit", lambda: rewrite(files[:limit], "first"), 0)
+        self.assertEqual(self.index.stat().st_ino, made)
+        change("rewritten, past it", lambda: rewrite(files, "second"), 1)
+        self.assertEqual(self.search("first")["total"], 0)
+        answer = change("folder renamed", lambda: folder.rename(folder.with_name("two")), 1)
+        self.assertEqual({r["path"].split("/")[0] for r in answer["results"]}, {"two"})
+        self.doc("kept.md", "clover")
+        self.search("clover")
+        change("folder deleted", lambda: shutil.rmtree(folder.with_name("two")), 1)
+
     def test_an_index_that_lacks_a_table_is_made_again(self):
         """"no such table" is no corruption to SQLite: every later search failed."""
         self.doc("good.md", "clover")
