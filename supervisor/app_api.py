@@ -1592,7 +1592,7 @@ def _finish_answer(n: str, file: str, mid: str, answer: dict, said: str, stored:
     questions.save_answers(stored)
     receipts.note(n, {"file": file}, source, "answer")
     apns.refresh_widgets()
-    return {"said": said, "answer": {**answer, "ts": stamp(answer["ts"])}}
+    return {"said": said, "mid": mid, "answer": {**answer, "ts": stamp(answer["ts"])}}
 
 
 def _answer_question(n: str, login: str, data: dict, *, client: str, source: str = "",
@@ -1603,7 +1603,7 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
         raise Refusal(400, "bad_answer", "mid is required: 1–64 letters, digits, - or _.")
     if not isinstance(cid, str) or not cid:
         raise Refusal(400, "bad_answer", "cid is required: a thread id or from.")
-    if data.get("voice") not in (None, False, True):
+    if data.get("voice") is not None and not isinstance(data["voice"], bool):        # 1 == True, and would be ignored
         raise Refusal(400, "bad_answer", "voice must be true or false.")
     question = _question(n, file)
     with questions.lock():
@@ -1633,7 +1633,7 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
                 return {"said": old["said"], "answer": {**old["answer"], "ts": stamp(old["answer"]["ts"])}}
             raise Refusal(409, "closed", "This request was already answered or closed.")
         if old and (old["mid"] == mid or draft and draft["app"] == "browser"):
-            return {"said": old["said"], "answer": {**old["answer"], "ts": stamp(old["answer"]["ts"])}}
+            return {"said": old["said"], "mid": old["mid"], "answer": {**old["answer"], "ts": stamp(old["answer"]["ts"])}}
         if draft and draft["app"] == "gmail" and draft["state"] == "gone" and draft.get("attempt") \
                 and data.get("picked") in ([0], [1]):
             raise Refusal(409, "not_sent", f"This draft was {mail_card.ended(draft)}.")

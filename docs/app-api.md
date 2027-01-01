@@ -1103,8 +1103,9 @@ paragraphs. A stale proposal closes with `200` and the outcome in `said`. A revo
 `fix` (§1.5). The card stays open after these errors. If Google's response was lost, pressing Apply again
 checks the document before attempting a write.
 
-Returns `200 {said, answer: {picked, other, ts}}` with optional `answer.text` as described above. The same question and `mid` return the original result.
-A different `mid` after an answer returns `409 {error: {code: "answered", message, answer}}`. A question answered or
+Returns `200 {said, mid, answer: {picked, other, ts}}` with optional `answer.text` as described above. The same question and `mid` return the original result.
+A different `mid` after an answer returns `409 {error: {code: "answered", message, answer}}`; for a browser action it returns
+the first answer's result with `200` and that answer's `mid`, so a client can tell that its own tap started nothing. A question answered or
 closed another way (a quoted Reply, Telegram) returns `409 closed`. Send as me can also acknowledge a draft already
 sent in words.
 Invalid answers, including a question without choices, return `400 bad_answer`. An unknown question or a question

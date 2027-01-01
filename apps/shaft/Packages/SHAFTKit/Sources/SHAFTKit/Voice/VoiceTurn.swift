@@ -152,7 +152,8 @@ public struct VoiceTurn: Sendable {
     private var goodbyeHeardAt: TimeInterval?
     /// A reply nobody asked for aloud is on its way (`.replyExpected`): the next one to begin.
     private var expecting = false
-    private var cardSending = false
+    /// Until then Talk does not close by itself: a card's answer, or the reply it starts, is on its way.
+    private var heldUntil: TimeInterval?
     /// Results that wait for a silence to be said, oldest first, and every one ever given (`.arrived`).
     private var arrivals: [(id: String, text: String)] = []
     private var arrived: Set<String> = []
@@ -432,11 +433,13 @@ public struct VoiceTurn: Sendable {
         case .replyExpected(let at):
             lastAt = max(lastAt, at)
             expecting = true
-        case .cardSending(let on, _):
-            cardSending = on
+            heldUntil = at + Self.replyHoldS
+            closing = false
+        case .cardSending(let on, let at):
+            heldUntil = on ? at + Self.cardHoldS : nil
             silentSince = nil                    // you just did something: the silence is counted again
             closing = false
-            goodbye = false
+            if on { goodbye = false }            // not once it is over: a goodbye said meanwhile stands
         case .arrived(let id, let text, _):
             arrive(id, text)
         case .idleLimit(let limit, _):
@@ -1095,10 +1098,9 @@ public struct VoiceTurn: Sendable {
     private mutating func stream(_ event: ChatStreamEvent, at: TimeInterval) {
         if event.reply != reply.id {
             guard !doneReplies.contains(event.reply) else { return }
-            // Given as a result before its stream came: still to be said, the stream says it; said already, not again.
-            if let waiting = arrivals.firstIndex(where: { $0.id == event.reply }) {
-                arrivals.remove(at: waiting)
-            } else if arrived.contains(event.reply) { return }
+            // Given as a result before its stream came: said already, or still to be said, whole, in the next silence.
+            // The stream is not taken for it: you may be talking over it, and it would be lost.
+            guard !arrived.contains(event.reply) else { return }
             newReply(event.reply, at: at)
         }
         guard reply.running else { return }
@@ -1173,8 +1175,9 @@ public struct VoiceTurn: Sendable {
             speakReply(sentences, sources)
         case .end:
             // Not when you are saying something, or added something this reply may not have read.
+            // One you did not ask for aloud does not take back the goodbye said before it.
             goodbye = event.closesTalk == true && event.failure == nil && state != .userTalking && !reply.dropStep
-                && !additionOpen
+                && !additionOpen || goodbye && reply.outside
             finishReply(at: at, failure: event.failure, flush: event.failure == nil)
         }
     }
@@ -1188,7 +1191,8 @@ public struct VoiceTurn: Sendable {
         reply = Reply(id: id)
         reply.outside = expecting
         expecting = false
-        goodbye = false
+        heldUntil = nil
+        if !reply.outside { goodbye = false }
         resetChunker()
         if dropUnseen {
             dropUnseen = false
@@ -1291,7 +1295,6 @@ public struct VoiceTurn: Sendable {
         sources += fresh.sources
         speakReply(sentences, sources, of: next.id)
         guard !queued.isEmpty else { return }              // nothing in it to say
-        goodbye = false
         latencyFrom = nil                                  // it answers no turn
         setState(.speaking)
     }
@@ -1299,8 +1302,12 @@ public struct VoiceTurn: Sendable {
     /// After announcing a close for silence, this long to say something before it closes.
     static let hangUpS: TimeInterval = 4
 
+    /// At most this long an answered card keeps Talk open: the server acting on it, then its reply beginning.
+    static let cardHoldS: TimeInterval = 300
+    static let replyHoldS: TimeInterval = 30
+
     private mutating func hangUpIfSilent(at: TimeInterval) {
-        guard !cardSending else { return }
+        guard !held(at: at) else { silentSince = nil; return }
         guard idleS > 0 else { silentSince = nil; return }
         guard state == .listening, heard.isEmpty, !replyOpen, queued.isEmpty else {
             // What says it is closing is not a sign of life; your words over it are.
@@ -1330,8 +1337,10 @@ public struct VoiceTurn: Sendable {
     /// The conversation closes after this reply: no sound says that it is your turn.
     var isGoodbye: Bool { goodbye }
 
+    private func held(at: TimeInterval) -> Bool { heldUntil.map { at < $0 } ?? false }
+
     private mutating func closeAfterGoodbye(at: TimeInterval) {
-        guard goodbye, !cardSending, state == .listening, heard.isEmpty, !replyOpen, queued.isEmpty else {
+        guard goodbye, !held(at: at), arrivals.isEmpty, state == .listening, heard.isEmpty, !replyOpen, queued.isEmpty else {
             goodbyeHeardAt = nil
             return
         }

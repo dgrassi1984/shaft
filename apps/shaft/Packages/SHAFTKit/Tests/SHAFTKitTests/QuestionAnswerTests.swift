@@ -33,7 +33,10 @@ struct QuestionAnswerTests {
         entry.error = .transport(code: -1, message: "lost")
         #expect(starts(entry) == [true, true])                                      // it got there all the same
         entry.error = .server(status: 409, error: ServerError(code: "answered", message: "Already answered."))
-        #expect(starts(entry) == [false, true])
+        #expect(starts(entry) == [false, false])
+        entry.error = nil
+        entry.elsewhere = true                                                      // told so by a success
+        #expect(starts(entry) == [false, false])
     }
 
     @Test func choicesAnswerAndOpenDecodeWithStampedDates() throws {

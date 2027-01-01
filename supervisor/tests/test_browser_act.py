@@ -494,6 +494,7 @@ class ActTest(ActCase):
             self.answer(request, {"done": True, "url": URL})
             self.assertEqual(first.result(), second.result())
             self.assertIn("done", first.result()["said"])
+            self.assertEqual(second.result()["mid"], "device-one")       # the second device's tap started nothing (#689)
             self.assertIn("Browser action done", deliver.call_args.args[2])
             deliver.assert_called_once()
             self.assertIsNone(self.work(wait=0))
@@ -510,8 +511,9 @@ class ActTest(ActCase):
                 mock.patch.object(web_chat, "send", return_value=(chat, "sent")) as send, \
                 mock.patch.object(reply_links, "record"), mock.patch.object(apns, "refresh_widgets"):
             answer = {"cid": "web-example", "file": "card.md", "picked": [1], "mid": "tap-one"}
-            with self.assertRaises(app_api.Refusal):
-                app_api._answer_question("example", "operator", answer | {"voice": "yes"}, client="one")
+            for wrong in ("yes", 1, 0):                # 1 was accepted, then ignored
+                with self.assertRaises(app_api.Refusal):
+                    app_api._answer_question("example", "operator", answer | {"voice": wrong}, client="one")
             app_api._answer_question("example", "operator", answer | {"voice": True}, client="one")
             app_api._answer_question("example", "operator", answer | {"voice": True, "picked": [0], "mid": "tap-two"},
                                      client="one")
