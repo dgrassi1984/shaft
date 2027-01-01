@@ -612,10 +612,13 @@ struct CalendarProposalContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s4) {
-            Text(AgendaItem.proposal(proposal).timeLabel).font(.caption.monospacedDigit())
-            Text(proposal.headline).font(.subheadline.weight(.semibold)).foregroundStyle(Color.textPrimary)
-            Text(proposal.title)
-            Text("\(proposal.instance) · \(proposal.calendar)").font(.caption)
+            Group {
+                Text(AgendaItem.proposal(proposal).timeLabel).font(.caption.monospacedDigit())
+                Text(proposal.headline).font(.subheadline.weight(.semibold)).foregroundStyle(Color.textPrimary)
+                Text(proposal.title)
+                Text("\(proposal.instance) · \(proposal.calendar)").font(.caption)
+            }
+            .foregroundStyle(Color.textSecondary)
             HStack {
                 Button("Review…") {
                     onTrigger?()
@@ -631,7 +634,6 @@ struct CalendarProposalContent: View {
             }
             .disabled(actions.store.working)
         }
-        .foregroundStyle(Color.textSecondary)
     }
 }
 
