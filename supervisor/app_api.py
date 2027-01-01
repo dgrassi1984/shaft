@@ -1592,7 +1592,7 @@ def _finish_answer(n: str, file: str, mid: str, answer: dict, said: str, stored:
     questions.save_answers(stored)
     receipts.note(n, {"file": file}, source, "answer")
     apns.refresh_widgets()
-    return {"said": said, "answer": {**answer, "ts": stamp(answer["ts"])}}
+    return {"said": said, "mid": mid, "answer": {**answer, "ts": stamp(answer["ts"])}}
 
 
 def _answer_question(n: str, login: str, data: dict, *, client: str, source: str = "",
@@ -1603,6 +1603,8 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
         raise Refusal(400, "bad_answer", "mid is required: 1–64 letters, digits, - or _.")
     if not isinstance(cid, str) or not cid:
         raise Refusal(400, "bad_answer", "cid is required: a thread id or from.")
+    if data.get("voice") is not None and not isinstance(data["voice"], bool):        # 1 == True, and would be ignored
+        raise Refusal(400, "bad_answer", "voice must be true or false.")
     question = _question(n, file)
     with questions.lock():
         stored = dict(questions.answers())
@@ -1631,7 +1633,7 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
                 return {"said": old["said"], "answer": {**old["answer"], "ts": stamp(old["answer"]["ts"])}}
             raise Refusal(409, "closed", "This request was already answered or closed.")
         if old and (old["mid"] == mid or draft and draft["app"] == "browser"):
-            return {"said": old["said"], "answer": {**old["answer"], "ts": stamp(old["answer"]["ts"])}}
+            return {"said": old["said"], "mid": old["mid"], "answer": {**old["answer"], "ts": stamp(old["answer"]["ts"])}}
         if draft and draft["app"] == "gmail" and draft["state"] == "gone" and draft.get("attempt") \
                 and data.get("picked") in ([0], [1]):
             raise Refusal(409, "not_sent", f"This draft was {mail_card.ended(draft)}.")
@@ -1674,12 +1676,15 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
         stored[file] = {"mid": mid, "said": "", "answer": answer}
         questions.save_answers(stored)
         try:
-            # From and ended threads use the next-cycle Reply path specified by the card contract. quoted=False: the
+            # From and ended threads use the next-cycle Reply path specified by the card contract; answered in Talk, From
+            # gets a reply now, as what is said there does (#689). quoted=False: the
             # answer closes its own question only, never another whose text its quote happens to match
-            if cid == "from" or chat.get("state") == "ended" or web_chat.is_from(chat):
+            aloud = data.get("voice") is True
+            if chat and chat.get("state") == "ended" or not aloud and (cid == "from" or web_chat.is_from(chat)):
                 _, said = web_chat.background(n, login, text, [], mid=mid, cid=cid, in_reply_to=file, quoted=False)
             else:
-                _, said = web_chat.send(n, login, text, [], mid=mid, cid=cid, quoted=False, surface=surface)
+                _, said = web_chat.send(n, login, text, [], mid=mid, cid=cid, quoted=False, surface=surface,
+                                        **({"voice": True} if aloud else {}))
         except BaseException as e:
             if isinstance(e, Exception) and draft and draft["app"] == "gmail" and answer["picked"] in ([0], [1]):
                 settled = outbox.get(n, draft["id"])

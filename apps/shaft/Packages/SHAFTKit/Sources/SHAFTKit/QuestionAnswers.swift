@@ -51,6 +51,8 @@ public struct ChoiceAnswerRequest: Codable, Sendable, Equatable {
     public let text: String?
     public let mail: MailEdit?
     public var surface: MessageSurface? = nil
+    /// Given while the operator talks with the instance: what it replies is heard. Sent only when true.
+    public var voice: Bool? = nil
 
     public init(cid: String, file: String, picked: [Int], other: String?, text: String? = nil, mail: MailEdit? = nil,
                 mid: String = OutgoingMessage.newMid()) {
@@ -67,6 +69,8 @@ public struct ChoiceAnswerRequest: Codable, Sendable, Equatable {
 public struct ChoiceAnswerResponse: Codable, Sendable, Equatable {
     public var said: String
     public var answer: ChoiceAnswer
+    /// The `mid` of the answer that was taken: not this request's when another device's came first.
+    public var mid: String? = nil
 }
 
 /// Ordinary submissions freeze their request for Retry. Message drafts can be edited and sent again after a failure.
@@ -80,6 +84,8 @@ public final class QuestionAnswers {
         public var answer: ChoiceAnswer?
         public internal(set) var said: String?
         var isDraft = false
+        /// Another device's answer came first: this one started nothing.
+        var elsewhere = false
     }
 
     public private(set) var pending: [String: Pending] = [:]
@@ -188,12 +194,14 @@ public final class QuestionAnswers {
     }
 
     public func send(file: String, cid: String, picked: [Int], other: String?,
-                     text: String? = nil, mail: MailEdit? = nil, isDraft: Bool = false, instance: String, client: APIClient) async {
+                     text: String? = nil, mail: MailEdit? = nil, isDraft: Bool = false, voice: Bool = false, instance: String,
+                     client: APIClient) async {
         let draft = isDraft || text != nil || mail != nil
         if let entry = pending[file] {
             guard draft, entry.isDraft, !entry.sending, entry.answer == nil else { return }
         }
-        let body = ChoiceAnswerRequest(cid: cid, file: file, picked: picked, other: other, text: text, mail: mail)
+        var body = ChoiceAnswerRequest(cid: cid, file: file, picked: picked, other: other, text: text, mail: mail)
+        if voice { body.voice = true }
         pending[file] = Pending(request: body, sending: true, isDraft: draft)
         await attempt(file: file, instance: instance, client: client)
     }
@@ -238,6 +246,7 @@ public final class QuestionAnswers {
         do {
             let response = try await client.answer(instance, entry.request)
             pending[file]?.said = response.said
+            pending[file]?.elsewhere = response.mid.map { $0 != entry.request.mid } ?? false
             receiveAnswer(file: file, answer: response.answer)
         } catch {
             // An ambiguous cancellation can have reached the server, so preserve the request for manual Retry too.
@@ -248,6 +257,48 @@ public final class QuestionAnswers {
             }
         }
         pending[file]?.sending = false
+    }
+}
+
+public extension SentItem {
+    /// A question answered by picking: an approval ("Do it", "Don't") or any other choice. A draft, a document change
+    /// and a request for a file have cards of their own.
+    var isPlainQuestion: Bool {
+        kind == "question" && choices != nil && draft == nil && mailDraft == nil && docEdit == nil && fileRequest == nil
+    }
+}
+
+public extension QuestionAnswers {
+    /// Every question of the feed answered by a tap, by file: whether its answer has started a reply to follow. A file it
+    /// asked for is not here: Talk sends that itself.
+    func replying(in feed: Feed?, main: Bool) -> [String: Bool] {
+        (feed?.content?.items ?? []).reduce(into: [:]) { found, item in
+            guard case .sent(let question) = item, question.kind == "question", question.choices != nil,
+                  question.fileRequest == nil, let file = question.file else { return }
+            let entry = pending[file]
+            found[file] = (question.answer != nil || entry?.answer != nil) && Self.startsReply(entry, main: main)
+        }
+    }
+
+    /// Whether an answered card has started a reply. Given from here in Talk, its request says so when it returns: the
+    /// feed can show the card answered before the reply exists, and following then would find the one before it. With that
+    /// word lost on the way, the feed's is taken. An answer that came too late started none. In Main another device's
+    /// answer starts none either: it waits for the next cycle.
+    nonisolated static func startsReply(_ entry: Pending?, main: Bool) -> Bool {
+        guard let entry, entry.request.voice == true else { return !main }
+        guard !entry.sending else { return false }
+        if case .server = entry.error { return false }              // refused, or another device's answer came first
+        return !entry.elsewhere
+    }
+
+    /// The questions still open among those asked since `since`, oldest first.
+    func open(in feed: Feed?, since: Date, except hidden: Set<String>) -> [SentItem] {
+        guard let feed else { return [] }
+        return FeedRows.waitingQuestions(feed).filter { question in
+            guard question.isPlainQuestion, question.ts >= since, question.answer == nil, let file = question.file
+            else { return false }
+            return !hidden.contains(file) && pending[file]?.answer == nil
+        }
     }
 }
 

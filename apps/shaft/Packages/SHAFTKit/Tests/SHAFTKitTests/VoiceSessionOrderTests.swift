@@ -1077,6 +1077,30 @@ struct VoiceSessionOrderTests {
         #expect(!server.requests.contains { $0.path.hasSuffix("/stop") })
     }
 
+    /// #689: the card answered by tap starts a reply the session did not send for. It is followed and said, once.
+    @Test func aCardAnsweredByTapIsSpokenOnce() async throws {
+        let server = StubServer { request in
+            request.path.hasSuffix("/stream") ? events("aaaaaaaaaaaaaaaa", "It is in the cart.") : .json(404, "{}")
+        }
+        let speech = LoggedSpeech()
+        let session = VoiceSession(client: server.client, instance: "example", instanceName: "Example", language: .en,
+                                   transcriber: PushedTranscriber(), speech: speech, sounds: NoSounds())
+        try await session.start()
+        defer { Task { await session.end() } }
+        session.cardSending(true)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!server.requests.contains { $0.path.hasSuffix("/stream") })
+        session.cardSending(false)
+        session.cardAnswered()
+        try await waitFor("the result") { speech.said == ["It is in the cart."] }
+        session.deliver(id: "aaaaaaaaaaaaaaaa", text: "It is in the cart.")
+        session.deliver(id: "other", text: "The battery fits.")
+        try await waitFor("the other result") { speech.said.count == 2 }
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(speech.said == ["It is in the cart.", "The battery fits."])
+        #expect(!server.requests.contains { $0.path.hasSuffix("/send") || $0.path.hasSuffix("/stop") })
+    }
+
     @Test func mutingRightAfterSpeakingSendsTheFlushedFinal() async throws {
         let server = StubServer { request in
             if request.path.hasSuffix("/send") {

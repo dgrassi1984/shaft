@@ -222,6 +222,8 @@ Unsent marks stay on the device and are excluded from backups. The app removes d
 30 days at launch and deletes a server's kept PDF marks when the operator unpairs or forgets it.
 Use `act ... photo <name> [instruction]` to request a photo in From. Answer from the card. `act ... talkphoto` asks
 as in the reply to a spoken message: start Talk in From before running it, and the request also shows there.
+`act ... confirm <name>` asks for a yes or no, as an approval does; with Talk open in From its card shows there too, and the
+reply to the tap is spoken.
 Use `act ... word <name>` for a message with a Word file; `DevServer/mac-word.drive` opens it from its chip.
 Use `act ... meeting filed` to seed a transcribed meeting already filed, with voices to name.
 The fixture has work filing switched off (`SHAFT_WORK_MODEL=none`).

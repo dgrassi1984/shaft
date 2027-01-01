@@ -284,6 +284,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             self.opening = false
             let model = VoiceScreenModel(client: store.client, instance: instance, cid: ChatRef.fromID, inCar: true)
             model.draftOwner = store
+            model.followCards(in: store.chat(instance, .from))
             self.show(model)
         }
     }

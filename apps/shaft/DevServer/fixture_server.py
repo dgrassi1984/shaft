@@ -47,7 +47,7 @@ account `google` signed in, as the app's local `shaft google login` would), `mes
 `photo <instance> [instruction]` sends a photo request in From. Answer it with a photo in chat.
 `talkphoto` is the same, as asked in the reply to a spoken message: with Talk open it also shows there.
 `question <instance> [text]` (the instance sends you one, with a push; `choice` and `choices` the same with
-single- and multiple-choice options), `chatdraft <instance> [text]` (a Google Chat draft's card with Send and Don't
+single- and multiple-choice options, `confirm` with the two of an approval: with Talk open it also shows there), `chatdraft <instance> [text]` (a Google Chat draft's card with Send and Don't
 send; Send "posts" it to <dir>/chat-sent.jsonl, a text containing "fail" is refused as Google would),
 `mailpreview <instance>` adds replies with inline email links and trailing email cards, and lets the instance read
 mail; `mailpreview-off <instance>` takes that access away,
@@ -2908,12 +2908,14 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
             _write_json(path, {"error": text or "The fixture restart failed."})
         else:
             raise SystemExit("server-restart needs fail [message], missing, or nothing")
-    elif what in ("message", "word", "pdf", "sign", "photo", "talkphoto", "question", "choice", "choices"):
+    elif what in ("message", "word", "pdf", "sign", "photo", "talkphoto", "question", "choice", "choices", "confirm"):
         file = f"{datetime.now():%Y%m%d-%H%M%S-%f}-from-{name}.md"
         instruction = text.strip()
         text = text or {"question": "Should I archive the September notes?",
                         "choice": "When should I run the October reconciliation?",
                         "choices": "Which accounts go in the weekly summary?",
+                        "confirm": "**Run this on the example host?**\n\n`tidy --older-than 30d /srv/example/reports`\n\n"
+                                   "It deletes 12 old reports and keeps the rest.",
                         "word": "The brief, as a Word file:",
                         "pdf": "The agreement to read and sign:"}.get(what, "The nightly report is ready.")
         # a message from a cycle, as the broker records one: `talk` null (no conversation), so it shows in From
@@ -2949,9 +2951,10 @@ def act(base: Path, web, web_chat, messages, webpush, what: str, args: list[str]
             row["text"] = text = file_card.card_text(want)
         if row.get("attachments"):
             row["text"] = text = text + messages.attachment_lines(row["attachments"], "path")
-        if what in ("choice", "choices"):              # as send_message's choices records them (supervisor/questions.py)
+        if what in ("choice", "choices", "confirm"):   # as send_message's choices records them (supervisor/questions.py)
             from supervisor import questions
             row["choices"] = questions.validate_choices(
+                {"options": [{"label": "Do it"}, {"label": "Don't do it"}]} if what == "confirm" else
                 {"options": [{"label": "Tonight", "detail": "After the 22:00 import"}, {"label": "Tomorrow morning"},
                              {"label": "Skip October"}]} if what == "choice" else
                 {"options": [{"label": "Operating"}, {"label": "Reserve", "detail": "Only if it moved"},

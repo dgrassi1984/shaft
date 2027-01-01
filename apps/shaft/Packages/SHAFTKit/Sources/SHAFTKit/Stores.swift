@@ -1332,6 +1332,8 @@ public final class ChatStore {
 
     /// Structured answers stay on their cards while sending, and retain their body for Retry.
     public let questionAnswers = QuestionAnswers()
+    /// Talk is open in this chat: what an answered card starts is heard.
+    public var talking = false
 
     @ObservationIgnored private var mailCheckDue: [String: ContinuousClock.Instant] = [:]
     @ObservationIgnored private var checkingMail: Set<String> = []
@@ -1364,7 +1366,8 @@ public final class ChatStore {
                                text: String? = nil, mail: MailEdit? = nil, isDraft: Bool = false) async {
         guard confirmed, let client, let chatID else { return }
         await questionAnswers.send(file: file, cid: chatID, picked: picked, other: other,
-                                   text: text, mail: mail, isDraft: isDraft, instance: instance, client: client)
+                                   text: text, mail: mail, isDraft: isDraft, voice: talking, instance: instance,
+                                   client: client)
         if questionAnswers.pending[file]?.error?.code == "changed", isPolling {
             stop()
             start()
