@@ -287,7 +287,7 @@ SHAFT and key stores are refused. A note never wakes the instance. See
 The document archive (`.supervisor/archive/`, folder 0700, files 0600) is the operator's alone. No broker tool reads,
 lists or counts it, and the sandbox denies `.supervisor/` to every instance. Deleting a document for good removes its
 text, versions, comments and name from the archive (`secure_delete`); the backups made before hold it until they expire
-(five weeks; longer while new backups fail, since the last good ones stay). A copy that a restore left in
+(within four weeks; longer while new backups fail, since the last good ones stay). A copy that a restore left in
 `.supervisor/archive/before/` holds it until the operator deletes that folder.
 
 ### Shortcuts grants

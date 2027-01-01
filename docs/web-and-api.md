@@ -722,7 +722,7 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   gone. In Documents, choose **Add to the archive** on an open document or keep the folder to add its documents
   and have new ones enter by themselves. Read copies and their history in Archive. Edit the live file in Documents.
   The archive shows its size and last good backup. You can take a document out of the trash or delete it for good.
-  Backups made before keep it until they expire, normally after five weeks.
+  Backups made before keep it until they expire, normally within four weeks.
 - **Documents**: a Markdown file an instance writes under its `notes/docs/` shows beside the chat, live, as it writes
   it; a reply's documents are cards under it. The drawer shows a vertical list with each entry's size (1.5 KB, exact
   bytes on hover), modified time (14:32 today, 4 Mar 14:32 this year, a date before), changed marks and comment

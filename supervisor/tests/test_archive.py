@@ -404,6 +404,16 @@ class TrashTest(Base):
         self.assertEqual(self.texts(doc), ["a\n", "b\n", "c\n"])
         self.assertEqual(len(archive.read(doc)["threads"]), 1)
 
+    def test_what_cannot_be_copied_first_is_not_trashed(self):
+        self.save("a\n")
+        doc = archive.add("wisp", "plan.md")
+        self.save("b\n")
+        comments._path("wisp").parent.mkdir(parents=True, exist_ok=True)
+        comments._path("wisp").write_text("{")
+        with self.assertRaisesRegex(archive.Refused, "could not be copied first"):
+            archive.trash(doc)
+        self.assertIsNone(self.one(doc)["trashed"])
+
     def test_deleting_for_good_leaves_no_text(self):
         self.save("a secret phrase nobody else has\n")
         self.save("shared\n", "other.md")
@@ -465,6 +475,7 @@ class InstanceTest(Base):
         self.save("a\n")
         doc, gen = archive.add("wisp", "plan.md"), archive.generation("wisp")
         comments.add_thread("wisp", "p-1234567890abcdef", "plan.md", None, docs.read("wisp", "plan.md")[1], "Right?")
+        (core.SUP_DIR / "paused-wisp").touch()               # as a delete does first
         archive.retire("wisp")
         store = comments._path("wisp")
         store.write_text('{"next": 2, "threads": {}, "notices": []}')
@@ -472,6 +483,27 @@ class InstanceTest(Base):
         self.assertFalse(archive._take("wisp", gen, doc, "plan.md"))
         self.assertEqual(len(archive.read(doc)["threads"]), 1)
         self.assertEqual(self.one(doc)["file"], "deleted")
+
+    def test_a_delete_stopped_after_letting_go_begins_again_or_is_given_up(self):
+        self.save("a\n")
+        doc, gen = archive.add("wisp", "plan.md"), archive.generation("wisp")
+        for resume in (archive.settle, archive.sync):
+            archive.retire("wisp")
+            self.save(f"{resume.__name__}\n")
+            self.assertFalse(archive.may_drop("wisp", "plan.md"))
+            with mock.patch.object(core, "paused_alone", return_value=True):
+                archive.sync("wisp")
+            self.assertEqual(archive.generation("wisp"), "")
+            resume("wisp")
+            self.assertEqual(archive.generation("wisp"), gen)
+        self.assertEqual(self.texts(doc), ["a\n", "settle\n", "sync\n"])
+
+    def test_an_instance_whose_folder_is_gone_can_be_let_go(self):
+        self.save("a\n")
+        doc = archive.add("wisp", "plan.md")
+        shutil.rmtree(core.INSTANCES / "wisp")
+        archive.retire("wisp")
+        self.assertEqual(self.texts(doc), ["a\n"])
 
     def test_the_scheduler_gives_no_generation(self):
         self.doc("a\n")
@@ -532,8 +564,9 @@ class BackupTest(Base):
 
     def test_an_archive_without_a_part_does_not_verify(self):
         thread = {"doc": "plan.md", "by": "operator", "state": "open", "sha": "x", "created": "2026-01-01T00:00:00+00:00",
-                  "posts": []}
-        for broken in ("DROP TABLE binding", "DELETE FROM binding", "UPDATE comment SET body='{'", "UPDATE comment SET body='{}'"):
+                  "anchor": None, "posts": []}
+        for broken in ("DROP TABLE binding", "DELETE FROM binding", "UPDATE comment SET body='{'", "UPDATE comment SET body='{}'",
+                       "UPDATE comment SET body=json_remove(body, '$.anchor')"):
             copy = self.base / "copy.db"
             shutil.copyfile(archive._path(), copy)
             with sqlite3.connect(copy) as db:

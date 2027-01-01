@@ -35,6 +35,7 @@ DAILY, WEEKLY = 7, 4               # backups kept: the last of each of 7 days, a
 BACKUP_HOUR = 3
 STALE = timedelta(days=3)          # with no good backup for this long, the operator is told
 BIG_BYTES = 5 * 1024 ** 3          # past this size the operator is told; nothing is ever thinned out
+DETACHED = "deleting "             # before the id in .supervisor/generations/<name>: a delete has begun
 CALM_S = 120                       # a new file in a kept folder enters once it has been left alone this long
 
 _TABLES = (
@@ -230,11 +231,25 @@ def _generation_path(name: str) -> Path:
 
 
 def generation(name: str) -> str:
-    """The id of the instance that has this name now, "" when it was given none (nothing of it was ever archived)."""
+    """The id of the instance that has this name now, "" when it was given none (nothing of it was ever archived) or is
+    being deleted."""
+    found = _generation_file(name)
+    return "" if found.startswith(DETACHED) else found
+
+
+def _generation_file(name: str) -> str:
     try:
         return _generation_path(name).read_text().strip()
     except FileNotFoundError:
         return ""
+
+
+def _attach(name: str) -> None:
+    """A delete that was stopped is begun again, or its instance goes on after all: its documents follow it again."""
+    if _generation_file(name).startswith(DETACHED):
+        with _intake():
+            if (found := _generation_file(name)).startswith(DETACHED):
+                _write_generation(name, found.removeprefix(DETACHED))
 
 
 def forget_generation(name: str) -> None:
@@ -244,25 +259,26 @@ def forget_generation(name: str) -> None:
         path.unlink()
 
 
-def _new_generation(name: str) -> str:
-    path, made = _generation_path(name), _id("gen")
+def _write_generation(name: str, value: str) -> str:
+    path = _generation_path(name)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = path.with_name(f".{name}.{secrets.token_hex(6)}")
     try:
         with tmp.open("x") as f:
-            f.write(made)
+            f.write(value)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
-    return made
+    return value
 
 
 def _need_generation(name: str) -> str:
     core.instance_root(name)
+    _attach(name)
     with core.config_lock(_generation_path(name)):
-        return generation(name) or _new_generation(name)
+        return generation(name) or _write_generation(name, _id("gen"))
 
 
 # -- taking versions in -----------------------------------------------------------------------------------------------
@@ -274,7 +290,7 @@ _refused: dict[tuple, str] = {}    # a file of a kept folder that could not ente
 def _stamp(path: Path) -> tuple | None:
     try:
         st = path.stat()
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):              # any other error is not knowing: never "nothing there"
         return None
     return st.st_ino, st.st_mtime_ns, st.st_size
 
@@ -293,6 +309,8 @@ def _threads(name: str, rel: str) -> dict[str, str] | None:
         return None
     if (hit := _comments.get(name)) is None or hit[0] != stamp:
         hit = _comments[name] = (stamp, doc_comments.stored(name))
+    if hit[1] is None:
+        return None
     return {tid: json.dumps(t, ensure_ascii=False) for tid, t in hit[1].get(rel, {}).items()}
 
 
@@ -379,6 +397,8 @@ def _take_held(name: str, gen: str, doc: str, rel: str, title: str | None = None
         if row is None:
             return False
         cursor, had = row[:2], row[2:]
+        if title != had[1]:                                      # the caller's may be from before a later rename
+            title = docs.shown_title(name, rel)
         seen = db.execute("SELECT COALESCE(sha, 'none'), at FROM revision WHERE doc=? AND epoch=? AND legacy=?", (doc, *cursor)).fetchone()
         kept = dict(db.execute("SELECT tid, body FROM comment WHERE doc=? AND path=?", (doc, rel)).fetchall())
     epoch, rows, problem = _versions(name, rel, *cursor, seen)
@@ -409,7 +429,7 @@ def may_drop(name: str, rel: str) -> bool:
     doc_history.lock. When the archive cannot be written the versions stay where they are."""
     try:
         if not _started() or not (gen := generation(name)):
-            return True
+            return not _generation_file(name)                    # in a delete nothing is dropped: it may be stopped
         with _db() as db:
             row = db.execute("SELECT d.id, d.trashed FROM binding b JOIN document d ON d.id=b.doc "
                              "WHERE b.generation=? AND b.path=?", (gen, rel)).fetchone()
@@ -464,6 +484,8 @@ def _enrol(name: str, gen: str, calm: float = CALM_S) -> int:
 
 def sync(name: str) -> None:
     """Take in what this instance's archived documents have gained, and the new files of its kept folders."""
+    if not core.paused_alone(name):                              # a delete pauses it first, and resuming it ends one
+        _attach(name)
     if not _started() or not (gen := generation(name)):
         return
     _enrol(name, gen)
@@ -490,6 +512,7 @@ def _problem(doc: str, text: str) -> None:
 def settle(name: str) -> None:
     """Before an instance is deleted: its archived documents as they are now, or Refused."""
     from . import doc_history
+    _attach(name)
     if not _started() or not (gen := generation(name)) or not (core.INSTANCES / name).is_dir():
         return
     _enrol(name, gen, calm=0)
@@ -518,12 +541,18 @@ def retire(name: str) -> None:
     if not (gen := generation(name)):
         return
     with _intake():
-        with _db() as db:
-            rows = db.execute("SELECT b.doc, b.path FROM binding b JOIN document d ON d.id=b.doc "
-                              "WHERE b.generation=? AND d.trashed IS NULL", (gen,)).fetchall()
-        for doc, rel in rows:
-            _take_held(name, gen, doc, rel)
-        _generation_path(name).unlink(missing_ok=True)
+        if (core.INSTANCES / name).is_dir():
+            with _db() as db:
+                rows = db.execute("SELECT b.doc, b.path FROM binding b JOIN document d ON d.id=b.doc "
+                                  "WHERE b.generation=? AND d.trashed IS NULL", (gen,)).fetchall()
+            for doc, rel in rows:
+                try:
+                    _take_held(name, gen, doc, rel)
+                except Unavailable:
+                    raise
+                except (Exception, SystemExit) as e:             # noqa: BLE001: refused before anything of it goes
+                    raise Refused(f"{docs.DIR}/{rel} could not be copied to the archive: {e}") from e
+        _write_generation(name, DETACHED + gen)
 
 
 # -- the operator's verbs ---------------------------------------------------------------------------------------------
@@ -614,8 +643,8 @@ def trash(doc: str, on: bool = True) -> None:
                 _take_held(name, gen, doc, rel)
             except Unavailable:
                 raise
-            except (Exception, SystemExit) as e:                 # noqa: BLE001: what cannot be copied never keeps it out
-                _log(f"{name}: {docs.DIR}/{rel} was not copied to the archive: {type(e).__name__}: {e}")
+            except (Exception, SystemExit) as e:                 # noqa: BLE001: history would be free to drop it
+                raise Refused(f"its latest changes could not be copied first: {e}") from e
         with _db(write=True) as db:
             _there(db, doc)
             db.execute("UPDATE document SET trashed=CASE WHEN ? THEN COALESCE(trashed, ?) END WHERE id=?", (on, _now(), doc))
@@ -841,9 +870,11 @@ def _readable(body: str) -> bool:
     """Whether a thread has what the apps and the web need to show it."""
     try:
         t = json.loads(body)
-        datetime.fromisoformat(t["created"])
-        return (all(isinstance(t[k], str) for k in ("doc", "by", "state", "sha"))
-                and all(isinstance(p[k], str) for p in t["posts"] for k in ("pid", "by", "text", "ts")))
+        for when in (t["created"], *(p["ts"] for p in t["posts"])):
+            datetime.fromisoformat(when)
+        return ((t["anchor"] is None or isinstance(t["anchor"], dict))
+                and all(isinstance(t[k], str) for k in ("doc", "by", "state", "sha"))
+                and all(isinstance(p[k], str) for p in t["posts"] for k in ("pid", "by", "text")))
     except (ValueError, KeyError, TypeError):
         return False
 

@@ -141,12 +141,12 @@
         }
       }
     },
-    "Every version will be deleted. Backups made before keep it until they expire, normally after five weeks.": {
+    "Every version will be deleted. Backups made before keep it until they expire, normally within four weeks.": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Verranno eliminate tutte le versioni. Resterà nei backup già fatti finché scadono, di norma dopo cinque settimane."
+            "value": "Verranno eliminate tutte le versioni. Resterà nei backup già fatti finché scadono, di norma entro quattro settimane."
           }
         }
       }

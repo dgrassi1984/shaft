@@ -145,7 +145,7 @@ class DocumentArchiveTest(ChatRoutesCase):
         self.assertIn("Take out of the trash</button>", body)
         self.assertIn("Delete for good</button>", body)
         self.assertIn('data-confirm="Delete this document and all its versions for good? '
-                      'Backups made before keep it until they expire, normally after five weeks."', body)
+                      'Backups made before keep it until they expire, normally within four weeks."', body)
         self.post("/archive/change", id=doc, action="untrash")
         self.assertIn("<h2>wisp</h2>", self.get("/archive"))
         self.post("/archive/change", id=doc, action="trash")

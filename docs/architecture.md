@@ -370,7 +370,8 @@ drop old versions waits for it half a second at most, and otherwise drops none.
 A document has an id of its own. Its binding names a file of one *generation* of an instance
 (`.supervisor/generations/<name>`, made when the first document is archived and removed with the instance). A new instance
 that reuses a name therefore has none of the old one's documents. `shaft delete` copies the last text and
-comments first, then removes the generation before anything else. A file that
+comments first, then marks the generation as being
+deleted before it removes anything. Resuming the instance or deleting it again takes the mark off. A file that
 disappears leaves its document; one with the same text elsewhere is offered as the place it moved to.
 
 The file uses the rollback journal with `synchronous=EXTRA` and `fullfsync`. A newer schema is only read. Once the archive

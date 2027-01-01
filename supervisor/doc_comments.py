@@ -1034,13 +1034,13 @@ def put_back_notices(name: str, notices: list[str]) -> None:
         store["notices"] = list(notices) + store["notices"]
 
 
-def stored(name: str) -> dict[str, dict[str, dict]]:
+def stored(name: str) -> dict[str, dict[str, dict]] | None:
     """Every thread just as it is kept, {document: {thread id: thread}}: for the archive. Without the lock: the file is
-    replaced whole."""
+    replaced whole. None when there is no file."""
     try:
         store = json.loads(_path(name).read_text())
     except FileNotFoundError:
-        return {}
+        return None
     except (OSError, ValueError) as e:
         raise Refused(f"cannot read comments: {e}") from None
     out: dict[str, dict[str, dict]] = {}

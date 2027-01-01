@@ -2119,7 +2119,7 @@ is in stays in.
 
 **`POST /app/v1/archive/change`** `{"id", "action"}` → `{"said": str}`. `trash`: it stops following its file.
 `untrash`: it catches up. `delete`, only from the trash: for good, with every version; backups made before still have
-it until they expire, five weeks when a backup succeeds every night. `moved`, with `"path"`: it follows that file of its instance from now on.
+it until they expire, within four weeks when a backup succeeds every night. `moved`, with `"path"`: it follows that file of its instance from now on.
 
 `404 not_found` for an unknown id, version, document or instance.
 
