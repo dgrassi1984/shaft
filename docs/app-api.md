@@ -1518,8 +1518,9 @@ Poll every 3 seconds while Talk is open. Use one session ID from opening Talk un
   `said` lists up to 50 message file names whose playback finished. The server ignores names that
   do not identify results in this chat. Send `over: true` on closing Talk, with any final acknowledgments.
 - **Response 200** `{"results": [{"file": str, "text": str}]}`. Up to 20 unseen results, oldest first.
-  These are messages the cycle sent to this chat since the first poll of the session, rounded down to the
-  second. The server omits cancelled messages and messages with no text after stripping attachment lists.
+  These are messages the cycle sent to this chat while Talk was open in it, not said, read or notified yet: also
+  one left unsaid by a Talk closed in the last 10 minutes. The server omits cancelled messages. A message with
+  files and no text is notified at once instead.
   A result may appear again until the server gets its acknowledgment. The app uses `file` to avoid playing it twice.
   Closing Talk, polling a closed session, or targeting a missing or ended chat returns `{"results": []}`.
 - **Errors** `400 bad_request` for invalid fields, `409 refused` when voice mode and Co-work are off.

@@ -198,6 +198,11 @@ class MacAlertRefused(Exception):
     """The channel refused this notification permanently."""
 
 
+def claimed() -> set[str]:
+    """The messages whose waiting notification went out, or is going out now, on any channel."""
+    return {file for channel in ("web", "telegram") for file in _read_claims(core.SUP_DIR / f"push-mac-{channel}.json")}
+
+
 def _read_claims(path: Path) -> set[str]:
     try:
         return set(json.loads(path.read_text()))

@@ -71,24 +71,80 @@ class TalkResultsTest(unittest.TestCase):
     def forward(self):
         return web_alerts.forward_new() + telegram.forward_new({NAME: "example"})
 
-    def test_only_cycle_text_routed_here_since_opening_oldest_first(self):
-        self.row("old.md", at=datetime.fromtimestamp(self.now - 1))
+    def test_only_cycle_text_routed_here_while_talking_oldest_first(self):
+        self.row("before.md")
         self.assertEqual(self.poll(), [])
         other = self.row("other.md", cid=OTHER)
         reply = self.row("reply.md", talk="api-example")
         automatic = self.row("automatic.md", cid=None)
         self.row("different-instance.md", sender="example")
         a = {"name": "example.txt", "path": "attachments/example.txt", "bytes": 7}
-        self.row("file-only.md", text=messages.attachment_lines([a], "path"), attachments=[a])
         cancelled = self.row("cancelled.md")
         with (self.sup / messages.LOG_NAME).open("a") as log:
             log.write(json.dumps({"file": cancelled["file"], "from": NAME, "to": "operator", "cancelled": True}) + "\n")
         later = self.row("later.md", at=datetime.fromtimestamp(self.now + 1))
-        same_second = self.row("result.md", text="Finished." + messages.attachment_lines([a], "path"), attachments=[a])
+        first = self.row("result.md", text="Finished." + messages.attachment_lines([a], "path"), attachments=[a])
         self.assertEqual(self.poll(said=[other["file"], reply["file"], automatic["file"], "unknown.md"]),
-                         [same_second | {"text": "Finished."}, later])
+                         [first | {"text": "Finished."}, later])
         for file in ("other.md", "reply.md", "automatic.md", "unknown.md"):
             self.assertFalse(receipts.person_saw(NAME, file))
+
+    def test_a_file_alone_cannot_be_said_and_is_notified_at_once(self):
+        self.poll()
+        a = {"name": "example.txt", "path": "attachments/example.txt", "bytes": 7}
+        self.row("file-only.md", text=messages.attachment_lines([a], "path"), attachments=[a])
+        self.assertEqual(self.poll(), [])
+        self.assertEqual(self.forward(), 1)
+
+    def test_notified_during_a_gap_it_is_not_said_when_the_app_is_back(self):
+        """Review of #686: 30 seconds without network, and it was both notified and read aloud."""
+        self.poll()
+        row = self.row("result.md")
+        gone = self.now - talk_results.OPEN_S - 1
+        os.utime(self.mark, (gone, gone))
+        self.assertEqual(self.forward(), 1)
+        self.assertEqual(self.poll(), [])
+        later = self.row("later.md")
+        self.assertEqual((self.poll(), row["file"]), ([later], "result.md"))
+
+    def test_talk_opened_again_at_once_says_what_the_last_one_did_not(self):
+        """Review of #686: the new Talk held its notification and never said it."""
+        self.poll()
+        row = self.row("result.md", at=datetime.fromtimestamp(self.now - 30))
+        self.poll(over=True)
+        self.assertEqual(self.poll(session="next"), [row])
+        self.assertEqual(self.forward(), 0)
+        self.poll(session="next", said=["result.md"], over=True)
+        self.assertEqual(self.forward(), 0)
+
+    def test_a_second_device_in_talk_hides_nothing_and_closes_only_itself(self):
+        """Review of #686: each poll of either made the other's results older than the opening."""
+        self.poll(session="phone")
+        row = self.row("result.md")
+        for step in (1, 2):
+            self.now += step
+            self.assertEqual(self.poll(session="mac"), [row])
+            self.assertEqual(self.poll(session="phone"), [row])
+        self.assertEqual(self.poll(session="mac", over=True), [])
+        self.assertTrue(talk_results.is_open(NAME, CID))
+        self.assertEqual(self.poll(session="mac"), [])
+        self.assertEqual(self.poll(session="phone"), [row])
+        self.poll(session="phone", over=True)
+        self.assertEqual(self.forward(), 1)
+
+    def test_what_was_said_is_kept_though_the_chat_has_ended(self):
+        self.poll()
+        self.row("result.md")
+        web_chat.save(self.chat | {"state": "ended"})
+        self.assertEqual(self.poll(said=["result.md"], over=True), [])
+        self.assertTrue(receipts.person_saw(NAME, "result.md"))
+        self.assertFalse(talk_results.is_open(NAME, CID))
+        self.assertEqual(self.forward(), 0)
+
+    def test_one_with_no_notification_at_all_is_still_said(self):
+        self.poll()
+        messages.record(self.sup, self.sup / "quiet.md", NAME, "operator", "note", self.at, "Done.", thread=CID)
+        self.assertEqual(self.poll(), [{"file": "quiet.md", "text": "Done."}])
 
     def test_at_most_twenty_and_a_receipt_makes_room_for_the_next(self):
         self.poll()
@@ -177,22 +233,24 @@ class TalkResultsTest(unittest.TestCase):
 
     def test_late_poll_never_reopens_a_closed_session(self):
         self.poll()
-        self.row("result.md")
+        row = self.row("result.md")
         self.poll(over=True)
         self.assertEqual(self.poll(), [])
         self.assertFalse(talk_results.is_open(NAME, CID))
         self.now += 2
-        self.assertEqual(self.poll(session="next"), [])
+        self.assertEqual(self.poll(session="next"), [row])
         self.assertTrue(talk_results.is_open(NAME, CID))
         self.assertEqual(self.poll(), [])
         self.assertEqual(json.loads(self.mark.read_text())["session"], "next")
 
-    def test_urgent_and_unrouted_messages_notify_immediately(self):
+    def test_an_unrouted_message_notifies_at_once_and_an_urgent_result_once(self):
         self.poll()
         urgent = self.row("urgent.md", urgent=True)
         self.row("automatic.md", cid=None)
         self.assertEqual(self.poll(), [urgent])
-        self.assertEqual(self.forward(), 2)
+        self.assertEqual(self.forward(), 1)
+        self.poll(over=True)
+        self.assertEqual(self.forward(), 1)
         self.assertEqual(self.forward(), 0)
 
     def test_mac_wait_takes_precedence(self):

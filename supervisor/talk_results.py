@@ -8,10 +8,12 @@ import re
 import time
 from pathlib import Path
 
-from . import core, messages, receipts
+from . import core, messages, pushes, receipts
 from .hostspool import Spool
 
 OPEN_S = 20
+RECENT_S = 600
+RESULTS_MAX = 20
 CLOSED_KEPT = 8       # closed sessions of a chat whose late polls are still known
 SESSION = re.compile(r"[A-Za-z0-9-]{1,64}")
 
@@ -39,66 +41,63 @@ def _read(path: Path | None, *, live: bool = False) -> dict:
     return {}
 
 
-def _since(name: str, chat_id: str) -> int | None:
-    mark = _read(_path(name, chat_id), live=True)
-    return mark["since"] if mark and not mark["over"] else None
-
-
 def is_open(name: str, chat_id: str) -> bool:
-    return _since(name, chat_id) is not None
+    mark = _read(_path(name, chat_id), live=True)
+    return bool(mark) and not mark["over"]
 
 
-def _text(name: str, chat_id: str, row: dict) -> str:
-    if (row.get("from") == name and row.get("to") == "operator" and row.get("thread") == chat_id
-            and not row.get("talk") and not row.get("cancelled")):
-        return messages.text_without_attachments(row)
-    return ""
+def speakable(row: dict) -> bool:
+    """Whether a message a cycle sent into a conversation has words to read aloud: a file alone is notified as ever."""
+    return (row.get("to") == "operator" and bool(row.get("thread")) and not row.get("talk")
+            and bool(messages.text_without_attachments(row).strip()))
 
 
-def _results(name: str, chat_id: str):
-    try:
-        rows = messages.log_rows(core.SUP_DIR / messages.LOG_NAME)
-    except FileNotFoundError:
-        return
-    for row in rows:
-        if (text := _text(name, chat_id, row)) and row.get("file"):
-            yield row, text
+def _results(name: str, chat_id: str) -> list[dict]:
+    """The messages marked at sending (messages.record) as waiting for the Talk open in this chat, oldest first."""
+    return [row for row in messages.shared() if row.get("talk_wait") and row.get("thread") == chat_id
+            and row.get("from") == name and not row.get("cancelled")]
 
 
-def poll(name: str, chat_id: str, session: str, said: list[str], over: bool, platform: str) -> list[dict]:
+def poll(name: str, chat_id: str, session: str, said: list[str], over: bool, platform: str,
+         ended: bool = False) -> list[dict]:
+    """What the app is to say now. `said` is kept and a closing noted also once the chat has ended."""
     path = _path(name, chat_id)
     if path is None or not SESSION.fullmatch(session):
+        return []
+    results = None
+    if said:
+        files, results = set(said), _results(name, chat_id)
+        for row in results:
+            if row["file"] in files:
+                receipts.note(name, {"file": row["file"]}, receipts.device_source(platform), "voice")
+    if ended and not path.exists():
         return []
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        now = int(time.time())
-        mark = _read(path)
-        if said:
-            files = set(said)
-            for row, _ in _results(name, chat_id):
-                if row["file"] in files:
-                    receipts.note(name, {"file": row["file"]}, receipts.device_source(platform), "voice")
-        if mark.get("session") == session:
-            if mark["over"]:
-                return []
-        else:
-            closed = mark.get("closed") if isinstance(mark.get("closed"), list) else []
-            if session in closed:
-                return []
-            # A delayed poll can arrive after a different session replaced the closed mark.
-            closed = ([mark["session"]] if mark.get("over") else []) + closed
-            mark = {"session": session, "since": now, "over": False, "closed": closed[:CLOSED_KEPT]}
-        mark["over"] = over
-        Spool.write(path, mark)
+        mark, live = _read(path), is_open(name, chat_id)
+        closed = mark.get("closed") if isinstance(mark.get("closed"), list) else []
+        mine = mark.get("session") == session
+        if session in closed or mine and mark["over"]:
+            return []                                  # a late poll does not open it again
+        since = mark["since"] if mine or live else int(time.time())      # a second device talks in it too
         if over:
-            return []
-        found = [(at, row["file"], text) for row, text in _results(name, chat_id)
-                 if (at := receipts._time(row.get("ts"))) and at.timestamp() >= mark["since"]]
-        results = []
-        for _, file, text in sorted(found):
-            if not receipts.person_saw(name, file):
-                results.append({"file": file, "text": text})
-                if len(results) == 20:
-                    break
-        return results
+            closed = [session, *closed][:CLOSED_KEPT]
+        if over and live and not mine:                 # the other one goes on
+            mark["closed"] = closed
+        else:
+            mark = {"session": session, "since": since, "over": over or ended, "closed": closed}
+        Spool.write(path, mark)
+    if over or ended:
+        return []
+    found = []
+    for row in results if results is not None else _results(name, chat_id):
+        # One left unsaid when Talk closed a moment ago is still news. Older, it is in the chat and was notified.
+        at = receipts._time(row.get("ts"))
+        if at is not None and at.timestamp() >= since - RECENT_S:
+            found.append(row)
+    if not found:
+        return []
+    notified = pushes.claimed()
+    found = [row for row in found if row["file"] not in notified and not receipts.person_saw(name, row["file"])]
+    return [{"file": row["file"], "text": messages.text_without_attachments(row)} for row in found[:RESULTS_MAX]]
