@@ -218,7 +218,8 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
         expected: Callable[[], list[str] | None] | None = None,
         focus: Callable[[], str] | None = None, keep_turns: int = 0,
         on_resume: Callable[[], None] | None = None,
-        stopping: Callable[[], bool] | None = None, close_on_repeat: bool = False,
+        stopping: Callable[[], bool] | None = None, overtaking: Callable[[], bool] | None = None,
+        close_on_repeat: bool = False,
         answer_on_repeat: str = "") -> Outcome:
     """Run until the model answers without calling tools, a stopping control is called,
     or max_steps model turns have been used (max_steps <= 0: no limit — conversations, where
@@ -244,6 +245,9 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
     again (OVERTAKEN), except in the last turn.
 
     `stopping` (live cycles): whether the operator asked for this work to stop: this turn is then the last.
+
+    `overtaking` (live cycles): whether the operator has withdrawn or corrected work since this step's calls were chosen:
+    those not run yet are left out, as after a pause (#686: an answer went out for work he had just withdrawn).
 
     The same call straight after itself: one that only reads (loopguard.only_reads) runs again, until it has returned
     the same SAME_READ_LIMIT times; any other is never run twice, and the third in a row ends the work.
@@ -407,6 +411,8 @@ def run(client: Client, messages: list[dict], toolbox: Toolbox, *, max_tokens: i
                 toolbox.paused_at = time.time_ns()
                 last_call, repeats = None, 0   # what the same call returns may have changed
                 overtaken = not last  # the last turn's calls (finish_cycle) have no later step to be asked again in
+            if overtaking is not None and not last and not overtaken:
+                overtaken = overtaking()
             if stuck and (not last or answer_on_repeat):    # every call needs an answer before the closing turn
                 messages.append({"role": "tool", "tool_call_id": c["id"], "content": REPEATED_SKIPPED})
                 continue

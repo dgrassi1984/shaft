@@ -513,8 +513,10 @@ VOICE_NOTE = ("\n\nThe operator is talking to you by voice and hears silence unt
               "whole reply. He hears that opening sentence in voice. The chat keeps only your final answer, which "
               "must stand on its own. Take at most one close look at an image zone before answering. Use short spoken "
               "sentences and ask at most one question at a time. Keep tables, "
-              "code and long material for a document, and say that you made it. Use your tools as you normally would. Work "
-              "you queue for a cycle can start while you two go on talking: background_work says how it is going.")
+              "code and long material for a document, and say that you made it. Use your tools as you normally would. Queue "
+              "for a cycle what would keep him waiting, tell him in a few words when it starts, as the queue's answer "
+              "says (often at once, while you two go on talking), and go on. When he asks for two things at once, answer the quick one and queue the "
+              "long one. background_work says how queued work is going, corrects it or withdraws it.")
 # The Mac's Co-work mode (PLAN-cowork): the operator works and speaks to me by name, often while doing something else.
 # The supervisor reads the tag and strips it: done shows one line, voice is spoken, note waits to be read. No line here
 # against tools or documents (some models obey such lines literally).
