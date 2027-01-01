@@ -587,6 +587,59 @@ class OpenSessionTest(unittest.TestCase):
         for marker in ("GOAL-MARKER", "FACT-MARKER", "DRIVE-MARKER", "replaces the one there"):
             self.assertIn(marker, said)
 
+    def test_what_a_message_told_is_told_again_to_a_new_session(self):
+        """Bug guarded (Codex review): the plan's session was opened again in the middle of a conversation, from the
+        conversation alone. Only the location was said again: the journal, the inbox and the conversations not yet
+        written up, told by an earlier message, were counted as said and never came back."""
+        third = [*AGAIN, {"role": "assistant", "content": "Cloudy."}, {"role": "user", "content": "Sunday?"}]
+        fourth = [*third, {"role": "assistant", "content": "Rain."}, {"role": "user", "content": "Monday?"}]
+        fifth = [*fourth, {"role": "assistant", "content": "Snow."}, {"role": "user", "content": "Tuesday?"}]
+        for usage in ({"shaft_session": "ended"}, {"shaft_session": "kept", "shaft_session_unheard": True}):
+            with self.subTest(**usage), tempfile.TemporaryDirectory() as folder, \
+                    mock.patch.dict(talk.__dict__, {"SESSION_CHANNELS": ("fake",)}), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO), \
+                    mock.patch.object(talk.recovery, "unwritten_context", return_value="UNWRITTEN-MARKER"):
+                root = Path(folder)
+                for name in ("self", "memory", "inbox"):
+                    (root / name).mkdir()
+                cfg = config.load(root, environ={"LLM_BASE_URL": "http://127.0.0.1:1/v1", "LLM_MODEL": "fake"})
+                fake = FakeLLM([{"content": "Sunny.", "usage": {"shaft_session": "new"}}, {"content": "Cloudy.", "usage": KEPT},
+                                {"content": "Rain.", "usage": usage}, {"content": "Snow.", "usage": KEPT},
+                                {"content": "Hail.", "usage": KEPT}])
+                self.addCleanup(fake.close)
+                state, client, held = State(root), Client(fake.url, "m", "", 30, root / "usage.jsonl"), {}
+                state.append_journal("Cycle: pruned the reading list", "Dropped three stale links.")
+                talk.answer(cfg, state, client, request(ASKED), held)
+                cycle_in_the_pause(root, state)
+                for messages in (AGAIN, third, fourth, fifth):
+                    talk.answer(cfg, state, client, request(messages), held)
+                said = [body["messages"][-1]["content"] for body in fake.requests]
+                for marker, turns in (("ORCHARD-NOTE", [1, 3]), ("from-wisp.md", [1, 3]), ("UNWRITTEN-MARKER", [0, 3]),
+                                      ("Mention what is worth mentioning", [0])):      # asked again, it repeats itself
+                    self.assertEqual([i for i, text in enumerate(said) if marker in text], turns, marker)
+
+    def test_a_stop_while_the_answer_is_kept_loses_nothing_told(self):
+        """Bug guarded (Codex review): stopped there, the next message starts another session, and what the earlier
+        messages had told was still counted as said."""
+        third = [*AGAIN, {"role": "assistant", "content": "Cloudy."}, {"role": "user", "content": "Sunday?"}]
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(talk.__dict__, {"SESSION_CHANNELS": ("fake",)}), \
+                mock.patch("sys.stdout", new_callable=io.StringIO):
+            root = Path(folder)
+            for name in ("self", "memory", "inbox"):
+                (root / name).mkdir()
+            cfg = config.load(root, environ={"LLM_BASE_URL": "http://127.0.0.1:1/v1", "LLM_MODEL": "fake"})
+            fake = FakeLLM([{"content": text, "usage": KEPT} for text in ("Sunny.", "Cloudy.", "Rain.")])
+            self.addCleanup(fake.close)
+            state, client, held = State(root), Client(fake.url, "m", "", 30, root / "usage.jsonl"), {}
+            talk.answer(cfg, state, client, request(ASKED), held)
+            cycle_in_the_pause(root, state)
+            with mock.patch.object(talk, "archive_read_inbox", side_effect=KeyboardInterrupt):
+                talk.answer_loop(cfg, state, client, io.StringIO(json.dumps(request(AGAIN)) + "\n"), held)
+            talk.answer(cfg, state, client, request(third), held)
+        for body in fake.requests[1:]:
+            self.assertIn("ORCHARD-NOTE", body["messages"][-1]["content"])
+            self.assertIn("from-wisp.md", body["messages"][-1]["content"])
+
     def test_what_a_message_told_is_known_to_a_model_without_the_session(self):
         """Bug guarded: the plan failed in a spoken conversation and another model went on with it. It is
         sent the conversation without what each message had told (my cycle's journal, what changed), and my side still
@@ -613,7 +666,7 @@ class OpenSessionTest(unittest.TestCase):
         # The second was written for the plan, which failed on it: nobody knew yet. From the next one on, all is there.
         for turn, body in enumerate(fake.requests[2:], 3):
             whole = json.dumps(body["messages"])
-            for marker in ("ORCHARD-NOTE", "FACT-MARKER", "PLACE-MARKER"):
+            for marker in ("ORCHARD-NOTE", "FACT-MARKER", "PLACE-MARKER", "from-wisp.md"):
                 with self.subTest(turn=turn, marker=marker):
                     self.assertIn(marker, whole)
 

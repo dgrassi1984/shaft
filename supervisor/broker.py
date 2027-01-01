@@ -1922,7 +1922,8 @@ class Broker:
     def _channel_notify(self, title: str, text: str, provider="codex") -> None:
         notify_provider(title, text, provider, self._log)
 
-    def _channel_report(self, exc=None, model="codex") -> None:
+    def _channel_report(self, exc=None, model="codex", hung: bool = False) -> None:
+        """`hung`: an earlier try of the same step ran for its whole limit."""
         from . import planchannel
         from .core import log
         label = planchannel.label(model)
@@ -1937,7 +1938,7 @@ class Broker:
             log(line)
             self._log(line)
             if self.local_fallback:
-                self.channel_down, self.channel_hung = exc.reason, exc.step_timeout
+                self.channel_down, self.channel_hung = exc.reason, hung or exc.step_timeout
             if not exc.empty:                   # the plan answers: nobody is told that it is out
                 planchannel.report_failure(exc, notify_provider, provider)
         else:
@@ -2002,6 +2003,15 @@ class Broker:
                     self.wfile.write(body)
                 except (BrokenPipeError, ConnectionResetError):
                     pass
+
+            def _asker_gone(self) -> bool:
+                """Whether the instance has closed this request's connection: a reply that was stopped."""
+                try:
+                    return self.connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b""
+                except BlockingIOError:
+                    return False                 # open, and nothing more to read: it waits for the answer
+                except OSError:
+                    return True
 
             def _authorised(self) -> bool:
                 if secrets.compare_digest(self.headers.get("X-Shaft-Token", ""), broker.token):
@@ -2108,7 +2118,7 @@ class Broker:
                         # new session, two step limits inside the instance's call limit; only then an alert (#241).
                         # A step that failed at the faster tier runs again at the normal speed: one more, or that one.
                         # A step that said nothing has the same one retry as a hung one.
-                        hung = False
+                        hung = timed_out = False
                         while True:
                             try:
                                 with broker._channel_lock:
@@ -2155,6 +2165,12 @@ class Broker:
                             except planchannel.ChannelClosed as e:
                                 return self._reply(503, {"error": {"message": e.reason}})
                             except planchannel.ChannelFailure as e:
+                                timed_out = timed_out or e.step_timeout
+                                if e.empty and self._asker_gone():
+                                    # Stopped (the operator went on speaking). Asked again on a new session, it would
+                                    # take the one his next message goes on in, already in use by then.
+                                    self.close_connection = True
+                                    return
                                 if e.empty and not hung and not opening:    # no fault of the plan, nor of its faster tier
                                     hung = True
                                     broker._channel_again(original, channel, "said nothing; asking that step once more on a "
@@ -2176,7 +2192,7 @@ class Broker:
                                     hung = True
                                     broker._channel_retry(original, channel)
                                     continue
-                                broker._channel_report(e, original)
+                                broker._channel_report(e, original, timed_out)
                                 if not broker.local_fallback:
                                     raise cloudllm.CloudError(502, f"{planchannel.label(original)} failed: {e.reason}") from None
                                 break

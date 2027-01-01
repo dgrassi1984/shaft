@@ -719,6 +719,7 @@ class ChannelTest(unittest.TestCase):
         mark = self.stopped([{"text": "half an an"}], hang=True)
         reply = self.after(mark)
         self.assertEqual((assistant(reply)["content"], reply["usage"]["shaft_session"]), ("three", "kept"))
+        self.assertNotIn("shaft_session_unheard", reply["usage"])
         self.assertEqual(len(self.requests("thread/start")), 1)
         self.assertEqual(len(self.requests("turn/interrupt")), 1)
         self.assertEqual(self.requests("turn/start")[-1]["params"]["input"], [{"type": "text", "text": "third"}])
@@ -748,7 +749,9 @@ class ChannelTest(unittest.TestCase):
         self.thread = [*body()["messages"], {"role": "assistant", "content": "said elsewhere"}]
         self.channel._select(body([*self.thread, {"role": "user", "content": "second"}]))
         marks = " ".join(codex.planchannel.asked_mark(m) for m in ("second", "never got here"))
-        self.assertEqual(self.after(marks)["usage"]["shaft_session"], "kept")
+        usage = self.after(marks)["usage"]
+        self.assertEqual(usage["shaft_session"], "kept")
+        self.assertIs(usage["shaft_session_unheard"], True)       # the stopped reply never told the agent that it is new
 
     def test_a_session_waiting_for_a_tools_result_is_not_gone_on_from(self):
         """Bug guarded (Codex review): the tool may have run, and its result been on its way when the reply was stopped:

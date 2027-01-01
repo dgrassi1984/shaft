@@ -89,8 +89,9 @@ class BrokerTest(Case):
                 mock.patch.object(broker.threading, "Thread"):
             self.b.start()
 
-    def call(self, stream=False, writer=None, content="same body"):
+    def call(self, stream=False, writer=None, content="same body", gone=False):
         h = self.handler.__new__(self.handler)
+        h.connection = mock.Mock(**{"recv.side_effect": [b""] if gone else BlockingIOError})
         body = {"model": MODEL, "messages": [{"role": "user", "content": content}], "stream": stream}
         data = json.dumps(body).encode()
         h.rfile, h.wfile = io.BytesIO(data), writer if writer is not None else io.BytesIO()
@@ -262,6 +263,33 @@ class BrokerTest(Case):
                     self.assertIs(self.b.live_voice, True)
                     self.assertIsNone(codexcli.outage())
         self.desktop.assert_not_called()
+
+    def test_a_step_that_says_nothing_to_nobody_is_not_asked_again(self):
+        """Bug guarded (Codex review): he goes on speaking, the reply is stopped, and its step ends with no words. Asked
+        again, or closed, it took the session from his next message, already on its way there."""
+        for stream in (True, False):
+            with self.subTest(stream=stream):
+                self.b.channel = self.b.channel_down = None
+                silent = codexcli.CodexFailure("Codex returned an empty step")
+                silent.empty = True
+                made = self.tier_channels(silent)
+                h, _ = self.call(stream=stream, gone=True)
+                self.assertEqual(h.wfile.getvalue(), b"")
+                self.assertEqual(len(made), 1)
+                made[0].close.assert_not_called()
+                self.assertIs(self.b.channel, made[0])
+                self.assertIsNone(self.b.channel_down)
+
+    def test_a_step_limit_reached_counts_whatever_the_second_try_met(self):
+        """Bug guarded (Codex review): only the last failure told whether the plan had hung, so the next spoken
+        message waited a whole step limit again."""
+        slow, silent = codexcli.CodexFailure("Codex step timeout"), codexcli.CodexFailure("Codex returned an empty step")
+        slow.step_timeout, silent.empty = True, True
+        self.tier_channels(slow, silent)
+        with mock.patch.object(cloudllm, "complete", side_effect=self.cloud):
+            self.call()
+        self.assertIsNotNone(self.b.channel_down)
+        self.assertIs(self.b.channel_hung, True)
 
     def test_a_failure_with_another_cause_is_asked_again_once_then_falls_back(self):
         made = self.tier_channels(codexcli.CodexFailure("plan is full"), codexcli.CodexFailure("plan is full"))
