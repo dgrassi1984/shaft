@@ -72,9 +72,14 @@ class DocSearchTest(unittest.TestCase):
         self.assertEqual((limited["total"], limited["results"]), (5, answer["results"][:1]))
 
     def test_passages_rank_by_phrase_then_distinct_terms_then_position(self):
-        self.doc("passages.md", "red\n\nblue lies near red\n\nred blue\n\nred with blue")
-        passages = self.search("red blue")["results"][0]["passages"]
-        self.assertEqual([(p["match"], p["before"]) for p in passages], [("red blue", ""), ("blue", ""), ("red", "")])
+        """Beside the phrase, a passage holding one of its words ("The") says nothing and is left out."""
+        def passages(text):
+            self.doc("passages.md", text)
+            return [(p["match"], p["after"]) for p in self.search("red blue")["results"][0]["passages"]]
+        lines = "red\n\nblue lies near red\n\nred with blue\n\n"
+        self.assertEqual(passages(lines + "red blue"), [("red blue", "")])
+        self.assertEqual(passages(lines), [("blue", " lies near red"), ("red", " with blue")])
+        self.assertEqual(passages("red\n\nblue\n\nred again"), [("red", ""), ("blue", ""), ("red", " again")])
 
     def test_short_terms_and_punctuation_are_literals(self):
         self.doc("marks.md", 'An ID has `a"b` and `100%*[Q]`.')
@@ -88,7 +93,7 @@ class DocSearchTest(unittest.TestCase):
         self.doc("counts.md", "Perche\n\nPerché\n\npERCHÉ\n\nPerché oggi\n\nPerche oggi")
         passages = self.search("perche oggi")["results"][0]["passages"]
         self.assertEqual([(p["match"], p["occurrence"]) for p in passages],
-                         [("Perché oggi", 0), ("Perche oggi", 0), ("Perche", 0)])
+                         [("Perché oggi", 0), ("Perche oggi", 0)])
         self.doc("counts.md", "Perche\n\nPerché\n\npERCHÉ")
         passages = self.search("perche")["results"][0]["passages"]
         self.assertEqual([(p["match"], p["occurrence"]) for p in passages],

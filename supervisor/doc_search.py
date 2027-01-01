@@ -268,6 +268,8 @@ def _search(db, q, limit, instance):
         if not hits:
             continue
         best = heapq.nsmallest(3, hits)
+        if not best[0][0] or -best[0][1] == len(terms):      # the phrase, or every word at once: not single words too
+            best = [hit for hit in best if hit[:2] == best[0][:2]]
         rank = (0 if all(term in folded_title for term in terms) else 1 if not best[0][0]
                 else 2 if -best[0][1] == len(terms) else 3)
         result = {"instance": name, "path": path, "title": title, "sha": sha, "mtime": mtimes[ident],

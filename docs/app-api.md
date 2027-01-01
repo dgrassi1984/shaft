@@ -2093,7 +2093,8 @@ counts unreadable documents and those over 256 KB.
 
 `matches` counts all lines and cells with a hit. Each of the one to three passages has
 `{before, match, after, occurrence}`. Phrase hits come first, then passages with more distinct terms, then earlier
-ones. The passage keeps the shown case and accents and up to 80 characters of context on each side.
+ones; where a passage holds the phrase, or else every term, those that hold less are left out. The passage keeps
+the shown case and accents and up to 80 characters of context on each side.
 `occurrence` starts at zero and counts non-overlapping hits of that literal match in the body, folding case and
 whitespace as the editor's Find does.
 
