@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import fcntl
 import json
-import os
 import re
 import time
 from pathlib import Path
@@ -25,25 +24,26 @@ def _path(name: str, chat_id: str) -> Path | None:
     return None
 
 
-def _read(path: Path | None, *, live: bool = False) -> dict:
-    if path:
-        try:
-            with path.open() as f:
-                # Read the age and contents of the same snapshot if a poll replaces it meanwhile.
-                if not live or time.time() - os.fstat(f.fileno()).st_mtime <= OPEN_S:
-                    mark = json.load(f)
-                    if (isinstance(mark, dict) and isinstance(mark.get("session"), str)
-                            and SESSION.fullmatch(mark["session"])
-                            and type(mark.get("since")) is int and type(mark.get("over")) is bool):
-                        return mark
-        except (OSError, ValueError):
-            pass
-    return {}
+def _read(path: Path | None) -> dict:
+    """{"since", "sessions": {session: when it last asked}, "closed": [session]} of a chat, or {}."""
+    try:
+        mark = json.loads(path.read_text()) if path else {}
+    except (OSError, ValueError):
+        return {}
+    good = (isinstance(mark, dict) and type(mark.get("since")) is int and isinstance(mark.get("closed"), list)
+            and isinstance(mark.get("sessions"), dict)
+            and all(type(at) in (int, float) for at in mark["sessions"].values()))
+    return mark if good else {}
+
+
+def _live(mark: dict) -> dict:
+    """The sessions that asked within OPEN_S: each device in Talk there is one."""
+    now = time.time()
+    return {session: at for session, at in mark.get("sessions", {}).items() if now - at <= OPEN_S}
 
 
 def is_open(name: str, chat_id: str) -> bool:
-    mark = _read(_path(name, chat_id), live=True)
-    return bool(mark) and not mark["over"]
+    return bool(_live(_read(_path(name, chat_id))))
 
 
 def speakable(row: dict) -> bool:
@@ -75,19 +75,18 @@ def poll(name: str, chat_id: str, session: str, said: list[str], over: bool, pla
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        mark, live = _read(path), is_open(name, chat_id)
-        closed = mark.get("closed") if isinstance(mark.get("closed"), list) else []
-        mine = mark.get("session") == session
-        if session in closed or mine and mark["over"]:
+        mark = _read(path)
+        live, closed = _live(mark), mark.get("closed", [])
+        if session in closed:
             return []                                  # a late poll does not open it again
-        since = mark["since"] if mine or live else int(time.time())      # a second device talks in it too
+        # A second device talks in it too, and one back from a gap goes on with what it had.
+        since = mark["since"] if live or session in mark.get("sessions", {}) else int(time.time())
+        live.pop(session, None)
         if over:
             closed = [session, *closed][:CLOSED_KEPT]
-        if over and live and not mine:                 # the other one goes on
-            mark["closed"] = closed
         else:
-            mark = {"session": session, "since": since, "over": over or ended, "closed": closed}
-        Spool.write(path, mark)
+            live[session] = time.time()
+        Spool.write(path, {"since": since, "sessions": {} if ended else live, "closed": closed})
     if over or ended:
         return []
     found = []
@@ -98,6 +97,11 @@ def poll(name: str, chat_id: str, session: str, said: list[str], over: bool, pla
             found.append(row)
     if not found:
         return []
-    notified = pushes.claimed()
-    found = [row for row in found if row["file"] not in notified and not receipts.person_saw(name, row["file"])]
-    return [{"file": row["file"], "text": messages.text_without_attachments(row)} for row in found[:RESULTS_MAX]]
+    # Read after the mark is written: a notification about to go out was claimed by now, or sees Talk open.
+    notified, results = pushes.claimed(), []
+    for row in found:
+        if len(results) == RESULTS_MAX:
+            break
+        if row["file"] not in notified and not receipts.person_saw(name, row["file"]):
+            results.append({"file": row["file"], "text": messages.text_without_attachments(row)})
+    return results

@@ -232,6 +232,8 @@ public final class VoiceSession {
     /// This session's name for the results it asks for (§6.7), and those said that the server does not know of yet.
     private let resultsID = UUID().uuidString
     private var resultsSaid: [String] = []
+    /// The results the server gave to be said, said or not.
+    private var resultsGiven: Set<String> = []
     /// False with a server from before them, which notifies them as ever.
     private var resultsOffered = true
     @ObservationIgnored var resultsEvery: Duration = .seconds(3)
@@ -799,10 +801,17 @@ public final class VoiceSession {
         do {
             let results = try await client.voiceResults(instance, cid: chat ?? cid, session: resultsID, said: said)
             resultsSaid.removeAll(where: said.contains)
-            for result in results { deliver(id: result.file, text: result.text) }
+            for result in results {
+                resultsGiven.insert(result.file)
+                deliver(id: result.file, text: result.text)
+            }
         } catch let error as APIError where error.status == 404 {
             resultsOffered = false
-        } catch {}                                // asked again in a moment
+        } catch {
+            // Without word from here the server soon notifies what was not said: none of it begins now. Asked again in
+            // a moment, it gives again what it has not.
+            post.yield(.withdrawn(ids: resultsGiven))
+        }
     }
 
     /// Talk is over: what was not said is notified by the server. One that never hears of it does so a little later.

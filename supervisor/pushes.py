@@ -200,7 +200,14 @@ class MacAlertRefused(Exception):
 
 def claimed() -> set[str]:
     """The messages whose waiting notification went out, or is going out now, on any channel."""
-    return {file for channel in ("web", "telegram") for file in _read_claims(core.SUP_DIR / f"push-mac-{channel}.json")}
+    with (core.SUP_DIR / "push-mac.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _all_claims()
+
+
+def _all_claims() -> set[str]:
+    return {file for channel in ("web", "telegram", "desktop")
+            for file in _read_claims(core.SUP_DIR / f"push-mac-{channel}.json")}
 
 
 def _read_claims(path: Path) -> set[str]:
@@ -250,6 +257,7 @@ def _fitting(channel: str, rows: list[dict], fits) -> list[list[dict]]:
 
 def release_at_mac(channel, one, many, now=None, *, eligible=None, fits=None) -> int:
     """Release notifications waiting for a Mac or for Talk to close, with claims shared across channels.
+    "desktop" is this Mac's own, for a result not heard in Talk when neither of the others can reach him.
 
     A callback can raise MacAlertRefused. With `fits(event)`,
     a summary too long for one message goes out as several, each claimed alone; a row alone in its part goes in full."""
@@ -268,10 +276,9 @@ def release_at_mac(channel, one, many, now=None, *, eligible=None, fits=None) ->
         return 0
     lock_path = sup / "push-mac.lock"
     path = sup / f"push-mac-{channel}.json"
-    other_path = sup / ("push-mac-telegram.json" if channel == "web" else "push-mac-web.json")
     with lock_path.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        claimed = _read_claims(path) | _read_claims(other_path)
+        claimed = _all_claims()
     waiting = [(row, limit) for row, limit in waiting if row["file"] not in claimed]
     if not waiting:
         return 0
@@ -298,7 +305,7 @@ def release_at_mac(channel, one, many, now=None, *, eligible=None, fits=None) ->
         with lock_path.open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             own = _read_claims(path)
-            claimed = own | _read_claims(other_path)
+            claimed = _all_claims()
             refusals = _read_refused(refused_path, now)
             refused = {file for file, seen in refusals.items()
                        if (last := _time(seen.get("last"))) and now - last < REFUSED_RETRY}
@@ -311,7 +318,8 @@ def release_at_mac(channel, one, many, now=None, *, eligible=None, fits=None) ->
                     continue
                 if (archived / file).exists() or receipts.person_saw(row["from"], file):
                     closed.add(file)
-                elif _waiting_channel(row, refused) == channel and (eligible is None or eligible(row)):
+                elif (_waiting_channel(row, refused) or "desktop" if row.get("talk_wait")
+                      else _waiting_channel(row, refused)) == channel and (eligible is None or eligible(row)):
                     unseen.append(row)
             files = {row["file"] for row in unseen}
             if closed or files:
@@ -366,6 +374,8 @@ def _waiting_event(channel: str, rows: list[dict]) -> dict:
             cid = "from"
     event = {"title": f"{name}: {len(rows)} messages waited for you", "body": _grouped_lines(rows),
              "url": url, "cid": cid, "tag": "shaft-mac-" + rows[-1]["file"]}
+    if any(row.get("time_sensitive") for row in rows):
+        event["time_sensitive"] = True
     if channel == "telegram":
         event["_sender"] = first
     return event

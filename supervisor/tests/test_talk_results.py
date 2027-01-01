@@ -100,8 +100,7 @@ class TalkResultsTest(unittest.TestCase):
         """Review of #686: 30 seconds without network, and it was both notified and read aloud."""
         self.poll()
         row = self.row("result.md")
-        gone = self.now - talk_results.OPEN_S - 1
-        os.utime(self.mark, (gone, gone))
+        self.now += talk_results.OPEN_S + 1
         self.assertEqual(self.forward(), 1)
         self.assertEqual(self.poll(), [])
         later = self.row("later.md")
@@ -206,23 +205,73 @@ class TalkResultsTest(unittest.TestCase):
         self.telegram_push.assert_called_once()
         self.push.assert_not_called()
 
-    def test_poll_refresh_and_expiry_use_the_marks_mtime(self):
+    def test_it_stays_open_while_asked_and_keeps_its_opening_across_a_gap(self):
         self.poll()
         since = json.loads(self.mark.read_text())["since"]
         self.row("result.md")
-        expired = self.now - talk_results.OPEN_S - 1
-        os.utime(self.mark, (expired, expired))
+        self.now += talk_results.OPEN_S + 1
         self.assertFalse(talk_results.is_open(NAME, CID))
-        self.poll()
+        self.assertEqual([r["file"] for r in self.poll()], ["result.md"])
         self.assertEqual(json.loads(self.mark.read_text())["since"], since)
-        self.assertTrue(talk_results.is_open(NAME, CID))
         self.assertEqual(self.forward(), 0)
-        mtime = self.mark.stat().st_mtime
-        self.now = mtime + talk_results.OPEN_S
+        self.now += talk_results.OPEN_S
         self.assertTrue(talk_results.is_open(NAME, CID))
         self.now += 1
         self.assertEqual(self.forward(), 1)
         self.assertEqual(self.forward(), 0)
+
+    def test_the_device_that_asked_last_closes_only_itself(self):
+        """Review of #686: it closed Talk for the other one too, which then said what had just been notified."""
+        self.poll(session="phone")
+        row = self.row("result.md")
+        self.poll(session="mac")
+        self.poll(session="mac", over=True)
+        self.assertEqual(self.forward(), 0)
+        self.assertEqual(self.poll(session="phone"), [row])
+        self.now += talk_results.OPEN_S + 1             # and a device that only vanished does not keep it open
+        self.assertEqual(self.forward(), 1)
+
+    def test_a_notification_being_claimed_is_not_also_said(self):
+        """Review of #686: Talk was found closed, then a poll returned the result before the claim was saved."""
+        self.poll()
+        self.row("result.md")
+        self.now += talk_results.OPEN_S + 1
+        polled, save, seen = [], pushes._save_claims, []
+
+        def slow(path, files):
+            if not seen:
+                seen.append(threading.Thread(target=lambda: polled.append(self.poll())))
+                seen[0].start()
+                seen[0].join(0.3)
+            save(path, files)
+
+        with mock.patch.object(pushes, "_save_claims", slow):
+            self.assertEqual(self.forward(), 1)
+        seen[0].join(5)
+        self.assertEqual(polled, [[]])
+
+    def test_unheard_with_no_device_to_push_to_it_shows_on_this_mac(self):
+        """Review of #686: in Talk the Mac's own notification was held, and then never came."""
+        self.poll()
+        self.row("result.md", text="Finished.")
+        self.available.side_effect = lambda name, target: "unavailable"
+        with mock.patch.object(webpush, "can_wake", return_value=False), mock.patch.object(broker, "notify") as desktop:
+            self.assertEqual(self.forward(), 0)
+            self.poll(over=True)
+            self.assertEqual(self.forward(), 1)
+            self.assertEqual(self.forward(), 0)
+        desktop.assert_called_once()
+        self.assertEqual(desktop.call_args.args[1], "Finished.")
+        self.available.side_effect = None
+        self.assertEqual(self.forward(), 0)
+
+    def test_two_unheard_one_urgent_stay_time_sensitive(self):
+        self.poll()
+        self.row("a.md")
+        self.row("b.md", urgent=True, urgent_alert="example")
+        self.poll(over=True)
+        self.assertEqual(self.forward(), 1)
+        self.assertTrue(self.push.call_args.args[0]["time_sensitive"])
 
     def test_said_and_over_in_one_request(self):
         self.poll()
@@ -241,7 +290,7 @@ class TalkResultsTest(unittest.TestCase):
         self.assertEqual(self.poll(session="next"), [row])
         self.assertTrue(talk_results.is_open(NAME, CID))
         self.assertEqual(self.poll(), [])
-        self.assertEqual(json.loads(self.mark.read_text())["session"], "next")
+        self.assertEqual(list(json.loads(self.mark.read_text())["sessions"]), ["next"])
 
     def test_an_unrouted_message_notifies_at_once_and_an_urgent_result_once(self):
         self.poll()

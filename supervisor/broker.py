@@ -3327,7 +3327,7 @@ class Broker:
         ref = ref.strip()
         return ref if ref.startswith("web-") else (web_chat.thread_of_talk(self.name, ref) or "")
 
-    def _conversation_target(self, conversation: str, *, own_thread: str = "") -> tuple[str | None, str | None, str]:
+    def _conversation_target(self, conversation: str, *, own_thread: str = "", fresh: bool = False) -> tuple[str | None, str | None, str]:
         """Where send_message's `conversation` puts a message to the operator: (thread, re, what to tell the
         instance). An open thread takes it as part of the conversation — only when this run read the thread after the
         last thing the operator wrote there (read_thread), so an answer from a cycle is written knowing what was said
@@ -3357,7 +3357,8 @@ class Broker:
         now, seen = web_chat.thread_mark(chat, messages.history()), self.thread_reads.get(cid)
         # In Talk he goes on speaking while a cycle works, and each exchange reaches it at its next step: one read is
         # enough there. Asking for a fresh one at every turn of his would keep a result from ever being said.
-        if seen != now and not (seen is not None and talk_results.is_open(self.name, cid)):
+        # Not for a card (`fresh`): it changes what he may be looking at.
+        if seen != now and not (not fresh and seen is not None and talk_results.is_open(self.name, cid)):
             new = now[0] - (seen or (0, ""))[0]
             raise ValueError(
                 f"read the thread {named} first: read_thread(id='{cid}')"
@@ -3466,7 +3467,7 @@ class Broker:
         else:
             own = self._own_thread()
             if conversation:
-                cid, ended, _ = self._conversation_target(conversation, own_thread=own or "")
+                cid, ended, _ = self._conversation_target(conversation, own_thread=own or "", fresh=True)
                 if ended and writing:
                     raise pinned_cards.Refused("that thread has ended")
                 if cid or ended:

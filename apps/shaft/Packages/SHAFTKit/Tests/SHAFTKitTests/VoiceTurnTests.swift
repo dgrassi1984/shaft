@@ -444,6 +444,13 @@ struct VoiceTurnTests {
         closed.beginClosing()
         #expect(told(closed.run(finished(1, 2.5), finished(2, 2.5), .end(at: 3))) == [])
 
+        var lost = makeTurn()                   // the network fails while you talk: the server may notify it
+        _ = lost.run(.start(at: 0), vol("so I was", 0.9, 0.5...0.9), .arrived(id: "a", text: "The first.", at: 1),
+                     .withdrawn(ids: ["a"]), fin("So I was.", 1.4, 0.5...1.4))
+        #expect(!lost.hasArrivals)
+        _ = lost.run(.arrived(id: "a", text: "The first.", at: 2))
+        #expect(lost.hasArrivals)               // the server still had it to say
+
         var empty = makeTurn()                  // nothing in it can be said
         #expect(told(empty.run(.start(at: 0), .arrived(id: "a", text: " ", at: 1), tick(2), tick(3))) == [])
     }

@@ -97,6 +97,12 @@ def _notify_message(row: dict) -> bool:
     return bool(webpush.notify(event(row), skip=looking))
 
 
+def _on_desktop(shown: dict) -> bool:
+    from .broker import notify
+    notify(f"SHAFT · {shown['title']}", shown["body"])
+    return True
+
+
 def forward_new() -> int:
     """Push each message to the operator routed to the web since the last call, in the order they were logged. Starts
     from 'now' the first time (no backlog). Returns how many were pushed."""
@@ -114,6 +120,8 @@ def forward_new() -> int:
         # No device is skipped for having the chat on screen: a window left open there is no sign that he saw a message
         # that waited, and one he did read is dropped by its receipt.
         pushed += pushes.release_at_mac("web", lambda row: webpush.notify(event(row)), webpush.notify)
+    else:
+        pushed += pushes.release_at_mac("desktop", lambda row: _on_desktop(event(row)), _on_desktop)
     return pushed
 
 

@@ -187,6 +187,8 @@ public enum VoiceInput: Sendable, Equatable {
     /// A result for this conversation that no reply followed here carries: said once, in the next silence. `id` names
     /// it (a reply's or a message's): one already followed, or given before, is not said again.
     case arrived(id: String, text: String, at: TimeInterval)
+    /// Not to be said any more, unless it has begun: the server may notify it meanwhile. It can arrive again.
+    case withdrawn(ids: Set<String>)
     /// The silence limit (`VoiceTuning.idleS`) changed while the session runs.
     case idleLimit(TimeInterval, at: TimeInterval)
     /// The server named the reply a `.stopReply` stopped (§7.2): none of it is spoken, even if its events come later

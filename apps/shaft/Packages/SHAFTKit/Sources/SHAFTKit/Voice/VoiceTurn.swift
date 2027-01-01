@@ -449,6 +449,9 @@ public struct VoiceTurn: Sendable {
             silentSince = nil                    // you just did something: the silence is counted again
             closing = false
             goodbye = false
+        case .withdrawn(let ids):
+            arrived.subtract(arrivals.map(\.id).filter(ids.contains))
+            arrivals.removeAll { ids.contains($0.id) }
         case .arrived(let id, let text, _):
             arrive(id, text)
         case .idleLimit(let limit, _):
@@ -1352,6 +1355,8 @@ public struct VoiceTurn: Sendable {
 
     /// The conversation closes after this reply: no sound says that it is your turn.
     var isGoodbye: Bool { goodbye }
+    /// Something waits for a silence to be said.
+    var hasArrivals: Bool { !arrivals.isEmpty }
 
     private mutating func closeAfterGoodbye(at: TimeInterval) {
         guard goodbye, arrivals.isEmpty, !cardSending, state == .listening, heard.isEmpty, !replyOpen, queued.isEmpty else {
