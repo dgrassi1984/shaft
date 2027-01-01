@@ -82,7 +82,7 @@ private extension WidgetPageFailure {
         switch self {
         case .notReachable: "Mac not reachable"
         case .outdatedServer: "Update SHAFT on the Mac"
-        case .couldNotRead: "The Mac could not read this page"
+        case .couldNotRead: "Page not readable"
         }
     }
 }
@@ -272,7 +272,7 @@ private struct ArtifactPageBody: View {
                         moreLabel(remaining, font: .caption2)
                             .opacity(contentOpacity)
                     }
-                    failureFooter(failureNotice, lines: 2)
+                    failureFooter(failureNotice)
                 }
             } else if showMore || showTimestamp {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -385,7 +385,7 @@ private struct ArtifactPageBody: View {
     @ViewBuilder
     private func smallFooter(showTimestamp: Bool) -> some View {
         if let failureNotice {
-            failureFooter(failureNotice, lines: 2)
+            failureFooter(failureNotice)
         } else if showTimestamp {
             quietRefreshLabel
         }
@@ -737,11 +737,11 @@ private struct ArtifactPageBody: View {
             .accessibilityLabel("Refreshed \(refreshStamp)")
     }
 
-    private func failureFooter(_ notice: String, lines: Int) -> some View {
+    private func failureFooter(_ notice: String) -> some View {
         Text(notice)
             .font(.caption2.monospacedDigit())
             .foregroundStyle(palette.warning)
-            .lineLimit(lines)
+            .lineLimit(3)
             .minimumScaleFactor(0.85)
             .fixedSize(horizontal: false, vertical: true)
     }

@@ -69,9 +69,13 @@ struct ArtifactQuery: EntityStringQuery {
                 if choices.allSatisfy({ $0.failure != nil }), let failure = choices.first?.failure {
                     throw failure
                 }
-                return IntentItemCollection(sections: choices.compactMap { choice in
-                    guard !choice.items.isEmpty || choice.note != nil else { return nil }
-                    let title = choice.note.map { "\(choice.instance) (\($0))" } ?? choice.instance
+                let missing = choices.compactMap(\.missing).joined(separator: ", ")
+                let shown = choices.filter { !$0.items.isEmpty }
+                if shown.isEmpty, query.isEmpty, !missing.isEmpty { throw ShortcutError("Did not load: \(missing).") }
+                // iOS hides a section without rows, so what is missing goes on the first one it shows.
+                return IntentItemCollection(sections: shown.enumerated().map { index, choice in
+                    let title = index == 0 && !missing.isEmpty
+                        ? "\(choice.instance) · did not load: \(missing)" : choice.instance
                     return IntentItemSection("\(title)", items: choice.items)
                 })
             }
@@ -80,7 +84,7 @@ struct ArtifactQuery: EntityStringQuery {
         }
     }
 
-    private typealias PageChoices = (instance: String, items: [ArtifactEntity], note: String?, failure: (any Error)?)
+    private typealias PageChoices = (instance: String, items: [ArtifactEntity], missing: String?, failure: (any Error)?)
 
     private static func pages(_ instance: String, client: APIClient, pins: [SidebarPin],
                               matching query: String) async -> PageChoices {
@@ -91,7 +95,7 @@ struct ArtifactQuery: EntityStringQuery {
         do { artifactList = try await artifacts } catch { failure = error }
         let docList: DocsList?
         do { docList = try await documents } catch {
-            if artifactList == nil { return (instance, [], "did not load", failure ?? error) }
+            if artifactList == nil { return (instance, [], instance, failure ?? error) }
             docList = nil
         }
 
@@ -110,11 +114,11 @@ struct ArtifactQuery: EntityStringQuery {
                   let ref = WidgetPageRef(id: row.id) else { return nil }
             return ArtifactEntity(ref: ref, title: row.title, duplicate: titles[row.title.lowercased(), default: []].count > 1)
         }
-        let note: String? = switch (artifactList, docList) {
-        case (nil, _): "artifacts did not load"
-        case (_, nil): "documents did not load"
+        let missing: String? = switch (artifactList, docList) {
+        case (nil, _): "\(instance) artifacts"
+        case (_, nil): "\(instance) documents"
         default: nil
         }
-        return (instance, items, note, nil)
+        return (instance, items, missing, nil)
     }
 }
