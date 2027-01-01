@@ -778,6 +778,7 @@ def _open(cfg, client: Client, toolbox: Toolbox, request: dict, held: dict) -> N
     for name in ("thread", "stopped"):
         held.pop(name, None)
     held.update(open=key, opening=([ask, {"role": "assistant", "content": reply.content}], _words(so_far)))
+    _tell_again(held)             # it read the conversation alone, without what earlier messages told
 
 
 def _dialogue(request: dict) -> list[dict]:
