@@ -13,7 +13,7 @@ enum UXRequest {
     map meetings messages messengers model models move mute new notes open orders overreach overwritten page pair pause
     person person-edit person-remove pin plan position proposal-accept proposal-dismiss proposals provider push question
     question-edit question-remove raw react read receipts recycle register reject reinvite remarkable reminders rename
-    remove reopen replaced-remove report reprocess requeue restart restore results resume save scheduler screen secret secrets seen send server snooze
+    remove reopen replaced-remove report reprocess requeue restart restore results resume save scheduler screen search secret secrets seen send server snooze
     service services settings setup share signal sort source source-remove speakers speech state status stop stream suggest
     suggestion supervisor telegram thread threads topics transcribe transcript.md transcript.txt unblock uncycle unpair unqueue
     unread upcoming update upload urgent-alerts usage usual version versions voice voices waiting waits warm widgets word work work-group

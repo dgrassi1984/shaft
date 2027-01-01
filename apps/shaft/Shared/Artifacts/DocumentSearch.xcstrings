@@ -1,0 +1,66 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "In the text": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nel testo"
+          }
+        }
+      }
+    },
+    "Search failed": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ricerca non riuscita"
+          }
+        }
+      }
+    },
+    "Searching…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ricerca in corso…"
+          }
+        }
+      }
+    },
+    "Some documents were too large to search or could not be read.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alcuni documenti erano troppo grandi per la ricerca o non è stato possibile leggerli."
+          }
+        }
+      }
+    },
+    "The search found more documents across all instances than are shown.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La ricerca ha trovato altri documenti tra tutte le istanze oltre a quelli mostrati."
+          }
+        }
+      }
+    },
+    "Try Again": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Riprova"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

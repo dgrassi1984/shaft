@@ -10,6 +10,13 @@ public final class InstancesStore {
     public private(set) var paused: [PausedInstance] = []
     /// Artifacts (§10.9) and documents (§10.5.2) pinned to the sidebar, the last pinned first: one list for every device.
     public private(set) var pins: [SidebarPin] = []
+    public var documentSearchLanding: DocumentSearchLanding?
+
+    public func takeDocumentSearchLanding(for pinID: String) -> DocumentSearchPassage? {
+        guard let landing = documentSearchLanding, landing.pinID == pinID else { return nil }
+        documentSearchLanding = nil
+        return landing.passage
+    }
     /// The server keeps pins (it lists them): Pin is offered on artifacts.
     public private(set) var pinsSupported = false
     /// The server keeps documents' pins too (it lists `sidebar_pins`): Pin is offered on documents.

@@ -1,6 +1,11 @@
 import SHAFTKit
 import SwiftUI
 
+extension EnvironmentValues {
+    /// Search opens a pinned page. A separate window of the same document may already be open.
+    @Entry var acceptsDocumentSearchLanding = false
+}
+
 /// The conversation actions a document uses in the sidebar and in a separate window.
 @MainActor
 struct DocumentActions {
@@ -43,6 +48,7 @@ struct DocumentDetailView: View {
     @Environment(DocumentsStore.self) private var docs
     @Environment(DocumentSaver.self) private var saver
     @Environment(InstancesStore.self) private var instances
+    @Environment(\.acceptsDocumentSearchLanding) private var acceptsDocumentSearchLanding
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var preview = FilePreview()
@@ -103,6 +109,13 @@ struct DocumentDetailView: View {
     }
 
     private var doc: DocumentDetail? { docs.open?.path == path ? docs.open : nil }
+    private var searchLanding: DocumentSearchLanding? {
+        guard acceptsDocumentSearchLanding, active, pageChrome != .hidden, bridge?.loaded == true,
+              let landing = instances.documentSearchLanding,
+              landing.pinID == SidebarPin(instance: docs.instance, document: path).id else { return nil }
+        return landing
+    }
+
     private var seenVersion: String? {
         if let sha = doc?.sha { return sha }
         if docs.tooBigPath == path { return "too-big" }
@@ -355,6 +368,11 @@ struct DocumentDetailView: View {
         #else
         .toolbar { toolbar }
         #endif
+        .onChange(of: searchLanding, initial: true) { _, landing in
+            guard let landing, let bridge, landing == instances.documentSearchLanding,
+                  let passage = instances.takeDocumentSearchLanding(for: landing.pinID) else { return }
+            bridge.find.open(at: passage)
+        }
         // A tab opened for a comment's thread, also one whose page already shows.
         .onChange(of: ThreadAsked(open: actions.openThread.wrappedValue, reveal: actions.revealThread.wrappedValue,
                                   ready: bridge?.loaded == true), initial: true) { _, request in

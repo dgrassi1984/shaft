@@ -219,6 +219,7 @@ private struct PinnedDocument: View {
             openDocument: { open(SidebarPin.linked($0, instance: instance)) }
         ), popout: true, popsOut: true, active: chrome != .hidden, onDelete: close, popOut: popOut, titled: titled)
             .onChange(of: cid) { _, cid in docs.cid = cid }      // opened again from another conversation
+            .environment(\.acceptsDocumentSearchLanding, true)
             .environment(docs)
             .environment(saver)
             .documentSaver(saver)

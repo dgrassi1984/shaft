@@ -127,6 +127,9 @@ public final class APIClient: Sendable {
     public let thumbnailSessionID = UUID()
     /// Each instance's last voices answer from this server (§17), from any voice route: what voice mode speaks with.
     let knownVoices: KnownVoices
+    private let missingDocumentSearch = Mutex(false)
+    var documentSearchUnavailable: Bool { missingDocumentSearch.withLock { $0 } }
+    private static let documentSearchPath = "/app/v1/search/docs"
     #if os(iOS)
     let widgetReloadState = Mutex(WidgetReloadState())
     #endif
@@ -984,6 +987,21 @@ public final class APIClient: Sendable {
     }
 
     // MARK: Documents and comments (§10)
+
+    public func searchDocs(_ query: String) async throws -> DocumentSearchResponse {
+        let path = Self.documentSearchPath
+        guard !documentSearchUnavailable else { throw APIError.http(status: 404, body: "") }
+        var request = makeRequest("GET", path, query: [URLQueryItem(name: "q", value: query)])
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        do {
+            let (data, _) = try await send(request, path: path)
+            return try Self.decode(data, path: path)
+        } catch let error as APIError where error.status == 404 {
+            missingDocumentSearch.withLock { $0 = true }
+            throw error
+        }
+    }
 
     public func docs(_ instance: String, cid: String? = nil) async throws -> DocsList {
         try await get("/app/v1/docs/\(instance)", query: cid.map { [URLQueryItem(name: "cid", value: $0)] } ?? [], caching: true)
@@ -1867,7 +1885,10 @@ public final class APIClient: Sendable {
             guard let started, let revision, !Task.isCancelled,
                   let url = request.url, let method = request.httpMethod,
                   let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return }
-            let path = components.percentEncodedPath + (components.percentEncodedQuery.map { "?" + $0 } ?? "")
+            let route = components.percentEncodedPath
+            // Document searches can contain private text. Only measure the route.
+            let query = route.hasSuffix(documentSearchPath) ? nil : components.percentEncodedQuery
+            let path = route + (query.map { "?" + $0 } ?? "")
             ux.recordRequest(method: method, path: path, ms: UXWire.milliseconds(ContinuousClock.now - started),
                              status: status, bytes: bytes, revision: revision)
         }
