@@ -88,7 +88,7 @@ final class VoiceScreenModel {
     func questionsSettled(from old: [String: Bool], to new: [String: Bool]) {
         guard let chat = photoRequestChat else { return }
         let settled = new.filter { $0.value && old[$0.key] == false }.keys
-        guard settled.contains(where: { chat.ref != .from || chat.questionAnswers.pending[$0]?.said != nil }) else { return }
+        guard settled.contains(where: { chat.ref != .from || chat.questionAnswers.pending[$0]?.startsReply == true }) else { return }
         session?.cardAnswered()
     }
 
@@ -575,7 +575,8 @@ private struct VoiceQuestionCard: View {
             if let labels = twoChoices {
                 FlowLayout(spacing: Design.Space.s12) {
                     Button { answer(0) } label: { Text(verbatim: labels[0]) }
-                        .buttonStyle(CompactAccentButton())
+                        .buttonStyle(.borderedProminent)
+                        .foregroundStyle(Color.onAccent)
                     Button { answer(1) } label: { Text(verbatim: labels[1]) }
                         .buttonStyle(.bordered)
                     Button("Other…") { whole = true }

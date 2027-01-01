@@ -82,6 +82,10 @@ public final class QuestionAnswers {
         public var answer: ChoiceAnswer?
         public internal(set) var said: String?
         var isDraft = false
+
+        /// Given from here while Talk is open: the reply to it starts at once, in Main too. True before the request has
+        /// returned: the feed can show the card answered first.
+        public var startsReply: Bool { request.voice == true && error == nil }
     }
 
     public private(set) var pending: [String: Pending] = [:]

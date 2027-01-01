@@ -14,6 +14,18 @@ struct QuestionAnswerTests {
         return try #require(items.first { $0["type"] as? String == "sent" })
     }
 
+    /// Bug (#689), seen on the simulator: in Main the feed showed the card answered before the request had returned, and
+    /// Talk, waiting for the server's word, never spoke the reply.
+    @Test func anAnswerGivenInTalkStartsAReplyBeforeTheRequestReturns() {
+        var request = ChoiceAnswerRequest(cid: "from", file: "q.md", picked: [0], other: nil)
+        #expect(!QuestionAnswers.Pending(request: request, sending: true).startsReply)          // from the chat: the next cycle
+        request.voice = true
+        var entry = QuestionAnswers.Pending(request: request, sending: true)
+        #expect(entry.startsReply)
+        entry.error = .transport(code: -1, message: "lost")
+        #expect(!entry.startsReply)
+    }
+
     @Test func choicesAnswerAndOpenDecodeWithStampedDates() throws {
         var object = try sentObject()
         object["choices"] = try JSONSerialization.jsonObject(with: SHAFTJSON.encoder().encode(Self.choices))
