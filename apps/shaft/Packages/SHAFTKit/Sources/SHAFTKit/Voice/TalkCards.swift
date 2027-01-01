@@ -36,7 +36,8 @@ public final class TalkCards {
     private var watch = 0
     private var sending = false
     private var replying: [String: Bool] = [:]
-    private var unheard: ContinuousClock.Instant?
+    /// When each answer taken while no conversation ran started its reply.
+    private var unheard: [ContinuousClock.Instant] = []
 
     public init() {}
 
@@ -47,7 +48,7 @@ public final class TalkCards {
         self.source = source
         source.talking = listener != nil
         replying = source.cardsReplying
-        unheard = nil                            // it was of the chat before
+        unheard = []                             // it was of the chat before
         watch += 1
         look(watch)
     }
@@ -57,8 +58,8 @@ public final class TalkCards {
         self.listener = listener
         source?.talking = true
         if sending { listener.cardSending(true) }
-        if let unheard, ContinuousClock.now - unheard < .seconds(VoiceTurn.replyHoldS) { listener.cardAnswered() }
-        unheard = nil
+        for began in unheard where ContinuousClock.now - began < .seconds(VoiceTurn.replyHoldS) { listener.cardAnswered() }
+        unheard = []
     }
 
     /// The conversation ended; another may begin.
@@ -78,9 +79,10 @@ public final class TalkCards {
             self.sending = sending
             listener?.cardSending(sending)
         }
-        let started = replying.contains { $0.value && self.replying[$0.key] == false }
+        let started = replying.count { $0.value && self.replying[$0.key] == false }
         self.replying = replying
-        guard started else { return }
-        if let listener { listener.cardAnswered() } else { unheard = .now }
+        for _ in 0..<started {                   // one reply each
+            if let listener { listener.cardAnswered() } else { unheard.append(.now) }
+        }
     }
 }

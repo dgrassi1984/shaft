@@ -507,6 +507,31 @@ struct VoiceTurnTests {
         #expect(said(turn.run(tick(12), tick(21))) == ["It fits."])
     }
 
+    /// Brought by the chat with nothing expected, then streamed, while a voice has no words yet: not said over it.
+    @Test func aResultsStreamDoesNotStartOverAVoice() {
+        var turn = makeTurn()
+        _ = turn.run(.start(at: 0), .voiced(until: 2), .arrived(id: r1, text: "Done.", at: 2.05))
+        #expect(said(turn.run(draft("Done.", 2.1), stepEnd(answer: true, 2.2), end(nil, 2.3), tick(2.4))) == [])
+        #expect(said(turn.run(tick(12), tick(21))) == ["Done."])
+    }
+
+    /// The awaited answer came by the chat, and its stream broke before a word of it: the chat's text is said, once.
+    @Test func theAwaitedAnswerIsSaidWhenItsStreamBreaks() {
+        var turn = thinkingTurn()
+        _ = turn.run(.arrived(id: r1, text: "Sunny.", at: 3), .stream(event(.status, r1), at: 3.1),
+                     .streamClosed(message: "No connection", at: 3.2))
+        #expect(said(turn.run(tick(4), started(1, 4.1), finished(1, 5), tick(6), tick(12))) == ["Sunny."])
+    }
+
+    /// The first letters of a card's reply came, then a voice: nothing had been said yet, so it waits too.
+    @Test func aCardsReplyBegunInWritingWaitsForAVoice() {
+        var turn = makeTurn()
+        _ = turn.run(.start(at: 0), .replyExpected(at: 1))
+        #expect(said(turn.run(draft("It", 1.5), .voiced(until: 2), draft(" fits.", 2.1), tick(2.6), stepEnd(answer: true, 2.7),
+                              answer("It fits.", 2.7), end(nil, 2.8), tick(2.9))) == [])
+        #expect(said(turn.run(tick(12), tick(21))) == ["It fits."])
+    }
+
     /// A turn that failed before its reply began left the next reply to be dropped: a card's was, in silence.
     @Test func aCardsReplyIsSaidAfterATurnThatFailed() {
         var turn = thinkingTurn()
@@ -514,10 +539,25 @@ struct VoiceTurnTests {
         #expect(said(turn.run(draft("Done.", 6), stepEnd(answer: true, 6.1), end(nil, 6.2))) == ["Done."])
     }
 
+    /// The same the other way round: the card first, then a turn that fails, or that you stop before its reply begins.
+    @Test(arguments: [false, true])
+    func aCardsReplyIsSaidAfterALaterTurnThatCameToNothing(stopped: Bool) {
+        var turn = makeTurn()
+        _ = turn.run(.start(at: 0), .replyExpected(at: 0.5), vol("what is the", 1), fin("What is the weather?", 1.5), tick(2.5))
+        #expect(turn.state == .thinking)
+        if stopped {
+            #expect(turn.run(fin("Stop.", 3), tick(4.5)).contains(.stopReply))
+            _ = turn.handle(.replyStopped(id: r1, at: 4.6))
+        } else {
+            _ = turn.handle(.streamClosed(message: "No connection", at: 3))
+        }
+        #expect(said(turn.run(draft("Done.", 9, r2), stepEnd(answer: true, 9.1, r2), end(nil, 9.2, r2))) == ["Done."])
+    }
+
     /// The reply to your words begins while a card's answer is on its way, or its reply still to come: Talk waits for both.
     @Test(arguments: [false, true])
     func yourOwnReplyDoesNotEndTheWaitForACard(sent: Bool) {
-        var turn = thinkingTurn(tuning: VoiceTuning())
+        var turn = thinkingTurn()
         _ = turn.handle(.cardSending(true, at: 3))
         if sent { _ = turn.run(.cardSending(false, at: 3.1), .replyExpected(at: 3.1)) }
         var over = event(.end, r1)

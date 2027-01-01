@@ -52,6 +52,19 @@ struct TalkCardsTests {
         #expect(!second.talking)
     }
 
+    /// Two taken in the same moment are two replies to wait for, with a conversation running or not.
+    @Test(arguments: [false, true])
+    func twoAnswersAtOnceAreTwo(running: Bool) async {
+        let cards = TalkCards(), chat = Chat(), talk = Talk()
+        chat.cardsReplying = ["a.md": false, "b.md": false]
+        cards.follow(chat)
+        if running { cards.begin(talk) }
+        chat.cardsReplying = ["a.md": true, "b.md": true]
+        await settle()
+        if !running { cards.begin(talk) }
+        #expect(talk.heard == ["answered", "answered"])
+    }
+
     /// An answer taken in the chat before is not waited for in the next.
     @Test func anAnswerOfTheChatBeforeIsForgotten() async {
         let cards = TalkCards(), first = Chat(), second = Chat(), talk = Talk()

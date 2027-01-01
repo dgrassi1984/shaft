@@ -452,6 +452,7 @@ public struct VoiceTurn: Sendable {
         case .replyStopped(let id, let at):
             doneReplies.insert(id)
             arrivals.removeAll { $0.id == id }
+            if id != reply.id { dropUnseen = false }     // the one to drop has its name now: not the next to begin
             if reply.id == id, reply.running {
                 reply.dropped = true
                 syncWorking(at: at)
@@ -688,6 +689,9 @@ public struct VoiceTurn: Sendable {
         talkingOver || !heard.isEmpty || doubt != nil || photoTakenAt != nil
             || !muted && voicedUntil.map { at - $0 < Self.wordsLateS } ?? false
     }
+
+    /// What nobody asked for aloud does not begin to speak then: the whole answer is said after.
+    private func holdsBack(at: TimeInterval) -> Bool { reply.outside && !reply.stepSpoke && mayBeTalking(at: at) }
 
     /// Nothing is spoken or about to be: nothing heard is its own voice, so any word talks over it. A noise does not: the
     /// reply is still being thought of or written, and what comes of it meanwhile waits until the noise is over.
@@ -1089,6 +1093,11 @@ public struct VoiceTurn: Sendable {
         var ended = false
         /// Nobody asked for it aloud (`.replyExpected`): what begins while you talk is held, not dropped.
         var outside = false
+        /// Its text, when the chat had brought it before its stream: said from here if the stream fails before it speaks.
+        var given: String?
+        /// Something of it, and of the step in progress, was said or is about to be.
+        var spoke = false
+        var stepSpoke = false
         /// The last step that ended was not spoken, because you were talking.
         var missedStep = false
         var tools = 0
@@ -1106,17 +1115,24 @@ public struct VoiceTurn: Sendable {
     private mutating func stream(_ event: ChatStreamEvent, at: TimeInterval) {
         if event.reply != reply.id {
             guard !doneReplies.contains(event.reply) else { return }
-            // Given as a result before its stream came. Said already, or begun while you talk over it: the result is the
-            // one said, whole, in the next silence, and none of the stream is. Otherwise the stream says it, as it may be
-            // the answer you are waiting for; or nobody does, when you stopped that answer before it began.
+            // Given as a result before its stream came: the result is the one said, whole, in the next silence, and none of
+            // the stream is. Unless it is the answer you are waiting for, which the stream says; or that you stopped
+            // before it began, which nobody does.
+            var given: String?
             if arrived.contains(event.reply) {
-                guard !passedOver.contains(event.reply), let waiting = arrivals.firstIndex(where: { $0.id == event.reply })
-                else { return }
-                guard !talkingOver || dropUnseen else { passedOver.insert(event.reply); return }
-                arrivals.remove(at: waiting)
+                guard !passedOver.contains(event.reply) else { return }
+                let awaited = replyOpen && !seenSinceSend
+                guard let waiting = arrivals.firstIndex(where: { $0.id == event.reply }),
+                      dropUnseen || awaited && !talkingOver else {
+                    passedOver.insert(event.reply)
+                    if !awaited, !expected.isEmpty { expected.removeFirst() }      // it has begun
+                    return
+                }
+                given = arrivals.remove(at: waiting).text
                 arrived.remove(event.reply)          // talked over, it is still to be said
             }
             newReply(event.reply, at: at)
+            reply.given = given
         }
         guard reply.running else { return }
         seenSinceSend = true
@@ -1128,7 +1144,7 @@ public struct VoiceTurn: Sendable {
             textSinceSend = true               // the reply has started, even while its prefix is held
             quietAll()
             syncWorking(at: at)
-            if talkingOver || reply.outside && !reply.stepHasText && mayBeTalking(at: at) {
+            if talkingOver || holdsBack(at: at) {
                 reply.dropStep = true
                 return
             }
@@ -1140,7 +1156,7 @@ public struct VoiceTurn: Sendable {
             speakReply(chunker.feed(body), chunker.sources)
         case .stepEnd:
             reply.waiting = false
-            reply.missedStep = talkingOver || reply.dropStep
+            reply.missedStep = talkingOver || reply.dropStep || holdsBack(at: at)
             if reply.missedStep {
                 reply.dropStep = false
             } else {
@@ -1259,14 +1275,19 @@ public struct VoiceTurn: Sendable {
         chunker = makeChunker()
         deliveryPrefix = SpokenDeliveryPrefix()
         reply.stepHasText = false
+        reply.stepSpoke = false
         draftAt = nil
     }
 
     /// The send or the stream failed: say so, and leave the reply it was following.
     private mutating func fail(_ message: String, at: TimeInterval) {
         out.append(.showStatus(message))
-        if replyOpen && !seenSinceSend { dropUnseen = true }
-        if reply.running { reply.dropped = true }
+        // With a card's reply still to come, the next to begin may be that one: better one too many than that one lost.
+        if replyOpen && !seenSinceSend { dropUnseen = expected.isEmpty }
+        if reply.running {
+            if let given = reply.given, !reply.spoke, let id = reply.id { arrive(id, given, own: true) }
+            reply.dropped = true
+        }
         replyOpen = false
         latencyFrom = nil
         syncWorking(at: at)
@@ -1279,7 +1300,7 @@ public struct VoiceTurn: Sendable {
     static let restS: TimeInterval = 0.4
 
     private mutating func speakWhatRests(at: TimeInterval) {
-        guard let since = draftAt, at - since >= Self.restS else { return }
+        guard let since = draftAt, at - since >= Self.restS, !holdsBack(at: at) else { return }
         draftAt = nil
         guard reply.running, reply.stepHasText, !reply.dropStep, !talkingOver, chunker.restsOnASentence else { return }
         speakReply(chunker.finish(), chunker.sources)
@@ -1525,6 +1546,7 @@ public struct VoiceTurn: Sendable {
         for (index, sentence) in sentences.enumerated() {
             let id = nextId
             speak([sentence], status: false)
+            if nextId > id, arrival == nil { reply.spoke = true; reply.stepSpoke = true }
             guard nextId > id, let reply = arrival ?? reply.id else { continue }
             spoken.queued(id: id, reply: reply, step: arrival == nil ? self.reply.step : 0,
                           source: sources.count == sentences.count ? sources[index] : sentence + " ")
