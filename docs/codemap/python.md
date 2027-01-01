@@ -187,7 +187,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/provenance.py` | — | `facts`, `check`, `checked`, `reliance`, `section`, `report` |
 | `supervisor/provider.py` | `Usage` | `use`, `configured_models`, `check`, `command` |
 | `supervisor/pushback.py` | — | `outcome`, `annoyance`, `lines` |
-| `supervisor/pushes.py` | `MacAlertRefused` | `held`, `mac_wait`, `hold_until`, `digest`, `release_at_mac`, `records`, `usage`, `reactions`, `recent_judgments`, `waited_share`, `lines` |
+| `supervisor/pushes.py` | `MacAlertRefused` | `held`, `mac_wait`, `hold_until`, `digest`, `claimed`, `release_at_mac`, `records`, `usage`, `reactions`, `recent_judgments`, `waited_share`, `lines` |
 | `supervisor/pyenv.py` | — | `venv_python`, `python`, `uv_binary`, `uv_env`, `path_dirs`, `needs_rebuild`, `rebuild_command`, `describe` |
 | `supervisor/questions.py` | — | `validate_choices`, `validate_answer`, `reply_text`, `lock`, `answers`, `save_answers` |
 | `supervisor/reactions.py` | — | `key`, `valid_emoji`, `put`, `by_target`, `listed`, `of`, `note` |
@@ -222,6 +222,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tabs.py` | `ActionError` | `hostname`, `visible`, `openable`, `unavailable`, `access`, `link`, `browsers`, `work`, `answer`, `open_page`, `close`, `call`, `controls`, `remember`, `foreign` |
 | `supervisor/tailnet.py` | — | `parse`, `host_port`, `now`, `not_live`, `keys_for`, `access`, `change`, `command` |
 | `supervisor/talk_input.py` | `Draft` | `enter_sequences`, `other_modified_keys` |
+| `supervisor/talk_results.py` | — | `is_open`, `speakable`, `poll` |
 | `supervisor/talk_stats.py` | `Stats` | — |
 | `supervisor/talk_ui.py` | `Client` | `main` |
 | `supervisor/telegram.py` | `StateUnreadable`, `TelegramError`, `Chat`, `Interim` | `editing_lock`, `load`, `save`, `update`, `token_key`, `tokens`, `permanent`, `call`, `send`, `send_file`, `download`, `incoming_files`, `split_markdown`, `to_html`, `new_pairing_code`, `try_pair`, `paired_id`, `reachable`, `remember_bot`, `ask_api`, `interject_api`, `answer_question`, `handle_update`, `poll`, `forward_new`, `serve`, `command` |
@@ -555,6 +556,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_tabs.py` | `BrowserCase`, `TabsTest`, `OpenTest` | `tab`, `page`, `resolver` |
 | `supervisor/tests/test_tailnet.py` | `TailnetTest` | — |
 | `supervisor/tests/test_talk_input.py` | `DraftKeys`, `PromptKeys`, `QueuedMessages` | `fed` |
+| `supervisor/tests/test_talk_results.py` | `TalkResultsTest` | — |
 | `supervisor/tests/test_talk_status.py` | `StatusLineTest`, `UsageEventTest` | — |
 | `supervisor/tests/test_telegram.py` | `FakeBotAPI`, `RestartRefusalTest`, `PlannedStatusTest`, `TelegramStateTest`, `InterimTest`, `InterjectionRetryTest`, `TelegramTest`, `ReplyIdentityTest`, `MarkdownTest`, `ToldTheyCanReachOperatorTest` | — |
 | `supervisor/tests/test_template_client.py` | `StreamTest`, `ToolAnnouncementTest`, `LeakedThinkingTest`, `EmptyAnswerTest`, `FollowupBudgetTest`, `ReasoningEffortTest`, `RepeatGuardTest`, `ReasoningAcrossStepsTest`, `CallLedgerTest`, `FileToolsTest` | — |
