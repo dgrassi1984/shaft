@@ -217,7 +217,7 @@ struct RemindersTests {
         #expect(after.threads.count == before.threads.count + 1)
         #expect(after.threads.first { $0.id == thread.id }?.kind == .reminder)
         if case .value(let feed, _) = try await client.feed(thread.instance, cid: thread.id) {
-            #expect(feed.items.isEmpty)
+            #expect(feed.content?.items.isEmpty == true)
         } else {
             Issue.record("Expected a full reminder thread feed")
         }
