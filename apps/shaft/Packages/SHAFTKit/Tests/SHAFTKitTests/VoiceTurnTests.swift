@@ -319,16 +319,24 @@ struct VoiceTurnTests {
         #expect(turn.handle(draft("5 euro. ", 6.1)).contains(.speak(id: 2, text: "Costa 3.5 euro.", isStatus: false)))
     }
 
-    /// Daniele, 2026-12-19: with nothing heard for a minute, Talk says it closes the conversation and closes it.
-    @Test func aMinuteOfSilenceClosesTheConversationAfterSayingSo() {
-        var turn = makeTurn(.it, tuning: VoiceTuning())
-        _ = turn.run(.start(at: 0), tick(1))
-        #expect(turn.handle(tick(60)) == [])
-        let said = turn.handle(tick(61.1))
-        #expect(said.contains { if case .speak(_, let text, true) = $0 { text.contains("chiudo") } else { false } })
-        _ = turn.run(started(1, 61.5), tick(63), finished(1, 65), tick(65.1))
-        #expect(turn.handle(tick(68)) == [])
-        #expect(turn.handle(tick(69.2)) == [.hangUp])
+    @Test(arguments: [60, 300, 600, 1200] as [TimeInterval])
+    func silenceClosesTheConversationAtItsLimit(limit: TimeInterval) {
+        let minutes = Int(limit / 60)
+        for language in VoiceLanguage.allCases {
+            var turn = makeTurn(language, tuning: VoiceTuning(idleS: limit))
+            let expiry = 1 + limit
+            _ = turn.run(.start(at: 0), tick(1))
+            #expect(turn.handle(tick(expiry - 0.25)) == [])
+            let english = minutes == 1 ? "a minute" : "\(minutes) minutes"
+            let italian = minutes == 1 ? "un minuto" : "\(minutes) minuti"
+            let notice = language == .en ? "I have not heard anything for \(english), so I am closing the conversation."
+                                         : "Non sento niente da \(italian), quindi chiudo la conversazione."
+            #expect(turn.handle(tick(expiry)) == [.speak(id: 1, text: notice, isStatus: true), .state(.speaking)])
+            let afterNotice = expiry + 5
+            _ = turn.run(started(1, expiry + 0.5), tick(expiry + 3), finished(1, afterNotice), tick(afterNotice))
+            #expect(turn.handle(tick(afterNotice + 3.75)) == [])
+            #expect(turn.handle(tick(afterNotice + 4)) == [.hangUp])
+        }
     }
 
     @Test func wordsOrAReplyKeepTheConversationOpen() {
@@ -337,6 +345,50 @@ struct VoiceTurnTests {
         _ = turn.run(fin("aspetta un attimo", 62.5), tick(64.1))          // said over it: a turn like any other
         #expect(turn.state == .thinking)
         #expect(!turn.handle(tick(200)).contains(.hangUp))                 // a long reply is not a silence
+    }
+
+    @Test func speechBeforeTheLimitKeepsTalkOpenAndPlaybackStartsAFreshInterval() {
+        var turn = makeTurn(tuning: VoiceTuning())
+        _ = turn.run(.start(at: 0), tick(1), tick(60.5), fin("Keep going", 60.75))
+        #expect(turn.handle(tick(61)) == [])
+        #expect(turn.handle(tick(62.5)).contains(.send(text: "Keep going")))
+        #expect(!turn.handle(tick(200)).contains(.hangUp))
+        _ = turn.run(draft("Here is the answer.", 201), started(1, 202), stepEnd(answer: true, 203), end(nil, 204))
+        #expect(turn.state == .speaking)
+        #expect(turn.handle(tick(300)) == [])
+        _ = turn.run(finished(1, 301), tick(302))
+        #expect(turn.state == .listening)
+        #expect(turn.handle(tick(361.75)) == [])
+        #expect(turn.handle(tick(362)).contains(.state(.speaking)))
+    }
+
+    @Test func neverKeepsListeningUntilEnd() {
+        var turn = makeTurn(tuning: VoiceTuning(idleS: 0))
+        _ = turn.handle(.start(at: 0))
+        for second in 0...1500 {
+            #expect(turn.handle(tick(TimeInterval(second))) == [])
+        }
+        #expect(turn.state == .listening)
+        #expect(turn.handle(.end(at: 1501)).last == .state(.ended))
+    }
+
+    @Test func changingTheSilenceLimitStartsAFreshInterval() {
+        var turn = makeTurn(tuning: VoiceTuning(idleS: 300))
+        _ = turn.run(.start(at: 0), tick(1), tick(299), .idleLimit(60, at: 300), tick(300))
+        #expect(turn.handle(tick(359.75)) == [])
+        #expect(turn.handle(tick(360)).contains(.state(.speaking)))
+    }
+
+    @Test(arguments: [300, 0] as [TimeInterval])
+    func raisingOrDisablingTheSilenceLimitCancelsTheClose(limit: TimeInterval) {
+        var turn = makeTurn(tuning: VoiceTuning())
+        _ = turn.run(.start(at: 0), tick(1), tick(61), started(1, 62))
+        #expect(turn.state == .speaking)
+        _ = turn.run(.idleLimit(limit, at: 63), finished(1, 64), tick(65))
+        #expect(turn.state == .listening)
+        #expect(turn.handle(tick(69)) == [])
+        #expect(turn.handle(tick(364.75)) == [])
+        #expect(turn.handle(tick(365)).contains(.state(.speaking)) == (limit > 0))
     }
 
     // MARK: The end of the conversation (#663, #664)
@@ -444,8 +496,10 @@ struct VoiceTurnTests {
         return turn
     }
 
-    @Test func aGoodbyeClosesTheConversationOnceItWasHeard() {
+    @Test(arguments: [60, 0] as [TimeInterval])
+    func aGoodbyeClosesTheConversationOnceItWasHeard(limit: TimeInterval) {
         var turn = goodbyeTurn()
+        _ = turn.handle(.idleLimit(limit, at: 5))
         #expect(!turn.handle(tick(8)).contains(.hangUp))              // still being said
         #expect(turn.handle(finished(1, 9)).contains(.state(.listening)))
         #expect(turn.isGoodbye)

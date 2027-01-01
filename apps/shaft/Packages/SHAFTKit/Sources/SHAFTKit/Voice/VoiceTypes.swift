@@ -44,6 +44,10 @@ public struct VoiceTuning: Sendable, Equatable, Codable {
     public var workingVolume: Float
     /// After a `tool_end`, the working sound keeps playing this long, so back-to-back tools leave no gap.
     public var workingGraceS: TimeInterval
+    /// How long Talk listens in silence before it announces that it will close. Zero means Never.
+    public var idleS: TimeInterval
+
+    public static let idleChoices: [TimeInterval] = [60, 300, 600, 1200, 0]
 
     /// The end-of-turn wait before 2026-12-02.
     public static let oldDefaultEndpointS: TimeInterval = 0.8
@@ -63,7 +67,8 @@ public struct VoiceTuning: Sendable, Equatable, Codable {
     }
 
     public init(endpointS: TimeInterval = 1.5, autoSend: Bool = true, bargeWords: Int = 2, fillerS: TimeInterval = 3,
-                workingSound: Bool = true, workingVolume: Float = 0.25, workingGraceS: TimeInterval = 0.6) {
+                workingSound: Bool = true, workingVolume: Float = 0.25, workingGraceS: TimeInterval = 0.6,
+                idleS: TimeInterval = 60) {
         self.endpointS = endpointS
         self.autoSend = autoSend
         self.bargeWords = bargeWords
@@ -71,6 +76,7 @@ public struct VoiceTuning: Sendable, Equatable, Codable {
         self.workingSound = workingSound
         self.workingVolume = workingVolume
         self.workingGraceS = workingGraceS
+        self.idleS = idleS
     }
 }
 
@@ -172,6 +178,8 @@ public enum VoiceInput: Sendable, Equatable {
     case add(at: TimeInterval)
     /// Sending on a pause turned on or off (`VoiceTuning.autoSend`) while the session runs.
     case autoSend(Bool, at: TimeInterval)
+    /// The silence limit (`VoiceTuning.idleS`) changed while the session runs.
+    case idleLimit(TimeInterval, at: TimeInterval)
     /// The server named the reply a `.stopReply` stopped (§7.2): none of it is spoken, even if its events come later
     /// on the stream followed for your next turn.
     case replyStopped(id: String, at: TimeInterval)
@@ -216,7 +224,7 @@ public enum VoiceAction: Sendable, Equatable {
     /// What you waited, from your last word (where the microphone tells when that was): until your turn was sent, and
     /// until the reply's first spoken word. Once per turn, with `latency`; kept with the answer on the server.
     case waited(turnEnd: TimeInterval, total: TimeInterval)
-    /// Close the conversation: nothing was said for `VoiceTurn.silenceS`, and you were told; or the instance said
+    /// Close the conversation: nothing was said for the chosen silence limit, and you were told; or the instance said
     /// goodbye (`ChatStreamEvent.closesTalk`) and you said nothing more.
     case hangUp
 }
