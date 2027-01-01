@@ -71,7 +71,7 @@ await SHAFT.widget({items: [{text: "Milk", done: false}]});
 ```
 
 When I change what the page shows, I write the same summary to `widget.json` beside it. The page's script runs
-only while it is open. I can include a short `text` line and an `items` list. I leave `views` for SHAFT.
+only while it is open. The widget shows my change within about 30 minutes, when the iPhone allows it. I can include a short `text` line and an `items` list. I leave `views` for SHAFT.
 
 ## Letting the operator ask me from the page
 
