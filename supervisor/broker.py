@@ -2118,8 +2118,12 @@ class Broker:
                         # new session, two step limits inside the instance's call limit; only then an alert (#241).
                         # A step that failed at the faster tier runs again at the normal speed: one more, or that one.
                         # A step that said nothing has the same one retry as a hung one.
-                        hung = timed_out = False
+                        hung = timed_out = again = False
                         while True:
+                            if again and self._asker_gone():     # stopped while the failed session was being closed:
+                                self.close_connection = True     # the one open now is his next message's
+                                return
+                            again = True
                             try:
                                 with broker._channel_lock:
                                     if broker.channel is None:
@@ -2143,7 +2147,7 @@ class Broker:
                                                     raise
                                                 reason = e.reason
                                                 if not opening and not isinstance(e, planchannel.ChannelClosed):
-                                                    broker._channel_report(e, original)
+                                                    broker._channel_report(e, original, timed_out)
                                                     if broker.local_fallback:
                                                         reason = broker._plan_wait_error(original, reason) or reason
                                                 msg = {"error": {"message": reason}}

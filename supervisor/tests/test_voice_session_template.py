@@ -618,6 +618,38 @@ class OpenSessionTest(unittest.TestCase):
                                       ("Mention what is worth mentioning", [0])):      # asked again, it repeats itself
                     self.assertEqual([i for i, text in enumerate(said) if marker in text], turns, marker)
 
+    def test_what_a_message_told_is_told_again_to_a_session_opened_ahead(self):
+        """Bug guarded (review): the session was lost and `prepare` opened the next one before he spoke, from the
+        conversation alone. The reply after it went on in that one ("kept"), so nothing told before came back."""
+        third = [*AGAIN, {"role": "assistant", "content": "Cloudy."}, {"role": "user", "content": "Sunday?"}]
+        elsewhere = [*AGAIN[:1], {"role": "assistant", "content": "Said otherwise."}, *third[2:]]
+        for name, messages, finish in (("cut", third, "length"), ("reads otherwise", elsewhere, "stop")):
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder, \
+                    mock.patch.dict(talk.__dict__, {"SESSION_CHANNELS": ("fake",)}), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO), \
+                    mock.patch.object(talk.recovery, "unwritten_context", return_value="UNWRITTEN-MARKER"):
+                root = Path(folder)
+                for sub in ("self", "memory", "inbox"):
+                    (root / sub).mkdir()
+                cfg = config.load(root, environ={"LLM_BASE_URL": "http://127.0.0.1:1/v1", "LLM_MODEL": "fake"})
+                fake = FakeLLM([{"content": "Sunny.", "usage": KEPT}, {"content": "Cloudy.", "usage": KEPT},
+                                {"content": "ok", "usage": {"shaft_session": "new"}}, {"content": "Rain.", "usage": KEPT}])
+                self.addCleanup(fake.close)
+                state, client, held = State(root), Client(fake.url, "m", "", 30, root / "usage.jsonl"), {}
+                talk.answer(cfg, state, client, request(ASKED), held)
+                cycle_in_the_pause(root, state)
+                talk.answer(cfg, state, client, request(AGAIN), held)
+                if finish == "length":          # as answer leaves it after a reply that was cut
+                    held["open"] = None
+                    held.pop("thread", None)
+                held = talk.prepare(cfg, state, request(messages[:-1]), held, client)
+                talk.answer(cfg, state, client, request(messages), held)
+                self.assertEqual(len(fake.requests), 4)
+                self.assertEqual(fake.requests[2]["messages"][-1]["content"], talk.OPENING)
+                whole = json.dumps(fake.requests[3]["messages"])
+                for marker in ("ORCHARD-NOTE", "from-wisp.md", "UNWRITTEN-MARKER"):
+                    self.assertIn(marker, whole)
+
     def test_a_stop_while_the_answer_is_kept_loses_nothing_told(self):
         """Bug guarded (Codex review): stopped there, the next message starts another session, and what the earlier
         messages had told was still counted as said."""
