@@ -3334,7 +3334,7 @@ class Broker:
         since it was queued (2026-11-10: an answer queued at 21:12 was sent at 21:15 blind to the operator's
         21:13 turn). An ended thread: From, linked to it (re). A conversation with no web thread: From. A replay
         cannot read threads (read_thread) and must not depend on what they became since: nothing is looked up."""
-        from . import messages, web_chat
+        from . import messages, talk_results, web_chat
         if not conversation:
             return None, None, ""
         if self.as_of is not None:   # a replay: today's threads are not its past; it is simulated, never routed
@@ -3355,7 +3355,9 @@ class Broker:
         if cid == own_thread:
             return cid, None, f" as part of the thread {named}"
         now, seen = web_chat.thread_mark(chat, messages.history()), self.thread_reads.get(cid)
-        if seen != now:
+        # In Talk he goes on speaking while a cycle works, and each exchange reaches it at its next step: one read is
+        # enough there. Asking for a fresh one at every turn of his would keep a result from ever being said.
+        if seen != now and not (seen is not None and talk_results.is_open(self.name, cid)):
             new = now[0] - (seen or (0, ""))[0]
             raise ValueError(
                 f"read the thread {named} first: read_thread(id='{cid}')"

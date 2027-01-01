@@ -57,6 +57,20 @@ class ThreadRepliesTest(unittest.TestCase):
         chat["turns"].append(turn("user", ts, text))
         web_chat.save(chat)
 
+    def test_in_talk_one_read_is_enough_though_he_goes_on_speaking(self):
+        """#686: three results asked for aloud were all refused, each time because he had just said something else."""
+        from supervisor import talk_results
+        self.thread()
+        b = self.cycle()
+        with mock.patch.object(talk_results, "is_open", side_effect=lambda name, cid: (name, cid) == ("wisp", CID)):
+            self.assertIn("you have not read it in this run", self.send(b, TALK)["error"])
+            b.call("read_thread", {"id": CID})
+            self.operator_writes("And the weather?", "2026-11-10T21:15:35")
+            sent = self.send(b, TALK)
+            self.assertTrue(sent["ok"], sent)
+        self.operator_writes("Thanks.", "2026-11-10T21:16:10")
+        self.assertIn("since you read it", self.send(b, TALK)["error"])      # Talk is closed: as ever
+
     # -- the case ---------------------------------------------------------------------------------------------------
     def test_the_queued_answer_case_an_answer_waits_for_a_read_then_joins_the_thread_as_its_next_turn(self):
         self.thread()
