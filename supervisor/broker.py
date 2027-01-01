@@ -3071,6 +3071,9 @@ class Broker:
                     notice = (f"; the message is in his chat now. Its notification waits until he is at a Mac, "
                               f"or goes out at {due} if he has not used one by then. If the limit falls in quiet hours, "
                               f"it goes out when they end. {self._record('presence')}")
+                elif reason == pushes.IN_TALK:
+                    notice = ("; the operator is talking with you in this conversation. The message is read aloud "
+                              "there, and they are notified only if they close Talk before hearing it")
                 elif reason.startswith("you notified on topic "):
                     delivery = (f"delivered to the operator's inbox; no notification: {reason}; next digest at {due}"
                                 f"; sent as a {kind}{with_files}{where}")
@@ -4030,6 +4033,8 @@ class Broker:
             held = (row["push_due"], row.get("push_held") or "held") if row.get("push_due") else None
             if row.get("mac_wait"):
                 held = row["mac_wait"], pushes.AT_MAC
+            elif row.get("talk_wait"):
+                held = "", pushes.IN_TALK
             if not held and (desktop if desktop is not None else _needs_desktop_notification(alert[0], self.name)):
                 shown = messages.text_without_attachments({"text": text, "attachments": attachments})
                 notify(f"SHAFT · {self.name} {'asks' if kind == 'question' else 'says'}", shown or "(a file)")

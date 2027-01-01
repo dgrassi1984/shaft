@@ -1,0 +1,269 @@
+"""Talk results use real chat, message, receipt and notification records."""
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+from unittest import mock
+
+from supervisor import app_api, broker, channel, core, messages, presence, pushes, receipts, talk_results
+from supervisor import telegram, web, web_alerts, web_chat, webpush
+
+NAME, CID, OTHER, MAIN = "kiln", "web-aaa", "web-bbb", "web-ccc"
+
+
+class TalkResultsTest(unittest.TestCase):
+    def setUp(self):
+        self.project = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.sup = self.project / ".supervisor"
+        self.now = time.time()
+        self.at = datetime.fromtimestamp(self.now)
+        for module in (core, messages, web_chat):
+            self.enterContext(mock.patch.object(module, "SUP_DIR", self.sup))
+        self.enterContext(mock.patch.object(messages, "OPERATOR_INBOX", self.sup / "operator-inbox"))
+        self.clock = self.enterContext(mock.patch.object(talk_results, "time"))
+        self.clock.time.side_effect = lambda: self.now
+        self.config = self.enterContext(mock.patch.object(core, "instance_config", return_value={"VOICE_MODE": "on"}))
+        self.enterContext(mock.patch.object(app_api, "device", return_value="example"))
+        self.enterContext(mock.patch.object(web, "devices", return_value={"example": {"platform": "ios"}}))
+        self.enterContext(mock.patch.object(web, "_names", return_value=[NAME]))
+        self.enterContext(mock.patch("supervisor.runner.open_conversations", return_value={}))
+        self.enterContext(mock.patch.object(pushes, "PUSH_HOLD", 1))
+        self.enterContext(mock.patch.object(pushes, "PUSH_BUDGET", 6))
+        self.enterContext(mock.patch.object(pushes, "PUSH_TOPIC_HOURS", 0))
+        self.enterContext(mock.patch.object(pushes, "QUIET_HOURS", None))
+        self.enterContext(mock.patch.object(presence, "state", return_value={"at_mac": "no"}))
+        self.enterContext(mock.patch.object(channel, "route", return_value=("web", "test")))
+        self.available = self.enterContext(mock.patch.object(channel, "can_alert", return_value=""))
+        self.enterContext(mock.patch.object(webpush, "can_wake", return_value=True))
+        self.push = self.enterContext(mock.patch.object(webpush, "notify", return_value=["example"]))
+        self.enterContext(mock.patch.object(web_chat, "watchers", return_value=set()))
+        self.enterContext(mock.patch.object(telegram, "paired_id", return_value=123))
+        self.tg_state = {"sent_offset": 0}
+        self.enterContext(mock.patch.object(telegram, "load", return_value=self.tg_state))
+        self.enterContext(mock.patch.object(telegram, "update", side_effect=lambda change: change(self.tg_state)))
+        self.telegram_push = self.enterContext(mock.patch.object(telegram, "send", return_value=[456]))
+        self.chat = {"id": CID, "instance": NAME, "created": self.at.isoformat(timespec="seconds"),
+                     "state": "idle", "turns": [], "title": "Example"}
+        web_chat.save(self.chat)
+        web_chat.save(self.chat | {"id": OTHER})
+        web_alerts._write_cursor(0)
+        self.mark = self.sup / "talk-open" / NAME / f"{CID}.json"
+
+    def request(self, **body):
+        req = web.Request("POST", f"/app/v1/chat/{NAME}/voice/results", {}, json.dumps(body).encode())
+        return app_api.route(req)
+
+    def poll(self, cid=CID, **body):
+        reply = self.request(**({"cid": cid, "session": "example"} | body))
+        self.assertEqual(reply.status, 200, reply.body)
+        return json.loads(reply.body)["results"]
+
+    def row(self, file, *, cid=CID, sender=NAME, at=None, text=None, alert="web", **kwargs):
+        messages.record(self.sup, self.sup / file, sender, "operator", "note", at or self.at,
+                        file if text is None else text, alert=(alert, "test"), thread=cid, **kwargs)
+        return {"file": file, "text": file if text is None else text}
+
+    def forward(self):
+        return web_alerts.forward_new() + telegram.forward_new({NAME: "example"})
+
+    def test_only_cycle_text_routed_here_since_opening_oldest_first(self):
+        self.row("old.md", at=datetime.fromtimestamp(self.now - 1))
+        self.assertEqual(self.poll(), [])
+        other = self.row("other.md", cid=OTHER)
+        reply = self.row("reply.md", talk="api-example")
+        automatic = self.row("automatic.md", cid=None)
+        self.row("different-instance.md", sender="example")
+        a = {"name": "example.txt", "path": "attachments/example.txt", "bytes": 7}
+        self.row("file-only.md", text=messages.attachment_lines([a], "path"), attachments=[a])
+        cancelled = self.row("cancelled.md")
+        with (self.sup / messages.LOG_NAME).open("a") as log:
+            log.write(json.dumps({"file": cancelled["file"], "from": NAME, "to": "operator", "cancelled": True}) + "\n")
+        later = self.row("later.md", at=datetime.fromtimestamp(self.now + 1))
+        same_second = self.row("result.md", text="Finished." + messages.attachment_lines([a], "path"), attachments=[a])
+        self.assertEqual(self.poll(said=[other["file"], reply["file"], automatic["file"], "unknown.md"]),
+                         [same_second | {"text": "Finished."}, later])
+        for file in ("other.md", "reply.md", "automatic.md", "unknown.md"):
+            self.assertFalse(receipts.person_saw(NAME, file))
+
+    def test_at_most_twenty_and_a_receipt_makes_room_for_the_next(self):
+        self.poll()
+        rows = [self.row(f"result-{i:02}.md") for i in range(21)]
+        self.assertEqual(self.poll(), rows[:20])
+        self.assertEqual(self.poll(said=[rows[0]["file"]]), rows[1:])
+
+    def test_said_stays_out_of_results_and_never_pushes(self):
+        self.poll()
+        row = self.row("result.md")
+        self.assertEqual(self.poll(), [row])
+        self.assertEqual(self.forward(), 0)
+        self.assertEqual(self.poll(said=["result.md"]), [])
+        self.assertEqual(receipts.read_marks(NAME)["message:result.md"]["source"], "iphone")
+        receipt = json.loads((self.sup / "receipts.jsonl").read_text())
+        self.assertEqual(receipt["how"], "voice")
+        self.assertTrue(receipts.person_saw(NAME, "result.md"))
+        self.assertEqual(self.poll(over=True), [])
+        self.assertEqual(self.forward(), 0)
+        self.assertEqual(self.forward(), 0)
+
+    def test_unheard_close_releases_in_quiet_hours_once_across_channels(self):
+        self.poll()
+        self.row("result.md")
+        hour = datetime.now().hour
+        sending, finish = threading.Event(), threading.Event()
+        sent = []
+
+        def notify(*args):
+            sending.set()
+            return finish.wait(3)
+
+        self.push.side_effect = notify
+        with mock.patch.object(pushes, "QUIET_HOURS", (hour, (hour + 2) % 24)):
+            self.assertEqual(self.forward(), 0)
+            self.assertEqual(self.poll(over=True), [])
+            worker = threading.Thread(target=lambda: sent.append(web_alerts.forward_new()))
+            worker.start()
+            try:
+                self.assertTrue(sending.wait(3))
+                self.available.side_effect = lambda name, target: "unavailable" if target == "web" else ""
+                self.assertEqual(telegram.forward_new({NAME: "example"}), 0)
+            finally:
+                finish.set()
+                worker.join(3)
+            self.assertEqual(sent, [1])
+            self.assertEqual(self.forward(), 0)
+        self.push.assert_called_once()
+        self.telegram_push.assert_not_called()
+
+    def test_telegram_can_release_first_and_web_cannot_repeat_it(self):
+        self.poll()
+        self.row("result.md", alert="telegram")
+        self.assertEqual(self.forward(), 0)
+        self.poll(over=True)
+        self.assertEqual(telegram.forward_new({NAME: "example"}), 1)
+        self.available.side_effect = lambda name, target: "unavailable" if target == "telegram" else ""
+        self.assertEqual(self.forward(), 0)
+        self.telegram_push.assert_called_once()
+        self.push.assert_not_called()
+
+    def test_poll_refresh_and_expiry_use_the_marks_mtime(self):
+        self.poll()
+        since = json.loads(self.mark.read_text())["since"]
+        self.row("result.md")
+        expired = self.now - talk_results.OPEN_S - 1
+        os.utime(self.mark, (expired, expired))
+        self.assertFalse(talk_results.is_open(NAME, CID))
+        self.poll()
+        self.assertEqual(json.loads(self.mark.read_text())["since"], since)
+        self.assertTrue(talk_results.is_open(NAME, CID))
+        self.assertEqual(self.forward(), 0)
+        mtime = self.mark.stat().st_mtime
+        self.now = mtime + talk_results.OPEN_S
+        self.assertTrue(talk_results.is_open(NAME, CID))
+        self.now += 1
+        self.assertEqual(self.forward(), 1)
+        self.assertEqual(self.forward(), 0)
+
+    def test_said_and_over_in_one_request(self):
+        self.poll()
+        self.row("result.md")
+        self.assertEqual(self.poll(said=["result.md"], over=True), [])
+        self.assertTrue(receipts.person_saw(NAME, "result.md"))
+        self.assertEqual(self.forward(), 0)
+
+    def test_late_poll_never_reopens_a_closed_session(self):
+        self.poll()
+        self.row("result.md")
+        self.poll(over=True)
+        self.assertEqual(self.poll(), [])
+        self.assertFalse(talk_results.is_open(NAME, CID))
+        self.now += 2
+        self.assertEqual(self.poll(session="next"), [])
+        self.assertTrue(talk_results.is_open(NAME, CID))
+        self.assertEqual(self.poll(), [])
+        self.assertEqual(json.loads(self.mark.read_text())["session"], "next")
+
+    def test_urgent_and_unrouted_messages_notify_immediately(self):
+        self.poll()
+        urgent = self.row("urgent.md", urgent=True)
+        self.row("automatic.md", cid=None)
+        self.assertEqual(self.poll(), [urgent])
+        self.assertEqual(self.forward(), 2)
+        self.assertEqual(self.forward(), 0)
+
+    def test_mac_wait_takes_precedence(self):
+        self.poll()
+        self.row("result.md", when_at_mac=True)
+        row, = messages.logged_rows(self.sup / messages.LOG_NAME)
+        self.assertIn("mac_wait", row)
+        self.assertNotIn("talk_wait", row)
+        self.poll(over=True)
+        self.assertEqual(self.forward(), 0)
+
+    def test_main_polls_by_alias_or_id_but_only_its_routed_messages(self):
+        web_chat.save(self.chat | {"id": MAIN, "kind": "from"})
+        self.assertEqual(self.poll("from"), [])
+        self.assertTrue(talk_results.is_open(NAME, MAIN))
+        main = self.row("main.md", cid=MAIN)
+        self.row("automatic.md", cid=None)
+        self.row("other.md")
+        self.assertEqual(self.poll(MAIN), [main])
+        self.assertEqual(self.poll("from", said=["main.md"], over=True), [])
+        self.assertTrue(receipts.person_saw(NAME, "main.md"))
+
+    def test_missing_and_ended_chats_leave_no_mark(self):
+        reply = self.request(session="example")
+        self.assertEqual((reply.status, json.loads(reply.body)), (200, {"results": []}))
+        web_chat.save(self.chat | {"state": "ended"})
+        self.assertEqual(self.poll(), [])
+        self.assertFalse((self.sup / "talk-open").exists())
+
+    def test_voice_gate_allows_cowork(self):
+        self.config.return_value = {"VOICE_MODE": "off"}
+        self.assertEqual(self.request(cid=CID, session="example").status, 409)
+        self.assertFalse(self.mark.exists())
+        web_chat.save(self.chat | {"cowork": True})
+        self.assertEqual(self.poll(), [])
+        self.assertTrue(self.mark.exists())
+
+    def test_bad_input_and_path_components(self):
+        for body in ({}, {"session": ""}, {"session": "x" * 65}, {"session": "é"}, {"session": "../example"},
+                     {"session": "example", "cid": 42}, {"session": "example", "said": "result.md"},
+                     {"session": "example", "said": [42]}, {"session": "example", "said": ["x"] * 51},
+                     {"session": "example", "over": 1}):
+            with self.subTest(body=body):
+                reply = self.request(**body)
+                self.assertEqual((reply.status, json.loads(reply.body)["error"]["code"]), (400, "bad_request"))
+        self.assertFalse((self.sup / "talk-open").exists())
+        self.assertFalse(talk_results.is_open("../example", CID))
+        self.assertFalse(talk_results.is_open(NAME, "../example"))
+
+    def test_broker_suppresses_desktop_and_tells_the_cycle_why(self):
+        self.poll()
+        b = object.__new__(broker.Broker)
+        b.name, b.project, b.root, b.counts = NAME, self.project, self.project, Counter()
+        b.talk_id = b.as_of = None
+        b.thread_reads = {CID: web_chat.thread_mark(self.chat, [])}
+        with mock.patch.object(broker, "_needs_desktop_notification", return_value=True), \
+                mock.patch.object(broker, "notify") as desktop, \
+                mock.patch.object(b, "_check_orders", return_value=(None, "")), \
+                mock.patch.object(b, "_waited_share", return_value=""), mock.patch.object(b, "_answer_comments"):
+            result = b._send_message("operator", "Finished.", conversation=CID)
+        desktop.assert_not_called()
+        self.assertIn("read aloud there", result)
+        self.assertIn("only if they close Talk before hearing it", result)
+        self.assertEqual(pushes.usage(NAME, self.sup)["today"], 0)
+
+    def test_a_reply_knows_that_it_is_read_aloud_and_its_record_never_changes(self):
+        """A message that reads otherwise once it was said costs the next reply its open model session."""
+        self.poll()
+        self.row("result.md")
+        read = [web_chat._dialogue(self.chat, fresh=True, voiced=voiced)[0][2] for voiced in (False, True)]
+        self.poll(said=["result.md"], over=True)
+        read.append(web_chat._dialogue(self.chat, fresh=True)[0][2])
+        self.assertIn("read aloud here", read[0])
+        self.assertEqual(len(set(read)), 1)

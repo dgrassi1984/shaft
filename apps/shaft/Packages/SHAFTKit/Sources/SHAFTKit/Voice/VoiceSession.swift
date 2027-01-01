@@ -229,6 +229,12 @@ public final class VoiceSession {
     private var sendAtEnd = false
     /// The words not sent yet are kept for the next launch: they are not sent too.
     private var keptForQuit = false
+    /// This session's name for the results it asks for (§6.7), and those said that the server does not know of yet.
+    private let resultsID = UUID().uuidString
+    private var resultsSaid: [String] = []
+    /// False with a server from before them, which notifies them as ever.
+    private var resultsOffered = true
+    @ObservationIgnored var resultsEvery: Duration = .seconds(3)
     /// Telling the server that the conversation is over.
     private var overStep: Task<Void, Never>?
     private var closingNotices: [String] = []
@@ -316,6 +322,13 @@ public final class VoiceSession {
         post.yield(.start(at: VoiceClock.now()))
         try await startCapture()
         runner = Task { [weak self] in await self?.run() }
+        tasks.append(Task { [weak self] in
+            // The session asks, not the chat's feed: with the phone locked or in the car no screen follows the chat.
+            while !Task.isCancelled, let self, self.resultsOffered {
+                await self.askForResults()
+                try? await Task.sleep(for: self.resultsEvery)
+            }
+        })
         tasks.append(Task { [transcriber] in
             var voiced: TimeInterval?, classified = -TimeInterval.infinity
             while !Task.isCancelled {
@@ -589,6 +602,7 @@ public final class VoiceSession {
         let before = serverStep
         overStep = Task { [client, instance, cid] in
             await before?.value       // what was heard and your last turn go first: nothing waits for him after this
+            await closeResults()
             try? await client.voiceOver(instance, cid: cid)
         }
         sendSoundRows()
@@ -766,6 +780,9 @@ public final class VoiceSession {
                 Task { [client, instance] in
                     try? await client.voiceHeard(instance, cid: chat, mid: sent, turnEnd: turnEnd, total: total, marks: marks)
                 }
+            case .resultSaid(let id, let utterances):
+                // The sound broke off under it: not heard, so it is left to be notified.
+                if speech.position?.lost.contains(where: utterances.contains) != true { resultsSaid.append(id) }
             case .hangUp:
                 if let onHangUp { onHangUp() } else { Task { await self.end() } }
             }
@@ -773,6 +790,34 @@ public final class VoiceSession {
     }
 
     // MARK: The server
+
+    /// What cycles sent into this conversation is said in the next silence, once. What was said is told with the next
+    /// asking, until the server has it.
+    private func askForResults() async {
+        guard !ended, !ending else { return }
+        let said = resultsSaid
+        do {
+            let results = try await client.voiceResults(instance, cid: chat ?? cid, session: resultsID, said: said)
+            resultsSaid.removeAll(where: said.contains)
+            for result in results { deliver(id: result.file, text: result.text) }
+        } catch let error as APIError where error.status == 404 {
+            resultsOffered = false
+        } catch {}                                // asked again in a moment
+    }
+
+    /// Talk is over: what was not said is notified by the server. One that never hears of it does so a little later.
+    private func closeResults() async {
+        guard resultsOffered else { return }
+        for delay in [0.3, nil] {
+            do {
+                _ = try await client.voiceResults(instance, cid: chat ?? cid, session: resultsID, said: resultsSaid, over: true)
+                return
+            } catch let error as APIError where error.isRetryable {
+                guard let delay else { return }
+                try? await Task.sleep(for: .seconds(delay))
+            } catch { return }
+        }
+    }
 
     /// While you speak: the server gets the reply ready for the words heard so far, so that none of it waits for your
     /// last one. From the third word, and again every few seconds of a long turn; a failure costs only the time it

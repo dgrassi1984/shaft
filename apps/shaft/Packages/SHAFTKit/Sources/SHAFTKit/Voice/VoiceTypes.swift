@@ -233,6 +233,9 @@ public enum VoiceAction: Sendable, Equatable {
     /// What you waited, from your last word (where the microphone tells when that was): until your turn was sent, and
     /// until the reply's first spoken word. Once per turn, with `latency`; kept with the answer on the server.
     case waited(turnEnd: TimeInterval, total: TimeInterval)
+    /// A result given by `.arrived` was said, to its end or until you talked over it: it needs no other delivery. One the
+    /// session's end cut short was not. `utterances`: the ids it was spoken as.
+    case resultSaid(id: String, utterances: ClosedRange<Int>)
     /// Close the conversation: nothing was said for the chosen silence limit, and you were told; or the instance said
     /// goodbye (`ChatStreamEvent.closesTalk`) and you said nothing more.
     case hangUp

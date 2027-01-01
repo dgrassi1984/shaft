@@ -78,10 +78,12 @@ def record(sup_dir: Path, path: Path, sender: str, to: str, kind: str, at: datet
     with (sup_dir / LOG_NAME).open("a") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         if to == "operator" and alert:
-            from . import pushes
+            from . import pushes, talk_results
             row["urgent"] = urgent
             if state is not None and (limit := pushes.mac_wait(row, at, state)):
                 row["mac_wait"] = limit
+            elif thread and not talk and not urgent and talk_results.is_open(sender, thread):
+                row["talk_wait"] = True
             elif held := pushes.hold_until(row, sup_dir, at, ignore_quiet=state is not None):
                 row["push_due"], row["push_held"] = held
         f.write(json.dumps(row, ensure_ascii=False) + "\n")

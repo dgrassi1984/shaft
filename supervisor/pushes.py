@@ -52,10 +52,11 @@ DIGEST_AT, _ = core.knob(
 
 
 AT_MAC = "at a Mac"
+IN_TALK = "in Talk"
 
 
 def held(row: dict) -> bool:
-    return bool(row.get("push_due") or row.get("mac_wait"))
+    return bool(row.get("push_due") or row.get("mac_wait") or row.get("talk_wait"))
 
 
 def mac_wait(row: dict, now: datetime, state: dict) -> str | None:
@@ -165,7 +166,8 @@ def digest(send, now: datetime | None = None) -> int:
             rows = messages.log_rows(sup / "messages.jsonl")
         except FileNotFoundError:
             rows = []
-        due = [r for r in rows if r.get("push_due") and not r.get("mac_wait") and not r.get("cancelled")
+        due = [r for r in rows if r.get("push_due") and not (r.get("mac_wait") or r.get("talk_wait"))
+               and not r.get("cancelled")
                and _time(r.get("ts")) and _time(r["push_due"]) <= now and r["file"] not in sent]
         if not due:
             return 0
@@ -218,7 +220,7 @@ def _read_refused(path: Path, now: datetime) -> dict[str, dict]:
     return data if isinstance(data, dict) else {file: {"first": now.isoformat(timespec="seconds")} for file in data}
 
 
-def _mac_channel(row: dict, refused) -> str | None:
+def _waiting_channel(row: dict, refused) -> str | None:
     from .channel import can_alert
 
     own = row["alert"]
@@ -234,7 +236,7 @@ def _fitting(channel: str, rows: list[dict], fits) -> list[list[dict]]:
     """The summary's rows in runs that each fit one message, so a send that fails leaves out only its own rows."""
     parts = []
     for row in rows:
-        if parts and fits(_mac_event(channel, [*parts[-1], row])):
+        if parts and fits(_waiting_event(channel, [*parts[-1], row])):
             parts[-1].append(row)
         else:
             parts.append([row])
@@ -242,9 +244,11 @@ def _fitting(channel: str, rows: list[dict], fits) -> list[list[dict]]:
 
 
 def release_at_mac(channel, one, many, now=None, *, eligible=None, fits=None) -> int:
-    """Claim each due group before sending, as in digest. A callback can raise MacAlertRefused. With `fits(event)`,
+    """Release notifications waiting for a Mac or for Talk to close, with claims shared across channels.
+
+    A callback can raise MacAlertRefused. With `fits(event)`,
     a summary too long for one message goes out as several, each claimed alone; a row alone in its part goes in full."""
-    from . import messages, presence, receipts
+    from . import messages, presence, receipts, talk_results
 
     now = now or datetime.now()
     sup = core.SUP_DIR
@@ -252,8 +256,9 @@ def release_at_mac(channel, one, many, now=None, *, eligible=None, fits=None) ->
         rows = messages.log_rows(sup / messages.LOG_NAME)
     except FileNotFoundError:
         return 0
-    waiting = [(row, limit) for row in rows if row.get("alert") in ("web", "telegram") and not row.get("cancelled")
-               and not row.get("push_due") and (limit := _time(row.get("mac_wait"))) is not None]
+    waiting = [(row, _time(row.get("mac_wait"))) for row in rows
+               if row.get("alert") in ("web", "telegram") and not row.get("cancelled")
+               and not row.get("push_due") and (row.get("mac_wait") or row.get("talk_wait"))]
     if not waiting:
         return 0
     lock_path = sup / "push-mac.lock"
@@ -265,11 +270,15 @@ def release_at_mac(channel, one, many, now=None, *, eligible=None, fits=None) ->
     waiting = [(row, limit) for row, limit in waiting if row["file"] not in claimed]
     if not waiting:
         return 0
-    active = presence.state(now.timestamp())["at_mac"] == "yes"
+    active = any(limit is not None for _, limit in waiting) and presence.state(now.timestamp())["at_mac"] == "yes"
     quiet = _quiet(now)
+    talks = {(row["from"], row["thread"]) for row, _ in waiting if row.get("talk_wait")}
+    open_talks = {key for key in talks if talk_results.is_open(*key)}
     groups = {}
     for row, limit in waiting:
-        if active or (not quiet and limit <= now):
+        due = ((row["from"], row["thread"]) not in open_talks if row.get("talk_wait")
+               else limit is not None and (active or (not quiet and limit <= now)))
+        if due:
             key = ("question", row["file"]) if row.get("kind") == "question" else (
                 "summary", row["from"] if channel == "telegram" else "")
             groups.setdefault(key, []).append(row)
@@ -293,9 +302,11 @@ def release_at_mac(channel, one, many, now=None, *, eligible=None, fits=None) ->
                 file = row["file"]
                 if file in claimed:
                     continue
+                if row.get("talk_wait") and talk_results.is_open(row["from"], row["thread"]):
+                    continue
                 if (archived / file).exists() or receipts.person_saw(row["from"], file):
                     closed.add(file)
-                elif _mac_channel(row, refused) == channel and (eligible is None or eligible(row)):
+                elif _waiting_channel(row, refused) == channel and (eligible is None or eligible(row)):
                     unseen.append(row)
             files = {row["file"] for row in unseen}
             if closed or files:
@@ -305,7 +316,7 @@ def release_at_mac(channel, one, many, now=None, *, eligible=None, fits=None) ->
 
         error = None
         try:
-            delivered = one(unseen[0]) if len(unseen) == 1 else many(_mac_event(channel, unseen))
+            delivered = one(unseen[0]) if len(unseen) == 1 else many(_waiting_event(channel, unseen))
             if delivered:
                 sent += 1
                 continue
@@ -320,21 +331,21 @@ def release_at_mac(channel, one, many, now=None, *, eligible=None, fits=None) ->
                     seen = refusals.setdefault(row["file"], {"first": at})
                     seen["last"] = at
                     first = _time(seen["first"])
-                    if first and now - first >= REFUSED_LIMIT and _mac_channel(row, {row["file"]}) is None:
+                    if first and now - first >= REFUSED_LIMIT and _waiting_channel(row, {row["file"]}) is None:
                         given_up.add(row["file"])
             # first: refused and still claimed, nobody would send it
             _save_claims(path, _read_claims(path) - (files - given_up))
             if isinstance(error, MacAlertRefused):
                 _save_json(refused_path, refusals)
         reason = "no delivery reported" if error is None else f"{type(error).__name__}: {error}"
-        core.log(f"{channel}: Mac wait notification failed for {', '.join(sorted(files))}: {reason}")
+        core.log(f"{channel}: waiting notification failed for {', '.join(sorted(files))}: {reason}")
         if given_up:
             core.log(f"{channel}: no longer trying to notify {', '.join(sorted(given_up))}: refused for "
                      f"{REFUSED_LIMIT.days} days; the message is in the chat")
     return sent
 
 
-def _mac_event(channel: str, rows: list[dict]) -> dict:
+def _waiting_event(channel: str, rows: list[dict]) -> dict:
     from .web_alerts import _cid_of_message
 
     first = rows[0]["from"]
@@ -382,7 +393,8 @@ def usage(name: str, sup_dir: Path, now: datetime | None = None) -> dict | None:
         return None
     now = now or datetime.now()
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    return {"today": sum(_is_push(r, name) and not r.get("mac_wait") and start <= _time(r["ts"]) <= now
+    return {"today": sum(_is_push(r, name) and not (r.get("mac_wait") or r.get("talk_wait"))
+                         and start <= _time(r["ts"]) <= now
                          for r in records(sup_dir)), "budget": PUSH_BUDGET}
 
 

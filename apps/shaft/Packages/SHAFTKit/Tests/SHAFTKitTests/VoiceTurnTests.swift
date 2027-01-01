@@ -425,6 +425,29 @@ struct VoiceTurnTests {
         #expect(cut.contains(.send(text: "No wait please.")))
     }
 
+    /// #686: what was said is told once, so that it is not notified too; what End cut short, or nobody heard, is not.
+    @Test func aResultIsToldAsSaidOnlyOnceHeard() {
+        func told(_ actions: [VoiceAction]) -> [String] {
+            actions.compactMap { if case .resultSaid(let id, _) = $0 { id } else { nil } }
+        }
+        var turn = makeTurn()
+        #expect(told(turn.run(.start(at: 0), .arrived(id: "a", text: "The first. The second.", at: 1), tick(2),
+                              started(1, 2.1), finished(1, 3), started(2, 3.1))) == [])
+        #expect(told(turn.run(finished(2, 4), tick(5))) == ["a"])
+
+        var cut = makeTurn()                    // you talk over it: you heard what it is about
+        _ = cut.run(.start(at: 0), .arrived(id: "a", text: "The first. The second.", at: 1), tick(2), started(1, 2.1))
+        #expect(told(cut.run(vol("no wait please", 3, 2.5...3), fin("No wait please.", 3.4, 2.5...3.4), tick(6))) == ["a"])
+
+        var closed = makeTurn()                 // End in the middle of it
+        _ = closed.run(.start(at: 0), .arrived(id: "a", text: "The first. The second.", at: 1), tick(2), started(1, 2.1))
+        closed.beginClosing()
+        #expect(told(closed.run(finished(1, 2.5), finished(2, 2.5), .end(at: 3))) == [])
+
+        var empty = makeTurn()                  // nothing in it can be said
+        #expect(told(empty.run(.start(at: 0), .arrived(id: "a", text: " ", at: 1), tick(2), tick(3))) == [])
+    }
+
     /// The server may take longer than the silence limit to act on an answer: Talk does not close under it, and the
     /// silence is counted from its end.
     @Test func talkDoesNotCloseWhileACardsAnswerIsOnItsWay() {
