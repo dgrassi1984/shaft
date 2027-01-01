@@ -143,7 +143,7 @@ class StartTest(InstanceFixture, unittest.TestCase):
             handoff = shown.split("## Handed over from my last cycles\n\n", 1)[1].split("1. FIRST", 1)[0]
             self.assertEqual(marker in handoff, index < 2)
             if index < 2:
-                for text in (DECLARE["goal"], "Next action:", '"revise_if": "Rain"', "2026-"):
+                for text in (DECLARE["goal"], "Next action:", '"revise_if": "Rain"', f"{datetime.now():%Y-}"):
                     self.assertIn(text, handoff)
 
     def test_raw_handoff_uses_tool_log_at_structured_length(self):
