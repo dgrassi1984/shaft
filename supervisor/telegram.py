@@ -354,7 +354,7 @@ def _closes(line: str, fence: str) -> bool:
 
 def split_markdown(md: str, limit: int = CHUNK) -> list[str]:
     """Close and reopen the same code block when a message ends inside it."""
-    parts, cur, size = [], [], 0
+    parts, cur, size, text = [], [], 0, False
     fence = opening = ""
     for line in md.replace("\r\n", "\n").split("\n"):
         if fence and _closes(line, fence):
@@ -367,12 +367,14 @@ def split_markdown(md: str, limit: int = CHUNK) -> list[str]:
             continue
         # Fences are not part of Telegram's displayed text, even when the delimiter is very long.
         for piece in [line[i:i + limit] for i in range(0, len(line), limit)] or [""]:
-            if size and size + len(piece) > limit:
+            # A part of blank lines alone would be an empty message: they go with the text that follows.
+            if text and size + len(piece) > limit:
                 if fence:
                     cur.append(fence)
                 parts.append("\n".join(cur).strip("\n"))
-                cur, size = ([opening] if fence else []), 0
+                cur, size, text = ([opening] if fence else []), 0, False
             cur.append(piece)
+            text = text or bool(piece.strip())
             size += len(piece) + 1
     if cur:
         parts.append("\n".join(cur).strip("\n"))

@@ -25,7 +25,7 @@ class LiteralCardTest(unittest.TestCase):
         return [html.unescape(s) for s in re.findall(r"<pre[^>]*><code[^>]*>(.*?)</code></pre>", rendered, re.S)]
 
     def test_only_contextual_joiners_and_the_three_flags_are_allowed(self):
-        for text in ("👩‍👩‍👧‍👦", "👩🏿‍💻", "❤️‍🔥", "می‌روم", ENGLAND,
+        for text in ("👩‍👩‍👧‍👦", "👩🏿‍💻", "❤️‍🔥", "می‌روم", "അവന്\u200d", "क्\u200d ख", ENGLAND,
                      "🏴" + "".join(chr(0xE0000 + ord(c)) for c in "gbsct") + "\U000e007f",
                      "🏴" + "".join(chr(0xE0000 + ord(c)) for c in "gbwls") + "\U000e007f"):
             with self.subTest(text=text):
@@ -216,6 +216,18 @@ class LiteralCardTest(unittest.TestCase):
             self.assertIn(f"{fence}diff\n", parts[1])
             self.assertEqual("\n".join(block for part in parts for block in self.blocks(telegram.to_html(part))), body)
         self.assertEqual(telegram.to_html(r"`\[x\]`"), r"<code>\[x\]</code>")
+        # Bug (2027-01-01): a blank line between two long ones became an empty message of its own.
+        parts = telegram.split_markdown(action_ticket.block("a" * 3000 + "\n\n" + "b" * 3000))
+        self.assertEqual([p.strip("`literal\n")[:1] for p in parts], ["a", "b", "I"])
+
+    def test_windows_line_ends_are_line_ends(self):
+        self.assertEqual(broker.Broker._draft_text("Hello\r\nWorld"), "Hello\nWorld")
+        with self.assertRaisesRegex(ValueError, r"U\+000D"):
+            broker.Broker._draft_text("Hello\rWorld")
+
+    def test_points_read_code_spans_as_the_page_does(self):
+        self.assertIsNone(web_md.points(r"List: \` then `a · b · c`"))
+        self.assertEqual(web_md.points("List: a · b · c"), ("List:", ["a", "b", "c"]))
 
 
 class DraftNotificationTest(unittest.TestCase):

@@ -90,7 +90,6 @@ def _source(text: str) -> str:
 
 
 # -- inline ----------------------------------------------------------------------------------------------------------
-_CODE = re.compile(r"(`+)(.+?)(?<!`)\1(?!`)", re.S)
 _INLINE_LITERAL = re.compile(r"\\([!-/:-@\[-`{-~])|(?<!`)(`+)(.+?)(?<!`)\2(?!`)", re.S)
 _AUTOLINK = re.compile(r"<((?:https?://|mailto:)[^\s<>" + OPEN + CLOSE + r"]+)>")
 # The destination never holds a placeholder (a code span or an autolink cut out before): it would expand inside
@@ -248,8 +247,10 @@ def _points(text: str, references: dict[str, str]) -> tuple[str, list[str]] | No
     if not (first := _DOT.search(text)) or not _DOT.search(text, first.end()):
         return None
     shielded = list(text)
-    for rx in (_CODE, _LINK, _AUTOLINK):
+    for rx in (_INLINE_LITERAL, _LINK, _AUTOLINK):
         for m in rx.finditer(text):
+            if rx is _INLINE_LITERAL and m[1] is not None:
+                continue    # an escaped character, not a code span
             shielded[m.start():m.end()] = "x" * (m.end() - m.start())
     if references:
         for m in _REFERENCE.finditer(text):

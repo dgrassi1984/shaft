@@ -5326,12 +5326,13 @@ class Broker:
 
     def _mail_draft(self, body: str, account: str = '', reply_to: str = '', to=None, cc=None, bcc=None,
                     subject=None, attachments=None, labels=None) -> str:
-        from . import mail, mail_card
+        from . import action_ticket, mail, mail_card
         tool = "mail_draft"
         if not isinstance(body, str) or not all(isinstance(v, str) for v in (account, reply_to)):
             raise ValueError("body, account and reply_to must be text")
         if not reply_to and (not account or to is None or subject is None):
             raise ValueError("a new message needs account, to and subject")
+        body = action_ticket.lines(body)
         self._check_mail_card_fields(body, subject, to, cc, bcc)
 
         def context():
@@ -5400,11 +5401,12 @@ class Broker:
             raise ValueError("subject must be text without CR or LF")
         if not isinstance(version, str):
             raise ValueError("version must be text")
+        body = action_ticket.lines(body) if body is not None else None
         self._check_mail_card_fields(body, subject, to, cc, bcc)
         if isinstance(edits, list):
             for edit in edits:
                 if isinstance(edit, dict) and isinstance(edit.get("replace"), str):
-                    action_ticket.check_hidden(edit["replace"], "edit replacement")
+                    action_ticket.check_hidden(action_ticket.lines(edit["replace"]), "edit replacement")
         for value in remove_attachments or []:
             if isinstance(value, str):
                 action_ticket.check_hidden(value, "attachment name")
@@ -7461,7 +7463,7 @@ class Broker:
         from . import action_ticket
         if not isinstance(text, str) or not text.strip():
             raise ValueError("text is the whole message, as the operator would write it")
-        return action_ticket.check_hidden(text, "text")
+        return action_ticket.check_hidden(action_ticket.lines(text), "text")
 
     def _ask_marks(self, path: str, purpose: str, note: str = "", pages: list | None = None) -> str:
         from . import file_card
@@ -7868,6 +7870,8 @@ class Broker:
             if value is not None:
                 if not isinstance(value, str):
                     raise ValueError(f"{key} must be text")
+                if key == "description":
+                    value = action_ticket.lines(value)
                 action_ticket.check_hidden(value, key)
                 if key != "description" and "\n" in value:
                     raise ValueError(f"{key} must be one line")

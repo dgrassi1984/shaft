@@ -219,10 +219,12 @@ public struct WatchReplyPayload: Equatable, Sendable {
     /// What a fence holds stays as written: a link in it shows its address.
     public var screenText: AttributedString {
         var out = AttributedString()
+        var first = true
         var prose: [String] = []
         var fence: (mark: Character, length: Int)?
         func add(_ piece: AttributedString) {
-            if !out.characters.isEmpty { out += AttributedString("\n") }
+            if !first { out += AttributedString("\n") }
+            first = false
             out += piece
         }
         func flush() {

@@ -9,7 +9,9 @@ struct AgentMarkdownTests {
         let block = "````literal\n• one · two · three\n1. x\n2. y\n| a | b |\n|---|---|\nsee[^1]\n\n[^1]: note\n```\n[a](https://example.org)\n````"
         let source = "**Do it?**\n\n\(block)\n\nAnswer below."
         #expect(AgentMarkdown.normalized(source) == source)
-        #expect(MailLinks.split(source).boxes.isEmpty)
+        let mail = "https://mail.google.com/mail/u/0/#inbox/0123456789abcdef"
+        #expect(MailLinks.split("Look:\n\n\(mail)").boxes.count == 1)
+        #expect(MailLinks.split("Look:\n\n```literal\n\(mail)").boxes.isEmpty)
     }
 
     @Test func ordinaryRuleKeepsNumberedSectionContinuation() {

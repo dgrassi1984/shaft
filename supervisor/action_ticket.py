@@ -25,6 +25,9 @@ def _hidden_positions(text: str):
         if c in "\n\t" or (unicodedata.category(c) not in ("Cc", "Cf", "Co", "Cs", "Cn", "Zl", "Zp")
                            and not _BLANK.match(c)):
             continue
+        # After a virama a joiner picks the letter's shape, at the end of a word too.
+        if c in "\u200c\u200d" and i and unicodedata.combining(text[i - 1]) == 9:
+            continue
         if c in "\u200c\u200d" and 0 < i < len(text) - 1:
             left, right = text[i - 1], text[i + 1]
             if c == "\u200d" and unicodedata.category(right) == "So" and (
@@ -54,6 +57,11 @@ def map_hidden(text: str, replace) -> str:
 def reveal(text: str) -> str:
     """Spell out invisible characters in text that someone else wrote."""
     return map_hidden(text, lambda c: f"[U+{ord(c):04X}]")
+
+
+def lines(text: str) -> str:
+    """`text` with its line ends as the card, and what is sent, have them."""
+    return text.replace("\r\n", "\n")
 
 
 def check_hidden(text: str, what: str, *, refused=ValueError) -> str:
