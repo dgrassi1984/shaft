@@ -1,0 +1,226 @@
+"""Full-text document search with a temporary index and invented Markdown."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import tempfile
+import unittest
+from unittest import mock
+from urllib.parse import urlencode
+
+from supervisor import app_api, core, display_names, doc_search, docs, order, web
+
+URL = "/app/v1/search/docs"
+
+
+class DocSearchTest(unittest.TestCase):
+    def setUp(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.sup, self.roots = base / "sup", base / "roots"
+        self.enterContext(mock.patch.object(core, "SUP_DIR", self.sup))
+        self.enterContext(mock.patch.object(core, "INSTANCES", self.roots))
+        self.enterContext(mock.patch.object(web, "paired_device", side_effect=lambda d, s: (d, s) == ("device", "token")))
+        self.index = self.sup / "web/doc-search/index.sqlite3"
+
+    def doc(self, path, text, name="example", mtime=None):
+        root = self.roots / name
+        (root / "shaft").mkdir(parents=True, exist_ok=True)
+        (root / ".git").touch()
+        file = root / docs.DIR / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text, encoding="utf-8")
+        if mtime is not None:
+            os.utime(file, (mtime, mtime))
+        return file
+
+    def request(self, params, bearer=True):
+        headers = {"Authorization": "Bearer device.token"} if bearer else {}
+        return app_api.route(web.Request("GET", URL + "?" + urlencode(params), headers))
+
+    def search(self, q, **params):
+        response = self.request({"q": q, **params})
+        self.assertEqual(response.status, 200, response.body)
+        return json.loads(response.body)
+
+    def test_find_the_rendered_phrase_with_literal_text_and_timestamp(self):
+        file = self.doc("plan.md", '**Perché**   l’alba [qui](https://example.test/hidden)', mtime=1000)
+        answer = self.search("  PERCHE   L’ALBA  ")
+        self.assertEqual(answer, {"q": "PERCHE   L’ALBA", "total": 1, "skipped": 0, "results": [
+            {"instance": "example", "path": "plan.md", "title": "plan.md", "mtime": app_api.stamp(1000),
+             "sha": docs.sha(file.read_bytes()), "matches": 1,
+             "passages": [{"before": "", "match": "Perché   l’alba", "after": " qui", "occurrence": 0}]}]})
+        self.assertEqual(self.search("hidden")["total"], 0)
+
+    def test_rank_title_then_phrase_then_same_line_then_split_and_limit(self):
+        self.doc("split.md", "red\n\nblue\n\nred\n\nred\n\nred", mtime=600)
+        self.doc("same line.md", "blue and red", mtime=500)
+        self.doc("new phrase.md", "red\u00a0  blue", mtime=400)
+        self.doc("old phrase.md", "red blue", mtime=300)
+        self.doc("Red Blue.md", "red", mtime=200)
+        self.doc("title only Red Blue.md", "neither", mtime=100)
+        self.doc("partial.md", "blue", mtime=100)
+        answer = self.search("red blue")
+        self.assertEqual(answer["total"], 5)
+        self.assertEqual([r["path"] for r in answer["results"]],
+                         ["Red Blue.md", "new phrase.md", "old phrase.md", "same line.md", "split.md"])
+        self.assertEqual(answer["results"][1]["passages"][0]["match"], "red\u00a0  blue")
+        self.assertEqual(answer["results"][-1]["matches"], 5)
+        self.assertEqual(len(answer["results"][-1]["passages"]), 3)
+        limited = self.search("red blue", limit=1)
+        self.assertEqual((limited["total"], limited["results"]), (5, answer["results"][:1]))
+
+    def test_passages_rank_by_phrase_then_distinct_terms_then_position(self):
+        self.doc("passages.md", "red\n\nblue lies near red\n\nred blue\n\nred with blue")
+        passages = self.search("red blue")["results"][0]["passages"]
+        self.assertEqual([(p["match"], p["before"]) for p in passages], [("red blue", ""), ("blue", ""), ("red", "")])
+
+    def test_short_terms_and_punctuation_are_literals(self):
+        self.doc("marks.md", 'An ID has `a"b` and `100%*[Q]`.')
+        for q in ("id", 'a"b', "100%*[q]", 'id a"b 100%*[Q]', "*["):
+            with self.subTest(q=q):
+                self.assertEqual(self.search(q)["total"], 1)
+        self.assertEqual(self.search("id absent")["total"], 0)
+
+    def test_literal_occurrences_preserve_accents_and_count_across_cells(self):
+        """Counting accent-folded hits would silently select a different occurrence in the editor."""
+        self.doc("counts.md", "Perche\n\nPerché\n\npERCHÉ\n\nPerché oggi\n\nPerche oggi")
+        passages = self.search("perche oggi")["results"][0]["passages"]
+        self.assertEqual([(p["match"], p["occurrence"]) for p in passages],
+                         [("Perché oggi", 0), ("Perche oggi", 0), ("Perche", 0)])
+        self.doc("counts.md", "Perche\n\nPerché\n\npERCHÉ")
+        passages = self.search("perche")["results"][0]["passages"]
+        self.assertEqual([(p["match"], p["occurrence"]) for p in passages],
+                         [("Perche", 0), ("Perché", 0), ("pERCHÉ", 1)])
+        self.doc("counts.md", "| aaa | aaaa |\n| --- | --- |\n| aa | . |")
+        passages = self.search("aa")["results"][0]["passages"]
+        self.assertEqual([p["occurrence"] for p in passages], [0, 1, 3])
+
+    def test_folding_expansions_keep_original_offsets(self):
+        """Folded offsets can silently select the wrong original text, especially after an expansion."""
+        self.doc("folds.md", "ﬁ lead Straße İ cafe\u0301 done")
+        for q, before, match, after in (
+            ("strasse i cafe", "ﬁ lead ", "Straße İ cafe\u0301", " done"),
+            ("fi lead", "", "ﬁ lead", " Straße İ cafe\u0301 done"),
+            ("cafe", "ﬁ lead Straße İ ", "cafe\u0301", " done"),
+        ):
+            with self.subTest(q=q):
+                passage = self.search(q)["results"][0]["passages"][0]
+                self.assertEqual(passage, {"before": before, "match": match, "after": after, "occurrence": 0})
+
+    def test_cells_separate_phrases_and_context_stops_at_word_boundaries(self):
+        self.doc("table.md", "| north | south |\n| --- | --- |\n| west | east |", mtime=200)
+        self.doc("phrase.md", "north south", mtime=100)
+        rows = self.search("north south")["results"]
+        self.assertEqual([r["path"] for r in rows], ["phrase.md", "table.md"])
+        self.assertEqual([(p["before"], p["match"], p["after"]) for p in rows[1]["passages"]],
+                         [("", "north", ""), ("", "south", "")])
+        self.doc("context.md", "abcde " * 18 + "NEEDLE" + " abcde" * 18)
+        p, = self.search("needle")["results"][0]["passages"]
+        self.assertEqual((p["before"], p["after"]), (" " + "abcde " * 13, " abcde" * 13 + " "))
+
+    def test_sync_changes_titles_paths_and_deletions_without_rereading_unchanged_sources(self):
+        """An old FTS row can silently keep indexing content after its source changes or disappears."""
+        file = self.doc("old.md", "formerly body")
+        self.assertEqual(self.search("formerly old")["total"], 1)
+        with mock.patch.object(docs, "read", wraps=docs.read) as read:
+            display_names.set_title(order._doc_pin_id("example", "old.md"), "Renamed title")
+            self.assertEqual(self.search("formerly old")["total"], 0)
+            self.assertEqual(self.search("formerly renamed")["total"], 1)
+            read.assert_not_called()
+        file.write_text("updated body")
+        self.assertEqual(self.search("formerly")["total"], 0)
+        self.assertEqual(self.search("updated")["total"], 1)
+        moved = file.rename(file.with_name("new.md"))
+        self.assertEqual(self.search("updated")["results"][0]["path"], "new.md")
+        moved.unlink()
+        self.assertEqual(self.search("updated")["total"], 0)
+        self.doc("last.md", "remove the instance")
+        self.assertEqual(self.search("remove")["total"], 1)
+        shutil.rmtree(self.roots / "example")
+        self.assertEqual(self.search("remove")["total"], 0)
+
+    def test_forget_purges_index_before_the_next_search(self):
+        self.doc("body.md", "purge me")
+        self.doc("other.md", "leave me", name="example-other")
+        self.search("me")
+        doc_search.forget("example")
+        with sqlite3.connect(self.index) as db:
+            self.assertEqual(db.execute("SELECT instance FROM records").fetchall(), [("example-other",)])
+            self.assertEqual(db.execute("SELECT rowid FROM folded WHERE folded MATCH 'purge'").fetchall(), [])
+
+    def test_paused_instance_and_skipped_documents(self):
+        self.doc("good.md", "included")
+        self.doc("big.md", "x" * (docs.MAX_BYTES + 1))
+        self.doc("unreadable.md", "included")
+        self.sup.mkdir()
+        (self.sup / "paused-example").touch()
+        read_beneath = docs.read_beneath
+
+        def read(root, parts, *args):
+            if parts[-1] == "unreadable.md":
+                raise PermissionError("test refusal")
+            return read_beneath(root, parts, *args)
+
+        with mock.patch.object(docs, "read_beneath", side_effect=read):
+            answer = self.search("included")
+        self.assertEqual((answer["total"], answer["skipped"]), (1, 2))
+        self.assertEqual(answer["results"][0]["path"], "good.md")
+
+    def test_failed_instance_and_changed_document_do_not_return_old_hits(self):
+        """A failed refresh must not serve old content alongside healthy results."""
+        self.doc("a.md", "clover")
+        changed = self.doc("b.md", "clover", name="example-two")
+        self.doc("c.md", "clover", name="example-three")
+        self.assertEqual(self.search("clover")["total"], 3)
+        changed.write_text("changed clover")
+        listing, read = docs._listing, docs.read
+
+        def list_docs(name, **kwargs):
+            if name == "example":
+                raise OSError("listing failed")
+            return listing(name, **kwargs)
+
+        def read_doc(name, path):
+            if name == "example-two":
+                raise OSError("read failed")
+            return read(name, path)
+
+        with mock.patch.object(docs, "_listing", side_effect=list_docs), mock.patch.object(docs, "read", side_effect=read_doc):
+            answer = self.search("clover")
+        self.assertEqual((answer["total"], answer["skipped"]), (1, 2))
+        self.assertEqual(answer["results"][0]["instance"], "example-three")
+
+    def test_damaged_and_old_indexes_rebuild(self):
+        self.doc("good.md", "clover")
+        self.search("clover")
+        self.index.write_bytes(b"not a database")
+        self.assertEqual(self.search("clover")["total"], 1)
+        self.assertEqual((self.index.parent.stat().st_mode & 0o777, self.index.stat().st_mode & 0o777), (0o700, 0o600))
+        with sqlite3.connect(self.index) as db:
+            db.execute("PRAGMA user_version=999")
+        self.assertEqual(self.search("clover")["total"], 1)
+        self.assertEqual((self.sup / "supervisor.log").read_text().count("rebuilding index"), 2)
+
+    def test_concurrent_searches_share_one_index(self):
+        self.doc("one.md", "clover")
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            answers = list(pool.map(self.search, ["clover"] * 8))
+        self.assertEqual([a["total"] for a in answers], [1] * 8)
+        self.assertTrue(all(a == answers[0] for a in answers))
+
+    def test_default_limit(self):
+        for i in range(51):
+            self.doc(f"{i}.md", "clover")
+        answer = self.search("clover")
+        self.assertEqual((len(answer["results"]), answer["total"]), (50, 51))
+
+    def test_bad_requests_and_bearer(self):
+        for params in ({}, {"q": " x "}, {"q": "x" * 201},
+                       *({"q": "ok", "limit": value} for value in ("", "0", "101", "-1", "1.5", "no", " 2"))):
+            with self.subTest(params=params):
+                response = self.request(params)
+                self.assertEqual((response.status, json.loads(response.body)["error"]["code"]), (400, "bad_request"))
+        self.assertEqual(self.request({"q": "ok"}, bearer=False).status, 401)
+        self.assertFalse(self.index.exists())

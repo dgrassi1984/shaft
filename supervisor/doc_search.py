@@ -1,0 +1,286 @@
+"""Local full-text search of the documents as shown, in a disposable SQLite index."""
+from contextlib import closing, contextmanager, suppress
+import fcntl
+import heapq
+import os
+import re
+import sqlite3
+import threading
+import unicodedata
+
+from . import core, docs, web_md
+
+_VERSION = 1
+_lock = threading.Lock()
+_BREAK = re.compile(r"[\n\t]")
+_SPACE = re.compile("[ \u00a0]+")
+# JavaScript's \s, as used by the editor's find engine.
+_FIND_SPACE = re.compile(r"[\t-\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+")
+_RECORDS = """CREATE TABLE records (
+    id INTEGER PRIMARY KEY, instance TEXT, kind TEXT, path TEXT, sha TEXT, title TEXT, text TEXT,
+    UNIQUE (kind, instance, path)
+)"""
+
+
+class _OldIndex(Exception):
+    pass
+
+
+def _log(message):
+    with suppress(OSError):
+        core.log(message)
+
+
+@contextmanager
+def _index(path):
+    # The lock file stays put across rebuilds, so another process cannot use an unlinked database.
+    with _lock:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.parent.chmod(0o700)
+        with path.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+
+
+def _run(path, operation):
+    for attempt in range(2):
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            empty = os.fstat(fd).st_size == 0
+            os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+        try:
+            with closing(sqlite3.connect(path, timeout=5)) as db, db:
+                db.execute("PRAGMA secure_delete=ON")
+                db.execute("BEGIN IMMEDIATE")
+                version, = db.execute("PRAGMA user_version").fetchone()
+                if empty:
+                    db.execute(_RECORDS)
+                    db.execute("CREATE VIRTUAL TABLE folded USING fts5(title, body, tokenize='trigram case_sensitive 1')")
+                    db.execute(f"PRAGMA user_version={_VERSION}")
+                elif version != _VERSION:
+                    raise _OldIndex(f"schema version {version}")
+                return operation(db)
+        except (_OldIndex, sqlite3.DatabaseError) as e:
+            code = getattr(e, "sqlite_errorcode", 0) & 255
+            if attempt or (isinstance(e, sqlite3.DatabaseError) and code not in
+                           (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)):
+                raise
+            _log(f"document search: rebuilding index ({e})")
+            for suffix in ("", "-journal", "-wal", "-shm"):
+                path.with_name(path.name + suffix).unlink(missing_ok=True)
+
+
+def _path():
+    return core.SUP_DIR / "web" / "doc-search" / "index.sqlite3"
+
+
+def _drop(db, ident):
+    db.execute("DELETE FROM folded WHERE rowid=?", (ident,))
+    db.execute("DELETE FROM records WHERE id=?", (ident,))
+
+
+def forget(name: str) -> None:
+    """Purge the instance's derived rows after its worktree has gone."""
+    path = _path()
+
+    def purge(db):
+        for (ident,) in db.execute("SELECT id FROM records WHERE instance=?", (name,)).fetchall():
+            _drop(db, ident)
+
+    try:
+        if path.exists():
+            with _index(path):
+                _run(path, purge)
+    except (OSError, sqlite3.DatabaseError) as e:
+        _log(f"{name}: could not purge document search ({e})")
+
+
+def _unaccent(text: str) -> str:
+    if text.isascii():
+        return text.lower()
+    return "".join(c for c in unicodedata.normalize("NFKD", text)
+                   if not unicodedata.category(c).startswith("M")).casefold()
+
+
+def _fold(text: str) -> str:
+    return _SPACE.sub(" ", _unaccent(text))
+
+
+def _sync(db):
+    old = {}
+    for ident, name, path, sha, title in db.execute(
+            "SELECT id, instance, path, sha, title FROM records WHERE kind='document'"):
+        old.setdefault(name, {})[path] = (ident, sha, title)
+
+    mtimes, skipped = {}, 0
+    for name in core.instance_names():
+        previous = old.pop(name, {})
+
+        def skip(path, error):
+            nonlocal skipped
+            skipped += 1
+            _log(f"{name}: document search skipped {path}: {error}")
+
+        try:
+            listing = docs._listing(name, unreadable=skip)
+        except (Exception, SystemExit) as e:
+            _log(f"{name}: could not list documents for search: {e}")
+            skipped += len(previous)
+            listing = []
+        for doc in listing:
+            path, title, sha = doc["path"], doc["title"], doc["sha"]
+            ident, old_sha, old_title = previous.pop(path, (None, None, None))
+            if sha == "too-big" or doc["bytes"] > docs.MAX_BYTES:
+                skipped += 1                     # not logged: every search meets it again
+                if ident is not None:
+                    _drop(db, ident)
+                continue
+            if sha != old_sha:
+                try:
+                    source, sha = docs.read(name, f"{docs.DIR}/{path}")
+                    if source is None:
+                        raise docs.Missing("document disappeared or could not be opened")
+                    shown, _ = web_md.anchor_text(source)
+                except (Exception, SystemExit) as e:
+                    skip(path, e)
+                    if ident is not None:
+                        _drop(db, ident)
+                    continue
+                if ident is None:
+                    ident = db.execute("INSERT INTO records(instance, kind, path, sha, title, text) "
+                                       "VALUES (?, 'document', ?, ?, ?, ?)", (name, path, sha, title, shown)).lastrowid
+                else:
+                    db.execute("UPDATE records SET sha=?, title=?, text=? WHERE id=?", (sha, title, shown, ident))
+                    db.execute("DELETE FROM folded WHERE rowid=?", (ident,))
+                db.execute("INSERT INTO folded(rowid, title, body) VALUES (?, ?, ?)", (ident, _fold(title), _fold(shown)))
+            elif title != old_title:
+                db.execute("UPDATE records SET title=? WHERE id=?", (title, ident))
+                db.execute("UPDATE folded SET title=? WHERE rowid=?", (_fold(title), ident))
+            mtimes[ident] = doc["mtime"]
+        for ident, _, _ in previous.values():
+            _drop(db, ident)
+    for previous in old.values():
+        for ident, _, _ in previous.values():
+            _drop(db, ident)
+    return mtimes, skipped
+
+
+def _literal(line, start, stop):
+    """Map a folded span back to just this passage's original line, including attached marks."""
+    spans = []
+    space = False
+    for i, char in enumerate(line):
+        part = _unaccent(char)
+        if not part and spans:
+            spans[-1] = (spans[-1][0], i + 1)
+        for folded in part:
+            is_space = folded in " \u00a0"
+            if is_space and space:
+                spans[-1] = (spans[-1][0], i + 1)
+            else:
+                spans.append((i, i + 1))
+            space = is_space
+        if len(spans) > stop:
+            break
+    end = spans[stop - 1][1]
+    while end < len(line) and not _unaccent(line[end]):
+        end += 1
+    return spans[start][0], end
+
+
+def _find_fold(text):
+    # Lowercasing one character at a time in find.js keeps capital sigma from becoming final sigma.
+    return _FIND_SPACE.sub(" ", text).replace("Σ", "σ").lower()
+
+
+def _find_count(line, needle):
+    # Dotted capital I is the only Unicode lowercase expansion. The editor cannot select half of it.
+    if "İ" not in line:
+        return _find_fold(line).count(needle)
+    line = _FIND_SPACE.sub(" ", line)
+    middles = {match.start() + i + 1 for i, match in enumerate(re.finditer("İ", line))}
+    folded = _find_fold(line)
+    count, end = 0, 0
+    while (start := folded.find(needle, end)) != -1:
+        end = start + len(needle)
+        if start in middles or end in middles:
+            end = start + 1
+        else:
+            count += 1
+    return count
+
+
+def _context(text, before):
+    if len(text) <= 80:
+        return text
+    if before:
+        if text[-81].isspace() or text[-80].isspace():
+            return text[-80:]
+        return re.sub(r"^\S+", "", text[-80:])
+    if text[80].isspace() or text[79].isspace():
+        return text[:80]
+    return re.sub(r"\S+$", "", text[:80])
+
+
+def _passages(body, best):
+    lines = _BREAK.split(body)
+    passages = []
+    for _, _, i, start, size in best:
+        line = lines[i]
+        start, stop = _literal(line, start, start + size)
+        match = line[start:stop]
+        needle = _find_fold(match)
+        occurrence = sum(_find_count(lines[j], needle) for j in range(i))
+        occurrence += _find_count(line[:start], needle)
+        passages.append({"before": _context(line[:start], True), "match": match,
+                         "after": _context(line[stop:], False), "occurrence": occurrence})
+    return passages
+
+
+def _matches(lines, terms, phrase):
+    for i, line in enumerate(lines):
+        hits = [(pos, len(term)) for term in terms if (pos := line.find(term)) != -1]
+        if hits:
+            start = line.find(phrase)
+            whole = start != -1
+            start, size = (start, len(phrase)) if whole else min(hits, key=lambda hit: hit[0])
+            yield (not whole, -len(hits), i, start, size)
+
+
+def _search(db, q, limit):
+    mtimes, skipped = _sync(db)
+    words = [word for term in q.split() if (word := _fold(term))]
+    phrase = _SPACE.sub(" ", " ".join(words))
+    terms = tuple(dict.fromkeys(words))
+    # Bind an FTS expression made only of quoted literals. A shorter term has no trigram.
+    match = " AND ".join('"' + term.replace('"', '""') + '"' for term in terms if len(term) >= 3 and "\0" not in term)
+    sql = ("SELECT r.id, r.instance, r.path, r.title, r.sha, f.title, f.body FROM folded f "
+           "JOIN records r ON r.id=f.rowid WHERE r.kind='document'")
+    rows = db.execute(sql + " AND folded MATCH ?", (match,)) if match else db.execute(sql)
+    ranked = []
+    for ident, name, path, title, sha, folded_title, folded_body in rows:
+        if any(term not in folded_title and term not in folded_body for term in terms):
+            continue
+        hits = list(_matches(_BREAK.split(folded_body), terms, phrase))
+        if not hits:
+            continue
+        best = heapq.nsmallest(3, hits)
+        rank = (0 if all(term in folded_title for term in terms) else 1 if not best[0][0]
+                else 2 if -best[0][1] == len(terms) else 3)
+        result = {"instance": name, "path": path, "title": title, "sha": sha, "mtime": mtimes[ident],
+                  "matches": len(hits)}
+        ranked.append(((rank, -mtimes[ident], name, path), ident, result, best))
+    results = []
+    for _, ident, result, best in heapq.nsmallest(limit, ranked):
+        body, = db.execute("SELECT text FROM records WHERE id=?", (ident,)).fetchone()
+        result["passages"] = _passages(body, best)
+        results.append(result)
+    return {"q": q, "results": results, "total": len(ranked), "skipped": skipped}
+
+
+def search(q: str, limit: int) -> dict:
+    path = _path()
+    with _index(path):
+        return _run(path, lambda db: _search(db, q, limit))

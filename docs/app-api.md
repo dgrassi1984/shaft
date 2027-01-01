@@ -2077,6 +2077,28 @@ instance hears of it as of any edit, and it makes a version. A thread left with 
 refused` when one was already decided the other way, or its text has changed. `409 stale` when the instance kept writing
 the document meanwhile: read it again.
 
+### 10.14 `GET /app/v1/search/docs?q=<text>[&limit=<n>]`
+
+Searches the shown text of every instance's documents, including paused and sleeping instances. It runs locally on
+the server with the paired-device bearer. Each whitespace-separated term must occur in the title or body, and at
+least one must occur in the body. Terms match substrings without regard to case or accents. A phrase fits on one
+shown line or table cell. Runs of spaces count as one.
+
+Returns `200 {"q": str, "results": [{instance, path, title, mtime, sha, matches, passages}], "total": int, "skipped": int}`.
+`q` is trimmed. The result uses the path inside `notes/docs/`, the shown title and the timestamp format in §10.1.
+Documents with all terms in the title come first, then those with the whole phrase, then those with all terms on
+one line or cell, then the rest. Each group is newest first. `total` counts all hits before the limit, and `skipped`
+counts unreadable documents and those over 256 KB.
+
+`matches` counts all lines and cells with a hit. Each of the one to three passages has
+`{before, match, after, occurrence}`. Phrase hits come first, then passages with more distinct terms, then earlier
+ones. The passage keeps the shown case and accents and up to 80 characters of context on each side.
+`occurrence` starts at zero and counts non-overlapping hits of that literal match in the body, folding case and
+whitespace as the editor's Find does.
+
+`400 bad_request` covers a trimmed query outside 2 to 200 characters or a limit outside 1 to 100 (default 50).
+Older servers return `404 not_found`.
+
 ### 10.7 `GET /app/v1/artifacts/<n>`
 
 The instance's artifacts live under `notes/artifacts/<slug>/`. Each folder contains a page (`index.html`, or

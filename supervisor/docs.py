@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 from . import display_names, order
-from .core import UnsafePath, _read_upto, config_lock, contained, instance_root, log, open_beneath, read_beneath, safe_write_bytes
+from .core import TooBig, UnsafePath, _read_upto, config_lock, contained, instance_root, log, open_beneath, read_beneath, safe_write_bytes
 
 DIR = "notes/docs"
 MAX_BYTES = 256 * 1024
@@ -306,6 +306,11 @@ def listing(name: str) -> list[dict]:
     is read again only when its inode, mtime, ctime or size changed: the documents panel asks for this every 1.5 s, and
     it hashed every document each time (W12, review 2026-10-24). The cache holds only what this listing found
     below this instance's folder: a deleted document's entry goes with it."""
+    return _listing(name)
+
+
+def _listing(name: str, unreadable=None) -> list[dict]:
+    """Share the cached scan with search, which also counts files it cannot read."""
     try:
         base = _path(name, "x.md").parent
     except Refused:
@@ -316,13 +321,18 @@ def listing(name: str) -> list[dict]:
         rel = p.relative_to(base).as_posix()
         try:
             _rel(rel)
+        except Refused:
+            continue
+        try:
             if p.is_symlink() or not p.is_file() or any((base / x).is_symlink() for x in Path(rel).parents
                                                          if str(x) != "."):
                 continue
             st = p.stat()
             digest = _digest(name, rel, p, st)
             found.add(str(p))
-        except (Refused, OSError, UnsafePath):
+        except (OSError, UnsafePath, TooBig) as e:
+            if unreadable is not None:
+                unreadable(rel, e)
             continue
         out.append({"path": rel, "title": _shown_title(names, name, rel), "bytes": st.st_size,
                     "mtime": st.st_mtime, "sha": digest})

@@ -489,7 +489,7 @@ Its Telegram bot token is not here: `shaft telegram token {name}` sets one again
 
 def delete(name: str, *, keep_archive: bool = True, say=print) -> int:
     """Remove the instance (refusals raise Refused). The caller has asked for the confirmation."""
-    from . import browser, kill, mind, pinned_cards, telegram, work
+    from . import browser, doc_search, kill, mind, pinned_cards, telegram, work
     from .runner import Busy, end_warm, run_lock
     if not NAME_RE.match(name) or name == "operator":
         raise Refused(f"not an instance name: {name!r}")
@@ -539,6 +539,7 @@ def delete(name: str, *, keep_archive: bool = True, say=print) -> int:
                 else:
                     _remove(p)
             _remove_git(name, found)
+            doc_search.forget(name)
             work.forget(name)
             if found.mind:
                 shutil.rmtree(found.mind)
