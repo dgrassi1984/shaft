@@ -544,6 +544,39 @@ class DeleteTest(unittest.TestCase):
         self.assertTrue(other.exists())
         self.assertEqual(json.loads(pins.read_text()), {"rev": 4, "ids": ["kdx-2/board"]})
 
+    def test_delete_archives_and_removes_its_document_favorites(self):
+        favorites = self.sup / "web" / "doc-favorites" / "kdx.json"
+        other = favorites.with_name("kdx-2.json")
+        self.addCleanup(favorites.unlink, missing_ok=True)
+        self.addCleanup(other.unlink, missing_ok=True)
+        mine = {"rev": 1, "ids": ["plan.md"]}
+        theirs = {"rev": 2, "ids": ["notes.md"]}
+        order._write(favorites, mine)
+        order._write(other, theirs)
+
+        self.assertEqual(delete.delete("kdx", say=lambda _: None), 0)
+        self.assertFalse(favorites.exists())
+        self.assertEqual(json.loads(other.read_text()), theirs)
+        archives = list((self.sup / delete.ARCHIVES).glob("kdx-*.tar.gz"))
+        self.assertEqual(len(archives), 1)
+        with tarfile.open(archives[0]) as tar:
+            self.assertEqual(json.load(tar.extractfile("supervisor/web/doc-favorites/kdx.json")), mine)
+            self.assertNotIn("supervisor/web/doc-favorites/kdx-2.json", tar.getnames())
+
+    def test_delete_archives_and_removes_its_artifact_and_document_names(self):
+        names = self.sup / "web" / "artifact-names.json"
+        self.addCleanup(names.unlink, missing_ok=True)
+        mine = {"kdx/board": "Old board", "kdx/doc:reports/plan.md": "Old plan"}
+        theirs = {"kdx-2/board": "Other board", "kdx-2/doc:reports/plan.md": "Other plan"}
+        order._write(names, {"names": {**mine, **theirs}})
+
+        self.assertEqual(delete.delete("kdx", say=lambda _: None), 0)
+        self.assertEqual(json.loads(names.read_text()), {"names": theirs})
+        archives = list((self.sup / delete.ARCHIVES).glob("kdx-*.tar.gz"))
+        self.assertEqual(len(archives), 1)
+        with tarfile.open(archives[0]) as tar:
+            self.assertEqual(json.load(tar.extractfile("purged/web/artifact-names.json")), {"names": mine})
+
     def test_recreated_instance_has_no_old_thread_groups_pins_or_order(self):
         for name, paths in (("kdx", self.mine), ("kdx-2", self.theirs)):
             thread_groups.create(name, "Example")
