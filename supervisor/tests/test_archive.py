@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from supervisor import archive, core, delete, doc_comments as comments, doc_history as history, docs
+from supervisor import archive, core, delete, doc_comments as comments, doc_history as history, doc_search, docs
 
 
 class Base(unittest.TestCase):
@@ -58,6 +58,69 @@ class Base(unittest.TestCase):
     def one(self, doc):
         [found] = [d for d in archive.listing()["documents"] if d["id"] == doc]
         return found
+
+
+class SearchTest(Base):
+    def find(self, q, **kw):
+        return doc_search.search(q, 50, archived=True, **kw)
+
+    def test_search_finds_what_only_the_archive_has_once_and_opens_it_by_id(self):
+        self.doc("the lighthouse plan\n")
+        doc = archive.add("wisp", "plan.md")
+        [live] = self.find("lighthouse")["results"]
+        self.assertNotIn("archive", live)
+        self.file().unlink()
+        for kw in ({}, {"instance": "wisp"}):
+            [hit] = self.find("lighthouse", **kw)["results"]
+            self.assertEqual((hit["archive"], hit["instance"], hit["path"], hit["passages"][0]["match"]),
+                             (doc, "wisp", "plan.md", "lighthouse"))
+        self.assertEqual(doc_search.search("lighthouse", 50)["results"], [])        # an app that cannot open one
+        self.doc("another lighthouse\n")
+        [live] = self.find("lighthouse")["results"]
+        self.assertNotIn("archive", live)
+
+    def test_search_keeps_a_deleted_instance_apart_from_a_new_one_of_its_name(self):
+        self.doc("the lighthouse plan\n")
+        doc = archive.add("wisp", "plan.md")
+        archive.retire("wisp")
+        shutil.rmtree(core.INSTANCES / "wisp")
+        archive.forget_generation("wisp")
+        self.instance("wisp")
+        self.doc("a new lighthouse\n")
+        self.assertEqual({hit.get("archive") for hit in self.find("lighthouse")["results"]}, {doc, None})
+        self.assertEqual([hit.get("archive") for hit in self.find("lighthouse", instance="wisp")["results"]], [None])
+
+    def test_trash_and_deletion_for_good_take_it_out_of_search(self):
+        self.doc("the lighthouse plan\n")
+        doc = archive.add("wisp", "plan.md")
+        self.file().unlink()
+        self.assertEqual(self.find("lighthouse")["total"], 1)
+        archive.trash(doc)
+        self.assertTrue(doc_search._path().exists())
+        archive.purge(doc)
+        self.assertFalse(doc_search._path().exists())
+        self.assertEqual(self.find("lighthouse")["total"], 0)
+
+    def test_a_trashed_document_is_not_found_and_comes_back(self):
+        self.doc("the lighthouse plan\n")
+        doc = archive.add("wisp", "plan.md")
+        self.file().unlink()
+        archive.trash(doc)
+        self.assertEqual(self.find("lighthouse")["total"], 0)
+        archive.trash(doc, False)
+        self.assertEqual(self.find("lighthouse")["total"], 1)
+
+    def test_an_archive_that_cannot_be_read_is_told_and_keeps_the_rest(self):
+        self.doc("the lighthouse plan\n")
+        self.doc("lighthouse keeper\n", "other.md")
+        archive.add("wisp", "plan.md")
+        self.file().unlink()
+        self.assertEqual(self.find("lighthouse")["total"], 2)
+        with mock.patch.object(archive, "lost", side_effect=archive.Unavailable("no")):
+            answer = self.find("lighthouse")
+            self.assertEqual((answer["total"], answer["skipped"]), (1, 1))
+            self.assertEqual(doc_search.search("lighthouse", 50)["skipped"], 0)
+        self.assertEqual(self.find("lighthouse")["total"], 2)
 
 
 class FollowTest(Base):

@@ -674,6 +674,11 @@ def purge(doc: str) -> None:
         db.execute("INSERT OR IGNORE INTO excluded VALUES (?, ?)", (gen, _path_sha(rel)))
         db.execute("INSERT INTO tombstone VALUES (?, ?)", (doc, _now()))
     _taken.pop(doc, None)
+    from . import doc_search
+    try:
+        doc_search.forget()
+    except OSError as e:
+        raise Unavailable(f"it was deleted, but its text stays in {doc_search._path()} until the next search ({e})") from e
 
 
 def moved(doc: str, path: str) -> None:
@@ -790,6 +795,34 @@ def ids(name: str) -> dict[str, str]:
 
 def count(name: str) -> int:
     return len(ids(name))
+
+
+def lost() -> list[dict]:
+    """The documents only the archive still has, the trash aside: {id, instance, path, title, sha, at, file}, `file` as
+    listing() tells it."""
+    with _db() as db:
+        rows = db.execute("SELECT d.id, d.title, b.instance, b.generation, b.path FROM document d JOIN binding b "
+                          "ON b.doc=d.id WHERE d.trashed IS NULL").fetchall()
+        out = []
+        for doc, title, name, gen, rel in rows:
+            file = "gone" if generation(name) == gen and (core.INSTANCES / name).is_dir() else "deleted"
+            if file == "gone":
+                try:
+                    os.stat(docs._path(name, rel))
+                    continue
+                except (docs.Refused, FileNotFoundError, NotADirectoryError):
+                    pass
+                except (OSError, SystemExit):                    # there but not readable, or its instance just went
+                    continue
+            _, sha, _, at, _ = _head(db, doc)
+            out.append({"id": doc, "instance": name, "path": rel, "title": title, "sha": sha, "at": at, "file": file})
+    return out
+
+
+def text(sha: str) -> str:
+    """The text of a version, by the digest lost() gives."""
+    with _db() as db:
+        return _blob(db, sha).decode(errors="replace")
 
 
 def _catch_up(doc: str) -> None:

@@ -2392,7 +2392,8 @@ def _search_docs(req: Request) -> Response:
     instance = query.get("instance", [""])[0]
     if instance and instance not in core.instance_names():
         raise Refusal(404, "no_instance", f"There is no instance {instance}.")
-    answer = doc_search.search(q, int(value), instance)
+    archived = query.get("archive", ["0"])[0] == "1"      # only an app that can open one asks
+    answer = doc_search.search(q, int(value), instance, archived)
     for row in answer["results"]:
         row["mtime"] = stamp(row["mtime"])
     return _json(200, answer)

@@ -2078,7 +2078,7 @@ instance hears of it as of any edit, and it makes a version. A thread left with 
 refused` when one was already decided the other way, or its text has changed. `409 stale` when the instance kept writing
 the document meanwhile: read it again.
 
-### 10.14 `GET /app/v1/search/docs?q=<text>[&instance=<n>][&limit=<1..100>]`
+### 10.14 `GET /app/v1/search/docs?q=<text>[&instance=<n>][&limit=<1..100>][&archive=1]`
 
 Searches the shown text of every instance's documents, including paused and sleeping instances, or of
 `instance` alone. It runs locally on
@@ -2101,6 +2101,12 @@ whitespace as the editor's Find does.
 
 `400 bad_request` covers a trimmed query outside 2 to 200 characters or a limit outside 1 to 100 (default 50).
 An unknown `instance` is `404 no_instance`. Older servers return `404 not_found`.
+
+With `archive=1` the results also hold the documents only the archive (§10.15) still has: those out of its trash whose
+file, or whose instance, is gone. Each has `"archive": "<id>"` besides the fields above: open it with
+`GET /app/v1/archive/doc`, never by `instance` and `path`, which may be another document by now. `mtime` is when its last
+version was made. With `instance`, a deleted instance that had the same name is left out. An archive that cannot be read
+counts as one `skipped`. Older servers ignore the parameter.
 
 ### 10.15 The document archive
 
