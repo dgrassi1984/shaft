@@ -1105,7 +1105,8 @@ def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, 
                 + (f"Conversation: {conv} — answer in it: send_message(conversation={conv})\n" if conv else "")
                 + ("Asked: aloud\n" if getattr(toolbox, "aloud", False) else "")
                 + f"Date: {when:%Y-%m-%d %H:%M}\n\n{task.strip()}\n\nWhy: {why.strip()}\n"
-                + ("Handle this in your next live cycle and answer the operator in that conversation: "
+                + (("Handle this as soon as you read it" if getattr(toolbox, "aloud", False) else
+                    "Handle this in your next live cycle") + " and answer the operator in that conversation: "
                    "read it first with read_thread (it may have moved on since), then send_message with "
                    f"conversation={conv}, written as its next turn as it stands now — rephrase, shorten, "
                    "or send nothing if it was settled there.\n"

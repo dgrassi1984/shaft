@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from pathlib import Path
 
@@ -161,11 +162,12 @@ def hand_over(root: Path, talk_id: str, name: str) -> bool:
 class Notes:
     """The cycle's side of the notes: each call returns the new ones as one message for its next step. `take(file)`: the
     cycle makes a queued message its own and returns its text, or None (gone, or no time left for it: then it waits in the
-    inbox for the next cycle). `drop(file)`: it is no longer its own; False when it never was."""
+    inbox for the next cycle). `drop(file)`: it is no longer its own; False when it never was. `correct(file)`: the operator changed it."""
 
-    def __init__(self, root: Path, operator: str, take=lambda file: None, drop=lambda file: False):
+    def __init__(self, root: Path, operator: str, take=lambda file: None, drop=lambda file: False,
+                 correct=lambda file: None):
         self.path, self.operator = _notes(root, os.getpid()), operator
-        self.take, self.drop = take, drop
+        self.take, self.drop, self.correct = take, drop, correct
         self.asked: list[str] = []         # work asked for aloud that this cycle took, and nobody withdrew
         self.read = 0
         self.taken: list[dict] = []        # for the cycle's episode
@@ -222,11 +224,16 @@ class Notes:
                     self.asked = [f for f in self.asked if f != file]
                     parts.append(f"{self.operator} withdrew the work in inbox/{file}{where}: {note.get('text', '')}\nLeave it "
                                  "now, and send nothing about it. It is closed already. Go on with the rest of this cycle.")
+            elif note.get("kind") == "tell" and note.get("file"):
+                file = str(note["file"])
+                self.correct(file)
+                parts.append(f"{self.operator} corrected the work in inbox/{file}{where}: {note.get('text', '')}\nIt is to do "
+                             "as corrected, and that answer is still to send: one I sent before this was about the work as it "
+                             "was. The correction is in the file too.")
             elif note.get("kind") == "tell":
-                about = f" It is about inbox/{note['file']}." if note.get("file") else ""
                 talked = True
                 parts.append(f"While talking with {self.operator}{where} I left myself this instruction for the work I "
-                             f"am doing: {note.get('text', '')}{about}")
+                             f"am doing: {note.get('text', '')}")
             else:
                 talked = True
                 parts.append(f"{self.operator} and I talked while I worked{where}.\n{self.operator}: "
@@ -237,7 +244,8 @@ class Notes:
                  + ("" if self.stopped or not talked else "\n\nThese were answered there: do not answer them again. If they change "
                     "what this work should be, follow the newest instruction; otherwise go on with it. Files may have "
                     "changed since you read them."
-                    + (f" That did not answer the work I was handed: unless I have sent its answer already, it is still to do: "
+                    + (f" That did not answer the work I was handed: unless I have sent its answer already, after any correction, "
+                       f"it is still to do: "
                        f"{', '.join(self.asked)}."
                        if self.asked else ""))}]
 
@@ -286,6 +294,8 @@ def _one_task(root: Path, talk_id: str, action: str, task: str, text: str) -> st
                 return f"ERROR: {task} is not queued work of mine"
             if action == "tell":       # first, where a cycle's opening list of its inbox shows it
                 head, sep, body = was.partition("\n\n")
+                # what was written in the conversation so far answers it as it was
+                head = re.sub(r"(?m)^Conversation-Written:[^\n]*\n?", "", head).rstrip("\n")
                 _atomic_write(path, f"{head}{sep}Correction, which comes before what is below: {text[:TELL_CHARS]}\n\n{body}")
         except FileNotFoundError:
             return (f"ERROR: inbox/{name} is not waiting any more: it is done, or was withdrawn. read_thread shows what "
@@ -296,9 +306,10 @@ def _one_task(root: Path, talk_id: str, action: str, task: str, text: str) -> st
         if action == "stop":
             archive_inbox(State(Path(root)), [name])
         if begun:
-            leave(root, "tell" if action == "tell" else "withdrawn", talk_id, text=text[:TELL_CHARS], file=name)
+            told = leave(root, "tell" if action == "tell" else "withdrawn", talk_id, text=text[:TELL_CHARS], file=name)
     done, seen = ("corrected", "reads it") if action == "tell" else ("withdrawn", "leaves it")
-    return f"inbox/{name} is {done}" + (f"; my cycle {seen} at its next step." if begun else ", before it was begun.")
+    return f"inbox/{name} is {done}" + (", before it was begun." if not begun else f"; my cycle {seen} at its next step." if told else
+                                        "; my cycle has it in hand and could not be told, so it may still answer it as it was.")
 
 
 def control(root: Path, talk_id: str, args: dict) -> str:
