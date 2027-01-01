@@ -57,7 +57,7 @@ class DocumentArchiveTest(ChatRoutesCase):
         self.assertEqual(body.count("<h2>wisp</h2>"), 1)
         self.assertIn("<h2>example</h2>", body)
         self.assertIn("wisp/new.md", body)
-        self.assertIn("1 version · 0 open comments", body)
+        self.assertIn("1 version</p>", body)
         self.assertIn("Its file is gone.", body)
         self.assertIn("Its instance was deleted.", body)
         self.assertIn("A &lt;problem&gt;.", body)
