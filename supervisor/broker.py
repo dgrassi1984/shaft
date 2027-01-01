@@ -7157,6 +7157,7 @@ class Broker:
             raise tabs.Refused("Unsupported browser action.")
         if not all(isinstance(v, str) for v in (text, key, option, asked)) or type(ref) is not int or ref < 0:
             raise tabs.Refused("Invalid browser action arguments.")
+        text = action_ticket.lines(text)
         for field, value in (("text", text), ("key", key), ("option", option)):
             action_ticket.check_hidden(value, field, refused=tabs.Refused)
         if action == "press" and key not in browser_act.KEYS:
@@ -7478,7 +7479,8 @@ class Broker:
         """Put a draft in front of the operator — in the web thread this reply is part of, else in From — and return
         the file of the message that carries it ("" when none was delivered: a replay)."""
         if len(text) > MAX_MESSAGE_CHARS:
-            raise ValueError(f"the draft is too long for one card (at most {MAX_MESSAGE_CHARS:,} characters)")
+            raise ValueError(f"the draft is too long for one card: with everything the card says it has {len(text):,} "
+                             f"characters, and at most {MAX_MESSAGE_CHARS:,} fit. Shorten the text and draft it again")
         own = self._own_thread() if self.as_of is None and self.talk_id else None
         said = self._send_message("operator", text, "question" if choices else "note", choices=choices,
                                   **({"attachments": files} if files else {}),

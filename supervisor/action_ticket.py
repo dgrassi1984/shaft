@@ -32,7 +32,7 @@ def _hidden_positions(text: str):
             continue
         if c in "\u200c\u200d" and 0 < i < len(text) - 1:
             left, right = text[i - 1], text[i + 1]
-            if c == "\u200d" and unicodedata.category(right) == "So" and (
+            if c == "\u200d" and (unicodedata.category(right) == "So" or right == "\u2194") and (
                     unicodedata.category(left) == "So" or "\U0001f3fb" <= left <= "\U0001f3ff" or left == "\ufe0f"):
                 continue
             if all("\u0600" <= side <= "\u0dff" and unicodedata.category(side)[0] in "LM" for side in (left, right)):

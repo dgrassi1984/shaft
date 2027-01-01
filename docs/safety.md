@@ -54,7 +54,8 @@ share a limit of five cards per run. A request that cannot be shown in full is r
 What you approve is shown as it is, and what is shown is what runs (`action_ticket.block`, `plain`, `reveal`, `check_hidden`):
 
 - A card's values (addresses, recipients, texts, commands) are in a fenced `literal` block. No client renders Markdown
-  there, so a link shows its address and an image its source. The apps and the web wrap such a block.
+  there, so a link shows its address and an image its source. The apps and the web wrap such a block. Read aloud, its
+  text is said, a link as its site; over 1,200 characters the voice says it is on the card.
 - A character that does not show, or that turns the direction of the text, is refused in what an instance writes. In what
   others wrote it appears as its code, such as `[U+202E]`. Joiners inside emoji and in scripts that need them stay.
 - A card that cannot hold everything is refused. An email's message may be cut, and says so: only the card with the whole

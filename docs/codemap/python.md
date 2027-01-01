@@ -45,7 +45,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/browser.py` | — | `version`, `profile`, `env`, `install`, `describe_install`, `describe`, `startup_note`, `sweep` |
 | `supervisor/browser_act.py` | — | `normalized`, `words`, `financial`, `consequential`, `host`, `origin`, `matches`, `decide`, `refused_text`, `outline_text`, `requested`, `card_text`, `remember_result`, `execute` |
 | `supervisor/calendar.py` | `NotVisible`, `SyncExpired` | `cal_hash`, `handle`, `calendars`, `resolve`, `grant_id`, `parse_when`, `window`, `start_key`, `all_day`, `span`, `events`, `event`, `series`, `sync_now`, `changes`, `by_operator`, `own_response`, `written_by`, `recurrence_text`, `render_row`, `render_event`, `write_times`, `direct_only` |
-| `supervisor/calendar_proposals.py` | `Missing` | `pending_rows`, `counts`, `proposal_url`, `approval_of`, `view`, `review_rows`, `whole`, `create`, `listing`, `expire`, `decide`, `reject` |
+| `supervisor/calendar_proposals.py` | `Missing` | `pending_rows`, `counts`, `proposal_url`, `approval_of`, `view`, `review_rows`, `told`, `whole`, `create`, `listing`, `expire`, `decide`, `reject` |
 | `supervisor/calendar_view.py` | `Invalid`, `Gone` | `window`, `calendars`, `series_key`, `unescape_entities`, `listing`, `event`, `open_thread`, `mute` |
 | `supervisor/channel.py` | — | `preference`, `set_preference`, `talks`, `can_alert`, `route`, `describe` |
 | `supervisor/chatmodel.py` | `Refused` | `display_name`, `pick`, `key`, `env`, `shown`, `menu` |

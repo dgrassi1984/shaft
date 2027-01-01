@@ -161,6 +161,7 @@ def view(row):
                 was_when=reveal(was_when) if was_when != '?' else None,
                 changes=list(map(reveal, changes)),
                 calendar=reveal(f"{row['account']}/{row.get('calendar_name') or row['calendar']}"),
+                silent=request.get('sendUpdates') == 'none',
                 notified=[] if request.get('sendUpdates') == 'none' else list(map(reveal, row['attendees'])), warnings=list(map(reveal, warnings)),
                 can_overreach=bool(row.get('action')),
                 created_at=row['created_at'], expires_at=row['expires_at'], decided_at=row.get('decided_at'),
@@ -175,9 +176,14 @@ def review_rows(rows):
     return pending, recent[:30]
 
 
+def told(approval):
+    """Who Google tells of the change, in words."""
+    return ', '.join(approval['notified']) or ('nobody' if approval['silent'] else 'none recorded')
+
+
 def whole(approval):
     """Everything the card says, as plain text: a notification and the desk app approve without opening the card."""
-    people = ', '.join(approval['notified']) or 'none recorded'
+    people = told(approval)
     was = f"Was: {approval['was_when']}" if approval['was_when'] else ''
     return "\n".join(filter(None, (approval['headline'], approval['title'], approval['when'], was,
                                    f"Calendar: {approval['calendar']}", f"Who would be told: {people}",

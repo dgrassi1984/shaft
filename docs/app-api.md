@@ -4038,6 +4038,7 @@ Up to 30 decisions follow, newest decision first. `pending` is the count of pend
 | `when`, `was_when` | The proposed time rendered by `calendar.span`, or an empty string when unknown. `was_when` is the previous time when the time changed and the previous time is known, or null. |
 | `changes`, `warnings` | Lists of plain-text changes and warnings. Changes retain the full text of edited fields. |
 | `calendar`, `notified` | Account and calendar name or ID, and the list of recipients recorded on the proposal. |
+| `silent` | True when Google is asked to tell nobody: `notified` is then empty. |
 | `can_overreach` | True when the proposal has a recorded action and can be rejected as over-reach. |
 | `created_at`, `expires_at`, `decided_at` | ISO 8601 timestamps. `decided_at` is null until a decision or expiry. |
 | `result` | A short sentence or an empty string. A failed approval includes the failure reason. |

@@ -25,7 +25,7 @@ class LiteralCardTest(unittest.TestCase):
         return [html.unescape(s) for s in re.findall(r"<pre[^>]*><code[^>]*>(.*?)</code></pre>", rendered, re.S)]
 
     def test_only_contextual_joiners_and_the_three_flags_are_allowed(self):
-        for text in ("👩‍👩‍👧‍👦", "👩🏿‍💻", "❤️‍🔥", "می‌روم", "അവന്\u200d", "✔\ufe0e done", "क्\u200d ख", ENGLAND,
+        for text in ("👩‍👩‍👧‍👦", "👩🏿‍💻", "🙂\u200d↔\ufe0f", "❤️‍🔥", "می‌روم", "അവന്\u200d", "✔\ufe0e done", "क्\u200d ख", ENGLAND,
                      "🏴" + "".join(chr(0xE0000 + ord(c)) for c in "gbsct") + "\U000e007f",
                      "🏴" + "".join(chr(0xE0000 + ord(c)) for c in "gbwls") + "\U000e007f"):
             with self.subTest(text=text):
@@ -113,7 +113,7 @@ class LiteralCardTest(unittest.TestCase):
         b = mock.Mock(spec=broker.Broker)
         b.as_of = None
         b.talk_id = None
-        with self.assertRaisesRegex(ValueError, "too long for one card"):
+        with self.assertRaisesRegex(ValueError, "too long for one card.*Shorten the text"):
             broker.Broker._draft_card(b, {"id": "example"}, "x" * (broker.MAX_MESSAGE_CHARS + 1), None)
         b._send_message.assert_not_called()
 
@@ -156,6 +156,9 @@ class LiteralCardTest(unittest.TestCase):
         self.assertEqual(shown["changes"], [f"Previous title: {MARKUP}{MARKERS}", f"Description: {MARKUP}{MARKERS}"])
         self.assertEqual(shown["calendar"], f"work/{MARKUP}{MARKERS}")
         self.assertEqual(shown["notified"], [MARKUP + MARKERS])
+        quiet = calendar_proposals.view({**row, "request": {**row["request"], "sendUpdates": "none"}})
+        self.assertEqual(quiet["notified"], [])
+        self.assertIn("Who would be told: nobody", calendar_proposals.whole(quiet))
         with mock.patch("supervisor.channel.route", return_value=("telegram", None)), \
                 mock.patch.object(telegram, "tokens", return_value={"example": "token"}), \
                 mock.patch.object(telegram, "paired_id", return_value=123), \

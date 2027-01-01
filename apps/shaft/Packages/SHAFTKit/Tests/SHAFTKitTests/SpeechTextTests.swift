@@ -306,6 +306,31 @@ Ha detto "non lo so... forse" e se n'è andata. Fatto 🎉 consegnato.
         #expect(whole("```\nx\n```", .it) == ["C'è del codice nella chat."])
     }
 
+    /// Bug (2027-01-01): a card read aloud said "There's some code in the chat" for the message it asked about.
+    @Test func aLiteralBlockIsReadOutWithoutItsMarkdown() {
+        let card = "Draft to Anna:\n\n````literal\nTo: anna@example.com\n\n# Hi. See [the offer](https://pay.example.net/x)\n"
+            + "rm /tmp/a/b.txt\n```\n````\n\nSend it as you?"
+        let expected = ["Draft to Anna:", "To: anna@example.com", "# Hi.", "See [the offer] (a link to pay.example.net)",
+                        "rm /tmp/a/b.txt", "Send it as you?"]
+        #expect(whole(card) == expected)
+        let scalars = Array(card.unicodeScalars)
+        for cut in 0...scalars.count {
+            var chunker = SpeechChunker(language: .en)
+            let head = chunker.feed(String(String.UnicodeScalarView(scalars[..<cut])))
+            let tail = chunker.feed(String(String.UnicodeScalarView(scalars[cut...])))
+            #expect(head + tail + chunker.finish() == expected)
+        }
+        #expect(whole("```literal\nno end") == ["no end"])
+        #expect(whole("```literal\n```\nAfter.") == ["After."])
+        #expect(whole("```literal") == [])
+    }
+
+    @Test func aLiteralBlockTooLongToListenToIsLeftToTheCard() {
+        let long = "```literal\n" + String(repeating: "word ", count: 300) + "\n```\n\nSend it?"
+        #expect(whole(long) == ["The text is too long to read out: it's on the card.", "Send it?"])
+        #expect(whole(long, .it).first == "Il testo è troppo lungo da leggere: è sulla scheda.")
+    }
+
     @Test func aFenceIsHeldUntilItClosesAndAFourTickFenceCanHoldThreeTicks() {
         var chunker = SpeechChunker(language: .en)
         #expect(chunker.feed("````\nsome ").isEmpty)
