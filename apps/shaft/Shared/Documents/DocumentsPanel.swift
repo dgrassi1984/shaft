@@ -118,6 +118,8 @@ struct DocsListView: View {
     @AppStorage("docs.ascending") private var ascending = false
     @AppStorage("docs.favoritesOnly") private var favoritesOnly = false
     @State private var favoriteProblem: String?
+    @State private var archiveSelection: ArchiveSelection?
+    @State private var archiveProblem: String?
     @State private var renameTarget: PageRenameTarget?
     @State private var renameProblem: String?
     private var canRename: Bool { docs.list?.canRename == true && !screen.archived }
@@ -183,6 +185,8 @@ struct DocsListView: View {
                                                             set: { if !$0 { favoriteProblem = nil } })) {
             Button("OK", role: .cancel) { favoriteProblem = nil }
         }
+        .archiveDocumentSheet(selection: $archiveSelection, problem: $archiveProblem, docs: docs,
+                              client: instances.client, open: { screen.openDocument($0) })
         .promptPageRename($renameTarget) { target, title in
             guard canRename, let path = target.path else { return }
             Task {
@@ -212,17 +216,25 @@ struct DocsListView: View {
                 InspectorActions {
                     newButton
                     if offersFavorites { favoritesButton }
+                    archiveFolderMenu
                     sortMenu(order)
                 }
             } else {
                 InspectorHeader(title: (folder as NSString).lastPathComponent, width: pageWidth,
-                                buttons: screen.archived ? 0 : 1, menus: 1, symbol: "chevron.left", label: "Back",
-                                action: { dismiss() }) { newButton; sortMenu(order) }
+                                buttons: screen.archived ? 0 : 1, menus: docs.list?.archive == nil ? 1 : 2,
+                                symbol: "chevron.left", label: "Back", action: { dismiss() }) {
+                    newButton
+                    archiveFolderMenu
+                    sortMenu(order)
+                }
             }
             #else
             ToolbarItem(placement: .primaryAction) { newButton }
             if offersFavorites {
                 ToolbarItem(placement: .primaryAction) { favoritesButton }
+            }
+            if docs.list?.archive != nil {
+                ToolbarItem(placement: .primaryAction) { archiveFolderMenu }
             }
             ToolbarItem(placement: .primaryAction) { sortMenu(order) }
             #endif
@@ -236,12 +248,17 @@ struct DocsListView: View {
     @ViewBuilder
     private func rows(_ level: DocsTree.Level, entries: [DocEntry], showingFavorites: Bool) -> some View {
         ForEach(level.folders) { entry in
-            NavigationLink(value: DocumentsPanel.Route.folder(entry.path)) {
+            let row = NavigationLink(value: DocumentsPanel.Route.folder(entry.path)) {
                 DocRow(name: entry.name, folder: true, bytes: entry.bytes, date: entry.latest,
                        inChat: entry.inChat, changed: folderChanged(entry.path, in: entries),
                        comments: entry.openComments, count: entry.count, tooBig: false)
             }
             .docRow()
+            if docs.list?.archive != nil {
+                row.contextMenu { archiveFolderAction(entry.path) }
+            } else {
+                row
+            }
         }
         ForEach(level.docs) { entry in
             let canFavorite = !screen.archived && entry.favoriteSupported
@@ -269,6 +286,7 @@ struct DocsListView: View {
                 if canRename { renameAction(entry) }
                 if canFavorite { favoriteAction(entry) }
                 if canPin { DocPinButton(instance: docs.instance, path: entry.path) }
+                DocumentArchiveButton(path: entry.path, docs: docs, selection: $archiveSelection, problem: $archiveProblem)
             }
             #if os(iOS)
             .swipeActions(edge: .leading) {
@@ -319,6 +337,40 @@ struct DocsListView: View {
         Task {
             if let error = await docs.setFavorite(path: entry.path, on: !entry.favorite) {
                 favoriteProblem = error.message
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var archiveFolderMenu: some View {
+        if docs.list?.archive != nil {
+            Menu {
+                archiveFolderAction(folder)
+            } label: {
+                Label { Text("Archive", tableName: "DocumentArchive") } icon: { Image(systemName: "archivebox") }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func archiveFolderAction(_ path: String) -> some View {
+        if let archive = docs.list?.archive {
+            let kept = archive.folders.contains(path)
+            Button {
+                Task {
+                    do {
+                        _ = try await instances.client.setArchiveFolder(docs.instance, folder: path, keep: !kept)
+                        await docs.refresh()
+                    } catch {
+                        archiveProblem = APIError.from(error)?.message
+                    }
+                }
+            } label: {
+                if kept {
+                    Text("Stop Keeping Folder", tableName: "DocumentArchive")
+                } else {
+                    Text("Keep Folder in Archive", tableName: "DocumentArchive")
+                }
             }
         }
     }

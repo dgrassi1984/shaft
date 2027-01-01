@@ -1,0 +1,336 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "%lld open comments": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld commenti aperti"
+          }
+        }
+      }
+    },
+    "%lld versions": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld versioni"
+          }
+        }
+      }
+    },
+    "1 open comment": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 commento aperto"
+          }
+        }
+      }
+    },
+    "1 version": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 versione"
+          }
+        }
+      }
+    },
+    "Add to Archive": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aggiungi all’archivio"
+          }
+        }
+      }
+    },
+    "Archive": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archivio"
+          }
+        }
+      }
+    },
+    "Archive actions": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Azioni dell’archivio"
+          }
+        }
+      }
+    },
+    "Archive size: %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dimensione dell’archivio: %@"
+          }
+        }
+      }
+    },
+    "Archived Document": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Documento archiviato"
+          }
+        }
+      }
+    },
+    "Comments": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Commenti"
+          }
+        }
+      }
+    },
+    "Delete for Good": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elimina definitivamente"
+          }
+        }
+      }
+    },
+    "Delete for Good?": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eliminare definitivamente?"
+          }
+        }
+      }
+    },
+    "Delete for Good…": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Elimina definitivamente…"
+          }
+        }
+      }
+    },
+    "Document Archive": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archivio documenti"
+          }
+        }
+      }
+    },
+    "Every version will be deleted. Backups keep the document for up to five weeks.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verranno eliminate tutte le versioni. Il documento resterà nei backup per un massimo di cinque settimane."
+          }
+        }
+      }
+    },
+    "In the Trash": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nel cestino"
+          }
+        }
+      }
+    },
+    "It Was Moved": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "È stato spostato"
+          }
+        }
+      }
+    },
+    "Keep Folder in Archive": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mantieni la cartella nell’archivio"
+          }
+        }
+      }
+    },
+    "Last good backup: %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ultimo backup riuscito: %@"
+          }
+        }
+      }
+    },
+    "Move to Trash": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sposta nel cestino"
+          }
+        }
+      }
+    },
+    "No documents in the archive yet.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non ci sono ancora documenti nell’archivio."
+          }
+        }
+      }
+    },
+    "No matching documents.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessun documento corrispondente."
+          }
+        }
+      }
+    },
+    "No successful backup yet.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nessun backup riuscito."
+          }
+        }
+      }
+    },
+    "Open Document": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apri documento"
+          }
+        }
+      }
+    },
+    "Possible new location: %@": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Possibile nuova posizione: %@"
+          }
+        }
+      }
+    },
+    "Search title or path": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cerca per titolo o percorso"
+          }
+        }
+      }
+    },
+    "Show in Archive": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostra nell’archivio"
+          }
+        }
+      }
+    },
+    "Stop Keeping Folder": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Smetti di archiviare la cartella"
+          }
+        }
+      }
+    },
+    "Take Out of Trash": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ripristina dal cestino"
+          }
+        }
+      }
+    },
+    "The file is missing.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Il file non è più disponibile."
+          }
+        }
+      }
+    },
+    "The instance was deleted.": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’istanza è stata eliminata."
+          }
+        }
+      }
+    },
+    "Trash": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cestino"
+          }
+        }
+      }
+    },
+    "Versions": {
+      "localizations": {
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Versioni"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

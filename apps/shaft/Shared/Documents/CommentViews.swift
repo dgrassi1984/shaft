@@ -32,8 +32,8 @@ struct CommentThreadView: View {
     let thread: CommentThread
     /// Nil while the document locations are being calculated.
     var located: Bool? = nil
-    /// Where its actions write: the document's store, or the artifact's.
-    let docs: any CommentWriting
+    /// The live document or artifact store. Archive copies have no writer or outbox.
+    let docs: (any CommentWriting)?
     var reply: () -> Void
     var dictateReply: (() -> Void)? = nil
     var edit: (CommentPost) -> Void
@@ -44,7 +44,7 @@ struct CommentThreadView: View {
     @Environment(\.looseCommentPlaces) private var looseCommentPlaces: Set<String>
     @State private var deleting: CommentPost?
 
-    private var archived: Bool { documentArchived ?? screen?.archived ?? false }
+    private var archived: Bool { docs == nil || (documentArchived ?? screen?.archived ?? false) }
 
     /// The operator's own posts not delivered yet: only those can be edited, deleted or sent (§10.2).
     private var unsent: [CommentPost] { thread.posts.filter(\.mineUnsent) }
@@ -122,10 +122,11 @@ struct CommentThreadView: View {
                 }
             }
             ForEach(thread.posts) { post in
-                PostView(post: post, instance: (docs as? DocumentsStore)?.instance ?? (docs as? ArtifactsStore)?.instance,
-                         from: docs is DocumentsStore ? thread.doc : nil)
+                let store = docs as? DocumentsStore
+                PostView(post: post, instance: store?.instance ?? (docs as? ArtifactsStore)?.instance,
+                         from: store == nil ? nil : thread.doc)
                 // The operator's own suggestions too: the instance decides them, and so may he.
-                if let store = docs as? DocumentsStore {
+                if store != nil || docs == nil {
                     ForEach(post.suggestions) { suggestion in
                         let item = SuggestionItem(pid: post.pid, n: suggestion.n)
                         SuggestionCard(suggestion: suggestion, item: item, path: thread.doc, docs: store,
@@ -137,9 +138,11 @@ struct CommentThreadView: View {
             if !thread.unsectioned.isEmpty {
                 Text("answered in the chat, without a section").font(.caption).foregroundStyle(Color.textSecondary)
             }
-            if !archived { actions }
-            ForEach(docs.outbox.items.filter(belongsToThread)) { item in
-                OutgoingCommentView(item: item, outbox: docs.outbox)
+            if let docs {
+                if !archived { actions(docs) }
+                ForEach(docs.outbox.items.filter(belongsToThread)) { item in
+                    OutgoingCommentView(item: item, outbox: docs.outbox)
+                }
             }
         }
         .padding(Design.Space.s12)
@@ -162,7 +165,7 @@ struct CommentThreadView: View {
         }
     }
 
-    private var actions: some View {
+    private func actions(_ docs: any CommentWriting) -> some View {
         HStack(spacing: Design.Space.s12) {
             if let first = unsent.first {
                 Button("Send") { Task { await docs.sendPost(pid: first.pid, when: .now) } }.compactPrimary()
@@ -195,9 +198,9 @@ struct CommentThreadView: View {
             Menu {
                 ForEach(unsent) { post in
                     if unsent.count > 1 {
-                        Section(String(post.text.prefix(40))) { postActions(post) }
+                        Section(String(post.text.prefix(40))) { postActions(post, docs: docs) }
                     } else {
-                        postActions(post)
+                        postActions(post, docs: docs)
                     }
                 }
                 if !unsent.isEmpty {
@@ -227,7 +230,7 @@ struct CommentThreadView: View {
 
     /// What the menu holds for a post not sent yet. The first one's Send is the primary button.
     @ViewBuilder
-    private func postActions(_ post: CommentPost) -> some View {
+    private func postActions(_ post: CommentPost, docs: any CommentWriting) -> some View {
         if post.pid != unsent.first?.pid {
             Button { Task { await docs.sendPost(pid: post.pid, when: .now) } } label: {
                 Label("Send", systemImage: "paperplane")
@@ -379,7 +382,7 @@ private struct SuggestionCard: View {
     let suggestion: DocumentSuggestion
     let item: SuggestionItem
     let path: String
-    let docs: DocumentsStore
+    let docs: DocumentsStore?
     let writable: Bool
 
     private var diff: AttributedString {
@@ -411,7 +414,7 @@ private struct SuggestionCard: View {
                     Text("The text has changed: ask for it again")
                         .font(.footnote).foregroundStyle(Color.warning)
                 }
-                if writable {
+                if writable, let docs {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: Design.Space.s12) { actions }
                         VStack(alignment: .leading, spacing: Design.Space.s8) { actions }
@@ -441,7 +444,7 @@ private struct SuggestionCard: View {
     }
 
     private func decide(_ action: SuggestionAction) {
-        Task { await docs.decideSuggestions(path: path, items: [item], action: action) }
+        Task { await docs?.decideSuggestions(path: path, items: [item], action: action) }
     }
 }
 
