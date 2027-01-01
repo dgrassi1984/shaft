@@ -211,6 +211,8 @@ final class MacState {
 
     /// Bring the window to the front, opening it again when it was closed.
     func bringForward() {
+        // A dev run said to be behind other apps stays there: it never takes the operator's screen.
+        if MacDevSession.directory != nil, ProcessInfo.processInfo.environment["SHAFT_DEV_PRESENCE"] == "shown" { return }
         NSApp.activate()
         if let window = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix(MacRoot.windowID) == true }) {
             if window.isMiniaturized { window.deminiaturize(nil) }

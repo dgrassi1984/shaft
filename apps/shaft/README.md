@@ -320,7 +320,7 @@ Snapshots are the window's own drawing: vibrant areas (the sidebar, the inspecto
 SwiftUI's own buttons cannot be pressed from a script (the steps call what they call instead), and on a locked screen
 the window takes no mouse moves (hover) and runs no animations (an inspector opened with one stays 0 wide). On a locked or sleeping screen every window counts as covered, so the chat neither
 polls nor is marked seen there: `SHAFT_DEV_PRESENCE=front` (or `shown`) says the window is in front (or shown behind
-another app's, which also polls and marks seen) instead.
+another app's, which also polls and marks seen) instead. With `shown`, opening a page or a chat leaves the window there.
 
 To time the chat screen, grow an instance's Main with answers the size of real ones (`fixture_server.py act ...
 rich <name> 160`), run a Release build compiled with `SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG` (a Debug build's
