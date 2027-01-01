@@ -141,12 +141,12 @@
         }
       }
     },
-    "Every version will be deleted. Backups keep the document for up to five weeks.": {
+    "Every version will be deleted. Backups made before keep it until they expire, normally after five weeks.": {
       "localizations": {
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Verranno eliminate tutte le versioni. Il documento resterà nei backup per un massimo di cinque settimane."
+            "value": "Verranno eliminate tutte le versioni. Resterà nei backup già fatti finché scadono, di norma dopo cinque settimane."
           }
         }
       }

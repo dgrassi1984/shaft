@@ -106,6 +106,7 @@ class DocumentArchiveTest(ChatRoutesCase):
         file.write_text("A plan")
         panel = "/fragment/docs/wisp?doc=plan.md"
         self.assertIn("Add to the archive</button>", self.get(panel))
+        self.assertNotIn("Add to the archive</button>", self.get(panel + "&history=1"))   # held still there: it would stay
         post = {"cookie": self.cookie, "body": b"instance=wisp&path=plan.md"}
         for headers in ({"sec-fetch-site": "cross-site", "x-csrf-token": self.csrf(self.cookie)},
                         {"sec-fetch-site": "same-origin", "x-csrf-token": "wrong"}):
@@ -144,7 +145,7 @@ class DocumentArchiveTest(ChatRoutesCase):
         self.assertIn("Take out of the trash</button>", body)
         self.assertIn("Delete for good</button>", body)
         self.assertIn('data-confirm="Delete this document and all its versions for good? '
-                      'Backups keep it for up to five weeks."', body)
+                      'Backups made before keep it until they expire, normally after five weeks."', body)
         self.post("/archive/change", id=doc, action="untrash")
         self.assertIn("<h2>wisp</h2>", self.get("/archive"))
         self.post("/archive/change", id=doc, action="trash")

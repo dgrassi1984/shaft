@@ -183,7 +183,7 @@ struct ArchivedDocumentView: View {
                 Text("Delete for Good", tableName: "DocumentArchive")
             }
         } message: {
-            Text("Every version will be deleted. Backups keep the document for up to five weeks.", tableName: "DocumentArchive")
+            Text("Every version will be deleted. Backups made before keep it until they expire, normally after five weeks.", tableName: "DocumentArchive")
         }
         .interactiveDismissDisabled(writing)
     }

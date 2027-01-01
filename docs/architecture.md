@@ -363,11 +363,14 @@ interfaces, and notification setup, and `supervisor/apns.py` for native push del
 The instance's file still decides. `doc_history` records each version, and the archive copies from there every version,
 comment and shown name: on each scheduler turn, before a document is shown, and before history drops a version. If the
 archive cannot be written, history keeps its versions until it can. Each document is brought up to date in one
-transaction, so a crash leaves nothing half done and the next pass does it again.
+transaction, so a crash leaves nothing half done and the next pass does it again. One process at a time takes documents
+in (`_intake`), from reading their files to the commit, so nothing older lands on something newer. A save that would
+drop old versions waits for it half a second at most, and otherwise drops none.
 
 A document has an id of its own. Its binding names a file of one *generation* of an instance
 (`.supervisor/generations/<name>`, made when the first document is archived and removed with the instance). A new instance
-that reuses a name therefore has none of the old one's documents. `shaft delete` copies the last text first. A file that
+that reuses a name therefore has none of the old one's documents. `shaft delete` copies the last text and
+comments first, then removes the generation before anything else. A file that
 disappears leaves its document; one with the same text elsewhere is offered as the place it moved to.
 
 The file uses the rollback journal with `synchronous=EXTRA` and `fullfsync`. A newer schema is only read. Once the archive

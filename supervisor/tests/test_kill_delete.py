@@ -493,6 +493,28 @@ class DeleteTest(unittest.TestCase):
             restore = tar.extractfile("RESTORE.md").read().decode()
         self.assertIn(f"tar -xzf .supervisor/deleted/{second.name} ", restore)
 
+    def test_what_the_delete_removes_is_not_taken_out_of_the_document_archive(self):
+        """The scheduler, syncing between two removals, took the missing comments for the operator's own deletions."""
+        from supervisor import archive as documents, doc_comments, docs
+        doc_comments._path("kdx").unlink(missing_ok=True)    # seed()'s stand-in
+        docs.write("kdx", "plan.md", "one\n", docs.read("kdx", "plan.md")[1])
+        doc = documents.add("kdx", "plan.md")
+        self.addCleanup(shutil.rmtree, documents._root(), True)
+        doc_comments.add_thread("kdx", "p-1234567890abcdef", "plan.md", None, docs.read("kdx", "plan.md")[1], "Right?")
+        real, syncs = delete._remove, []
+
+        def remove(p):
+            self.assertEqual(documents.generation("kdx"), "")       # it follows nothing before anything goes
+            real(p)
+            documents.sync("kdx")
+            syncs.append(p)
+        with mock.patch.object(delete, "_remove", remove):
+            self.assertEqual(delete.delete("kdx", keep_archive=False, say=lambda s: None), 0)
+        self.assertTrue(syncs)
+        shown = documents.read(doc)
+        self.assertEqual((shown["file"], shown["text"], [t["posts"][0]["text"] for t in shown["threads"]]),
+                         ("deleted", "one\n", ["Right?"]))
+
     def test_delete_removes_urgent_alerts(self):
         """A new instance of the same name inherited the deleted instance's active urgent alerts."""
         expires = (urgent_alerts.now_at() + timedelta(days=1)).isoformat()

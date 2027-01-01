@@ -2049,7 +2049,7 @@ def archive_listing(found: dict) -> Html:
                            restore=_archive_change(doc["id"], "untrash", "Take out of the trash"),
                            delete=_archive_change(doc["id"], "delete", "Delete for good",
                                                   confirm="Delete this document and all its versions for good? "
-                                                  "Backups keep it for up to five weeks.")))
+                                                  "Backups made before keep it until they expire, normally after five weeks.")))
         else:
             active.setdefault(doc["section"], []).append(h('<li>{row}</li>', row=row))
     backup = found["backup"]

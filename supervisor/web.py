@@ -1996,7 +1996,7 @@ def _docs_panel(name: str, chat: dict | None, doc: str, thread: str = "", listin
                              thread=thread, archived=archived, folder=folder, sort=sort, favorites_only=favorites_only,
                              starred=set(doc_favorites.favorites(name)) if not doc else None,
                              chat_id=(chat or {}).get("id", "") if not web_chat.is_from(chat) else "", history=versions)
-    if not archived and not problem and (text is not None if doc else not favorites_only):
+    if not archived and not problem and not history and (text is not None if doc else not favorites_only):
         try:
             if doc:
                 control = v.archive_add_control(name, doc, archive.ids(name).get(doc))

@@ -529,6 +529,10 @@ def delete(name: str, *, keep_archive: bool = True, say=print) -> int:
             own_accounts = bool(found.folder and (found.folder / "secrets").exists())
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
             where = archive(found, stamp) if keep_archive else None
+            try:                  # nothing of it has gone yet, and from here on the archive no longer follows it
+                documents.retire(name)
+            except documents.Refused as e:
+                raise Refused(f"{name} was not deleted: {e}") from None
             log(f"delete {name} by operator: " + ", ".join(found.describe())
                 + (f"; archived to {_shown(where)}" if where else "; no archive (--no-archive)"))
             if found.folder:

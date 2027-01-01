@@ -1034,11 +1034,19 @@ def put_back_notices(name: str, notices: list[str]) -> None:
         store["notices"] = list(notices) + store["notices"]
 
 
-def stored(name: str, doc: str) -> dict[str, dict]:
-    """A document's threads just as they are kept, by id: for the archive."""
-    doc = _rel(doc)
-    with _store(name) as store:
-        return {tid: t for tid, t in store["threads"].items() if t["doc"] == doc}
+def stored(name: str) -> dict[str, dict[str, dict]]:
+    """Every thread just as it is kept, {document: {thread id: thread}}: for the archive. Without the lock: the file is
+    replaced whole."""
+    try:
+        store = json.loads(_path(name).read_text())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        raise Refused(f"cannot read comments: {e}") from None
+    out: dict[str, dict[str, dict]] = {}
+    for tid, t in store["threads"].items():
+        out.setdefault(t["doc"], {})[tid] = t
+    return out
 
 
 def threads(name: str, doc: str | None = None) -> list[dict]:
