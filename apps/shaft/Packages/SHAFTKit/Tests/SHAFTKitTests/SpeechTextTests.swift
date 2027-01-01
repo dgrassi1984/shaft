@@ -320,6 +320,8 @@ Ha detto "non lo so... forse" e se n'è andata. Fatto 🎉 consegnato.
             let tail = chunker.feed(String(String.UnicodeScalarView(scalars[cut...])))
             #expect(head + tail + chunker.finish() == expected)
         }
+        #expect(whole("```literal\nHello.\n```\nIts longest line has 205 characters: check that you see it to the end.\n\nRun it?")
+                == ["Hello.", "Run it?"])
         #expect(whole("```literal\nno end") == ["no end"])
         #expect(whole("```literal\n```\nAfter.") == ["After."])
         #expect(whole("```literal") == [])
@@ -344,6 +346,7 @@ Ha detto "non lo so... forse" e se n'è andata. Fatto 🎉 consegnato.
         var chunker = SpeechChunker(language: .en)
         #expect(chunker.feed("```js\nlet a = 1\nlet b = 2\n").isEmpty)
         #expect(chunker.finish() == ["There's some code in the chat."])
+        #expect(whole("```js\nlet a = 1\nlet b") == ["There's some code in the chat."])   // its last line was read out
     }
 
     @Test func aTableIsHeldWholeAndAnnouncedOnce() {

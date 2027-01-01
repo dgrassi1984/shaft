@@ -151,7 +151,7 @@ public struct SpeechChunker: SpeechChunking {
         let text = SpokenText.sentence(raw, language: language)
         let prefix = pendingPrefix
         pendingPrefix = ""
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty, !SpokenText.isForTheEye(text) else { return }
         out.append(prefix.isEmpty ? text : prefix + " " + text)
     }
 
@@ -186,7 +186,8 @@ public struct SpeechChunker: SpeechChunking {
                 }
                 guard let newline = lineEnd(from: p) else {
                     guard final else { return false }
-                    if Self.closesFence(buf[p..<n], mark: mark, length: length) { body = p; p = n }
+                    if Self.closesFence(buf[p..<n], mark: mark, length: length) { body = p }
+                    p = n
                     break
                 }
                 if Self.closesFence(buf[p..<newline], mark: mark, length: length) { body = p; p = newline + 1; break }
@@ -563,6 +564,12 @@ public enum SpokenText {
 
     static func longLiteralAnnouncement(_ language: VoiceLanguage) -> String {
         language == .en ? "The text is too long to read out: it's on the card." : "Il testo è troppo lungo da leggere: è sulla scheda."
+    }
+
+    /// What a card adds under a literal block with a long line (the server's `action_ticket.block`), for a client that
+    /// does not wrap it: there is nothing to look at while listening.
+    static func isForTheEye(_ sentence: String) -> Bool {
+        sentence.wholeMatch(of: /Its longest line has [0-9]+ characters: check that you see it to the end\./) != nil
     }
 
     /// A piece of a literal block as text to read aloud: no Markdown in it, so a link's address is said beside its text.
