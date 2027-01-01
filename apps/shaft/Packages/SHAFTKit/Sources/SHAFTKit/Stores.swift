@@ -17,6 +17,13 @@ public final class InstancesStore {
         documentSearchLanding = nil
         return landing.passage
     }
+    @ObservationIgnored public var documentSearchReturn: DocumentSearchReturn?
+
+    public func takeDocumentSearchReturn() -> DocumentSearchReturn? {
+        defer { documentSearchReturn = nil }
+        return documentSearchReturn
+    }
+
     /// The server keeps pins (it lists them): Pin is offered on artifacts.
     public private(set) var pinsSupported = false
     /// The server keeps documents' pins too (it lists `sidebar_pins`): Pin is offered on documents.

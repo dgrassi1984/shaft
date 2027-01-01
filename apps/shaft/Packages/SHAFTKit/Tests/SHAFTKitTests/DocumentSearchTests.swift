@@ -166,5 +166,9 @@ struct DocumentSearchTests {
         #expect(instances.takeDocumentSearchLanding(for: first.id) == nil)
         #expect(instances.takeDocumentSearchLanding(for: second.id) == passage)
         #expect(instances.takeDocumentSearchLanding(for: second.id) == nil)
+        let search = DocumentSearchReturn(query: "text", instance: "other", filter: .documents)
+        instances.documentSearchReturn = search
+        #expect(instances.takeDocumentSearchReturn() == search)
+        #expect(instances.takeDocumentSearchReturn() == nil)
     }
 }

@@ -78,6 +78,19 @@ public struct DocumentSearchLanding: Equatable, Sendable {
     }
 }
 
+/// The search a result was opened from: Artifacts shows it again the next time it opens, once.
+public struct DocumentSearchReturn: Equatable, Sendable {
+    public let query: String
+    public let instance: String?
+    public let filter: ArtifactsLibraryFilter
+
+    public init(query: String, instance: String?, filter: ArtifactsLibraryFilter) {
+        self.query = query
+        self.instance = instance
+        self.filter = filter
+    }
+}
+
 @MainActor
 @Observable
 public final class DocumentSearchStore {

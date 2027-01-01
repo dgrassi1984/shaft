@@ -123,7 +123,14 @@ struct ArtifactsScreen: View {
             documentSearch = DocumentSearchStore(client: client)
             documentSearch.update(textQuery, instance: activeInstance)
         }
-        .onAppear { documentSearch.update(textQuery, instance: activeInstance) }
+        .onAppear {
+            if query.isEmpty, pageChrome != .hidden, let last = instances.takeDocumentSearchReturn() {
+                query = last.query
+                selectedInstance = last.instance
+                filter = last.filter
+            }
+            documentSearch.update(textQuery, instance: activeInstance)
+        }
         .onChange(of: [textQuery, activeInstance]) { documentSearch.update(textQuery, instance: activeInstance) }
         .onDisappear { documentSearch.update("") }
         .onChange(of: instanceNames) { _, names in
@@ -397,6 +404,7 @@ struct ArtifactsScreen: View {
     private func open(_ hit: DocumentSearchHit, at passage: DocumentSearchPassage?) {
         let pin = hit.pin
         instances.documentSearchLanding = passage.map { DocumentSearchLanding(pinID: pin.id, passage: $0) }
+        instances.documentSearchReturn = .init(query: query, instance: activeInstance, filter: filter)
         open(pin)
     }
 
