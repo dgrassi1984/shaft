@@ -411,10 +411,12 @@ def rail(names: list[str], current: str = "", snap: dict | None = None, chats: d
                 badge=h(' <span class="badge bad" title="alerts">{n}</span>', n=alerts) if href == "/overview" and alerts else Html(""))
               for href, label in MANAGE]
     return h('{pins}<div class="railheading"><span class="group">Chats</span><button type="button" class="railedit" '
-             'data-rail-edit aria-pressed="false">Edit</button></div>{items}{reminders}{approvals}'
+             'data-rail-edit aria-pressed="false">Edit</button></div>{items}{reminders}{archive}{approvals}'
              '<details class="manage" data-key="manage"{opened}><summary>Manage{chevron}</summary>{manage}{version}</details>',
              pins=pinned_rows([n for n in names if not core.paused_alone(n)], current, thread), items=join(items),
              reminders=reminder_link, approvals=approval_link, manage=join(manage), version=_nav_version(current), chevron=icon("back", 12),
+             archive=h('<a href="/archive"{current}>Archive</a>',
+                       current=Html(' class="on" aria-current="page"') if current == "/archive" else ""),
              opened="" if current.startswith("i:") else Html(" open"))
 
 

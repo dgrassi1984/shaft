@@ -746,6 +746,8 @@ def feedback_action(name: str, login: str, form: dict) -> tuple[str, dict | None
 
 
 def _post(req: Request, dev: str) -> Response:
+    if req.path in ("/archive/add", "/archive/folder", "/archive/change"):
+        return _archive_post(req.path, req.form())
     if m := re.fullmatch(r"/(artifacts|docs)/([A-Za-z0-9_-]+)/seen", req.path):
         from . import app_api
         if m[2] not in _names():
@@ -1270,6 +1272,8 @@ def _get(req: Request, csrf: str) -> Response | None:
         if path == "/reminders":
             return _html(200, v.reminders_page(rows, names, csrf, selected))
         return _html(200, v.reminders_body(rows, selected))
+    if path == "/archive":
+        return _archive_page(qs, names, csrf)
     if path == "/overview":
         return _html(200, web_pages.overview_page(overview(), csrf))
     if path == "/fragment/overview":
@@ -1888,6 +1892,67 @@ def _comment(name: str, login: str, action: str | None, form: dict, *, surface: 
     return _html(200, web_pages.h("<p>{t}</p>", t=said), headers)
 
 
+def _archive_post(path: str, form: dict) -> Response:
+    from . import archive, docs
+    try:
+        if path in ("/archive/add", "/archive/folder"):
+            name = form.get("instance", "")
+            if name not in _names():
+                return _not_found(path)
+            if path == "/archive/add":
+                archive.add(name, form.get("path", ""))
+                said = "In the archive."
+            else:
+                keep = form.get("keep")
+                if keep not in ("0", "1"):
+                    return _html(400, Html("<p>Choose whether to keep the folder.</p>"))
+                archive.keep_folder(name, form.get("folder", ""), keep == "1")
+                said = "New documents will enter the archive." if keep == "1" else "New documents will no longer enter the archive."
+        else:
+            doc, action = form.get("id", ""), form.get("action", "")
+            if action in ("trash", "untrash"):
+                archive.trash(doc, action == "trash")
+                said = "Moved to the trash." if action == "trash" else "Out of the trash."
+            elif action == "delete":
+                archive.purge(doc)
+                said = "Deleted for good."
+            elif action == "moved":
+                archive.moved(doc, form.get("path", ""))
+                said = "The archive follows the new file."
+            else:
+                return _html(400, Html("<p>Unknown archive action.</p>"))
+    except archive.Unavailable as e:
+        return _html(503, web_pages.h("<p>{t}</p>", t=str(e)))
+    except archive.Missing as e:
+        return _html(404, web_pages.h("<p>{t}</p>", t=str(e)))
+    except (archive.Refused, docs.Refused) as e:
+        return _html(409, web_pages.h("<p>{t}</p>", t=str(e)))
+    return _html(200, web_pages.h("<p>{t}</p>", t=said))
+
+
+def _archive_page(qs: dict, names: list[str], csrf: str) -> Response:
+    from . import archive, web_views as v
+    status = 200
+    try:
+        if doc := qs.get("doc"):
+            history = qs.get("history", "list")
+            if history != "list" and not re.fullmatch(r"[0-9]{1,9}", history):
+                status, body = 400, Html('<p class="bad">Invalid version number.</p>')
+            else:
+                shown = archive.read(doc)
+                versions = archive.versions(doc)
+                selected = archive.version(doc, int(history)) if history != "list" else None
+                body = v.archive_document(shown, {"versions": versions, "version": selected})
+        else:
+            body = v.archive_listing(archive.listing())
+    except archive.Unavailable as e:
+        status, body = 503, web_pages.h('<p class="bad">{t}</p>', t=str(e))
+    except archive.Missing as e:
+        status, body = 404, web_pages.h('<p class="bad">{t}</p>', t=str(e))
+    return _html(status, v.frame("Archive", web_pages.h("<h1>Archive</h1>{body}", body=body),
+                                 names, csrf, current="/archive"))
+
+
 def _docs_panel(name: str, chat: dict | None, doc: str, thread: str = "", listing_only: bool = False,
                 archived: bool = False, att: str = "", folder: str = "", sort: str = "", history: str = "",
                 *, favorites_only: bool = False):
@@ -1896,7 +1961,7 @@ def _docs_panel(name: str, chat: dict | None, doc: str, thread: str = "", listin
     comment threads, which are in the fragment so a comment alone changes its ETag.
     att (?att=<message file>/<index>): a text file the instance sent you instead, read-only (_attachment_preview).
     folder (?dir=, a subfolder of notes/docs/): the list shows that folder; asking for one is asking for the list."""
-    from . import doc_comments, doc_favorites, docs, page_seen, web_chat, web_views as v
+    from . import archive, doc_comments, doc_favorites, docs, page_seen, web_chat, web_views as v
     if att:
         return "", v.attachment_panel(name, *_attachment_preview(name, att))
     marked = v.in_chat(chat)
@@ -1926,11 +1991,22 @@ def _docs_panel(name: str, chat: dict | None, doc: str, thread: str = "", listin
         log(f"web: {name}'s comments: {type(e).__name__}: {e}")
         threads, counts = [], {}
     versions = _document_versions(name, doc, text, sha, history) if not archived else None
-    return doc, v.docs_panel(name, listing, doc, text, sha, marked, problem,
+    panel = v.docs_panel(name, listing, doc, text, sha, marked, problem,
                              ((chat or {}).get("saved_docs") or {}).get(doc), threads=threads, counts=counts,
                              thread=thread, archived=archived, folder=folder, sort=sort, favorites_only=favorites_only,
                              starred=set(doc_favorites.favorites(name)) if not doc else None,
                              chat_id=(chat or {}).get("id", "") if not web_chat.is_from(chat) else "", history=versions)
+    if not archived and not problem and (text is not None if doc else not favorites_only):
+        try:
+            if doc:
+                control = v.archive_add_control(name, doc, archive.ids(name).get(doc))
+            else:
+                control = v.archive_folder_control(name, folder, folder in archive.folders(name))
+        except (Exception, SystemExit) as e:          # nor the archive
+            log(f"web: the archive: {type(e).__name__}: {e}")
+        else:
+            panel = web_pages.join([panel, control])
+    return doc, panel
 
 
 def _document_versions(name: str, doc: str, text: str | None, sha: str, history: str) -> dict | None:
