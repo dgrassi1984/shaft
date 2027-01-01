@@ -40,6 +40,7 @@ class SpokenMannerTest(unittest.TestCase):
         self.enterContext(mock.patch.dict(os.environ, {}, clear=True))
         self.enterContext(mock.patch.object(talk.clock, "now", return_value=datetime(2026, 12, 24, 9)))
         self.view = self.enterContext(mock.patch.object(talk, "JsonView")).return_value
+        self.view.reopened = self.view.sessionless = False       # the plan answered, in the session it had
         self.recall = self.enterContext(mock.patch.object(talk.memory, "recall", return_value=RECALLED))
         self.closest = self.enterContext(mock.patch.object(talk.corrections, "closest", return_value=CORRECTION))
         self.said = self.enterContext(mock.patch.object(talk.background, "said"))
