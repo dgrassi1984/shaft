@@ -421,12 +421,17 @@ public final class VoiceSession {
         post.yield(.autoSend(on, at: VoiceClock.now()))
     }
 
-    /// A card of this conversation was answered by tap, here or on another device. While its answer is under way
-    /// (`began`), the silence starts again; once the server has taken it, the reply it started is followed and spoken.
-    public func cardAnswered(began: Bool = false) {
+    /// The answer to a card is being sent (true), or that is over (false): Talk does not close by itself meanwhile.
+    public func cardSending(_ on: Bool) {
+        guard !ended, !ending else { return }
+        post.yield(.cardSending(on, at: VoiceClock.now()))
+    }
+
+    /// The server has taken the answer to a card of this conversation, given by tap here or on another device: the reply
+    /// it started is followed and spoken. Not for an answer left for the next cycle, which starts none.
+    public func cardAnswered() {
         guard !ended, !ending else { return }
         post.yield(.replyExpected(at: VoiceClock.now()))
-        guard !began else { return }
         // As with what you add (Add): the running reply may take it, or another begins after it.
         interjected = true
         if follow == nil { followReply(fresh: false) }

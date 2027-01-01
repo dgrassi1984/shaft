@@ -417,12 +417,25 @@ struct VoiceTurnTests {
         #expect(cut.contains(.send(text: "No wait please.")))
     }
 
-    /// Answering a card is a sign of life: Talk does not close under it.
-    @Test func answeringACardStartsTheSilenceAgain() {
+    /// The server may take longer than the silence limit to act on an answer: Talk does not close under it, and the
+    /// silence is counted from its end.
+    @Test func talkDoesNotCloseWhileACardsAnswerIsOnItsWay() {
         var turn = makeTurn(.it, tuning: VoiceTuning())
-        _ = turn.run(.start(at: 0), tick(1), tick(59), .replyExpected(at: 60))
-        #expect(said(turn.run(tick(61.5), tick(100))) == [])
-        #expect(turn.state == .listening)
+        _ = turn.run(.start(at: 0), tick(1), tick(59), .cardSending(true, at: 60))
+        #expect(turn.run(tick(61.5), tick(130), tick(200)) == [])
+        #expect(turn.run(.cardSending(false, at: 200), tick(200.1), tick(259)) == [])
+        #expect(turn.handle(tick(260.2)).contains(.state(.speaking)))
+    }
+
+    /// Given as a result first, then followed as a stream: said once, whichever comes to speak it.
+    @Test(arguments: [false, true])
+    func aResultWhoseStreamComesLaterIsSaidOnce(alreadySaid: Bool) {
+        var turn = makeTurn()
+        var lines = said(turn.run(.start(at: 0), .arrived(id: r1, text: "It fits.", at: 1)))
+        if alreadySaid { lines += said(turn.run(tick(1.1), started(1, 1.2), finished(1, 2))) }
+        lines += said(turn.run(draft("It fits.", 2.1), stepEnd(answer: true, 2.2), answer("It fits.", 2.2), end(nil, 2.3)))
+        lines += said(turn.run(started(alreadySaid ? 2 : 1, 2.4), finished(alreadySaid ? 2 : 1, 3), tick(4), tick(9)))
+        #expect(lines == ["It fits."])
     }
 
     // MARK: The end of the conversation (#663, #664)

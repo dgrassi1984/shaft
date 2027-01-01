@@ -1073,9 +1073,10 @@ struct VoiceSessionOrderTests {
                                    transcriber: PushedTranscriber(), speech: speech, sounds: NoSounds())
         try await session.start()
         defer { Task { await session.end() } }
-        session.cardAnswered(began: true)
+        session.cardSending(true)
         try await Task.sleep(for: .milliseconds(200))
         #expect(!server.requests.contains { $0.path.hasSuffix("/stream") })
+        session.cardSending(false)
         session.cardAnswered()
         try await waitFor("the result") { speech.said == ["It is in the cart."] }
         session.deliver(id: "aaaaaaaaaaaaaaaa", text: "It is in the cart.")

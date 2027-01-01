@@ -150,6 +150,7 @@ public struct VoiceTurn: Sendable {
     private var goodbyeHeardAt: TimeInterval?
     /// A reply nobody asked for aloud is on its way (`.replyExpected`): the next one to begin.
     private var expecting = false
+    private var cardSending = false
     /// Results that wait for a silence to be said, oldest first, and every one ever given (`.arrived`).
     private var arrivals: [(id: String, text: String)] = []
     private var arrived: Set<String> = []
@@ -428,8 +429,11 @@ public struct VoiceTurn: Sendable {
         case .replyExpected(let at):
             lastAt = max(lastAt, at)
             expecting = true
+        case .cardSending(let on, _):
+            cardSending = on
             silentSince = nil                    // you just did something: the silence is counted again
             closing = false
+            goodbye = false
         case .arrived(let id, let text, _):
             arrive(id, text)
         case .replyStopped(let id, let at):
@@ -1083,6 +1087,10 @@ public struct VoiceTurn: Sendable {
     private mutating func stream(_ event: ChatStreamEvent, at: TimeInterval) {
         if event.reply != reply.id {
             guard !doneReplies.contains(event.reply) else { return }
+            // Given as a result before its stream came: still to be said, the stream says it; said already, not again.
+            if let waiting = arrivals.firstIndex(where: { $0.id == event.reply }) {
+                arrivals.remove(at: waiting)
+            } else if arrived.contains(event.reply) { return }
             newReply(event.reply, at: at)
         }
         guard reply.running else { return }
@@ -1287,6 +1295,7 @@ public struct VoiceTurn: Sendable {
     static let hangUpS: TimeInterval = 4
 
     private mutating func hangUpIfSilent(at: TimeInterval) {
+        guard !cardSending else { return }
         guard state == .listening, heard.isEmpty, !replyOpen, queued.isEmpty else {
             // What says it is closing is not a sign of life; your words over it are.
             if state != .speaking || replyOpen || !heard.isEmpty { silentSince = nil; closing = false }
@@ -1313,7 +1322,7 @@ public struct VoiceTurn: Sendable {
     var isGoodbye: Bool { goodbye }
 
     private mutating func closeAfterGoodbye(at: TimeInterval) {
-        guard goodbye, state == .listening, heard.isEmpty, !replyOpen, queued.isEmpty else {
+        guard goodbye, !cardSending, state == .listening, heard.isEmpty, !replyOpen, queued.isEmpty else {
             goodbyeHeardAt = nil
             return
         }

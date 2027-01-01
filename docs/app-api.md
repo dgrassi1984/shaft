@@ -1057,7 +1057,8 @@ option indices, default `[]`; `other` is optional text, at most 2000 characters.
 non-blank Other text. Single-choice questions accept at most one pick. Repeated or out-of-range indices are refused.
 Optional `surface` is the screen object described under `/send`. It applies when the answer goes to a chat turn.
 Optional `voice: true` says that the operator is talking with the instance aloud in this thread: the reply to the answer
-is written to be heard, as for a message sent with `voice=1`. The answer itself is always a tap, never speech.
+is written to be heard, as for a message sent with `voice=1`, and the turn is kept as part of the spoken conversation. In
+Main such an answer gets a reply at once instead of waiting for the next cycle. The answer itself is a tap, never speech.
 
 A Google Chat draft card also accepts optional `text`. With Send as me (`picked: [0]`), absent or null text sends
 the original draft. Supplied text must be a string, with CRLF and CR normalized to LF and surrounding whitespace
@@ -1113,7 +1114,7 @@ The reply quotes the question and states the selected labels under `Answer:`, wi
 answers its question by file (`In-Reply-To`), so it is final (no Cancel), and its quote closes no other question.
 The answer is recorded before it is delivered. A refused delivery usually takes it back. A Google Docs Apply
 outcome still closes the card if the instance could not be told.
-Open threads receive a normal operator turn. From and ended threads receive an inbox reply for the next cycle,
+Open threads receive a normal operator turn. From (without `voice: true`) and ended threads receive an inbox reply for the next cycle,
 which wakes the instance. The question leaves the operator inbox and its `open` becomes false. Structured answers
 persist in `.supervisor/question-answers.json`, keyed by question file, under a lock with atomic replacement.
 For a file request (`file_request`), send marked PDFs through `/marked` and photos through `/send`. A `picked: [0]` answer to

@@ -83,9 +83,12 @@ final class VoiceScreenModel {
         Set(photoRequestChat?.questionAnswers.pending.filter(\.value.sending).keys.map { $0 } ?? [])
     }
 
-    /// A card answered while Talk is open, by tap here or on another device: the reply it starts is spoken.
+    /// A card answered while Talk is open, by tap here or on another device: the reply it starts is spoken. In Main only
+    /// an answer from here starts one (`ChatStore.talking`); another device's waits for the next cycle.
     func questionsSettled(from old: [String: Bool], to new: [String: Bool]) {
-        guard new.contains(where: { $0.value && old[$0.key] == false }) else { return }
+        guard let chat = photoRequestChat else { return }
+        let settled = new.filter { $0.value && old[$0.key] == false }.keys
+        guard settled.contains(where: { chat.ref != .from || chat.questionAnswers.pending[$0]?.said != nil }) else { return }
         session?.cardAnswered()
     }
 
@@ -513,9 +516,7 @@ struct VoiceScreen: View {
             model.followPhotoRequests(in: chat)
             model.begin()
         }
-        .onChange(of: model.questionsBeingAnswered) { old, new in
-            if !new.isSubset(of: old) { model.session?.cardAnswered(began: true) }
-        }
+        .onChange(of: model.questionsBeingAnswered.isEmpty) { _, none in model.session?.cardSending(!none) }
         .onChange(of: model.settledQuestions) { old, new in model.questionsSettled(from: old, to: new) }
         // Ended elsewhere (End in CarPlay): the screen goes too.
         .onChange(of: model.closed) { _, closed in if closed { close() } }
@@ -541,14 +542,15 @@ struct VoiceScreen: View {
 }
 
 /// A question waiting for a tap, over the conversation that goes on: the chat's own card, whole. Two plain choices, as an
-/// approval has, are two buttons; any other question is answered as in the chat.
+/// approval has, are two buttons, with Other… for the rest of the card; any other question is answered as in the chat.
 private struct VoiceQuestionCard: View {
     let question: SentItem
     let chat: ChatStore
     var dismiss: () -> Void
+    @State private var whole = false
 
     private var twoChoices: [String]? {
-        guard let choices = question.choices, !choices.multiple, choices.options.count == 2,
+        guard !whole, let choices = question.choices, !choices.multiple, choices.options.count == 2,
               choices.options.allSatisfy({ $0.detail == nil }),
               let file = question.file, chat.questionAnswers.pending[file] == nil else { return nil }
         return choices.options.map(\.label)
@@ -562,6 +564,8 @@ private struct VoiceQuestionCard: View {
                     Button { answer(0) } label: { Text(verbatim: labels[0]) }
                         .buttonStyle(CompactAccentButton())
                     Button { answer(1) } label: { Text(verbatim: labels[1]) }
+                        .buttonStyle(.bordered)
+                    Button("Other…") { whole = true }
                         .buttonStyle(.bordered)
                 }
             } else if let choices = question.choices {

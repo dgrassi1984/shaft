@@ -1676,13 +1676,15 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
         stored[file] = {"mid": mid, "said": "", "answer": answer}
         questions.save_answers(stored)
         try:
-            # From and ended threads use the next-cycle Reply path specified by the card contract. quoted=False: the
+            # From and ended threads use the next-cycle Reply path specified by the card contract; answered in Talk, From
+            # gets a reply now, as what is said there does (#689). quoted=False: the
             # answer closes its own question only, never another whose text its quote happens to match
-            if cid == "from" or chat.get("state") == "ended" or web_chat.is_from(chat):
+            aloud = data.get("voice") is True
+            if chat and chat.get("state") == "ended" or not aloud and (cid == "from" or web_chat.is_from(chat)):
                 _, said = web_chat.background(n, login, text, [], mid=mid, cid=cid, in_reply_to=file, quoted=False)
             else:
                 _, said = web_chat.send(n, login, text, [], mid=mid, cid=cid, quoted=False, surface=surface,
-                                        **({"voice": True} if data.get("voice") is True else {}))
+                                        **({"voice": True} if aloud else {}))
         except BaseException as e:
             if isinstance(e, Exception) and draft and draft["app"] == "gmail" and answer["picked"] in ([0], [1]):
                 settled = outbox.get(n, draft["id"])
