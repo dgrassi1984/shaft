@@ -3305,8 +3305,10 @@ class Warm:
                 if self.proc is None:
                     self._start()
                     self.prepared_at = None
-                self.broker.new_reply(retry_plan=self.typed)      # a reply's limits are a run's
-                if self.typed and self.model:
+                # A reply's limits are a run's. Spoken too, one failure of the plan is not the whole conversation's,
+                # but nobody waits again in silence for one that hangs.
+                self.broker.new_reply(retry_plan=True, after_hang=self.typed)
+                if self.model:
                     self.model.pop("fallback", None)              # an earlier reply's: this one asks the plan again
                 with self._sig:
                     self.current, self.stopped_at, self.sent_at = token, None, None

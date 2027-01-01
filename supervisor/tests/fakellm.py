@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 class FakeLLM:
     """Each queued reply is a dict: content, finish_reason ('stop'), reasoning (''),
-    tool_calls ([(name, args_dict), ...]) — tool calls imply finish_reason 'tool_calls'."""
+    tool_calls ([(name, args_dict), ...]) — tool calls imply finish_reason 'tool_calls' — and usage (more of its fields)."""
 
     def __init__(self, replies: list[dict]):
         self.replies = list(replies)
@@ -38,7 +38,7 @@ class FakeLLM:
                           "function": {"name": n, "arguments": json.dumps(a)}}
                          for i, (n, a) in enumerate(r.get("tool_calls", []))]
                 finish = r.get("finish_reason", "tool_calls" if calls else "stop")
-                usage = {"prompt_tokens": 10, "completion_tokens": 5}
+                usage = {"prompt_tokens": 10, "completion_tokens": 5, **r.get("usage", {})}
                 if body.get("stream"):
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")

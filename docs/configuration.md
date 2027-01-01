@@ -623,6 +623,8 @@ the run uses `SHAFT_CODEX_FALLBACK_MODEL`, charged as usual and labelled
 Trial replays and bake-offs fail instead of falling back.
 A model step that outruns `SHAFT_CODEX_TIMEOUT_S` (and the same setting of the other plan channels) closes its session
 and is asked once more on a new one; only a second failure counts as an outage, with one alert and the fallback.
+A step that ends without a word is asked once more in the same way. A second one goes to the fallback without an alert.
+In a conversation the next message asks the plan again, except in speech after a step that outran the limit.
 Two step limits and the fallback call must fit inside the instance's `LLM_TIMEOUT_S`, or the fallback answer reaches a
 request the instance has already given up on. A live cycle whose model call still fails writes its record of the
 work done (`ended_by` `llm_error`), leaves its inbox unread and exits with an error. Judges, image descriptions, recaps,

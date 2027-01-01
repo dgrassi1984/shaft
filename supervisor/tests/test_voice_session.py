@@ -358,7 +358,8 @@ class WarmRunTest(WarmFixture, unittest.TestCase):
         broker.new_reply.reset_mock()
         self.ask(s, "nothing changed")
         self.assertEqual(s.proc.pid, kept)
-        broker.new_reply.assert_called_once()      # and that reply has limits of its own
+        # that reply has limits of its own, and asks a plan that failed before again
+        broker.new_reply.assert_called_once_with(retry_plan=True, after_hang=s.typed)
 
     def test_a_folder_no_longer_shared_is_closed_to_the_next_reply(self):
         """Bug guarded: the sandbox and the broker of a kept process are made once, so a folder the operator stopped
@@ -1386,7 +1387,7 @@ class VoiceApiSessionTest(WarmFixture, unittest.TestCase):
         writing.broker.new_reply.reset_mock()
         self.assertEqual(self.content(self.turn([{"role": "user", "content": "again"}], voice=False)),
                          f"pid {writing.proc.pid} turn 2: again")
-        writing.broker.new_reply.assert_called_once_with(retry_plan=True)
+        writing.broker.new_reply.assert_called_once_with(retry_plan=True, after_hang=True)
         self.assertEqual(self.content(self.turn([{"role": "user", "content": "back to voice"}])),
                          f"pid {voice.proc.pid} turn 2: back to voice")
         rows = [json.loads(line) for line in (self.sup / api.REPLY_TIMINGS).read_text().splitlines()]

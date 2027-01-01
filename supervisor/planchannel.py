@@ -29,6 +29,9 @@ from .core import SUP_DIR
 class ChannelFailure(Exception):
     # Set on a step that outran the channel's step limit: the broker retries that step once on a new session (#241).
     step_timeout = False
+    # Set on a step the model ended without a word or a call, as when the operator stopped in the middle of a sentence:
+    # the plan works. Asked again once the same way, and never an outage.
+    empty = False
 
     def __init__(self, reason: str):
         self.reason = reason
@@ -300,6 +303,7 @@ class Step:
     late: str = ""
     text_separator: str = ""
     reuse: str = "new"           # "kept", or why the model session was opened again (_why_reopened)
+    unheard: bool = False        # kept, but opened by a reply the operator stopped: the agent was never told of it
     why: str = ""                # what kept it from going on after a Stop (_after_stop)
     base: list | str | None = None   # the last answer or calls it was asked after (_key), and
     cancelled: bool = False      # its turn was told to stop (_after_stop): never told twice
@@ -514,6 +518,7 @@ class Channel:
         step.finish = finish
         if (not step.text or step.text_separator) and not step.calls and not step.error:
             step.error = self._failure(f"{self.label} returned an empty step")
+            step.error.empty = True
         # Held calls can still emit usage (S3); record that step when it is next extended or closed.
         if finish != "tool_calls":
             self._record(step)
@@ -573,7 +578,8 @@ class Channel:
                 extend = (not fresh and signature == self._signature and old and old.event.is_set() and not old.error
                           and not (self.calls_need_turn and old.pending and old.turn_ended)
                           and index >= 0 and _key(messages[index]) == ([c["id"] for c in old.calls] if old.calls else old.text.strip()))
-                extend = extend or self._after_stop(body, messages, index, signature == self._signature)
+                resumed = not extend and self._after_stop(body, messages, index, signature == self._signature)
+                extend = extend or resumed
                 if self._closed:
                     raise self.closed_error(f"{self.label} channel closed")
                 if self._fatal:
@@ -609,6 +615,7 @@ class Channel:
                 self._signature, self._parts = signature, parts
                 step = Step(body["model"], anchor)
                 step.reuse, step.why = reuse, why
+                step.unheard = resumed and (old.reuse != "kept" or old.unheard)
                 if extend and messages[index].get("tool_calls"):      # the same reply, its tools run
                     step.base, step.asked = old.base, old.asked
                 else:
@@ -753,7 +760,8 @@ class Channel:
         return {"id": f"{self.prefix}-{id(step)}", "object": "chat.completion", "model": step.model,
                 "choices": [{"index": 0, "message": message, "finish_reason": step.finish}],
                 "usage": {**step.usage, "shaft_session": step.reuse,
-                          **({"shaft_session_why": step.why} if step.why else {})},
+                          **({"shaft_session_why": step.why} if step.why else {}),
+                          **({"shaft_session_unheard": True} if step.unheard else {})},
                 "shaft_same_turn": bool(step.calls and not step.usage_received)}
 
     def _kill(self):
