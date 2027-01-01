@@ -1020,7 +1020,8 @@ def _provenance_files(name: str, ep: dict) -> tuple[list[str], str]:
     at = _ts(ep.get("ts", "")) or datetime.now()
     since = at - timedelta(hours=EVIDENCE_HOURS)
     # a message past the cycle's inbox budget and never read stayed in the inbox (inbox_deferred): not read here
-    parts, read = [], set(ep.get("inbox") or []) - set(ep.get("inbox_deferred") or [])
+    # work asked for aloud while it was at work came in later, and was read whole (inbox_handed)
+    parts, read = [], (set(ep.get("inbox") or []) - set(ep.get("inbox_deferred") or [])) | set(ep.get("inbox_handed") or [])
     for fname in sorted(read):
         for where in ("memory/messages", "inbox"):
             if (text := _instance_text(name, f"{where}/{fname}")):
