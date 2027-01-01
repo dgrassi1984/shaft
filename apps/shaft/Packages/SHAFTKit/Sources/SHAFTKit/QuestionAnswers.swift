@@ -51,6 +51,8 @@ public struct ChoiceAnswerRequest: Codable, Sendable, Equatable {
     public let text: String?
     public let mail: MailEdit?
     public var surface: MessageSurface? = nil
+    /// Given while the operator talks with the instance: what it replies is heard. Sent only when true.
+    public var voice: Bool? = nil
 
     public init(cid: String, file: String, picked: [Int], other: String?, text: String? = nil, mail: MailEdit? = nil,
                 mid: String = OutgoingMessage.newMid()) {
@@ -188,12 +190,14 @@ public final class QuestionAnswers {
     }
 
     public func send(file: String, cid: String, picked: [Int], other: String?,
-                     text: String? = nil, mail: MailEdit? = nil, isDraft: Bool = false, instance: String, client: APIClient) async {
+                     text: String? = nil, mail: MailEdit? = nil, isDraft: Bool = false, voice: Bool = false, instance: String,
+                     client: APIClient) async {
         let draft = isDraft || text != nil || mail != nil
         if let entry = pending[file] {
             guard draft, entry.isDraft, !entry.sending, entry.answer == nil else { return }
         }
-        let body = ChoiceAnswerRequest(cid: cid, file: file, picked: picked, other: other, text: text, mail: mail)
+        var body = ChoiceAnswerRequest(cid: cid, file: file, picked: picked, other: other, text: text, mail: mail)
+        if voice { body.voice = true }
         pending[file] = Pending(request: body, sending: true, isDraft: draft)
         await attempt(file: file, instance: instance, client: client)
     }
@@ -248,6 +252,36 @@ public final class QuestionAnswers {
             }
         }
         pending[file]?.sending = false
+    }
+}
+
+public extension SentItem {
+    /// A question answered by picking: an approval ("Do it", "Don't") or any other choice. A draft, a document change
+    /// and a request for a file have cards of their own.
+    var isPlainQuestion: Bool {
+        kind == "question" && choices != nil && draft == nil && mailDraft == nil && docEdit == nil && fileRequest == nil
+    }
+}
+
+public extension QuestionAnswers {
+    /// Every question of the feed answered by a tap, by file: whether it is settled. A file it asked for is not here:
+    /// Talk sends that itself.
+    func settled(in feed: Feed?) -> [String: Bool] {
+        (feed?.content?.items ?? []).reduce(into: [:]) { found, item in
+            guard case .sent(let question) = item, question.kind == "question", question.choices != nil,
+                  question.fileRequest == nil, let file = question.file else { return }
+            found[file] = question.answer != nil || pending[file]?.answer != nil
+        }
+    }
+
+    /// The questions still open among those asked since `since`, oldest first.
+    func open(in feed: Feed?, since: Date, except hidden: Set<String>) -> [SentItem] {
+        guard let feed else { return [] }
+        return FeedRows.waitingQuestions(feed).filter { question in
+            guard question.isPlainQuestion, question.ts >= since, question.answer == nil, let file = question.file
+            else { return false }
+            return !hidden.contains(file) && pending[file]?.answer == nil
+        }
     }
 }
 

@@ -1051,11 +1051,13 @@ threads from §3.1. The app and web archive lists omit empty Co-work threads. Op
 
 ### `POST /app/v1/chat/<n>/answer`
 
-Answer a question with choices. JSON body: `{cid, file, picked, other, mid, surface?}`. `cid` is the thread showing the
+Answer a question with choices. JSON body: `{cid, file, picked, other, mid, surface?, voice?}`. `cid` is the thread showing the
 card, or `"from"`; `file` is the raw `sent.file`. `mid` follows `/send`'s rules. `picked` is a list of zero-based
 option indices, default `[]`; `other` is optional text, at most 2000 characters. Pick at least one option or supply
 non-blank Other text. Single-choice questions accept at most one pick. Repeated or out-of-range indices are refused.
 Optional `surface` is the screen object described under `/send`. It applies when the answer goes to a chat turn.
+Optional `voice: true` says that the operator is talking with the instance aloud in this thread: the reply to the answer
+is written to be heard, as for a message sent with `voice=1`. The answer itself is always a tap, never speech.
 
 A Google Chat draft card also accepts optional `text`. With Send as me (`picked: [0]`), absent or null text sends
 the original draft. Supplied text must be a string, with CRLF and CR normalized to LF and surrounding whitespace

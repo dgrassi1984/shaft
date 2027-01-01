@@ -339,6 +339,92 @@ struct VoiceTurnTests {
         #expect(!turn.handle(tick(200)).contains(.hangUp))                 // a long reply is not a silence
     }
 
+    // MARK: What comes outside your turns (#686, #689)
+
+    private func said(_ actions: [VoiceAction]) -> [String] {
+        actions.compactMap { if case .speak(_, let text, false) = $0 { text } else { nil } }
+    }
+
+    /// Bug (#689): after an approval by tap nothing was said, since only the replies to your words were followed.
+    @Test func aReplyStartedByACardIsSpoken() {
+        var turn = makeTurn()
+        _ = turn.run(.start(at: 0), .replyExpected(at: 1))
+        #expect(said(turn.run(draft("It is in the cart.", 2), stepEnd(answer: true, 2.1), answer("It is in the cart.", 2.1),
+                              end(nil, 2.2))) == ["It is in the cart."])
+        #expect(said(turn.run(started(1, 2.3), finished(1, 3), tick(20), tick(40))) == [])
+        #expect(turn.state == .listening)
+    }
+
+    /// Begun while you talk, it is not said over you nor lost: it comes once, after the answer to what you said.
+    @Test(arguments: [false, true])
+    func aCardsReplyBegunWhileYouTalkIsSaidOnceAfter(typedOnly: Bool) {
+        var turn = makeTurn()
+        _ = turn.run(.start(at: 0), vol("and now the", 1), .replyExpected(at: 1.1))
+        if !typedOnly { #expect(said(turn.run(draft("It is in the cart.", 1.2), stepEnd(answer: true, 1.3))) == []) }
+        #expect(said(turn.run(answer("It is in the cart.", 1.4), end(nil, 1.5), tick(1.6))) == [])
+        #expect(turn.state == .userTalking)
+        let sent = turn.run(fin("And now the weather?", 2), tick(3))
+        #expect(sent.contains(.send(text: "And now the weather?")))
+        #expect(said(sent) == [])
+        #expect(said(turn.run(draft("Sunny.", 4, r2), stepEnd(answer: true, 4.1, r2), end(nil, 4.2, r2), tick(4.3))) == ["Sunny."])
+        #expect(said(turn.run(started(1, 4.4), tick(4.5), finished(1, 5))) == [])
+        #expect(said(turn.handle(tick(5.1))) == ["It is in the cart."])
+        #expect(said(turn.run(started(2, 5.2), finished(2, 6), tick(7), tick(20))) == [])
+        #expect(turn.state == .listening)
+    }
+
+    @Test func aResultIsSaidInTheNextSilenceAndOnlyOnce() {
+        var turn = thinkingTurn()
+        #expect(said(turn.run(.arrived(id: "m1", text: "The battery fits.", at: 3), tick(3.1))) == [])
+        #expect(said(turn.run(draft("Sunny.", 4), end(nil, 4.1), tick(4.2))) == ["Sunny."])
+        #expect(said(turn.run(started(1, 4.3), finished(1, 5), tick(5.1))) == ["The battery fits."])
+        #expect(turn.state == .speaking)
+        #expect(said(turn.run(.arrived(id: "m1", text: "The battery fits.", at: 5.2), started(2, 5.3), finished(2, 6),
+                              tick(7))) == [])
+        // A reply already followed here is not said again when the chat brings it too.
+        #expect(said(turn.run(.arrived(id: r1, text: "Sunny.", at: 8), tick(9))) == [])
+    }
+
+    /// Idle, it starts by itself; two are two, so that you can talk between them.
+    @Test func resultsAreSaidOneAtATimeAndYourVoiceComesFirst() {
+        var turn = makeTurn()
+        _ = turn.run(.start(at: 0), .arrived(id: "a", text: "First.", at: 1), .arrived(id: "b", text: "Second.", at: 1))
+        #expect(said(turn.run(.voiced(until: 1.1), tick(1.2))) == [])        // a voice whose words are still to come
+        #expect(said(turn.handle(tick(3))) == ["First."])
+        #expect(said(turn.run(started(1, 3.1), finished(1, 4))) == [])
+        _ = turn.handle(vol("wait a moment", 4.05))
+        #expect(said(turn.handle(tick(4.1))) == [])
+        #expect(turn.state == .userTalking)
+    }
+
+    /// A noise that never stops and brings no word does not silence a result for ever.
+    @Test func aConstantNoiseDoesNotHoldAResultForEver() {
+        var turn = makeTurn()
+        _ = turn.run(.start(at: 0), .arrived(id: "a", text: "First.", at: 1))
+        var at = 1.0, lines: [String] = []
+        while at < 12, lines.isEmpty { at += 0.5; lines = said(turn.run(.voiced(until: at), tick(at))) }
+        #expect(lines == ["First."])
+        #expect(at > 5)
+    }
+
+    /// Talked over, a result stops like any speech, and no reply of the server is stopped for it.
+    @Test func talkingOverAResultCutsItOnly() {
+        var turn = makeTurn()
+        _ = turn.run(.start(at: 0), .arrived(id: "a", text: "The first. The second.", at: 1), tick(2), started(1, 2.1))
+        let cut = turn.run(vol("no wait please", 3, 2.5...3), fin("No wait please.", 3.4, 2.5...3.4), tick(6))
+        #expect(cut.contains(.stopSpeaking))
+        #expect(!cut.contains(.stopReply))
+        #expect(cut.contains(.send(text: "No wait please.")))
+    }
+
+    /// Answering a card is a sign of life: Talk does not close under it.
+    @Test func answeringACardStartsTheSilenceAgain() {
+        var turn = makeTurn(.it, tuning: VoiceTuning())
+        _ = turn.run(.start(at: 0), tick(1), tick(59), .replyExpected(at: 60))
+        #expect(said(turn.run(tick(61.5), tick(100))) == [])
+        #expect(turn.state == .listening)
+    }
+
     // MARK: The end of the conversation (#663, #664)
 
     /// Bug (#663): End pressed right after the last word left it in the message box, and nothing answered it.

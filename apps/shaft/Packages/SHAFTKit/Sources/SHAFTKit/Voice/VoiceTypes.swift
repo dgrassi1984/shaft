@@ -172,6 +172,12 @@ public enum VoiceInput: Sendable, Equatable {
     case add(at: TimeInterval)
     /// Sending on a pause turned on or off (`VoiceTuning.autoSend`) while the session runs.
     case autoSend(Bool, at: TimeInterval)
+    /// Something other than your voice started a reply in this conversation (a card answered, by tap or on another
+    /// device): it is followed and spoken as yours is. Begun while you talk, it is held and said after (`arrived`).
+    case replyExpected(at: TimeInterval)
+    /// A result for this conversation that no reply followed here carries: said once, in the next silence. `id` names
+    /// it (a reply's or a message's): one already followed, or given before, is not said again.
+    case arrived(id: String, text: String, at: TimeInterval)
     /// The server named the reply a `.stopReply` stopped (§7.2): none of it is spoken, even if its events come later
     /// on the stream followed for your next turn.
     case replyStopped(id: String, at: TimeInterval)

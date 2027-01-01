@@ -1603,6 +1603,8 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
         raise Refusal(400, "bad_answer", "mid is required: 1–64 letters, digits, - or _.")
     if not isinstance(cid, str) or not cid:
         raise Refusal(400, "bad_answer", "cid is required: a thread id or from.")
+    if data.get("voice") not in (None, False, True):
+        raise Refusal(400, "bad_answer", "voice must be true or false.")
     question = _question(n, file)
     with questions.lock():
         stored = dict(questions.answers())
@@ -1679,7 +1681,8 @@ def _answer_question(n: str, login: str, data: dict, *, client: str, source: str
             if cid == "from" or chat.get("state") == "ended" or web_chat.is_from(chat):
                 _, said = web_chat.background(n, login, text, [], mid=mid, cid=cid, in_reply_to=file, quoted=False)
             else:
-                _, said = web_chat.send(n, login, text, [], mid=mid, cid=cid, quoted=False, surface=surface)
+                _, said = web_chat.send(n, login, text, [], mid=mid, cid=cid, quoted=False, surface=surface,
+                                        **({"voice": True} if data.get("voice") is True else {}))
         except BaseException as e:
             if isinstance(e, Exception) and draft and draft["app"] == "gmail" and answer["picked"] in ([0], [1]):
                 settled = outbox.get(n, draft["id"])
