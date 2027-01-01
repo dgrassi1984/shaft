@@ -500,7 +500,7 @@ Its Telegram bot token is not here: `shaft telegram token {name}` sets one again
 
 def delete(name: str, *, keep_archive: bool = True, say=print) -> int:
     """Remove the instance (refusals raise Refused). The caller has asked for the confirmation."""
-    from . import archive as documents, browser, kill, mind, pinned_cards, telegram, work
+    from . import archive as documents, browser, doc_search, kill, mind, pinned_cards, telegram, work
     from .runner import Busy, end_warm, run_lock
     if not NAME_RE.match(name) or name == "operator":
         raise Refused(f"not an instance name: {name!r}")
@@ -514,6 +514,7 @@ def delete(name: str, *, keep_archive: bool = True, say=print) -> int:
         pass   # a reply holds it: kill.running says so
     if left := kill.running(name):
         raise Refused(f"{name} is busy ({'; '.join(left)}): shaft kill {name} first")
+    unsearched = None
     try:
         broker_log = SUP_DIR / "broker.log"
         with run_lock(name, wait=False, kind="delete"), logs.maintenance(broker_log):
@@ -558,6 +559,10 @@ def delete(name: str, *, keep_archive: bool = True, say=print) -> int:
                 else:
                     _remove(p)
             _remove_git(name, found)
+            try:
+                doc_search.forget()
+            except OSError as e:
+                unsearched = e
             work.forget(name)
             if found.mind:
                 shutil.rmtree(found.mind)
@@ -574,6 +579,8 @@ def delete(name: str, *, keep_archive: bool = True, say=print) -> int:
             "provider if they should end too")
     # The app API receives only the last line from actions.run_now.
     say(f"archive: {_shown(where)} (RESTORE.md inside)" if where else "no archive kept")
+    if unsearched:
+        say(f"warning: text of its documents may remain in {_shown(doc_search._path())} ({unsearched}): delete that file")
     log(f"delete {name}: done")
     return 0
 

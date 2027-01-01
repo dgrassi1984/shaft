@@ -2380,6 +2380,24 @@ def _docs(req: Request, n: str) -> Response:
         for d in listing]})
 
 
+def _search_docs(req: Request) -> Response:
+    from . import doc_search
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(req.target).query, keep_blank_values=True)
+    q = query.get("q", [""])[0].strip()
+    if not 2 <= len(q) <= 200:
+        raise Refusal(400, "bad_request", "q must have 2 to 200 characters.")
+    value = query.get("limit", ["50"])[0].lstrip("0")
+    if not re.fullmatch(r"[0-9]{1,3}", value) or not 1 <= int(value) <= 100:
+        raise Refusal(400, "bad_request", "limit must be an integer from 1 to 100.")
+    instance = query.get("instance", [""])[0]
+    if instance and instance not in core.instance_names():
+        raise Refusal(404, "no_instance", f"There is no instance {instance}.")
+    answer = doc_search.search(q, int(value), instance)
+    for row in answer["results"]:
+        row["mtime"] = stamp(row["mtime"])
+    return _json(200, answer)
+
+
 def _favorite(req: Request, n: str) -> Response:
     """§10.5.1: star one document as a favorite (`favorite` true) or take its star off, for every device."""
     from . import doc_favorites, docs
@@ -5643,6 +5661,7 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/archive/add", {"POST": _archive_add}),
     (r"/archive/folder", {"POST": _archive_folder}),
     (r"/archive/change", {"POST": _archive_change}),
+    (r"/search/docs", {"GET": _search_docs}),
     (rf"/docs/{N}", {"GET": _docs}),
     (rf"/docs/{N}/doc", {"GET": _doc}),
     (rf"/docs/{N}/overwritten", {"POST": _ignore_overwritten}),

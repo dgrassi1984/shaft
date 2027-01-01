@@ -32,8 +32,10 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/api.py` | `ReplyQueue`, `Waits`, `Timing`, `Conversations`, `Answered`, `Live`, `TalkHolds`, `VoiceSessions`, `Handler` | `allowed_logins`, `web_thread_of_talk`, `no_answer`, `serve`, `tailnet_problem`, `service_on`, `restart`, `json_verb`, `url`, `command` |
 | `supervisor/apns.py` | — | `configured`, `devices`, `widget_devices`, `register`, `register_widgets`, `unregister`, `unregister_widgets`, `status`, `provider_token`, `refresh_widgets` |
 | `supervisor/app_api.py` | `Refusal` | `error`, `fix_of`, `stamp`, `file_url`, `to_json`, `partial`, `device`, `route`, `quote_text`, `settle_files`, `answer_question`, `held`, `sse`, `page_seen_route`, `artifact_state`, `artifact_message`, `deck_data`, `deck_route`, `doc_export_route`, `doc_suggest_route`, `model_menu` |
+| `supervisor/app_api.py` | `Refusal` | `error`, `fix_of`, `stamp`, `file_url`, `to_json`, `partial`, `device`, `route`, `quote_text`, `settle_files`, `answer_question`, `held`, `sse`, `page_seen_route`, `artifact_state`, `artifact_message`, `deck_data`, `deck_route`, `doc_export_route`, `doc_suggest_route`, `model_menu` |
+| `supervisor/app_api.py` | `Refusal` | `error`, `fix_of`, `stamp`, `file_url`, `to_json`, `partial`, `device`, `route`, `quote_text`, `settle_files`, `answer_question`, `held`, `sse`, `page_seen_route`, `artifact_state`, `artifact_message`, `deck_data`, `deck_route`, `doc_export_route`, `doc_suggest_route`, `model_menu` |
 | `supervisor/apple_reminders.py` | — | `state`, `problem`, `allow`, `lists`, `items`, `add`, `edit`, `remove`, `new_list`, `normalize`, `one_line`, `list_label`, `find_list`, `allowed_ids`, `parse_due`, `fields`, `additions`, `duplicates`, `short_id`, `match_items`, `page_text`, `render`, `access`, `change_grant` |
-| `supervisor/archive.py` | `Refused`, `Missing`, `Unavailable`, `Busy` | `generation`, `forget_generation`, `may_drop`, `sync`, `settle`, `add`, `keep_folder`, `folders`, `trash`, `purge`, `moved`, `listing`, `ids`, `count`, `read`, `versions`, `version`, `backup_state`, `verify`, `backup`, `restore`, `backup_due`, `tick`, `command` |
+| `supervisor/archive.py` | `Refused`, `Missing`, `Unavailable`, `Busy` | `generation`, `forget_generation`, `may_drop`, `sync`, `settle`, `retire`, `add`, `keep_folder`, `folders`, `trash`, `purge`, `moved`, `listing`, `ids`, `count`, `read`, `versions`, `version`, `backup_state`, `verify`, `backup`, `restore`, `backup_due`, `tick`, `command` |
 | `supervisor/artifacts.py` | `Refused`, `Missing`, `Invalid`, `KindChanged` | `slug`, `word_name`, `word_data`, `summary`, `delete`, `clean_title`, `rename`, `listing`, `snapshot`, `changed`, `page`, `create`, `create_word`, `state_revision`, `state`, `state_digest`, `widget`, `set_widget`, `set_state` |
 | `supervisor/attention.py` | — | `touches`, `terms`, `matches`, `score`, `section`, `report` |
 | `supervisor/autonomy.py` | `WakeFacts`, `WarmState` | `running`, `launchd_pid`, `installed`, `loaded`, `service_problem`, `service_current`, `service`, `wake_interval`, `next_wake`, `next_cycle`, `describe_schedule`, `editing_lock`, `record`, `last_skip`, `sleep_due`, `scheduler_installed`, `next_sleep`, `replay_next_sleep`, `replay_next_wake`, `wake_gate`, `decide_wakes`, `wake_facts`, `event_wake`, `message_cutoff`, `plan_wait_notice`, `finish_plan_wait`, `message_wakes`, `commitment_wakes`, `talked`, `in_conversation`, `update_jobs`, `updating`, `update_ended`, `serve`, `stop_children_on_signal`, `default_drain_s`, `request_restart`, `cancel_restart`, `restart_request`, `parent_draining`, `drain_status`, `draining_now`, `drain_step`, `drain_tick`, `relaunch`, `restart`, `drain_line`, `battery_jobs`, `night_replay_jobs`, `memory_exam_jobs`, `gate_warm`, `warm_ended`, `regate_recorded`, `regate_after_warm`, `drain_stderr`, `stderr_tail`, `wake`, `start_wake`, `tick`, `autonomy` |
@@ -78,6 +80,8 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/deck.py` | `Missing`, `Changed` | `image_path`, `is_deck`, `state`, `image`, `header_policy`, `assemble`, `page`, `summary`, `edit`, `looking` |
 | `supervisor/deck_history.py` | — | `lock`, `writing`, `record`, `log_error`, `record_best_effort`, `versions`, `version`, `restore`, `record_changes`, `operator_only`, `pending`, `deleted`, `renamed`, `document_renamed`, `forget_document`, `take_notices`, `put_back_notices`, `deliver_cycle` |
 | `supervisor/delete.py` | `Refused`, `Edit`, `Found` | `own_files`, `shared_edits`, `find`, `archive`, `delete` |
+| `supervisor/delete.py` | `Refused`, `Edit`, `Found` | `own_files`, `shared_edits`, `find`, `archive`, `delete` |
+| `supervisor/delete.py` | `Refused`, `Edit`, `Found` | `own_files`, `shared_edits`, `find`, `archive`, `delete` |
 | `supervisor/delivery_tags.py` | `Parts`, `Stream` | `split`, `leading_prefix`, `shown_offset` |
 | `supervisor/deploy.py` | `StepFailed`, `Waiting`, `AlreadyRunning` | `preflight`, `fetch`, `step_main`, `step_template`, `update`, `scheduler`, `services`, `verify`, `run`, `check` |
 | `supervisor/dictate_worker.py` | — | `one_pass`, `decode`, `main` |
@@ -86,6 +90,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/doc_comments.py` | `Refused`, `Stale` | `is_artifact`, `where`, `copy_path`, `take_suggestions`, `word_diff`, `shown_suggestions`, `accepted_text`, `decision_lock`, `decide`, `add_thread`, `add_suggestions`, `decide_operator_suggestion`, `reply`, `delivered`, `edit`, `delete`, `mark_sent`, `set_state`, `close_threads`, `placed`, `follow`, `follow_soon`, `settle`, `shown_place`, `client_place`, `shown_threads`, `take_notices`, `put_back_notices`, `stored`, `threads`, `waiting`, `revisions`, `open_counts`, `get_post`, `word_target`, `block`, `parse_answer`, `copy_text`, `sync_copy` |
 | `supervisor/doc_favorites.py` | `Missing` | `favorites`, `set_favorite`, `forget` |
 | `supervisor/doc_history.py` | — | `lock`, `record`, `trim`, `rows`, `text`, `record_best_effort`, `follow_comments`, `observe`, `versions`, `version`, `changes`, `deliver_cycle` |
+| `supervisor/doc_search.py` | — | `forget`, `search` |
 | `supervisor/docexport.py` | `ConversionError` | `docx` |
 | `supervisor/docs.py` | `Refused`, `Missing` | `folder`, `sha`, `merge3`, `read`, `read_bytes`, `sharing_source`, `raw`, `shown_title`, `rename`, `forget_title`, `digest`, `listing`, `snapshot`, `changed`, `write`, `remove`, `command` |
 | `supervisor/docs_card.py` | `Unknown` | `card_text`, `propose`, `of_message`, `apply`, `decline`, `said`, `told`, `shown` |
@@ -343,6 +348,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_doc_history.py` | `Base`, `VersionsTest`, `SuggestionsTest` | — |
 | `supervisor/tests/test_doc_merge.py` | `DocMergeTest` | — |
 | `supervisor/tests/test_doc_pins.py` | `DocPinsTest` | — |
+| `supervisor/tests/test_doc_search.py` | `DocSearchTest` | — |
 | `supervisor/tests/test_docexport.py` | `DocxTest`, `DocExportRouteTest`, `GoogleDocsUploadTest` | — |
 | `supervisor/tests/test_docs.py` | `DocsTest`, `NoLinkFollowedAfterTheCheckTest` | — |
 | `supervisor/tests/test_docs_access.py` | `DocsAccessTest`, `DocDiffTest` | — |

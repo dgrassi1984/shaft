@@ -1758,6 +1758,17 @@ test('footnotes are numbered by their place in the text, and the notes follow th
   assert.ok(output(editor).endsWith('\n[^2]: First.\n\n[^3]: Second.\n\n[^1]: Third.\n'));
 }));
 
+test('Find reads a note but neither its number nor the toolbar, as the search of all documents does (#700)', () =>
+  edit('Plan[^a] 1. today.\n\n[^a]: Costs 1. apart.\n', async (editor, view) => {
+    assert.match(shownNotes(view)[0], /^1\./);
+    runInContext(await readFile(new URL('doc-find.js', files), 'utf8'), dom.getInternalVMContext());
+    const find = dom.window.ShaftFind;
+    assert.ok([...view.dom.ownerDocument.querySelectorAll('.shaft-editor-toolbar button')].some(b => b.textContent === '1.'));
+    assert.equal(find.search('1.').count, 2);
+    assert.equal(find.search('costs 1. apart').count, 1);
+    find.search('');
+  }));
+
 test('⌥⌘F and the button insert a footnote only where the document can be edited', () => edit(essay, (editor, view) => {
   const shortcut = () => view.dom.dispatchEvent(new KeyboardEvent('keydown',
     { key: 'ƒ', code: 'KeyF', metaKey: true, altKey: true, bubbles: true, cancelable: true }));

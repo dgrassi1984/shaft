@@ -1,3 +1,4 @@
+import SHAFTKit
 import SwiftUI
 import WebKit
 
@@ -30,8 +31,8 @@ final class PageFind: NSObject, WKScriptMessageHandler {
     private(set) var index = -1
     /// The page gave no answer for `query`: the bar says so and offers Try Again.
     private(set) var failed = false
-    /// Bumped to put the focus in the bar's field.
-    private(set) var focusRequest = 0
+    /// Bumped to put the focus in the bar's field, nil when opening at a passage.
+    private(set) var focusRequest: Int?
 
     /// The web view searched (a document's editor, an artifact): its page runs `doc-find.js`.
     @ObservationIgnored weak var webView: WKWebView? {
@@ -87,7 +88,16 @@ final class PageFind: NSObject, WKScriptMessageHandler {
             engine.shown(true)
             if !query.isEmpty { search(now: true) }
         }
-        focusRequest += 1
+        focusRequest = (focusRequest ?? 0) + 1
+        FindMenu.touch(self)
+    }
+
+    func open(at passage: DocumentSearchPassage) {
+        shown = true
+        focusRequest = nil
+        engine?.shown(true)
+        query = passage.match
+        search(now: true, near: passage)
         FindMenu.touch(self)
     }
 
@@ -106,7 +116,9 @@ final class PageFind: NSObject, WKScriptMessageHandler {
     }
 
     /// `query` changed in the field: search a moment after the typing stops.
-    func search(now: Bool = false) {
+    func search(now: Bool = false) { search(now: now, near: nil) }
+
+    private func search(now: Bool, near: DocumentSearchPassage?) {
         operation += 1
         searching?.cancel()
         searched = nil
@@ -123,7 +135,7 @@ final class PageFind: NSObject, WKScriptMessageHandler {
                 self.index = -1
                 return
             }
-            let state = await engine?.search(query)
+            let state = await engine?.search(query, near: near)
             self.apply(state, for: query, operation: operation)
         }
     }
@@ -192,11 +204,16 @@ struct FindState: Equatable {
 protocol FindEngine: AnyObject {
     var available: Bool { get }
     func search(_ query: String) async -> FindState?
+    func search(_ query: String, near: DocumentSearchPassage?) async -> FindState?
     func step(forward: Bool) async -> FindState?
     func clear()
     func shown(_ shown: Bool)
     /// The bar closed: the focus goes back to the text.
     func focusContent()
+}
+
+extension FindEngine {
+    func search(_ query: String, near: DocumentSearchPassage?) async -> FindState? { await search(query) }
 }
 
 /// A web view's page, through the bundled `doc-find.js` (`window.ShaftFind`).
@@ -212,6 +229,12 @@ final class WebFindEngine: FindEngine {
     var available: Bool { Self.script != nil && view != nil }
 
     func search(_ query: String) async -> FindState? { await run("ShaftFind.search(\(Self.literal(query)))") }
+    func search(_ query: String, near: DocumentSearchPassage?) async -> FindState? {
+        guard let near, let context = try? JSONSerialization.data(withJSONObject: [
+            "before": near.before, "after": near.after, "occurrence": near.occurrence,
+        ]) else { return await search(query) }
+        return await run("ShaftFind.search(\(Self.literal(query)), \(String(decoding: context, as: UTF8.self)))")
+    }
     func step(forward: Bool) async -> FindState? { await run(forward ? "ShaftFind.next()" : "ShaftFind.previous()") }
     func clear() { view?.evaluateJavaScript("window.ShaftFind && ShaftFind.clear()") }
     func shown(_ shown: Bool) { view?.evaluateJavaScript("window.__shaftFindShown = \(shown)") }
@@ -248,14 +271,22 @@ private final class FindHandler: NSObject, WKScriptMessageHandler {
 
 /// The find bar, at the top of the page while find is open.
 struct FindBar: View {
-    @Bindable var find: PageFind
+    let find: PageFind
     @FocusState private var focused: Bool
+
+    private var query: Binding<String> {
+        Binding(get: { find.query }, set: {
+            guard $0 != find.query else { return }
+            find.query = $0
+            find.search()
+        })
+    }
 
     var body: some View {
         HStack(spacing: Design.Space.s8) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
-            TextField(String(localized: "Find"), text: $find.query)
+            TextField(String(localized: "Find"), text: query)
                 .textFieldStyle(.plain)
                 .focused($focused)
                 .onSubmit { find.next() }
@@ -268,7 +299,6 @@ struct FindBar: View {
                     find.close()
                     return .handled
                 }
-                .onChange(of: find.query) { find.search() }
                 .accessibilityIdentifier("find.field")
             if !find.query.isEmpty {
                 if find.failed {
@@ -303,7 +333,7 @@ struct FindBar: View {
         .padding(.vertical, Design.Space.s8)
         .background(.bar)
         .overlay(alignment: .bottom) { Divider() }
-        .onChange(of: find.focusRequest, initial: true) { focused = true }
+        .onChange(of: find.focusRequest, initial: true) { _, request in focused = request != nil }
     }
 
     private var summary: String {

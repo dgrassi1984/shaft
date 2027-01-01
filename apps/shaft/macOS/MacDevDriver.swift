@@ -37,6 +37,7 @@ import WebKit
 ///                                   SHAFT_DEV_SAVE_DIR the file lands in that folder, and no system drag begins
 ///     focusat <x> <y>               give the keyboard to the view at that point, logging both (a click cannot, while the
 ///                                   window is not in front)
+///     focusfield <placeholder>      give the keyboard to the text field with that placeholder, the toolbar's search too
 ///     pastefile <path>              paste that file into the composer, as a file copied in Finder
 ///     dropfile <x> <y> <path>       drop that file at that point of the window (points from its bottom-left) as a drag from
 ///                                   Finder does: logs every view there that takes drags, front first, and what the
@@ -456,6 +457,15 @@ enum MacDevDriver {
             let hit = content.hitTest(content.convert(NSPoint(x: xy[0], y: xy[1]), from: nil))
             log("at \(rest): \(hit.map { String(describing: type(of: $0)) } ?? "nothing")")
             window.makeFirstResponder(hit)
+            log("first responder: \(window.firstResponder.map { String(describing: type(of: $0)) } ?? "-")")
+        case "focusfield":
+            func field(in view: NSView?) -> NSTextField? {
+                guard let view else { return nil }
+                if let text = view as? NSTextField, text.isEditable, text.placeholderString == rest { return text }
+                return view.subviews.lazy.compactMap { field(in: $0) }.first
+            }
+            guard let window, let found = field(in: window.contentView?.superview) else { return log("no field \(rest)") }
+            window.makeFirstResponder(found)
             log("first responder: \(window.firstResponder.map { String(describing: type(of: $0)) } ?? "-")")
         case "dragat":
             let parts = rest.split(separator: " ")
