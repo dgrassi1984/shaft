@@ -1034,6 +1034,13 @@ def put_back_notices(name: str, notices: list[str]) -> None:
         store["notices"] = list(notices) + store["notices"]
 
 
+def stored(name: str, doc: str) -> dict[str, dict]:
+    """A document's threads just as they are kept, by id: for the archive."""
+    doc = _rel(doc)
+    with _store(name) as store:
+        return {tid: t for tid, t in store["threads"].items() if t["doc"] == doc}
+
+
 def threads(name: str, doc: str | None = None) -> list[dict]:
     """Open threads first, then resolved; creation order within each group."""
     doc = _rel(doc) if doc is not None else None

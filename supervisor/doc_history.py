@@ -83,7 +83,14 @@ def record(name: str, rel: str, text: str | None, sha: str, by: str) -> None:
                  "bytes": len(text.encode()) if text is not None else 0, "added": added, "removed": removed})
     # Comments are followed through the versions later (doc_comments.follow, which then calls trim): until then the ones
     # past the bound stay, up to as many again, so that nobody waits here and no place is lost
-    _keep(folder, _bounded(rows, 2 if _commented(name, rel) else 1))
+    kept = _bounded(rows, 2 if _commented(name, rel) else 1)
+    _keep(folder, kept if len(kept) == len(rows) or _archived(name, rel) else rows)
+
+
+def _archived(name: str, rel: str) -> bool:
+    """Before versions are dropped: the archive has those of a document it keeps. Until it does, they stay."""
+    from . import archive
+    return archive.may_drop(name, rel)
 
 
 def _bounded(rows: list[dict], times: int = 1) -> list[dict]:
@@ -119,7 +126,7 @@ def trim(name: str, rel: str, last: int) -> None:
         return
     with lock(name, rel):
         rows = _index(folder)
-        if rows and rows[-1]["id"] == last:
+        if rows and rows[-1]["id"] == last and _archived(name, rel):
             _keep(folder, _bounded(rows))
 
 
@@ -192,10 +199,13 @@ def version(name: str, path: str, vid: int) -> dict:
         if at is None:
             raise docs.Refused("that version is no longer kept")
         text, before = _text(folder, rows[at]), _text(folder, rows[at - 1]) if at else None
-    changes = "" if before is None else "\n".join(difflib.unified_diff(
-        before.splitlines(), text.splitlines(), "before", "this version", lineterm="", n=2))
     return {**{k: rows[at][k] for k in ("id", "sha", "at", "by", "bytes", "added", "removed")},
-            "path": rel, "text": text, "changes": changes, "first": before is None}
+            "path": rel, "text": text, "changes": changes(before, text), "first": before is None}
+
+
+def changes(before: str | None, text: str) -> str:
+    return "" if before is None else "\n".join(difflib.unified_diff(
+        before.splitlines(), text.splitlines(), "before", "this version", lineterm="", n=2))
 
 
 # -- what a cycle is told ---------------------------------------------------------------------------------------------
@@ -275,6 +285,6 @@ def _prune(name: str) -> None:
                 continue
             if rows[-1]["sha"] != "none":
                 record(name, rel, None, "none", name)
-            elif datetime.fromisoformat(rows[-1]["at"]) < cutoff:
+            elif datetime.fromisoformat(rows[-1]["at"]) < cutoff and _archived(name, rel):
                 shutil.rmtree(folder, ignore_errors=True)
         follow_comments(name, rel)

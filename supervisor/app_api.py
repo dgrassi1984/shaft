@@ -2367,7 +2367,13 @@ def _docs(req: Request, n: str) -> Response:
         log(f"app api: {n}'s comments: {type(e).__name__}: {e}")
         counts, revs = {}, {}
     starred, pinned = set(doc_favorites.favorites(n)), order.pinned_docs(n)
-    return _json(200, {"dir": docs.DIR, "max_bytes": docs.MAX_BYTES, "can_rename": True, "docs": [
+    from . import archive
+    try:
+        kept = {"docs": archive.ids(n), "folders": archive.folders(n)}
+    except (Exception, SystemExit) as e:          # nor the archive
+        log(f"app api: the archive: {type(e).__name__}: {e}")
+        kept = None
+    return _json(200, {"dir": docs.DIR, "max_bytes": docs.MAX_BYTES, "can_rename": True, "archive": kept, "docs": [
         {"path": d["path"], "title": d["title"], "bytes": d["bytes"], "mtime": stamp(d["mtime"]), "sha": d["sha"],
          "changed": d["changed"], "too_big": d["sha"] == "too-big", "open_comments": counts.get(d["path"], 0), "in_chat": d["path"] in marked,
          "comments_rev": revs.get(d["path"], ""), "favorite": d["path"] in starred, "pinned": d["path"] in pinned}
@@ -2456,6 +2462,98 @@ def _doc_version(req: Request, n: str) -> Response:
         return _json(200, doc_history.version(n, _doc_path(req.query.get("path", "")), int(vid)))
     except (docs.Refused, OSError, ValueError) as e:
         raise Refusal(409, "refused", str(e)) from None
+
+
+@contextlib.contextmanager
+def _archive_refusals():
+    from . import archive, docs
+    try:
+        yield
+    except archive.Unavailable as e:
+        raise Refusal(503, "archive_unavailable", str(e)) from None
+    except archive.Missing as e:
+        raise Refusal(404, "not_found", str(e)) from None
+    except (archive.Refused, docs.Refused) as e:
+        raise Refusal(409, "refused", str(e)) from None
+
+
+def _archived(d: dict) -> dict:
+    return {**d, **{k: d[k] and stamp(d[k]) for k in ("added", "at", "trashed")}}
+
+
+def _archive(req: Request) -> Response:
+    """§10.15: everything in the document archive."""
+    from . import archive
+    with _archive_refusals():
+        found = archive.listing()
+    at = found["backup"]["at"]
+    return _json(200, {**found, "documents": [_archived(d) for d in found["documents"]],
+                       "backup": {**found["backup"], "at": at and stamp(at)}})
+
+
+def _archive_doc(req: Request) -> Response:
+    from . import archive
+    with _archive_refusals():
+        d = archive.read(req.query.get("id", ""))
+    return _json(200, {**_archived(d), "threads": [_thread(t, d["sha"], d["text"]) for t in d["threads"]]})
+
+
+def _archive_versions(req: Request) -> Response:
+    from . import archive
+    with _archive_refusals():
+        return _json(200, {"versions": archive.versions(req.query.get("id", ""))})
+
+
+def _archive_version(req: Request) -> Response:
+    from . import archive
+    n = req.query.get("n", "")
+    if not re.fullmatch(r"[0-9]{1,9}", n):
+        raise Refusal(400, "bad_request", "Name the version: &n=<version id>.")
+    with _archive_refusals():
+        return _json(200, archive.version(req.query.get("id", ""), int(n)))
+
+
+def _archive_instance(data: dict) -> str:
+    n = _str(data, "instance", "")
+    if n not in core.instance_names():
+        raise Refusal(404, "no_instance", f"There is no instance {n}.")
+    return n
+
+
+def _archive_add(req: Request) -> Response:
+    from . import archive
+    data = _body(req)
+    n = _archive_instance(data)
+    with _archive_refusals():
+        return _json(200, {"id": archive.add(n, _doc_path(_str(data, "path", "")))})
+
+
+def _archive_folder(req: Request) -> Response:
+    from . import archive
+    data = _body(req)
+    n, keep = _archive_instance(data), data.get("keep")
+    if type(keep) is not bool:
+        raise Refusal(400, "bad_request", "keep is true or false.")
+    with _archive_refusals():
+        added = archive.keep_folder(n, _str(data, "folder", ""), keep)
+        return _json(200, {"added": added, "folders": archive.folders(n)})
+
+
+def _archive_change(req: Request) -> Response:
+    from . import archive
+    data = _body(req)
+    doc, action = _str(data, "id", ""), _str(data, "action", "")
+    with _archive_refusals():
+        if action in ("trash", "untrash"):
+            archive.trash(doc, action == "trash")
+            return _said("Moved to the trash." if action == "trash" else "Out of the trash.")
+        if action == "delete":
+            archive.purge(doc)
+            return _said("Deleted for good.")
+        if action == "moved":
+            archive.moved(doc, _doc_path(_str(data, "path", "")))
+            return _said("It follows that file now.")
+    raise Refusal(400, "bad_request", "action is trash, untrash, delete or moved.")
 
 
 def _thread(t: dict, sha: str, text: str | None = None) -> dict:
@@ -5538,6 +5636,13 @@ ROUTES: list[tuple[str, dict]] = [
     (r"/file/message/(?P<file>[^/]+)/(?P<j>\d+)", {"GET": _message_file}),
     (rf"/feedback/{N}", {"POST": _feedback}),
     (rf"/chat/{N}/react", {"POST": _react}),
+    (r"/archive", {"GET": _archive}),
+    (r"/archive/doc", {"GET": _archive_doc}),
+    (r"/archive/versions", {"GET": _archive_versions}),
+    (r"/archive/version", {"GET": _archive_version}),
+    (r"/archive/add", {"POST": _archive_add}),
+    (r"/archive/folder", {"POST": _archive_folder}),
+    (r"/archive/change", {"POST": _archive_change}),
     (rf"/docs/{N}", {"GET": _docs}),
     (rf"/docs/{N}/doc", {"GET": _doc}),
     (rf"/docs/{N}/overwritten", {"POST": _ignore_overwritten}),

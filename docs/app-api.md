@@ -1829,6 +1829,7 @@ Every document, flat; the app groups them into folders, sorts and sizes them (th
 | `dir` | str | `"notes/docs"` |
 | `max_bytes` | int | 262144: a larger document can only be downloaded (§10.3) |
 | `can_rename` | bool | true: the operator can name a document (§10.5.3); absent from an older server |
+| `archive` | object | `{"docs": {"<path>": "<document id>"}, "folders": [path]}`: which of these documents are in the archive (§10.15) and which folders are kept (`""` is all of `notes/docs/`); `null` when the archive cannot be read now; absent from an older server. Offer the archive only when it is there |
 | `docs` | list | `{path, title, bytes, mtime, sha, too_big, open_comments, in_chat, comments_rev, favorite, pinned, changed}` |
 | `path` | str | |
 | `title` | str | the operator's name, else the file name with its extension; absent on an older server |
@@ -2076,6 +2077,51 @@ answers `{"said": str, "threads": [str]}`. Several are accepted together or not 
 instance hears of it as of any edit, and it makes a version. A thread left with no open suggestion is resolved. `409
 refused` when one was already decided the other way, or its text has changed. `409 stale` when the instance kept writing
 the document meanwhile: read it again.
+
+### 10.15 The document archive
+
+The documents the operator keeps, with every version and comment, whatever later happens to their file or their
+instance. Only the operator sees it: no instance can. For now the file in `notes/docs/` decides and the archive follows
+it, so an archived document is read here and edited where it always was. An older server answers `404 not_found`.
+Every route answers `503 archive_unavailable` when the archive cannot be opened or written, with what to do.
+
+**`GET /app/v1/archive`** → `{"documents": [document], "sections": [{id, title, instance}], "folders": {"<n>": [path]},
+"backup": {at, kept, bytes}}`, the last changed first. `instance` in a section is null once its instance was deleted.
+`backup.at` is the last good backup's time or null, `kept` how many there are, `bytes` the archive's size.
+
+A `document`:
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | str | `doc_…`, its own for good |
+| `section` | str | the section it is in, one per instance |
+| `title` | str | as shown in its instance's documents |
+| `instance`, `path` | str | the file it comes from. The instance may be gone, or be another one of the same name: use `file` |
+| `file` | str | `there`; `gone` (the file was deleted or moved); `deleted` (its instance was deleted) |
+| `moved_to` | str or null | with `gone`: a file with the same text that is not in the archive. Offer `moved` below |
+| `problem` | str or null | why its latest changes are not in, to show as it is |
+| `trashed` | str or null | since when it is in the trash. Show these apart |
+| `added`, `at` | str | when it entered; when its last version was made |
+| `by` | str | who made the last version: `operator` or the instance |
+| `sha`, `bytes`, `versions`, `open_comments` | | of the last version; how many versions; how many open threads |
+
+**`GET /app/v1/archive/doc?id=<id>`** → the document with `text` and `threads` (as §10.2), to read only.
+
+**`GET /app/v1/archive/versions?id=<id>`** and **`GET /app/v1/archive/version?id=<id>&n=<version id>`** → as the two
+routes of §10.7 Versions, with every version there ever was since it entered.
+
+**`POST /app/v1/archive/add`** `{"instance", "path"}` → `{"id"}`. With all its versions and comments; one already in
+keeps its id, and comes out of the trash. `409 refused` for a file over 256 KB or not UTF-8.
+
+**`POST /app/v1/archive/folder`** `{"instance", "folder", "keep": bool}` → `{"added": int, "folders": [path]}`. Kept:
+every document in it enters now, and each new one by itself about two minutes after it was last written. Not kept: what
+is in stays in.
+
+**`POST /app/v1/archive/change`** `{"id", "action"}` → `{"said": str}`. `trash`: it stops following its file.
+`untrash`: it catches up. `delete`, only from the trash: for good, with every version; backups made before still have
+it until they expire, at most five weeks. `moved`, with `"path"`: it follows that file of its instance from now on.
+
+`404 not_found` for an unknown id, version, document or instance.
 
 ### 10.7 `GET /app/v1/artifacts/<n>`
 

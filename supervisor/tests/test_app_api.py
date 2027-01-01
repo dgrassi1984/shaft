@@ -2663,6 +2663,38 @@ class DocsTest(AppTest):
                                           data={"path": "plan.md", "sha": sha})["said"])
         self.error(self.api("/app/v1/docs/wisp/delete", "POST", {"path": "plan.md", "sha": sha}), 409, "refused")
 
+    def test_the_archive_keeps_a_document_past_its_file(self):
+        """§10.15: in, listed on both sides, read with its versions, trashed and deleted; its refusals."""
+        from supervisor import archive
+        archive._taken.clear()
+        post = lambda path, data: self.get(f"/app/v1/archive/{path}", method="POST", data=data)
+        refused = lambda path, data, status, code: self.error(
+            self.api(f"/app/v1/archive/{path}", method="POST", data=data), status, code)
+        self.doc("plan.md", "# Plan\n")
+        self.doc("q4/notes.md", "notes\n")
+        self.assertEqual(self.get("/app/v1/archive")["documents"], [])
+        self.assertEqual(self.get("/app/v1/docs/wisp")["archive"], {"docs": {}, "folders": []})
+        doc = post("add", {"instance": "wisp", "path": "plan.md"})["id"]
+        self.assertEqual(self.get("/app/v1/docs/wisp")["archive"]["docs"], {"plan.md": doc})
+        text = self.get("/app/v1/docs/wisp/doc?path=plan.md")["text"]
+        (self.inst / "wisp/notes/docs/plan.md").unlink()
+        [listed] = self.get("/app/v1/archive")["documents"]
+        self.assertEqual((listed["file"], listed["path"], listed["versions"]), ("gone", "plan.md", 1))
+        self.assertEqual(self.get(f"/app/v1/archive/doc?id={doc}")["text"], text)
+        [v] = self.get(f"/app/v1/archive/versions?id={doc}")["versions"]
+        self.assertEqual(self.get(f"/app/v1/archive/version?id={doc}&n={v['id']}")["text"], text)
+        kept = post("folder", {"instance": "wisp", "folder": "q4", "keep": True})
+        self.assertEqual(kept, {"added": 1, "folders": ["q4"]})
+        refused("change", {"id": doc, "action": "delete"}, 409, "refused")
+        post("change", {"id": doc, "action": "trash"})
+        post("change", {"id": doc, "action": "delete"})
+        self.error(self.api(f"/app/v1/archive/doc?id={doc}"), 404, "not_found")
+        refused("add", {"instance": "nobody", "path": "plan.md"}, 404, "no_instance")
+        refused("change", {"id": doc, "action": "burn"}, 400, "bad_request")
+        archive._path().write_bytes(b"broken" * 999)
+        self.error(self.api("/app/v1/archive"), 503, "archive_unavailable")
+        self.assertIsNone(self.get("/app/v1/docs/wisp")["archive"])
+
     def test_favorites_star_list_and_go_with_a_deletion(self):
         """A star on a document: listed as `favorite` on every list, idempotent both ways, only on a document that is
         there, and gone with the document when the operator deletes it (a document made again starts unstarred)."""

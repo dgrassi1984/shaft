@@ -1,0 +1,382 @@
+"""The document archive (archive.py): what the operator keeps outlives its file, its history's bounds and its instance."""
+from __future__ import annotations
+
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest import mock
+
+from supervisor import archive, core, delete, doc_comments as comments, doc_history as history, docs
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp(prefix="shaft-archive-")).resolve()
+        self.addCleanup(shutil.rmtree, self.base, True)
+        for patch in (mock.patch.object(core, "INSTANCES", self.base / "instances"), mock.patch.object(delete, "SUP_DIR", self.base / "sup"),
+                      mock.patch.object(core, "SUP_DIR", self.base / "sup"), mock.patch.object(docs, "log"),
+                      mock.patch.object(core, "log")):
+            patch.start()
+            self.addCleanup(patch.stop)
+        root = lambda n: core.INSTANCES / n
+        for where in (core, docs):
+            patch = mock.patch.object(where, "instance_root", root)
+            patch.start()
+            self.addCleanup(patch.stop)
+        archive._taken.clear()
+        archive._refused.clear()
+        archive._retry.update(sync=0.0, backup=0.0)
+        self.instance("wisp")
+
+    def instance(self, name):
+        (core.INSTANCES / name / "shaft").mkdir(parents=True)
+        (core.INSTANCES / name / "notes/docs").mkdir(parents=True)
+
+    def file(self, rel="plan.md", name="wisp"):
+        return core.INSTANCES / name / "notes/docs" / rel
+
+    def doc(self, text, rel="plan.md", name="wisp", age=1000):
+        path = self.file(rel, name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text if isinstance(text, bytes) else text.encode())
+        then = path.stat().st_mtime - age
+        os.utime(path, (then, then))
+
+    def save(self, text, rel="plan.md"):
+        docs.write("wisp", rel, text, docs.read("wisp", rel)[1])
+
+    def texts(self, doc):
+        return [archive.version(doc, v["id"])["text"] for v in reversed(archive.versions(doc))]
+
+    def one(self, doc):
+        [found] = [d for d in archive.listing()["documents"] if d["id"] == doc]
+        return found
+
+
+class FollowTest(Base):
+    def test_versions_comments_and_name_enter_and_follow(self):
+        self.doc("one\n")
+        self.save("one\ntwo\n")
+        sha = docs.read("wisp", "plan.md")[1]
+        tid = comments.add_thread("wisp", "p-1234567890abcdef", "plan.md", None, sha, "Is this right?")
+        docs.rename("wisp", "plan.md", "The plan")
+        doc = archive.add("wisp", "notes/docs/plan.md")
+        self.assertEqual(archive.add("wisp", "plan.md"), doc)
+        self.assertEqual(self.texts(doc), ["one\n", "one\ntwo\n"])
+        self.assertEqual([v["by"] for v in archive.versions(doc)], ["operator", "wisp"])
+        shown = archive.read(doc)
+        self.assertEqual((shown["title"], shown["text"], shown["file"], shown["open_comments"]),
+                         ("The plan", "one\ntwo\n", "there", 1))
+        self.assertEqual((shown["threads"][0]["id"], shown["threads"][0]["posts"][0]["text"]), (tid, "Is this right?"))
+        self.save("three\n")
+        comments.add_thread("wisp", "p-1234567890abcdee", "plan.md", None, sha, "And this?")
+        archive.sync("wisp")
+        self.assertEqual(self.texts(doc), ["one\n", "one\ntwo\n", "three\n"])
+        self.assertEqual(self.one(doc)["open_comments"], 2)
+        self.assertIn("+three", archive.version(doc, 3)["changes"])
+
+    def test_it_keeps_what_history_drops(self):
+        self.save("0\n")
+        doc = archive.add("wisp", "plan.md")
+        with mock.patch.object(history, "MAX_VERSIONS", 3):
+            for i in range(1, 9):
+                self.save(f"{i}\n")
+        self.assertEqual(len(history.versions("wisp", "plan.md")), 3)
+        self.assertEqual(self.texts(doc), [f"{i}\n" for i in range(9)])
+
+    def test_history_waits_while_the_archive_cannot_be_written(self):
+        self.save("0\n")
+        doc = archive.add("wisp", "plan.md")
+        with mock.patch.object(history, "MAX_VERSIONS", 3):
+            with mock.patch.object(archive, "_take", side_effect=archive.Unavailable("full")):
+                for i in range(1, 9):
+                    self.save(f"{i}\n")
+            self.assertEqual(len(history.rows("wisp", "plan.md")), 9)
+            self.save("9\n")
+        self.assertEqual(self.texts(doc), [f"{i}\n" for i in range(10)])
+
+    def test_a_history_that_began_again_goes_on_after_the_old_one(self):
+        self.save("a\n")
+        self.save("b\n")
+        doc = archive.add("wisp", "plan.md")
+        shutil.rmtree(history._folder("wisp", "plan.md"))
+        for text in ("c\n", "d\n", "e\n"):
+            self.save(text)
+        self.assertEqual(self.texts(doc), ["a\n", "b\n", "b\n", "c\n", "d\n", "e\n"])
+
+    def test_a_deleted_file_leaves_its_document_and_comments(self):
+        self.save("text\n")
+        comments.add_thread("wisp", "p-1234567890abcdef", "plan.md", None, docs.read("wisp", "plan.md")[1], "Kept?")
+        doc = archive.add("wisp", "plan.md")
+        docs.remove("wisp", "plan.md", docs.read("wisp", "plan.md")[1])
+        with comments._store("wisp", True) as store:
+            store["threads"].clear()
+        archive.sync("wisp")
+        shown = archive.read(doc)
+        self.assertEqual((shown["text"], shown["file"], len(shown["threads"])), ("text\n", "gone", 1))
+
+    def test_a_comment_the_operator_deletes_goes(self):
+        self.save("text\n")
+        comments.add_thread("wisp", "p-1234567890abcdef", "plan.md", None, docs.read("wisp", "plan.md")[1], "Gone?")
+        doc = archive.add("wisp", "plan.md")
+        with comments._store("wisp", True) as store:
+            store["threads"].clear()
+        archive.sync("wisp")
+        self.assertEqual(archive.read(doc)["threads"], [])
+
+    def test_what_cannot_enter_says_so(self):
+        self.doc(b"caf\xe9\n")
+        with self.assertRaisesRegex(archive.Refused, "UTF-8"):
+            archive.add("wisp", "plan.md")
+        self.doc("x" * (docs.MAX_BYTES + 1), "big.md")
+        with self.assertRaisesRegex(archive.Refused, "256 KB"):
+            archive.add("wisp", "big.md")
+        with self.assertRaises(archive.Missing):
+            archive.add("wisp", "none.md")
+        self.assertEqual(archive.listing()["documents"], [])
+
+    def test_bytes_that_are_not_text_are_kept_exactly_once_it_is_in(self):
+        self.doc("fine\n")
+        doc = archive.add("wisp", "plan.md")
+        self.doc(b"caf\xe9\n")
+        history.observe("wisp", docs.snapshot("wisp"))
+        archive.sync("wisp")
+        self.assertEqual(self.one(doc)["sha"], docs.sha(b"caf\xe9\n"))
+        self.assertIsNone(self.one(doc)["problem"])
+
+    def test_a_crash_while_taking_versions_in_leaves_all_or_nothing(self):
+        self.save("a\n")
+        doc = archive.add("wisp", "plan.md")
+        self.save("b\n")
+        self.save("c\n")
+        for broken in ("_put", "_put_comments"):
+            real = getattr(archive, broken)
+            with mock.patch.object(archive, broken, side_effect=lambda *a: (real(*a), 1 / 0)):
+                archive.sync("wisp")
+            with archive._db() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM revision").fetchone()[0], 1)
+            self.assertIn("could not be copied", self.one(doc)["problem"])
+        archive.sync("wisp")
+        self.assertEqual(self.texts(doc), ["a\n", "b\n", "c\n"])
+        self.assertIsNone(self.one(doc)["problem"])
+
+    def test_killed_in_the_middle_of_a_write(self):
+        """A process killed between its writes and the commit: the next one finds the archive as it was."""
+        self.save("a\n")
+        doc = archive.add("wisp", "plan.md")
+        code = (f"import os, sys; sys.path.insert(0, {str(core.PROJECT)!r})\n"
+                "from pathlib import Path\nfrom supervisor import archive, core\n"
+                f"core.SUP_DIR = Path({str(core.SUP_DIR)!r})\n"
+                "with archive._db(write=True) as db:\n"
+                "    db.execute('PRAGMA cache_size=1')\n"
+                "    for i in range(300): db.execute('INSERT INTO blob VALUES (?, 1, ?)', (str(i), os.urandom(9000)))\n"
+                "    db.execute('DELETE FROM revision')\n"
+                "    os._exit(9)\n")
+        self.assertEqual(subprocess.run([sys.executable, "-c", code]).returncode, 9)
+        self.assertTrue((archive._root() / "archive.db-journal").exists())
+        self.assertEqual(self.texts(doc), ["a\n"])
+        archive.verify(archive._path())
+
+
+class FolderTest(Base):
+    def test_everything_in_it_enters_then_each_new_one_left_alone(self):
+        self.doc("a\n", "work/a.md", age=0)
+        self.doc("b\n", "b.md")
+        self.assertEqual(archive.keep_folder("wisp", "work", True), 1)
+        self.doc("c\n", "work/c.md", age=0)
+        archive.sync("wisp")
+        self.assertEqual(set(archive.ids("wisp")), {"work/a.md"})
+        self.doc("c\n", "work/c.md")
+        archive.sync("wisp")
+        self.assertEqual(set(archive.ids("wisp")), {"work/a.md", "work/c.md"})
+        self.assertEqual(archive.listing()["folders"], {"wisp": ["work"]})
+        archive.keep_folder("wisp", "work", False)
+        self.doc("d\n", "work/d.md")
+        archive.sync("wisp")
+        self.assertEqual(len(archive.ids("wisp")), 2)
+
+    def test_a_document_taken_out_does_not_come_back_by_itself(self):
+        self.doc("a\n")
+        archive.keep_folder("wisp", "", True)
+        doc = archive.ids("wisp")["plan.md"]
+        archive.trash(doc)
+        archive.sync("wisp")
+        self.assertEqual(archive.ids("wisp"), {})
+        archive.purge(doc)
+        archive.sync("wisp")
+        self.assertEqual(archive.listing()["documents"], [])
+        self.assertNotEqual(archive.add("wisp", "plan.md"), doc)
+
+    def test_a_moved_file_is_offered_not_taken_for_another(self):
+        self.doc("a\n")
+        archive.keep_folder("wisp", "", True)
+        doc = archive.ids("wisp")["plan.md"]
+        self.file("old").mkdir()
+        self.file().rename(self.file("old/plan.md"))
+        archive.sync("wisp")
+        self.assertEqual(self.one(doc)["moved_to"], "old/plan.md")
+        self.assertEqual(len(archive.listing()["documents"]), 1)
+        archive.moved(doc, "old/plan.md")
+        self.save("b\n", "old/plan.md")
+        self.assertEqual(self.texts(doc), ["a\n", "a\n", "b\n"])
+        self.assertEqual((self.one(doc)["file"], self.one(doc)["moved_to"]), ("there", None))
+
+    def test_a_file_that_cannot_enter_is_said_once(self):
+        self.doc(b"\xff\n")
+        self.doc("fine\n", "fine.md")
+        self.assertEqual(archive.keep_folder("wisp", "", True), 1)
+        core.log.reset_mock()
+        archive.sync("wisp")
+        core.log.assert_not_called()
+
+
+class TrashTest(Base):
+    def test_it_stops_following_and_catches_up(self):
+        self.save("a\n")
+        doc = archive.add("wisp", "plan.md")
+        archive.trash(doc)
+        self.save("b\n")
+        archive.sync("wisp")
+        self.assertEqual(self.texts(doc), ["a\n"])
+        archive.trash(doc, False)
+        self.assertEqual(self.texts(doc), ["a\n", "b\n"])
+
+    def test_deleting_for_good_leaves_no_text(self):
+        self.save("a secret phrase nobody else has\n")
+        self.save("shared\n", "other.md")
+        self.save("shared\n")
+        doc, other = archive.add("wisp", "plan.md"), archive.add("wisp", "other.md")
+        with self.assertRaisesRegex(archive.Refused, "trash"):
+            archive.purge(doc)
+        archive.trash(doc)
+        archive.purge(doc)
+        with self.assertRaises(archive.Missing):
+            archive.read(doc)
+        self.assertEqual(self.texts(other), ["shared\n"])
+        with archive._db() as db:
+            self.assertEqual([r[0] for r in db.execute("SELECT id FROM tombstone")], [doc])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM blob").fetchone()[0], 1)
+        self.assertNotIn(b"plan.md", archive._path().read_bytes())
+
+
+class InstanceTest(Base):
+    def test_documents_outlive_the_instance_and_a_new_one_of_its_name_has_none(self):
+        self.save("a\n")
+        doc = archive.add("wisp", "plan.md")
+        archive.keep_folder("wisp", "", True)
+        self.doc("b\n")                                    # never seen by anyone before the delete
+        self.doc("new\n", "new.md", age=0)
+        archive.settle("wisp")
+        self.assertIn(archive._generation_path("wisp"), delete.own_files("wisp"))
+        for p in delete.own_files("wisp"):
+            delete._remove(p)
+        shutil.rmtree(core.INSTANCES / "wisp")
+        self.assertEqual(self.texts(doc), ["a\n", "b\n"])
+        self.assertEqual(self.one(doc)["file"], "deleted")
+        self.assertEqual(len(archive.listing()["documents"]), 2)
+
+        self.instance("wisp")
+        archive.new_generation("wisp")
+        self.doc("another\n")
+        for _ in range(2):
+            archive.sync("wisp")
+            self.assertEqual(self.texts(doc), ["a\n", "b\n"])
+        self.assertEqual((archive.ids("wisp"), archive.folders("wisp")), ({}, []))
+        self.assertNotEqual(archive.add("wisp", "plan.md"), doc)
+        self.assertEqual(self.texts(doc), ["a\n", "b\n"])
+
+    def test_the_scheduler_gives_no_generation(self):
+        self.doc("a\n")
+        archive.tick({}, mock.Mock())
+        self.assertEqual(archive.generation("wisp"), "")
+        self.assertFalse(archive._root().exists())
+
+    def test_a_delete_is_refused_when_the_last_text_cannot_be_kept(self):
+        self.save("a\n")
+        archive.add("wisp", "plan.md")
+        self.doc("x" * (docs.MAX_BYTES + 1))
+        with self.assertRaisesRegex(archive.Refused, "could not be copied"):
+            archive.settle("wisp")
+
+
+class BackupTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.save("a\n")
+        self.id = archive.add("wisp", "plan.md")
+
+    def test_last_nights_backup_put_back_then_it_catches_up(self):
+        kept = archive.backup()
+        self.save("b\n")
+        archive.sync("wisp")
+        archive._path().write_bytes(b"not a database" * 1000)
+        with self.assertRaises(archive.Unavailable):
+            archive.listing()
+        archive.restore(kept)
+        with archive._db() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM revision").fetchone()[0], 1)
+        archive.sync("wisp")
+        self.assertEqual(self.texts(self.id), ["a\n", "b\n"])
+        [aside] = (archive._root() / "before").iterdir()
+        self.assertTrue((aside / "archive.db").read_bytes().startswith(b"not a database"))
+
+    def test_a_lost_file_is_never_replaced_by_an_empty_archive(self):
+        archive.backup()
+        for lose in (lambda: archive._path().write_bytes(b""), lambda: archive._path().unlink()):
+            lose()
+            for use in (archive.listing, lambda: archive.add("wisp", "plan.md")):
+                with self.assertRaisesRegex(archive.Unavailable, "backups"):
+                    use()
+
+    def test_a_damaged_archive_makes_no_backup_and_costs_none(self):
+        good = archive.backup(datetime(2026, 1, 1, 4))
+        with sqlite3.connect(archive._path()) as db:
+            db.execute("UPDATE blob SET data=zeroblob(20)")
+        with self.assertRaisesRegex(archive.Refused, "cannot be read|damaged"):
+            archive.backup(datetime(2026, 1, 2, 4))
+        self.assertEqual(archive._kept(), [good])
+        self.assertEqual([p.name for p in archive._backups().iterdir()], [good.name])
+
+    def test_seven_days_and_four_weeks_are_kept(self):
+        start = datetime(2026, 1, 1, 4)
+        for day in range(60):
+            archive.backup(start + timedelta(days=day))
+        kept = [archive._when(p).date() for p in archive._kept()]
+        self.assertEqual(kept[:7], [(start + timedelta(days=59 - i)).date() for i in range(7)])
+        self.assertEqual(len({d.isocalendar()[:2] for d in kept}), 4)
+        self.assertLessEqual(len(kept), 10)
+
+    def test_one_a_night_by_the_scheduler_and_a_word_when_there_is_none(self):
+        start, children = mock.Mock(), {}
+        with mock.patch.object(archive, "_warn") as warn:
+            archive.tick(children, start)
+            archive.tick(children, start)
+            start.assert_called_once_with(["archive", "backup"])
+            warn.assert_not_called()
+            now = datetime.now()
+            archive.backup(now)
+            self.assertFalse(archive.backup_due(now))
+            archive.tick({}, start, now + timedelta(days=4))
+            self.assertEqual(warn.call_args.args[0], "stale")
+
+    def test_only_the_owner_can_read_it(self):
+        kept = archive.backup()
+        for path, mode in ((archive._root(), 0o700), (archive._backups(), 0o700), (archive._path(), 0o600), (kept, 0o600)):
+            self.assertEqual(path.stat().st_mode & 0o777, mode, path)
+
+    def test_an_archive_from_a_newer_shaft_is_only_read(self):
+        with sqlite3.connect(archive._path()) as db:
+            db.execute(f"PRAGMA user_version={archive.SCHEMA + 1}")
+        self.assertEqual(archive.read(self.id)["text"], "a\n")
+        with self.assertRaisesRegex(archive.Unavailable, "newer"):
+            archive.trash(self.id)
+
+
+if __name__ == "__main__":
+    unittest.main()
