@@ -9,9 +9,8 @@ import SwiftUI
 // model for the language, and the session built from the engine's parts. Debug builds take two test hooks from the
 // environment instead of the microphone and the speakers (apps/shaft/README.md, "Voice against the fixture server").
 
-/// This device's voice preferences, kept in UserDefaults: the voice settings (end-of-turn wait, the working sound and
-/// its volume) and the language last used with each instance. Per device, not per instance: they are about the room
-/// and the ears, not the instance.
+/// This device's voice preferences, kept in UserDefaults: the voice settings and the language last used with each
+/// instance. Per device, not per instance: they are about the room and the ears, not the instance.
 enum VoicePreferences {
     /// The tuning as JSON under one key; the language per instance under `voice.language.<instance>`.
     static let tuningKey = "voice.tuning"

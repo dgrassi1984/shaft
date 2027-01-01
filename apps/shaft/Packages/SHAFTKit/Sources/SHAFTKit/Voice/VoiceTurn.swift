@@ -60,6 +60,8 @@ public struct VoiceTurn: Sendable {
     public private(set) var muted = false
     /// A pause ends your turn (`VoiceTuning.autoSend`); off, only Send does.
     public private(set) var autoSend: Bool
+    /// The silence limit (`VoiceTuning.idleS`), as last set for this session.
+    public private(set) var idleS: TimeInterval
 
     private let tuning: VoiceTuning
     private let language: VoiceLanguage
@@ -167,6 +169,7 @@ public struct VoiceTurn: Sendable {
                 chunker: @escaping @Sendable () -> any SpeechChunking) {
         self.tuning = tuning
         autoSend = tuning.autoSend
+        idleS = tuning.idleS
         self.language = language
         self.instanceName = instanceName
         self.makeChunker = chunker
@@ -417,6 +420,11 @@ public struct VoiceTurn: Sendable {
             startAdding(at: at)
         case .autoSend(let on, _):
             autoSend = on              // the next tick ends a turn already paused long enough
+        case .idleLimit(let limit, _):
+            guard limit != idleS else { return }
+            closing = false                      // choosing it is a sign of life
+            idleS = limit
+            silentSince = nil
         case .replyStopped(let id, let at):
             doneReplies.insert(id)
             if reply.id == id, reply.running {
@@ -1223,13 +1231,11 @@ public struct VoiceTurn: Sendable {
         speakReply(chunker.finish(), chunker.sources)
     }
 
-    /// With nobody talking for this long the conversation is closed, after saying so: while it is open the instance's
-    /// cycles wait for it.
-    public static let silenceS: TimeInterval = 60
-    /// And this long after saying so, to be told otherwise.
+    /// After announcing a close for silence, this long to say something before it closes.
     static let hangUpS: TimeInterval = 4
 
     private mutating func hangUpIfSilent(at: TimeInterval) {
+        guard idleS > 0 else { silentSince = nil; return }
         guard state == .listening, heard.isEmpty, !replyOpen, queued.isEmpty else {
             // What says it is closing is not a sign of life; your words over it are.
             if state != .speaking || replyOpen || !heard.isEmpty { silentSince = nil; closing = false }
@@ -1238,11 +1244,14 @@ public struct VoiceTurn: Sendable {
         guard let since = silentSince else { silentSince = at; return }
         if closing {
             if at - since >= Self.hangUpS { closing = false; silentSince = nil; out.append(.hangUp) }
-        } else if at - since >= Self.silenceS {
+        } else if at - since >= idleS {
             closing = true
             silentSince = nil                    // counted again once it has been said
-            speak([language == .en ? "I have not heard anything for a minute, so I am closing the conversation."
-                                   : "Non sento niente da un minuto, quindi chiudo la conversazione."], status: true)
+            let minutes = (idleS / 60).formatted(.number.locale(Locale(identifier: language.localeIdentifier)))
+            let duration = idleS == 60 ? (language == .en ? "a minute" : "un minuto")
+                                       : (language == .en ? "\(minutes) minutes" : "\(minutes) minuti")
+            speak([language == .en ? "I have not heard anything for \(duration), so I am closing the conversation."
+                                   : "Non sento niente da \(duration), quindi chiudo la conversazione."], status: true)
             setState(.speaking)
         }
     }
@@ -1443,6 +1452,7 @@ public struct VoiceTurn: Sendable {
             return
         }
         guard new != state else { return }
+        if new == .listening { silentSince = nil }
         state = new
         out.append(.state(new))
     }

@@ -421,6 +421,12 @@ public final class VoiceSession {
         post.yield(.autoSend(on, at: VoiceClock.now()))
     }
 
+    /// Start a fresh silence interval with this limit. Zero keeps Talk open through silence.
+    public func setIdleLimit(_ limit: TimeInterval) {
+        guard !ended else { return }
+        post.yield(.idleLimit(limit, at: VoiceClock.now()))
+    }
+
     private func startCapture() async throws {
         captureGeneration += 1
         let mine = captureGeneration
@@ -642,7 +648,7 @@ public final class VoiceSession {
                     apply(turn.handle(.transcript(event), endpointing: false))
                 case .speechFinished: apply(turn.handle(input, endpointing: false))
                 case .notice(let line): closingNotices.append(line)
-                case .start, .autoSend: apply(turn.handle(input))
+                case .start, .autoSend, .idleLimit: apply(turn.handle(input))
                 case .submit: sendAtEnd = true             // with the words still being written down
                 default: break
                 }

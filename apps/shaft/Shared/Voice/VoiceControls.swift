@@ -120,7 +120,7 @@ struct VoiceStateIndicator: View {
     }
 }
 
-/// The indicator with the state's name under it (large) or beside it (compact), and Muted while the microphone is off.
+/// The state indicator, its name and a reserved line for microphone status.
 struct VoiceStateHeading: View {
     let state: VoiceState
     let muted: Bool
@@ -141,12 +141,14 @@ struct VoiceStateHeading: View {
                         Text(name)
                             .font(.title2.weight(.semibold))
                             .foregroundStyle(Color.textPrimary)
-                        if muted {
+                        ZStack {
                             Text("Microphone off: \(instance) keeps speaking")
-                                .font(.footnote)
-                                .foregroundStyle(Color.textSecondary)
                                 .multilineTextAlignment(.center)
+                                .opacity(muted ? 1 : 0)
+                            microphoneOn
                         }
+                        .font(.footnote)
+                        .foregroundStyle(Color.textSecondary)
                     }
                 }
             case .compact:
@@ -156,18 +158,35 @@ struct VoiceStateHeading: View {
                         .font(.headline)
                         .foregroundStyle(Color.textPrimary)
                         .lineLimit(1)
-                    if muted {
-                        Text("Muted").font(.footnote).foregroundStyle(Color.textSecondary)
+                    ZStack(alignment: .leading) {
+                        Text("Muted").opacity(muted ? 1 : 0)
+                        microphoneOn
                     }
+                    .font(.footnote)
+                    .foregroundStyle(Color.textSecondary)
                 }
             }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(muted ? String(localized: "\(name), microphone off") : name)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibleName)
         .accessibilityAddTraits(.updatesFrequently)
     }
 
     private var name: String { title ?? VoiceLabels.title(state) }
+
+    /// It hears you while it thinks and speaks too.
+    private var hears: Bool { !muted && state != .idle && state != .ended }
+
+    private var microphoneOn: some View {
+        Label("Microphone on", systemImage: "mic.fill")
+            .opacity(hears ? 1 : 0)
+    }
+
+    private var accessibleName: String {
+        if muted { return String(localized: "\(name), microphone off") }
+        if hears { return String(localized: "\(name), microphone on") }
+        return name
+    }
 }
 
 // MARK: The words
@@ -546,7 +565,7 @@ struct VoiceLanguageToggle: View {
     }
 }
 
-/// The voice settings, behind a small button: they apply from the next session.
+/// Opens the device's voice settings.
 struct VoiceTuningButton: View {
     @Binding var showing: Bool
 
@@ -567,13 +586,24 @@ struct VoiceTuningButton: View {
     }
 }
 
-/// This device's voice settings (`VoicePreferences`): whether a pause sends your turn and how long it is, and the
-/// working sound with its volume. Saved as they change; a session already running keeps the ones it started with,
-/// except "Send when I pause", which it follows at once.
+/// This device's voice settings (`VoicePreferences`) are saved as they change.
+/// A running session follows "Send when I pause" and "Close after silence" at once.
 struct VoiceTuningForm: View {
     @State private var tuning = VoicePreferences.tuning()
 
     var body: some View {
+        ScrollView { settings }
+            .frame(minWidth: 300, maxWidth: 300, idealHeight: 470)
+            .onChange(of: tuning) { old, new in
+                VoicePreferences.save(new)
+                if old.autoSend != new.autoSend { VoiceScreenModel.autoSendChanged(new.autoSend) }
+                if old.idleS != new.idleS { VoiceScreenModel.idleLimitChanged(new.idleS) }
+            }
+            // Switched in the car meanwhile: the form shows it.
+            .onAppear { tuning = VoicePreferences.tuning() }
+    }
+
+    private var settings: some View {
         VStack(alignment: .leading, spacing: Design.Space.s16) {
             Text("Voice settings")
                 .font(.headline)
@@ -609,6 +639,29 @@ struct VoiceTuningForm: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .disabled(!tuning.autoSend)
+            VStack(alignment: .leading, spacing: Design.Space.s4) {
+                // A menu picker outside a list shows no label on the iPhone: it is written beside it.
+                HStack {
+                    Text("Close after silence")
+                        .accessibilityHidden(true)
+                    Spacer()
+                    Picker("Close after silence", selection: $tuning.idleS) {
+                        ForEach(VoiceTuning.idleChoices, id: \.self) { limit in
+                            idleLabel(limit).tag(limit)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .fixedSize()
+                }
+                .frame(minHeight: 44)
+                Text(tuning.idleS <= 0
+                     ? "Talk stays open, with the microphone on, until you tap End or say goodbye."
+                     : "Talk closes when nobody speaks for this long. Your instance's own answers do not count.")
+                    .font(.footnote)
+                    .foregroundStyle(Color.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Toggle("Working sound", isOn: $tuning.workingSound)
                 .foregroundStyle(Color.textPrimary)
                 .frame(minHeight: 44)
@@ -628,17 +681,18 @@ struct VoiceTuningForm: View {
                     .accessibilityValue("\(Int((tuning.workingVolume * 100).rounded())) percent")
             }
             .disabled(!tuning.workingSound)
-            Text("The wait and the sound apply from the next session.")
+            Text("The end-of-turn wait and working sound settings apply from the next session.")
                 .font(.footnote)
                 .foregroundStyle(Color.textSecondary)
         }
         .padding(Design.Space.s16)
-        .frame(width: 300)
-        .onChange(of: tuning) { old, new in
-            VoicePreferences.save(new)
-            if old.autoSend != new.autoSend { VoiceScreenModel.autoSendChanged(new.autoSend) }
+    }
+
+    private func idleLabel(_ limit: TimeInterval) -> Text {
+        switch limit {
+        case 0: Text("Never")
+        case 60: Text("1 minute")
+        default: Text("\(Int(limit / 60)) minutes")
         }
-        // Switched in the car meanwhile: the form shows it.
-        .onAppear { tuning = VoicePreferences.tuning() }
     }
 }
