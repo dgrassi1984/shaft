@@ -1333,6 +1333,11 @@ class Handler(BaseHTTPRequestHandler):
         warm = stream and (voice or channel == "web") and Handler.voice is not None and idle > 0 and not paused(model)
         stops: list = []                         # a warm turn's own stop (Warm.reply on_start)
         request = self._request(messages, talk_id, app, voice, channel, cowork, tones, manner, surface=surface)
+        if voice:
+            from .autonomy import wake_interval
+            with contextlib.suppress(Exception, SystemExit):   # an unreadable config makes no promise
+                if not paused(model) and alongside.allowed(model) and wake_interval(model) is not None:
+                    request["works_beside"] = True
 
         waits = Waits()
         timing = Timing(waits)
@@ -1431,6 +1436,7 @@ class Handler(BaseHTTPRequestHandler):
         served = threading.Event()               # the handler is done: the answer is kept (rid) and sent
 
         def work():
+            began = None
             try:
                 def queued(ev: dict) -> None:   # the reply ahead of this one, in this thread or another
                     waits.mark(ev["phase"].removeprefix("waiting: ").replace("answering in", "another thread"))
@@ -1472,6 +1478,8 @@ class Handler(BaseHTTPRequestHandler):
                 token = runner.refusal_reason.set("")
                 try:
                     code, err = Warm.CLOSED, None
+                    if voice:
+                        began = datetime.now()
                     if warm:
                         code, err = self._warm_turn(model, talk_id, request, live, events, answered, errored, stops,
                                                     cancelled, started=has_it, pick=pick, timing=timing)
@@ -1515,6 +1523,10 @@ class Handler(BaseHTTPRequestHandler):
                             served.wait(SERVED_WAIT_S)
                         finally:
                             let_go()
+                            if began is not None:
+                                # The run and reply registration are gone, even after Stop. The answer has been sent.
+                                from . import spoken_work
+                                spoken_work.asked(model, talk_id, began)
                             if warm and voice and not cowork and request.get("answer"):
                                 self._get_ready_again(model, talk_id, request, pick)
 
