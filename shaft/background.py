@@ -2,8 +2,12 @@
 
 When the operator talks with me aloud, my cycle goes on beside the conversation (the supervisor's alongside.py) in a
 process of its own. The cycle reports its activity in .tmp/cycle.json for replies and the supervisor's live view. At
-each step it reads what a reply left in .tmp/notes-<its pid>.jsonl: what was said meanwhile, an instruction, or the
-operator's stop."""
+each step it reads what a reply left in .tmp/notes-<its pid>.jsonl: what was said meanwhile, an instruction, the
+operator's stop, or work he asked for aloud (#686).
+
+That work is a queued message in my inbox like any other (talk.py's queue), so nothing is lost if my cycle ends before it
+reads the note. It is handed to the cycle at work because there is never a second one beside it, and he waited for the
+first to end: 7 minutes in half of 105 cases, over 17 in one of ten (December 2026)."""
 from __future__ import annotations
 
 import json
@@ -148,11 +152,21 @@ def said(root: Path, talk_id: str, asked: str, answered: str) -> None:
         leave(root, "said", talk_id, asked=asked[-SAID_CHARS:], answered=answered[:SAID_CHARS])
 
 
-class Notes:
-    """The cycle's side of the notes: each call returns the new ones as one message for its next step."""
+def hand_over(root: Path, talk_id: str, name: str) -> bool:
+    """Offer the cycle at work the message inbox/<name>, work the operator has just asked for aloud; it takes it at its
+    next step (Notes). False when no cycle is at work."""
+    return leave(root, "asked", talk_id, file=name)
 
-    def __init__(self, root: Path, operator: str):
+
+class Notes:
+    """The cycle's side of the notes: each call returns the new ones as one message for its next step. `take(file)`: the
+    cycle makes a queued message its own and returns its text, or None (gone, or no time left for it: then it waits in the
+    inbox for the next cycle). `drop(file)`: it is no longer its own; False when it never was."""
+
+    def __init__(self, root: Path, operator: str, take=lambda file: None, drop=lambda file: False):
         self.path, self.operator = _notes(root, os.getpid()), operator
+        self.take, self.drop = take, drop
+        self.asked: list[str] = []         # work asked for aloud that this cycle took, and nobody withdrew
         self.read = 0
         self.taken: list[dict] = []        # for the cycle's episode
         self.stopped = False
@@ -164,7 +178,7 @@ class Notes:
             return []
         new = data[self.read:data.rfind(b"\n") + 1]       # a line still being written waits for the next step
         self.read += len(new)
-        parts = []
+        parts, talked = [], False
         for line in new.decode("utf-8", errors="replace").split("\n"):
             try:
                 note = json.loads(line)
@@ -179,18 +193,39 @@ class Notes:
                 parts.append(f"{self.operator} asked me to stop this work{where}: {note.get('text', '')}\nEnd now with "
                              "finish_cycle, saying what is done and what is not. If this work came from a queued message, "
                              "close it there (outcome dropped), or my next cycle starts it again.")
+            elif note.get("kind") == "asked":
+                file = str(note.get("file") or "")
+                if self.stopped or file in self.asked or (text := self.take(file)) is None:
+                    continue
+                self.asked.append(file)
+                parts.append(f"{self.operator} has just asked for this aloud{where} and may still be talking with me. It is "
+                             f"inbox/{file}, mine to do in this cycle:\n\n{text}\n\nDo it now, before I go on with my own "
+                             "goal. As soon as it is done, answer in that conversation as it says, not at the end of the "
+                             "cycle; close it in finish_cycle's queued if that did not. Then go on with my own goal, which "
+                             "stays as I declared it. If I have declared none yet, this can be it.")
+            elif note.get("kind") == "withdrawn":
+                file = str(note.get("file") or "")
+                if self.drop(file):
+                    self.asked = [f for f in self.asked if f != file]
+                    parts.append(f"{self.operator} withdrew the work in inbox/{file}{where}: {note.get('text', '')}\nLeave it "
+                                 "now, and send nothing about it. It is closed already. Go on with the rest of this cycle.")
             elif note.get("kind") == "tell":
+                about = f" It is about inbox/{note['file']}." if note.get("file") else ""
+                talked = True
                 parts.append(f"While talking with {self.operator}{where} I left myself this instruction for the work I "
-                             f"am doing: {note.get('text', '')}")
+                             f"am doing: {note.get('text', '')}{about}")
             else:
+                talked = True
                 parts.append(f"{self.operator} and I talked while I worked{where}.\n{self.operator}: "
                              f"{note.get('asked', '')}\nMy answer: {note.get('answered', '')}")
         if not parts:
             return []
         return [{"role": "user", "content": "[SHAFT, while you work]\n\n" + "\n\n".join(parts)
-                 + ("" if self.stopped else "\n\nThese were answered there: do not answer them again. If they change "
+                 + ("" if self.stopped or not talked else "\n\nThese were answered there: do not answer them again. If they change "
                     "what this work should be, follow the newest instruction; otherwise go on with it. Files may have "
-                    "changed since you read them.")}]
+                    "changed since you read them."
+                    + (f" Work I was handed is not answered by that, and is still to do: {', '.join(self.asked)}."
+                       if self.asked else ""))}]
 
 
 INBOX_NAMED = 8       # inbox messages of the running cycle named to a reply
@@ -198,28 +233,73 @@ SPEC = {"type": "function", "function": {
     "name": "background_work",
     "description": "My autonomous cycle can be at work while we talk. status: what it is doing now. tell: give it a new or "
                    "changed instruction for the work it is doing, read at its next step. stop: end that work, only when "
-                   "the operator asks. Work it is not doing goes to queue_for_next_cycle.",
+                   "the operator asks. With task, tell corrects and stop withdraws that one piece of queued work, begun "
+                   "or not, and the rest of the cycle goes on. New work goes to queue_for_next_cycle.",
     "parameters": {"type": "object", "properties": {
         "action": {"type": "string", "enum": ["status", "tell", "stop"]},
-        "text": {"type": "string", "description": "tell: the instruction, in full. stop: why, in the operator's words."}},
+        "text": {"type": "string", "description": "tell: the instruction, in full. stop: why, in the operator's words."},
+        "task": {"type": "string", "description": "the inbox file queue_for_next_cycle named, when it is about that work"}},
         "required": ["action"]}}}
 NONE = ("No cycle of mine is running now. What was done is in my journal; work still to do goes to "
         "queue_for_next_cycle.")
 
 
+def _waiting(root: Path) -> str:
+    """The queued work no cycle has in front of it, for a status; "" with none."""
+    from .live import headers, is_queued
+    mine, rows = in_hand(root), []
+    for path in sorted((Path(root) / "inbox").glob("*-from-self.md")):
+        try:
+            text = "" if path.is_symlink() or path.name in mine else path.read_text(errors="replace")
+        except OSError:
+            continue
+        if text and is_queued(path.name, text):
+            rows.append(f"- inbox/{path.name}: {' '.join(headers(text)[1].split())[:120]}")
+    more = f"\n- and {len(rows) - INBOX_NAMED} more" if len(rows) > INBOX_NAMED else ""
+    return "\nQueued work not begun yet:\n" + "\n".join(rows[:INBOX_NAMED]) + more if rows else ""
+
+
+def _one_task(root: Path, talk_id: str, action: str, task: str, text: str) -> str:
+    """tell or stop about one queued message, whether a cycle has begun it or not. The file is changed or archived here in
+    both cases, so a cycle that reads no note of mine any more, or a later one, never does it the old way."""
+    from .live import archive_inbox, is_queued
+    from .state import State, _atomic_write
+    name = task.removeprefix("inbox/")
+    path = Path(root) / "inbox" / name
+    try:
+        if "/" in name or path.is_symlink() or not is_queued(name, was := path.read_text()):
+            return f"ERROR: {task} is not queued work of mine"
+        if action == "tell":
+            _atomic_write(path, f"{was.rstrip()}\n\nCorrection, which comes before what is above: {text[:TELL_CHARS]}\n")
+    except FileNotFoundError:
+        return f"ERROR: inbox/{name} is not waiting any more: it is done, or was withdrawn. read_thread shows what came of it."
+    except OSError as e:
+        return f"ERROR: inbox/{name} could not be changed: {e}"
+    begun = name in in_hand(root)
+    if action == "tell":
+        if begun:
+            leave(root, "tell", talk_id, text=text[:TELL_CHARS], file=name)
+        return f"inbox/{name} is corrected" + ("; my cycle reads it at its next step." if begun else ", before it was begun.")
+    archive_inbox(State(Path(root)), [name])
+    leave(root, "withdrawn", talk_id, text=text[:TELL_CHARS], file=name)      # also not begun: it may be taking it now
+    return f"inbox/{name} is withdrawn" + ("; my cycle leaves it at its next step." if begun else " before it was begun.")
+
+
 def control(root: Path, talk_id: str, args: dict) -> str:
-    action, text = args.get("action"), str(args.get("text") or "").strip()
+    action, text, task = args.get("action"), *(str(args.get(k) or "").strip() for k in ("text", "task"))
     if action not in ("status", "tell", "stop"):
         return "ERROR: action must be status, tell or stop"
+    if task and action != "status":
+        return _one_task(root, talk_id, action, task, text) if text else f"ERROR: {action} needs text"
     now = running(root)
     if now is None:
-        return NONE
+        return NONE + (_waiting(root) if action == "status" else "")
     if action == "status":
         goal = str(now.get("goal") or "").strip()
         doing = f"using {now['tool']}" if now.get("tool") else str(now.get("phase") or "starting")
         return (f"My cycle has been working for {max(0, time.time() - float(now.get('started') or time.time())) / 60:.0f} "
                 f"min{'' if beside(root) is not None else ' and waits while I reply'}. Goal: {goal or 'not chosen yet'}. Now: {doing}" + (f", step {now['step']}" if now.get("step") else "")
-                + ".")
+                + "." + _waiting(root))
     if not text:
         return f"ERROR: {action} needs text"
     if not leave(root, action, talk_id, text=text[:TELL_CHARS]):

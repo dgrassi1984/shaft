@@ -582,6 +582,7 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
         view.ready({"name": cfg.NAME, "model": cfg.LLM_MODEL, "journal_entries": len(state.journal_entries()),
                     "tools": len(toolbox.specs())})
         toolbox.reply_started = reply_started
+        toolbox.aloud, toolbox.works_beside = voice, voice and request.get("works_beside") is True
         asked = dialogue[-1]["content"]
         said_before = _words(dialogue)
         manner = _spoken_manner(request)
@@ -1032,7 +1033,8 @@ def answer_loop(cfg, state: State, client: Client, inp=None, held: dict | None =
         view._emit(type=REQUEST_DONE)
 
 
-QUEUE_SPEC = _spec("queue_for_next_cycle", "Queue unfinished conversation work for my next live cycle; sends no reply.",
+QUEUE_SPEC = _spec("queue_for_next_cycle", "Queue conversation work for a live cycle of mine; sends no reply. While we "
+                   "talk aloud it can start at once, beside the conversation.",
                    {"task": {"type": "string"}, "why": {"type": "string"}})
 PLAN_SPEC = _spec("plan_reply", "Set this reply's budget, counted from its start, within the configured ceilings.",
                   {"calls": {"type": "integer", "minimum": 1}, "seconds": {"type": "integer", "minimum": 1},
@@ -1101,6 +1103,7 @@ def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, 
             _atomic_write(
                 path, f"From: {cfg.NAME}\nTo: {cfg.NAME}\nKind: queued from conversation\n"
                 + (f"Conversation: {conv} — answer in it: send_message(conversation={conv})\n" if conv else "")
+                + ("Asked: aloud\n" if getattr(toolbox, "aloud", False) else "")
                 + f"Date: {when:%Y-%m-%d %H:%M}\n\n{task.strip()}\n\nWhy: {why.strip()}\n"
                 + ("Handle this in your next live cycle and answer the operator in that conversation: "
                    "read it first with read_thread (it may have moved on since), then send_message with "
@@ -1111,6 +1114,14 @@ def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, 
         except OSError as e:
             return f"ERROR: could not queue task: {e}"
         plan["queued"] = True
+        if getattr(toolbox, "aloud", False):
+            # He is talking with me and goes on: the work starts now, not at my next timed wake (#686).
+            if background.hand_over(toolbox.root, conv, path.name):
+                return (f"Queued in inbox/{path.name}. My cycle at work now takes it at its next step, before the rest of its "
+                        "own work; if it is about to end, the next one starts with it. The answer comes in this conversation.")
+            if getattr(toolbox, "works_beside", False):
+                return (f"Queued in inbox/{path.name}. A cycle starts on it as soon as this reply is over, while we go on "
+                        "talking. The answer comes in this conversation.")
         return (f"Queued in inbox/{path.name} for my next cycle"
                 + ("; its answer will come back in this conversation." if conv else "."))
 

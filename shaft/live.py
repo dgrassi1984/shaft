@@ -57,6 +57,7 @@ THREAD_SEND_RECEIPT = re.compile(
     r"(?: their reply, if any, will arrive in your inbox;)? message_file ([^\s;]+\.md)"
     r"(?:; thread_ids (web-[A-Za-z0-9]+(?: [A-Za-z0-9_-]+)*)(?=;|$))?")
 MAX_PREDICTIONS = 3
+TAKE_S = 300          # work asked for aloud is taken by a cycle that has this long left before it must wrap up
 # declare_intent's attention schema (PLAN-consciousness B3), and finish_cycle's promises (C2)
 ATTENTION = {"type": "array", "description": "optional, up to 4: where you expect to look this cycle — a source "
              "(web, memory, mail, calendar, drive, notes/…, shaft/…, operator or another instance = a message to them, "
@@ -744,7 +745,8 @@ def run(cfg, state: State, client: Client) -> str:
         system = opening(cfg, state, toolbox)
         inbox_shown, listed = inbox_view(inbox, cfg.INBOX_CHARS)
         seen = [m for m in inbox if m[0] in listed]   # what this cycle's prompt shows: its images, its slate
-        pausing.activity(keep=True, inbox=[m[0] for m in seen])      # a reply beside me leaves them to me
+        mine = [m[0] for m in seen]
+        pausing.activity(keep=True, inbox=mine)      # a reply beside me leaves them to me
         handoff, candidates = prompts.handoff(state.root, cfg), goal_slate(cfg, state, seen)
         if cfg.WORKSPACE != "off":   # its candidates read the history three times more
             ws, focus = front(cfg, state, inbox, system)
@@ -786,7 +788,32 @@ def run(cfg, state: State, client: Client) -> str:
         return cfg.MAX_STEPS_LIVE + (1 if record["confirm"] and not unlimited else 0)
 
     failure = None
-    notes = background.Notes(state.root, cfg.OPERATOR_NAME)   # what is said to me while I work
+    def take(name: str) -> str | None:
+        """Work the operator has just asked for aloud (#686) becomes this cycle's own, as if it had begun with it."""
+        left = agent.time_left()
+        if left is not None and left < agent.WRAP_UP_RESERVE_S + TAKE_S:
+            return None        # I would have to end before it is done: my next cycle begins with it
+        path = state.root / "inbox" / name
+        try:
+            text = None if "/" in name or path.is_symlink() else path.read_text()
+        except OSError:        # withdrawn meanwhile
+            return None
+        if text is None or not is_queued(name, text):
+            return None
+        pending[name], conversations[name] = text, conversation_id(dict(headers(text)[0]))
+        mine.append(name)
+        pausing.activity(keep=True, inbox=list(dict.fromkeys(mine)))     # a reply beside me leaves it to me from now on
+        return headers(text)[1]
+
+    def drop(name: str) -> bool:
+        if pending.pop(name, None) is None:
+            return False
+        conversations.pop(name, None)
+        mine[:] = [n for n in mine if n != name]
+        pausing.activity(keep=True, inbox=list(dict.fromkeys(mine)))
+        return True
+
+    notes = background.Notes(state.root, cfg.OPERATOR_NAME, take, drop)   # what is said to me while I work
     try:
         outcome = agent.run(client, messages, toolbox, max_tokens=cfg.MAX_TOKENS_STEP, purpose="live",
                             max_steps=max_steps, controls=controls,
