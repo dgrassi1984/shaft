@@ -1108,7 +1108,10 @@ def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, 
                 + ("Handle this in your next live cycle and answer the operator in that conversation: "
                    "read it first with read_thread (it may have moved on since), then send_message with "
                    f"conversation={conv}, written as its next turn as it stands now — rephrase, shorten, "
-                   "or send nothing if it was settled there.\n" if conv else
+                   "or send nothing if it was settled there.\n"
+                   + ("He asked for it aloud. If he is still talking with me there, he hears this message read out: begin "
+                      "with the result in one or two spoken sentences, and keep tables, code and long detail for a "
+                      "document.\n" if getattr(toolbox, "aloud", False) else "") if conv else
                    "Handle this in your next live cycle and report back to the operator.\n")
                 + "\n" + QUEUED_RULE + "\n")
         except OSError as e:
@@ -1118,10 +1121,11 @@ def _respond(client: Client, cfg, toolbox: Toolbox, messages: list[dict], view, 
             # He is talking with me and goes on: the work starts now, not at my next timed wake (#686).
             if background.hand_over(toolbox.root, conv, path.name):
                 return (f"Queued in inbox/{path.name}. My cycle at work now takes it at its next step, before the rest of its "
-                        "own work; if it is about to end, the next one starts with it. The answer comes in this conversation.")
+                        "own work; if it is about to end, the next one starts with it. The answer comes in this "
+                        "conversation, aloud if we are still talking.")
             if getattr(toolbox, "works_beside", False):
                 return (f"Queued in inbox/{path.name}. A cycle starts on it as soon as this reply is over, while we go on "
-                        "talking. The answer comes in this conversation.")
+                        "talking. The answer comes in this conversation, aloud if we are still talking.")
         return (f"Queued in inbox/{path.name} for my next cycle"
                 + ("; its answer will come back in this conversation." if conv else "."))
 
