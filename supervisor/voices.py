@@ -286,6 +286,8 @@ def _proposal(data, name, language, identifier, why):
 
 
 def propose(name: str, language: str, identifier: str, why: str) -> dict:
+    from . import action_ticket
+    action_ticket.check_hidden(why, "why", refused=Refused)
     with core.config_lock(core.SUP_DIR / "voices.json"):
         data = _read()
         row = _proposal(data, name, language, identifier, why)

@@ -255,6 +255,12 @@ def _item_line(row, universe, done):
     return " · ".join(parts)
 
 
+def details(row):
+    """What goes with a reminder besides its title, a line each: two of the same title differ here."""
+    return [f"{name}: {value}" for name, value in (("Due", row.get("due") and _due_text(row["due"])),
+                                                   ("Link", row.get("url")), ("Notes", row.get("notes"))) if value]
+
+
 def _sort_key(row):
     if row["completed"]:
         return (0, -_timestamp(row.get("completed_at")))

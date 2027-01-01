@@ -379,10 +379,10 @@ class BrokerTest(test_app_api.AppTest):
 
     def test_delete_waits_for_the_app_then_deletes_all_items_once(self):
         self.record_delete_cards()
-        self.fake.items.append(item("bcdefghi-2", "Tea"))
+        self.fake.items.append(item("bcdefghi-2", "Tea", notes="Green"))
         ident = self.propose_delete("Milk", "Tea")
         self.assertEqual(self.card["text"], "To delete from your Apple Reminders list **Shopping List**:"
-                                           "\n\n```\nMilk\n```\n\n```\nTea\n```\n\nDelete them?")
+                                           "\n\n```literal\nMilk\n```\n\n```literal\nTea\nNotes: Green\n```\n\nDelete them?")
         self.assertEqual(self.card["choices"], {"options": [{"label": "Delete", "detail": None},
                                                        {"label": "Don't delete", "detail": None}], "multiple": False})
         self.assertFalse(self.fake.writes)

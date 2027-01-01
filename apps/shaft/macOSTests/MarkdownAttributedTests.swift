@@ -248,6 +248,20 @@ struct MarkdownAttributedTests {
         #expect(render("```\nx = 1\n```").codeBlocks.first?.language == nil)
     }
 
+    /// Bug (2027-01-01): a long line of what the operator approves ran out of its block's side.
+    @Test func aLiteralBlockWrapsInsteadOfScrolling() throws {
+        let value = "https://example.net/" + String(repeating: "a", count: 400) + "?[x](https://example.org)"
+        let literal = render("```literal\n\(value)\n```"), code = render("```\n\(value)\n```")
+        #expect(literal.text.string == value)
+        #expect(literal.segments.map(\.wraps) == [true])
+        #expect(code.segments.map(\.wraps) == [false])
+        let placed = try #require(MarkdownAttributed.Measure(literal, after: nil).layout(width: 300).placed.first)
+        #expect(placed.content.width <= 300 - MarkdownAttributed.blockPadding * 2)
+        let scrolled = try #require(MarkdownAttributed.Measure(code, after: nil).layout(width: 300).placed.first)
+        #expect(scrolled.content.width > 300)
+        #expect(placed.frame.height > scrolled.frame.height)
+    }
+
     @Test func aDiffsRemovedLinesAreNotKeywords() {
         let rendered = render("```diff\n-old\n+new\n```")
         #expect(rendered.text.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor == MacColor.codeNumber)

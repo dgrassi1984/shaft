@@ -8,19 +8,18 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-import re
 from pathlib import PurePosixPath
 
-from . import outbox, pdfmarks, questions
+from . import action_ticket, outbox, pdfmarks, questions
 
 CHOICES = {"marks": "Write on it", "photo": "Take photo"}
 
 
 def card_text(want: dict) -> str:
     def escaped(key):
-        return re.sub(r"([\\`*_\[\]<>])", r"\\\1", want[key])
+        return action_ticket.plain(want[key])
 
-    note = escaped("note")
+    note = action_ticket.block(want["note"]) if want["note"] else ""
     if want["kind"] == "photo":
         return f"Please take a photo. {escaped('purpose')}" + (f"\n\n{note}" if note else "")
     name = escaped("name")
@@ -35,7 +34,9 @@ def propose(broker, path: str, purpose: str, note: str = "", pages: list | None 
         raise ValueError("purpose must be signature or notes")
     if not isinstance(path, str) or not path.strip() or not isinstance(note, str):
         raise ValueError("give one path in your folder and a text note")
-    if not path.isprintable():
+    action_ticket.check_hidden(path, "path")
+    action_ticket.check_hidden(note, "note")
+    if "\n" in path or "\t" in path:
         raise ValueError("path must be one line, with no control characters")   # it is quoted in the operator's answer
     path, note = PurePosixPath(path.strip()).as_posix(), " ".join(note.split())
     if len(note) > 300:
@@ -59,10 +60,12 @@ def propose(broker, path: str, purpose: str, note: str = "", pages: list | None 
 
 
 def propose_photo(broker, show: str, why: str = "") -> str:
-    if not isinstance(show, str) or not show.isprintable() or not show.strip() or len(show) > 120:
+    if not isinstance(show, str) or not show.strip() or len(show) > 120 or "\n" in show or "\t" in show:
         raise ValueError("show must be one printable line of 1–120 characters")
     if not isinstance(why, str) or len(why) > 300:
         raise ValueError("why must be text of at most 300 characters")
+    action_ticket.check_hidden(show, "purpose")
+    action_ticket.check_hidden(why, "note")
     broker._draft_route("ask_photo")
     show = show.strip()
     from . import web_chat

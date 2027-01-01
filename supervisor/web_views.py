@@ -3117,7 +3117,7 @@ def calendar_proposals_body(rows: list[dict], selected: str = "") -> Html:
                  was=h(' (was {old})', old=approval["was_when"]) if approval["was_when"] else "") if approval["when"] else ""
         details = join(h('<p class="wrap">{line}</p>', line=line)
                        for line in approval["changes"] + approval["warnings"])
-        people = ', '.join(approval["notified"]) or "none recorded"
+        people = calendar_proposals.told(approval)
         told = expiry = Html("")                   # a decided card says who was told, and no longer when it expires
         if approval["state"] == "pending":
             told = h('<p>Who would be told: {people}</p>', people=people)

@@ -22,7 +22,7 @@ import hashlib
 import re
 from dataclasses import dataclass, field
 
-from . import core, gdrive, google
+from . import action_ticket, core, gdrive, google
 
 API = "https://docs.googleapis.com/v1/documents"
 HOLE = "\ufffc"            # stands in a part's text for what is not plain text: an image, a chip, a suggestion
@@ -34,10 +34,8 @@ TRIES = 3                  # plans on a fresh copy when someone types between th
 MIME = gdrive.SEARCH_TYPES["doc"]
 _URL = re.compile(r"https://docs\.google\.com/document/(?:u/\d+/)?d/([A-Za-z0-9_-]{10,})(?:[/?#].*)?")
 # What must not reach a document unseen: controls, direction marks and zero-width characters do not show on the card
-# (the zero-width joiners stay: emoji and several scripts need them), and Google strips the private-use area.
+# and Google strips the private-use area.
 _HIDDEN = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\xad\u061c\u180e\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\uffff\ud800-\udfff\ue000-\uf8ff]")
-# Characters of the document itself that would show its words on the card in another order
-_TURNED = re.compile("[\u202a-\u202e\u2066-\u2069]")
 _WORD = re.compile(r"\w+|\s|[^\w\s]")
 
 
@@ -221,8 +219,10 @@ def check_edits(edits) -> list[dict]:
                           "beside it in new")
         if old == new:
             raise Refused(f"edit {n}: old and new are the same")
-        if bad := _HIDDEN.search(new):
-            raise Refused(f"edit {n}: new has a character that does not show (U+{ord(bad[0]):04X})")
+        bad = _HIDDEN.search(new)
+        c = bad[0] if bad else action_ticket.hidden(new)
+        if c:
+            raise Refused(f"edit {n}: new has a character that does not show (U+{ord(c):04X})")
         if HOLE in old:
             raise Refused(f"edit {n}: old covers something that is not plain text")
         out.append({"old": old, "new": new, "tab": e.get("tab", "").strip()})
@@ -334,9 +334,8 @@ def plan(doc: Doc, edits: list[dict]) -> tuple[list[dict], list[dict]]:
                     at = e
             after = (after + part.shown(at, end)).removesuffix("\n")     # an added blank paragraph stays in sight
             size += len(before) + len(after)
-            changes.append({"tab": part.title if doc.tabs > 1 else "",
-                            **{k: _TURNED.sub(lambda m: f"[U+{ord(m[0]):04X}]", v)
-                               for k, v in (("before", before), ("after", after))}})
+            changes.append({"tab": action_ticket.reveal(part.title) if doc.tabs > 1 else "",
+                            "before": action_ticket.reveal(before), "after": action_ticket.reveal(after)})
     if size > DIFF_MAX:
         raise Refused(f"the changed paragraphs are {size:,} characters, before and after; at most {DIFF_MAX:,} fit on "
                       "the operator's card: propose fewer changes at a time")

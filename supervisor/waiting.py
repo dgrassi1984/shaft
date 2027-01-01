@@ -36,7 +36,8 @@ def _approvals(names):
         if row["instance"] in names:
             proposal = calendar_proposals.view(row)
             yield _item("approval", row["id"], row["instance"], f'{proposal["headline"]}: {proposal["title"]}',
-                        detail=proposal["when"] or None, at=row["created_at"], until=row["expires_at"])
+                        detail=proposal["when"] or None, at=row["created_at"], until=row["expires_at"],
+                        text=calendar_proposals.whole(proposal))
 
 
 def _owned_chat(name, cid):
@@ -116,7 +117,7 @@ def _open_questions(names, history=None):
 
 
 def _questions(names, history):
-    from . import docs_card, file_card, outbox
+    from . import outbox
     now = _now().astimezone()
     latest_user: dict[tuple[str, str], datetime | None] = {}
     for row in _open_questions(names, history):
@@ -132,15 +133,13 @@ def _questions(names, history):
         text = row["text"].strip()
         if len(text) > 2000:
             text = text[:2000] + "…"
-        # The list can cut proposals and tickets. Open their full card to approve.
-        choices = row.get("choices")
-        request = file_card.of_message(name, row) if choices else None
-        if request and request["want"]["kind"] == "photo":
-            title = request["want"]["purpose"]
-        if choices and (request or docs_card.of_message(name, row) or outbox.ticket_of(name, row)):
-            choices = None
+        # Open the full draft card to approve.
+        draft = outbox.draft_of(name, row)
+        choices = None if draft else deepcopy(row.get("choices"))
+        if draft and draft["app"] == "file" and draft["want"]["kind"] == "photo":
+            title = draft["want"]["purpose"]
         yield _item("question", key, name, title, at=row["ts"], cid=cid, key=key,
-                    file=row["file"], choices=deepcopy(choices), text=text)
+                    file=row["file"], choices=choices, text=text)
 
 
 def _asks(name, data, history, question_files):

@@ -216,10 +216,43 @@ public struct WatchReplyPayload: Equatable, Sendable {
 
     /// `text` as the watch draws it: its Markdown's emphasis, links and code rendered, its block markup reduced to plain
     /// lines (a heading's `#`, a list's `-` as •, code fences and table rules dropped). A watch has no room for blocks.
+    /// What a fence holds stays as written: a link in it shows its address.
     public var screenText: AttributedString {
-        let lines = text.components(separatedBy: "\n").compactMap { line -> String? in
+        var out = AttributedString()
+        var first = true
+        var prose: [String] = []
+        var fence: (mark: Character, length: Int)?
+        func add(_ piece: AttributedString) {
+            if !first { out += AttributedString("\n") }
+            first = false
+            out += piece
+        }
+        func flush() {
+            if !prose.isEmpty { add(Self.inline(prose)) }
+            prose = []
+        }
+        for line in text.components(separatedBy: "\n") {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") { return nil }
+            let mark = trimmed.first
+            let length = trimmed.prefix { $0 == mark }.count
+            if let open = fence {
+                if mark == open.mark, length >= open.length, length == trimmed.count { fence = nil }
+                else { add(AttributedString(line)) }
+            } else if let mark, mark == "`" || mark == "~", length >= 3,
+                      mark == "~" || !trimmed.dropFirst(length).contains("`") {
+                flush()
+                fence = (mark, length)
+            } else {
+                prose.append(line)
+            }
+        }
+        flush()
+        return out
+    }
+
+    private static func inline(_ source: [String]) -> AttributedString {
+        let lines = source.compactMap { line -> String? in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("|"), trimmed.allSatisfy({ "|-: ".contains($0) }) { return nil }
             if let heading = trimmed.firstRange(of: /^#{1,6}\s+/) { return String(trimmed[heading.upperBound...]) }
             if let bullet = trimmed.firstRange(of: /^[-*+]\s+/) { return "• " + trimmed[bullet.upperBound...] }

@@ -886,7 +886,7 @@ enum MacDevDriver {
                 return log("no event \(parts[0])")
             }
             let actions = CalendarActions(store: calendar, instances: instances, openThread: { _ in }, openMeeting: { _ in },
-                                          joinAndRecord: { _ in }, recording: false)
+                                          joinAndRecord: { _ in }, recording: false, review: { _ in })
             let card = NSHostingView(rootView: WeekEntryPopover(entry: .event(event), actions: actions) {}
                 .environment(instances)
                 .background(Color(nsColor: .windowBackgroundColor)))

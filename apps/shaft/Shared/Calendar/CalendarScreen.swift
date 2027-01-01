@@ -73,6 +73,7 @@ private struct CalendarAgendaScreen: View {
     let openMeeting: (String) -> Void
     let joinAndRecord: (URL) async throws -> Void
     let recording: Bool
+    @Environment(AppModel.self) private var model
     @Environment(InstancesStore.self) private var instances
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -126,7 +127,8 @@ private struct CalendarAgendaScreen: View {
             openThread: openThread,
             openMeeting: openMeeting,
             joinAndRecord: joinAndRecord,
-            recording: recording
+            recording: recording,
+            review: { model.openApproval = $0 }
         )
     }
 
@@ -404,6 +406,9 @@ struct CalendarActions {
     let openMeeting: (String) -> Void
     let joinAndRecord: (URL) async throws -> Void
     let recording: Bool
+    /// Opens the proposal's card in Approvals. The calendar shows only its time and title, so it is approved there,
+    /// where who would be told and everything that changes are on screen.
+    let review: (String) -> Void
 
     func eventColor(_ hex: String?) -> Color {
         hex.flatMap { Color(hexRGB: $0) } ?? .brand
@@ -478,11 +483,10 @@ struct CalendarActions {
 
     @ViewBuilder
     func proposalMenu(_ proposal: CalendarProposal, onTrigger: (() -> Void)? = nil) -> some View {
-        Button("Approve", systemImage: "checkmark") {
+        Button("Review…", systemImage: "checkmark.seal") {
             onTrigger?()
-            decide(proposal, .approve)
+            review(proposal.id)
         }
-        .disabled(store.working)
         Button("Decline", systemImage: "xmark", role: .destructive) {
             onTrigger?()
             decide(proposal, .decline)
@@ -608,14 +612,17 @@ struct CalendarProposalContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.s4) {
-            Text(AgendaItem.proposal(proposal).timeLabel).font(.caption.monospacedDigit())
-            Text(proposal.headline).font(.subheadline.weight(.semibold)).foregroundStyle(Color.textPrimary)
-            Text(proposal.title)
-            Text("\(proposal.instance) · \(proposal.calendar)").font(.caption)
+            Group {
+                Text(AgendaItem.proposal(proposal).timeLabel).font(.caption.monospacedDigit())
+                Text(proposal.headline).font(.subheadline.weight(.semibold)).foregroundStyle(Color.textPrimary)
+                Text(proposal.title)
+                Text("\(proposal.instance) · \(proposal.calendar)").font(.caption)
+            }
+            .foregroundStyle(Color.textSecondary)
             HStack {
-                Button("Approve") {
+                Button("Review…") {
                     onTrigger?()
-                    actions.decide(proposal, .approve)
+                    actions.review(proposal.id)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(Color.brand)
@@ -627,7 +634,6 @@ struct CalendarProposalContent: View {
             }
             .disabled(actions.store.working)
         }
-        .foregroundStyle(Color.textSecondary)
     }
 }
 

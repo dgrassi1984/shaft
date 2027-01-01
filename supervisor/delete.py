@@ -75,6 +75,7 @@ def own_files(name: str) -> list[Path]:
              s / "web" / "work-groups" / f"{name}.json", s / "web" / "work-groups" / f"{name}.lock",
              s / "web" / "thread-pins" / f"{name}.json",
              s / "web" / "doc-autosaves" / f"{name}.json",
+             s / "web" / "doc-favorites" / f"{name}.json",
              s / "web" / "page-seen" / f"{name}.json",
              s / "actions" / f"{name}.jsonl", *(s / "drafts" / f"{name}{suffix}" for suffix in (".json", ".lock", ".cards.lock")),
              *allowances.files(name),
@@ -219,7 +220,7 @@ def _telegram_edits(name: str) -> list[Edit]:
 
 
 def shared_edits(name: str) -> list[Edit]:
-    from . import autonomy, battery, consult, jobs, reminders
+    from . import autonomy, battery, consult, display_names, jobs, reminders
     s = SUP_DIR
     mine = lambda v: v == name or (isinstance(v, str) and v.startswith(name + "@"))   # 'wisp@trial:t-…:0A' too
 
@@ -253,6 +254,13 @@ def shared_edits(name: str) -> list[Edit]:
             data["rev"] = int(data.get("rev") or 0) + 1
         return gone
 
+    def artifact_names(data):
+        names = data.get("names") if isinstance(data, dict) else None
+        if not isinstance(names, dict):
+            return None
+        gone = {k: names.pop(k) for k in [k for k in names if k.partition("/")[0] == name]}
+        return {"names": gone} if gone else None
+
     def reminder_rows(data):
         rows = data.get("reminders") if isinstance(data, dict) else None
         if not isinstance(rows, dict):
@@ -279,6 +287,7 @@ def shared_edits(name: str) -> list[Edit]:
              *_telegram_edits(name),
              Edit(s / "top_dismissed.json", _json(dismissed)),
              Edit(s / "web" / "artifact-pins.json", _json(pins), lambda: order._lock),
+             Edit(s / "web" / "artifact-names.json", _json(artifact_names), lambda: display_names._names_lock),
              # its reminders (reminders.py): a later instance of the same name never gets the deleted one's
              Edit(s / "reminders" / "reminders.json", _json(reminder_rows), reminders.store_lock),
              Edit(s / "cloud_usage.jsonl", _jsonl(lambda r: mine(r.get("instance")))),

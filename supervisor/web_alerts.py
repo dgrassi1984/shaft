@@ -50,18 +50,16 @@ def _cid_of_message(row: dict) -> str:
 def event(m: dict) -> dict:
     """What the notification shows: who, whether it asks, its first line; it opens the instance's From feed."""
     name, cid = m["from"], _cid_of_message(m)
-    from . import docs_card, file_card, outbox
+    from . import outbox
     from .web_md import first_line
     first = first_line(messages.text_without_attachments(m)) or "(a file)"   # the text, not its Markdown
-    out = {"title": f"{name} {'asks' if m.get('kind') == 'question' else 'says'}", "body": first[:160],
+    out = {"title": f"{name} {'asks' if m.get('kind') == 'question' else 'says'}", "body": first[:160] + ("…" if len(first) > 160 else ""),
             "url": f"/i/{name}/chat" if cid == "from" else f"/i/{name}/chat?id={cid}",
             "cid": cid, "tag": f"{name}-{m['file']}", "_receipt": {"file": m["file"]}}
     if m.get("time_sensitive") is True:
         out.update(title=f"Urgent from {name}", time_sensitive=True)
-    # Notifications show only the first line. Open the full card for mail, Docs and action tickets.
-    if m.get("kind") == "question" and m.get("choices") and not (outbox.mail_of(name, m) or docs_card.of_message(name, m)
-                                                                    or file_card.of_message(name, m)
-                                                                    or outbox.ticket_of(name, m)):
+    # Notifications show only the first line. Open a draft's full card to approve.
+    if m.get("kind") == "question" and m.get("choices") and not outbox.draft_of(name, m):
         out["question"] = {"file": m["file"], "cid": cid, "choices": m["choices"]}
     return out
 

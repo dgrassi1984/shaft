@@ -380,7 +380,7 @@ class CardTextTest(unittest.TestCase):
         ident = proposal.split()[1]
         args = b._draft_card.call_args.args
         self.assertEqual(args[1], "Command to run on **Example box** (example@box.example.com, port 22):"
-                                  "\n\n```\necho hi\n```\n\nWhy: To check\n\n**Allow for 7 days** runs exactly this without asking, at most 20 times. You can stop it in "
+                                  "\n\n```literal\necho hi\n```\n\nWhy: To check\n\n**Allow for 7 days** runs exactly this without asking, at most 20 times. You can stop it in "
                                   "Settings, Access, Allowed without asking.\n\nRun it?")
         self.assertEqual(args[2], {"options": [{"label": "Run"}, {"label": "Don't run"},
                                                {"label": "Allow for 7 days"}]})
@@ -406,7 +406,7 @@ class CardTest(SSHCase):
         ident = self.ask(f"echo x >> {self.far}/ran", note="to see")
         self.assertEqual(ssh.runs(NAME), [])
         text = self.cards[-1]["text"]
-        self.assertIn(f"```\necho x >> {self.far}/ran\n```", text)
+        self.assertIn(f"```literal\necho x >> {self.far}/ran\n```", text)
         self.assertIn("Why: to see", text)
         self.refused("ssh_approved", "not answered", id=ident)
         r = self.answer(0)
@@ -577,9 +577,9 @@ class CardTest(SSHCase):
                 self.refused("ssh_run", "does not show|long gap", host="Example box", command=command)
         self.refused("ssh_run", "too long for one card", host="Example box", command="cat", input="line\n" * 3000)
         self.ask("echo '```\n# not a heading'")
-        self.assertIn("````\necho '```\n# not a heading'\n````", self.cards[-1]["text"])
+        self.assertIn("````literal\necho '```\n# not a heading'\n````", self.cards[-1]["text"])
         self.ask("echo " + "a" * 200)
-        self.assertIn("scroll it to the end", self.cards[-1]["text"])
+        self.assertIn("Its longest line has 205 characters: check that you see it to the end.", self.cards[-1]["text"])
 
     def test_a_notification_or_a_cut_list_never_offers_run(self):
         self.add("ask")

@@ -448,6 +448,15 @@ class ActTest(ActCase):
         self.assertIn("one line", str(future.result()))
         self.assertIsNone(self.work(wait=0))
 
+    def test_windows_line_ends_are_typed_as_line_ends(self):
+        broker = self.broker()
+        tabs.remember("example", HANDLE, broker.talk_id, URL, opened=True)
+        future = self.begin(broker, action="type", text="one\r\ntwo")
+        request = self.work()
+        self.assertEqual(request["args"]["text"], "one\ntwo")
+        self.answer(request, {"facts": facts(url="https://other.example/"), "digest": "digest"})
+        self.assertFalse(future.result()["ok"])
+
     def test_no_message_no_action(self):
         broker = self.broker()
         tabs.remember("example", HANDLE, broker.talk_id, URL, opened=True)

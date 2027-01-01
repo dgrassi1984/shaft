@@ -475,9 +475,9 @@ class BrokerTest(CardCase):
         self.assertEqual(card["kind"], "question")
         self.assertEqual([o["label"] for o in card["choices"]["options"]], ["Apply", "Don't apply"])
         text = card["text"]
-        fence = re.search(r"(?m)^(`{3,})diff$", text)[1]
+        fence = re.search(r"(?m)^(`{3,})literal$", text)[1]
         _, diff, footer = text.split(fence)
-        self.assertTrue(diff.startswith("diff\n"))
+        self.assertTrue(diff.startswith("literal\n"))
         self.assertGreater(len(fence), max(len(run) for run in re.findall(r"`+", diff)))
         self.assertEqual(footer, "\n\nApply it to the document?")
         for line in ("- Opening ````` paragraph.", "+ Updated ````` paragraph.",

@@ -23,7 +23,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `apps/shaft/Shared/make_icons.py` | — | `main` |
 | `relay/test/two_servers.py` | — | `serve`, `stop`, `bodies`, `main` |
 | `supervisor/__main__.py` | — | `cmd_first_reply`, `cmd_new`, `cmd_delete`, `cmd_update`, `cmd_setup`, `cmd_status`, `cmd_listen`, `cmd_alerts`, `cmd_limits`, `cmd_jobs`, `cmd_tools`, `cmd_channel`, `cmd_urgent_alerts`, `cmd_orders`, `cmd_secret`, `cmd_share`, `cmd_google`, `cmd_mail`, `cmd_gdocs`, `cmd_gdrive`, `cmd_claude_notes`, `cmd_contacts`, `cmd_reminders`, `cmd_event_threads`, `cmd_wake_on_messages`, `cmd_plan_fallback`, `cmd_location`, `cmd_ask_first`, `cmd_allowances`, `cmd_remarkable`, `cmd_apple_reminders`, `cmd_printing`, `cmd_tabs`, `cmd_screen`, `cmd_shortcuts`, `cmd_ssh`, `cmd_gchat`, `cmd_messenger`, `cmd_calendar`, `run_many`, `cmd_mind`, `cmd_battery`, `cmd_memory_exam`, `cmd_night_replay`, `cmd_trial`, `cmd_feedback`, `cmd_ux`, `cmd_codex`, `cmd_grok`, `cmd_claude`, `cmd_antigravity`, `main` |
-| `supervisor/action_ticket.py` | — | `visible`, `block`, `plain`, `repeatable`, `choice`, `show`, `waiting`, `one_card`, `approve`, `cannot_allow`, `allow`, `decline`, `take_back`, `claim`, `said` |
+| `supervisor/action_ticket.py` | — | `hidden`, `map_hidden`, `reveal`, `lines`, `check_hidden`, `visible`, `block`, `plain`, `repeatable`, `choice`, `show`, `waiting`, `one_card`, `approve`, `cannot_allow`, `allow`, `decline`, `take_back`, `claim`, `said` |
 | `supervisor/actions.py` | — | `restart_lock`, `asks_first`, `set_asks_first`, `classify`, `status`, `ask_first_access`, `overreach`, `restore`, `refuse`, `begin`, `say`, `log_name`, `run_now`, `run_json`, `run_detached`, `busy_instances`, `service_guard`, `guard_reason`, `force_question`, `log_forced`, `cli_guard`, `trial_cost_estimate`, `aa_trial_question`, `battery_refusal`, `update_question` |
 | `supervisor/agycli.py` | `Channel` | `serves`, `models`, `home`, `child_env`, `logged_in`, `efforts` |
 | `supervisor/allowances.py` | — | `terms`, `store`, `files`, `create`, `take`, `stop`, `end_all`, `end_draft`, `keep_access`, `shown` |
@@ -32,7 +32,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/api.py` | `ReplyQueue`, `Waits`, `Timing`, `Conversations`, `Answered`, `Live`, `TalkHolds`, `VoiceSessions`, `Handler` | `allowed_logins`, `web_thread_of_talk`, `no_answer`, `serve`, `tailnet_problem`, `service_on`, `restart`, `json_verb`, `url`, `command` |
 | `supervisor/apns.py` | — | `configured`, `devices`, `widget_devices`, `register`, `register_widgets`, `unregister`, `unregister_widgets`, `status`, `provider_token`, `refresh_widgets` |
 | `supervisor/app_api.py` | `Refusal` | `error`, `fix_of`, `stamp`, `file_url`, `to_json`, `partial`, `device`, `route`, `quote_text`, `settle_files`, `answer_question`, `held`, `sse`, `page_seen_route`, `artifact_state`, `artifact_message`, `deck_data`, `deck_route`, `doc_export_route`, `doc_suggest_route`, `model_menu` |
-| `supervisor/apple_reminders.py` | — | `state`, `problem`, `allow`, `lists`, `items`, `add`, `edit`, `remove`, `new_list`, `normalize`, `one_line`, `list_label`, `find_list`, `allowed_ids`, `parse_due`, `fields`, `additions`, `duplicates`, `short_id`, `match_items`, `page_text`, `render`, `access`, `change_grant` |
+| `supervisor/apple_reminders.py` | — | `state`, `problem`, `allow`, `lists`, `items`, `add`, `edit`, `remove`, `new_list`, `normalize`, `one_line`, `list_label`, `find_list`, `allowed_ids`, `parse_due`, `fields`, `additions`, `duplicates`, `short_id`, `match_items`, `details`, `page_text`, `render`, `access`, `change_grant` |
 | `supervisor/archive.py` | `Refused`, `Missing`, `Unavailable`, `Busy` | `generation`, `forget_generation`, `may_drop`, `sync`, `settle`, `retire`, `add`, `keep_folder`, `folders`, `trash`, `purge`, `moved`, `listing`, `ids`, `count`, `lost`, `text`, `read`, `versions`, `version`, `backup_state`, `verify`, `backup`, `restore`, `backup_due`, `tick`, `command` |
 | `supervisor/artifacts.py` | `Refused`, `Missing`, `Invalid`, `KindChanged` | `slug`, `word_name`, `word_data`, `summary`, `delete`, `clean_title`, `rename`, `listing`, `snapshot`, `changed`, `page`, `create`, `create_word`, `state_revision`, `state`, `state_digest`, `widget`, `set_widget`, `set_state` |
 | `supervisor/attention.py` | — | `touches`, `terms`, `matches`, `score`, `section`, `report` |
@@ -46,7 +46,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/browser.py` | — | `version`, `profile`, `env`, `install`, `describe_install`, `describe`, `startup_note`, `sweep` |
 | `supervisor/browser_act.py` | — | `normalized`, `words`, `financial`, `consequential`, `host`, `origin`, `matches`, `decide`, `refused_text`, `outline_text`, `requested`, `card_text`, `remember_result`, `execute` |
 | `supervisor/calendar.py` | `NotVisible`, `SyncExpired` | `cal_hash`, `handle`, `calendars`, `resolve`, `grant_id`, `parse_when`, `window`, `start_key`, `all_day`, `span`, `events`, `event`, `series`, `sync_now`, `changes`, `by_operator`, `own_response`, `written_by`, `recurrence_text`, `render_row`, `render_event`, `write_times`, `direct_only` |
-| `supervisor/calendar_proposals.py` | `Missing` | `pending_rows`, `counts`, `proposal_url`, `approval_of`, `view`, `review_rows`, `create`, `listing`, `expire`, `decide`, `reject` |
+| `supervisor/calendar_proposals.py` | `Missing` | `pending_rows`, `counts`, `proposal_url`, `approval_of`, `view`, `review_rows`, `told`, `whole`, `create`, `listing`, `expire`, `decide`, `reject` |
 | `supervisor/calendar_view.py` | `Invalid`, `Gone` | `window`, `calendars`, `series_key`, `unescape_entities`, `listing`, `event`, `open_thread`, `mute` |
 | `supervisor/channel.py` | — | `preference`, `set_preference`, `talks`, `can_alert`, `route`, `describe` |
 | `supervisor/chatmodel.py` | `Refused` | `display_name`, `pick`, `key`, `env`, `shown`, `menu` |
@@ -165,7 +165,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/opsecrets.py` | — | `command` |
 | `supervisor/order.py` | `Refused`, `Missing` | `threads`, `hand_ordered`, `move_thread`, `sort_threads_by_update`, `thread_order_rev`, `set_thread_pin`, `instances`, `move_instance`, `pinned_threads`, `thread_pins_rev`, `instance_rev`, `sidebar`, `artifact_pins`, `pinned`, `pinned_docs`, `set_pin`, `set_doc_pin`, `forget_doc` |
 | `supervisor/orders.py` | `Missing` | `path`, `checks_path`, `copy_path`, `listing`, `clean`, `in_force`, `add`, `added`, `drop`, `recent_dropped`, `snapshot`, `line`, `copy_corrections`, `corrections`, `case`, `check`, `requested`, `request_case`, `log_check`, `refusal`, `shown`, `violations` |
-| `supervisor/outbox.py` | `Refused` | `store`, `new`, `get`, `of_card`, `files`, `pending_mail`, `mail_of`, `typed_of`, `ticket_of`, `browser_of`, `mail_registry`, `update`, `signed_text`, `edited_note`, `card_text`, `sendable`, `discard`, `send_gchat`, `whatsapp_link`, `whatsapp_note` |
+| `supervisor/outbox.py` | `Refused` | `store`, `new`, `get`, `of_card`, `files`, `pending_mail`, `mail_of`, `typed_of`, `draft_of`, `ticket_of`, `browser_of`, `mail_registry`, `update`, `signed_text`, `edited_note`, `card_text`, `sendable`, `discard`, `send_gchat`, `whatsapp_link`, `whatsapp_note` |
 | `supervisor/outcomes.py` | — | `records`, `draft_records`, `delivery_lines`, `record_text`, `lines`, `offer_lines` |
 | `supervisor/page_message.py` | — | `clean`, `block` |
 | `supervisor/page_places.py` | — | `follow`, `on_text` |
@@ -413,6 +413,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_limits.py` | `LimitsTest` | — |
 | `supervisor/tests/test_listen.py` | `FakeEngines`, `ListenTest`, `ListenRouteTest`, `LanguageRetryTest`, `EngineCacheTest`, `ProgressTest`, `ConversationTest`, `AttributionTest`, `HintsTest`, `CalendarTitleTest`, `ListenSetupTest`, `DecodingLoopTest` | `spoken`, `segment`, `caf_chunk`, `mac_ima4_caf` |
 | `supervisor/tests/test_listen_progress.py` | `ProgressETATest` | — |
+| `supervisor/tests/test_literal_cards.py` | `LiteralCardTest`, `DraftNotificationTest` | — |
 | `supervisor/tests/test_live_goal_choice.py` | `LiveGoalChoiceTest` | — |
 | `supervisor/tests/test_live_llm_failure_template.py` | `LiveModelFailureTest` | — |
 | `supervisor/tests/test_live_refresh_template.py` | `RefreshAfterPreparingTest` | — |

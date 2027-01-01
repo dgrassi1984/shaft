@@ -10,7 +10,8 @@ import Foundation
 // an accent changes nothing either.
 
 /// Markdown pieces of a reply in (as they stream), spoken sentences out. A sentence is returned only once it is
-/// complete; a fenced block or a table is held until it closes and then becomes its one announcement.
+/// complete; a fenced block or a table is held until it closes and then becomes its one announcement. A `literal` block,
+/// what an approval card asks about, is read out instead, unless it is too long to listen to.
 public struct SpeechChunker: SpeechChunking {
     private let language: VoiceLanguage
     /// Text received and not yet spoken or dropped.
@@ -25,6 +26,11 @@ public struct SpeechChunker: SpeechChunking {
     private var pendingPrefix = ""
     /// Inside a double quote opened in an earlier sentence of this paragraph.
     private var quoteOpen = false
+    /// Inside a literal block that is read out: how much of `buf` is still its text, and its closing line after that.
+    private var literal: (text: Int, close: Int)?
+    /// The most a literal block is read out, in characters: about a minute and a half of speech.
+    static let literalRead = 1200
+
     /// The markdown received that no sentence returned so far covers; its end is `buf`.
     private var unsaid: [Unicode.Scalar] = []
     public private(set) var sources: [String] = []
@@ -63,6 +69,7 @@ public struct SpeechChunker: SpeechChunking {
         mode = .paragraph
         pendingPrefix = ""
         quoteOpen = false
+        literal = nil
         return out
     }
 
@@ -87,6 +94,7 @@ public struct SpeechChunker: SpeechChunking {
 
     /// Does one unit of work on the front of `buf`. False: nothing more can be decided without more text.
     private mutating func step(final: Bool, out: inout [String]) -> Bool {
+        if let literal { return literalStep(literal, out: &out) }
         if buf.isEmpty { return false }
         if atLineStart { return blockStep(final: final, out: &out) }
         // Inside a line: spaces are skipped; a line break ends the line, whatever mode it was in.
@@ -112,6 +120,27 @@ public struct SpeechChunker: SpeechChunking {
         }
     }
 
+    /// Reads one line of a literal block, or one sentence of a long line.
+    private mutating func literalStep(_ block: (text: Int, close: Int), out: inout [String]) -> Bool {
+        guard block.text > 0 else {
+            buf.removeFirst(block.close)
+            literal = nil
+            startLine()
+            return true
+        }
+        var end = 0
+        while end < block.text, buf[end] != "\n" {
+            end += 1
+            if end < block.text, ".!?…".unicodeScalars.contains(buf[end - 1]), Self.isSpace(buf[end]) { break }
+        }
+        let text = SpokenText.literal(String(String.UnicodeScalarView(buf[..<end])), language: language)
+        let taken = min(end + 1, block.text)                // with the line break or the space
+        buf.removeFirst(taken)
+        literal = (block.text - taken, block.close)
+        if !text.isEmpty { out.append(text) }
+        return true
+    }
+
     private mutating func startLine() {
         atLineStart = true
         mode = .paragraph
@@ -122,7 +151,7 @@ public struct SpeechChunker: SpeechChunking {
         let text = SpokenText.sentence(raw, language: language)
         let prefix = pendingPrefix
         pendingPrefix = ""
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty, !SpokenText.isForTheEye(text) else { return }
         out.append(prefix.isEmpty ? text : prefix + " " + text)
     }
 
@@ -149,6 +178,7 @@ public struct SpeechChunker: SpeechChunking {
             return true
         case let .fence(mark, length, end):
             var p = end
+            var body = n                                    // where the block's text ends
             while true {
                 if p >= n {
                     guard final else { return false }
@@ -156,14 +186,23 @@ public struct SpeechChunker: SpeechChunking {
                 }
                 guard let newline = lineEnd(from: p) else {
                     guard final else { return false }
-                    if Self.closesFence(buf[p..<n], mark: mark, length: length) { p = n }
+                    if Self.closesFence(buf[p..<n], mark: mark, length: length) { body = p }
+                    p = n
                     break
                 }
-                if Self.closesFence(buf[p..<newline], mark: mark, length: length) { p = newline + 1; break }
+                if Self.closesFence(buf[p..<newline], mark: mark, length: length) { body = p; p = newline + 1; break }
                 p = newline + 1
             }
+            let opening = String(String.UnicodeScalarView(buf[0..<min(end, n)])).trimmingCharacters(in: .whitespacesAndNewlines)
+            let isLiteral = opening.unicodeScalars.dropFirst(length).elementsEqual(AgentMarkdown.literalBlock.unicodeScalars)
+            if isLiteral, body - end <= Self.literalRead {
+                literal = (max(0, body - end), min(p, n) - body)
+                buf.removeFirst(min(end, n))
+                quoteOpen = false
+                return true
+            }
             buf.removeFirst(min(p, n))
-            out.append(SpokenText.codeAnnouncement(language))
+            out.append(isLiteral ? SpokenText.longLiteralAnnouncement(language) : SpokenText.codeAnnouncement(language))
             return true
         case .table:
             var p = 0
@@ -523,6 +562,23 @@ public enum SpokenText {
         language == .en ? "There's some code in the chat." : "C'è del codice nella chat."
     }
 
+    static func longLiteralAnnouncement(_ language: VoiceLanguage) -> String {
+        language == .en ? "The text is too long to read out: it's on the card." : "Il testo è troppo lungo da leggere: è sulla scheda."
+    }
+
+    /// What a card adds under a literal block with a long line (the server's `action_ticket.block`), for a client that
+    /// does not wrap it: there is nothing to look at while listening.
+    static func isForTheEye(_ sentence: String) -> Bool {
+        sentence.wholeMatch(of: /Its longest line has [0-9]+ characters: check that you see it to the end\./) != nil
+    }
+
+    /// A piece of a literal block as text to read aloud: no Markdown in it, so a link's address is said beside its text.
+    static func literal(_ raw: String, language: VoiceLanguage) -> String {
+        let text = language == .it ? italianDates(raw) : raw
+        let spoken = tokens(text.replacingOccurrences(of: "](", with: "] ("), language, paths: false)
+        return spoken.contains(where: { $0.isLetter || $0.isNumber }) ? spoken : ""
+    }
+
     private static func codeWord(_ language: VoiceLanguage) -> String {
         language == .en ? "some code" : "del codice"
     }
@@ -829,14 +885,14 @@ public enum SpokenText {
 
     // MARK: Words: links and paths
 
-    private static func tokens(_ text: String, _ language: VoiceLanguage) -> String {
-        text.split(whereSeparator: { $0.isWhitespace }).map { convert(String($0), language) }.joined(separator: " ")
+    private static func tokens(_ text: String, _ language: VoiceLanguage, paths: Bool = true) -> String {
+        text.split(whereSeparator: { $0.isWhitespace }).map { convert(String($0), language, paths: paths) }.joined(separator: " ")
     }
 
     private static let leadMarks: Set<Character> = Set("(\"'“‘[{<")
     private static let trailMarks: Set<Character> = Set(".,;:!?)\"'”’]}>")
 
-    private static func convert(_ token: String, _ language: VoiceLanguage) -> String {
+    private static func convert(_ token: String, _ language: VoiceLanguage, paths: Bool) -> String {
         var core = Substring(token)
         var lead = ""
         var trail = ""
@@ -847,7 +903,7 @@ public enum SpokenText {
             || (lower.hasPrefix("www.") && lower.dropFirst(4).contains(".")) {
             return lead + linkPhrase(host(of: String(core)), language) + trail
         }
-        if let name = fileName(of: String(core)) { return lead + name + trail }
+        if paths, let name = fileName(of: String(core)) { return lead + name + trail }
         return token
     }
 
