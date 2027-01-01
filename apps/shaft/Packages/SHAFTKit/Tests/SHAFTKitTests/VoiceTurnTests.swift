@@ -379,6 +379,15 @@ struct VoiceTurnTests {
         #expect(turn.handle(tick(360)).contains(.state(.speaking)))
     }
 
+    /// Shortened too: choosing a limit while the close is being announced is a sign of life.
+    @Test func shorteningTheSilenceLimitCancelsTheClose() {
+        var turn = makeTurn(tuning: VoiceTuning(idleS: 300))
+        _ = turn.run(.start(at: 0), tick(1), tick(301), started(1, 302), .idleLimit(60, at: 303), finished(1, 304), tick(305))
+        #expect(turn.handle(tick(310)) == [])
+        #expect(turn.handle(tick(364.75)) == [])
+        #expect(turn.handle(tick(365)).contains(.state(.speaking)))
+    }
+
     @Test(arguments: [300, 0] as [TimeInterval])
     func raisingOrDisablingTheSilenceLimitCancelsTheClose(limit: TimeInterval) {
         var turn = makeTurn(tuning: VoiceTuning())
