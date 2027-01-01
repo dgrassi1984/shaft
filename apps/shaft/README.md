@@ -434,6 +434,9 @@ first (the working sound), one containing "slow" thinks 4.5 s in silence first (
 "long" gets a long answer (room for a barge-in), one containing "good night" a goodbye that closes the conversation,
 anything else a short one.
 
+In Talk's voice settings, **Close after silence** defaults to 1 minute. Choose 5, 10 or 20 minutes, or **Never** to
+keep the microphone on through silence.
+
 End stops the microphone and the voice at once. What you had just said is still your last turn: the transcriber writes
 down the rest of it, it is sent once, and the reply comes in writing in the same thread. A reply under way goes on at the
 server and is only written. Words said over the reply that nothing had settled yet are added to it and do not stop it;

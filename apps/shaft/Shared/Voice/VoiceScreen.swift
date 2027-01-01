@@ -51,13 +51,45 @@ final class VoiceScreenModel {
     private(set) var photoRequestChat: ChatStore?
     private var requestsFrom: Date?
     private var dismissedPhotoRequests: Set<String> = []
+    private var dismissedQuestions: Set<String> = []
 
     func followPhotoRequests(in chat: ChatStore) {
         guard photoRequestChat !== chat else { return }
         photoRequestChat = chat
         requestsFrom = TalkPhotoRequest.start(in: chat.feed)
         dismissedPhotoRequests.formUnion(TalkPhotoRequest.shown(in: chat.feed))
+        dismissedQuestions.formUnion(chat.feed.map { FeedRows.waitingQuestions($0).compactMap(\.file) } ?? [])
         session?.photoRequestChat = chat
+    }
+
+    /// The questions asked since Talk opened and still waiting for a tap, oldest first: shown on the iPhone's voice
+    /// screen, which covers the chat. Nothing said aloud answers one.
+    var questions: [SentItem] {
+        guard let chat = photoRequestChat, chat.confirmed, let startedAt else { return [] }
+        return chat.questionAnswers.open(in: chat.feed, since: requestsFrom ?? startedAt, except: dismissedQuestions)
+    }
+
+    /// Put aside here: it goes on waiting in the chat.
+    func dismissQuestion(_ question: SentItem) {
+        if let file = question.file { dismissedQuestions.insert(file) }
+    }
+
+    /// The chat's questions, settled or not, and those whose answer is being sent.
+    var settledQuestions: [String: Bool] {
+        photoRequestChat.map { $0.questionAnswers.settled(in: $0.feed) } ?? [:]
+    }
+
+    var questionsBeingAnswered: Set<String> {
+        Set(photoRequestChat?.questionAnswers.pending.filter(\.value.sending).keys.map { $0 } ?? [])
+    }
+
+    /// A card answered while Talk is open, by tap here or on another device: the reply it starts is spoken. In Main only
+    /// an answer from here starts one (`ChatStore.talking`); another device's waits for the next cycle.
+    func questionsSettled(from old: [String: Bool], to new: [String: Bool]) {
+        guard let chat = photoRequestChat else { return }
+        let settled = new.filter { $0.value && old[$0.key] == false }.keys
+        guard settled.contains(where: { chat.ref != .from || chat.questionAnswers.pending[$0]?.said != nil }) else { return }
+        session?.cardAnswered()
     }
 
     var photoRequests: [TalkPhotoRequest] {
@@ -105,6 +137,7 @@ final class VoiceScreenModel {
     /// Your turn is sent when you pause; off, only Send sends it. This device's setting, switched live from the car's
     /// bar, the iPhone's voice settings or the Mac's.
     private(set) var autoSend = VoicePreferences.tuning().autoSend
+    private var idleS = VoicePreferences.tuning().idleS
 
     /// The model that began and is not closed yet (weak: whoever shows it holds it).
 
@@ -263,6 +296,17 @@ final class VoiceScreenModel {
         session?.setAutoSend(on)
     }
 
+    /// The voice settings form changed the silence limit: the open conversation follows.
+    static func idleLimitChanged(_ limit: TimeInterval) {
+        openModel?.adoptIdleLimit(limit)
+    }
+
+    private func adoptIdleLimit(_ limit: TimeInterval) {
+        guard limit != idleS else { return }
+        idleS = limit
+        session?.setIdleLimit(limit)
+    }
+
     /// End, the screen closing, the chat changing, the instance's goodbye: the session ends for good. Your last words are
     /// sent, and the reply comes in the chat.
     func close(surface: UXSurface? = nil) async {
@@ -334,9 +378,11 @@ final class VoiceScreenModel {
             return
         }
         session = made
+        photoRequestChat?.talking = true
         made.shownInCar = inCar || shownInCar
-        made.onHangUp = { [weak self] in Task { await self?.close() } }     // a minute of silence, or its goodbye
+        made.onHangUp = { [weak self] in Task { await self?.close() } }
         made.setAutoSend(autoSend)                   // switched (in the car) while it started: the session follows
+        made.setIdleLimit(idleS)                     // settings may have changed while it started
         Self.current = self                          // it holds the audio: it is the conversation open now
         VoiceDebug.current = made
         phase = .running
@@ -364,6 +410,7 @@ final class VoiceScreenModel {
         if let stopping { await stopping.value; return }
         guard let ending = session else { return }
         session = nil
+        photoRequestChat?.talking = false
         let key = ObjectIdentifier(ending)
         Self.pendingSessions[key] = ending
         if VoiceDebug.current === ending { VoiceDebug.current = nil }
@@ -472,7 +519,7 @@ struct VoiceScreen: View {
     var body: some View {
         Group {
             switch style {
-            case .fullScreen: VoiceFullScreen(model: model, end: end)
+            case .fullScreen: VoiceFullScreen(model: model, chat: chat, end: end)
             case .panel: VoicePanel(model: model, end: end)
             }
         }
@@ -482,6 +529,8 @@ struct VoiceScreen: View {
             model.followPhotoRequests(in: chat)
             model.begin()
         }
+        .onChange(of: model.questionsBeingAnswered.isEmpty) { _, none in model.session?.cardSending(!none) }
+        .onChange(of: model.settledQuestions) { old, new in model.questionsSettled(from: old, to: new) }
         // Ended elsewhere (End in CarPlay): the screen goes too.
         .onChange(of: model.closed) { _, closed in if closed { close() } }
         // The screen gone (closed, the chat changed, an earlier chat opened over it): the session ends, unless CarPlay
@@ -505,10 +554,61 @@ struct VoiceScreen: View {
     }
 }
 
+/// A question waiting for a tap, over the conversation that goes on: the chat's own card, whole. Two plain choices, as an
+/// approval has, are two buttons, with Other… for the rest of the card; any other question is answered as in the chat.
+private struct VoiceQuestionCard: View {
+    let question: SentItem
+    let chat: ChatStore
+    var dismiss: () -> Void
+    @State private var whole = false
+
+    private var twoChoices: [String]? {
+        guard !whole, let choices = question.choices, !choices.multiple, choices.options.count == 2,
+              choices.options.allSatisfy({ $0.detail == nil }),
+              let file = question.file, chat.questionAnswers.pending[file] == nil else { return nil }
+        return choices.options.map(\.label)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Design.Space.s12) {
+            MessageMarkdown(source: question.text)
+            if let labels = twoChoices {
+                FlowLayout(spacing: Design.Space.s12) {
+                    Button { answer(0) } label: { Text(verbatim: labels[0]) }
+                        .buttonStyle(CompactAccentButton())
+                    Button { answer(1) } label: { Text(verbatim: labels[1]) }
+                        .buttonStyle(.bordered)
+                    Button("Other…") { whole = true }
+                        .buttonStyle(.bordered)
+                }
+            } else if let choices = question.choices {
+                QuestionCard(message: question, choices: choices)
+            }
+            Button(action: dismiss) { Text("Not now", tableName: "PDFMarks") }
+                .buttonStyle(.plain)
+                .font(.callout)
+                .foregroundStyle(Color.textSecondary)
+                .frame(minHeight: 44)
+        }
+        .padding(Design.Space.s12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.brand.opacity(0.06), in: RoundedRectangle(cornerRadius: Design.Radius.card, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("voice-question")
+    }
+
+    /// A second tap does nothing: the first one's request is kept, and the server takes one answer.
+    private func answer(_ choice: Int) {
+        guard let file = question.file else { return }
+        Task { await chat.answerQuestion(file: file, picked: [choice], other: nil) }
+    }
+}
+
 /// The iPhone's and iPad's voice screen: the instance, EN/IT and the settings at the top; the state large in the
 /// middle with the words under it; Mute and End at the thumb.
 private struct VoiceFullScreen: View {
     let model: VoiceScreenModel
+    let chat: ChatStore
     var end: () -> Void
     @State private var showingTuning = false
     #if os(iOS)
@@ -532,10 +632,16 @@ private struct VoiceFullScreen: View {
                         .padding(.horizontal, Design.Space.gutter)
                 case .running:
                     if let session = model.session {
+                        let question = model.questions.first
                         ScrollView {
                             VStack(spacing: Design.Space.s24) {
                                 VoiceStateHeading(state: session.state, muted: session.muted, instance: model.instance,
-                                                  size: .large)
+                                                  size: question == nil ? .large : .compact)
+                                if let question {
+                                    VoiceQuestionCard(question: question, chat: chat,
+                                                      dismiss: { model.dismissQuestion(question) })
+                                        .id(question.key)
+                                }
                                 VoiceLines(session: session, instance: model.instance, size: .large)
                                 VoiceDelay(latency: session.latency)
                                 #if os(iOS)

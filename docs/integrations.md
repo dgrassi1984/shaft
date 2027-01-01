@@ -1018,6 +1018,11 @@ These tools use the normal broker call budget and tool switches. Use `shaft tool
 and refuse one from the next run or conversation. Use `on` to restore it. Trials record simulated proposals
 and setting changes without changing the store.
 
+### Talk
+
+In Talk's voice settings, **Close after silence** takes effect immediately on iPhone, iPad, Mac and CarPlay.
+Choose 1 minute (the default), 5, 10 or 20 minutes, or **Never** to keep listening until the operator taps End or says goodbye.
+
 ### Voices from the server
 
 On the Apple Silicon Mac that runs SHAFT, run `shaft speech on` to install Pocket's Italian and English models

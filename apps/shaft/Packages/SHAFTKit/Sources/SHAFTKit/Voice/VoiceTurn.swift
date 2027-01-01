@@ -60,6 +60,8 @@ public struct VoiceTurn: Sendable {
     public private(set) var muted = false
     /// A pause ends your turn (`VoiceTuning.autoSend`); off, only Send does.
     public private(set) var autoSend: Bool
+    /// The silence limit (`VoiceTuning.idleS`), as last set for this session.
+    public private(set) var idleS: TimeInterval
 
     private let tuning: VoiceTuning
     private let language: VoiceLanguage
@@ -148,6 +150,14 @@ public struct VoiceTurn: Sendable {
     private var goodbye = false
     /// Since when it was heard whole, with nothing else going on.
     private var goodbyeHeardAt: TimeInterval?
+    /// A reply nobody asked for aloud is on its way (`.replyExpected`): the next one to begin.
+    private var expecting = false
+    private var cardSending = false
+    /// Results that wait for a silence to be said, oldest first, and every one ever given (`.arrived`).
+    private var arrivals: [(id: String, text: String)] = []
+    private var arrived: Set<String> = []
+    /// Since when only a voice with no words keeps them waiting.
+    private var arrivalsDueAt: TimeInterval?
     private var sentAt: TimeInterval?
     /// When your last word of the turn sent ended, as the microphone heard it.
     private var lastWordAt: TimeInterval?
@@ -167,6 +177,7 @@ public struct VoiceTurn: Sendable {
                 chunker: @escaping @Sendable () -> any SpeechChunking) {
         self.tuning = tuning
         autoSend = tuning.autoSend
+        idleS = tuning.idleS
         self.language = language
         self.instanceName = instanceName
         self.makeChunker = chunker
@@ -324,6 +335,7 @@ public struct VoiceTurn: Sendable {
             speakWhatRests(at: at)
             syncWorking(at: at)
             fillIfQuiet(at: at)
+            speakArrivals(at: at)
             closeAfterGoodbye(at: at)
             hangUpIfSilent(at: at)
         case .sendAnswered(let said, _):
@@ -417,6 +429,21 @@ public struct VoiceTurn: Sendable {
             startAdding(at: at)
         case .autoSend(let on, _):
             autoSend = on              // the next tick ends a turn already paused long enough
+        case .replyExpected(let at):
+            lastAt = max(lastAt, at)
+            expecting = true
+        case .cardSending(let on, _):
+            cardSending = on
+            silentSince = nil                    // you just did something: the silence is counted again
+            closing = false
+            goodbye = false
+        case .arrived(let id, let text, _):
+            arrive(id, text)
+        case .idleLimit(let limit, _):
+            guard limit != idleS else { return }
+            closing = false                      // choosing it is a sign of life
+            idleS = limit
+            silentSince = nil
         case .replyStopped(let id, let at):
             doneReplies.insert(id)
             if reply.id == id, reply.running {
@@ -976,6 +1003,7 @@ public struct VoiceTurn: Sendable {
         heard = Heard()
         guard visible, !text.isEmpty || allowEmpty else { return }       // a noise or echo while it replied: not sent
         photoTakenAt = nil
+        expecting = false                      // the reply that begins now answers you too
         said = saidTurn
         let added = adding
         speechEndedAt = nil
@@ -1048,6 +1076,10 @@ public struct VoiceTurn: Sendable {
         /// Stopped by you, or left after a failure: none of it is spoken.
         var dropped = false
         var ended = false
+        /// Nobody asked for it aloud (`.replyExpected`): what begins while you talk is held, not dropped.
+        var outside = false
+        /// The last step that ended was not spoken, because you were talking.
+        var missedStep = false
         var tools = 0
         var tool: String?
         var toolStartedAt: TimeInterval = 0
@@ -1063,6 +1095,10 @@ public struct VoiceTurn: Sendable {
     private mutating func stream(_ event: ChatStreamEvent, at: TimeInterval) {
         if event.reply != reply.id {
             guard !doneReplies.contains(event.reply) else { return }
+            // Given as a result before its stream came: still to be said, the stream says it; said already, not again.
+            if let waiting = arrivals.firstIndex(where: { $0.id == event.reply }) {
+                arrivals.remove(at: waiting)
+            } else if arrived.contains(event.reply) { return }
             newReply(event.reply, at: at)
         }
         guard reply.running else { return }
@@ -1087,7 +1123,8 @@ public struct VoiceTurn: Sendable {
             speakReply(chunker.feed(body), chunker.sources)
         case .stepEnd:
             reply.waiting = false
-            if talkingOver || reply.dropStep {
+            reply.missedStep = talkingOver || reply.dropStep
+            if reply.missedStep {
                 reply.dropStep = false
             } else {
                 finishStep()
@@ -1120,6 +1157,10 @@ public struct VoiceTurn: Sendable {
             quietAll()
             syncWorking(at: at)
             // A stream with no drafts (a typed-only reply) is still spoken, from the answer the chat keeps.
+            if reply.outside, reply.drafts ? reply.missedStep : talkingOver {
+                arrive(event.reply, event.aloud ?? event.text ?? "", own: true)
+                return
+            }
             guard !reply.drafts, !talkingOver else { return }
             var fresh = makeChunker()
             var prefix = SpokenDeliveryPrefix()
@@ -1145,6 +1186,8 @@ public struct VoiceTurn: Sendable {
             additionOpen = false
         }
         reply = Reply(id: id)
+        reply.outside = expecting
+        expecting = false
         goodbye = false
         resetChunker()
         if dropUnseen {
@@ -1223,13 +1266,42 @@ public struct VoiceTurn: Sendable {
         speakReply(chunker.finish(), chunker.sources)
     }
 
-    /// With nobody talking for this long the conversation is closed, after saying so: while it is open the instance's
-    /// cycles wait for it.
-    public static let silenceS: TimeInterval = 60
-    /// And this long after saying so, to be told otherwise.
+    /// `own`: the reply being followed, which could not be said while you talked.
+    private mutating func arrive(_ id: String, _ text: String, own: Bool = false) {
+        guard own || id != reply.id && !doneReplies.contains(id), arrived.insert(id).inserted else { return }
+        arrivals.append((id, text))
+    }
+
+    /// What arrived is said once nobody talks and no reply is open: one at a time, so you can talk between two. It
+    /// was not asked for just now, so it waits for a voice whose words are still to come; not for a noise that goes on.
+    private mutating func speakArrivals(at: TimeInterval) {
+        guard !arrivals.isEmpty, state == .listening, heard.isEmpty, doubt == nil, photoTakenAt == nil, !replyOpen,
+              queued.isEmpty else {
+            arrivalsDueAt = nil
+            return
+        }
+        let since = arrivalsDueAt ?? at
+        arrivalsDueAt = since
+        if !muted, let voicedUntil, at - voicedUntil < Self.wordsLateS, at - since < Self.goodbyeLongestS { return }
+        arrivalsDueAt = nil
+        let next = arrivals.removeFirst()
+        var fresh = makeChunker(), prefix = SpokenDeliveryPrefix()
+        var sentences = fresh.feed(prefix.feed(next.text, final: true)), sources = fresh.sources
+        sentences += fresh.finish()
+        sources += fresh.sources
+        speakReply(sentences, sources, of: next.id)
+        guard !queued.isEmpty else { return }              // nothing in it to say
+        goodbye = false
+        latencyFrom = nil                                  // it answers no turn
+        setState(.speaking)
+    }
+
+    /// After announcing a close for silence, this long to say something before it closes.
     static let hangUpS: TimeInterval = 4
 
     private mutating func hangUpIfSilent(at: TimeInterval) {
+        guard !cardSending else { return }
+        guard idleS > 0 else { silentSince = nil; return }
         guard state == .listening, heard.isEmpty, !replyOpen, queued.isEmpty else {
             // What says it is closing is not a sign of life; your words over it are.
             if state != .speaking || replyOpen || !heard.isEmpty { silentSince = nil; closing = false }
@@ -1238,11 +1310,14 @@ public struct VoiceTurn: Sendable {
         guard let since = silentSince else { silentSince = at; return }
         if closing {
             if at - since >= Self.hangUpS { closing = false; silentSince = nil; out.append(.hangUp) }
-        } else if at - since >= Self.silenceS {
+        } else if at - since >= idleS {
             closing = true
             silentSince = nil                    // counted again once it has been said
-            speak([language == .en ? "I have not heard anything for a minute, so I am closing the conversation."
-                                   : "Non sento niente da un minuto, quindi chiudo la conversazione."], status: true)
+            let minutes = (idleS / 60).formatted(.number.locale(Locale(identifier: language.localeIdentifier)))
+            let duration = idleS == 60 ? (language == .en ? "a minute" : "un minuto")
+                                       : (language == .en ? "\(minutes) minutes" : "\(minutes) minuti")
+            speak([language == .en ? "I have not heard anything for \(duration), so I am closing the conversation."
+                                   : "Non sento niente da \(duration), quindi chiudo la conversazione."], status: true)
             setState(.speaking)
         }
     }
@@ -1256,7 +1331,7 @@ public struct VoiceTurn: Sendable {
     var isGoodbye: Bool { goodbye }
 
     private mutating func closeAfterGoodbye(at: TimeInterval) {
-        guard goodbye, state == .listening, heard.isEmpty, !replyOpen, queued.isEmpty else {
+        guard goodbye, !cardSending, state == .listening, heard.isEmpty, !replyOpen, queued.isEmpty else {
             goodbyeHeardAt = nil
             return
         }
@@ -1420,12 +1495,12 @@ public struct VoiceTurn: Sendable {
     }
 
     /// Sentences of the reply, each with the markdown it was made of (a chunker that does not keep it: the sentence).
-    private mutating func speakReply(_ sentences: [String], _ sources: [String]) {
+    private mutating func speakReply(_ sentences: [String], _ sources: [String], of arrival: String? = nil) {
         for (index, sentence) in sentences.enumerated() {
             let id = nextId
             speak([sentence], status: false)
-            guard nextId > id, let reply = reply.id else { continue }
-            spoken.queued(id: id, reply: reply, step: self.reply.step,
+            guard nextId > id, let reply = arrival ?? reply.id else { continue }
+            spoken.queued(id: id, reply: reply, step: arrival == nil ? self.reply.step : 0,
                           source: sources.count == sentences.count ? sources[index] : sentence + " ")
         }
     }
@@ -1443,6 +1518,7 @@ public struct VoiceTurn: Sendable {
             return
         }
         guard new != state else { return }
+        if new == .listening { silentSince = nil }
         state = new
         out.append(.state(new))
     }

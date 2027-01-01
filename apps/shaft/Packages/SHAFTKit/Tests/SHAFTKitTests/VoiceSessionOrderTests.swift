@@ -26,6 +26,7 @@ private final class PushedTranscriber: RecoverableTranscriptSource, @unchecked S
     }
 
     var captureCalls: [String] { lock.withLock { calls } }
+    var capturing: Bool { lock.withLock { onResult != nil } }
 
     func start(language: VoiceLanguage, onResult: @escaping @Sendable (TranscriptEvent) -> Void) async throws {
         try await start(language: language, onFailure: { _ in }, onResult: onResult)
@@ -481,6 +482,19 @@ struct VoiceSessionOrderTests {
         await session.end()
         await session.waitUntilClosed()
         #expect(server.requests.filter { $0.path.hasSuffix("/send") }.count == (send ? 1 : 0))
+    }
+
+    @Test func endStopsCaptureWithNoSilenceLimit() async throws {
+        let server = StubServer { _ in .json(404, "{}") }
+        let source = PushedTranscriber()
+        let session = closingSession(server, source)
+        try await session.start()
+        #expect(source.capturing)
+        session.setIdleLimit(0)
+        await session.end()
+        await session.waitUntilClosed()
+        #expect(!source.capturing)
+        #expect(session.state == .ended)
     }
 
     /// A language switch closes the session too, but it is no End: half a sentence is kept, not sent.
@@ -1061,6 +1075,30 @@ struct VoiceSessionOrderTests {
         #expect(!bodies[0].contains("photo bytes"))
         #expect(bodies[1].contains("photo bytes"))
         #expect(!server.requests.contains { $0.path.hasSuffix("/stop") })
+    }
+
+    /// #689: the card answered by tap starts a reply the session did not send for. It is followed and said, once.
+    @Test func aCardAnsweredByTapIsSpokenOnce() async throws {
+        let server = StubServer { request in
+            request.path.hasSuffix("/stream") ? events("aaaaaaaaaaaaaaaa", "It is in the cart.") : .json(404, "{}")
+        }
+        let speech = LoggedSpeech()
+        let session = VoiceSession(client: server.client, instance: "example", instanceName: "Example", language: .en,
+                                   transcriber: PushedTranscriber(), speech: speech, sounds: NoSounds())
+        try await session.start()
+        defer { Task { await session.end() } }
+        session.cardSending(true)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!server.requests.contains { $0.path.hasSuffix("/stream") })
+        session.cardSending(false)
+        session.cardAnswered()
+        try await waitFor("the result") { speech.said == ["It is in the cart."] }
+        session.deliver(id: "aaaaaaaaaaaaaaaa", text: "It is in the cart.")
+        session.deliver(id: "other", text: "The battery fits.")
+        try await waitFor("the other result") { speech.said.count == 2 }
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(speech.said == ["It is in the cart.", "The battery fits."])
+        #expect(!server.requests.contains { $0.path.hasSuffix("/send") || $0.path.hasSuffix("/stop") })
     }
 
     @Test func mutingRightAfterSpeakingSendsTheFlushedFinal() async throws {

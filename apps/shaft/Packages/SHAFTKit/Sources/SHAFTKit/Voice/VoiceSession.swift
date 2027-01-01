@@ -421,6 +421,35 @@ public final class VoiceSession {
         post.yield(.autoSend(on, at: VoiceClock.now()))
     }
 
+    /// The answer to a card is being sent (true), or that is over (false): Talk does not close by itself meanwhile.
+    public func cardSending(_ on: Bool) {
+        guard !ended, !ending else { return }
+        post.yield(.cardSending(on, at: VoiceClock.now()))
+    }
+
+    /// The server has taken the answer to a card of this conversation, given by tap here or on another device: the reply
+    /// it started is followed and spoken. Not for an answer left for the next cycle, which starts none.
+    public func cardAnswered() {
+        guard !ended, !ending else { return }
+        post.yield(.replyExpected(at: VoiceClock.now()))
+        // As with what you add (Add): the running reply may take it, or another begins after it.
+        interjected = true
+        if follow == nil { followReply(fresh: false) }
+    }
+
+    /// A result for this conversation that came outside the replies followed here, such as a cycle's: said once, in
+    /// the next silence, never over anyone. `id`: the reply's or the message's. After End nothing of it is said.
+    public func deliver(id: String, text: String) {
+        guard !ended, !ending else { return }
+        post.yield(.arrived(id: id, text: text, at: VoiceClock.now()))
+    }
+
+    /// Start a fresh silence interval with this limit. Zero keeps Talk open through silence.
+    public func setIdleLimit(_ limit: TimeInterval) {
+        guard !ended else { return }
+        post.yield(.idleLimit(limit, at: VoiceClock.now()))
+    }
+
     private func startCapture() async throws {
         captureGeneration += 1
         let mine = captureGeneration
@@ -642,7 +671,7 @@ public final class VoiceSession {
                     apply(turn.handle(.transcript(event), endpointing: false))
                 case .speechFinished: apply(turn.handle(input, endpointing: false))
                 case .notice(let line): closingNotices.append(line)
-                case .start, .autoSend: apply(turn.handle(input))
+                case .start, .autoSend, .idleLimit: apply(turn.handle(input))
                 case .submit: sendAtEnd = true             // with the words still being written down
                 default: break
                 }

@@ -498,6 +498,46 @@ class ActTest(ActCase):
             deliver.assert_called_once()
             self.assertIsNone(self.work(wait=0))
 
+    def test_answer_in_talk_gets_a_spoken_reply(self):
+        """#689: a card answered on the voice screen: the reply is written to be heard, in the same conversation."""
+        draft = self.ask()
+        question = {"file": "card.md", "from": "example", "to": "operator", "kind": "question",
+                    "text": draft["text"], "choices": {"options": [{"label": "Do it"}, {"label": "Don't"}], "multiple": False}}
+        chat = {"id": "web-example", "instance": "example", "state": "open", "turns": []}
+        with mock.patch.object(messages, "history", return_value=[question]), \
+                mock.patch.object(messages, "_unread", return_value={"card.md"}), \
+                mock.patch.object(messages, "_archive"), mock.patch.object(web_chat, "load", return_value=chat), \
+                mock.patch.object(web_chat, "send", return_value=(chat, "sent")) as send, \
+                mock.patch.object(reply_links, "record"), mock.patch.object(apns, "refresh_widgets"):
+            answer = {"cid": "web-example", "file": "card.md", "picked": [1], "mid": "tap-one"}
+            with self.assertRaises(app_api.Refusal):
+                app_api._answer_question("example", "operator", answer | {"voice": "yes"}, client="one")
+            app_api._answer_question("example", "operator", answer | {"voice": True}, client="one")
+            app_api._answer_question("example", "operator", answer | {"voice": True, "picked": [0], "mid": "tap-two"},
+                                     client="one")
+            send.assert_called_once()
+            self.assertIs(send.call_args.kwargs["voice"], True)
+            self.assertEqual(send.call_args.kwargs["cid"], "web-example")
+            self.assertIn("Nothing done", send.call_args.args[2])
+        self.assertIsNone(self.work(wait=0))
+
+    def test_answer_in_talk_from_main_gets_a_reply_now(self):
+        """#689: in Main an answer waited for the next cycle, so Talk had nothing to say after the tap."""
+        question = {"file": "card.md", "from": "example", "to": "operator", "kind": "question", "text": "Which?",
+                    "choices": {"options": [{"label": "A"}, {"label": "B"}], "multiple": False}}
+        for voice in (True, False):
+            with self.subTest(voice=voice), mock.patch.object(messages, "history", return_value=[question]), \
+                    mock.patch.object(messages, "_unread", return_value={"card.md"}), \
+                    mock.patch.object(messages, "_archive"), \
+                    mock.patch.object(app_api, "_finish_answer", side_effect=lambda *a, **k: {"said": a[4]}), \
+                    mock.patch("supervisor.questions.answers", return_value={}), \
+                    mock.patch("supervisor.questions.save_answers"), \
+                    mock.patch.object(web_chat, "send", return_value=({}, "sent")) as send, \
+                    mock.patch.object(web_chat, "background", return_value=(None, "queued")) as later:
+                app_api._answer_question("example", "operator", {"cid": "from", "file": "card.md", "picked": [0],
+                                                                 "mid": "tap", "voice": voice}, client="one")
+                self.assertEqual((send.call_count, later.call_count), (1, 0) if voice else (0, 1))
+
     def test_equal_pending_action_reuses_card(self):
         broker = self.broker()
         tabs.remember("example", HANDLE, broker.talk_id, URL, opened=True)
