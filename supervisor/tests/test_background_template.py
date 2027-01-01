@@ -25,6 +25,10 @@ from supervisor.tests.fakellm import FakeLLM                        # noqa: E402
 
 class BackgroundCase(unittest.TestCase):
     def setUp(self):
+        self.assertFalse(
+            pausing._state["cycle"],
+            "an earlier test left this process marked as the cycle: its cleanup must reset pausing._state",
+        )
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="shaft-bg-"))).resolve()
         for folder in (".tmp", "self", "memory", "inbox", "notes/docs"):
             (self.root / folder).mkdir(parents=True)

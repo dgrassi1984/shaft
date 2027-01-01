@@ -64,7 +64,9 @@ class AgentSideTest(unittest.TestCase):
         (root / ".tmp").mkdir()
         old = signal.getsignal(signal.SIGUSR1)
         self.addCleanup(signal.signal, signal.SIGUSR1, old)
-        self.addCleanup(pausing._state.update, {"installed": False, "requested": False, "in_call": False})
+        self.addCleanup(
+            pausing._state.update, {"installed": False, "requested": False, "in_call": False, "cycle": False}
+        )
         with mock.patch.dict(os.environ, {"SHAFT_ROOT": str(root)}):
             pausing.install()
 
@@ -443,7 +445,9 @@ class LivelyChatTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, root, True)
         old = signal.getsignal(signal.SIGUSR1)
         self.addCleanup(signal.signal, signal.SIGUSR1, old)
-        self.addCleanup(pausing._state.update, {"installed": False, "requested": False, "in_call": False})
+        self.addCleanup(
+            pausing._state.update, {"installed": False, "requested": False, "in_call": False, "cycle": False}
+        )
         sent = []
         with mock.patch.dict(os.environ, {"SHAFT_ROOT": str(root)}):
             pausing.install(refreshes=True)
@@ -485,7 +489,9 @@ class LivelyChatTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, root, True)
         old = signal.getsignal(signal.SIGUSR1)
         self.addCleanup(signal.signal, signal.SIGUSR1, old)
-        self.addCleanup(pausing._state.update, {"installed": False, "requested": False, "in_call": False})
+        self.addCleanup(
+            pausing._state.update, {"installed": False, "requested": False, "in_call": False, "cycle": False}
+        )
         marker = root / ".tmp" / f"pausable-{os.getpid()}"
         with mock.patch.dict(os.environ, {"SHAFT_ROOT": str(root)}):
             pausing.install()

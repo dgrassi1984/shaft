@@ -17,7 +17,9 @@ class RefreshAfterPreparingTest(InstanceFixture, unittest.TestCase):
         super().setUp()
         old = signal.getsignal(signal.SIGUSR1)
         self.addCleanup(signal.signal, signal.SIGUSR1, old)
-        self.addCleanup(pausing._state.update, {"installed": False, "requested": False, "in_call": False})
+        self.addCleanup(
+            pausing._state.update, {"installed": False, "requested": False, "in_call": False, "cycle": False}
+        )
 
     def cycle(self, paused_while_preparing: bool) -> list[dict]:
         fake, client = self.model([{"content": "nothing to do"}])
