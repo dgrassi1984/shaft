@@ -52,6 +52,18 @@ struct TalkCardsTests {
         #expect(!second.talking)
     }
 
+    /// An answer taken in the chat before is not waited for in the next.
+    @Test func anAnswerOfTheChatBeforeIsForgotten() async {
+        let cards = TalkCards(), first = Chat(), second = Chat(), talk = Talk()
+        first.cardsReplying = ["q.md": false]
+        cards.follow(first)
+        first.cardsReplying = ["q.md": true]
+        await settle()
+        cards.follow(second)
+        cards.begin(talk)
+        #expect(talk.heard == [])
+    }
+
     /// The language changed while an answer was on its way: the conversation that begins waits for it, or follows it.
     @Test(arguments: [false, true])
     func aNewConversationTakesOverAnAnswerOnItsWay(arrivesBetween: Bool) async {

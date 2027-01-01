@@ -47,6 +47,7 @@ public final class TalkCards {
         self.source = source
         source.talking = listener != nil
         replying = source.cardsReplying
+        unheard = nil                            // it was of the chat before
         watch += 1
         look(watch)
     }
