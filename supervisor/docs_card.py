@@ -13,7 +13,6 @@ instance is told to read the document again.
 """
 from __future__ import annotations
 
-import re
 from datetime import datetime
 
 from . import action_ticket, core, gdoc_edit, google, outbox
@@ -40,10 +39,9 @@ def card_text(doc: dict, account: str, note: str) -> str:
                   *("- " + line for line in c["before"].split("\n")),
                   *("+ " + line for line in c["after"].split("\n"))]
     body = "\n".join(lines)
-    fence = "`" * max(3, 1 + max((len(run) for run in re.findall("`+", body)), default=0))
     title, note = action_ticket.plain(action_ticket.reveal(doc["title"])), action_ticket.plain(note)
     return (f"Change to your Google Doc “{title}” ({account})" + (f": {note}" if note else "")
-            + f"\n\n{fence}diff\n{body}\n{fence}\n\nApply it to the document?")
+            + f"\n\n{action_ticket.block(body)}\n\nApply it to the document?")
 
 
 def propose(broker, account: str, file: str, name: str, acct: google.Account, edits, note: str) -> str:

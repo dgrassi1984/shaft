@@ -347,6 +347,9 @@ def needs(rec: dict) -> list[str]:
 def uses(rec: dict) -> list[str]:
     """Where each value goes, one line each, for the operator."""
     from .action_ticket import reveal
+
+    def inside(text) -> str:    # a line end or a closing quote of its own would pass for the end of the value
+        return str(text).replace("\n", "[U+000A]").replace("”", "[U+201D]")
     label = {"headers": "header", "form": "form field", "json": "field", "query": "address parameter", "body": "field"}
     out = []
 
@@ -363,8 +366,8 @@ def uses(rec: dict) -> list[str]:
                     continue                     # not something they type
                 as_ = " then ".join(["Base64"] * (n == "basic") + [SHOWN_AS[h] for h in how]) or "as typed"
                 alone = _PLACE.fullmatch(value.strip()) or value == "Basic {{basic}}"
-                around = "" if alone else f", inside “{value}”"
-                out.append(f"{what}, {as_}, in the {label[kind]} “{name}”{around}{to}")
+                around = "" if alone else f", inside “{inside(value)}”"
+                out.append(f"{what}, {as_}, in the {label[kind]} “{inside(name)}”{around}{to}")
     for part in _carriers(rec):
         to = "" if part is rec["login"] or not rec["login"] else f", to {part['url']}"
         for kind in label:

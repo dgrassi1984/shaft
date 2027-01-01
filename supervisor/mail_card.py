@@ -83,7 +83,7 @@ def _cut(text: str) -> str:
 def _headers(m: dict) -> list[str]:
     return [f"To: {m['to']}", *(f"{k.capitalize()}: {m[k]}" for k in ("cc", "bcc") if m[k]),
             f"Subject: {m['subject']}",
-            *([f"Attachments: {', '.join(a['name'] for a in m['attachments'])}"] if m["attachments"] else [])]
+            *(f"Attachment: {a['name']}" for a in m["attachments"])]
 
 
 def _quoted(m: dict, text: str) -> str:

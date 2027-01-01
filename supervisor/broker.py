@@ -5406,7 +5406,7 @@ class Broker:
         if isinstance(edits, list):
             for edit in edits:
                 if isinstance(edit, dict) and isinstance(edit.get("replace"), str):
-                    action_ticket.check_hidden(action_ticket.lines(edit["replace"]), "edit replacement")
+                    edit["replace"] = action_ticket.check_hidden(action_ticket.lines(edit["replace"]), "edit replacement")
         for value in remove_attachments or []:
             if isinstance(value, str):
                 action_ticket.check_hidden(value, "attachment name")
@@ -6664,7 +6664,8 @@ class Broker:
             items_by_id = {item["id"]: item for item in universe}
             title = ticket.plain(ar.one_line(ticket.visible(row["title"], "the list name")))
             text = f"To delete from your Apple Reminders list **{title}**:\n\n" + "\n\n".join(
-                ticket.block(ticket.visible(items_by_id[id]["title"], "an item title")) for id in ids)
+                ticket.block("\n".join([ticket.visible(items_by_id[id]["title"], "an item title"),
+                                        *map(ticket.reveal, ar.details(items_by_id[id]))])) for id in ids)
             job = {"tool": "apple_reminders_delete", "list": row["id"],
                    "items": {id: self._apple_item_digest(items_by_id[id]) for id in ids}}
             return self._action_card(row["id"], row["title"], job, text + "\n\nDelete them?", "Delete", "Don't delete")

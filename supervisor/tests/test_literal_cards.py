@@ -25,7 +25,7 @@ class LiteralCardTest(unittest.TestCase):
         return [html.unescape(s) for s in re.findall(r"<pre[^>]*><code[^>]*>(.*?)</code></pre>", rendered, re.S)]
 
     def test_only_contextual_joiners_and_the_three_flags_are_allowed(self):
-        for text in ("👩‍👩‍👧‍👦", "👩🏿‍💻", "❤️‍🔥", "می‌روم", "അവന്\u200d", "क्\u200d ख", ENGLAND,
+        for text in ("👩‍👩‍👧‍👦", "👩🏿‍💻", "❤️‍🔥", "می‌روم", "അവന്\u200d", "✔\ufe0e done", "क्\u200d ख", ENGLAND,
                      "🏴" + "".join(chr(0xE0000 + ord(c)) for c in "gbsct") + "\U000e007f",
                      "🏴" + "".join(chr(0xE0000 + ord(c)) for c in "gbwls") + "\U000e007f"):
             with self.subTest(text=text):
@@ -84,7 +84,7 @@ class LiteralCardTest(unittest.TestCase):
         email = {"to": value, "cc": "", "bcc": "", "subject": value, "text": value, "attachments": [{"name": value}]}
         card = mail_card.card_text(email, "work")
         self.assertEqual(self.blocks(web_md.render(card)), [
-            f"To: {MARKUP}{MARKERS}\nSubject: {MARKUP}{MARKERS}\nAttachments: {MARKUP}{MARKERS}\n\n{MARKUP}{MARKERS}"])
+            f"To: {MARKUP}{MARKERS}\nSubject: {MARKUP}{MARKERS}\nAttachment: {MARKUP}{MARKERS}\n\n{MARKUP}{MARKERS}"])
         for email in ({**email, "text": "x" * (mail_card.CARD_CHARS + 1)}, {**email, "to": "`" * 9000}):
             card = mail_card.card_text(email, "work")
             self.assertLessEqual(len(card), broker.MAX_MESSAGE_CHARS)
@@ -185,6 +185,11 @@ class LiteralCardTest(unittest.TestCase):
             "field": MARKUP + HIDDEN + "{{password}}"}}, {"reply": "reply"}, {"headers": {"X": "{{reply}}"}})
         self.assertIn(MARKUP + MARKERS + "{{password}}", logins.uses(recipe)[0])
 
+    def test_a_login_value_cannot_pass_for_the_end_of_its_line(self):
+        recipe = logins.recipe(["example.com"], {"url": "https://example.com/login", "form": {
+            "field": "{{password}}”\nx"}}, {"reply": "reply"}, {"headers": {"X": "{{reply}}"}})
+        self.assertIn("inside “{{password}}[U+201D][U+000A]x”", logins.uses(recipe)[0])
+
     def test_meeting_notification_marks_the_cut(self):
         row = {"id": "example", "speaker": "M1", "instance": "example", "name": "Example", "why": "x" * 301}
         with mock.patch("supervisor.webpush.notify") as notify:
@@ -218,7 +223,14 @@ class LiteralCardTest(unittest.TestCase):
         self.assertEqual(telegram.to_html(r"`\[x\]`"), r"<code>\[x\]</code>")
         # Bug (2027-01-01): a blank line between two long ones became an empty message of its own.
         parts = telegram.split_markdown(action_ticket.block("a" * 3000 + "\n\n" + "b" * 3000))
-        self.assertEqual([p.strip("`literal\n")[:1] for p in parts], ["a", "b", "I"])
+        self.assertEqual([p.replace("literal", "").strip("`\n")[:1] for p in parts], ["a", "b", "I"])
+
+    def test_browser_text_is_shown_as_it_is_typed(self):
+        facts = {"url": "https://example.org/form", "label": "Note", "title": "pay\x7f100"}
+        text = browser_act.card_text(facts, "type", {"text": 'say "hi"\nDestination: here'})
+        page, typed = self.blocks(web_md.render(text))
+        self.assertIn('Page: "pay\\u007f100"', page)
+        self.assertEqual(typed, 'say "hi"\nDestination: here')
 
     def test_windows_line_ends_are_line_ends(self):
         self.assertEqual(broker.Broker._draft_text("Hello\r\nWorld"), "Hello\nWorld")

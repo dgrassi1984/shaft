@@ -4383,7 +4383,7 @@ Extension 0.4.0 adds three operations. Each carries integer `tab`, `run` (reply 
   `{done: true, url, dialog?, blocked?, opened?}`. A separate look fetches the new outline.
 Action errors are `no-tab`, `no-access`, `asleep`, `no-element`, `changed`, `covered`, `not-allowed`,
 `expired`, `stopped`, `unknown`, and `failed`. No answer to an act within 40 seconds is unknown.
-The card's text holds the page, the full destination address and every value in one fenced block, as JSON strings.
+The card's text holds the page, the full destination address and every value of the page in one fenced block, as JSON strings. The text to enter has a block of its own, as it is.
 The browser approval uses the existing choices card with Do it and Don't. Do it with extra text returns 400.
 The card expires after an hour. Repeating an answer returns the stored outcome.
 

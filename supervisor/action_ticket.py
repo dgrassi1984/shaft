@@ -26,6 +26,8 @@ def _hidden_positions(text: str):
                            and not _BLANK.match(c)):
             continue
         # After a virama a joiner picks the letter's shape, at the end of a word too.
+        if c == "\ufe0e" and i and unicodedata.category(text[i - 1]) == "So":
+            continue    # asks for a symbol's plain drawing, as in ↩︎
         if c in "\u200c\u200d" and i and unicodedata.combining(text[i - 1]) == 9:
             continue
         if c in "\u200c\u200d" and 0 < i < len(text) - 1:

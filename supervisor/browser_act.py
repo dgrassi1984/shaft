@@ -194,7 +194,7 @@ def card_text(facts, action, args):
     target = form.get("action") if submitting else facts.get("href")
 
     def shown(value):
-        return action_ticket.map_hidden(json.dumps(value, ensure_ascii=False), lambda c: json.dumps(c)[1:-1])
+        return action_ticket.map_hidden(json.dumps(value, ensure_ascii=False), lambda c: "\\u007f" if c == "\x7f" else json.dumps(c)[1:-1])
 
     lines = [f"Site: {shown(host(facts['url']))}", f"Page: {shown(facts.get('title', ''))}",
              f"Action: {action} {shown(facts.get('label') or '(unnamed element)')}"]
@@ -207,7 +207,8 @@ def card_text(facts, action, args):
     for key in ("text", "key", "option"):
         if args.get(key):
             action_ticket.check_hidden(args[key], key, refused=tabs.Refused)
-            lines.append(f"{key}: {shown(args[key])}")
+            if key != "text":
+                lines.append(f"{key}: {shown(args[key])}")
     for field in facts.get("fields", []):
         lines.append(f"{shown(field.get('label', ''))}: {shown(field.get('value', ''))}")
     if facts.get("select"):
@@ -215,7 +216,9 @@ def card_text(facts, action, args):
     if facts.get("hidden_fields"):
         lines.append(f"Hidden fields: {facts['hidden_fields']} (values not shown)")
     body = action_ticket.block("\n".join(lines))
-    text = f"Browser action requested. The page wrote the names and values below.\n\n{body}\n\nDo it as you?"
+    # What is typed stands alone, letter for letter: among the page's lines it could pass for one of them.
+    typed = f"\n\nText to enter:\n\n{action_ticket.block(args['text'])}" if args.get("text") else ""
+    text = f"Browser action requested. The page wrote the names and values below.\n\n{body}{typed}\n\nDo it as you?"
     if facts.get("fields_more") or any(f.get("cut") for f in facts.get("fields", [])) or len(text) > 7000:
         raise tabs.Refused(TOO_MUCH)
     return text
