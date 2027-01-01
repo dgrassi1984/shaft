@@ -658,8 +658,9 @@ class ChannelTest(unittest.TestCase):
     def test_empty_step_fails_on_repeat(self):
         self.use([[{"finish": "completed"}]])
         for _ in range(2):
-            with self.assertRaisesRegex(codex.CodexFailure, "empty step"):
+            with self.assertRaisesRegex(codex.CodexFailure, "empty step") as raised:
                 self.channel.complete(body())
+            self.assertIs(raised.exception.empty, True)
         self.assertEqual(len(self.requests("turn/start")), 1)
         self.assertEqual(self.record.call_count, 1)
 

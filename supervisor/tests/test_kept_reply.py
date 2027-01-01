@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from supervisor import __main__ as cli
-from supervisor import allowances, autonomy, battery, broker, calendar, core, google, jobs, mail, runner, telegram, trial
+from supervisor import allowances, autonomy, battery, broker, calendar, codexcli, core, google, jobs, mail, runner, telegram, trial
 
 
 class NewReplyTest(unittest.TestCase):
@@ -53,6 +53,20 @@ class NewReplyTest(unittest.TestCase):
                               b.calls, b.threads_opened, b._action_cards, b.mail_bytes, b.drive_bytes, b.gchat_bytes,
                               b.messenger_bytes)))
         self.assertNotEqual(b.turn, turn)
+
+    def test_a_plan_that_failed_is_asked_again_by_the_next_reply(self):
+        """Bug guarded: one failed call of the plan left the rest of a spoken conversation to the fallback model. A step
+        that hung for its whole limit is not waited for again in speech."""
+        for hung, after_hang, asked_again in ((False, False, True), (True, False, False), (True, True, True)):
+            with self.subTest(hung=hung, after_hang=after_hang), mock.patch("supervisor.planchannel.report_failure"), \
+                    mock.patch("supervisor.planchannel.save_rate"), mock.patch("supervisor.core.log"):
+                failure = codexcli.CodexFailure("offline")
+                failure.step_timeout = hung
+                failed = self.broker.channel = mock.Mock()
+                self.broker._channel_report(failure, "codex/gpt-6-astra")
+                self.broker.new_reply(retry_plan=True, after_hang=after_hang)
+                self.assertEqual(self.broker.channel_down, None if asked_again else "offline")
+                self.assertEqual(failed.close.called, asked_again)
 
 
 class AccessTest(unittest.TestCase):

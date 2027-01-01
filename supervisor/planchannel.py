@@ -29,6 +29,9 @@ from .core import SUP_DIR
 class ChannelFailure(Exception):
     # Set on a step that outran the channel's step limit: the broker retries that step once on a new session (#241).
     step_timeout = False
+    # Set on a step the model ended without a word or a call, as when the operator stopped in the middle of a sentence:
+    # the plan works. Asked again once the same way, and never an outage.
+    empty = False
 
     def __init__(self, reason: str):
         self.reason = reason
@@ -514,6 +517,7 @@ class Channel:
         step.finish = finish
         if (not step.text or step.text_separator) and not step.calls and not step.error:
             step.error = self._failure(f"{self.label} returned an empty step")
+            step.error.empty = True
         # Held calls can still emit usage (S3); record that step when it is next extended or closed.
         if finish != "tool_calls":
             self._record(step)

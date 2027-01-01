@@ -239,6 +239,30 @@ class BrokerTest(Case):
                 self.assertIsNone(self.b.channel_down)
         self.desktop.assert_not_called()
 
+    def test_a_step_that_says_nothing_is_no_outage_and_keeps_the_faster_tier(self):
+        """Bug guarded: a spoken message ends in the middle of a sentence and the model waits, saying nothing.
+        That counted as the faster tier failing and, the next time, as the plan being down: the rest of the conversation
+        was answered by the fallback model, and the operator was told that the plan was out."""
+        def silent():
+            e = codexcli.CodexFailure("Codex returned an empty step")
+            e.empty = True
+            return e
+        for stream in (True, False):
+            for failures, paid_calls in (((silent(), None), 0), ((silent(), silent()), 1)):
+                with self.subTest(stream=stream, failures=len(failures), paid=paid_calls), \
+                        mock.patch.object(cloudllm, "openrouter_stream", side_effect=lambda *args: iter_stream(
+                            *cloudllm.as_sse(reply(LABEL)).splitlines(keepends=True))) as paid, \
+                        mock.patch.object(cloudllm, "complete", side_effect=self.cloud) as paid_too:
+                    self.b.channel = self.b.channel_down = None
+                    made = self.tier_channels(*failures)
+                    h, _ = self.call(stream=stream)
+                    self.assertIn(b"hello", h.wfile.getvalue())
+                    self.assertEqual([c.live_voice for c in made], [True, True])
+                    self.assertEqual(paid.call_count + paid_too.call_count, paid_calls)
+                    self.assertIs(self.b.live_voice, True)
+                    self.assertIsNone(codexcli.outage())
+        self.desktop.assert_not_called()
+
     def test_a_failure_with_another_cause_is_asked_again_once_then_falls_back(self):
         made = self.tier_channels(codexcli.CodexFailure("plan is full"), codexcli.CodexFailure("plan is full"))
         with mock.patch.object(cloudllm, "openrouter_stream", side_effect=lambda *args: iter_stream(

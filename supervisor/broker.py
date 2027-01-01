@@ -1850,6 +1850,7 @@ class Broker:
         self.thread_reads: dict[str, tuple[int, str]] = {}   # thread id -> what read_thread saw (web_chat.thread_mark)
         self.channel = None
         self.channel_down: str | None = None
+        self.channel_hung = False                # it is down because a step ran for its whole limit
         self._channel_rate = None
         self._channel_lock = threading.Lock()
         self.remembered: dict[str, list] = {}    # original cloud-model turns, resent verbatim
@@ -1871,12 +1872,12 @@ class Broker:
         self.talk_id, self.page_reply = talk_id, False
         self.page_reply = self._only_a_page_asked()
 
-    def new_reply(self, retry_plan: bool = False) -> None:
+    def new_reply(self, retry_plan: bool = False, after_hang: bool = True) -> None:
         """Another reply of a process kept between replies (runner.Warm): it has a run's limits and starts with nothing
         read, as one in a process of its own. Without this a long spoken conversation had one reply's 30 mail calls and
         two coding handoffs for all of it, and could write into a thread that only an earlier reply had read.
-        `retry_plan`: a plan that failed in an earlier reply is asked again, not left for the local model until the
-        process ends."""
+        `retry_plan`: a plan that failed in an earlier reply is asked again, not left for the fallback model until the
+        process ends; `after_hang` False: not one whose steps ran for their whole limit, minutes of silence each."""
         self.calls = self.threads_opened = self._action_cards = self.ssh_cards = 0
         self.mail_bytes = self.drive_bytes = self.gchat_bytes = self.messenger_bytes = 0
         self.handoffs_before = len(self.handoffs)      # the list itself is what each reply's settle reads from
@@ -1886,7 +1887,7 @@ class Broker:
             kept.clear()
         self.turn = secrets.token_hex(8)         # a new operator turn: a draft of an earlier one may be sent
         self.reply_in(self.talk_id)
-        if retry_plan and self.channel_down is not None:
+        if retry_plan and self.channel_down is not None and (after_hang or not self.channel_hung):
             with self._channel_lock:
                 failed, self.channel, self.channel_down = self.channel, None, None
             if failed is not None:
@@ -1936,8 +1937,9 @@ class Broker:
             log(line)
             self._log(line)
             if self.local_fallback:
-                self.channel_down = exc.reason
-            planchannel.report_failure(exc, notify_provider, provider)
+                self.channel_down, self.channel_hung = exc.reason, exc.step_timeout
+            if not exc.empty:                   # the plan answers: nobody is told that it is out
+                planchannel.report_failure(exc, notify_provider, provider)
         else:
             planchannel.report_success(notify_provider, provider)
         # The panel runs in another process. Save the latest observed weekly window on change.
@@ -2105,6 +2107,7 @@ class Broker:
                         # One hung model step (11-16 and 11-19: 900 s, then the cycle lost) is retried once on a
                         # new session, two step limits inside the instance's call limit; only then an alert (#241).
                         # A step that failed at the faster tier runs again at the normal speed: one more, or that one.
+                        # A step that said nothing has the same one retry as a hung one.
                         hung = False
                         while True:
                             try:
@@ -2152,7 +2155,12 @@ class Broker:
                             except planchannel.ChannelClosed as e:
                                 return self._reply(503, {"error": {"message": e.reason}})
                             except planchannel.ChannelFailure as e:
-                                if (channel.asked_fast is True and not (hung and e.step_timeout)
+                                if e.empty and not hung and not opening:    # no fault of the plan, nor of its faster tier
+                                    hung = True
+                                    broker._channel_again(original, channel, "said nothing; asking that step once more on a "
+                                                                             "new session")
+                                    continue
+                                if (channel.asked_fast is True and not e.empty and not (hung and e.step_timeout)
                                         and not isinstance(e, planchannel.ChannelSecurity)):
                                     hung = hung or e.step_timeout
                                     broker._channel_slower(original, channel, e.reason)
