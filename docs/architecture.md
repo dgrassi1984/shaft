@@ -370,8 +370,8 @@ A document has an id of its own. Its binding names a file of one *generation* of
 that reuses a name therefore has none of the old one's documents. `shaft delete` copies the last text first. A file that
 disappears leaves its document; one with the same text elsewhere is offered as the place it moved to.
 
-The file uses the rollback journal with `synchronous=EXTRA` and `fullfsync`. A newer schema is only read. A missing or
-empty file next to backups is an error, never a new archive. After 03:00 the scheduler starts `shaft archive backup`:
+The file uses the rollback journal with `synchronous=EXTRA` and `fullfsync`. A newer schema is only read. Once the archive
+has held something (`started`), a missing or empty file is an error, never a new archive. After 03:00 the scheduler starts `shaft archive backup`:
 SQLite's online copy, every version read back and compared with its SHA-256, then a rename. It keeps the last of each of
 7 days and of each of 4 weeks. The operator is notified when the last good one is over three days old, when the
 archive cannot be used, and past 5 GB. Backups are on the same disk: Time Machine or another copy of `.supervisor/`

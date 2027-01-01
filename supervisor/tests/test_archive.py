@@ -184,6 +184,42 @@ class FollowTest(Base):
         archive.verify(archive._path())
 
 
+    def test_what_another_process_takes_meanwhile_never_lets_history_drop_the_rest(self):
+        self.save("0\n")
+        doc = archive.add("wisp", "plan.md")
+        self.save("1\n")
+        real, others = archive._versions, []
+
+        def versions(*args):
+            found = real(*args)
+            if not others:                                 # a slower process, which had read only the first of them
+                others.append(1)
+                with mock.patch.object(archive, "_versions", lambda *a: (found[0], found[1][:1], "")), \
+                        mock.patch.dict(archive._taken):
+                    archive._take("wisp", archive.generation("wisp"), doc, "plan.md", "plan.md")
+            return found
+        for i in range(2, 6):
+            self.save(f"{i}\n")
+        with mock.patch.object(archive, "_versions", versions):
+            self.assertTrue(archive.may_drop("wisp", "plan.md"))
+        self.assertEqual(self.texts(doc), [f"{i}\n" for i in range(6)])
+
+    def test_bytes_that_are_not_text_survive_a_later_version(self):
+        self.doc("fine\n")
+        doc = archive.add("wisp", "plan.md")
+        self.doc(b"caf\xe9\n")
+        history.observe("wisp", docs.snapshot("wisp"))
+        self.save("fine again\n")
+        archive.sync("wisp")
+        self.assertEqual([v["sha"] for v in archive.versions(doc)],
+                         [docs.sha(b"fine again\n"), docs.sha(b"caf\xe9\n"), docs.sha(b"fine\n")])
+
+    def test_a_file_too_big_to_read_at_all_is_refused_not_a_crash(self):
+        self.doc("x")
+        with mock.patch.object(docs, "raw", side_effect=core.TooBig("big")), self.assertRaisesRegex(archive.Refused, "256 KB"):
+            archive.add("wisp", "plan.md")
+
+
 class FolderTest(Base):
     def test_everything_in_it_enters_then_each_new_one_left_alone(self):
         self.doc("a\n", "work/a.md", age=0)
@@ -226,6 +262,24 @@ class FolderTest(Base):
         self.save("b\n", "old/plan.md")
         self.assertEqual(self.texts(doc), ["a\n", "a\n", "b\n"])
         self.assertEqual((self.one(doc)["file"], self.one(doc)["moved_to"]), ("there", None))
+
+    def test_a_move_takes_the_last_versions_of_the_old_place_first(self):
+        self.save("a\n")
+        doc = archive.add("wisp", "plan.md")
+        self.save("b\n")
+        self.save("c\n")
+        self.file().rename(self.file("new.md"))
+        archive.moved(doc, "new.md")
+        self.assertEqual(self.texts(doc), ["a\n", "b\n", "c\n", "c\n"])
+
+    def test_entering_by_itself_never_undoes_a_deletion(self):
+        self.doc("a\n")
+        archive.keep_folder("wisp", "", True)
+        doc, gen = archive.ids("wisp")["plan.md"], archive.generation("wisp")
+        archive.trash(doc)
+        archive.purge(doc)
+        self.assertEqual(archive.add("wisp", "plan.md", _folder_of=gen), "")
+        self.assertEqual(archive.listing()["documents"], [])
 
     def test_a_file_that_cannot_enter_is_said_once(self):
         self.doc(b"\xff\n")
@@ -291,6 +345,19 @@ class InstanceTest(Base):
         self.assertNotEqual(archive.add("wisp", "plan.md"), doc)
         self.assertEqual(self.texts(doc), ["a\n", "b\n"])
 
+    def test_a_pass_begun_before_the_delete_never_takes_the_new_instances_text(self):
+        self.save("a\n")
+        doc, gen = archive.add("wisp", "plan.md"), archive.generation("wisp")
+        for p in delete.own_files("wisp"):
+            delete._remove(p)
+        shutil.rmtree(core.INSTANCES / "wisp")
+        self.instance("wisp")
+        self.save("someone else's\n")
+        self.assertFalse(archive._take("wisp", gen, doc, "plan.md", "plan.md"))
+        archive.add("wisp", "plan.md")
+        self.assertFalse(archive._take("wisp", gen, doc, "plan.md", "plan.md"))
+        self.assertEqual(self.texts(doc), ["a\n"])
+
     def test_the_scheduler_gives_no_generation(self):
         self.doc("a\n")
         archive.tick({}, mock.Mock())
@@ -327,12 +394,36 @@ class BackupTest(Base):
         self.assertTrue((aside / "archive.db").read_bytes().startswith(b"not a database"))
 
     def test_a_lost_file_is_never_replaced_by_an_empty_archive(self):
-        archive.backup()
         for lose in (lambda: archive._path().write_bytes(b""), lambda: archive._path().unlink()):
             lose()
             for use in (archive.listing, lambda: archive.add("wisp", "plan.md")):
-                with self.assertRaisesRegex(archive.Unavailable, "backups"):
+                with self.assertRaisesRegex(archive.Unavailable, "gone or empty"):
                     use()
+
+    def test_a_restore_stopped_half_way_is_never_taken_for_an_archive(self):
+        kept = archive.backup()
+        real = os.replace
+        with mock.patch.object(os, "replace", side_effect=OSError("stopped")), self.assertRaises(OSError):
+            archive.restore(kept)
+        with self.assertRaisesRegex(archive.Unavailable, "gone or empty"):
+            archive.listing()
+        self.assertIs(os.replace, real)
+        archive.restore(kept)
+        self.assertEqual(self.texts(self.id), ["a\n"])
+
+    def test_nobody_waits_long_for_a_restore(self):
+        with archive._held(archive.fcntl.LOCK_EX), self.assertRaises(archive.Busy):
+            archive.listing()
+
+    def test_an_archive_without_a_part_does_not_verify(self):
+        for broken in ("DROP TABLE binding", "DELETE FROM binding", "UPDATE comment SET body='{'"):
+            copy = self.base / "copy.db"
+            shutil.copyfile(archive._path(), copy)
+            with sqlite3.connect(copy) as db:
+                db.execute("INSERT INTO comment SELECT id, 'c1', 'plan.md', '{}' FROM document")
+                db.execute(broken)
+            with self.assertRaises(archive.Refused, msg=broken):
+                archive.verify(copy)
 
     def test_a_damaged_archive_makes_no_backup_and_costs_none(self):
         good = archive.backup(datetime(2026, 1, 1, 4))

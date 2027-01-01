@@ -518,13 +518,13 @@ def delete(name: str, *, keep_archive: bool = True, say=print) -> int:
         broker_log = SUP_DIR / "broker.log"
         with run_lock(name, wait=False, kind="delete"), logs.maintenance(broker_log):
             logs.discard_staging(broker_log)
-            found = _find(name)   # keep rotation out between collecting rows for the backup and purging them
-            if not found.anything():
-                raise Refused(f"no instance named {name!r}, it was just deleted")
-            try:                          # its last changes, before anything of it goes
+            try:                  # its last changes, before anything of it is listed or goes
                 documents.settle(name)
             except documents.Refused as e:
                 raise Refused(f"{name} was not deleted: {e}") from None
+            found = _find(name)   # keep rotation out between collecting rows for the backup and purging them
+            if not found.anything():
+                raise Refused(f"no instance named {name!r}, it was just deleted")
             set_paused(name, True, reason="a delete")
             own_accounts = bool(found.folder and (found.folder / "secrets").exists())
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S")

@@ -177,6 +177,11 @@ def _merge_parts(base: list[str], theirs: list[str], mine: list[str], dropped: l
 
 def read(name: str, path: str) -> tuple[str | None, str]:
     """(its text, or None when there is no such document; its sha256, "none" then)."""
+    data, digest = read_bytes(name, path)
+    return None if data is None else data.decode(errors="replace"), digest
+
+
+def read_bytes(name: str, path: str) -> tuple[bytes | None, str]:
     rel = _rel(path)
     p = _path(name, rel)
     if p.is_symlink() or not p.is_file():
@@ -188,7 +193,7 @@ def read(name: str, path: str) -> tuple[str | None, str]:
                       f"{_kb(MAX_BYTES)})") from None
     except (UnsafePath, FileNotFoundError):
         return None, "none"
-    return data.decode(errors="replace"), sha(data)
+    return data, sha(data)
 
 
 def sharing_source(name: str, path: str, since=None, *, metadata_only=False):
@@ -351,15 +356,16 @@ def write(name: str, path: str, text: str, expect_sha: str) -> dict:
     from . import doc_history
     p = _path(name, rel, create=True)
     with config_lock(p), doc_history.lock(name, rel):
-        old, now = read(name, rel)
+        before, now = read_bytes(name, rel)
+        old = None if before is None else before.decode(errors="replace")
         if now != expect_sha:
             raise Refused(f"{DIR}/{rel} changed since you looked" if expect_sha != "none" else f"{DIR}/{rel} exists already")
         try:
             safe_write_bytes(instance_root(name), f"{DIR}/{rel}", data)
         except (UnsafePath, OSError) as e:
             raise Refused(f"{DIR}/{rel}: {e}") from None
-        if old is not None:                           # what they replace, if it was never seen
-            doc_history.record_best_effort(name, rel, old, now, name)
+        if before is not None:                        # what they replace, if it was never seen
+            doc_history.record_best_effort(name, rel, before, now, name)
         doc_history.record_best_effort(name, rel, data.decode(), sha(data), "operator")
     doc_history.follow_comments(name, rel)
     log(f"{name}: {DIR}/{rel} {'created' if old is None else 'edited'} by the operator")
@@ -372,7 +378,8 @@ def remove(name: str, path: str, expect_sha: str) -> dict:
     rel = _rel(path)
     p = _path(name, rel)
     with config_lock(p), doc_history.lock(name, rel):
-        old, now = read(name, rel)
+        before, now = read_bytes(name, rel)
+        old = None if before is None else before.decode(errors="replace")
         if old is None:
             raise Refused(f"{DIR}/{rel} is not there (any more)")
         if now != expect_sha:
@@ -386,7 +393,7 @@ def remove(name: str, path: str, expect_sha: str) -> dict:
                 os.close(fd)
         except (UnsafePath, OSError) as e:
             raise Refused(f"{DIR}/{rel}: {e}") from None
-        doc_history.record_best_effort(name, rel, old, now, name)
+        doc_history.record_best_effort(name, rel, before, now, name)
         doc_history.record_best_effort(name, rel, None, "none", "operator")
     doc_history.follow_comments(name, rel)
     log(f"{name}: {DIR}/{rel} deleted by the operator")

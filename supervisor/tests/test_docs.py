@@ -194,14 +194,14 @@ class NoLinkFollowedAfterTheCheckTest(DocsTest):
         p = self.doc("sub/x.md", "inside")
         outside = self.outside / "x.md"
         outside.write_text("outside")
-        real_read = docs.read
+        real_read = docs.read_bytes
 
         def read_then_swap(name, path):
             result = real_read(name, path)
             p.parent.rename(p.parent.with_name("was-sub"))
             p.parent.symlink_to(self.outside, target_is_directory=True)
             return result
-        with mock.patch.object(docs, "read", side_effect=read_then_swap):
+        with mock.patch.object(docs, "read_bytes", side_effect=read_then_swap):
             with self.assertRaises(docs.Refused):
                 docs.remove("wisp", "sub/x.md", docs.sha(b"inside"))
         self.assertEqual(outside.read_text(), "outside")
