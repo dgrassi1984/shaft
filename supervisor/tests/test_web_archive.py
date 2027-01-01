@@ -186,6 +186,7 @@ class ArchiveTest(ChatRoutesCase):
                       mock.patch("supervisor.docs.listing", return_value=[{"path": "a b.md", "bytes": 10, "mtime": 1761400000.0,
                                                                          "sha": "ab"}]),
                       mock.patch("supervisor.docs.read", return_value=("Current replacement text", "sha")),
+                      mock.patch("supervisor.docs.read_bytes", return_value=(b"Current replacement text", "sha")),
                       mock.patch("supervisor.doc_comments.threads", return_value=[]),
                       mock.patch("supervisor.doc_comments.open_counts", return_value={})]:
             patch.start()
