@@ -718,6 +718,11 @@ and chat design. The native chat apps talk to the same service through a JSON AP
   "Actions may already have run. Send it again anyway?" and then sends a new message: the failed try stays in view
   and in the conversation, since what it ran may matter. Interjected and attachment-only requests have no one message
   to send again, so they get only the links.
+- **Archive** in the sidebar keeps documents with their versions and comments, even after the file or instance is
+  gone. In Documents, choose **Add to the archive** on an open document or keep the folder to add its documents
+  and have new ones enter by themselves. Read copies and their history in Archive. Edit the live file in Documents.
+  The archive shows its size and last good backup. You can take a document out of the trash or delete it for good.
+  Earlier backups can keep it for up to five weeks.
 - **Documents**: a Markdown file an instance writes under its `notes/docs/` shows beside the chat, live, as it writes
   it; a reply's documents are cards under it. The drawer shows a vertical list with each entry's size (1.5 KB, exact
   bytes on hover), modified time (14:32 today, 4 Mar 14:32 this year, a date before), changed marks and comment

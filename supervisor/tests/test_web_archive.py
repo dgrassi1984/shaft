@@ -1,9 +1,169 @@
 """Archived threads, reopen route, and assistant model line through the production routes."""
 import re
+import shutil
+from datetime import datetime, timezone
 from unittest import mock
+from urllib.parse import urlencode
 
-from supervisor import web, web_chat, web_views
+from supervisor import archive, core, doc_comments, doc_history, docs, web, web_chat, web_views
 from supervisor.tests.test_web_chat import ChatRoutesCase
+
+
+class DocumentArchiveTest(ChatRoutesCase):
+    def setUp(self):
+        super().setUp()
+        self.root = self.inst / "wisp"
+        for path in (".git", "shaft", "notes/docs"):
+            (self.root / path).mkdir(parents=True)
+        self.start = datetime(2026, 12, 1, 10, tzinfo=timezone.utc)
+
+    def add(self, path, text, *, name="wisp", minute=0):
+        file = self.inst / name / docs.DIR / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+        with mock.patch.object(doc_history, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = self.start.replace(minute=minute)
+            return archive.add(name, path)
+
+    def get(self, path, status=200):
+        r = self.req(path, cookie=self.cookie)
+        self.assertEqual(r.status, status, r.body)
+        return r.body.decode()
+
+    def post(self, url, status=200, **fields):
+        r = self.req(url, "POST", cookie=self.cookie, body=urlencode(fields).encode(),
+                     headers={"sec-fetch-site": "same-origin", "x-csrf-token": self.csrf(self.cookie)})
+        self.assertEqual(r.status, status, r.body)
+        return r.body.decode()
+
+    def test_listing_groups_recent_documents_and_shows_file_states(self):
+        empty = self.get("/archive")
+        self.assertIn('href="/archive" class="on" aria-current="page"', empty)
+        self.assertIn("Open a document and choose Add to the archive.", empty)
+        self.assertIn("Last good backup: none yet. Archive size: 0 B.", empty)
+        old = self.add("old.md", "old")
+        new = self.add("new.md", "new", minute=2)
+        for path in (".git", "shaft"):
+            (self.inst / "example" / path).mkdir(parents=True)
+        deleted = self.add("lost.md", "lost", name="example", minute=1)
+        shutil.rmtree(self.inst / "example")
+        (self.root / docs.DIR / "new.md").rename(self.root / docs.DIR / "moved.md")
+        archive._problem(new, "A <problem>.")
+        backup = {"at": "2026-12-01T10:00:00+00:00", "kept": 1, "bytes": 2048}
+        with mock.patch.object(archive, "backup_state", return_value=backup):
+            body = self.get("/archive")
+        self.assertLess(body.index(f"?doc={new}"), body.index(f"?doc={old}"))
+        self.assertLess(body.index(f"?doc={old}"), body.index(f"?doc={deleted}"))
+        self.assertEqual(body.count("<h2>wisp</h2>"), 1)
+        self.assertIn("<h2>example</h2>", body)
+        self.assertIn("wisp/new.md", body)
+        self.assertIn("1 version · 0 open comments", body)
+        self.assertIn("Its file is gone.", body)
+        self.assertIn("Its instance was deleted.", body)
+        self.assertIn("A &lt;problem&gt;.", body)
+        self.assertIn("The same text is now at moved.md.", body)
+        self.assertIn("It was moved</button>", body)
+        self.assertRegex(body, r"Last good backup: <time[^>]+>[^<]+</time>\. Archive size: 2 KB\.")
+        self.assertNotIn("Open the live document", self.get(f"/archive?doc={deleted}"))
+        self.post("/archive/change", id=new, action="moved", path="moved.md")
+        self.assertEqual(archive.read(new)["path"], "moved.md")
+
+    def test_document_and_versions_share_read_only_rendering(self):
+        path = "notes/plan A.md"
+        doc = self.add(path, "Old line\n")
+        text = "# Kept text\n\n**bold** <script>hostileBody</script>\n"
+        docs.write("wisp", path, text, docs.read("wisp", path)[1])
+        sha = docs.read("wisp", path)[1]
+        docs.rename("wisp", path, '<img src=x onerror="hostileTitle">')
+        doc_comments.add_thread("wisp", "p-1234567890abcdef", path, None, sha, "A **comment**")
+        archive.sync("wisp")
+        listing = self.get("/archive")
+        body = self.get(f"/archive?doc={doc}")
+        for page in (listing, body):
+            self.assertIn("&lt;img src=x onerror=&quot;hostileTitle&quot;&gt;", page)
+            self.assertNotIn('<img src=x onerror=', page)
+            self.assertIn("2 versions · 1 open comment", page)
+        self.assertIn("<b>bold</b>", body)
+        self.assertIn("&lt;script&gt;hostileBody&lt;/script&gt;", body)
+        self.assertNotIn("<script>hostileBody", body)
+        self.assertIn("<b>comment</b>", body)
+        self.assertIn('href="/i/wisp/chat?doc=notes%2Fplan%20A.md"', body)
+        self.assertNotIn('data-post="/docs/', body)
+        self.assertNotIn("data-reply-thread", body)
+        self.assertNotIn("data-edit-post", body)
+        self.assertLess(body.index("&amp;history=2"), body.index("&amp;history=1"))
+        version = self.get(f"/archive?doc={doc}&history=2")
+        self.assertIn('<pre class="diff">', version)
+        self.assertIn("-Old line", version)
+        self.assertIn("+**bold** &lt;script&gt;hostileBody&lt;/script&gt;", version)
+        older = self.get(f"/archive?doc={doc}&history=1")
+        self.assertIn("<p>Old line</p>", older)
+        self.assertNotIn("Restore this version", older)
+        self.get(f"/archive?doc={doc}&history=3", 404)
+
+    def test_panel_add_uses_web_origin_and_token_and_is_hidden_in_ended_chats(self):
+        file = self.root / docs.DIR / "plan.md"
+        file.write_text("A plan")
+        panel = "/fragment/docs/wisp?doc=plan.md"
+        self.assertIn("Add to the archive</button>", self.get(panel))
+        post = {"cookie": self.cookie, "body": b"instance=wisp&path=plan.md"}
+        for headers in ({"sec-fetch-site": "cross-site", "x-csrf-token": self.csrf(self.cookie)},
+                        {"sec-fetch-site": "same-origin", "x-csrf-token": "wrong"}):
+            self.assertEqual(self.req("/archive/add", "POST", headers=headers, **post).status, 403)
+        self.assertEqual(archive.ids("wisp"), {})
+        self.post("/archive/add", instance="wisp", path="plan.md")
+        doc = archive.ids("wisp")["plan.md"]
+        self.assertIn(f'href="/archive?doc={doc}">In the archive</a>', self.get(panel))
+        ended = self.chat_with([], state="ended")["id"]
+        for query in ("doc=plan.md", "list=1"):
+            self.assertNotIn("/archive", self.get(f"/fragment/docs/wisp?{query}&id={ended}"))
+
+    def test_keep_folder_then_stop(self):
+        file = self.root / docs.DIR / "plans" / "first.md"
+        file.parent.mkdir(parents=True)
+        file.write_text("A plan")
+        panel = "/fragment/docs/wisp?dir=plans"
+        self.assertIn("Keep this folder in the archive: new documents enter by themselves", self.get(panel))
+        self.assertIn('name="folder" value="plans"', self.get(panel))
+        self.post("/archive/folder", instance="wisp", folder="plans", keep="1")
+        self.assertIn("Stop keeping this folder in the archive", self.get(panel))
+        self.assertEqual(archive.folders("wisp"), ["plans"])
+        self.assertIn("plans/first.md", archive.ids("wisp"))
+        self.post("/archive/folder", instance="wisp", folder="plans", keep="0")
+        self.assertEqual(archive.folders("wisp"), [])
+        self.assertIn("plans/first.md", archive.ids("wisp"))
+
+    def test_trash_restore_and_delete_for_good(self):
+        doc = self.add("plan.md", "A plan")
+        self.assertIn("Move to the trash</button>", self.get(f"/archive?doc={doc}"))
+        self.post("/archive/change", 409, id=doc, action="delete")
+        self.post("/archive/change", id=doc, action="trash")
+        body = self.get("/archive")
+        self.assertNotIn("<h2>wisp</h2>", body)
+        self.assertIn('<details class="panel"><summary>Trash (1)</summary>', body)
+        self.assertIn("Take out of the trash</button>", body)
+        self.assertIn("Delete for good</button>", body)
+        self.assertIn('data-confirm="Delete this document and all its versions for good? '
+                      'Backups keep it for up to five weeks."', body)
+        self.post("/archive/change", id=doc, action="untrash")
+        self.assertIn("<h2>wisp</h2>", self.get("/archive"))
+        self.post("/archive/change", id=doc, action="trash")
+        self.post("/archive/change", id=doc, action="delete")
+        self.assertNotIn(f"?doc={doc}", self.get("/archive"))
+        self.get(f"/archive?doc={doc}", 404)
+        self.assertTrue((self.root / docs.DIR / "plan.md").is_file())
+
+    def test_unavailable_archive_leaves_the_panel_usable(self):
+        doc = self.add("plan.md", "A plan")
+        (core.SUP_DIR / "archive" / "archive.db").write_bytes(b"not a database")
+        for url in ("/archive", f"/archive?doc={doc}"):
+            self.assertIn("the archive cannot be used", self.get(url, 503))
+        self.assertIn("the archive cannot be used",
+                      self.post("/archive/add", 503, instance="wisp", path="plan.md"))
+        opened = self.get("/fragment/docs/wisp?doc=plan.md")
+        self.assertIn("A plan", opened)
+        self.assertNotIn("/archive", opened)
+        self.assertNotIn("/archive", self.get("/fragment/docs/wisp?list=1"))
 
 
 class ArchiveTest(ChatRoutesCase):

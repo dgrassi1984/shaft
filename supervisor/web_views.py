@@ -1651,7 +1651,7 @@ def threads_list(name: str, doc: str, sha: str, threads: list[dict], active: str
 
 
 def _threads_list(name: str, doc: str, sha: str, threads: list[dict], active: str = "", *,
-                  text: str | None = None, annotations: list[dict] | None = None) -> Html:
+                  text: str | None = None, annotations: list[dict] | None = None, read_only: bool = False) -> Html:
     from . import doc_comments
     from .web_actions import post_attrs
     if not threads:
@@ -1661,12 +1661,13 @@ def _threads_list(name: str, doc: str, sha: str, threads: list[dict], active: st
     noun = "artifact" if artifact else "document"
     suggestions = ({p["pid"]: doc_comments.shown_suggestions(p, text)
                     for t in threads for p in t["posts"] if p.get("suggestions")} if not artifact else {})
-    pending = [(pid, one) for pid, cards in suggestions.items() for one in cards if one["state"] == "open"]
+    pending = [(pid, one) for pid, cards in suggestions.items() for one in cards
+               if one["state"] == "open" and not read_only]
 
     def card(pid: str, one: dict, by: str) -> Html:
         diff = join(h('<del>{t}</del>', t=t) if op == "-" else h('<ins>{t}</ins>', t=t) if op == "+" else h('{t}', t=t)
                     for op, t in one["diff"])
-        if one["state"] == "open":
+        if one["state"] == "open" and not read_only:
             items = [{"pid": pid, "n": one["n"]}]
             inline_id = ""
             if annotations is not None and one["applies"]:
@@ -1686,7 +1687,7 @@ def _threads_list(name: str, doc: str, sha: str, threads: list[dict], active: st
         unsent = not doc_comments.delivered(p)
         who = "you" if p["by"] == "operator" else p["by"]
         buttons = Html("")
-        if unsent:
+        if unsent and not read_only:
             buttons = join([
                 h('<button type="button" class="small" data-edit-post="{pid}">Edit</button>', pid=p["pid"]),
                 h('<form class="act" data-post="/docs/{n}/comment/delete" data-confirm="Delete this comment?" '
@@ -1759,15 +1760,18 @@ def _threads_list(name: str, doc: str, sha: str, threads: list[dict], active: st
         refs = join(h('<p class="dim"><a href="#" data-chat-turn="{ref}">answered in the chat, without a section '
                       'for {tid} →</a></p>', ref=ref, tid=t["id"]) for ref in t.get("unsectioned") or [])
         resolving = t["state"] == "resolved"
+        controls = "" if read_only else h(
+            '<button type="button" class="small" data-reply-thread="{tid}">Reply</button>'
+            '<form class="act" data-post="/docs/{n}/comment/state" data-after="comment-saved"{a}>'
+            '<input type="hidden" name="thread" value="{tid}"><input type="hidden" name="state" value="{st}">'
+            '<button type="submit" class="small">{label}</button></form>',
+            tid=t["id"], n=q(name), a=post_attrs("Documents"),
+            st="open" if resolving else "resolved", label="Reopen" if resolving else "Resolve")
         return h('<article class="thread{on}{det_cls}" id="thread-{tid}" data-thread="{tid}"><b>{tid}</b>{by}{quote}{det}'
-                 '{chg}{posts}{refs}<button type="button" class="small" data-reply-thread="{tid}">Reply</button>'
-                 '<form class="act" data-post="/docs/{n}/comment/state" data-after="comment-saved"{a}>'
-                 '<input type="hidden" name="thread" value="{tid}"><input type="hidden" name="state" value="{st}">'
-                 '<button type="submit" class="small">{label}</button></form></article>',
+                 '{chg}{posts}{refs}{controls}</article>',
                  on=Html(" active") if t["id"] == active else "", det_cls=det_cls, tid=t["id"], by=by, quote=quote,
-                 det=detached, chg=changed, posts=join(post(p) for p in t["posts"]), refs=refs, n=q(name),
-                 a=post_attrs("Documents"),
-                 st="open" if resolving else "resolved", label="Reopen" if resolving else "Resolve")
+                 det=detached, chg=changed, posts=join(post(p) for p in t["posts"]),
+                 refs=refs if not read_only else "", controls=controls)
 
     pending_posts = {pid for pid, _ in pending}
     opened, done = [], []
@@ -1942,7 +1946,8 @@ def _doc_url(name: str, path: str, cid: str, popout: bool) -> str:
     return f"/i/{q(name)}/chat?doc={q(path)}" + (f"&id={q(cid)}" if cid else "")
 
 
-def _document_history(name: str, path: str, url: str, history: dict, zoom: Html, heading: Html) -> Html:
+def _document_history(name: str, path: str, url: str, history: dict, zoom: Html, heading: Html, *,
+                      read_only: bool = False) -> Html:
     from . import actions
     from .web_actions import post_attrs
 
@@ -1954,34 +1959,125 @@ def _document_history(name: str, path: str, url: str, history: dict, zoom: Html,
                  by="You" if row["by"] == "operator" else row["by"], added=row["added"], removed=row["removed"])
 
     selected = history.get("version")
-    back = h('<a class="small" href="{u}" data-doc-history="">Back to document</a>', u=url)
+    back = h('<a class="small" href="{u}"{a}>Back to document</a>',
+             u=url, a=Html(' data-doc-history=""') if not read_only else "")
     if problem := history.get("problem"):
         body = h('<p class="bad">{problem}</p>', problem=problem)
     elif selected:
         latest = next(iter(history["versions"]), selected)
         current = selected["id"] == latest["id"]
-        restore = (Html("") if current else
+        restore = (Html("") if current or read_only else
                    h('<form class="act" data-post="/docs/{n}/restore" data-after="doc-restored" '
                      'data-confirm="Restore this version?"{a}><input type="hidden" name="path" value="{p}">'
                      '<input type="hidden" name="id" value="{id}"><input type="hidden" name="sha" value="{sha}">'
                      '<button type="submit" class="small">Restore this version</button>'
                      '<div class="bad wrap" data-refusal></div></form>',
                      n=q(name), p=path, id=selected["id"], sha=latest["sha"], a=post_attrs("Documents", actions.RUN_NOW_S)))
-        body = h('<p>{label}</p><a class="small" href="{url}&amp;history=list" data-doc-history="list">All versions</a>'
+        body = h('<p>{label}</p><a class="small" href="{url}&amp;history=list"{a}>All versions</a>'
                  '{restore}<details data-key="doc-changes-{path}-{id}"><summary>Changes</summary>{diff}</details>'
                  '<div class="docmd">{md}</div>',
                  label=label(selected, current), url=url, restore=restore, path=path, id=selected["id"],
+                 a=Html(' data-doc-history="list"') if not read_only else "",
                  diff=h('<pre class="diff">{d}</pre>', d=selected["changes"]) if selected["changes"] else
                  Html('<p class="dim">No changes to show.</p>'), md=markdown(selected["text"]))
     else:
         body = h('<ul class="docversions">{rows}</ul>', rows=join(
-            h('<li><a href="{u}&amp;history={id}" data-doc-history="{id}">{label}</a></li>',
-              u=url, id=row["id"], label=label(row, i == 0)) for i, row in enumerate(history["versions"])))
+            h('<li><a href="{u}&amp;history={id}"{a}>{label}</a></li>',
+              u=url, id=row["id"], label=label(row, i == 0),
+              a=h(' data-doc-history="{id}"', id=row["id"]) if not read_only else "")
+            for i, row in enumerate(history["versions"])))
         if not history["versions"]:
             body = Html('<p class="dim">No versions are available.</p>')
     return h('<section class="docview doc-history"{hold}><div class="doctitle">{heading}{zoom}{back}</div>'
              '<h2 tabindex="-1">History</h2>{body}</section>',
-             hold=Html(' data-doc-version="1"') if selected else "", heading=heading, zoom=zoom, back=back, body=body)
+             hold=Html(' data-doc-version="1"') if selected and not read_only else "", heading=heading, zoom=zoom,
+             back=back if selected or not read_only else "", body=body)
+
+
+def archive_add_control(name: str, path: str, doc: str | None) -> Html:
+    from .web_actions import post_attrs
+    if doc:
+        return h('<p><a class="small" href="/archive?doc={id}">In the archive</a></p>', id=q(doc))
+    return h('<form class="act" data-post="/archive/add"{a}>'
+             '<input type="hidden" name="instance" value="{n}"><input type="hidden" name="path" value="{p}">'
+             '<button type="submit" class="small">Add to the archive</button></form>',
+             n=name, p=path, a=post_attrs("Documents"))
+
+
+def archive_folder_control(name: str, folder: str, kept: bool) -> Html:
+    from .web_actions import post_attrs
+    return h('<form class="act" data-post="/archive/folder"{a}><input type="hidden" name="instance" value="{n}">'
+             '<input type="hidden" name="folder" value="{f}"><input type="hidden" name="keep" value="{keep}">'
+             '<button type="submit" class="small">{label}</button></form>',
+             n=name, f=folder, keep="0" if kept else "1", a=post_attrs("Documents"),
+             label="Stop keeping this folder in the archive" if kept else
+             "Keep this folder in the archive: new documents enter by themselves")
+
+
+def _archive_change(doc: str, action: str, label: str, *, path: str = "", confirm: str = "") -> Html:
+    from .web_actions import post_attrs
+    return h('<form class="act" data-post="/archive/change" data-after="reload"{confirm}{a}>'
+             '<input type="hidden" name="id" value="{id}"><input type="hidden" name="action" value="{action}">'
+             '{path}<button type="submit" class="small">{label}</button></form>',
+             id=doc, action=action, label=label, a=post_attrs("Archive"),
+             path=h('<input type="hidden" name="path" value="{p}">', p=path) if path else "",
+             confirm=h(' data-confirm="{t}"', t=confirm) if confirm else "")
+
+
+def _archive_meta(doc: dict) -> Html:
+    state = {"there": "", "gone": "Its file is gone.", "deleted": "Its instance was deleted."}[doc["file"]]
+    moved = doc["moved_to"]
+    return h('<p class="dim">{n}/{path} · {at} · {versions} {v} · {comments} open {c}</p>{state}{problem}{moved}',
+             n=doc["instance"], path=doc["path"], at=when_label(datetime.fromisoformat(doc["at"]).timestamp()),
+             versions=doc["versions"], v="version" if doc["versions"] == 1 else "versions",
+             comments=doc["open_comments"], c="comment" if doc["open_comments"] == 1 else "comments",
+             state=h('<p class="dim">{t}</p>', t=state) if state else "",
+             problem=h('<p class="bad wrap">{t}</p>', t=doc["problem"]) if doc["problem"] else "",
+             moved=h('<p>The same text is now at {path}.</p>{button}', path=moved,
+                     button=_archive_change(doc["id"], "moved", "It was moved", path=moved)) if moved and not doc["trashed"] else "")
+
+
+def archive_listing(found: dict) -> Html:
+    sections = {s["id"]: s["title"] for s in found["sections"]}
+    active, trash = {}, []
+    for doc in found["documents"]:
+        row = h('<p><a href="/archive?doc={id}">{title}</a></p>{meta}',
+                id=q(doc["id"]), title=doc["title"], meta=_archive_meta(doc))
+        if doc["trashed"]:
+            trash.append(h('<li>{row}{restore}{delete}</li>', row=row,
+                           restore=_archive_change(doc["id"], "untrash", "Take out of the trash"),
+                           delete=_archive_change(doc["id"], "delete", "Delete for good",
+                                                  confirm="Delete this document and all its versions for good? "
+                                                  "Backups keep it for up to five weeks.")))
+        else:
+            active.setdefault(doc["section"], []).append(h('<li>{row}</li>', row=row))
+    backup = found["backup"]
+    return h('{active}{trash}<p class="dim">Last good backup: {at}. Archive size: {size}.</p>',
+             active=join(h('<section class="panel"><h2>{title}</h2><ul>{rows}</ul></section>',
+                           title=sections[section], rows=join(rows)) for section, rows in active.items()) if active else
+             Html('<p>No documents in the archive yet. Open a document and choose Add to the archive.</p>'),
+             trash=h('<details class="panel"><summary>Trash ({n})</summary><ul>{rows}</ul></details>',
+                     n=len(trash), rows=join(trash)) if trash else "",
+             at=when_label(datetime.fromisoformat(backup["at"]).timestamp()) if backup["at"] else "none yet",
+             size=size_label(backup["bytes"]))
+
+
+def archive_document(doc: dict, history: dict) -> Html:
+    from . import doc_comments
+    name, path, sha = doc["instance"], doc["path"], doc["sha"]
+    url = f"/archive?doc={q(doc['id'])}"
+    content = ""
+    if not history["version"]:
+        threads = [{**t, **doc_comments.shown_place(t, sha)} for t in doc["threads"]]
+        content = h('<div class="docmd">{md}</div>{threads}', md=markdown(doc["text"]),
+                    threads=_threads_list(name, path, sha, threads, text=doc["text"], read_only=True))
+    return h('<p><a href="/archive">All archived documents</a></p><section class="panel"><h2>{title}</h2>'
+             '{meta}{live}{trash}{content}{history}</section>', title=doc["title"], meta=_archive_meta(doc),
+             live=h('<p><a href="{u}">Open the live document</a></p>', u=_doc_url(name, path, "", False))
+             if doc["file"] == "there" else "",
+             trash=Html('<p class="dim">In the trash.</p>') if doc["trashed"] else
+             _archive_change(doc["id"], "trash", "Move to the trash"), content=content,
+             history=_document_history(name, path, url, history, Html(""), Html(""), read_only=True))
 
 
 def _archived_docs_notice(name: str, path: str, folder: str = "") -> Html:
