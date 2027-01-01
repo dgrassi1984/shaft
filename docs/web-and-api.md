@@ -27,8 +27,8 @@ sandboxed agent over JSON lines (`talk --json`); pipes and `--plain` get line mo
   (`Conversation: <talk id>`). Live cycles keep showing it while it is open. An instance can close a file in
   `finish_cycle` under `queued`, with the file, an outcome (`answered`, `settled`, `committed` or `dropped`), and
   how. A committed outcome cites an existing open commitment. Delivery into the original conversation using the
-  file's conversation ID closes it automatically if it is the only pending task with that ID (see *Later answers
-  in their thread* below). Queueing
+  file's conversation ID closes it automatically if that conversation had no other task in this cycle when the message was sent
+  (see *Later answers in their thread* below). A correction that comes after the answer opens it again. Queueing
   itself sends nothing to the operator.
 - Shift-Enter in iTerm2 needs
   Settings / Profiles / Keys / General / "Report modifiers using CSI u" (Option-Enter always works).
@@ -340,7 +340,11 @@ opening to its close (`TalkHolds`). A live cycle on a cloud model then gives the
 its code, journal, core personality and config lines are checked when it has the instance back after the conversation. One
 that ends sooner settles its mind at once and waits only if something must be checked. The cycle reads what was said
 meanwhile at its next step, and `background_work` in the conversation shows, changes or stops its work
-(`template/shaft/background.py`). A cycle on the model server the conversation uses pauses instead, and none starts, as does
+(`template/shaft/background.py`). Work the operator asks for aloud (`queue_for_next_cycle` in a spoken reply, #686) does not
+wait for the next timed wake: with no cycle running, one starts within seconds of the reply's end, also of one he interrupted
+(`supervisor/spoken_work.py`). A running cycle takes the work at its next step, before the rest of its own, unless it has less
+than 20 minutes left. There is never a second cycle beside it: several pieces of work are done one after another.
+`background_work` with `task` corrects or withdraws one piece, begun or not. A cycle on the model server the conversation uses pauses instead, and none starts, as does
 every cycle with `SHAFT_CYCLES_WHILE_TALKING=off`. The conversation ends with `over`, which the app
 also sends after a minute with nobody talking (it says so first, `VoiceTurn.silenceS`), or `SHAFT_TALK_HOLD_S` (120) after
 the last sign of life, for an app that went away. What each pause cost goes to `.supervisor/pause_timings.jsonl`. The run lock is still held only by the replies and their preparation. A Co-work request
