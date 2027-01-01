@@ -64,7 +64,10 @@ class TalkResultsTest(unittest.TestCase):
         return json.loads(reply.body)["results"]
 
     def row(self, file, *, cid=CID, sender=NAME, at=None, text=None, alert="web", **kwargs):
-        messages.record(self.sup, self.sup / file, sender, "operator", "note", at or self.at,
+        inbox = self.sup / "operator-inbox"            # where it is until he reads it
+        inbox.mkdir(exist_ok=True)
+        (inbox / file).write_text("example")
+        messages.record(self.sup, inbox / file, sender, "operator", "note", at or self.at,
                         file if text is None else text, alert=(alert, "test"), thread=cid, **kwargs)
         return {"file": file, "text": file if text is None else text}
 
@@ -116,20 +119,53 @@ class TalkResultsTest(unittest.TestCase):
         self.poll(session="next", said=["result.md"], over=True)
         self.assertEqual(self.forward(), 0)
 
-    def test_a_second_device_in_talk_hides_nothing_and_closes_only_itself(self):
-        """Review of #686: each poll of either made the other's results older than the opening."""
+    def test_with_two_devices_in_talk_one_says_it_and_the_other_if_that_one_goes(self):
+        """Review of #686: each of them said it."""
         self.poll(session="phone")
+        self.poll(session="mac")
         row = self.row("result.md")
-        for step in (1, 2):
-            self.now += step
-            self.assertEqual(self.poll(session="mac"), [row])
+        for _ in range(3):
+            self.now += 3
             self.assertEqual(self.poll(session="phone"), [row])
-        self.assertEqual(self.poll(session="mac", over=True), [])
-        self.assertTrue(talk_results.is_open(NAME, CID))
+            self.assertEqual(self.poll(session="mac"), [])
+        self.poll(session="phone", over=True)           # closed without having said it
+        self.assertEqual(self.poll(session="phone"), [])
+        self.assertEqual(self.forward(), 0)
+        self.assertEqual(self.poll(session="mac"), [row])
+        self.poll(session="tablet")
+        for _ in range(3):                              # the Mac vanishes
+            self.now += 7
+            last = self.poll(session="tablet")
+        self.assertEqual(last, [row])
         self.assertEqual(self.poll(session="mac"), [])
-        self.assertEqual(self.poll(session="phone"), [row])
-        self.poll(session="phone", over=True)
-        self.assertEqual(self.forward(), 1)
+        self.poll(session="tablet", said=["result.md"], over=True)
+        self.poll(session="mac", over=True)
+        self.assertEqual(self.forward(), 0)
+
+    def test_read_or_said_before_a_clear_it_is_not_read_aloud(self):
+        self.poll()
+        self.row("read.md")
+        before = self.row("before.md")
+        self.assertEqual([r["file"] for r in self.poll()], ["before.md", "read.md"])
+        (self.sup / "operator-inbox" / "read.md").unlink()
+        self.assertEqual(self.poll(), [before])
+        at = datetime.fromtimestamp(self.now + 5).isoformat(timespec="seconds")
+        web_chat.save(self.chat | {"clears": [{"at": at, "turn": 0}]})
+        self.assertEqual(self.poll(), [])
+
+    def test_what_was_said_is_told_again_when_it_could_not_be_kept(self):
+        self.poll()
+        self.row("result.md")
+        with mock.patch.object(receipts, "_append", side_effect=OSError("no space")):
+            self.assertEqual(self.request(cid=CID, session="example", said=["result.md"]).status, 500)
+        self.assertEqual(self.poll(said=["result.md"], over=True), [])
+        self.assertEqual(self.forward(), 0)
+
+    def test_the_choices_of_a_question_are_read_after_it(self):
+        self.poll()
+        self.row("ask.md", text="Which one?", choices={"options": [{"label": "Red", "detail": None},
+                                                                   {"label": "Blue", "detail": None}], "multiple": False})
+        self.assertEqual(self.poll(), [{"file": "ask.md", "text": "Which one?\n\nRed.\n\nBlue."}])
 
     def test_what_was_said_is_kept_though_the_chat_has_ended(self):
         self.poll()
@@ -142,7 +178,9 @@ class TalkResultsTest(unittest.TestCase):
 
     def test_one_with_no_notification_at_all_is_still_said(self):
         self.poll()
-        messages.record(self.sup, self.sup / "quiet.md", NAME, "operator", "note", self.at, "Done.", thread=CID)
+        self.row("other.md", cid=OTHER)                 # makes the inbox
+        (self.sup / "operator-inbox" / "quiet.md").write_text("example")
+        messages.record(self.sup, self.sup / "operator-inbox" / "quiet.md", NAME, "operator", "note", self.at, "Done.", thread=CID)
         self.assertEqual(self.poll(), [{"file": "quiet.md", "text": "Done."}])
 
     def test_at_most_twenty_and_a_receipt_makes_room_for_the_next(self):

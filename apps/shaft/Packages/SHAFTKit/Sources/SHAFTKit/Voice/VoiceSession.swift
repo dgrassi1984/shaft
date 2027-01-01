@@ -234,6 +234,10 @@ public final class VoiceSession {
     private var resultsSaid: [String] = []
     /// The results the server gave to be said, said or not.
     private var resultsGiven: Set<String> = []
+    /// When the last asking that was answered went out. This clock goes on while the Mac sleeps.
+    private var resultsAskedAt: ContinuousClock.Instant?
+    /// Without an answer for this long none of them begins: the server notifies them after 20 seconds.
+    @ObservationIgnored var resultsStaleAfter: Duration = .seconds(15)
     /// False with a server from before them, which notifies them as ever.
     private var resultsOffered = true
     @ObservationIgnored var resultsEvery: Duration = .seconds(3)
@@ -331,7 +335,7 @@ public final class VoiceSession {
                 try? await Task.sleep(for: self.resultsEvery)
             }
         })
-        tasks.append(Task { [transcriber] in
+        tasks.append(Task { [weak self, transcriber] in
             var voiced: TimeInterval?, classified = -TimeInterval.infinity
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(100))
@@ -343,6 +347,7 @@ public final class VoiceSession {
                     classified = max(classified, sound.during.upperBound)
                     post.yield(.sound(sound))
                 }
+                self?.withdrawStaleResults()          // before the tick that could say one
                 post.yield(.tick(at: VoiceClock.now()))
             }
         })
@@ -797,10 +802,14 @@ public final class VoiceSession {
     /// asking, until the server has it.
     private func askForResults() async {
         guard !ended, !ending else { return }
-        let said = resultsSaid
+        let said = resultsSaid, asked = ContinuousClock.now
         do {
             let results = try await client.voiceResults(instance, cid: chat ?? cid, session: resultsID, said: said)
             resultsSaid.removeAll(where: said.contains)
+            guard ContinuousClock.now - asked < resultsStaleAfter else { return }      // the Mac slept on the answer
+            resultsAskedAt = asked
+            // No longer offered: said by another device, read, or notified.
+            post.yield(.withdrawn(ids: resultsGiven.subtracting(results.map(\.file))))
             for result in results {
                 resultsGiven.insert(result.file)
                 deliver(id: result.file, text: result.text)
@@ -812,6 +821,12 @@ public final class VoiceSession {
             // a moment, it gives again what it has not.
             post.yield(.withdrawn(ids: resultsGiven))
         }
+    }
+
+    private func withdrawStaleResults() {
+        guard let asked = resultsAskedAt, ContinuousClock.now - asked > resultsStaleAfter else { return }
+        resultsAskedAt = nil
+        post.yield(.withdrawn(ids: resultsGiven))
     }
 
     /// Talk is over: what was not said is notified by the server. One that never hears of it does so a little later.

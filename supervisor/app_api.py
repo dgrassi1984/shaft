@@ -2176,7 +2176,8 @@ def _voice_results(req: Request, n: str) -> Response:
     if opconfig.voice_mode(core.instance_config(n)) != "on" and not (chat and chat.get("cowork")):
         raise Refusal(409, "refused", "Voice mode is off for this instance.")
     results = talk_results.poll(n, chat["id"], session, said, over, _platform(req),
-                                ended=chat.get("state") == "ended") if chat else []
+                                ended=chat.get("state") == "ended",
+                                cleared=(chat.get("clears") or [{}])[-1].get("at") or "") if chat else []
     return _json(200, {"results": results})
 
 

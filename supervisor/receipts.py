@@ -192,10 +192,10 @@ def submit(instance: str, events, platform: str) -> int:
     return _append(instance, batch)
 
 
-def note(instance: str, target: dict, source: str, how: str, state: str = "read") -> None:
-    """Record an accepted action without failing that action if the receipt cannot be kept."""
+def note(instance: str, target: dict, source: str, how: str, state: str = "read") -> bool:
+    """Record an accepted action without failing that action if the receipt cannot be kept: False then."""
     if not source or not target:
-        return
+        return True
     try:
         _append(instance, [{**target, "state": state, "source": source, "how": how}])
     except OSError as e:
@@ -203,6 +203,8 @@ def note(instance: str, target: dict, source: str, how: str, state: str = "read"
             core.log(f"receipts: could not store {how} receipt: {e}")
         except OSError:
             pass
+        return False
+    return True
 
 
 def target_of(target: dict) -> dict:

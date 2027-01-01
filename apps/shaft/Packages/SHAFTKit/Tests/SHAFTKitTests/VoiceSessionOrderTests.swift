@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import SHAFTKit
 
@@ -1135,6 +1136,47 @@ struct VoiceSessionOrderTests {
         let last = try #require(asked().last)
         #expect(last.contains(#""over":true"#))
         #expect(speech.said == ["The battery fits."])
+    }
+
+    /// Given while you talk, a result waits. It is said only if the server still offers it: another device may have said
+    /// it, or the Mac slept and it was notified.
+    @Test(arguments: ["offered", "gone", "silent"])
+    func aWaitingResultIsSaidOnlyWhileTheServerOffersIt(then: String) async throws {
+        let step = Mutex("nothing")
+        let server = StubServer { request in
+            guard request.path.hasSuffix("/voice/results") else { return .json(404, "{}") }
+            let now = step.withLock { $0 }
+            var reply = StubServer.Response.json(200, now == "offered"
+                ? #"{"results":[{"file":"r.md","text":"The battery fits."}]}"# : #"{"results":[]}"#)
+            if now == "silent" { reply.beforeReply = { try? await Task.sleep(for: .seconds(60)) } }
+            return reply
+        }
+        func asked() -> Int { server.requests.count { $0.path.hasSuffix("/voice/results") } }
+        let speech = LoggedSpeech(), transcriber = PushedTranscriber()
+        let session = VoiceSession(client: server.client, instance: "example", cid: "web-1", instanceName: "Example",
+                                   language: .en, tuning: VoiceTuning(endpointS: 0.2), transcriber: transcriber,
+                                   speech: speech, sounds: NoSounds())
+        session.resultsEvery = .milliseconds(50)
+        if then == "silent" { session.resultsStaleAfter = .milliseconds(500) }
+        try await session.start()
+        defer { Task { await session.end() } }
+        transcriber.say("so I was thinking", isFinal: false)
+        try await waitFor("your words") { session.transcript == "so I was thinking" }
+        step.withLock { $0 = "offered" }
+        var before = asked()
+        try await waitFor("the result to be given") { asked() >= before + 3 }
+        #expect(speech.said.isEmpty)
+        step.withLock { $0 = then }
+        before = asked()
+        try await waitFor("the next asking") { asked() >= before + (then == "silent" ? 1 : 3) }
+        if then == "silent" { try await Task.sleep(for: .milliseconds(800)) }
+        transcriber.say("So I was thinking.", isFinal: true)
+        if then == "offered" {
+            try await waitFor("the result") { speech.said.contains("The battery fits.") }
+        } else {
+            try await Task.sleep(for: .seconds(3))
+            #expect(!speech.said.contains("The battery fits."))
+        }
     }
 
     /// Closed before it was said whole: the last word to the server does not claim it, so it is notified.

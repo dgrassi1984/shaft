@@ -2991,7 +2991,8 @@ class Broker:
                 raise RuntimeError(f"you already sent {sent} messages to the operator today "
                                    f"(limit {OPERATOR_DAILY_LIMIT}); keep it for tomorrow")
             stem = f"{stamp:%Y%m%d-%H%M%S-%f}-from-{self.name}"
-            thread, re_, where = self._conversation_target(conversation, own_thread=own_thread)   # refused before anything is checked or sent
+            thread, re_, where = self._conversation_target(
+                conversation, own_thread=own_thread, fresh=kind == "question")   # refused before anything is checked or sent
             if new_thread:
                 self._new_thread_allowed(new_thread)
             seen = f"New thread titled: {new_thread}\n\n{text}" if new_thread else text     # the title is shown too
@@ -3017,7 +3018,8 @@ class Broker:
             else:
                 check, checked = (None, "") if vetted is _VETTED else self._check_orders(seen, f"{stem}.md", stamp)
             if conversation:   # the orders check can take seconds: what the operator did in the thread meanwhile counts
-                thread, re_, where = self._conversation_target(conversation, own_thread=own_thread)
+                thread, re_, where = self._conversation_target(conversation, own_thread=own_thread,
+                                                               fresh=kind == "question")
             thread_ids = ""
             if thread:
                 from . import web_chat
@@ -3357,7 +3359,7 @@ class Broker:
         now, seen = web_chat.thread_mark(chat, messages.history()), self.thread_reads.get(cid)
         # In Talk he goes on speaking while a cycle works, and each exchange reaches it at its next step: one read is
         # enough there. Asking for a fresh one at every turn of his would keep a result from ever being said.
-        # Not for a card (`fresh`): it changes what he may be looking at.
+        # Not for a card or a question (`fresh`): he may have answered it, or it changes what he looks at.
         if seen != now and not (not fresh and seen is not None and talk_results.is_open(self.name, cid)):
             new = now[0] - (seen or (0, ""))[0]
             raise ValueError(

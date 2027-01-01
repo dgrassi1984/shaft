@@ -68,6 +68,7 @@ class ThreadRepliesTest(unittest.TestCase):
             self.operator_writes("And the weather?", "2026-11-10T21:15:35")
             sent = self.send(b, TALK)
             self.assertTrue(sent["ok"], sent)
+            self.assertIn("since you read it", self.send(b, TALK, "Shall I send it?", kind="question")["error"])
             with self.assertRaisesRegex(ValueError, "since you read it"):        # a card changes what he looks at
                 b._conversation_target(TALK, fresh=True)
         self.operator_writes("Thanks.", "2026-11-10T21:16:10")

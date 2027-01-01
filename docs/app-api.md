@@ -1529,8 +1529,13 @@ Poll every 3 seconds while Talk is open. Use one session ID from opening Talk un
 An eligible notification waits while Talk is open. Closing Talk or going more than 20 seconds without a poll
 releases it if the operator has yet to see or hear the result.
 
-Several devices can have Talk open in one chat: each keeps it open with its own session and closes only itself.
-When a poll fails, drop the results not begun yet: the server may notify them, and gives again those it has not.
+Several devices can have Talk open in one chat: each keeps it open with its own session and closes only itself. A
+result is given to one of them, and to another only when that one closes or has not asked for 20 seconds.
+
+A response names every result this session may still say. Drop those not begun that it does not name (read, said
+elsewhere, notified, or the chat was cleared), and all of them when a poll fails or the last answer is over 15
+seconds old, counting sleep. `text` ends with the choices of a question. If `said` cannot be stored the answer is
+`500 internal`: send it again.
 With no device and no Telegram to notify, a result not heard shows as a notification on the server's Mac.
 
 ## 7. Chat actions
