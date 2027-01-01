@@ -2008,7 +2008,7 @@ class Broker:
                 """Whether the instance has closed this request's connection: a reply that was stopped."""
                 try:
                     return self.connection.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT) == b""
-                except BlockingIOError:
+                except (BlockingIOError, TimeoutError):
                     return False                 # open, and nothing more to read: it waits for the answer
                 except OSError:
                     return True
