@@ -121,6 +121,19 @@ class CycleTakesItTest(InstanceFixture, unittest.TestCase):
         self.assertTrue((self.root / "inbox" / NAME).exists(), "lost: no cycle would ever do it")
         self.assertEqual(episode["inbox_handed"], [NAME])
 
+    def test_the_next_piece_of_the_same_conversation_does_not_reopen_the_one_answered(self):
+        """Review of #686: the piece about to be taken made the earlier answer ambiguous, and it was never counted."""
+        other = NAME.replace("aaaaaaaa", "bbbbbbbb")
+
+        def more():
+            (self.root / "inbox" / other).write_text(TASK)
+            self.leave(kind="asked", file=other)
+        answer = ("send_message", {"to": "operator", "conversation": "api-t1", "text": "The AA one."})
+        _, _, episode = self.cycle([[INTENT], [answer], [("list_files", {"path": "inbox"})], [finish()]],
+                                   {1: self.ask, 3: more})
+        self.assertEqual([row["file"] for row in episode["queued_closed"]], [NAME])
+        self.assertEqual(episode["inbox_left"], [other])
+
     def test_an_answer_written_before_it_was_withdrawn_or_corrected_is_not_sent(self):
         answer = ("send_message", {"to": "operator", "conversation": "api-t1", "text": "The AA one."})
         for action, words in (("stop", "withdrew the work"), ("tell", "the desk lamp")):
