@@ -77,13 +77,19 @@ def record(sup_dir: Path, path: Path, sender: str, to: str, kind: str, at: datet
     sup_dir.mkdir(parents=True, exist_ok=True)
     with (sup_dir / LOG_NAME).open("a") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
+        from . import pushes, talk_results
+        # Said aloud there, also an urgent one: he is listening, and it is notified if he was not (pushes).
+        talking = talk_results.speakable(row) and talk_results.is_open(sender, thread)
         if to == "operator" and alert:
-            from . import pushes
             row["urgent"] = urgent
             if state is not None and (limit := pushes.mac_wait(row, at, state)):
                 row["mac_wait"] = limit
+            elif talking:
+                row["talk_wait"] = True
             elif held := pushes.hold_until(row, sup_dir, at, ignore_quiet=state is not None):
                 row["push_due"], row["push_held"] = held
+        elif talking:
+            row["talk_wait"] = True
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
         f.flush()
         os.fsync(f.fileno())

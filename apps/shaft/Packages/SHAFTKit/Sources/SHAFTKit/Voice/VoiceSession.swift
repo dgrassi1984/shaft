@@ -229,6 +229,18 @@ public final class VoiceSession {
     private var sendAtEnd = false
     /// The words not sent yet are kept for the next launch: they are not sent too.
     private var keptForQuit = false
+    /// This session's name for the results it asks for (§6.7), and those said that the server does not know of yet.
+    private let resultsID = UUID().uuidString
+    private var resultsSaid: [String] = []
+    /// The results the server gave to be said, said or not.
+    private var resultsGiven: Set<String> = []
+    /// When the last asking that was answered went out. This clock goes on while the Mac sleeps.
+    private var resultsAskedAt: ContinuousClock.Instant?
+    /// Without an answer for this long none of them begins: the server notifies them after 20 seconds.
+    @ObservationIgnored var resultsStaleAfter: Duration = .seconds(15)
+    /// False with a server from before them, which notifies them as ever.
+    private var resultsOffered = true
+    @ObservationIgnored var resultsEvery: Duration = .seconds(3)
     /// Telling the server that the conversation is over.
     private var overStep: Task<Void, Never>?
     private var closingNotices: [String] = []
@@ -316,7 +328,14 @@ public final class VoiceSession {
         post.yield(.start(at: VoiceClock.now()))
         try await startCapture()
         runner = Task { [weak self] in await self?.run() }
-        tasks.append(Task { [transcriber] in
+        tasks.append(Task { [weak self] in
+            // The session asks, not the chat's feed: with the phone locked or in the car no screen follows the chat.
+            while !Task.isCancelled, let self, self.resultsOffered {
+                await self.askForResults()
+                try? await Task.sleep(for: self.resultsEvery)
+            }
+        })
+        tasks.append(Task { [weak self, transcriber] in
             var voiced: TimeInterval?, classified = -TimeInterval.infinity
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(100))
@@ -328,6 +347,7 @@ public final class VoiceSession {
                     classified = max(classified, sound.during.upperBound)
                     post.yield(.sound(sound))
                 }
+                self?.withdrawStaleResults()          // before the tick that could say one
                 post.yield(.tick(at: VoiceClock.now()))
             }
         })
@@ -589,6 +609,7 @@ public final class VoiceSession {
         let before = serverStep
         overStep = Task { [client, instance, cid] in
             await before?.value       // what was heard and your last turn go first: nothing waits for him after this
+            await closeResults()
             try? await client.voiceOver(instance, cid: cid)
         }
         sendSoundRows()
@@ -766,6 +787,9 @@ public final class VoiceSession {
                 Task { [client, instance] in
                     try? await client.voiceHeard(instance, cid: chat, mid: sent, turnEnd: turnEnd, total: total, marks: marks)
                 }
+            case .resultSaid(let id, let utterances):
+                // The sound broke off under it: not heard, so it is left to be notified.
+                if speech.position?.lost.contains(where: utterances.contains) != true { resultsSaid.append(id) }
             case .hangUp:
                 if let onHangUp { onHangUp() } else { Task { await self.end() } }
             }
@@ -773,6 +797,51 @@ public final class VoiceSession {
     }
 
     // MARK: The server
+
+    /// What cycles sent into this conversation is said in the next silence, once. What was said is told with the next
+    /// asking, until the server has it.
+    private func askForResults() async {
+        guard !ended, !ending else { return }
+        let said = resultsSaid, asked = ContinuousClock.now
+        do {
+            let results = try await client.voiceResults(instance, cid: chat ?? cid, session: resultsID, said: said)
+            resultsSaid.removeAll(where: said.contains)
+            guard ContinuousClock.now - asked < resultsStaleAfter else { return }      // the Mac slept on the answer
+            resultsAskedAt = asked
+            // No longer offered: said by another device, read, or notified.
+            post.yield(.withdrawn(ids: resultsGiven.subtracting(results.map(\.file))))
+            for result in results {
+                resultsGiven.insert(result.file)
+                deliver(id: result.file, text: result.text)
+            }
+        } catch let error as APIError where error.status == 404 {
+            resultsOffered = false
+        } catch {
+            // Without word from here the server soon notifies what was not said: none of it begins now. Asked again in
+            // a moment, it gives again what it has not.
+            post.yield(.withdrawn(ids: resultsGiven))
+        }
+    }
+
+    private func withdrawStaleResults() {
+        guard let asked = resultsAskedAt, ContinuousClock.now - asked > resultsStaleAfter else { return }
+        resultsAskedAt = nil
+        post.yield(.withdrawn(ids: resultsGiven))
+    }
+
+    /// Talk is over: what was not said is notified by the server. One that never hears of it does so a little later.
+    private func closeResults() async {
+        guard resultsOffered else { return }
+        for delay in [0.3, nil] {
+            do {
+                _ = try await client.voiceResults(instance, cid: chat ?? cid, session: resultsID, said: resultsSaid, over: true)
+                return
+            } catch let error as APIError where error.isRetryable {
+                guard let delay else { return }
+                try? await Task.sleep(for: .seconds(delay))
+            } catch { return }
+        }
+    }
 
     /// While you speak: the server gets the reply ready for the words heard so far, so that none of it waits for your
     /// last one. From the third word, and again every few seconds of a long turn; a failure costs only the time it

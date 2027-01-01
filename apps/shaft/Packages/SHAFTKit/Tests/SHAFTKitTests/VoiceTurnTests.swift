@@ -425,6 +425,36 @@ struct VoiceTurnTests {
         #expect(cut.contains(.send(text: "No wait please.")))
     }
 
+    /// #686: what was said is told once, so that it is not notified too; what End cut short, or nobody heard, is not.
+    @Test func aResultIsToldAsSaidOnlyOnceHeard() {
+        func told(_ actions: [VoiceAction]) -> [String] {
+            actions.compactMap { if case .resultSaid(let id, _) = $0 { id } else { nil } }
+        }
+        var turn = makeTurn()
+        #expect(told(turn.run(.start(at: 0), .arrived(id: "a", text: "The first. The second.", at: 1), tick(2),
+                              started(1, 2.1), finished(1, 3), started(2, 3.1))) == [])
+        #expect(told(turn.run(finished(2, 4), tick(5))) == ["a"])
+
+        var cut = makeTurn()                    // you talk over it: you heard what it is about
+        _ = cut.run(.start(at: 0), .arrived(id: "a", text: "The first. The second.", at: 1), tick(2), started(1, 2.1))
+        #expect(told(cut.run(vol("no wait please", 3, 2.5...3), fin("No wait please.", 3.4, 2.5...3.4), tick(6))) == ["a"])
+
+        var closed = makeTurn()                 // End in the middle of it
+        _ = closed.run(.start(at: 0), .arrived(id: "a", text: "The first. The second.", at: 1), tick(2), started(1, 2.1))
+        closed.beginClosing()
+        #expect(told(closed.run(finished(1, 2.5), finished(2, 2.5), .end(at: 3))) == [])
+
+        var lost = makeTurn()                   // the network fails while you talk: the server may notify it
+        _ = lost.run(.start(at: 0), vol("so I was", 0.9, 0.5...0.9), .arrived(id: "a", text: "The first.", at: 1),
+                     .withdrawn(ids: ["a"]), fin("So I was.", 1.4, 0.5...1.4))
+        #expect(!lost.hasArrivals)
+        _ = lost.run(.arrived(id: "a", text: "The first.", at: 2))
+        #expect(lost.hasArrivals)               // the server still had it to say
+
+        var empty = makeTurn()                  // nothing in it can be said
+        #expect(told(empty.run(.start(at: 0), .arrived(id: "a", text: " ", at: 1), tick(2), tick(3))) == [])
+    }
+
     /// The server may take longer than the silence limit to act on an answer: Talk does not close under it, and the
     /// silence is counted from its end.
     @Test func talkDoesNotCloseWhileACardsAnswerIsOnItsWay() {
@@ -627,6 +657,16 @@ struct VoiceTurnTests {
         }
         #expect(turn.state == .listening)
         #expect(turn.run(tick(10.1), tick(11), tick(12), tick(18)).contains(.hangUp))
+    }
+
+    /// #686: told as said before Talk closes, or it would be notified too.
+    @Test func aResultAfterTheGoodbyeIsToldAsSaidBeforeTalkCloses() {
+        var turn = goodbyeTurn()
+        let actions = turn.run(.arrived(id: "m", text: "It fits.", at: 6), finished(1, 9), tick(9.1), started(2, 9.2),
+                               finished(2, 10), tick(10.1), tick(11), tick(12), tick(18))
+        let told = actions.firstIndex { if case .resultSaid("m", _) = $0 { true } else { false } }
+        let closed = actions.firstIndex(of: .hangUp)
+        #expect(told != nil && closed != nil && told! < closed!)
     }
 
     @Test func speechBeforeTheLimitKeepsTalkOpenAndPlaybackStartsAFreshInterval() {

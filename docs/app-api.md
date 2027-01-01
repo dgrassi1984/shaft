@@ -1509,6 +1509,35 @@ except for `why: "end"`, cleared or retried turns, or if Talk has since closed.
 - **Errors:** `400 bad_request` for an invalid body or row, including strings that cannot be encoded as UTF-8.
   `404 not_found` if the chat does not belong to this instance.
 
+### 6.7 `POST /app/v1/chat/<n>/voice/results` — cycle results to read aloud
+
+Poll every 3 seconds while Talk is open. Use one session ID from opening Talk until it closes.
+
+- **Auth** (§1.2). Voice mode must be on for the instance, or Co-work must be enabled for the chat.
+- **Body** `{"cid"?: str, "session": str, "said"?: [str], "over"?: bool}`.
+  Omit `cid` or send `"from"` for Main. `session` is 1 to 64 ASCII letters, digits or hyphens.
+  `said` lists up to 50 message file names whose playback finished. The server ignores names that
+  do not identify results in this chat. Send `over: true` on closing Talk, with any final acknowledgments.
+- **Response 200** `{"results": [{"file": str, "text": str}]}`. Up to 20 unseen results, oldest first.
+  These are messages the cycle sent to this chat while Talk was open in it, not said, read or notified yet: also
+  one left unsaid by a Talk closed in the last 10 minutes. The server omits cancelled messages. A message with
+  files and no text is notified at once instead.
+  A result may appear again until the server gets its acknowledgment. The app uses `file` to avoid playing it twice.
+  Closing Talk, polling a closed session, or targeting a missing or ended chat returns `{"results": []}`.
+- **Errors** `400 bad_request` for invalid fields, `409 refused` when voice mode and Co-work are off.
+
+An eligible notification waits while Talk is open. Closing Talk or going more than 20 seconds without a poll
+releases it if the operator has yet to see or hear the result.
+
+Several devices can have Talk open in one chat: each keeps it open with its own session and closes only itself. A
+result is given to one of them, and to another only when that one closes or has not asked for 20 seconds.
+
+A response names every result this session may still say. Drop those not begun that it does not name (read, said
+elsewhere, notified, or the chat was cleared), and all of them when a poll fails or the last answer is over 15
+seconds old, counting sleep. `text` ends with the choices of a question. If `said` cannot be stored the answer is
+`500 internal`: send it again.
+With no device and no Telegram to notify, a result not heard shows as a notification on the server's Mac.
+
 ## 7. Chat actions
 
 All take JSON and answer `{"said": str}` unless said otherwise; a refused one answers `409 refused` with the reason.
@@ -3034,6 +3063,7 @@ language, an unavailable voice, or a voice another instance holds.
 | POST | `/chat/<n>/voice/heard` | `cid`, `mid`, `turn_end_s`, `total_s` (§6.4) | 200 |
 | POST | `/chat/<n>/voice/position` | `cid`, `reply`, `before`, `heard`, `cut`, `cut_heard`, `why` (§6.5) | 200 |
 | POST | `/chat/<n>/voice/log` | `cid`, `rows` (§6.6) | 200 |
+| POST | `/chat/<n>/voice/results` | `session`, optional `cid`, `said`, `over` (§6.7) | 200, cycle results to read aloud |
 | POST | `/speech` | `{"voice": str, "text": str}` (§6.3) | 200, streamed PCM |
 
 Any other shape: `400 bad_request`. `/voices/report` is matched before `/voices/<n>`, so an instance named `report`

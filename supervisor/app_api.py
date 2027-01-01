@@ -30,6 +30,7 @@ POST /app/v1/chat/<n>/prepare prepares the typed process without receiving a dra
 POST /app/v1/chat/<n>/voice/warm prepares the conversation's voice process in the background (§6.2).
 POST /app/v1/chat/<n>/voice/heard keeps how long a spoken turn took to be answered aloud (§6.4).
 POST /app/v1/chat/<n>/voice/position keeps where a spoken answer was interrupted (§6.5).
+POST /app/v1/chat/<n>/voice/results reports what Talk said and returns cycle results to read aloud (§6.7).
 POST /app/v1/chat/<n>/voice/log keeps device audio observations (§6.6).
 GET /app/v1/ux gives the interaction logging default. POST /app/v1/ux accepts event batches (§30).
 """
@@ -2156,6 +2157,29 @@ def _voice_position(req: Request, n: str) -> Response:
     if not chat or not web_chat.voice_position(n, chat["id"], position):
         raise Refusal(404, "not_found", "There is no such reply in this chat.")
     return _json(200, {"kept": True})
+
+
+def _voice_results(req: Request, n: str) -> Response:
+    from . import opconfig, talk_results, web_chat
+    body = _body(req)
+    cid, session = _str(body, "cid", ""), _str(body, "session")
+    said, over = body.get("said", []), body.get("over", False)
+    if not talk_results.SESSION.fullmatch(session):
+        raise Refusal(400, "bad_request", "session is 1 to 64 ASCII letters, digits or hyphens.")
+    if not isinstance(said, list) or len(said) > 50 or any(not isinstance(file, str) for file in said):
+        raise Refusal(400, "bad_request", "said is a list of at most 50 file names.")
+    if not isinstance(over, bool):
+        raise Refusal(400, "bad_request", "over is true when voice mode was closed.")
+    try:
+        chat = web_chat.target(n, cid, writing=False)
+    except web_chat.Refused:
+        chat = None
+    if opconfig.voice_mode(core.instance_config(n)) != "on" and not (chat and chat.get("cowork")):
+        raise Refusal(409, "refused", "Voice mode is off for this instance.")
+    results = talk_results.poll(n, chat["id"], session, said, over, _platform(req),
+                                ended=chat.get("state") == "ended",
+                                cleared=(chat.get("clears") or [{}])[-1].get("at") or "") if chat else []
+    return _json(200, {"results": results})
 
 
 def _voice_utf8(value: str) -> None:
@@ -5472,6 +5496,7 @@ ROUTES: list[tuple[str, dict]] = [
     (rf"/chat/{N}/voice/warm", {"POST": _voice_warm}),
     (rf"/chat/{N}/voice/heard", {"POST": _voice_heard}),
     (rf"/chat/{N}/voice/position", {"POST": _voice_position}),
+    (rf"/chat/{N}/voice/results", {"POST": _voice_results}),
     (rf"/chat/{N}/voice/log", {"POST": _voice_log}),
     (r"/speech", {"POST": _speech}),
     (rf"/chat/{N}/(?P<act>new|cowork|rename|unqueue|requeue|uncycle|recycle|stop|end|reopen|clear|model|seen|away)", {"POST": _action}),

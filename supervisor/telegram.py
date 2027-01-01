@@ -1255,22 +1255,22 @@ def _forward_new(toks: dict[str, str], *, refresh_mac_tokens: bool = False) -> i
             current = tokens()
         return bool(current.get(row["from"]))
 
-    def send_mac(deliver, *args):
+    def send_waiting(deliver, *args):
         try:
             return deliver(*args)
         except (TelegramError, *NETWORK_ERRORS) as e:
             if getattr(e, "sent", ()):   # he was notified: sending it all again, here or on the web, would repeat what arrived
-                _state_log(f"telegram: a message that waited for a Mac went out in part: {e}")
+                _state_log(f"telegram: a waiting notification went out in part: {e}")
                 return list(e.sent)
             if getattr(e, "code", None) in (400, 401, 403, 404):
                 raise pushes.MacAlertRefused(str(e)) from e
             raise
 
     def one(row):
-        return send_mac(_forward_message, current[row["from"]], owner, row)
+        return send_waiting(_forward_message, current[row["from"]], owner, row)
 
     def many(event):
-        return send_mac(send, current[event["_sender"]], owner, event["title"] + "\n\n" + event["body"])
+        return send_waiting(send, current[event["_sender"]], owner, event["title"] + "\n\n" + event["body"])
 
     def fits(event):
         return len(split_markdown(event["title"] + "\n\n" + event["body"])) == 1

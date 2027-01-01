@@ -161,6 +161,8 @@ public struct VoiceTurn: Sendable {
     private var passedOver: Set<String> = []
     /// Since when only a voice with no words keeps them waiting.
     private var arrivalsDueAt: TimeInterval?
+    /// The one being said.
+    private var saying: (id: String, text: String, utterances: ClosedRange<Int>, begun: Bool)?
     private var sentAt: TimeInterval?
     /// When your last word of the turn sent ended, as the microphone heard it.
     private var lastWordAt: TimeInterval?
@@ -238,7 +240,12 @@ public struct VoiceTurn: Sendable {
 
     /// End pressed: what the transcriber still writes down, and the speech breaking off, settle nothing by themselves and do
     /// not stop the reply under way. `endTurn` settles it all once every word is in.
-    mutating func beginClosing() { draining = true }
+    /// A result being said is not heard to its end: stopping the speech finishes its sentences too.
+    mutating func beginClosing() {
+        draining = true
+        saying = nil
+        arrivals.removeAll()
+    }
 
     /// The microphone's last words are in. With `sending` what you said is your turn, as after a pause; without it the
     /// words are left for `takeUnsentText`. Words over the speech that nothing had
@@ -373,6 +380,7 @@ public struct VoiceTurn: Sendable {
             speakingID = id
             timeline.started(id, text: text, at: at)
             spoken.started(id)
+            if saying?.utterances.contains(id) == true { saying?.begun = true }
             guard !statusIds.contains(id) else { return }
             if state == .thinking { setState(.speaking) }
             if let from = latencyFrom, id >= from, let sentAt {
@@ -385,6 +393,10 @@ public struct VoiceTurn: Sendable {
             statusIds.remove(id)
             timeline.finished(id, at: at)
             spoken.finished(id)
+            if let result = saying, result.utterances.upperBound == id {
+                saying = nil
+                out.append(.resultSaid(id: result.id, utterances: result.utterances))
+            }
             if speakingID == id {
                 speakingID = nil
                 speechEndedAt = at
@@ -442,6 +454,9 @@ public struct VoiceTurn: Sendable {
             silentSince = nil                    // you just did something: the silence is counted again
             closing = false
             if on { goodbye = false }            // not once it is over: a goodbye said meanwhile stands
+        case .withdrawn(let ids):
+            arrived.subtract(arrivals.map(\.id).filter(ids.contains))
+            arrivals.removeAll { ids.contains($0.id) }
         case .arrived(let id, let text, _):
             arrive(id, text)
         case .idleLimit(let limit, _):
@@ -870,6 +885,15 @@ public struct VoiceTurn: Sendable {
         cutFor = why
         cutRunning = replyOpen && reply.running ? reply.id : nil
         timeline.cut(at: at)
+        if let result = saying {
+            saying = nil
+            // You heard it begin and chose to talk. Not begun, it waits for the next silence.
+            if result.begun {
+                out.append(.resultSaid(id: result.id, utterances: result.utterances))
+            } else {
+                arrivals.insert((result.id, result.text), at: 0)
+            }
+        }
         out.append(.stopSpeaking)
     }
 
@@ -1334,8 +1358,10 @@ public struct VoiceTurn: Sendable {
         var sentences = fresh.feed(prefix.feed(next.text, final: true)), sources = fresh.sources
         sentences += fresh.finish()
         sources += fresh.sources
+        let first = nextId
         speakReply(sentences, sources, of: next.id)
-        guard !queued.isEmpty else { return }              // nothing in it to say
+        guard nextId > first else { return }               // nothing in it to say: it stays written
+        saying = (next.id, next.text, first...(nextId - 1), false)
         latencyFrom = nil                                  // it answers no turn
         setState(.speaking)
     }
@@ -1350,7 +1376,7 @@ public struct VoiceTurn: Sendable {
     private mutating func hangUpIfSilent(at: TimeInterval) {
         guard !held(at: at) else { silentSince = nil; return }
         guard idleS > 0 else { silentSince = nil; return }
-        guard state == .listening, heard.isEmpty, !replyOpen, queued.isEmpty else {
+        guard state == .listening, arrivals.isEmpty, heard.isEmpty, !replyOpen, queued.isEmpty else {
             // What says it is closing is not a sign of life; your words over it are.
             if state != .speaking || replyOpen || !heard.isEmpty { silentSince = nil; closing = false }
             return
@@ -1377,6 +1403,8 @@ public struct VoiceTurn: Sendable {
 
     /// The conversation closes after this reply: no sound says that it is your turn.
     var isGoodbye: Bool { goodbye }
+    /// Something waits for a silence to be said.
+    var hasArrivals: Bool { !arrivals.isEmpty }
 
     private func held(at: TimeInterval) -> Bool {
         (expected + [sendingUntil].compactMap(\.self)).contains { at < $0 }

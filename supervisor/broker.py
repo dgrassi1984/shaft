@@ -2991,7 +2991,8 @@ class Broker:
                 raise RuntimeError(f"you already sent {sent} messages to the operator today "
                                    f"(limit {OPERATOR_DAILY_LIMIT}); keep it for tomorrow")
             stem = f"{stamp:%Y%m%d-%H%M%S-%f}-from-{self.name}"
-            thread, re_, where = self._conversation_target(conversation, own_thread=own_thread)   # refused before anything is checked or sent
+            thread, re_, where = self._conversation_target(
+                conversation, own_thread=own_thread, fresh=kind == "question")   # refused before anything is checked or sent
             if new_thread:
                 self._new_thread_allowed(new_thread)
             seen = f"New thread titled: {new_thread}\n\n{text}" if new_thread else text     # the title is shown too
@@ -3017,7 +3018,8 @@ class Broker:
             else:
                 check, checked = (None, "") if vetted is _VETTED else self._check_orders(seen, f"{stem}.md", stamp)
             if conversation:   # the orders check can take seconds: what the operator did in the thread meanwhile counts
-                thread, re_, where = self._conversation_target(conversation, own_thread=own_thread)
+                thread, re_, where = self._conversation_target(conversation, own_thread=own_thread,
+                                                               fresh=kind == "question")
             thread_ids = ""
             if thread:
                 from . import web_chat
@@ -3071,6 +3073,9 @@ class Broker:
                     notice = (f"; the message is in his chat now. Its notification waits until he is at a Mac, "
                               f"or goes out at {due} if he has not used one by then. If the limit falls in quiet hours, "
                               f"it goes out when they end. {self._record('presence')}")
+                elif reason == pushes.IN_TALK:
+                    notice = ("; the operator is talking with you in this conversation. The message is read aloud "
+                              "there, and they are notified only if they close Talk before hearing it")
                 elif reason.startswith("you notified on topic "):
                     delivery = (f"delivered to the operator's inbox; no notification: {reason}; next digest at {due}"
                                 f"; sent as a {kind}{with_files}{where}")
@@ -3324,14 +3329,14 @@ class Broker:
         ref = ref.strip()
         return ref if ref.startswith("web-") else (web_chat.thread_of_talk(self.name, ref) or "")
 
-    def _conversation_target(self, conversation: str, *, own_thread: str = "") -> tuple[str | None, str | None, str]:
+    def _conversation_target(self, conversation: str, *, own_thread: str = "", fresh: bool = False) -> tuple[str | None, str | None, str]:
         """Where send_message's `conversation` puts a message to the operator: (thread, re, what to tell the
         instance). An open thread takes it as part of the conversation — only when this run read the thread after the
         last thing the operator wrote there (read_thread), so an answer from a cycle is written knowing what was said
         since it was queued (2026-11-10: an answer queued at 21:12 was sent at 21:15 blind to the operator's
         21:13 turn). An ended thread: From, linked to it (re). A conversation with no web thread: From. A replay
         cannot read threads (read_thread) and must not depend on what they became since: nothing is looked up."""
-        from . import messages, web_chat
+        from . import messages, talk_results, web_chat
         if not conversation:
             return None, None, ""
         if self.as_of is not None:   # a replay: today's threads are not its past; it is simulated, never routed
@@ -3352,7 +3357,10 @@ class Broker:
         if cid == own_thread:
             return cid, None, f" as part of the thread {named}"
         now, seen = web_chat.thread_mark(chat, messages.history()), self.thread_reads.get(cid)
-        if seen != now:
+        # In Talk he goes on speaking while a cycle works, and each exchange reaches it at its next step: one read is
+        # enough there. Asking for a fresh one at every turn of his would keep a result from ever being said.
+        # Not for a card or a question (`fresh`): he may have answered it, or it changes what he looks at.
+        if seen != now and not (not fresh and seen is not None and talk_results.is_open(self.name, cid)):
             new = now[0] - (seen or (0, ""))[0]
             raise ValueError(
                 f"read the thread {named} first: read_thread(id='{cid}')"
@@ -3461,7 +3469,7 @@ class Broker:
         else:
             own = self._own_thread()
             if conversation:
-                cid, ended, _ = self._conversation_target(conversation, own_thread=own or "")
+                cid, ended, _ = self._conversation_target(conversation, own_thread=own or "", fresh=True)
                 if ended and writing:
                     raise pinned_cards.Refused("that thread has ended")
                 if cid or ended:
@@ -4030,6 +4038,8 @@ class Broker:
             held = (row["push_due"], row.get("push_held") or "held") if row.get("push_due") else None
             if row.get("mac_wait"):
                 held = row["mac_wait"], pushes.AT_MAC
+            elif row.get("talk_wait"):
+                held = "", pushes.IN_TALK
             if not held and (desktop if desktop is not None else _needs_desktop_notification(alert[0], self.name)):
                 shown = messages.text_without_attachments({"text": text, "attachments": attachments})
                 notify(f"SHAFT · {self.name} {'asks' if kind == 'question' else 'says'}", shown or "(a file)")

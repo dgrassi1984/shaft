@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import SHAFTKit
 
@@ -67,10 +68,15 @@ private final class LoggedSpeech: SpeechOutput, @unchecked Sendable {
     private var identifier: String?
     private let standInName: String?
     private let finishes: Bool
+    /// As the real output does: what is stopped finishes too.
+    private let finishesStopped: Bool
+    private var dropped: [@Sendable () -> Void] = []
     private var stops = 0
     let position: SpeechPosition?
 
-    init(standInName: String? = nil, finishes: Bool = true, at position: SpeechPosition? = nil) {
+    init(standInName: String? = nil, finishes: Bool = true, finishesStopped: Bool = false,
+         at position: SpeechPosition? = nil) {
+        self.finishesStopped = finishesStopped
         self.standInName = standInName
         self.position = position
         self.finishes = finishes
@@ -96,10 +102,17 @@ private final class LoggedSpeech: SpeechOutput, @unchecked Sendable {
                onFinish: @escaping @Sendable (Int) -> Void) {
         lock.withLock { queued.append(text) }
         onStart(id)
-        if finishes { onFinish(id) }
+        if finishes { onFinish(id) } else { lock.withLock { dropped.append { onFinish(id) } } }
     }
 
-    func stopAll() { lock.withLock { stops += 1 } }
+    func stopAll() {
+        let finished = lock.withLock {
+            stops += 1
+            defer { dropped.removeAll() }
+            return finishesStopped ? dropped : []
+        }
+        finished.forEach { $0() }
+    }
 }
 
 private final class NoSounds: VoiceSounds, @unchecked Sendable {
@@ -568,7 +581,7 @@ struct VoiceSessionOrderTests {
         session.voiceLookupTimeout = .seconds(60)
         try await session.start()
         #expect(speech.selectedIdentifier == Self.malcolm)
-        let lookups = server.requests.map(\.path).filter { !$0.hasSuffix("/voice/warm") }       // sent beside the lookup
+        let lookups = server.requests.map(\.path).filter { !$0.contains("/chat/") }       // sent beside the lookup
         #expect(lookups == ["/app/v1/voices/example", "/app/v1/voices/example"])
         await session.end()
     }
@@ -1101,6 +1114,90 @@ struct VoiceSessionOrderTests {
         #expect(!server.requests.contains { $0.path.hasSuffix("/send") || $0.path.hasSuffix("/stop") })
     }
 
+    /// #686: a cycle's result is said once though the server names it until it knows, and closing tells what was said.
+    @Test func aCyclesResultIsSaidOnceAndConfirmed() async throws {
+        let server = StubServer { request in
+            guard request.path.hasSuffix("/voice/results") else { return .json(404, "{}") }
+            let over = String(decoding: request.body, as: UTF8.self).contains(#""over":true"#)
+            return .json(200, over ? #"{"results":[]}"# : #"{"results":[{"file":"r.md","text":"The battery fits."}]}"#)
+        }
+        func asked() -> [String] {
+            server.requests.filter { $0.path.hasSuffix("/voice/results") }.map { String(decoding: $0.body, as: UTF8.self) }
+        }
+        let speech = LoggedSpeech()
+        let session = VoiceSession(client: server.client, instance: "example", cid: "web-1", instanceName: "Example",
+                                   language: .en, transcriber: PushedTranscriber(), speech: speech, sounds: NoSounds())
+        session.resultsEvery = .milliseconds(50)
+        try await session.start()
+        try await waitFor("the confirmation") { asked().contains { $0.contains(#""said":["r.md"]"#) } }
+        #expect(speech.said == ["The battery fits."])
+        await session.end()
+        await session.waitUntilClosed()
+        let last = try #require(asked().last)
+        #expect(last.contains(#""over":true"#))
+        #expect(speech.said == ["The battery fits."])
+    }
+
+    /// Given while you talk, a result waits. It is said only if the server still offers it: another device may have said
+    /// it, or the Mac slept and it was notified.
+    @Test(arguments: ["offered", "gone", "silent"])
+    func aWaitingResultIsSaidOnlyWhileTheServerOffersIt(then: String) async throws {
+        let step = Mutex("nothing")
+        let server = StubServer { request in
+            guard request.path.hasSuffix("/voice/results") else { return .json(404, "{}") }
+            let now = step.withLock { $0 }
+            var reply = StubServer.Response.json(200, now == "offered"
+                ? #"{"results":[{"file":"r.md","text":"The battery fits."}]}"# : #"{"results":[]}"#)
+            if now == "silent" { reply.beforeReply = { try? await Task.sleep(for: .seconds(60)) } }
+            return reply
+        }
+        func asked() -> Int { server.requests.count { $0.path.hasSuffix("/voice/results") } }
+        let speech = LoggedSpeech(), transcriber = PushedTranscriber()
+        let session = VoiceSession(client: server.client, instance: "example", cid: "web-1", instanceName: "Example",
+                                   language: .en, tuning: VoiceTuning(endpointS: 0.2), transcriber: transcriber,
+                                   speech: speech, sounds: NoSounds())
+        session.resultsEvery = .milliseconds(50)
+        if then == "silent" { session.resultsStaleAfter = .milliseconds(500) }
+        try await session.start()
+        defer { Task { await session.end() } }
+        transcriber.say("so I was thinking", isFinal: false)
+        try await waitFor("your words") { session.transcript == "so I was thinking" }
+        step.withLock { $0 = "offered" }
+        var before = asked()
+        try await waitFor("the result to be given") { asked() >= before + 3 }
+        #expect(speech.said.isEmpty)
+        step.withLock { $0 = then }
+        before = asked()
+        try await waitFor("the next asking") { asked() >= before + (then == "silent" ? 1 : 3) }
+        if then == "silent" { try await Task.sleep(for: .milliseconds(800)) }
+        transcriber.say("So I was thinking.", isFinal: true)
+        if then == "offered" {
+            try await waitFor("the result") { speech.said.contains("The battery fits.") }
+        } else {
+            try await Task.sleep(for: .seconds(3))
+            #expect(!speech.said.contains("The battery fits."))
+        }
+    }
+
+    /// Closed before it was said whole: the last word to the server does not claim it, so it is notified.
+    @Test func aResultCutByEndIsNotConfirmed() async throws {
+        let server = StubServer { request in
+            request.path.hasSuffix("/voice/results")
+                ? .json(200, #"{"results":[{"file":"r.md","text":"The battery fits."}]}"#) : .json(404, "{}")
+        }
+        let speech = LoggedSpeech(finishes: false, finishesStopped: true)
+        let session = VoiceSession(client: server.client, instance: "example", cid: "web-1", instanceName: "Example",
+                                   language: .en, transcriber: PushedTranscriber(), speech: speech, sounds: NoSounds())
+        session.resultsEvery = .milliseconds(50)
+        try await session.start()
+        try await waitFor("the result") { !speech.said.isEmpty }
+        await session.end()
+        await session.waitUntilClosed()
+        let asked = server.requests.filter { $0.path.hasSuffix("/voice/results") }.map { String(decoding: $0.body, as: UTF8.self) }
+        #expect(asked.allSatisfy { $0.contains(#""said":[]"#) })
+        #expect(asked.last?.contains(#""over":true"#) == true)
+    }
+
     @Test func mutingRightAfterSpeakingSendsTheFlushedFinal() async throws {
         let server = StubServer { request in
             if request.path.hasSuffix("/send") {
@@ -1257,7 +1354,7 @@ struct VoiceSessionOrderTests {
         try await waitFor("the second turn's answer spoken") { speech.said.contains("New words.") }
         try await Task.sleep(for: .milliseconds(300))
         let paths = server.requests.map { $0.path.components(separatedBy: "/").last ?? "" }
-            .filter { $0 != "tundra" && $0 != "warm" }           // the voices lookup and the warm-up
+            .filter { !["tundra", "warm", "results"].contains($0) }   // the voices lookup, the warm-up, what cycles sent
         return (speech.said, paths)
     }
 

@@ -335,7 +335,7 @@ struct UXLogTests {
             /artifacts/*/deck/restore /artifacts/*/deck/google /calendar/* /calendar/*/thread /calendar/*/mute
             /chat/* /chat/*/model /chat/*/reopen /chat/*/new /chat/*/rename /chat/*/card /chat/*/answer
             /chat/*/mail-draft /chat/*/send /chat/*/unqueue /chat/*/requeue /chat/*/uncycle /chat/*/recycle /chat/*/stop
-            /chat/*/voice/warm /chat/*/voice/heard /chat/*/voice/position /chat/*/voice/log /chat/*/end
+            /chat/*/voice/warm /chat/*/voice/heard /chat/*/voice/position /chat/*/voice/log /chat/*/voice/results /chat/*/end
             /chat/*/clear /chat/*/react /chat/*/seen /chat/*/away /chat/*/stream /chat/*/cowork
             /chat-models/* /chats/* /commitments/* /contacts/*/confirm /contacts/*/edit /contacts/*/block
             /contacts/*/unblock /contacts/*/remove /contacts/*/reinvite /contacts/*/topics /contacts/*/topics/*

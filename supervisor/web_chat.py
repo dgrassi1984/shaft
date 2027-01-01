@@ -2010,7 +2010,9 @@ def _dialogue(chat: dict, history: list[dict] | None = None, *,
             where = "into this thread" if m.get("thread") else "shown in From"
             role, who = "assistant", _sender(INSTANCE, name)
             sent = "in another conversation" if m.get("talk") else "from my cycle"
-            text = f"[sent {sent} at {m['ts'][11:16]}, {where}]\n{m['text']}"
+            # What never changes of it: a message that reads otherwise later costs the reply its open model session.
+            note = "; the operator hears it read aloud here, so I do not say it again" if m.get("talk_wait") else ""
+            text = f"[sent {sent} at {m['ts'][11:16]}, {where}{note}]\n{m['text']}"
         else:
             role, who = "user", _sender(OPERATOR)
             text = f"[left for my next cycle at {m['ts'][11:16]}, not answered then]\n{m['text']}"

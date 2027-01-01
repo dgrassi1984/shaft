@@ -581,6 +581,23 @@ public final class APIClient: Sendable {
         let _: Answer = try await post("/app/v1/chat/\(instance)/voice/warm", json: Body(cid: cid))
     }
 
+    public struct VoiceResult: Decodable, Sendable, Equatable {
+        public let file, text: String
+    }
+
+    /// What the instance's cycles sent into this conversation since `session` began and nobody has said or read yet (§6.7).
+    /// It also tells the server that Talk is open here, so that it notifies none of it meanwhile. `said`: those said aloud.
+    /// `over`: Talk closed, and what was not said is notified.
+    public func voiceResults(_ instance: String, cid: String?, session: String, said: [String],
+                             over: Bool = false) async throws -> [VoiceResult] {
+        struct Body: Encodable { let cid: String?; let session: String; let said: [String]; let over: Bool }
+        struct Answer: Decodable { let results: [VoiceResult] }
+        let answer: Answer = try await post("/app/v1/chat/\(instance)/voice/results",
+                                            json: Body(cid: cid, session: session, said: said, over: over),
+                                            timeout: 8)     // well under the 20 s the server waits for the next
+        return answer.results
+    }
+
     /// How long you waited for a spoken turn's answer, kept with it on the server (§6.4).
     public func voiceHeard(_ instance: String, cid: String, mid: String, turnEnd: TimeInterval,
                            total: TimeInterval, marks: [String: TimeInterval] = [:]) async throws {
