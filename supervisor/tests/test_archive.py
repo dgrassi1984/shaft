@@ -282,7 +282,7 @@ class InstanceTest(Base):
         self.assertEqual(len(archive.listing()["documents"]), 2)
 
         self.instance("wisp")
-        archive.new_generation("wisp")
+        archive.forget_generation("wisp")
         self.doc("another\n")
         for _ in range(2):
             archive.sync("wisp")

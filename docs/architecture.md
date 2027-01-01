@@ -355,6 +355,28 @@ a notification title; the app fetches message text over the tailnet. Device noti
 holds do not prevent inbox delivery. See [web and API](web-and-api.md) for pairing,
 interfaces, and notification setup, and `supervisor/apns.py` for native push delivery.
 
+### The document archive
+
+`supervisor/archive.py` keeps the documents the operator chose, or those of a folder they keep, in one SQLite file,
+`.supervisor/archive/archive.db`. Only that module opens it, and only the operator reads it: there is no broker tool.
+
+The instance's file still decides. `doc_history` records each version, and the archive copies from there every version,
+comment and shown name: on each scheduler turn, before a document is shown, and before history drops a version. If the
+archive cannot be written, history keeps its versions until it can. Each document is brought up to date in one
+transaction, so a crash leaves nothing half done and the next pass does it again.
+
+A document has an id of its own. Its binding names a file of one *generation* of an instance
+(`.supervisor/generations/<name>`, made when the first document is archived and removed with the instance). A new instance
+that reuses a name therefore has none of the old one's documents. `shaft delete` copies the last text first. A file that
+disappears leaves its document; one with the same text elsewhere is offered as the place it moved to.
+
+The file uses the rollback journal with `synchronous=EXTRA` and `fullfsync`. A newer schema is only read. A missing or
+empty file next to backups is an error, never a new archive. After 03:00 the scheduler starts `shaft archive backup`:
+SQLite's online copy, every version read back and compared with its SHA-256, then a rename. It keeps the last of each of
+7 days and of each of 4 weeks. The operator is notified when the last good one is over three days old, when the
+archive cannot be used, and past 5 GB. Backups are on the same disk: Time Machine or another copy of `.supervisor/`
+protects against losing it.
+
 ## Measuring improvement and autonomy
 
 ### Goal families and kept changes

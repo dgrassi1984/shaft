@@ -159,7 +159,7 @@ def cmd_new(name: str, source: str | None, seed: bool = False, as_json: bool = F
     from . import notices
     notices.baseline(name)
     from . import archive
-    archive.new_generation(name)     # what the archive keeps of an earlier instance of this name stays apart
+    archive.forget_generation(name)     # what the archive keeps of an earlier instance of this name stays apart
     try:
         if paused:     # before the worktree exists: the scheduler finds an instance by its `shaft` folder
             made = [f for f in (SUP_DIR / f"paused-{name}", SUP_DIR / f"first-reply-{name}") if not f.exists()]

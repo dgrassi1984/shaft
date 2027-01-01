@@ -181,8 +181,14 @@ def generation(name: str) -> str:
         return ""
 
 
-def new_generation(name: str) -> str:
-    """A new instance: whatever the archive kept under this name belongs to an earlier one."""
+def forget_generation(name: str) -> None:
+    """A new instance is about to be made: what the archive keeps under this name belongs to an earlier one."""
+    path = _generation_path(name)
+    if path.exists():
+        path.unlink()
+
+
+def _new_generation(name: str) -> str:
     path, made = _generation_path(name), _id("gen")
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = path.with_name(f".{name}.{secrets.token_hex(6)}")
@@ -200,7 +206,7 @@ def new_generation(name: str) -> str:
 def _need_generation(name: str) -> str:
     core.instance_root(name)
     with core.config_lock(_generation_path(name)):
-        return generation(name) or new_generation(name)
+        return generation(name) or _new_generation(name)
 
 
 # -- taking versions in -----------------------------------------------------------------------------------------------

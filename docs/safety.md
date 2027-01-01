@@ -282,6 +282,13 @@ SHAFT and key stores are refused. A note never wakes the instance. See
 [integrations](integrations.md#notes-from-your-claude-sessions-shaft-mcp), `supervisor/claude_notes.py` and
 `supervisor/mcp_server.py`.
 
+### Document archive
+
+The document archive (`.supervisor/archive/`, folder 0700, files 0600) is the operator's alone. No broker tool reads,
+lists or counts it, and the sandbox denies `.supervisor/` to every instance. Deleting a document for good removes its
+text, versions, comments and name from the archive (`secure_delete`); the backups made before hold it until they expire,
+at most five weeks, and so does any copy in `.supervisor/archive/before/`.
+
 ### Shortcuts grants
 
 `shaft shortcuts <name> grant <shortcut>` lets an instance run that one shortcut on the server Mac through the broker
