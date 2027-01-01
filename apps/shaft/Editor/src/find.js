@@ -4,7 +4,8 @@
 
   const blockTags = new Set(('P DIV LI UL OL H1 H2 H3 H4 H5 H6 TABLE TR TD TH ' +
     'BLOCKQUOTE PRE SECTION ARTICLE HEADER FOOTER MAIN NAV ASIDE FIGURE FIGCAPTION DT DD').split(' '));
-  const skipped = 'script, style, noscript, template, [hidden], [aria-hidden="true"], [data-find-skip]';
+  const skipped = 'script, style, noscript, template, [hidden], [aria-hidden="true"], [data-find-skip], ' +
+    '.shaft-footnote-reference';      // a note's number is not one of the words around it
   let query = '';
   let ranges = [];
   let index = -1;
@@ -105,7 +106,8 @@
       if (block !== previousBlock) scan();
       previousBlock = block;
       const start = text.length;
-      text += node.data;
+      // Each line of a code block is its own, as a paragraph is: a match never runs from one into the next.
+      text += block.tagName === 'PRE' ? node.data.replaceAll('\n', '\ue000') : node.data;
       parts.push({ node, start, end: text.length });
     }
     scan();

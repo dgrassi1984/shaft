@@ -373,6 +373,10 @@ struct DocumentDetailView: View {
                   let passage = instances.takeDocumentSearchLanding(for: landing.pinID) else { return }
             bridge.find.open(at: passage)
         }
+        .onDisappear {      // left before it loaded: the passage is not for the next time it is opened
+            guard acceptsDocumentSearchLanding else { return }
+            _ = instances.takeDocumentSearchLanding(for: SidebarPin(instance: docs.instance, document: path).id)
+        }
         // A tab opened for a comment's thread, also one whose page already shows.
         .onChange(of: ThreadAsked(open: actions.openThread.wrappedValue, reveal: actions.revealThread.wrappedValue,
                                   ready: bridge?.loaded == true), initial: true) { _, request in

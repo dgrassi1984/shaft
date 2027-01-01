@@ -62,6 +62,15 @@ if (!existsSync(new URL('../node_modules/jsdom/package.json', import.meta.url)))
     assert.deepEqual({ ...find.search('one') }, { count: 3, index: 0 });
   });
 
+  test('a passage around a note number or in a code block is the one the server found (#700)', t => {
+    const { find } = setup(t, '<p>Alpha plan<sup class="shaft-footnote-reference">1</sup> today.</p>' +
+      '<p>The plan today stands.</p><pre><code>call foo\nbar()\ncall foo bar()</code></pre>');
+    assert.deepEqual({ ...find.search('plan today', { before: 'Alpha ', after: '.', occurrence: 0 }) },
+      { count: 2, index: 0 });
+    assert.deepEqual({ ...find.search('foo bar', { before: 'call ', after: '()', occurrence: 0 }) },
+      { count: 1, index: 0 });
+  });
+
   test('excluded subtrees contribute no matches', t => {
     const { find } = setup(t, '<main><p>word</p><script>word</script><style>/* word */</style>' +
       '<noscript>word</noscript><template>word</template><svg><style>/* word */</style></svg>' +
