@@ -422,7 +422,7 @@ public struct VoiceTurn: Sendable {
             autoSend = on              // the next tick ends a turn already paused long enough
         case .idleLimit(let limit, _):
             guard limit != idleS else { return }
-            if limit <= 0 || limit > idleS { closing = false }
+            closing = false                      // choosing it is a sign of life
             idleS = limit
             silentSince = nil
         case .replyStopped(let id, let at):
