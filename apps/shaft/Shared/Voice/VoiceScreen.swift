@@ -54,6 +54,10 @@ final class VoiceScreenModel {
     private var dismissedQuestions: Set<String> = []
     @ObservationIgnored private let cards = TalkCards()
 
+    /// The chat whose answered cards are heard here. The car links it by itself: its conversation has no screen of its own
+    /// on the iPhone, where a card may be answered in the chat.
+    func followCards(in chat: ChatStore) { cards.follow(chat) }
+
     func followPhotoRequests(in chat: ChatStore) {
         guard photoRequestChat !== chat else { return }
         photoRequestChat = chat
@@ -61,7 +65,7 @@ final class VoiceScreenModel {
         dismissedPhotoRequests.formUnion(TalkPhotoRequest.shown(in: chat.feed))
         dismissedQuestions.formUnion(chat.feed.map { FeedRows.waitingQuestions($0).compactMap(\.file) } ?? [])
         session?.photoRequestChat = chat
-        cards.follow(chat)
+        followCards(in: chat)
     }
 
     /// The questions asked since Talk opened and still waiting for a tap, oldest first: shown on the iPhone's voice
