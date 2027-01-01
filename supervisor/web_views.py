@@ -2027,10 +2027,11 @@ def _archive_change(doc: str, action: str, label: str, *, path: str = "", confir
 def _archive_meta(doc: dict) -> Html:
     state = {"there": "", "gone": "Its file is gone.", "deleted": "Its instance was deleted."}[doc["file"]]
     moved = doc["moved_to"]
-    return h('<p class="dim">{n}/{path} · {at} · {versions} {v} · {comments} open {c}</p>{state}{problem}{moved}',
+    return h('<p class="dim">{n}/{path} · {at} · {versions} {v}{comments}</p>{state}{problem}{moved}',
              n=doc["instance"], path=doc["path"], at=when_label(datetime.fromisoformat(doc["at"]).timestamp()),
              versions=doc["versions"], v="version" if doc["versions"] == 1 else "versions",
-             comments=doc["open_comments"], c="comment" if doc["open_comments"] == 1 else "comments",
+             comments=h(" · {n} open {c}", n=doc["open_comments"], c="comment" if doc["open_comments"] == 1 else "comments")
+             if doc["open_comments"] else "",
              state=h('<p class="dim">{t}</p>', t=state) if state else "",
              problem=h('<p class="bad wrap">{t}</p>', t=doc["problem"]) if doc["problem"] else "",
              moved=h('<p>The same text is now at {path}.</p>{button}', path=moved,
