@@ -264,14 +264,25 @@ public extension SentItem {
 }
 
 public extension QuestionAnswers {
-    /// Every question of the feed answered by a tap, by file: whether it is settled. A file it asked for is not here:
-    /// Talk sends that itself.
-    func settled(in feed: Feed?) -> [String: Bool] {
+    /// Every question of the feed answered by a tap, by file: whether its answer has started a reply to follow. A file it
+    /// asked for is not here: Talk sends that itself.
+    func replying(in feed: Feed?, main: Bool) -> [String: Bool] {
         (feed?.content?.items ?? []).reduce(into: [:]) { found, item in
             guard case .sent(let question) = item, question.kind == "question", question.choices != nil,
                   question.fileRequest == nil, let file = question.file else { return }
-            found[file] = question.answer != nil || pending[file]?.answer != nil
+            let entry = pending[file]
+            found[file] = (question.answer != nil || entry?.answer != nil) && Self.startsReply(entry, main: main)
         }
+    }
+
+    /// Whether an answered card has started a reply. Given from here in Talk, its request says so when it returns: the
+    /// feed can show the card answered before the reply exists, and following then would find the one before it. With that
+    /// word lost on the way, the feed's is taken. In Main no other answer starts one: it waits for the next cycle.
+    nonisolated static func startsReply(_ entry: Pending?, main: Bool) -> Bool {
+        guard let entry, entry.request.voice == true else { return !main }
+        guard !entry.sending else { return false }
+        if case .server = entry.error { return !main }              // another device's answer came first
+        return true
     }
 
     /// The questions still open among those asked since `since`, oldest first.

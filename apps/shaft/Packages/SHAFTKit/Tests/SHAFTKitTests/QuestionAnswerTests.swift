@@ -14,6 +14,28 @@ struct QuestionAnswerTests {
         return try #require(items.first { $0["type"] as? String == "sent" })
     }
 
+    /// Bug (#689), seen on the simulator: in Main the feed showed the card answered before the request had returned, and
+    /// Talk never spoke the reply. It follows once the request returns, not before: the reply may not exist yet.
+    @Test func anAnswerGivenInTalkStartsAReplyWhenItsRequestReturns() {
+        func starts(_ entry: QuestionAnswers.Pending?) -> [Bool] {
+            [true, false].map { QuestionAnswers.startsReply(entry, main: $0) }
+        }
+        var request = ChoiceAnswerRequest(cid: "from", file: "q.md", picked: [0], other: nil)
+        #expect(starts(nil) == [false, true])                                       // answered on another device
+        #expect(starts(.init(request: request, sending: false)) == [false, true])   // from the chat, Talk closed
+        request.voice = true
+        var entry = QuestionAnswers.Pending(request: request, sending: true)
+        #expect(starts(entry) == [false, false])
+        entry.sending = false
+        entry.said = "sent"
+        #expect(starts(entry) == [true, true])
+        entry.said = nil
+        entry.error = .transport(code: -1, message: "lost")
+        #expect(starts(entry) == [true, true])                                      // it got there all the same
+        entry.error = .server(status: 409, error: ServerError(code: "answered", message: "Already answered."))
+        #expect(starts(entry) == [false, true])
+    }
+
     @Test func choicesAnswerAndOpenDecodeWithStampedDates() throws {
         var object = try sentObject()
         object["choices"] = try JSONSerialization.jsonObject(with: SHAFTJSON.encoder().encode(Self.choices))
