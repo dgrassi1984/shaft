@@ -85,6 +85,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/doc_comments.py` | `Refused`, `Stale` | `is_artifact`, `where`, `copy_path`, `take_suggestions`, `word_diff`, `shown_suggestions`, `accepted_text`, `decision_lock`, `decide`, `add_thread`, `add_suggestions`, `decide_operator_suggestion`, `reply`, `delivered`, `edit`, `delete`, `mark_sent`, `set_state`, `close_threads`, `placed`, `follow`, `follow_soon`, `settle`, `shown_place`, `client_place`, `shown_threads`, `take_notices`, `put_back_notices`, `threads`, `waiting`, `revisions`, `open_counts`, `get_post`, `word_target`, `block`, `parse_answer`, `copy_text`, `sync_copy` |
 | `supervisor/doc_favorites.py` | `Missing` | `favorites`, `set_favorite`, `forget` |
 | `supervisor/doc_history.py` | — | `lock`, `record`, `trim`, `rows`, `text`, `record_best_effort`, `follow_comments`, `observe`, `versions`, `version`, `deliver_cycle` |
+| `supervisor/doc_search.py` | — | `forget`, `search` |
 | `supervisor/docexport.py` | `ConversionError` | `docx` |
 | `supervisor/docs.py` | `Refused`, `Missing` | `folder`, `sha`, `merge3`, `read`, `sharing_source`, `raw`, `shown_title`, `rename`, `forget_title`, `digest`, `listing`, `snapshot`, `changed`, `write`, `remove`, `command` |
 | `supervisor/docs_card.py` | `Unknown` | `card_text`, `propose`, `of_message`, `apply`, `decline`, `said`, `told`, `shown` |
@@ -341,6 +342,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_doc_history.py` | `Base`, `VersionsTest`, `SuggestionsTest` | — |
 | `supervisor/tests/test_doc_merge.py` | `DocMergeTest` | — |
 | `supervisor/tests/test_doc_pins.py` | `DocPinsTest` | — |
+| `supervisor/tests/test_doc_search.py` | `DocSearchTest` | — |
 | `supervisor/tests/test_docexport.py` | `DocxTest`, `DocExportRouteTest`, `GoogleDocsUploadTest` | — |
 | `supervisor/tests/test_docs.py` | `DocsTest`, `NoLinkFollowedAfterTheCheckTest` | — |
 | `supervisor/tests/test_docs_access.py` | `DocsAccessTest`, `DocDiffTest` | — |
