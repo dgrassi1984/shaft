@@ -340,7 +340,7 @@ contains each visible open thread once. Each row has:
 **Auto-archive.** Meeting and reminder threads archive themselves once finished and quiet, moving to Archived threads (§5) with `why` set to `"meeting"` or `"reminder"` so they remain readable and reopenable:
 
 - **Meeting** (`event_threads._tidy`): an untouched thread archives `SHAFT_EVENT_THREADS_KEEP_H` hours (default `12`) after the event ends. A thread the operator wrote in archives once the event is over (`_over`) and the thread has been quiet (`web_chat.updated`) for `SHAFT_EVENT_THREADS_ARCHIVE_DAYS` days (default `7`).
-- **Reminder** (`reminder_threads._tidy`): once a reminder is completed or missing, an untouched thread archives after `SHAFT_REMINDER_THREADS_KEEP_H` hours (default `12`). A thread the operator wrote in archives once both `SHAFT_REMINDER_THREADS_KEEP_H` hours since finishing and `SHAFT_REMINDER_THREADS_KEEP_H` quiet hours (`web_chat.updated`) have passed.
+- **Reminder** (`reminder_threads._tidy`) threads archive `SHAFT_REMINDER_THREADS_KEEP_H` hours (default `12`) after the reminder finishes or goes missing, or after the thread opens if that is later. A thread the operator wrote in also waits for that many quiet hours (`web_chat.updated`).
 - Pinned threads, threads not in `idle` state, and threads with queued messages never auto-archive. Archiving uses `web_chat.end`. Reopened threads are remembered and never auto-archive again.
 
 The `from` object represents Main and uses the same preview, unread, and failed rules. Lifecycle `state` remains unchanged. Unknown instances return `404 not_found`.
@@ -3854,10 +3854,11 @@ Reminders are for the operator. SHAFT pushes a reminder when it fires if operato
 For an assigned reminder, the web server opens or reuses a thread and tells the instance whether devices were
 notified. If thread delivery fails or is unclaimed for ten minutes, the scheduler sends an inbox note.
 The push does not complete the reminder.
-An undated reminder stays in the list without firing, notifying the operator, or opening a thread. Snoozing one
+An undated reminder stays in the list until the operator changes it. Snoozing one
 makes the chosen time its due time.
 
-Returns an ETagged `{reminders, undated, due, open, undated_open, kept, enabled, groups}` object.
+Returns an ETagged `{reminders, undated, due, open, undated_open, kept, enabled, groups, can_open_thread}` object.
+`can_open_thread` is true on servers that support the thread action.
 `groups` maps each instance name to its list of `{id, name}` in display order. For compatibility with
 older apps, `reminders` lists up to 200 rows with a non-null `due_at` and `fire_at`. `undated` holds every matching
 row with a null `due_at`, including finished rows. The counts have the same meaning as in the instances
@@ -3876,7 +3877,7 @@ in newest-created order. Finished rows come last, newest first.
 | `created_by`, `created_at`, `updated_at` | Creator type (`operator` or `instance`) and timestamps. |
 | `completed_by`, `completed_at`, `note` | Who finished it, when, and any reason. These fields may be null. |
 | `source`, `rev`, `fired_for` | Optional creation metadata, integer revision, and the last fire time claimed by the scheduler, if any. |
-| `thread_id` | ID of the associated open thread, or null. |
+| `thread_id`, `thread_instance` | ID and instance of the associated open thread. Both are null without an open thread. On a reminder of the operator's own, `instance` stays null even when there is a thread. |
 | `group`, `group_by` | Resolved group and author as in §16.1a, both null for an unassigned reminder. Each reminder action returns these fields too. |
 | `moment` | `null` for timed and arrival reminders, `"leave"` for a departure, `"car"` for a car connection. |
 | `place` | The circle `{label, latitude, longitude, radius_m}` for arrival and departure reminders. Null otherwise. |
@@ -3907,6 +3908,16 @@ The presets are `3d`, `tomorrow`, `evening`, `1h`, `3h`, `15m`, `saturday`, `mon
 `tomorrow` fires at 09:00 the next day. `evening` fires at the next 19:00, and `saturday` and `monday` fire at
 the next 09:00 on those days. These choices must land after the current time. `3d` and `1w` fire at the current
 wall-clock time 3 or 7 calendar days later. These presets use the supplied `timezone` or the server's local zone.
+
+### `POST /app/v1/reminders/<id>/thread`
+
+Send `{}` to open a thread for an assigned reminder in its instance. For a reminder of the operator's own,
+send `{"instance": "<name>"}` to choose where to talk about it. Returns `200 {reminder, opened}` with the usual
+row fields, including group fields. `opened` is true when the server creates an empty thread and false when it
+finds an open one. SHAFT sends no message and starts no reply.
+An invalid or unknown instance, or a missing choice for a reminder of the operator's own, returns
+`400 bad_request`. An unknown reminder, an instance that differs from the assignment, or a thread creation refusal
+returns `409 refused`.
 
 ## 22. Location
 

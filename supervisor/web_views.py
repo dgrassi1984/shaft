@@ -3084,7 +3084,7 @@ def reminders_body(rows: list[dict], selected: str) -> Html:
         when = (h('<time datetime="{at}">{local}</time>', at=at,
                   local=datetime.fromisoformat(at).astimezone().strftime("%Y-%m-%d %H:%M %Z"))
                 if at is not None else "No date")
-        thread = (h(' · <a href="/i/{n}/chat?id={cid}">Open thread</a>', n=q(row["instance"]), cid=q(row["thread_id"]))
+        thread = (h(' · <a href="/i/{n}/chat?id={cid}">Open thread</a>', n=q(row["thread_instance"]), cid=q(row["thread_id"]))
                   if row["thread_id"] else Html(""))
         return h('<article class="panel reminder" id="{id}"{target}><h3 class="wrap">{title}</h3>'
                  '<p>{instance} · {when}{status}</p>{body}'

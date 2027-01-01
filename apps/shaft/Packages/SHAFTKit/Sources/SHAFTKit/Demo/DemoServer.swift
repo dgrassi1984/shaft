@@ -439,6 +439,7 @@ private final class DemoState: @unchecked Sendable {
     // Membership outlives the open list, including while a thread is archived.
     private var groupMembership: [String: String] = [:]
     private var meetingThreads: Set<String> = []
+    private var reminderThreads: [String: (instance: String, id: String)] = [:]
 
     private static let groupGone = "that group no longer exists: it may have been deleted on another device"
 
@@ -1111,7 +1112,7 @@ private final class DemoState: @unchecked Sendable {
                 let ts = reply["ts"] as? String ?? DemoData.stamp(now)
                 conversations.append(["instance": name, "cid": cid,
                                       "title": cid == "from" ? NSNull() : (chat(id)["title"] ?? "New thread"),
-                                      "kind": cid == "from" ? "main" : "topic", "last": ts,
+                                      "kind": cid == "from" ? "main" : (feeds[id]?["kind"] as? String ?? "topic"), "last": ts,
                                       "replies": [["key": reply["key"] ?? "a0", "ts": ts, "text": text,
                                                    "attachments": reply["attachments"] ?? []]], "more": 0])
             }
@@ -1141,7 +1142,8 @@ private final class DemoState: @unchecked Sendable {
             let info = chat(id)
             var row: [String: Any] = ["id": id, "title": info["title"] ?? "New thread", "created": info["created"]!,
                     "last": feeds[id]!["last"]!, "updated": last(id), "pinned": pins.contains(id),
-                    "movable": rest.contains(id), "kind": meetingThreads.contains(id) ? "meeting" : "topic",
+                    "movable": rest.contains(id),
+                    "kind": feeds[id]?["kind"] as? String ?? (meetingThreads.contains(id) ? "meeting" : "topic"),
                     "group_id": groupMembership[id] as Any? ?? NSNull(), "line": "Explore a sample conversation", "state": info["state"]!,
                     "unread": unread.contains(name), "waiting": NSNull()]
             if let day = info["cowork"] {
@@ -2085,14 +2087,50 @@ private final class DemoState: @unchecked Sendable {
     }
 
     private func remindersJSON() -> [String: Any] {
-        let rows = demoReminders.map { row in
-            row.merging(workGroupFields(row["instance"] as? String, work: "reminder:\(row["id"] as! String)")) { _, new in new }
-        }
+        let rows = demoReminders.map(reminderJSON)
         let undated = rows.filter { $0["due_at"] is NSNull }
         let dated = rows.filter { $0["due_at"] is String }
         return ["reminders": dated, "undated": undated, "due": carReminderFiredAt == nil ? 0 : 1,
-                "open": dated.count, "undated_open": undated.count,
+                "open": dated.count, "undated_open": undated.count, "can_open_thread": true,
                 "enabled": ["tundra"], "groups": Dictionary(uniqueKeysWithValues: names.map { ($0, workGroupList($0)) })]
+    }
+
+    private func reminderJSON(_ row: [String: Any]) -> [String: Any] {
+        let id = row["id"] as! String
+        let thread = openReminderThread(id)
+        var result = row.merging(workGroupFields(row["instance"] as? String, work: "reminder:\(id)")) { _, new in new }
+        result["thread_id"] = thread.map { $0.id as Any } ?? NSNull()
+        result["thread_instance"] = thread.map { $0.instance as Any } ?? NSNull()
+        return result
+    }
+
+    private func openReminderThread(_ id: String) -> (instance: String, id: String)? {
+        guard let thread = reminderThreads[id], order[thread.instance]?.contains(thread.id) == true,
+              feeds[thread.id] != nil, chat(thread.id)["state"] as? String != "ended" else { return nil }
+        return thread
+    }
+
+    private func reminderThread(_ id: String, json: [String: Any]) -> DemoResponse {
+        guard let row = demoReminders.first(where: { $0["id"] as? String == id }) else {
+            return .error(404, code: "not_found", message: "Reminder not found.")
+        }
+        guard let name = row["instance"] as? String ?? json["instance"] as? String, names.contains(name) else {
+            return .error(400, code: "bad_request", message: "Choose an instance for this reminder.")
+        }
+        if openReminderThread(id) != nil {
+            return .json(["reminder": reminderJSON(row), "opened": false])
+        }
+        let thread = "demo-\(UUID().uuidString.lowercased())"
+        var feed = DemoData.feed(name, cid: thread, title: row["title"] as! String, at: Date())
+        feed["items"] = []
+        feed["mids"] = []
+        feed["can_clear"] = false
+        feed["kind"] = "reminder"
+        feeds[thread] = feed
+        order[name]?.insert(thread, at: 0)
+        reminderThreads[id] = (name, thread)
+        revision += 1
+        return .json(["reminder": reminderJSON(row), "opened": true])
     }
 
     private func locationJSON() -> [String: Any] {
@@ -2348,6 +2386,9 @@ private final class DemoState: @unchecked Sendable {
             }
             if parts == ["reminders"], method == "GET" {
                 return .json(remindersJSON())
+            }
+            if parts.count == 3, parts[0] == "reminders", parts[2] == "thread", method == "POST" {
+                return reminderThread(parts[1], json: json)
             }
             if parts == ["location"], method == "GET" { return .json(locationJSON()) }
             if parts == ["location", "car"], method == "POST" {

@@ -293,7 +293,9 @@ private struct ReminderRow: View {
     let focused: Bool
     let openThread: (ChatSelection) -> Void
     let chooseSnoozeDate: () -> Void
+    @Environment(InstancesStore.self) private var instances
     @Environment(\.openURL) private var openURL
+    @State private var choosingThreadInstance = false
     #if os(macOS)
     @State private var hovering = false
     @State private var hoveringCheck = false
@@ -302,6 +304,7 @@ private struct ReminderRow: View {
     #endif
 
     private var busy: Bool { store.working.contains(reminder.id) }
+    private var instanceNames: [String] { instances.instances.map(\.name) }
     private var snoozeTitle: String { reminder.fireAt == nil ? "Remind Me" : "Snooze" }
     /// A reminder waiting for a place or car event has no time to move.
     private var canSnooze: Bool { reminder.active && !reminder.waitingForArrival && !reminder.waitingForCar }
@@ -325,13 +328,20 @@ private struct ReminderRow: View {
                     .font(.footnote)
                 metadata
                 #if os(iOS)
-                openThreadButton
+                threadButton(reservingWidth: true)
                     .buttonStyle(.borderless)
                     .disabled(busy)
                 #endif
             }
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
+            // Snooze presents from the row itself; give this dialog its own host.
+            .confirmationDialog("New Thread With", isPresented: $choosingThreadInstance, titleVisibility: .visible) {
+                ForEach(instanceNames, id: \.self) { name in
+                    Button(name) { createThread(instance: name) }
+                }
+                Button("Cancel", role: .cancel) {}
+            }
 
             #if os(macOS)
             trailingActions
@@ -357,7 +367,7 @@ private struct ReminderRow: View {
         .onHover { hovering = $0 }
         #else
         .swipeActions(allowsFullSwipe: false) {
-            if !busy { openThreadButton.tint(Color.brand) }
+            if !busy { threadButton().tint(Color.brand) }
             if !busy && reminder.active {
                 cancelButton
                 if canSnooze {
@@ -381,7 +391,7 @@ private struct ReminderRow: View {
         .accessibilityActions {
             linkActions(links)
             if !busy {
-                openThreadButton
+                threadButton()
                 if reminder.active {
                     if canSnooze { snoozePresets(prefix: "\(snoozeTitle): ") }
                     cancelButton
@@ -517,7 +527,7 @@ private struct ReminderRow: View {
     #if os(macOS)
     private var trailingActions: some View {
         HStack(spacing: Design.Space.s8) {
-            openThreadButton.buttonStyle(.bordered).fixedSize()
+            threadButton(reservingWidth: true).buttonStyle(.bordered).fixedSize()
             if reminder.active {
                 if canSnooze {
                     snoozeMenu.labelStyle(.iconOnly)
@@ -545,7 +555,7 @@ private struct ReminderRow: View {
                     Task { await store.setGroup(reminder, group: group) }
                 }
             }
-            openThreadButton
+            threadButton()
             if reminder.active {
                 Button("Done", systemImage: "checkmark") { act(.complete) }
                 if canSnooze { snoozeMenu }
@@ -558,10 +568,44 @@ private struct ReminderRow: View {
     }
 
     @ViewBuilder
-    private var openThreadButton: some View {
-        if let instance = reminder.instance, let threadId = reminder.threadId {
-            Button("Open Thread", systemImage: "bubble.left") {
-                openThread(ChatSelection(instance, .thread(threadId)))
+    private func threadButton(reservingWidth: Bool = false) -> some View {
+        let hasThread = reminder.thread != nil
+        if hasThread || (store.canOpenThread && (reminder.instance != nil || !instanceNames.isEmpty)) {
+            Button {
+                if let thread = reminder.thread {
+                    openThread(ChatSelection(thread.instance, .thread(thread.id)))
+                } else if reminder.instance != nil {
+                    createThread(instance: nil)
+                } else if instanceNames.count == 1, let name = instanceNames.first {
+                    createThread(instance: name)
+                } else {
+                    choosingThreadInstance = true
+                }
+            } label: {
+                if reservingWidth {
+                    ZStack(alignment: .leading) {
+                        threadLabel(open: !hasThread).hidden().accessibilityHidden(true)
+                        threadLabel(open: hasThread)
+                    }
+                } else {
+                    threadLabel(open: hasThread)
+                }
+            }
+        }
+    }
+
+    private func threadLabel(open: Bool) -> some View {
+        let title: LocalizedStringKey = open ? "Open Thread" : "New Thread"
+        return Label(title, systemImage: open ? "bubble.left" : "plus.bubble")
+    }
+
+    private func createThread(instance: String?) {
+        Task {
+            if let thread = await store.openThread(reminder, instance: instance)?.thread {
+                let ref = ChatRef.thread(thread.id)
+                // Open for writing even when the thread list cannot be read right after.
+                instances.adoptThread(thread.instance, ref)
+                openThread(ChatSelection(thread.instance, ref))
             }
         }
     }

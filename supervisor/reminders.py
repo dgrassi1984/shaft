@@ -191,7 +191,7 @@ def public(row: dict) -> dict:
     out = {k: row.get(k) for k in keys}
     out["fire_at"] = at = fire_at(row)
     out["due"] = row["status"] in ACTIVE and at is not None and _parse(at) <= _now()
-    out["thread_id"] = reminder_threads.thread_id(row["instance"], row["id"])
+    out["thread_instance"], out["thread_id"] = reminder_threads._thread(row["instance"], row["id"])
     return out
 
 
