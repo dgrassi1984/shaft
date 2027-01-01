@@ -340,6 +340,7 @@ private struct ReminderRow: View {
                 ForEach(instanceNames, id: \.self) { name in
                     Button(name) { createThread(instance: name) }
                 }
+                Button("Cancel", role: .cancel) {}
             }
 
             #if os(macOS)
@@ -601,7 +602,10 @@ private struct ReminderRow: View {
     private func createThread(instance: String?) {
         Task {
             if let thread = await store.openThread(reminder, instance: instance)?.thread {
-                openThread(ChatSelection(thread.instance, .thread(thread.id)))
+                let ref = ChatRef.thread(thread.id)
+                // Open for writing even when the thread list cannot be read right after.
+                instances.adoptThread(thread.instance, ref)
+                openThread(ChatSelection(thread.instance, ref))
             }
         }
     }
