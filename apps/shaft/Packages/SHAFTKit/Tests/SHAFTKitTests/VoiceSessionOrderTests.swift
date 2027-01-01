@@ -26,6 +26,7 @@ private final class PushedTranscriber: RecoverableTranscriptSource, @unchecked S
     }
 
     var captureCalls: [String] { lock.withLock { calls } }
+    var capturing: Bool { lock.withLock { onResult != nil } }
 
     func start(language: VoiceLanguage, onResult: @escaping @Sendable (TranscriptEvent) -> Void) async throws {
         try await start(language: language, onFailure: { _ in }, onResult: onResult)
@@ -481,6 +482,19 @@ struct VoiceSessionOrderTests {
         await session.end()
         await session.waitUntilClosed()
         #expect(server.requests.filter { $0.path.hasSuffix("/send") }.count == (send ? 1 : 0))
+    }
+
+    @Test func endStopsCaptureWithNoSilenceLimit() async throws {
+        let server = StubServer { _ in .json(404, "{}") }
+        let source = PushedTranscriber()
+        let session = closingSession(server, source)
+        try await session.start()
+        #expect(source.capturing)
+        session.setIdleLimit(0)
+        await session.end()
+        await session.waitUntilClosed()
+        #expect(!source.capturing)
+        #expect(session.state == .ended)
     }
 
     /// A language switch closes the session too, but it is no End: half a sentence is kept, not sent.

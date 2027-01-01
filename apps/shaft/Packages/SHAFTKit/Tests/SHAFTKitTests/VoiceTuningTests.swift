@@ -11,6 +11,7 @@ struct VoiceTuningTests {
         #expect(tuning.endpointS == VoiceTuning().endpointS)
         #expect(tuning.endpointS > VoiceTuning.oldDefaultEndpointS)
         #expect(tuning.autoSend)
+        #expect(tuning.idleS == 60)
         #expect(!tuning.workingSound && tuning.workingVolume == 0.5)          // what was chosen stays
     }
 
@@ -25,5 +26,10 @@ struct VoiceTuningTests {
     @Test func aRoundTripKeepsEveryField() throws {
         let tuning = VoiceTuning(endpointS: 2.1, autoSend: false, workingSound: false)
         #expect(try VoiceTuning.saved(JSONEncoder().encode(tuning)) == tuning)
+    }
+
+    @Test func neverSurvivesSavingAndLoading() throws {
+        let tuning = VoiceTuning(idleS: 0)
+        #expect(try VoiceTuning.saved(JSONEncoder().encode(tuning)).idleS == 0)
     }
 }

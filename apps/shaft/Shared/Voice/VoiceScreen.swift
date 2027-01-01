@@ -137,6 +137,7 @@ final class VoiceScreenModel {
     /// Your turn is sent when you pause; off, only Send sends it. This device's setting, switched live from the car's
     /// bar, the iPhone's voice settings or the Mac's.
     private(set) var autoSend = VoicePreferences.tuning().autoSend
+    private var idleS = VoicePreferences.tuning().idleS
 
     /// The model that began and is not closed yet (weak: whoever shows it holds it).
 
@@ -295,6 +296,17 @@ final class VoiceScreenModel {
         session?.setAutoSend(on)
     }
 
+    /// The voice settings form changed the silence limit: the open conversation follows.
+    static func idleLimitChanged(_ limit: TimeInterval) {
+        openModel?.adoptIdleLimit(limit)
+    }
+
+    private func adoptIdleLimit(_ limit: TimeInterval) {
+        guard limit != idleS else { return }
+        idleS = limit
+        session?.setIdleLimit(limit)
+    }
+
     /// End, the screen closing, the chat changing, the instance's goodbye: the session ends for good. Your last words are
     /// sent, and the reply comes in the chat.
     func close(surface: UXSurface? = nil) async {
@@ -368,8 +380,9 @@ final class VoiceScreenModel {
         session = made
         photoRequestChat?.talking = true
         made.shownInCar = inCar || shownInCar
-        made.onHangUp = { [weak self] in Task { await self?.close() } }     // a minute of silence, or its goodbye
+        made.onHangUp = { [weak self] in Task { await self?.close() } }
         made.setAutoSend(autoSend)                   // switched (in the car) while it started: the session follows
+        made.setIdleLimit(idleS)                     // settings may have changed while it started
         Self.current = self                          // it holds the audio: it is the conversation open now
         VoiceDebug.current = made
         phase = .running
