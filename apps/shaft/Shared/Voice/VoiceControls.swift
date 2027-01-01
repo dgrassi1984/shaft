@@ -640,12 +640,20 @@ struct VoiceTuningForm: View {
             }
             .disabled(!tuning.autoSend)
             VStack(alignment: .leading, spacing: Design.Space.s4) {
-                Picker("Close after silence", selection: $tuning.idleS) {
-                    ForEach(VoiceTuning.idleChoices, id: \.self) { limit in
-                        idleLabel(limit).tag(limit)
+                // A menu picker outside a list shows no label on the iPhone: it is written beside it.
+                HStack {
+                    Text("Close after silence")
+                        .accessibilityHidden(true)
+                    Spacer()
+                    Picker("Close after silence", selection: $tuning.idleS) {
+                        ForEach(VoiceTuning.idleChoices, id: \.self) { limit in
+                            idleLabel(limit).tag(limit)
+                        }
                     }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .fixedSize()
                 }
-                .pickerStyle(.menu)
                 .frame(minHeight: 44)
                 Text(tuning.idleS <= 0
                      ? "Talk stays open, with the microphone on, until you tap End or say goodbye."
