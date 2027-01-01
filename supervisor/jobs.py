@@ -769,28 +769,34 @@ def _log_row(name: str, row: dict) -> None:
 
 
 # -- waking ----------------------------------------------------------------------------------------------------------------
-def request_wake(name: str, plugin: str, not_before: datetime | None = None) -> None:
+def request_wake(name: str, plugin: str, not_before: datetime | None = None, *, now: bool = False) -> None:
     """Kept once: several requests before the instance is idle make one wake, not a queue. `plugin`: the job that asked,
     or an event (autonomy.event_wake: "message from wisp", "commitment c… due") — an event's name has a space.
     `not_before`: the earliest the wake can start. For a paced message from another instance, this is one wake
     interval after the recipient's last cycle started. A request without it makes the wake due now.
+    `now` also asks the scheduler to check before its next poll. It stays set until the wake is taken.
     `last` records when the latest request came. A cycle that began after it has seen what it asked for (tick)."""
-    now = datetime.now().isoformat(timespec="seconds")
+    stamp = datetime.now().isoformat(timespec="seconds")
     with _editing_state() as st:
         new = name not in st.setdefault("wake", {})
-        req = st["wake"].setdefault(name, {"since": now, "by": []})
-        req["last"] = now
+        req = st["wake"].setdefault(name, {"since": stamp, "by": []})
+        req["last"] = stamp
         if plugin not in req["by"]:
             req["by"].append(plugin)
-        if not_before is None:
+        if now:
+            req["now"] = True
+        if req.get("now") or not_before is None:
             req.pop("not_before", None)
         elif new or req.get("not_before"):
             at = not_before.isoformat(timespec="seconds")
             req["not_before"] = min(at, req.get("not_before") or at)
 
 
-def take_wake(name: str) -> dict | None:
+def take_wake(name: str, only: dict | None = None) -> dict | None:
+    """`only`: the request as it was when its fate was decided. One somebody has added to since is left pending."""
     with _editing_state() as st:
+        if only is not None and st.get("wake", {}).get(name) != only:
+            return None
         req = st.get("wake", {}).pop(name, None)
     return req
 
@@ -844,6 +850,7 @@ def results_since(name: str, since: datetime, quiet: set[str] | None = None) -> 
 def tick(children: dict, now: datetime, start, names: list[str], awake_of) -> None:
     """Start due jobs (never one whose previous run is still going: skipped, logged) and the wakes jobs asked for.
     `start(args)` starts a child; `children` maps job keys to (process, started)."""
+    from . import spoken_work
     from .core import paused
     for name in names:
         if paused(name) or jobs_off(name) or f"battery {name}" in children:   # an exam restores the real folder
@@ -883,15 +890,21 @@ def tick(children: dict, now: datetime, start, names: list[str], awake_of) -> No
         if (cycles.get(name) or "") > req.get("last", req["since"]):
             # A cycle began after the last request (a timed wake, `shaft live`): it saw what was asked for. Without
             # this, a deferred request (not_before) or one kept while that cycle ran woke the instance again for it.
-            take_wake(name)
-            log(f"{name}: wake asked by {_wakers(req['by'])} dropped — its cycle at {cycles[name][11:16]} came after")
+            if take_wake(name, only=req):
+                log(f"{name}: wake asked by {_wakers(req['by'])} dropped — its cycle at {cycles[name][11:16]} came after")
             continue
         if req.get("not_before") and now.isoformat(timespec="seconds") < req["not_before"]:
             continue   # kept: paced (request_wake's not_before)
-        take_wake(name)
+        if spoken_work.done(name, req["by"]):
+            if take_wake(name, only=req):   # a request added while the inbox was read still gets its cycle
+                log(f"{name}: wake asked by {_wakers(req['by'])} dropped — already done by the cycle that was running")
+            continue
+        taken = take_wake(name)
+        if taken is None:
+            continue
         from .autonomy import record
         record("wake", name)   # counts as its wake: the next scheduled one is a full interval later
-        log(f"{name}: woken by {_wakers(req['by'])} (asked since {req['since']})")
+        log(f"{name}: woken by {_wakers(taken['by'])} (asked since {taken['since']})")
         children[f"wake {name}"] = (start(["wake", name]), time.monotonic())
 
 

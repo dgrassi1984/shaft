@@ -213,6 +213,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/speakers.py` | — | `known_names`, `complete_processing`, `name_label`, `merge_labels`, `clip`, `list_people`, `rename`, `forget`, `delete_meeting`, `command` |
 | `supervisor/speech.py` | `Unavailable`, `Refused`, `Disconnected`, `Manager`, `Pocket`, `SegmentPause`, `Zonos` | `state_path`, `state`, `emotional`, `available`, `segments`, `respell`, `prepare`, `pcm16`, `speaker_ids`, `lean_at`, `pauses_at`, `steering`, `stop_all`, `stream`, `warm` |
 | `supervisor/speech_setup.py` | — | `command` |
+| `supervisor/spoken_work.py` | — | `files`, `asked`, `again`, `done` |
 | `supervisor/ssh.py` | `Refused`, `Result` | `check_label`, `check_host`, `check_port`, `check_user`, `check_host_key`, `fingerprint`, `hosts`, `get`, `resolve`, `keys_dir`, `scan`, `add`, `remove`, `set_mode`, `trust`, `execute`, `test`, `remote_path`, `get_command`, `put_command`, `log_path`, `logged`, `runs`, `shown` |
 | `supervisor/ssh_card.py` | — | `visible`, `card_text`, `propose`, `claim`, `told` |
 | `supervisor/superseded.py` | — | `is_his`, `lines`, `words_since`, `case`, `look`, `history` |
@@ -259,6 +260,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_artifact_state.py` | `StateStoreTest`, `BridgeTest`, `StateRouteTest`, `WebStateRouteTest` | — |
 | `supervisor/tests/test_artifact_widget.py` | `WidgetTest`, `WidgetMarkdownTest` | — |
 | `supervisor/tests/test_artifacts.py` | `ArtifactsTest`, `SecuredTest`, `RoutesTest` | — |
+| `supervisor/tests/test_asked_aloud_template.py` | `CycleTakesItTest`, `ReplySideTest` | `finish` |
 | `supervisor/tests/test_at_mac.py` | `AtMacTest`, `PresenceTest` | — |
 | `supervisor/tests/test_attachment_preview.py` | `AttachmentPreviewTest`, `PreviewCacheTest` | `png` |
 | `supervisor/tests/test_attachments.py` | `BrokerAttachmentsTest`, `TelegramAttachmentsTest`, `SameSecondTest` | — |
@@ -540,6 +542,7 @@ private (`_`-prefixed) names are omitted. Empty does not mean unused.
 | `supervisor/tests/test_sleep_retry.py` | `SleepRetryTest` | — |
 | `supervisor/tests/test_speakers.py` | `SpeakerBase`, `SpeakerTest`, `OperatorPushTest` | — |
 | `supervisor/tests/test_speech.py` | `FakeZonosHTTP`, `SpeechTest`, `ClauseTest`, `SegmentPauseTest`, `WorkerTest` | `connect_http` |
+| `supervisor/tests/test_spoken_work.py` | `SpokenWorkTest` | — |
 | `supervisor/tests/test_ssh.py` | `Server`, `SSHCase`, `HostsTest`, `RunTest`, `CardTextTest`, `CardTest`, `ApiTest`, `SandboxWayTest` | `keygen` |
 | `supervisor/tests/test_stats_rebuild.py` | `Clock`, `StatsRebuildTest` | `fixture`, `benchmark` |
 | `supervisor/tests/test_superseded.py` | `SupersededTest` | `passes` |
