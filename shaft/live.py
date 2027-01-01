@@ -31,7 +31,7 @@ from . import (agent, background, base_rate, broker, cards, clock, commitments, 
                pausing, projects, prompts, recovery, slate, surprises, workspace, x_probes)
 from .agent import Control
 from .llm import Client, LLMError
-from .state import State, _atomic_write
+from .state import State, _atomic_write, mind_lock
 from .tools import MAX_RESULT_CHARS, Toolbox, _spec, completed, for_log
 
 S = {"type": "string"}
@@ -57,7 +57,8 @@ THREAD_SEND_RECEIPT = re.compile(
     r"(?: their reply, if any, will arrive in your inbox;)? message_file ([^\s;]+\.md)"
     r"(?:; thread_ids (web-[A-Za-z0-9]+(?: [A-Za-z0-9_-]+)*)(?=;|$))?")
 MAX_PREDICTIONS = 3
-TAKE_S = 300          # work asked for aloud is taken by a cycle that has this long left before it must wrap up
+TAKE_S = 300          # work asked for aloud is taken by a cycle that has this long left before it must wrap up,
+TAKE_STEPS = 4        # and this many steps, its closing one among them
 # declare_intent's attention schema (PLAN-consciousness B3), and finish_cycle's promises (C2)
 ATTENTION = {"type": "array", "description": "optional, up to 4: where you expect to look this cycle — a source "
              "(web, memory, mail, calendar, drive, notes/…, shaft/…, operator or another instance = a message to them, "
@@ -169,6 +170,11 @@ def queued_view(name: str, text: str) -> str:
 
 
 def leave_queued(state: State, name: str, written: str) -> None:
+    with mind_lock(state.root):      # written back from what was read: one withdrawn in between would be there again
+        _leave_queued(state, name, written)
+
+
+def _leave_queued(state: State, name: str, written: str) -> None:
     path = state.root / "inbox" / name
     try:
         if path.is_symlink() or not is_queued(name, text := path.read_text()):
@@ -460,6 +466,35 @@ def run(cfg, state: State, client: Client) -> str:
     pending = {name: text for name, text in inbox if is_queued(name, text)}
     conversations = {name: conversation_id(dict(headers(text)[0])) for name, text in pending.items()}
     sent, written = {}, {}
+    withdrawn: list[str] = []       # taken back by the operator while I worked
+    handed: list[str] = []          # work asked for aloud that I took while at work
+    receipts: dict[str, dict] = {}  # what a delivered message of mine has closed, by file; `counted`: those looked at
+    counted: set[str] = set()
+
+    def count_receipts() -> None:
+        """Close what my messages so far have answered. Also before new work becomes mine: counted at the end, an earlier
+        message into its conversation closed work that nobody had done."""
+        new = {key: row for key, row in sent.items() if row[1] not in counted}
+        current = {n: ref for n, ref in conversations.items() if n not in receipts}
+        if new:
+            # A reply can queue more work while this cycle is at work.
+            for path in (state.root / "inbox").glob("*-from-self.md"):
+                if path.name not in pending and not path.is_symlink():
+                    try:
+                        text = path.read_text()
+                    except FileNotFoundError:
+                        continue
+                    if is_queued(path.name, text):
+                        current[path.name] = conversation_id(dict(headers(text)[0]))
+        for refs, receipt, has_aliases in new.values():
+            counted.add(receipt)
+            # An old receipt has no aliases. A talk queued while paused can also postdate the receipt.
+            if any(ref and ref not in refs and (not has_aliases or (name not in pending and not ref.startswith("web-")))
+                   for name, ref in current.items()):
+                continue
+            matching = [name for name, ref in current.items() if ref in refs]
+            if len(matching) == 1 and matching[0] in pending:
+                receipts[matching[0]] = {"file": matching[0], "outcome": "answered", "how": f"send_message: {receipt}"}
 
     def declare(args: dict) -> str:
         if record["intent"]:
@@ -594,7 +629,11 @@ def run(cfg, state: State, client: Client) -> str:
         if delivered not in DELIVERY_CHANNELS:
             return "ERROR: delivered_via must be message, mail, notion, web_document or none"
         try:
-            closed = check_queued(args.get("queued", []), pending, state)
+            rows = args.get("queued", [])
+            if withdrawn and isinstance(rows, list):       # closed already: naming it too must not refuse the others
+                gone = set(withdrawn) - set(pending)
+                rows = [r for r in rows if not (isinstance(r, dict) and str(r.get("file")).removeprefix("inbox/") in gone)]
+            closed = check_queued(rows, pending, state)
         except (ValueError, OSError) as e:
             return f"ERROR: {e}"
         record["finish"] = {"delivered_via": delivered, "what_happened": args.get("what_happened", ""), "criterion_met": met,
@@ -790,19 +829,24 @@ def run(cfg, state: State, client: Client) -> str:
     failure = None
     def take(name: str) -> str | None:
         """Work the operator has just asked for aloud (#686) becomes this cycle's own, as if it had begun with it."""
-        left = agent.time_left()
-        if left is not None and left < agent.WRAP_UP_RESERVE_S + TAKE_S:
+        left, limit = agent.time_left(), max_steps()
+        if left is not None and left < agent.WRAP_UP_RESERVE_S + TAKE_S \
+                or 0 < limit < assistant_turns(messages) + TAKE_STEPS:
             return None        # I would have to end before it is done: my next cycle begins with it
         path = state.root / "inbox" / name
-        try:
-            text = None if "/" in name or path.is_symlink() else path.read_text()
-        except OSError:        # withdrawn meanwhile
-            return None
-        if text is None or not is_queued(name, text):
-            return None
-        pending[name], conversations[name] = text, conversation_id(dict(headers(text)[0]))
-        mine.append(name)
-        pausing.activity(keep=True, inbox=list(dict.fromkeys(mine)))     # a reply beside me leaves it to me from now on
+        with mind_lock(state.root):      # a correction comes before this, and is read, or after it, and is told to me
+            try:
+                text = None if "/" in name or path.is_symlink() else path.read_text()
+            except OSError:        # withdrawn meanwhile
+                return None
+            if text is None or not is_queued(name, text):
+                return None
+            if name not in pending:
+                count_receipts()
+                handed.append(name)
+            pending[name], conversations[name] = text, conversation_id(dict(headers(text)[0]))
+            mine.append(name)
+            pausing.activity(keep=True, inbox=list(dict.fromkeys(mine)))     # a reply beside me leaves it to me now
         return headers(text)[1]
 
     def drop(name: str) -> bool:
@@ -810,6 +854,7 @@ def run(cfg, state: State, client: Client) -> str:
             return False
         conversations.pop(name, None)
         mine[:] = [n for n in mine if n != name]
+        withdrawn.append(name)
         pausing.activity(keep=True, inbox=list(dict.fromkeys(mine)))
         return True
 
@@ -820,6 +865,7 @@ def run(cfg, state: State, client: Client) -> str:
                             expected=lambda: record["intent"]["predictions"] if record["intent"] else None,
                             focus=ws.broadcast if ws.mode != "off" else None, keep_turns=cfg.RESULTS_KEEP_TURNS,
                             on_resume=refresh, interjections=notes, stopping=lambda: notes.stopped,
+                            overtaking=notes.overtaking,
                             close_on_repeat=True,
                             wrap_up="Stop working now and call finish_cycle with an honest report "
                                     "(criterion_met: partial or no if you did not get there).")
@@ -867,36 +913,26 @@ def run(cfg, state: State, client: Client) -> str:
                "inbox": [n for n, _ in inbox], "curiosity": curiosity, "cards": held.record}
     if notes.taken:
         episode["said_meanwhile"] = notes.taken
+    if handed:
+        episode["inbox_handed"] = handed
     if failure:
         episode["llm_error"] = str(failure)[:300]
     whole = set(read_whole(state, toolbox.log))
     read = [] if failure else [n for n, _ in inbox if n in listed or n in whole]
     closed = [] if failure else list((fin or {}).get("queued", []))
     closed_names = {row["file"] for row in closed}
-    current = conversations.copy()
-    if sent:
-        # A reply can queue more work while this cycle is paused.
-        for path in (state.root / "inbox").glob("*-from-self.md"):
-            if path.name not in pending and not path.is_symlink():
-                try:
-                    text = path.read_text()
-                except FileNotFoundError:
-                    continue
-                if is_queued(path.name, text):
-                    current[path.name] = conversation_id(dict(headers(text)[0]))
-    for refs, receipt, has_aliases in sent.values():
-        # An old receipt has no aliases. A talk queued while paused can also postdate the receipt.
-        if any(ref and ref not in refs and (not has_aliases or (name not in pending and not ref.startswith("web-")))
-               for name, ref in current.items()):
-            continue
-        matching = [name for name, ref in current.items() if ref in refs]
-        if len(matching) == 1 and (name := matching[0]) in pending and name not in closed_names:
-            closed.append({"file": name, "outcome": "answered", "how": f"send_message: {receipt}"})
+    count_receipts()
+    for name, row in receipts.items():
+        if name in pending and name not in closed_names:
+            closed.append(row)
             closed_names.add(name)
     if failure and getattr(failure, "outcome", None) is None:
         if not closed:
             raise failure
         failure.outcome = outcome
+    if stale := notes.corrected() & closed_names:      # what I sent answered it as it was before he corrected it
+        closed = [row for row in closed if row["file"] not in stale]
+        closed_names -= stale
     left = [n for n in pending if n not in closed_names]
     if pending:
         # A replay needs the starting headers even if this cycle changed them and a later one archived the file.
@@ -945,7 +981,10 @@ def run(cfg, state: State, client: Client) -> str:
     body = "\n\n".join(lines)
     state.append_journal(title, body, when=ended)
     state.append_episode(episode)
-    archive_inbox(state, [n for n in read if n not in pending] + [row["file"] for row in closed])
+    with mind_lock(state.root):      # work corrected after I had last looked is not done: it stays for my next cycle
+        corrected = notes.corrected()
+        archive_inbox(state, [n for n in read if n not in pending]
+                      + [row["file"] for row in closed if row["file"] not in corrected])
     if failure:
         raise failure
     return f"## {title}\n\n{body}"

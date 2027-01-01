@@ -171,21 +171,34 @@ class Notes:
         self.taken: list[dict] = []        # for the cycle's episode
         self.stopped = False
 
-    def __call__(self) -> list[dict]:
+    def _new(self) -> tuple[list[dict], int]:
+        """(the notes not read yet, where they end)"""
         try:
             data = self.path.read_bytes()
         except OSError:
-            return []
-        new = data[self.read:data.rfind(b"\n") + 1]       # a line still being written waits for the next step
-        self.read += len(new)
-        parts, talked = [], False
+            return [], self.read
+        new, notes = data[self.read:data.rfind(b"\n") + 1], []       # a line still being written waits for the next step
         for line in new.decode("utf-8", errors="replace").split("\n"):
             try:
                 note = json.loads(line)
             except ValueError:
                 continue
-            if not isinstance(note, dict):
-                continue
+            if isinstance(note, dict):
+                notes.append(note)
+        return notes, self.read + len(new)
+
+    def overtaking(self) -> bool:
+        """Something not read yet says that what I am about to do may not be wanted any more."""
+        return any(n.get("kind") in ("stop", "withdrawn") or n.get("kind") == "tell" and n.get("file") for n in self._new()[0])
+
+    def corrected(self) -> set[str]:
+        """The queued work corrected since I last read my notes."""
+        return {str(n["file"]) for n in self._new()[0] if n.get("kind") == "tell" and n.get("file")}
+
+    def __call__(self) -> list[dict]:
+        new, self.read = self._new()
+        parts, talked = [], False
+        for note in new:
             self.taken.append(note)
             where = f" (conversation {note['talk_id']})" if note.get("talk_id") else ""
             if note.get("kind") == "stop":
@@ -201,7 +214,7 @@ class Notes:
                 parts.append(f"{self.operator} has just asked for this aloud{where} and may still be talking with me. It is "
                              f"inbox/{file}, mine to do in this cycle:\n\n{text}\n\nDo it now, before I go on with my own "
                              "goal. As soon as it is done, answer in that conversation as it says, not at the end of the "
-                             "cycle; close it in finish_cycle's queued if that did not. Then go on with my own goal, which "
+                             "cycle, and list it in finish_cycle's queued when I end. Then go on with my own goal, which "
                              "stays as I declared it. If I have declared none yet, this can be it.")
             elif note.get("kind") == "withdrawn":
                 file = str(note.get("file") or "")
@@ -224,7 +237,8 @@ class Notes:
                  + ("" if self.stopped or not talked else "\n\nThese were answered there: do not answer them again. If they change "
                     "what this work should be, follow the newest instruction; otherwise go on with it. Files may have "
                     "changed since you read them."
-                    + (f" Work I was handed is not answered by that, and is still to do: {', '.join(self.asked)}."
+                    + (f" That did not answer the work I was handed: unless I have sent its answer already, it is still to do: "
+                       f"{', '.join(self.asked)}."
                        if self.asked else ""))}]
 
 
@@ -263,26 +277,28 @@ def _one_task(root: Path, talk_id: str, action: str, task: str, text: str) -> st
     """tell or stop about one queued message, whether a cycle has begun it or not. The file is changed or archived here in
     both cases, so a cycle that reads no note of mine any more, or a later one, never does it the old way."""
     from .live import archive_inbox, is_queued
-    from .state import State, _atomic_write
+    from .state import State, _atomic_write, mind_lock
     name = task.removeprefix("inbox/")
     path = Path(root) / "inbox" / name
-    try:
-        if "/" in name or path.is_symlink() or not is_queued(name, was := path.read_text()):
-            return f"ERROR: {task} is not queued work of mine"
-        if action == "tell":
-            _atomic_write(path, f"{was.rstrip()}\n\nCorrection, which comes before what is above: {text[:TELL_CHARS]}\n")
-    except FileNotFoundError:
-        return f"ERROR: inbox/{name} is not waiting any more: it is done, or was withdrawn. read_thread shows what came of it."
-    except OSError as e:
-        return f"ERROR: inbox/{name} could not be changed: {e}"
-    begun = name in in_hand(root)
-    if action == "tell":
+    with mind_lock(Path(root)):        # a cycle takes, rewrites and archives queued work under it too (live.py)
+        try:
+            if "/" in name or path.is_symlink() or not is_queued(name, was := path.read_text()):
+                return f"ERROR: {task} is not queued work of mine"
+            if action == "tell":       # first, where a cycle's opening list of its inbox shows it
+                head, sep, body = was.partition("\n\n")
+                _atomic_write(path, f"{head}{sep}Correction, which comes before what is below: {text[:TELL_CHARS]}\n\n{body}")
+        except FileNotFoundError:
+            return (f"ERROR: inbox/{name} is not waiting any more: it is done, or was withdrawn. read_thread shows what "
+                    "came of it.")
+        except OSError as e:
+            return f"ERROR: inbox/{name} could not be changed: {e}"
+        begun = name in in_hand(root)
+        if action == "stop":
+            archive_inbox(State(Path(root)), [name])
         if begun:
-            leave(root, "tell", talk_id, text=text[:TELL_CHARS], file=name)
-        return f"inbox/{name} is corrected" + ("; my cycle reads it at its next step." if begun else ", before it was begun.")
-    archive_inbox(State(Path(root)), [name])
-    leave(root, "withdrawn", talk_id, text=text[:TELL_CHARS], file=name)      # also not begun: it may be taking it now
-    return f"inbox/{name} is withdrawn" + ("; my cycle leaves it at its next step." if begun else " before it was begun.")
+            leave(root, "tell" if action == "tell" else "withdrawn", talk_id, text=text[:TELL_CHARS], file=name)
+    done, seen = ("corrected", "reads it") if action == "tell" else ("withdrawn", "leaves it")
+    return f"inbox/{name} is {done}" + (f"; my cycle {seen} at its next step." if begun else ", before it was begun.")
 
 
 def control(root: Path, talk_id: str, args: dict) -> str:
