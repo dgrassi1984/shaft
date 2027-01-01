@@ -471,12 +471,13 @@ def run(cfg, state: State, client: Client) -> str:
     receipts: dict[str, dict] = {}  # what a delivered message of mine has closed, by file; `counted`: those looked at
     counted: set[str] = set()
 
-    def count_receipts() -> None:
+    def count_receipts(waiting: bool = True) -> None:
         """Close what my messages so far have answered. Also before new work becomes mine: counted at the end, an earlier
-        message into its conversation closed work that nobody had done."""
+        message into its conversation closed work that nobody had done. What I am about to take was not mine when I
+        wrote them, so then only what was counts (`waiting` False): it must not leave the work I did answer open."""
         new = {key: row for key, row in sent.items() if row[1] not in counted}
         current = {n: ref for n, ref in conversations.items() if n not in receipts}
-        if new:
+        if new and waiting:
             # A reply can queue more work while this cycle is at work.
             for path in (state.root / "inbox").glob("*-from-self.md"):
                 if path.name not in pending and not path.is_symlink():
@@ -842,7 +843,7 @@ def run(cfg, state: State, client: Client) -> str:
             if text is None or not is_queued(name, text):
                 return None
             if name not in pending:
-                count_receipts()
+                count_receipts(waiting=False)
                 handed.append(name)
             pending[name], conversations[name] = text, conversation_id(dict(headers(text)[0]))
             mine.append(name)
