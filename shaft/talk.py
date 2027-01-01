@@ -180,6 +180,7 @@ class JsonView:
         self.inp, self.out = inp or sys.stdin, out or sys.stdout
         self.reasoning = 0
         self.reopened = False        # a call of this reply opened a new model session (usage)
+        self.sessionless = False     # ... or was answered without one: the plan failed and its fallback answered
 
     def _emit(self, **event) -> None:
         self.out.write(json.dumps(event, ensure_ascii=False) + "\n")
@@ -195,6 +196,7 @@ class JsonView:
     def usage(self, **numbers) -> None:
         """One model call's numbers, for the client's status bar."""
         self.reopened = self.reopened or numbers.get("session") not in (None, "kept")
+        self.sessionless = self.sessionless or not numbers.get("session")
         self._emit(type="usage", **numbers)
 
     def next_message(self) -> str | None:
@@ -654,6 +656,8 @@ def answer(cfg, state: State, client: Client, request: dict, held: dict | None =
             held["open"] = None  # the model started again from the conversation, without the changes earlier messages
             #                      told it: the prompt is written again, and its session opened, before the next one
             _lost(held, "reopened_after_changes")
+    if held is not None and view.sessionless and cfg.LLM_MODEL.partition("/")[0] in SESSION_CHANNELS:
+        _without_session(held)
     if reply is not None:
         archive_read_inbox(state, toolbox.log[log_start:], toolbox.cycles_inbox)
         said = unmarked(reply.content or "") if voice else reply.content
@@ -847,6 +851,15 @@ def _noted(note: str, content):
 
 # What a message says once (_turn_context), by its name in `held`.
 ONCE = ("journal", "inbox", "unwritten", "location")
+
+
+def _without_session(held: dict) -> None:
+    """The plan failed and another model answered, from the conversation alone: it has none of what earlier messages
+    told, and a session the plan opens later will not have it either. The next reply writes the prompt again and tells
+    everything again, as the first of a new process does. Counted as said, it was missing from every later answer."""
+    for name in ("at", "open", "opening", "thread", "stopped", "changed", "changed_said", "mind_told", *ONCE):
+        held.pop(name, None)
+    _lost(held, "no_session")
 
 
 def _as_before(held: dict, before: dict | None) -> None:
